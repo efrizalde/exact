@@ -226,6 +226,8 @@ impl<D: DataSource> Runner<D> {
 
     pub(super) fn pump_data(&mut self) {
         for _ in 0..32 {
+            self.engine
+                .visit_baked(|source, args, value| self.data.adopt(source, args, value));
             let mut replaced = self.requests.cancel(self.engine.take_cancelled());
             for work in self.engine.take_work() {
                 let ticket = work.capability.ticket();

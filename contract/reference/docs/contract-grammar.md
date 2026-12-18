@@ -224,9 +224,7 @@ Exact 3 runtimes do not yet execute all of them:
   `formatDecimal`, `calendarDiff`, `t`, `elementFromPoint`,
   `elementsFromPoint`, and `sharedFiles`.
   `formatTime`, `formatDate`, and `formatDay` require the
-  default `en-US` format locale. Even in that locale, the compiler can refuse
-  `formatTime` and `formatDate` when a page without routes binds text
-  directly to numeric state.
+  default `en-US` format locale.
 
 ### Formatting by locale
 

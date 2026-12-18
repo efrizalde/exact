@@ -378,6 +378,7 @@ fn dither_discard_false_omits_discard_from_opaque_lit_shade_and_renders() {
         shade_body(&with_dither).contains("fx_dither_discard("),
         "default effects() should keep fx_dither_discard in lit_shade"
     );
+    assert!(!without_dither.contains("fn fx_dither_discard("));
     assert!(
         !shade_body(&without_dither).contains("discard"),
         "dither_discard(false) must omit discard from lit_shade for TBDR HSR/early-Z"

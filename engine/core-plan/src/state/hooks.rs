@@ -278,23 +278,37 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &self,
         name: &str,
     ) -> Option<(bool, bool, bool, Value, Option<String>)> {
-        let index = self.resource_index(name)?;
+        let i = self.resource_index(name)?;
+        let (pending, _, current, value, failure) = self.resource_snapshot_at(i)?;
+        let value = value.or_else(|| self.resource_value(i).cloned())?;
+        Some((pending, failure.is_some(), current, value, failure))
+    }
+
+    /// The projection reads (pending, placeholder, current, value, failure).
+    /// A released value stays in the plan until the projection reads it.
+    pub fn resource_snapshot_at(
+        &self,
+        i: usize,
+    ) -> Option<(bool, bool, bool, Option<Value>, Option<String>)> {
+        use exact_core_eval::ResourcePart::{Current, Failed, Pending};
         let state = self.state.as_ref()?;
-        state.data.as_ref()?;
-        let pending = state.resource_flag(index, ResourcePart::Pending);
-        let current = state.resource_flag(index, ResourcePart::Current);
-        let value = self.resource_value(index)?.clone();
-        let failure_message = match self.failed_resource(index) {
+        let data = state.data.as_ref()?;
+        self.plan.resources.get(i)?;
+        let flag = |part| state.resource_flag(i, part);
+        let failure = match self.failed_resource(i) {
             Some((FailureTarget::Head(_), message)) => Some(message.to_owned()),
             _ => None,
         };
-        Some((
-            pending,
-            failure_message.is_some(),
-            current,
-            value,
-            failure_message,
-        ))
+        let pending = flag(Pending);
+        let released = state.released_baked(i).is_some_and(|b| !b.kept.get());
+        let value = if released && !pending {
+            None
+        } else {
+            self.resource_value(i).cloned()
+        };
+        let placeholder = failure.is_none()
+            && (flag(Failed) || (pending && value.as_ref() == Some(data.stand_in(i))));
+        Some((pending, placeholder, flag(Current), value, failure))
     }
 
     /// Return `(pending, failure_value)` for mutation `name` from the committed state graph.
@@ -303,22 +317,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             return None;
         }
         let state = self.state.as_ref()?;
-        let (index, _) = self
+        let i = self
             .plan
             .mutations
             .iter()
-            .enumerate()
-            .find(|(_, row)| self.plan.str(row.name) == name)?;
-        let pending = state
-            .graph
-            .slots
-            .get(data::mutation_cell(state.mutation_start, index, false))
-            .is_some_and(|s| s.value == Value::Bool(true));
-        let failure = state
-            .graph
-            .slots
-            .get(data::mutation_cell(state.mutation_start, index, true))
-            .map_or(Value::NONE, |s| s.value.clone());
+            .position(|r| self.plan.str(r.name) == name)?;
+        let value = |failure| {
+            state
+                .graph
+                .slots
+                .get(data::mutation_cell(state.mutation_start, i, failure))
+                .map(|s| &s.value)
+        };
+        let pending = value(false) == Some(&Value::Bool(true));
+        let failure = value(true).cloned().unwrap_or(Value::NONE);
         Some((pending, failure))
     }
 
@@ -930,8 +942,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             if !options.omit_cached_resources_seed
                                 && p.pagination(exact_plan::ResourcesId(i as u32)).is_none()
                             {
-                                let v_cell = data.cell(i, exact_core_eval::ResourcePart::Value);
-                                let bytes = state.graph.slots[v_cell].value.to_bytes();
+                                let bytes = state.resource_cell(i).to_bytes();
                                 out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
                                 out.extend_from_slice(&bytes);
                             }

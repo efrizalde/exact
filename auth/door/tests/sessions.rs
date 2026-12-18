@@ -221,44 +221,40 @@ fn seeded_a_partition_another_session_holds_is_refused_once_and_shown() {
     assert!(refusal_shown(&mut signed_out, "cannot open").is_err());
 }
 
-/// The host is woken no later than the start's bound, and the start is then refused silent.
-fn woken_at_bound(deadline: Option<Instant>, bound: Instant) -> Result<(), String> {
-    match deadline {
-        Some(at) if at <= bound => Ok(()),
-        other => Err(format!("the host waits until {other:?}, past {bound:?}")),
-    }
-}
-
 #[test]
 fn seeded_a_silent_partition_start_wakes_the_host_at_its_bound() {
     let world = World::new();
     alice_signed_in(&world);
     let silent = Duration::from_millis(300);
 
-    // The link: the writer is held in its open; the door's deadline is the start's bound.
+    // The wait starts inside launch_with, after the door reads the login and starts the writer.
     world.gate.arm(Hold::Open);
-    let began = Instant::now();
+    let before = Instant::now();
     let mut host = world.launch_with(vec![SECRET.into()], silent);
+    let after = Instant::now();
     assert_eq!(host.phase(), Phase::Starting);
-    woken_at_bound(
-        host.door.deadline(),
-        began + silent + Duration::from_millis(50),
-    )
-    .unwrap();
+    let expected = before + silent..=after + silent;
+    let woken_at_bound = |deadline| match deadline {
+        Some(at) if expected.contains(&at) => Ok(at),
+        other => Err(format!("expected a wake in {expected:?}, got {other:?}")),
+    };
+    let deadline = woken_at_bound(host.door.deadline()).unwrap();
+
+    world.gate.wait_held();
     host.settle();
-    let waited = began.elapsed();
+    let settled = Instant::now();
     world.gate.release();
     assert!(
-        waited >= silent && waited < Duration::from_secs(30),
-        "{waited:?}"
+        settled >= deadline,
+        "settled at {settled:?} before the deadline {deadline:?}"
     );
     assert_eq!(host.phase(), Phase::Outside);
-    let refused = host.door.refusal().expect("the start was refused").clone();
+    let refused = host.door.refusal().expect("the start was refused");
     assert_eq!(refused.why, Why::Silent);
     refusal_shown(&mut host, "did not answer in time").unwrap();
 
     // The seed: a door whose deadline is only its retry timer leaves the host waiting.
-    assert!(woken_at_bound(None, began + silent).is_err());
+    assert!(woken_at_bound(None).is_err());
 }
 
 #[test]

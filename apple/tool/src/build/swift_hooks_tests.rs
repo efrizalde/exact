@@ -1476,10 +1476,14 @@ fn viewport_scroll_keeps_the_selected_gesture_base() {
         SwiftHooks {
             scroll,
             viewport,
+            button: true,
             scroll_touch: touch,
             ..Default::default()
         }
         .emit(&mut links);
+        for alias in ["SceneControlBase = UIControl", "SceneButtonBase = UIButton"] {
+            assert_eq!(links.contains(alias), !touch, "{alias}");
+        }
         let base = if touch {
             "SceneTapScroll"
         } else {

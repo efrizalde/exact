@@ -6,9 +6,9 @@
 //! on the route or in its class, wins; a sheet that scrolls a grouped list is
 //! on that grey (LLP 1116.007 D5); a route that is no sheet is left alone.
 
-use crate::exact_runner::{DataError, DataSource, Runner, Value};
-use exact_kernel_style::style::roles::role;
 use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Runner, Value};
+use exact_kernel_style::style::roles::{self, role};
 use exact_kernel_style::ColorValue;
 
 struct NoData;
@@ -56,8 +56,15 @@ fn boot(source: &str) -> Runner<NoData> {
 /// A box's own `background-color`, by test id: `None` where it paints nothing.
 fn fill(r: &Runner<NoData>, id: &str) -> Option<ColorValue> {
     let _roles = r.bind_roles(); // Its own: the test's other runners live too.
-    let key = r.kernel().find_by_test_id(id)[0];
-    let fill = r.kernel().node_by_key(key).unwrap().style.background_color;
+    tree_fill(r.kernel().tree(), id)
+}
+
+fn tree_fill(tree: &exact_kernel_style::style_tree::StyleTree, id: &str) -> Option<ColorValue> {
+    let fill = tree
+        .node(tree.find_by_test_id(id)[0])
+        .unwrap()
+        .style
+        .background_color;
     fill.filter(|c| c.resolve(false).a() != 0)
 }
 
@@ -72,15 +79,23 @@ const MODAL: &str = "navigationPresentation=\"modal\"";
 fn a_modal_route_is_on_the_pages_background() {
     let r = boot(&screen("", MODAL, SCROLL));
     assert_eq!(fill(&r, "route"), role_of("-exact-background"));
-    // With the scroll named, as the recipes write it, and a detent.
-    let r = boot(&screen(
-        "",
-        "navigationPresentation=\"modal\" navigationDetent=\"fit-content\" navigationScroll=\"form\"",
-        SCROLL,
-    ));
+    // Route sheets declare detents on the destination (LLP 1212.002 D1).
+    let source = screen("", &format!(r#"{MODAL} navigationScroll="form""#), SCROLL);
+    let r = boot(&source.replace(r#"home "/""#, r#"home "/" modal detents="fit-content""#));
     assert_eq!(fill(&r, "route"), role_of("-exact-background"));
-    // The header and the scroll paint nothing of their own: the route's is theirs.
     assert_eq!(fill(&r, "root"), None);
+
+    // Standalone web routes also read navigationDetent on the pane (LLP 1172.011).
+    let web = source.replace(MODAL, &format!(r#"{MODAL} navigationDetent="fit-content""#));
+    let plan = contract::compile(&web).unwrap();
+    let roles = roles::Roles::new(crate::exact_runner::bridge::role_overrides(&plan));
+    let _roles = roles::bind(&roles);
+    let snapshot = exact_core_engine::project_static_snapshot(&plan, &[]).unwrap();
+    assert_eq!(
+        tree_fill(snapshot.tree(), "route"),
+        role_of("-exact-background")
+    );
+    assert_eq!(tree_fill(snapshot.tree(), "root"), None);
 }
 
 #[test]

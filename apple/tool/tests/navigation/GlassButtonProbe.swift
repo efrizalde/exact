@@ -1,6 +1,8 @@
 import Foundation
 import UIKit
 
+typealias SceneButtonBase = UIButton
+
 enum SceneTable: UInt32 {
   case material = 1
   case effect = 2

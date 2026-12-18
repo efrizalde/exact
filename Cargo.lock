@@ -531,6 +531,7 @@ dependencies = [
  "exact-plan-kernel-helpers",
  "exact-plan-observe",
  "exact-route",
+ "exact-scene",
  "glob",
  "icu_casemap",
  "icu_normalizer",

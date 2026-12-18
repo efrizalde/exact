@@ -390,7 +390,7 @@ impl WindowState {
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
         let mut focus = None;
         let mut autofocus = None;
-        let mut siblings = HashMap::<Fixed, Vec<Widget>>::new();
+        let mut siblings = HashMap::<Fixed, native::Siblings>::new();
         let mut headers = Vec::new();
         #[cfg(feature = "showcase")]
         let mut covered = std::collections::HashSet::new();
@@ -416,7 +416,9 @@ impl WindowState {
             controls
         };
         let aim = native::aim::bind(frame.aim, &controls, frame.dialog.is_some());
-        for mut c in controls {
+        let mut pending: Option<scroll::NewRow> = None;
+        let mut controls = controls.into_iter();
+        while let Some(mut c) = controls.next() {
             if let Some(handle) = &mut c.handle {
                 handle.deliveries = frame.receipt.deliveries;
             }
@@ -425,6 +427,7 @@ impl WindowState {
                 covered.insert(c.target);
                 continue;
             }
+            let ready = pending.take();
             let target = c.target;
             let popup = c.meta.popover.as_ref().is_some_and(|p| p.target.is_none());
             let reuse = old.get(&target).is_some_and(|w| w.reusable(&c));
@@ -456,7 +459,13 @@ impl WindowState {
                 if popup {
                     self.layers.root.add_overlay(&new.widget);
                 } else {
-                    self.container(c.parent, c.modal).put(&new.widget, 0., 0.);
+                    pending = scroll::NewRow::put(
+                        self.container(c.parent, c.modal),
+                        &new.widget,
+                        &c,
+                        controls.as_slice().first(),
+                        &old,
+                    );
                 }
                 new
             };
@@ -516,8 +525,11 @@ impl WindowState {
                 let pose = photo::Pose::from_control(&c)?;
                 rest.set(pose);
                 pose.apply(container, &native.widget);
-            } else {
+            } else if pending.is_none() {
                 place(container, &native.widget, c.rect);
+            }
+            if let Some(row) = ready {
+                row.show();
             }
             if let Some(sticky) = c.sticky {
                 if let Some(port) = self

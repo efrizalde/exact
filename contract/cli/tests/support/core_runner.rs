@@ -30,8 +30,8 @@ pub use exact_plan_kernel_helpers::{
 use exact_core_engine::{Capability as EngineCapability, CoreEngine, DevStyleSnapshot, HostInputs};
 use exact_core_plan::native_tables::NativeTables;
 use exact_engine_api::{
-    CallFailure, CallFailureKind, Calls, Engine, Measurement, Metrics, Reply as EngineReply,
-    StyledPlatform, Ticket, Verdict, Viewport as EngineViewport,
+    CallFailure, CallFailureKind, Calls, Engine, Reply as EngineReply, Ticket, Verdict,
+    Viewport as EngineViewport,
 };
 use exact_kernel_style::style::roles;
 use exact_kernel_style::PropId;
@@ -43,31 +43,9 @@ use std::collections::BTreeMap;
 mod test_kernel;
 #[path = "window.rs"]
 mod window;
-pub use test_kernel::{Frame, Kernel, NodeRef, Offer, SortedMap, TestKernel, TestNodeRef, ViewId};
-
-pub struct Mono;
-impl StyledPlatform for Mono {
-    fn measure(&self, r: &Measurement<'_>) -> Metrics {
-        use exact_kernel_style::mono_text::{
-            FromStyleRows as _, Monospace, Paragraph, TextRun, TextStyle,
-        };
-        let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
-        let size = r.runs[0].style.font_size;
-        let runs = [TextRun::new(
-            &text,
-            TextStyle {
-                font_size: size,
-                ..TextStyle::from_style(&Default::default())
-            },
-        )];
-        let m = Monospace::default().measure(
-            &runs,
-            &Paragraph::from_style(&Default::default()),
-            r.width,
-        );
-        Metrics::new(m.width, m.height, m.first_baseline.unwrap_or(0.))
-    }
-}
+pub use test_kernel::{
+    first_scene, Frame, Kernel, Mono, NodeRef, Offer, SortedMap, TestKernel, TestNodeRef, ViewId,
+};
 
 pub fn from_plan_viewport(
     plan: Plan,
@@ -83,8 +61,20 @@ fn build_engine(
     viewport: EngineViewport,
     native: Option<&'static NativeTables>,
 ) -> Result<CoreEngine, String> {
+    if plan.surface == "terminal" {
+        return CoreEngine::open_terminal(
+            plan,
+            session,
+            Box::new(Mono),
+            viewport,
+            exact_core_link::terminal(),
+        );
+    }
     let column = exact_kernel_style::style::metrics::column();
     let mut links = exact_core_link::dynamic(column);
+    if native.is_none() && !plan.keyframes.is_empty() {
+        links.styles = Some(test_kernel::snapshot_styles(column));
+    }
     links.native = native.or(links.native);
     links.property_mask = (links.property_mask & !exact_core_plan::TABS)
         | exact_core_plan::tabs(&plan)
@@ -411,7 +401,7 @@ pub struct Runner<D: DataSource = ()> {
     pub engine: CoreEngine,
     pub data: D,
     roles: roles::Installed,
-    snapshot: DevStyleSnapshot,
+    snapshot: Option<DevStyleSnapshot>,
     kernel: TestKernel,
     store: Store,
     requests: requests::Requests,
@@ -501,39 +491,36 @@ impl<D: DataSource> Runner<D> {
         }
         window::open(&mut engine, url, carried_router)?;
         let store = Store::new(data.grants(), store_entries);
-        let snapshot = engine.style_snapshot()?;
-        let kernel = TestKernel::from_tree(snapshot.tree().clone());
-        let last_url = engine.url();
-        let last_top = engine
-            .committed_router()
-            .and_then(|r| exact_route::top(&r).map(|e| e.id))
-            .unwrap_or(0);
         let mut runner = Self {
             roles,
             engine,
             data,
-            snapshot,
-            kernel,
+            snapshot: None,
+            kernel: TestKernel::default(),
             store,
             requests: requests::Requests::default(),
             viewport,
             page: Page::default(),
             display_scale: 1.0,
-            last_url,
-            last_top,
+            last_url: String::new(),
+            last_top: 0,
             route_changed: true,
             ahead: None,
             stalled_queues: BTreeMap::new(),
             presenting_frames: false,
         };
-        runner.pump_data();
-        runner.refresh();
+        runner.try_refresh()?;
         runner.roles.install();
         Ok(runner)
     }
 
     fn refresh(&mut self) {
+        self.try_refresh().expect("style snapshot");
+    }
+
+    fn try_refresh(&mut self) -> Result<(), String> {
         let _scope = self.bind_roles();
+        self.snapshot = None;
         self.pump_data();
         // Flush any pending CoreEngine delta so `numbers` / `sites` reflect newly mounted nodes.
         while let Ok(Some(rev)) = self.engine.take_revision() {
@@ -543,9 +530,9 @@ impl<D: DataSource> Runner<D> {
                 revision: rev.header.revision,
             });
         }
-        self.snapshot = self.engine.style_snapshot().expect("style_snapshot");
+        self.snapshot = Some(self.engine.style_snapshot()?);
         let mut prev_env = self.kernel.env();
-        self.kernel = TestKernel::from_tree(self.snapshot.tree().clone());
+        self.kernel = TestKernel::from_tree(self.snapshot().tree().clone());
         let env = self.kernel.env();
         prev_env.root_font_size = env.root_font_size;
         if prev_env != env {
@@ -567,10 +554,15 @@ impl<D: DataSource> Runner<D> {
             self.last_top = top;
             self.route_changed = true;
         }
+        Ok(())
     }
 
     pub fn plan(&self) -> &Plan {
         self.engine.plan()
+    }
+
+    pub fn snapshot(&self) -> &DevStyleSnapshot {
+        self.snapshot.as_ref().expect("refreshed at boot")
     }
 
     pub fn kernel(&self) -> &TestKernel {
@@ -583,7 +575,7 @@ impl<D: DataSource> Runner<D> {
 
     /// Map a snapshot `ViewId` back to its stable live `CoreEngine` node ID.
     pub fn core_node(&self, view: ViewId) -> exact_engine_api::Node {
-        self.snapshot.map_back(view)
+        self.snapshot().map_back(view)
     }
 
     pub fn roots(&self) -> Vec<ViewId> {
@@ -599,7 +591,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn site_of(&self, view: ViewId) -> Option<(exact_plan::NodesId, ())> {
-        self.snapshot.view_site(view).map(|s| (s, ()))
+        self.snapshot().view_site(view).map(|s| (s, ()))
     }
 
     pub fn handlers(&self) -> SortedMap<ViewId, Vec<EventKind>> {
@@ -607,7 +599,7 @@ impl<D: DataSource> Runner<D> {
         let k = &self.kernel;
         let mut stack = k.roots();
         while let Some(view) = stack.pop() {
-            let events = self.snapshot.handlers_of_view(view);
+            let events = self.handlers_of(view);
             if !events.is_empty() {
                 map.insert(view, events);
             }
@@ -624,8 +616,6 @@ impl<D: DataSource> Runner<D> {
 
     pub fn set_full_evaluation(&mut self, _full: bool) {}
 
-    pub fn top_layer(&self, _ids: &[ViewId]) {}
-
     pub fn host_root_font_size(&self) -> f64 {
         f64::from(self.engine.viewport_sample().font)
     }
@@ -633,7 +623,7 @@ impl<D: DataSource> Runner<D> {
     pub fn collections(&self) -> Vec<CollectionSnapshot> {
         let mut out = Vec::new();
         for row in self.kernel.tree().preorder_nodes() {
-            if let Some(c) = self.snapshot.collection(row.id) {
+            if let Some(c) = self.snapshot().collection(row.id) {
                 out.push(CollectionSnapshot {
                     view: row.id,
                     count: c.count,
@@ -646,11 +636,7 @@ impl<D: DataSource> Runner<D> {
     pub fn intersect_due(&self) -> Vec<IntersectDue> {
         let mut out = Vec::new();
         for row in self.kernel.tree().preorder_nodes() {
-            if self
-                .snapshot
-                .handlers_of_view(row.id)
-                .contains(&EventKind::Intersect)
-            {
+            if self.handlers_of(row.id).contains(&EventKind::Intersect) {
                 out.push(IntersectDue {
                     view: row.id,
                     is_intersecting: true,
@@ -688,19 +674,19 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn head(&self) -> Head {
-        self.snapshot.head()
+        self.snapshot().head()
     }
 
     pub fn inactive(&self, view: ViewId) -> bool {
-        self.snapshot.inactive(view)
+        self.snapshot().inactive(view)
     }
 
     pub fn handlers_of(&self, view: ViewId) -> Vec<EventKind> {
-        self.snapshot.handlers_of_view(view)
+        self.snapshot().handlers_of_view(view)
     }
 
     pub fn journal(&self) -> impl Iterator<Item = &str> {
-        self.snapshot.journal()
+        self.snapshot().journal()
     }
 
     pub fn now_ms(&self) -> f64 {
@@ -960,7 +946,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     fn handler_extra_arity(&self, view: ViewId, kind: EventKind) -> usize {
-        let Some(site) = self.snapshot.view_site(view) else {
+        let Some(site) = self.snapshot().view_site(view) else {
             return 0;
         };
         let plan = self.engine.plan();
@@ -984,7 +970,7 @@ impl<D: DataSource> Runner<D> {
         kind: EventKind,
         payload: Option<Value>,
     ) -> Result<(), String> {
-        let node = self.snapshot.map_back(view);
+        let node = self.core_node(view);
         let res = self.engine.dispatch_node_event(node, kind, payload.clone());
         if res.is_err() {
             if let Some(tid) = self
@@ -1025,7 +1011,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn dispatch(&mut self, view: ViewId, event: Event) -> Result<CommitReceipt, String> {
-        let node = self.snapshot.map_back(view);
+        let node = self.core_node(view);
         let result = match event {
             Event::Press => self.dispatch_event(view, EventKind::Press, None),
             Event::Longpress => self.dispatch_event(view, EventKind::Longpress, None),

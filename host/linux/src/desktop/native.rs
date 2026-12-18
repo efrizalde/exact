@@ -4,7 +4,7 @@ use super::*;
 use exact_scene::{state, Role};
 use gtk4::{
     accessible::State, AccessibleRole as Ar, AccessibleTristate as Tri, InputHints, InputPurpose,
-    ProgressBar, ScrolledWindow, Spinner, TextView,
+    ProgressBar, ScrolledWindow, Spinner, StateFlags as Flags, TextView,
 };
 use std::cell::LazyCell;
 use std::fmt::Write;
@@ -641,13 +641,28 @@ pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
 
+#[derive(Default)]
+pub(super) struct Siblings {
+    first: Option<Widget>,
+    pub tail: Vec<Widget>,
+}
+
+impl Siblings {
+    pub fn push(&mut self, widget: Widget) {
+        if self.first.is_none() {
+            self.first = Some(widget);
+        } else {
+            self.tail.push(widget);
+        }
+    }
+}
+
 pub(super) fn restack<'a>(
-    siblings: HashMap<Fixed, Vec<Widget>>,
+    siblings: HashMap<Fixed, Siblings>,
     retired: impl IntoIterator<Item = &'a Widget, IntoIter: Clone>,
     root: &gtk4::Overlay,
     editors: &Editors,
 ) {
-    use gtk4::StateFlags as Flags;
     // GTK picks the next pointer target at unmap. A button can leave before
     // its row, so find the surviving container while the tree is intact.
     let retired = retired.into_iter();
@@ -692,7 +707,7 @@ pub(super) fn restack<'a>(
     // A departing sibling can make every following child look out of order.
     for (container, children) in siblings {
         let mut previous = None;
-        for child in &children {
+        for child in children.first.iter().chain(&children.tail) {
             if child.prev_sibling().as_ref() != previous {
                 child.insert_after(&container, previous);
             }

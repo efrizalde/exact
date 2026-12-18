@@ -276,6 +276,31 @@ seeded deadline; the close seed withholds completion after the child has exited.
 The parent gives each invocation 15 seconds and verifies its
 nonzero exit, named refusal, dead browser PID, closed port and removed directory.
 
+## Sharing the keyboard with a page
+
+Pass the element around the canvas and its controls as `keyTarget` on a
+bridge or device page. A movement key stays down across a click on a HUD
+button. Focusing a text field, an editable region or a select releases
+the game's keys. A button held through `game.press` keeps its action down.
+
+Put a modal dialog outside that element. When `showModal()` moves focus
+into the dialog, the game releases its inputs and keys in the dialog
+stay there. With `document.body` as the target, those keys would still
+reach the game.
+
+To reserve a browser shortcut, stop its keydown on the way to the game.
+For example, this leaves Alt+Left available for browser history even
+when the game binds ArrowLeft. Let keyup through so a key pressed
+before Alt can still end its action.
+
+```js
+const keyTarget = document.querySelector('#game-keys');
+keyTarget.addEventListener('keydown', event => {
+  if (event.altKey && event.code === 'ArrowLeft') event.stopPropagation();
+}, { capture: true });
+const game = await open(canvas, { keyTarget });
+```
+
 ## Simultaneous touch controls
 
 On a `devices: true` page, add `exact_game_web::export_virtual_controls!();` beside

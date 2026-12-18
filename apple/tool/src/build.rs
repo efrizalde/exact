@@ -1032,6 +1032,7 @@ fn build_at(
             (hover, "apple/swift/Hover.swift"),
             (check_fields, "apple/tool/tests/fields/Checks.swift"),
             (scroll_touch, "apple/swift/ScrollTouch.swift"),
+            (scroll_touch && button, "apple/swift/ScrollButton.swift"),
             (appearance, "apple/swift/Style.swift"),
             (heading, "apple/swift/Heading.swift"),
         ] {

@@ -57,6 +57,9 @@ pub use unsettled::is_literal;
 /// `routes.pages_args` holds a `Value::List` of strings. Authored identifiers exclude `@`.
 pub const STATIC_PAGES: &str = "@static";
 
+/// Prefix of the trailing argument that identifies a declared view event.
+pub const EVENT_MARKER: &str = "exact:event:";
+
 /// ActivityKit's ordered placement identities (LLP 1126.001 WP8).
 pub const ACTIVITY_PLACEMENTS: [&str; 8] = [
     "lockScreen",
@@ -1286,14 +1289,20 @@ impl Plan {
             .collect()
     }
 
-    /// A package event's sole compiled argument names the wire event.
+    /// The wire name of a declared package event.
     pub fn view_event_name(&self, handler: &HandlersRow) -> Option<&str> {
-        if handler.event != EventKind::Message || handler.args.len != 1 {
+        self.view_event(handler).map(|(name, _)| name)
+    }
+
+    /// Split a package event's trailing wire name from its bound arguments.
+    pub fn view_event(&self, handler: &HandlersRow) -> Option<(&str, ArgsRange)> {
+        if handler.event != EventKind::Message {
             return None;
         }
-        let body = self.arg(handler.args.iter().next()?).expr;
-        let bytes = self.code_at(body);
-        let mut code = bytecode::instructions(&bytes);
+        let mut bound = handler.args;
+        bound.len = bound.len.checked_sub(1)?;
+        let body = self.arg(ArgsId(bound.start + bound.len)).expr;
+        let mut code = bytecode::instructions_of(self.code_at(body));
         let name = code.next()?.ok()?;
         if name.op != Opcode::Str
             || code.next()?.ok()?.op != Opcode::Return
@@ -1301,8 +1310,8 @@ impl Plan {
         {
             return None;
         }
-        self.str(StrId(name.args[0] as u32))
-            .strip_prefix("exact:event:")
+        let marker = self.str(StrId(name.args[0] as u32));
+        Some((marker.strip_prefix(EVENT_MARKER)?, bound))
     }
 
     /// Declare a package's view, after lowering: the row comes from the

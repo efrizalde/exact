@@ -143,7 +143,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         | F::Fragment | F::Back | F::Select => Elsewhere("a route function, lowered by routes::call where the page carries a router; compared by the routes check"),
         F::Depth | F::Params => Refused(ROUTER),
         F::FormatTime => Lowered("$time({0},{1},{2})"),
-        F::FormatDate => Elsewhere("the web date helper for the default format locale"),
+        F::FormatDate => Lowered("$date({0},{1},{2})"),
         F::FormatDay => Lowered("$day({0},{1},{2},{3})"),
         F::FormatNumber | F::FormatDecimal | F::CalendarDiff => Refused(INTL),
         F::T => Refused("the plan's localized strings are not carried to the page"),

@@ -45,6 +45,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   - **No borrow across outbound dispatching calls:** Carrier code never holds a mutable borrow of window or session state across any outbound Win32, COM, UIA, TSF, or OLE call that can synchronously dispatch inbound messages or callbacks (`SetWindowPos`, `ShowWindow`, `SetFocus`, `DefWindowProcW`, TSF sink notifications, UIA event raises, `DoDragDrop`).
   - **Synchronous inbound queries vs. deferrable notifications:** Inbound calls that require an immediate return value or synchronous state (`WM_NCCALCSIZE`, `WM_NCHITTEST`, `WM_GETOBJECT` and UIA getters, `ITextStoreACP` getters and `SetText` under lock, `IDropTarget::DragOver`) read published immutable scene state or the window-thread live editing store without waiting on the engine. Deferrable notifications (focus/display changes, timers, post-lock sink updates) enqueue for deterministic drain after the active turn returns.
   - **FFI boundary law:** Release builds compile with `panic = "abort"` (`Cargo.toml`), so Rust unwinding never crosses an `extern "system"` Win32/COM boundary in shipped binaries. Debug and test builds catch panics at `extern "system"` entry points, logging the violation and returning a safe Win32/COM error code (`E_FAIL` / default proc) so fault-injection tests fail cleanly without tearing down the harness.
+  - When the [engine worker](../host/windows/src/win32.rs) catches a panic,
+    it posts the stop message before the window thread joins it. Keep
+    `RefUnwindSafe` on the shared page cache so the compiler can check
+    this boundary even when the plan uses paged bytecode. [Read a shared
+    plan](../plan/tests/format/paged.rs) inside `catch_unwind` and check
+    that the pool stays paged.
 - **What the carrier owns directly:**
   1. Top-level windows, owned top-level popups that extend outside parent bounds, non-activating/borderless/topmost/click-through utility overlays (`LLP 1185.003` D5), multi-window sessions (`LLP 1172.017`), and acrylic tray flyouts from one windowing primitive.
   2. **Session-end and Restart Manager protocol:** `WM_QUERYENDSESSION` answers synchronously without waiting on an arbitrary engine turn—evaluating any close-veto predicate (`exact2` wires `beforeunload`; `exact3` declares whether a host close-veto hook carries forward) and never blocking `ENDSESSION_CRITICAL`. Whenever `WM_QUERYENDSESSION` vetoes shutdown (`return 0`), the carrier registers a localized reason with `ShutdownBlockReasonCreate` and clears it via `ShutdownBlockReasonDestroy` when the veto resolves or shutdown cancels. `WM_ENDSESSION` with `wparam == FALSE` cancels shutdown cleanly and restores normal state. `WM_ENDSESSION` with `wparam != 0` releases any window borrow before touching window state, runs the bounded durable flush and orderly teardown **to completion before `WM_ENDSESSION` returns** on standard logoff/shutdown (keeping the window with a block reason while flushing so Windows does not terminate a windowless process early), and exits the message loop cleanly on `ENDSESSION_CLOSEAPP` for Restart Manager.
@@ -2740,11 +2746,14 @@ dismissal against the picker window itself.
     above the 16 ms target even before display refresh.
 
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
-    after each blank line outside fenced code. As in the
-    [block parser](../markdown/src/block.rs), a line containing only
-    Unicode whitespace is blank. Check the same rule when an edit
-    adds or removes a break inside a group. Record the parser's fence
-    lines and the code lines between them, including blank lines.
+    after a closing fence or a blank line outside fenced code.
+    The [block parser](../markdown/src/block.rs) treats a line of
+    Unicode whitespace as blank. Use the same test when an edit adds
+    or removes a break inside a group. Reparse a changed closing fence
+    from the preceding restart, even when the replacement is blank.
+    The opening fence can now put all following lines in code.
+    Record both fences and every code line between them, including
+    blank lines.
     Each fence ends a group. Each code line has a single style and
     needs no inline parse. On a replacement entirely inside
     code, check the resulting lines for a possible closing fence.
@@ -2786,7 +2795,7 @@ dismissal against the picker window itself.
     Neither starts a heading.
   - Recheck a single edited group and shift the remaining breaks if its
     boundaries still hold and it has at most 64 lines. Otherwise start at
-    the preceding blank line and continue until the new breaks
+    the preceding restart and continue until the new breaks
     agree with the old suffix or the file ends. An unmatched marker can
     require parsing a whole block. A fence can affect the rest of the file.
   - [Compare local emphasis](../host/windows/editor/tests/markdown.rs)
@@ -2835,6 +2844,16 @@ dismissal against the picker window itself.
     Editing between indented blank lines with the same method gave
     16.97 and 0.71 ms before and after recognizing whitespace. These
     measurements exclude input delivery and display refresh.
+  - In 1 MiB with 4,064 fenced examples followed by a 128-line outline,
+    edit a word between examples. Each example has one introductory
+    line, an opening fence, one code line and a closing fence. Require
+    two lines of context at the edit, eight in the middle of the outline
+    and one rebuilt layout. Use the same paired timing and pixel checks.
+    Compare styles to a full parse after deleting, shortening, replacing
+    and restoring a closing fence. While a long paragraph is still
+    waiting for layout, finish the closing fence above it. Compare the
+    first paint, caret, selection and visible ranges with a fresh layout
+    after the edit, Undo and Redo at 96, 120, 144 and 192 DPI.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.

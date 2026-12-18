@@ -8,6 +8,17 @@ fn paged_sample() -> Plan {
     p
 }
 
+#[cfg(not(exact_core_no_std))]
+#[test]
+fn a_worker_can_share_a_paged_plan_across_a_panic_boundary() {
+    let plan = std::sync::Arc::new(paged_sample());
+    let worker = plan.clone();
+    let range = plan.actions[0].body;
+    let first = std::panic::catch_unwind(move || worker.code_at(range)[0]).unwrap();
+    assert_eq!(first, plan.code_at(range)[0]);
+    assert!(!plan.is_code_materialized());
+}
+
 #[test]
 fn editing_a_paged_clone_detaches_its_bytecode() {
     let original = paged_sample();

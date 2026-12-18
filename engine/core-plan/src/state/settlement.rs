@@ -355,7 +355,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     return Err(CoreFault::TypeMismatch);
                 }
                 let slot = cell(&self.plan, index, ResourcePart::Value);
-                stage(&mut candidate, turn, &mut affected, slot, value)?;
+                let next = state.resource_write(index, value);
+                stage(&mut candidate, turn, &mut affected, slot, next)?;
             }
             for (id, value) in final_writes {
                 if self.plan.slot(id).owner.is_none() {

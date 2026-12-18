@@ -2,6 +2,8 @@
 use super::{CodeSlice, CACHE_SLOTS, MIN_MATCH, PAGE_SHIFT, PAGE_SIZE};
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
+#[cfg(not(exact_core_no_std))]
+use core::panic::RefUnwindSafe;
 
 #[cfg(not(exact_core_no_std))]
 pub(super) type SharedPage = alloc::sync::Arc<Box<[u8]>>;
@@ -9,7 +11,7 @@ pub(super) type SharedPage = alloc::sync::Arc<Box<[u8]>>;
 pub(super) type SharedPage = alloc::rc::Rc<Box<[u8]>>;
 
 #[cfg(not(exact_core_no_std))]
-pub(super) type SharedPaged = alloc::sync::Arc<dyn Pages + Send + Sync>;
+pub(super) type SharedPaged = alloc::sync::Arc<dyn Pages + Send + Sync + RefUnwindSafe>;
 #[cfg(exact_core_no_std)]
 pub(super) type SharedPaged = alloc::rc::Rc<dyn Pages>;
 

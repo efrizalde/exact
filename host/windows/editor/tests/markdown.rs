@@ -189,7 +189,7 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
         ("`line\nline` ", true),
         ("` unfinished", false),
         ("```rust\n", true),
-        ("~~~rust\r\n**raw**\r\n  ~~~\r\n", false),
+        ("~~~rust\r\n**raw**\r\n  ~~~\r\n", true),
         ("[unfinished", false),
         ("[one [two](b)](a)", true),
         ("[text](url", false),
@@ -476,5 +476,32 @@ fn seeded_inline_delimiters_leave_the_next_markdown_section_independent() {
         }
         check_styles(&doc, &source, text);
         previous = text;
+    }
+}
+
+#[test]
+fn seeded_closing_fence_restores_independent_markdown_sections() {
+    let section = "## Today\r\n*unfinished 🦊\r\n";
+    for fence in ["~~~", "   ````"] {
+        let prefix = format!("{fence}rust\r\n*code*\r\n");
+        let start = prefix.len();
+        let mut source = format!("{prefix}{fence}\r\n{}", section.repeat(80));
+        let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+        let old = doc.markdown().unwrap();
+        let mut previous = fence;
+        for closer in [fence, "   ", fence, "~~", fence, "   ```", fence, "", fence] {
+            doc.replace(start..start + previous.len(), closer).unwrap();
+            source.replace_range(start..start + previous.len(), closer);
+            let mut view = doc.markdown().unwrap();
+            if closer == fence {
+                assert_eq!(view.context(84), 83..85);
+                assert!(view.line(83).iter().any(|s| s.bold));
+            } else {
+                assert_eq!(view.line(83)[0].rgba, 0x126553ff);
+            }
+            previous = closer;
+            check_styles(&doc, &source, closer);
+        }
+        assert_eq!(old.context(84), 83..85);
     }
 }

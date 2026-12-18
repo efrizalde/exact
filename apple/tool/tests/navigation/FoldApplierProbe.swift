@@ -600,7 +600,10 @@ struct FoldApplierProbeMain {
     list.snapshot = Snapshot()
     let rows = Array(UInt32(100)..<614)
     // Insets can translate direct children without changing their content.
-    func flatRows(_ top: Float, _ rev: UInt64, edited: Bool = false, clearLabel: Bool = false) {
+    func flatRows(
+      _ top: Float, _ rev: UInt64, left: Float = 0, edited: Bool = false, clearLabel: Bool = false,
+      narrow: Bool = false
+    ) {
       let change = SceneRevision()
       change.header = ExactSceneHeader(revision: rev, whole: rev == 3 ? 1 : 0, roots: 1)
       change.children = [2] + rows
@@ -615,7 +618,8 @@ struct FoldApplierProbeMain {
           ExactSceneNode(
             node: id,
             kind: index.isMultiple(of: 2) ? SceneKind.box.rawValue : SceneKind.text.rawValue,
-            y: top + Float(index * 44), width: 390, height: edited && index == 0 ? 48 : 44))
+            x: left, y: top + Float(index * 44), width: narrow && id == 101 ? 222 : 306,
+            height: edited && index == 0 ? 48 : 44))
       }
       if edited {
         change.labels[101] = "Selected landmark"
@@ -644,14 +648,32 @@ struct FoldApplierProbeMain {
     check(list.hitTest(hit, with: nil) === list.views[100], "flat row missed moved hit")
     check(port.contentSize.height == 98 + CGFloat(rows.count * 44), "stale document extent")
     check(list.updates.isEmpty, "translation reconfigured \(list.updates.count) direct rows")
-    flatRows(106, 5, edited: true)
+    // The side band can switch edges without changing the usable width.
+    flatRows(98, 5, left: 84)
+    let inside = port.convert(CGPoint(x: 88, y: 102), to: list)
+    check(list.hitTest(hit, with: nil) !== list.views[100], "old side still hit the row")
+    check(list.hitTest(inside, with: nil) === list.views[100], "shifted row missed the hit")
+    check(
+      label.convert(CGPoint.zero, to: list).x == original.x + 84,
+      "plain label missed the side change")
+    check(
+      list.views[103] === styled && styled.frame.minX == 84, "styled label missed the side change")
+    check(list.updates.isEmpty, "side change reconfigured \(list.updates.count) direct rows")
+    port.contentOffset.y = 220
+    flatRows(90, 6)
+    check(port.contentOffset.y == 220, "diagonal move changed the reading position")
+    check(
+      list.views[rows.last!]!.frame.origin == CGPoint(x: 0, y: 90 + (rows.count - 1) * 44),
+      "last label missed the diagonal move")
+    check(list.updates.isEmpty, "diagonal move reconfigured \(list.updates.count) direct rows")
+    flatRows(106, 7, left: 84, edited: true)
     check(list.updates == [100, 101, 103], "size, presentation and glyph changes must update")
     check(list.views[100]?.bounds.height == 48, "row resize lost")
     check(list.views[103] is GlyphLabel, "glyph data did not replace the styled label")
-    flatRows(98, 6)
+    flatRows(98, 8)
     check(list.updates == [100, 103], "resized box and specialized glyph view must update")
     check(label.accessibilityLabel == "Selected landmark", "label override lost while moving")
-    flatRows(106, 7, clearLabel: true)
+    flatRows(98, 9, left: 84, clearLabel: true)
     check(
       list.views[101] === label && label.isAccessibilityElement
         && label.text == "Row 101" && label.accessibilityLabel == label.text,
@@ -659,6 +681,9 @@ struct FoldApplierProbeMain {
     check(
       list.updates == [101, 103],
       "clearing one label reconfigured \(list.updates.count) direct rows")
+    flatRows(98, 10, narrow: true)
+    check(label.bounds.width == 222, "the narrower label kept its old width")
+    check(list.updates == [101, 103], "the narrower label needs a content update")
     print("DIRECT_ROWS_PASSED")
   }
 }

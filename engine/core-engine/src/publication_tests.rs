@@ -2,7 +2,7 @@ use super::Staged;
 
 impl Staged {
     /// Seed: leave out the last changed side row, from the revision and the projection.
-    pub(super) fn drop_last_row(&mut self) {
+    pub(crate) fn drop_last_row(&mut self) {
         struct Last<'a>(&'a mut exact_scene::Sides, bool);
         impl exact_scene::Visit for Last<'_> {
             fn side<R: exact_scene::Side>(&mut self) {

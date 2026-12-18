@@ -193,6 +193,12 @@ where
         self.deliver_reply_unlanded(capability, reply)
     }
 
+    pub fn visit_baked(&mut self, adopt: impl FnMut(&str, &[Value], &Value)) {
+        if let Some(session) = &mut self.session {
+            session.visit_baked(adopt);
+        }
+    }
+
     /// Return the canonical asked arguments held for root resource `name`, if any.
     pub fn resource_args_by_name(&self, name: &str) -> Option<&[Value]> {
         self.session.as_ref()?.resource_asked_by_name(name)

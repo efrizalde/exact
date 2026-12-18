@@ -72,10 +72,11 @@ impl $($generic)* Solids<$mode> {
 
     /// Enables GPU growth tracks, wind sway, animated surface FX, dithered opacity,
     /// world-space grid, clearcoat, Fresnel rim, linear fog, and dusk horizon glow.
+    #[inline]
     pub fn effects(&mut self) {
         self.unregistered("effects", 0);
         self.effects
-            .get_or_insert_with(|| (crate::effects::Effects::default(), &crate::effects::HOOKS));
+            .get_or_insert_with(|| (crate::effects::Effects::new(), &crate::effects::HOOKS));
     }
 
     /// Suppresses the far-plane procedural sky draw while keeping [`Environment`]
@@ -106,27 +107,29 @@ impl $($generic)* Solids<$mode> {
 
     /// Enables backlit foliage subsurface translucency ([`crate::ModelLook::translucency`]),
     /// automatically enabling [`Self::effects`] if not already enabled.
+    #[inline]
     pub fn translucency(&mut self) {
         self.unregistered("translucency", 0);
         self.effects
-            .get_or_insert_with(|| (crate::effects::Effects::default(), &crate::effects::HOOKS))
+            .get_or_insert_with(|| (crate::effects::Effects::new(), &crate::effects::HOOKS))
             .0
             .enable_translucency();
     }
 
     /// Controls whether [`Self::effects`] emits per-fragment Bayer dither `discard`
-    /// inside opaque lit fragment shaders (default `true`).
+    /// in lit colour and camera depth (default `true`). Shadow casting is independent.
     ///
     /// Disabling dither discard (`false`) omits `discard` from `lit_shade`, allowing
     /// tile-based GPUs (such as Apple Silicon TBDR) to retain hardware Hidden Surface
     /// Removal (HSR) and early-Z rejection on opaque pipelines while keeping wind sway,
     /// surface FX, clearcoat, rim lighting, translucency, and linear fog.
+    #[inline]
     pub fn dither_discard(&mut self, enabled: bool) {
         self.unregistered("dither_discard", 0);
         self.effects
             .get_or_insert_with(|| (crate::effects::Effects::default(), &crate::effects::HOOKS))
             .0
-            .set_dither_discard(enabled);
+            .dither = enabled.then_some(&crate::effects::DITHER);
     }
 
     /// Enables image-based lighting from an HDRI [`crate::EnvironmentMap`].

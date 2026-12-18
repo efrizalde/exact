@@ -223,7 +223,7 @@ struct Resource {
     pub ty: TypesId,
     pub context: usize,
     pub placeholder: Value,
-    baked: Option<(Vec<Value>, Value)>,
+    baked: Option<Baked>,
     args: Vec<Vec<Step>>,
     gate: Option<Vec<Step>>,
     /// A component-owned resource's second gate entry: whether its instance
@@ -235,6 +235,12 @@ struct Resource {
     pub binding: usize,
     fetch: Option<(FetchesRow, FetchLink)>,
 }
+struct Baked {
+    args: Vec<Value>,
+    bytes: exact_plan::Bytes,
+    ready: core::cell::Cell<bool>,
+}
+
 #[derive(Clone, Default)]
 struct Asked {
     asked: Option<Vec<Value>>,
@@ -333,12 +339,12 @@ impl Resource {
             return Ok(None);
         }
         if !force && held.asked.is_none() {
-            if let Some((baked_args, baked_val)) = &self.baked {
-                if baked_args == &args {
-                    return Ok(Some(Question::Baked {
-                        args,
-                        value: baked_val.clone(),
-                    }));
+            if let Some(baked) = self.baked.as_ref().filter(|b| b.args == args) {
+                if let Some(value) = Value::from_bytes(plan.bytes(baked.bytes))
+                    .ok()
+                    .filter(|v| v.conforms(plan, self.ty))
+                {
+                    return Ok(Some(Question::Baked { args, value }));
                 }
             }
         }
@@ -868,6 +874,9 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
             } else if let Question::Baked { args, .. } = &question {
                 row.held.answered = Some(args.clone());
             }
+            if let Some(baked) = &row.baked {
+                baked.ready.set(matches!(question, Question::Baked { .. }));
+            }
             #[cfg(not(exact_core_no_std))]
             {
                 row.held.failure = match &question {
@@ -1178,16 +1187,14 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
         .filter(|value| value.conforms(plan, row.ty))
         .ok_or_else(|| format!("declare a stand-in of the resource's type for {name}"))?;
         let baked = if !sampled && row.initial.len != 0 && row.initial_args.len != 0 {
-            let val = Value::from_bytes(plan.bytes(row.initial))
-                .ok()
-                .filter(|v| v.conforms(plan, row.ty));
-            let args = match Value::from_bytes(plan.bytes(row.initial_args)).ok() {
-                Some(Value::List(items)) if items.len() == row.args.len as usize => {
-                    Some(items.to_vec())
-                }
+            match Value::from_bytes(plan.bytes(row.initial_args)) {
+                Ok(Value::List(items)) if items.len() == row.args.len as usize => Some(Baked {
+                    args: items.to_vec(),
+                    bytes: row.initial,
+                    ready: Default::default(),
+                }),
                 _ => None,
-            };
-            val.zip(args).map(|(v, a)| (a, v))
+            }
         } else {
             None
         };

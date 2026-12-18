@@ -93,6 +93,7 @@ struct State {
     #[cfg(test)]
     evaluations: usize,
     data: Option<Box<dyn exact_core_data::Book>>,
+    baked: BTreeMap<usize, data::Baked>,
     order_members: bool,
     schedule: bool,
     mutation_start: usize,
@@ -588,39 +589,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         })
     }
 
-    /// Sample live time for a multi-argument event delivery (`LLP 1215.003` D3).
-    pub fn dispatch_at_args(
-        &mut self,
-        target: SlotId,
-        kind: EventKind,
-        extra_args: &[Value],
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, kind, None)?;
-            if !crate::code::optional_record(kind)
-                || args.len() < s.plan.action(action).params.len as usize
-            {
-                args.extend_from_slice(extra_args);
-            }
-            #[cfg(exact_host_appkit)]
-            let before = s.commands().len();
-            let changed = s.invoke(action, &args, context, |_, _| Ok(()))?;
-            #[cfg(exact_host_appkit)]
-            if kind == EventKind::Wheel {
-                // AppKit applied the veto at hit testing. Only this turn's veto is spent.
-                s.state
-                    .as_mut()
-                    .unwrap()
-                    .commands
-                    .extract_if(before.., |(name, _)| name == "preventDefault")
-                    .for_each(drop);
-            }
-            Ok(changed)
-        })
-    }
-
     /// Dispatches a control `input`/`change` event, appending the typed scalar payload after
     /// bound arguments and appending an optional trailing `InputEvent` record strictly when the
     /// handler action's declared parameter count expects it (`LLP 1258.001` D1).
@@ -1068,6 +1036,10 @@ fn install<const DATA: bool, const SELECT: u32>(
         }
         state.commands.push((name, args));
     }
+    if DATA && !state.baked.is_empty() {
+        let changes = &prepared.candidate.changes;
+        state.baked.retain(|_, b| !changes.contains_key(&b.cell));
+    }
     prepared.candidate.install(&mut state.graph);
     if const { SELECT & crate::TIMERS != 0 } && !timer_updates.is_empty() {
         timers::apply(&mut state.timers, timer_updates);
@@ -1403,16 +1375,18 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         if !DATA {
             return Err(Trap::Malformed { pc });
         }
-        let plan = self.state.data.as_ref().ok_or(Trap::Malformed { pc })?;
-        let cell =
-            u32::try_from(plan.cell(i as usize, part)).map_err(|_| Trap::Malformed { pc })?;
+        let data = self.state.data.as_ref().ok_or(Trap::Malformed { pc })?;
+        let i = i as usize;
+        let cell = u32::try_from(data.cell(i, part)).map_err(|_| Trap::Malformed { pc })?;
         let value = self.slot(SlotsId(cell), pc)?;
         if matches!(part, exact_core_eval::ResourcePart::Value) {
-            if let Some(items) = plan.aggregate(
-                i as usize,
-                self.questions.and_then(|q| q.get(&(i as usize))),
-            ) {
+            if let Some(items) = data.aggregate(i, self.questions.and_then(|q| q.get(&i))) {
                 return Ok(items.clone());
+            }
+            if let Value::Unit = value {
+                if let Some(baked) = self.state.baked.get(&i) {
+                    return Ok(baked.read(self.state, i, true).clone());
+                }
             }
         }
         Ok(value)

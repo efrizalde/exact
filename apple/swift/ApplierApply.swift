@@ -117,8 +117,8 @@ extension SessionView {
       let oldKids = snapshot.children(n.node)
       #if SCROLL || NOTES
         // A moving inset can translate direct rows without changing their content.
-        if !whole, !shape, let old, old.y != n.y,
-          (old.x, old.width, old.height) == (n.x, n.width, n.height),
+        if !whole, !shape, let old, old.x != n.x || old.y != n.y,
+          old.width == n.width, old.height == n.height,
           n.children_count == 0, oldKids.isEmpty,
           let view = views[n.node], view.superview is UIScrollView,
           (n.kind == SceneKind.text.rawValue && isScrollLabel(type(of: view)))
@@ -774,7 +774,7 @@ extension SessionView {
         for scroll in shortened { revealResizedEditor(scroll, in: self) }
       #endif
     #endif
-    writes.apply(to: views)
+    writes.apply(to: self)
     #if VIEWPORT
       applyViewportFit(cover: cover, revision: revision)
     #endif
