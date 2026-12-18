@@ -78,8 +78,11 @@ const dev = async (game, args, seams) => {
   return runDev(game, args, seams);
 };
 // A reader that closes early (a pager, `head`) ends the print.
+export const stripPublishedBanner = text =>
+  text.replace(/^(?:<!--\s*Published on exact\.expo\.dev\b[^\r\n]*?-->[ \t]*(?:\r?\n)+)+/, '');
+
 const guide = game => {
-  const bytes = readFileSync(join(game.engine, 'game/GUIDE.md'));
+  const bytes = Buffer.from(stripPublishedBanner(readFileSync(join(game.engine, 'game/GUIDE.md'), 'utf8')), 'utf8');
   try { for (let at = 0; at < bytes.length;) at += writeSync(1, bytes, at); } catch (error) { if (error.code !== 'EPIPE') throw error; }
 };
 

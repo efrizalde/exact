@@ -1,12 +1,13 @@
 use super::*;
 
 #[test]
-fn reload_restores_only_committed_settings_in_the_same_test() {
+fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(
         dir.0.join("app.contract"),
         r#"component App:
   state draft = "" persist
+  state tags: string[1] = [] persist
   state initial = draft
   state edits = 0
   action edit(value: string):
@@ -16,7 +17,15 @@ fn reload_restores_only_committed_settings_in_the_same_test() {
     column testId="root":
       input value=draft input=edit aria-label="Note" testId="note"
 
+test "previous account":
+  stored draft "old note"
+  stored tags ["work"]
+  expect state initial == "old note"
+  expect state tags == ["work"]
 test "restore before initialization":
+  stored draft "unfinished"
+  expect state initial == "unfinished"
+  expect state tags == []
   type "note" "tea"
   expect state edits == 1
   resize 320x500
@@ -28,13 +37,60 @@ test "restore before initialization":
   reload
   expect state draft == "coffee"
 test "fresh install":
+  expect state draft == ""
   reload
   expect state draft == ""
 "#,
     )
     .unwrap();
     let out = exact_test(&dir.0, "app.contract");
-    assert_eq!(out.text, "2 tests, 0 failed", "{:?}", out.findings);
+    assert_eq!(out.text, "3 tests, 0 failed", "{:?}", out.findings);
+}
+
+#[test]
+fn seeded_invalid_settings_fail_before_open_instead_of_taking_the_default() {
+    let dir = Dir::fresh().unwrap();
+    let limit = exact_plan_observe::PERSIST_LIMIT;
+    let full = "ø".repeat((limit - 2) / 2);
+    let source = format!(
+        r#"component App:
+  state draft = "" persist
+  state tags: string[1] = [] persist
+  state edits = 0
+  view:
+    text draft
+
+test "unknown":
+  stored typo "hello"
+test "transient":
+  stored edits 1
+test "wrong type":
+  stored draft false
+test "too many":
+  stored tags ["a", "b"]
+test "one byte over":
+  stored draft "{full}x"
+test "at the limit":
+  stored draft "{full}"
+  expect state draft == "{full}"
+"#
+    );
+    std::fs::write(dir.0.join("app.contract"), source).unwrap();
+    let out = exact_test(&dir.0, "app.contract");
+    assert_eq!(out.text, "6 tests, 5 failed", "{:?}", out.findings);
+    let rows = failures(&out);
+    let bound = format!("{limit} bytes");
+    for (i, reason) in ["persist", "persist", "string", "maximum 1", &bound]
+        .iter()
+        .enumerate()
+    {
+        let error = &rows[i].1[0];
+        assert!(
+            error.contains("stored") && error.contains(reason),
+            "{error}"
+        );
+        assert!(out.result["tests"][i]["checkpoint"].is_null());
+    }
 }
 
 pub(super) fn single_test_reload(app: &Path, items: &str, build: crate::cli::AppBuilder) {
@@ -103,7 +159,7 @@ test "unconfigured":
 }
 
 #[test]
-fn seeded_collection_launch_checks_the_clock_before_opening_the_app() {
+fn seeded_collection_launch_checks_the_clock_and_refuses_stored_settings() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(
         dir.0.join("app.json"),
@@ -117,6 +173,7 @@ collection notes: Note key id origin:
   order (id)
 type Clock = { epochAtZero: number, utcOffset: number, timeZone: string }
 component App:
+  state draft = "" persist
   resource wall = exactTime() as shape Clock
   view:
     column:
@@ -137,13 +194,20 @@ test "fixed offset":
   epoch "1970-01-01T01:00:01+01:00"
   time-zone "Asia/Tokyo"
   expect text "clock" == "1000 540 Asia/Tokyo"
+test "collection setting":
+  stored draft "old note"
 "#,
     )
     .unwrap();
     let out = exact_test(&dir.0, "app.test.contract");
-    assert_eq!(out.text, "3 tests, 2 failed", "{:?}", out.findings);
+    assert_eq!(out.text, "4 tests, 3 failed", "{:?}", out.findings);
     let rows = failures(&out);
     assert!(rows[0].1[0].contains("unknown time zone"));
     assert!(rows[1].1[0].contains("invalid test epoch"));
     assert!(rows[2].1.is_empty());
+    let error = &rows[3].1[0];
+    assert!(
+        error.contains("stored") && error.contains("collection"),
+        "{error}"
+    );
 }

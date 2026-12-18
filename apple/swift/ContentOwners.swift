@@ -84,11 +84,7 @@ extension SessionView {
     guard bounds.width > 0, bounds.height > 0, rect.width > 0, rect.height > 0 else { return }
     guard let controller = content.next as? UIViewController, controller.viewIfLoaded === content
     else { return }
-    // UIKit can supply sheet configuration before anything is presented.
-    let nav = controller.navigationController
-    let sheet =
-      nav?.presentingViewController?.presentedViewController === nav
-      && nav?.presentationController is UISheetPresentationController
+    let sheet = controller.inPresentedSheet
     let cover = self.viewportCover
     let safe =
       cover || rect == bounds

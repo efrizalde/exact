@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Replay and rollback
 
 This page describes `exact-game-replay` for hosts and engine work: how a

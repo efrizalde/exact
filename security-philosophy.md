@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Security philosophy
 
 Exact compiles declarative UI (Contract) and typed application logic into a shared Rust engine, a retained scene applied by native platform hosts, and minimal compiled DOM output on the web.

@@ -148,7 +148,7 @@ where
         from.active() && !dev.is_some_and(|dev| from.closed(dev))
     }
 
-    fn visible_mount(&self, id: SlotId) -> Option<u32> {
+    pub(super) fn visible_mount(&self, id: SlotId) -> Option<u32> {
         let session = self.session.as_ref()?;
         let reader = session.reader();
         let shown = crate::wake::Shown::new(session.open_modals().unwrap_or(&[]));

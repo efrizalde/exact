@@ -13,12 +13,11 @@ function attachPointer(node,type,run){
     pointerHandlers.set(node,handlers);
   }
   handlers[type]=run;
-  const complete=handlers.pointerdown&&handlers.pointermove&&handlers.pointerup;
   node.addEventListener(type,e=>{
     if(!e.isPrimary||node._retired)return;
     const id=e.pointerId,drag=activePointer;
     if(drag&&(drag.node!==node||drag.id!==id))return;
-    if(!(handlers.pointerdown&&handlers.pointermove&&handlers.pointerup))return run(e);
+    if(!handlers.paired)return run(e);
     if(type==='pointerdown'){
       if(drag||e.button!==0)return;
       handlers.suppress=null;
@@ -30,7 +29,8 @@ function attachPointer(node,type,run){
     }else if(type==='pointerup')return;
     run(e);
   });
-  if(!complete)return;
+  if(handlers.paired||!handlers.pointerdown||!handlers.pointerup)return;
+  handlers.paired=true;
   const cancel=e=>{
     if(activePointer?.node!==node||activePointer.id!==e.pointerId)return;
     handlers.suppress=e.pointerId;

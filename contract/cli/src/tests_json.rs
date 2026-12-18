@@ -239,6 +239,12 @@ fn step_json(step: &Step, s: &mut String) {
                 "{{\"op\":\"size\",\"width\":{width},\"height\":{height}"
             ));
         }
+        Step::Stored { name, value, .. } => {
+            s.push_str("{\"op\":\"stored\",\"name\":");
+            q(name, s);
+            s.push_str(",\"value\":");
+            s.push_str(value);
+        }
         Step::Epoch { value, .. } => {
             s.push_str("{\"op\":\"epoch\",\"value\":");
             q(value, s);

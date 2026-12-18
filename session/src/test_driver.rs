@@ -1,12 +1,14 @@
 //! Run an authored hostless test against an isolated session.
 use crate::api::{Answer, Op};
 use crate::client::Client;
+use crate::startup::AppPlan;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, Reply, TestClock, Verdict};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
+use exact_plan_observe::{decode, encode, PERSIST_LIMIT};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -168,13 +170,13 @@ impl exact_core_plan::RootSettings for Settings {
     fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
         let row = plan.slot(id);
         let values = self.0.lock().unwrap();
-        exact_plan_observe::decode(plan, row.ty, values.get(plan.str(row.name))?.as_bytes())
+        decode(plan, row.ty, values.get(plan.str(row.name))?.as_bytes())
     }
 
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value) {
         let mut text = String::new();
-        exact_plan_observe::encode(value, &mut text);
-        if text.len() <= exact_plan_observe::PERSIST_LIMIT {
+        encode(value, &mut text);
+        if text.len() <= PERSIST_LIMIT {
             let name = plan.str(plan.slot(id).name).to_owned();
             self.0.lock().unwrap().insert(name, text);
         }
@@ -188,14 +190,43 @@ pub(super) struct Case {
     pub(super) clock: Option<(WallTime, String)>,
 }
 
-fn launch_time(test: &TestDecl) -> Result<Option<(WallTime, String)>, String> {
+impl Case {
+    pub(super) fn prepare(mut self, app: &AppPlan, launch: &[Step]) -> Result<Self, String> {
+        for step in launch {
+            let Step::Stored { name, value, span } = step else {
+                continue;
+            };
+            let at = format!("{span}: stored {name}");
+            let AppPlan::Ordinary(plan, _) = app else {
+                return Err(format!("{at} is unsupported for collection apps"));
+            };
+            let row = plan
+                .slots
+                .iter()
+                .find(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
+                .ok_or_else(|| format!("{at} needs a root state declared with `persist`"))?;
+            if value.len() > PERSIST_LIMIT {
+                return Err(format!("{at} exceeds {PERSIST_LIMIT} bytes"));
+            }
+            let Some(decoded) = decode(plan, row.ty, value.as_bytes()) else {
+                let ty = plan.str(plan.type_(row.ty).name);
+                return Err(format!("{at} needs a value of type {ty}"));
+            };
+            if !decoded.conforms(plan, row.ty) {
+                let why = exact_plan::mismatch(plan, &decoded, row.ty);
+                return Err(format!("{at}: {why}"));
+            }
+            let store = self.settings.get_or_insert_default();
+            store.0.lock().unwrap().insert(name.clone(), value.clone());
+        }
+        Ok(self)
+    }
+}
+
+fn launch_time(launch: &[Step]) -> Result<Option<(WallTime, String)>, String> {
     use chrono::{DateTime, NaiveDate, NaiveTime, Offset, Utc};
     let (mut epoch, mut zone) = (None, None);
-    for step in test
-        .steps
-        .iter()
-        .take_while(|s| contract_syntax::is_launch(s))
-    {
+    for step in launch {
         match step {
             Step::Epoch { value, .. } => epoch = Some(value.as_str()),
             Step::TimeZone { zone: name, .. } => zone = Some(name.as_str()),
@@ -241,11 +272,12 @@ pub(crate) fn run_case<T>(
     suite: Option<&crate::startup::SuitePlan>,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
+    let lines @ (initial, _) = Step::split_launch(&test.steps);
     let dir = Dir::fresh()?;
     let case = Case {
         faults: Faults::default(),
         settings: reloads(test).then(Arc::default),
-        clock: launch_time(test)?,
+        clock: launch_time(initial)?,
     };
     case.faults.lock().watch_failures = test.steps.iter().any(|step| {
         matches!(
@@ -261,17 +293,14 @@ pub(crate) fn run_case<T>(
         Ok(())
     };
     let mut handle = None;
-    let mut launch = || {
+    let mut launch = |setup: &[Step]| {
         if let Some(previous) = handle.take() {
             close(previous)?;
         }
-        let started = crate::start_chosen(
-            &dir.0,
-            app,
-            (Hosts::default(), suite, Some(case.clone()), None, mode),
-            carrying.clone(),
-            crate::app_calls,
-        )?;
+        let opening = Some((case.clone(), setup));
+        let options = (Hosts::default(), suite, opening, None, mode);
+        let started =
+            crate::start_chosen(&dir.0, app, options, carrying.clone(), crate::app_calls)?;
         let Started::New(session) = started else {
             return Err("a session already answered at a fresh test directory".into());
         };
@@ -286,10 +315,11 @@ pub(crate) fn run_case<T>(
             }
         }
     };
-    let mut client = launch()?;
+    let mut client = launch(initial)?;
     let faults = &case.faults;
     let mut assertions = Vec::new();
-    let steps = run_lines(&mut client, test, faults, app, &mut assertions, launch);
+    let restart = || launch(&[]);
+    let steps = run_lines(&mut client, lines, faults, app, &mut assertions, restart);
     let Some(handle) = handle else {
         return Err(steps.expect_err("only a failed reload leaves no live session"));
     };
@@ -405,24 +435,21 @@ fn format_requests(issued: &[(String, String, Vec<u8>)]) -> String {
 
 fn run_lines(
     client: &mut Client,
-    test: &TestDecl,
+    (launch, steps): (&[Step], &[Step]),
     faults: &Faults,
     app: &Path,
     assertions: &mut Vec<String>,
     mut restart: impl FnMut() -> Result<Client, String>,
 ) -> Result<(), String> {
-    let (launch, steps) = test.steps.split_at(
-        test.steps
-            .iter()
-            .take_while(|step| contract_syntax::is_launch(step))
-            .count(),
-    );
     let mut location = "/";
     let mut viewport = None;
     for step in launch {
         match step {
             Step::At { location: at, .. } => location = at,
-            Step::BeforeData { .. } | Step::Epoch { .. } | Step::TimeZone { .. } => {}
+            Step::BeforeData { .. }
+            | Step::Stored { .. }
+            | Step::Epoch { .. }
+            | Step::TimeZone { .. } => {}
             Step::Size { width, height, .. } => viewport = Some((*width, *height)),
             _ if faults.lock().arm(step) => {}
             _ => {
@@ -685,6 +712,7 @@ fn run_lines(
                 let target = match step {
                     Step::Tap { target, .. }
                     | Step::TapRefusal { target, .. }
+                    | Step::Clipboard { target, .. }
                     | Step::Type { target, .. }
                     | Step::TypeRefusal { target, .. } => Some(target.as_str()),
                     _ => None,
@@ -775,6 +803,9 @@ fn resize(client: &Client, width: f64, height: f64) -> Result<(), String> {
 
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
+    let field = |target: &str| {
+        find(client, target)?.ok_or_else(|| format!("the Contract test found no field {target:?}"))
+    };
     let event = match step {
         Step::At { location, .. } => return open(client, location),
         Step::KeyboardHeight { points, .. } => Event::KeyboardHeight {
@@ -806,6 +837,12 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
                 Event::Press { node }
             }
         }
+        Step::Clipboard {
+            target, edit, text, ..
+        } if edit == "paste" => Event::Paste {
+            node: field(target)?,
+            text: text.clone(),
+        },
         Step::Type {
             target,
             text,
@@ -818,8 +855,7 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
             append,
             ..
         } => {
-            let node = find(client, target)?
-                .ok_or_else(|| format!("the Contract test found no field {target:?}"))?;
+            let node = field(target)?;
             let text = if *append {
                 let current = read_text(client, node, target)?;
                 format!("{current}{text}")

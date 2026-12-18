@@ -121,6 +121,9 @@ pub(super) fn start_chosen(
                 plan
             }
         };
+        let case = case
+            .map(|(case, lines)| case.prepare(&plan, lines))
+            .transpose()?;
         let module = suite.map(|s| s.module.clone()).unwrap_or_default();
         Ok(move |begun, ready| {
             start_process(
@@ -247,7 +250,7 @@ impl SuiteModule {
 type Chosen<'a> = (
     Hosts,
     Option<&'a SuitePlan>,
-    Option<test_driver::Case>,
+    Option<(test_driver::Case, &'a [contract_syntax::Step])>,
     Option<PathBuf>,
     CompileMode,
 );

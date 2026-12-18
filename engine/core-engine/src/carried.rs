@@ -1188,25 +1188,20 @@ pub(super) fn target_prop(properties: &exact_core::scene_delta::Properties) -> O
     }
 }
 
-pub(super) fn control_type_of<const DATA: bool, const SELECT: u32>(
-    plan: &exact_plan::Plan,
-    sites: &crate::publication::Sites<SELECT>,
-    session: &exact_core_plan::Session<DATA, SELECT>,
-    id: exact_core::SlotId,
-) -> Option<String> {
-    let row = session.reader().get(id)?;
-    if let Some(set) = row.properties.carried() {
-        if let Some(exact_core::scene_delta::columns::Value::Str(s)) =
-            set.get(exact_core_plan::vocab::PropId::Type as u16)
-        {
-            if let Ok(t) = s.try_string() {
-                return Some(t);
-            }
-        }
+pub(super) fn control_is(
+    properties: Option<&exact_core::scene_delta::Properties>,
+    fallback: Option<&str>,
+    kind: &str,
+) -> bool {
+    use exact_core::scene_delta::columns::Value;
+    let set = properties.and_then(|p| p.carried());
+    match set
+        .as_ref()
+        .and_then(|s| s.get(exact_core_plan::vocab::PropId::Type as u16))
+    {
+        Some(Value::Str(s)) => s.with_str(|value| value.eq_ignore_ascii_case(kind)),
+        _ => fallback.is_some_and(|value| value.eq_ignore_ascii_case(kind)),
     }
-    sites
-        .site(session.core(), id)
-        .and_then(|(_, site)| site.control(plan).map(str::to_owned))
 }
 
 #[cfg(not(exact_core_no_std))]

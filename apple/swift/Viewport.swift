@@ -701,12 +701,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           if shift.x == 0 && followsNative(old.content.left, content.left, padding.left) {
             shift.x = position.leading.x - before.left
           }
-          // When a list extends under a bar, UIKit can move its origin
-          // in the same pass that the document gains top padding.
-          let followTop =
-            shift.y == 0
-            ? followsNative(old.content.top, content.top, padding.top)
-            : scroll.contentInsetAdjustmentBehavior == .automatic
+          // UIKit can move the origin before a bar change switches adjustment
+          // off. Account for that move as padding enters or leaves the document.
+          let followTop = shift.y != 0 || followsNative(old.content.top, content.top, padding.top)
           if followTop {
             shift.y += position.leading.y - before.top
           }

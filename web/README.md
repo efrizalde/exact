@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Web emitter
 
 See the [website guide](AUTHORING.md) to build an app with the installed `exact` tool. Run the examples below through Cargo when working on this checkout. [Web emitter internals](INTERNALS.md) records how the emitter is built and checked.

@@ -294,7 +294,20 @@ fn thumbnail(shared: bool) {
     };
     let before = original();
     let other = other.as_ref().unwrap_or(&pattern);
+    // The first 48 pixels leave room for 48 more.
+    assert!(!image.thumbnail(other, &cr, (9, 6), [0., 0., 9., 6.]));
+    let mut smaller = ImageSurface::create(cairo::Format::ARgb32, 6, 8).unwrap();
+    let resized = cairo::Context::new(&smaller).unwrap();
+    assert!(image.thumbnail(other, &resized, (6, 8), [0., 0., 6., 8.]));
+    let second = other.preview.take().unwrap();
+    assert_eq!((second.width(), second.height()), (6, 8));
+    let pointer = second.to_raw_none();
+    other.preview.set(Some(second));
     assert!(!image.thumbnail(other, &cr, (7, 6), [0., 0., 7., 6.]));
+    resized.set_operator(cairo::Operator::Source);
+    assert!(image.thumbnail(other, &resized, (6, 8), [0., 0., 6., 8.]));
+    drop(resized);
+    assert_eq!(other.preview.take().unwrap().to_raw_none(), pointer);
     cr.set_operator(cairo::Operator::Source);
     assert!(image.thumbnail(other, &cr, size, full));
     assert_eq!(
@@ -303,13 +316,16 @@ fn thumbnail(shared: bool) {
     );
     drop(cr);
 
-    let mut direct = cairo::ImageSurface::create(cairo::Format::ARgb32, 8, 6).unwrap();
-    let cr = cairo::Context::new(&direct).unwrap();
-    cr.scale(8. / 48., 6. / 32.);
-    image.paint(&cr, &pattern).unwrap();
-    assert_eq!(original(), before);
-    drop(cr);
-    assert_eq!(&*actual.data().unwrap(), &*direct.data().unwrap());
+    for target in [&mut actual, &mut smaller] {
+        let (w, h) = (target.width(), target.height());
+        let mut direct = ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+        let cr = cairo::Context::new(&direct).unwrap();
+        cr.scale(f64::from(w) / 48., f64::from(h) / 32.);
+        image.paint(&cr, &pattern).unwrap();
+        assert_eq!(original(), before);
+        drop(cr);
+        assert_eq!(&*target.data().unwrap(), &*direct.data().unwrap());
+    }
 }
 
 #[test]
