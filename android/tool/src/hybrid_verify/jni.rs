@@ -1,20 +1,19 @@
 use super::{parse_nm_symbol_line, HashSet, Result};
+use exact_plan::Plan;
 
-pub(super) fn verify(
-    plan: &exact_plan::Plan,
-    calls: bool,
-    classes: &HashSet<String>,
-    symbols: &str,
-) -> Result<()> {
+pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &str) -> Result<()> {
     let settings = plan.root_settings_required();
     let wake = exact_core_plan::wakelock_required(plan);
+    let date = exact_core_plan::needs_date_picker(plan);
     for (name, required) in [
+        ("exact.android.ExactPickerHost", date),
+        ("exact.android.ExactPickerHostStubKt", false),
         ("exact.android.SettingsNative", settings),
         ("exact.android.LocalCalls", calls),
         ("exact.android.app.GeneratedLocalCalls", calls),
         ("exact.android.power.WakeNative", wake),
     ] {
-        if classes.contains(name) != required {
+        if dex.contains(name) != required {
             return Err(format!("DEX class {name} mismatch (required={required})"));
         }
     }

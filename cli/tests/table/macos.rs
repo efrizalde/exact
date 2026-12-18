@@ -7,15 +7,15 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
   action picked(next: string):
     hex = next
   view:
-    column role="navigation" aria-label="Steps":
+    column role="marquee" aria-label="Steps":
       input type="color" value=hex aria-label="Text color" change=picked
-      column role=(hex == "" ? "group" : "navigation"):
+      column role=(hex == "" ? "group" : "marquee"):
         text hex
 "##;
     let files: Files = &[("app.contract", source.as_bytes())];
     let (check, _) = run("exact check macos --strict", files);
     let keys = [
-        ("host.macos.unpresented-role.navigation", &[6, 8][..]),
+        ("host.macos.unpresented-role.marquee", &[6, 8][..]),
         ("host.macos.unpresented-field.color", &[7][..]),
     ];
     assert_eq!(check.exit_code, 1, "{check:?}");
@@ -37,7 +37,7 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
         }
         assert!(!scratch.0.join(".exact/build/macos").exists());
     }
-    let shown = source.replace("navigation", "group");
+    let shown = source.replace("marquee", "group");
     for ty in ["text", "email", "password"] {
         let app = shown.replace("type=\"color\"", &format!("type=\"{ty}\""));
         let (out, _) = run(

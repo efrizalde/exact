@@ -77,6 +77,7 @@ fn date_picker_round_trips_iso_days_without_feedback() {
     let binary = dir.path().join("date-test");
     assert!(Command::new("xcrun")
         .arg("swiftc")
+        .arg(exact_apple_tool::root().join("apple/scene/PickerValue.swift"))
         .arg(&source)
         .arg("-o")
         .arg(&binary)
@@ -84,9 +85,13 @@ fn date_picker_round_trips_iso_days_without_feedback() {
         .unwrap()
         .success());
     for zone in [
+        "Asia/Taipei",
         "America/Los_Angeles",
+        "America/Sao_Paulo",
+        "Asia/Kathmandu",
         "Pacific/Kiritimati",
         "Pacific/Pago_Pago",
+        "Pacific/Apia",
     ] {
         assert!(
             Command::new(&binary)

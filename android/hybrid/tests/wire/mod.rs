@@ -56,6 +56,7 @@ pub struct Node {
     pub label: String,
     pub test_id: String,
     pub placeholder: String,
+    pub picker: Option<(u8, i32, i32)>,
     pub field_hints: Option<exact_android::fields::DecodedFieldHints>,
 }
 
@@ -246,12 +247,17 @@ impl Mirror {
                 let _image = r.string();
                 node.placeholder = r.string();
                 let has_hints = r.u8();
+                node.picker = None;
                 node.field_hints = match has_hints {
                     0 => None,
                     1 => {
                         let packed = r.u32();
                         let color = r.u32();
                         Some(exact_android::fields::unpack_traits(packed, color))
+                    }
+                    2 => {
+                        node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
+                        None
                     }
                     other => panic!("unexpected field_hints tag {other}"),
                 };

@@ -12,14 +12,20 @@ use windows::Win32::{
 use windows_core::{implement, ComObject, IUnknown, Interface, Ref, Result, BOOL};
 use windows_numerics::Vector2;
 
+// Each decorated range owns its brush. Two equal glyphs can have different
+// colors, and selection can temporarily change a brush's current color.
 #[derive(PartialEq)]
-struct Run {
-    face: IDWriteFontFace,
-    origin: Vector2,
-    size: f32,
-    level: u32,
-    mode: DWRITE_MEASURING_MODE,
-    glyphs: Vec<(u16, f32, DWRITE_GLYPH_OFFSET)>,
+enum Run {
+    Strike(Common::D2D_RECT_F, Option<IUnknown>),
+    Glyph {
+        effect: Option<IUnknown>,
+        face: IDWriteFontFace,
+        origin: Vector2,
+        size: f32,
+        level: u32,
+        mode: DWRITE_MEASURING_MODE,
+        glyphs: Vec<(u16, f32, DWRITE_GLYPH_OFFSET)>,
+    },
 }
 
 // A sample lives only until both layouts have been compared.
@@ -29,9 +35,25 @@ struct Sample {
     glyphs: usize,
 }
 
+const MAX_RUNS: usize = 256;
+
 enum Output {
     Paint(ID2D1DeviceContext7, ID2D1SolidColorBrush, f32),
     Sample(RefCell<Sample>, f32),
+}
+
+impl Output {
+    // Translate the old baseline after DirectWrite snaps it.
+    fn baseline(&self, y: f32) -> f32 {
+        match self {
+            Self::Sample(_, shift) => y - shift,
+            Self::Paint(..) => y,
+        }
+    }
+}
+
+fn effect_brush(effect: Ref<IUnknown>) -> Result<Option<ID2D1SolidColorBrush>> {
+    effect.as_ref().map(|e| e.cast()).transpose()
 }
 
 #[implement(IDWriteTextRenderer)]
@@ -143,7 +165,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                 return Err(E_UNEXPECTED.into());
             }
             let run = run.as_ref().ok_or(E_INVALIDARG)?;
-            if run.isSideways.as_bool() || !effect.is_null() {
+            if run.isSideways.as_bool() {
                 return Err(E_UNEXPECTED.into());
             }
             let face: IDWriteFontFace2 = run.fontFace.as_ref().ok_or(E_UNEXPECTED)?.cast()?;
@@ -154,11 +176,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
             } else {
                 std::slice::from_raw_parts(run.glyphOffsets, run.glyphCount as usize)
             };
-            // Translate the old baseline after DirectWrite snaps it.
-            let y = match &self.output {
-                Output::Sample(_, shift) => y - shift,
-                Output::Paint(..) => y,
-            };
+            let y = self.output.baseline(y);
             let Some(rows) = bounds::vertical(y, self.height, run.fontEmSize, &metrics, offsets)
             else {
                 self.incomplete.set(false);
@@ -187,13 +205,14 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                     if !self.colored.get() && face.IsColorFont().as_bool() {
                         self.colored.set(true);
                     }
+                    let effect = effect_brush(effect)?;
                     // Only the glyphs and positions enter the paint call. The
                     // optional text description is absent on both passes.
                     target.DrawGlyphRunWithColorSupport(
                         origin,
                         run,
                         None,
-                        brush,
+                        effect.as_ref().unwrap_or(brush),
                         None,
                         0,
                         mode,
@@ -204,7 +223,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                     let mut data = data.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
                     let n = run.glyphCount as usize;
                     if n > 2048 - data.glyphs
-                        || data.runs.len() >= 256
+                        || data.runs.len() >= MAX_RUNS
                         || run.glyphIndices.is_null()
                         || run.glyphAdvances.is_null()
                     {
@@ -219,7 +238,8 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                             )
                         })
                         .collect();
-                    let saved = Run {
+                    let saved = Run::Glyph {
+                        effect: effect.as_ref().cloned(),
                         face: run.fontFace.as_ref().ok_or(E_UNEXPECTED)?.clone(),
                         origin,
                         size: run.fontEmSize,
@@ -258,13 +278,49 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
     fn DrawStrikethrough(
         &self,
         _: *const c_void,
-        _: f32,
-        _: f32,
-        _: *const DWRITE_STRIKETHROUGH,
-        _: Ref<IUnknown>,
+        x: f32,
+        y: f32,
+        strike: *const DWRITE_STRIKETHROUGH,
+        effect: Ref<IUnknown>,
     ) -> Result<()> {
-        self.incomplete.set(true);
-        Err(E_UNEXPECTED.into())
+        if self.incomplete.replace(true) {
+            return Err(E_UNEXPECTED.into());
+        }
+        let strike = unsafe { strike.as_ref() }.ok_or(E_INVALIDARG)?;
+        if strike.flowDirection != DWRITE_FLOW_DIRECTION_TOP_TO_BOTTOM {
+            return Err(E_UNEXPECTED.into());
+        }
+        // DirectWrite supplies the left edge even for right-to-left text.
+        let top = self.output.baseline(y) + strike.offset;
+        let rect = Common::D2D_RECT_F {
+            left: x,
+            right: x + strike.width,
+            top,
+            bottom: top + strike.thickness,
+        };
+        match &self.output {
+            Output::Paint(target, brush, _) => {
+                let effect = effect_brush(effect)?;
+                unsafe { target.FillRectangle(&rect, effect.as_ref().unwrap_or(brush)) };
+            }
+            Output::Sample(data, _) if rect.bottom >= -2. && rect.top <= self.height + 2. => {
+                let mut data = data.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
+                if data.runs.len() >= MAX_RUNS {
+                    return Err(E_UNEXPECTED.into());
+                }
+                let area = RECT {
+                    left: (x - 2.).floor() as i32,
+                    top: (rect.top - 2.).floor().max(0.) as i32,
+                    right: (rect.right + 2.).ceil() as i32,
+                    bottom: (rect.bottom + 2.).ceil().min(self.height) as i32,
+                };
+                data.runs
+                    .push((Run::Strike(rect, effect.as_ref().cloned()), area));
+            }
+            Output::Sample(..) => {}
+        }
+        self.incomplete.set(false);
+        Ok(())
     }
 
     fn DrawInlineObject(

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { brotliCompressSync, constants } from 'node:zlib';
@@ -209,8 +209,17 @@ test('release activation bounds total lexical span on both row counts and routed
   const readings = sizes.map(size => exposureReading(size, executableScript(pages.get(`/${size}/release/`))));
   readings.push(exposureReading('paint-navigate', executableScript(guardedPage('release'))));
   for (const fixture of ['turn', 'tabs', 'routes', 'turn-startup/slots']) {
-    const html = publish(join(import.meta.dir, '..', fixture), 'release', join(temp, `exposure-${fixture.replaceAll('/', '-')}`));
-    readings.push(exposureReading(fixture, executableScript(html)));
+    const out = join(temp, `exposure-${fixture.replaceAll('/', '-')}`);
+    const html = publish(join(import.meta.dir, '..', fixture), 'release', out);
+    const scripts = classicScripts(html);
+    expect(scripts).toHaveLength(1);
+    readings.push(exposureReading(fixture, scripts[0][2]));
+    if (fixture === 'tabs' || fixture === 'routes') {
+      const modules = readdirSync(join(out, 'regions')).filter(file => file.endsWith('.js'));
+      expect(modules.length).toBeGreaterThan(0);
+      for (const file of modules)
+        readings.push(exposureReading(`${fixture}/${file}`, readFileSync(join(out, 'regions', file), 'utf8')));
+    }
   }
   console.info('TURN_STARTUP_EXPOSURE=' + JSON.stringify(readings));
   expect(readings[0].fullSpan).toBe(readings[1].fullSpan);
@@ -240,7 +249,7 @@ test('nesting guarded routed activation under additional first calls exceeds the
 
 function guardedPage(mode) {
   const fixture = join(root, 'web/tests/fixtures/viewport');
-  const source = 'routes nav\n  home "/" render=build\n  away "/away" render=build\n' +
+  const source = 'routes nav:\n  home "/" render=build\n  away "/away" render=build\n' +
     readFileSync(join(fixture, 'paint-navigate.contract'), 'utf8');
   return variant('guarded', source, mode, fixture);
 }
@@ -361,42 +370,40 @@ const viewMarker = 'function j0(_,k,env){return';
 function captureApp(mode, label = 'First', showing = true) {
   const app = mkdtempSync(join(temp, 'capture-'));
   writeFileSync(join(app, 'app.json'), '{"name":"Captured row","app":{"id":"dev.exact.web.captured-row","name":"Captured row"}}');
-  writeFileSync(join(app, 'app.contract'), `shape Row
-  id: number
-  label: string
-component App
+  writeFileSync(join(app, 'app.contract'), `type Row = { id: number, label: string }
+component App:
   state label = ${JSON.stringify(label)}
   state showing = ${showing}
   state selected = ""
   state version = 0
   derive rows = [Row(id=1, label=label)]
-  action rename
+  action rename:
     label = "Second"
-  action edit(value: string)
+  action edit(value: string):
     label = value
-  action toggle
-    showing = not showing
-  action advance
+  action toggle:
+    showing = !showing
+  action advance:
     version = version + 1
-  action choose(value: string)
+  action choose(value: string):
     selected = \`\${value}:\${version}:${viewMarker}\`
-  view
-    column
-      button press=rename testId="rename"
+  view:
+    column:
+      button press=rename testId="rename":
         text "Rename"
-      button press=toggle testId="toggle"
+      button press=toggle testId="toggle":
         text "Toggle"
-      button press=advance testId="advance"
+      button press=advance testId="advance":
         text "Advance"
       input value=label input=edit change=edit aria-label="Label"
       text selected testId="selected"
-      for item in rows key=item.id
-        column testId="row"
-          button press=choose(item.label) testId="choose"
+      for item in rows key=item.id:
+        column testId="row":
+          button press=choose(item.label) testId="choose":
             text item.label
-          if showing
+          if showing:
             text "Shown" testId="conditional"
-          else
+          else:
             text "Hidden" testId="conditional"
 `);
   return publish(app, mode, join(app, 'out'));
@@ -500,11 +507,9 @@ for (const mode of ['release', 'development']) {
 
 test('two mounted visits keep separate row identities for the same shared sites', async () => {
   const base = join(import.meta.dir,'8'), app = mkdtempSync(join(temp,'visits-'));
-  const lines = readFileSync(join(base,'app.contract'),'utf8').split('\n');
-  const home = '            if e.name == "home"';
-  expect(lines.filter(line=>line===home)).toHaveLength(1);
-  lines[lines.indexOf(home)] += ' or e.name == "collection"';
-  writeFileSync(join(app,'app.contract'),lines.join('\n'));
+  const source = readFileSync(join(base, 'app.contract'), 'utf8');
+  writeFileSync(join(app, 'app.contract'), hook(source,
+    'if e.name == "home":', 'if e.name == "home" || e.name == "collection":'));
   writeFileSync(join(app,'app.json'),readFileSync(join(base,'app.json')));
   for (const mode of ['release','development']) {
     pages.set(`/visits/${mode}/`,publish(app,mode,join(app,mode)));
@@ -551,11 +556,11 @@ function variant(name, program, mode, fixture = independent) {
 const shapeCall = 'row.action(e,row.site,row.instance)';
 const initial = '  state primary = "First"';
 const labelBody = '    primary = range(valid ? 0 : -1).length == 0 ? value : ""';
-const doorCheck = "if(this.dataset.k!==row.key||this.disabled||this.closest('[inert]'))return 'Dropped';";
+const doorCheck = "if((this._k??this.dataset.k)!==row.key||this.disabled||this.closest('[inert]'))return 'Dropped';";
 
 function independentPage(size, mode, changeVersion = false) {
   const extra = Array.from({ length: size - 8 }, (_, i) =>
-    `              column\n                button press=label("Site ${i + 8}", true) testId="independent-${i + 8}"\n                  text siblings\n`,
+    `              column:\n                button press=label("Site ${i + 8}", true) testId="independent-${i + 8}":\n                  text siblings\n`,
   ).join('');
   let source = independentSource();
   if (changeVersion) {
@@ -651,7 +656,7 @@ async function changeOne(mode, size, html) {
 
 for (const mode of ['release', 'development']) {
   test(`${mode} treats the view declaration spelling as action data`, async () => {
-    const plain = '              button press=label("Plain changed", true) testId="plain"\n                text "Plain"\n';
+    const plain = '              button press=label("Plain changed", true) testId="plain":\n                text "Plain"\n';
     const sourceProgram = hook(hook(independentSource(), plain, ''), labelBody, '    primary = "const view=()=>"');
     const html = variant('boundary', sourceProgram, mode);
     expect(siteRecords(html)).toHaveLength(8);
@@ -677,7 +682,7 @@ for (const mode of ['release', 'development']) {
 
   for (const [guard, failure] of [
     ["||this.closest('[inert]')", 'covered press'],
-    ['this.dataset.k!==row.key||', 'stale key'],
+    ['(this._k??this.dataset.k)!==row.key||', 'stale key'],
     ['this.disabled||', 'disabled button'],
   ]) {
     test(`${mode} shared site detects a missing guard for ${failure}`, async () => {
@@ -907,7 +912,8 @@ function counted(html, seed) {
   const body = name => only(nodes.filter(n => n.type === 'FunctionDeclaration' && n.id?.name === name)).body;
   const kept = body('kept'), patch = body('patch');
   edits.push([kept.start+1,'globalThis.rowWork && rowWork.visits++;']);
-  const loop = only([...syntax(patch)].filter(n => n.type === 'ForOfStatement' && n.right.name === 'rows'));
+  const loop = only([...syntax(patch)].filter(n => n.type === 'ForOfStatement' &&
+    n.right.name === 'rows' && n.body.type === 'BlockStatement'));
   edits.push([loop.body.start+1,'globalThis.rowWork && rowWork.patches++;']);
   if (seed) {
     const hit = only([...syntax(kept)].filter(n => n.type === 'IfStatement' &&
@@ -1018,37 +1024,25 @@ for (const mode of ['release', 'development']) {
 }
 
 function slotPage(size, leaf, mode, title, oneSlot = false, changeVersion = false) {
-  const base = join(import.meta.dir,'slots');
-  const lines = readFileSync(join(base,'app.contract'),'utf8').trimEnd().split('\n');
-  if (oneSlot) {
-    expect(lines.at(-1)).toBe('          text label');
-    lines[lines.length-1] = '          text title';
-  }
-  if (!leaf) {
-    const loop = '      for item in [1] key=item';
-    expect(lines.filter(line => line === loop)).toHaveLength(1);
-    lines.splice(lines.indexOf(loop),3);
-  }
-  for (let row = 2; row < size; row++)
-    lines.push('      column', `        button press=choose("Site ${row}") testId="slot-${row}"`, oneSlot ? '          text title' : '          text label');
-  const app = mkdtempSync(join(temp,'slots-'));
-  const initial = '  state title = "First"';
-  expect(lines.filter(line => line === initial)).toHaveLength(1);
-  const init = lines.indexOf(initial);
-  lines[init] = '  state title = '+JSON.stringify(title);
-  let program = lines.join('\n') + '\n';
+  const base = join(import.meta.dir, 'slots');
+  const source = readFileSync(join(base, 'app.contract'), 'utf8').trimEnd();
+  let program = hook(source, '  state title = "First"', '  state title = ' + JSON.stringify(title));
+  if (!leaf) program = hook(program, '      for item in [1] key=item:\n        text title\n        text label\n', '');
+  const field = oneSlot ? 'title' : 'label';
+  const south = 'testId="south":\n          text ';
+  if (oneSlot) program = hook(program, south + 'label', south + field);
   if (changeVersion) program = hook(program, '    title = value\n', '    title = value\n    version = version + 1\n');
-  writeFileSync(join(app,'app.contract'),program);
-  writeFileSync(join(app,'app.json'),readFileSync(join(base,'app.json')));
-  return publish(app,mode,join(app,'out'));
+  for (let row = 2; row < size; row++)
+    program += `\n      column:\n        button press=choose("Site ${row}") testId="slot-${row}":\n          text ${field}`;
+  return variant('slots', program + '\n', mode, base);
 }
 
 test('the scoped leaf ID discrepancy matches its awaited sequence', async () => {
   const entry = awaited['scoped-leaf-id'];
   const fixture = join(import.meta.dir, entry.fixture);
   const source = hook(readFileSync(join(fixture, 'app.contract'), 'utf8'),
-    '      for item in [1] key=item\n        text title',
-    '      for item in [1, 2] key=item\n        text title id="label" testId="scoped-label"');
+    '      for item in [1] key=item:\n        text title',
+    '      for item in [1, 2] key=item:\n        text title id="label" testId="scoped-label"');
   expect(entry.sequence).toEqual([
     'publish with keys 1 and 2 and id=label on the title leaf', 'open /', 'press South',
   ]);

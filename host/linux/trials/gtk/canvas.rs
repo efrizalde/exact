@@ -864,7 +864,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         ))]
         if let (Some(active), Some(cancelled)) = (active, live) {
             return active.control(channels.input.clone(), cancelled, |control| {
-                worker::controlled::<false, _>(
+                worker::drive::<false, _>(
                     session,
                     worker::Interactions {
                         routed,
@@ -879,7 +879,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
                 )
             });
         }
-        worker::drive::<false>(
+        worker::drive::<false, _>(
             session,
             worker::Interactions {
                 routed,
@@ -890,6 +890,8 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             font.row,
             origin,
             channels,
+            #[cfg(feature = "signed-live")]
+            None,
         )
     });
     #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]

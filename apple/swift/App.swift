@@ -518,6 +518,27 @@ class ScreenController: LaunchScreen {
       }
     #endif
     #if NAVIGATION
+      override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window == nil, let host,
+          let nav = (next as? UIViewController)?.navigationController,
+          let group = host.modals.group(of: nav),
+          let root = host.snapshot?.entries.first(where: { $0.modal_group == group }),
+          root.presentation == ScenePresentation.sheet.rawValue,
+          let generation = host.snapshot?.node(root.node)?.generation
+        else { return }
+
+        // UIKit can detach a sheet without reporting dismissal. A covered sheet also
+        // leaves the window, but keeps its presenter after the transition.
+        let owner = host.modals.dismissalOwners[group] ?? (root.visit, root.node, generation)
+        DispatchQueue.main.async { [weak host, weak nav] in
+          guard let host, let nav, host.modals.navigation[group] === nav,
+            nav.presentingViewController == nil, nav.viewIfLoaded?.window == nil
+          else { return }
+          host.finishSheetDismissal(group, owner)
+        }
+      }
+
       override func layoutSubviews() {
         super.layoutSubviews()
         if let host { sceneContentDidLayoutHook(host, self) }

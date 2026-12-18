@@ -13,16 +13,22 @@ import UIKit
     fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
 
     private func rememberStripReader(_ position: ViewportScrollInsets.Position) {
-      guard !position.left else { return }
+      guard !position.left else {
+        stripReader = nil
+        return
+      }
       let x = position.offset.x + position.leading.x
       stripReader = (contentSize, x, position.right, x)
+    }
+
+    private var canRestoreStrip: Bool {
+      !isTracking && !isDragging && !isDecelerating && contentInsetAdjustmentBehavior == .automatic
     }
 
     fileprivate func stripPosition(
       _ sides: UIEdgeInsets, _ previous: inout ViewportScrollInsets.Position?
     ) {
-      guard !isTracking, !isDragging, !isDecelerating, contentInsetAdjustmentBehavior == .automatic
-      else {
+      guard canRestoreStrip else {
         stripReader = nil
         return
       }
@@ -38,25 +44,39 @@ import UIKit
           return
         }
         if sides == .zero {
+          // The compact window can narrow in stages without another side inset.
+          let reachable = saved.end ? limit : min(saved.x, limit)
+          let moved = reachable != saved.expected
+          saved.expected = reachable
           stripReader = saved
+          guard moved else { return }
         } else {
           stripReader = nil
-          if var position = previous {
-            position.offset.x = saved.x - position.leading.x
-            position.left = false
-            position.right = saved.end
-            previous = position
-          }
         }
+        var position = previous ?? .init(self)
+        position.offset.x = saved.x - position.leading.x
+        position.left = false
+        position.right = saved.end
+        previous = position
       }
     }
 
     func stripFrame(_ rect: CGRect) -> CGRect {
+      guard stripInsets != .zero || stripReader != nil else { return rect }
       let next = extendedFrame(rect)
-      // The frame can widen before the same pass withdraws the side bands.
-      if stripInsets != .zero && next.width > bounds.width {
-        rememberStripReader(.init(self))
+      guard next.width > bounds.width else { return next }
+      // Widening can clamp two different positions to the same offset.
+      // Read UIKit before the frame changes, while a swipe is still visible.
+      if !canRestoreStrip {
+        stripReader = nil
+        return next
       }
+      if let saved = stripReader {
+        guard saved.size == contentSize,
+          abs(contentOffset.x + adjustedContentInset.left - saved.expected) > 0.5
+        else { return next }
+      }
+      rememberStripReader(.init(self))
       return next
     }
 
@@ -126,7 +146,7 @@ import UIKit
     struct Position {
       var offset: CGPoint
       let leading: CGPoint
-      let height: CGFloat
+      let size: CGSize
       let top: Bool
       var bottom: Bool
       var left, right: Bool
@@ -134,13 +154,13 @@ import UIKit
         offset = scroll.contentOffset
         let inset = scroll.adjustedContentInset
         leading = CGPoint(x: inset.left, y: inset.top)
-        height = scroll.contentSize.height
+        size = scroll.contentSize
         top = offset.y <= -inset.top + 0.5
         bottom =
-          !top && offset.y >= height + inset.bottom - scroll.bounds.height - 0.5
+          !top && offset.y >= size.height + inset.bottom - scroll.bounds.height - 0.5
         left = offset.x <= -inset.left + 0.5
         right =
-          !left && offset.x >= scroll.contentSize.width + inset.right - scroll.bounds.width - 0.5
+          !left && offset.x >= size.width + inset.right - scroll.bounds.width - 0.5
       }
     }
     struct Policy: Equatable {
@@ -200,6 +220,7 @@ import UIKit
     }
     var applied: [UInt32: Contribution] = [:]
     var beforeWindowChange: [UInt32: Position] = [:]
+    var inspectorReader: (id: UInt32, visit: UInt64, y: CGFloat)?
     var floatingSearch: [UInt32: SearchListOrigin] = [:]
     // A nil route names scrolls directly in the window's viewport.
     var routes: [UInt32: UInt32?] = [:]
@@ -219,6 +240,7 @@ import UIKit
       floatingSearch[id] = nil
       mounted.removeValue(forKey: id)
       beforeWindowChange.removeValue(forKey: id)
+      if inspectorReader?.id == id { inspectorReader = nil }
       return applied.removeValue(forKey: id)
     }
     private mutating func unlink(_ id: UInt32, from route: UInt32?) {
@@ -308,6 +330,35 @@ import UIKit
         if let route, let bar = chrome(route) { return bar.bar != 2 }
         return false
       }
+
+      // A sheet can reflow through a wide split before UIKit attaches its
+      // inspector. The shorter list clamps interior readers and the end alike.
+      private func inspectorPosition(
+        _ id: UInt32, _ scroll: UIScrollView, _ route: UInt32?,
+        _ prior: ViewportScrollInsets.Position
+      ) -> ViewportScrollInsets.Position? {
+        let held = scrollInsets.inspectorReader
+        if held?.id == id { scrollInsets.inspectorReader = nil }
+        guard prior.size.width != scroll.contentSize.width, let route,
+          let entry = entryByNode[route], chrome(route)?.scroll == id,
+          !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating
+        else { return nil }
+        if entry.column == 3 {
+          let live = ViewportScrollInsets.Position(scroll)
+          let y = prior.offset.y + prior.leading.y
+          if live.bottom && y > live.offset.y + live.leading.y + 0.5 {
+            scrollInsets.inspectorReader = (id, entry.visit, y)
+          }
+          return nil
+        }
+        guard entry.modal_group != 0, let held, held.id == id, held.visit == entry.visit,
+          prior.bottom
+        else { return nil }
+        var target = prior
+        target.offset.y = held.y - prior.leading.y
+        target.bottom = false
+        return target
+      }
     #else
       private func scrollRoute(_ parent: UIView?, detached: UInt32? = nil) -> UInt32? { nil }
       private func hasScrollInsetBar(_ route: UInt32?) -> Bool { false }
@@ -386,6 +437,11 @@ import UIKit
         var returning =
           updatePolicy || modeChanged
           ? setScrollPolicy(scroll, id, route, positions[id], policy?.mode, modeChanged) : nil
+        #if NAV_CHROME
+          if let prior = positions[id], let target = inspectorPosition(id, scroll, route, prior) {
+            returning = target
+          }
+        #endif
         if (policy?.content ?? .zero) != (old.policy?.content ?? .zero), returning == nil {
           returning = positions[id] ?? .init(scroll)
         }
@@ -476,7 +532,15 @@ import UIKit
             content.top = -max(0, native.top)
           }
         #endif
-        if let policy { content = ViewportScrollInsets.add(content, policy.content) }
+        if let policy {
+          let margin = policy.content
+          content = ViewportScrollInsets.add(content, margin)
+          // A negative margin changes travel but cannot expose a covered edge.
+          if overlap.top > 0 { deducted.top -= min(0, margin.top) }
+          if overlap.left > 0 { deducted.left -= min(0, margin.left) }
+          if bottom > 0 { deducted.bottom -= min(0, margin.bottom) }
+          if overlap.right > 0 { deducted.right -= min(0, margin.right) }
+        }
         let indicators =
           scroll.automaticallyAdjustsScrollIndicatorInsets
           ? remainder(safe.top, safe.left, safe.bottom, safe.right)
@@ -493,6 +557,13 @@ import UIKit
           ?? .init(scroll)
         scrollInsets.applied[id] = next == .init() ? nil : next
         next.replace(old, on: scroll)
+        // The docked keyboard can settle before this port receives its new inset.
+        defer {
+          if next.keyboard {
+            revealEditor(
+              self, scroll, old.keyboard ? old.indicators.bottom : nil, indicators.bottom)
+          }
+        }
         guard next.content != old.content || padding != old.padding else { continue }
         let rebase = returning != nil
         returning = nil
@@ -501,10 +572,14 @@ import UIKit
           terms.keyboard.bottom > 0 && content.bottom > old.content.bottom
           ? takeSearchOrigin(self, id, scroll) ?? floatingY : nil
         var shift = CGPoint(x: padding.left - old.padding.left, y: padding.top - old.padding.top)
-        // Only a list placement request follows new rows. Clearance alone
-        // keeps the last row above the obstruction.
-        let paddingGrowth = shift.y + (padding.bottom - old.padding.bottom)
-        if position.bottom && scroll.contentSize.height > position.height + paddingGrowth {
+        // Clearance alone keeps the last item visible. Appending content
+        // leaves the reader in place unless a list requests a new position.
+        let width = position.size.width + shift.x + (padding.right - old.padding.right)
+        let height = position.size.height + shift.y + (padding.bottom - old.padding.bottom)
+        if position.right && scroll.contentSize.width > width {
+          position.right = false
+        }
+        if position.bottom && scroll.contentSize.height > height {
           position.bottom = false
         }
         // UIKit may have moved the reader with a bar since the extent was sampled.
@@ -601,7 +676,7 @@ import UIKit
       return previous
     }
     func restoreBarReader(_ scroll: UIScrollView, _ prior: ViewportScrollInsets.Position) {
-      guard prior.height == scroll.contentSize.height else { return }
+      guard prior.size.height == scroll.contentSize.height else { return }
       let live = ViewportScrollInsets.Position(scroll)
       let lost = prior.offset.y + prior.leading.y - live.offset.y - live.leading.y
       if prior.bottom ? !live.bottom : lost > 0.5 {
@@ -713,45 +788,21 @@ extension SessionView {
     guard size.width > 0, size.height > 0 else {
       return publish ? nil : "lay out a positive viewport before opening"
     }
-    if size == viewport && font == self.font && insets == viewportInsets
-      && foldSampleNeedsReport(self)
-    {
-      // Force the exact seed_patches anchor below to run when fold/region state changed at fixed size.
-      return reportFoldSample(
-        session: session, size: size, font: font, insets: insets, publish: publish)
-    }
-    guard size != viewport || font != self.font || insets != viewportInsets else { return nil }
+    let changed = size != viewport || font != self.font || insets != viewportInsets
     let sample = ExactSafeAreaInsets(
       top: Float(insets.top), right: Float(insets.right),
       bottom: Float(insets.bottom), left: Float(insets.left))
-    func send() -> Int32 {
+    func send() -> Int32? {
       #if DEVELOPMENT
-        operationWork["viewport-updates", default: 0] += 1
+        if changed { operationWork["viewport-updates", default: 0] += 1 }
       #endif
-      return sendViewportSample(self, session, size, font, sample)
+      return sendViewportSample(self, session, size, font, sample, changed)
     }
-    let result = send()
+    guard let result = send() else { return nil }
     guard result >= 0 else { return sessionError() }
     viewport = size
     self.font = font
     viewportInsets = insets
-    if publish && result > 0 { take() }
-    if publish { refreshScrollTerms(self) }
-    return nil
-  }
-
-  private func reportFoldSample(
-    session: UnsafeMutableRawPointer,
-    size: CGSize,
-    font: Float,
-    insets: UIEdgeInsets,
-    publish: Bool
-  ) -> String? {
-    let sample = ExactSafeAreaInsets(
-      top: Float(insets.top), right: Float(insets.right),
-      bottom: Float(insets.bottom), left: Float(insets.left))
-    let result = sendViewportSample(self, session, size, font, sample)
-    guard result >= 0 else { return sessionError() }
     if publish && result > 0 { take() }
     if publish { refreshScrollTerms(self) }
     return nil
@@ -764,17 +815,17 @@ extension SessionView {
 private func prepareFoldHost<T: UIView>(_: T) {}
 
 @inline(__always)
-private func foldSampleNeedsReport<T: UIView>(_: T) -> Bool { false }
-
-@inline(__always)
 private func sendViewportSample<T: UIView>(
   _: T,
   _ session: UnsafeMutableRawPointer,
   _ size: CGSize,
   _ font: Float,
-  _ insets: ExactSafeAreaInsets
-) -> Int32 {
-  exact_session_resize_with_insets(session, Float(size.width), Float(size.height), font, insets)
+  _ insets: ExactSafeAreaInsets,
+  _ changed: Bool
+) -> Int32? {
+  guard changed else { return nil }
+  return exact_session_resize_with_insets(
+    session, Float(size.width), Float(size.height), font, insets)
 }
 
 @inline(__always) func refreshScrollTerms<T: UIView>(_: T, within: UIView? = nil) {}
@@ -782,6 +833,9 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) private func scrollTermsHook<T: UIView>(
   _: T, _: UInt64, _: UInt32
 ) -> ExactScrollTerms? { nil }
+@inline(__always) private func revealEditor<T: UIView>(
+  _: T, _: UIScrollView, _: CGFloat?, _: CGFloat
+) {}
 @inline(__always) private func takeSearchOrigin<T: UIView>(
   _: T, _: UInt32, _: UIScrollView
 ) -> CGFloat? { nil }
@@ -794,3 +848,8 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
 
 @inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+
+@MainActor
+func isFixedCoverViewport(_ session: SessionView) -> Bool {
+  session.bounds.size == session.viewport && session.viewportCover
+}

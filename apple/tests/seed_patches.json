@@ -323,8 +323,8 @@
         "hidden-reachable"
       ],
       "infrastructure": false,
-      "find": "        view.accessibilityElementsHidden =\n          (inert() ?? snapshot.inert(id)) || hidesAccess(state)\n      #endif\n",
-      "replace": "        view.accessibilityElementsHidden =\n          (inert() ?? snapshot.inert(id))\n          || (hidesAccess(state) && !seeded(\"hidden-reachable\"))\n      #endif\n"
+      "find": "        view.accessibilityElementsHidden =\n          (inert() ?? chromeReadoutInert(self, id, snapshot) ?? snapshot.inert(id))\n          || hidesAccess(state)\n      #endif\n",
+      "replace": "        view.accessibilityElementsHidden =\n          (inert() ?? chromeReadoutInert(self, id, snapshot) ?? snapshot.inert(id))\n          || (hidesAccess(state) && !seeded(\"hidden-reachable\"))\n      #endif\n"
     },
     {
       "file": "Accessibility.swift",
@@ -420,8 +420,8 @@
         "status-ignores-exposure"
       ],
       "infrastructure": false,
-      "find": "          guard role == .status || role == .alert, accessExposed(id, in: scene),\n            accessState(id) & SceneState.liveOff == 0\n          else { return nil }\n          var parent = scene.parent(id)\n          while parent >= 0 {\n            let ancestor = UInt32(parent)\n            guard covered?.contains(ancestor) != true else { return nil }\n            guard !accessHidden(ancestor), !scene.role(ancestor).control else { return nil }\n            #if ALERTS\n              if nativeDialogOwnsAccessibility(ancestor) {\n                guard let controller = dialogues.controllers[ancestor],\n                  !(controller is UIAlertController),\n                  controller.presentingViewController != nil, !controller.isBeingDismissed,\n                  controller.viewIfLoaded?.window != nil\n                else { return nil }\n              }\n            #endif\n            parent = scene.parent(ancestor)\n          }\n",
-      "replace": "          guard role == .status || role == .alert,\n            accessState(id) & (SceneState.liveOff | SceneState.displayNone) == 0\n          else { return nil }\n          if !seeded(\"status-ignores-exposure\") {\n            guard accessExposed(id, in: scene) else { return nil }\n            var parent = scene.parent(id)\n            while parent >= 0 {\n              let ancestor = UInt32(parent)\n              guard covered?.contains(ancestor) != true else { return nil }\n              guard !accessHidden(ancestor) || seeded(\"hidden-reachable\"),\n                !scene.role(ancestor).control\n              else { return nil }\n              #if ALERTS\n                if nativeDialogOwnsAccessibility(ancestor)\n                  && !seeded(\"announces-closed-dialog-status\")\n                {\n                  guard let controller = dialogues.controllers[ancestor],\n                    !(controller is UIAlertController),\n                    controller.presentingViewController != nil, !controller.isBeingDismissed,\n                    controller.viewIfLoaded?.window != nil\n                  else { return nil }\n                }\n              #endif\n              parent = scene.parent(ancestor)\n            }\n          }\n"
+      "find": "          guard role == .status || role == .alert, statusExposed(id, role, in: scene),\n            accessState(id) & SceneState.liveOff == 0\n          else { return nil }\n          var parent = scene.parent(id)\n          while parent >= 0 {\n            let ancestor = UInt32(parent)\n            guard covered?.contains(ancestor) != true else { return nil }\n            guard !accessHidden(ancestor), !scene.role(ancestor).control else { return nil }\n            #if ALERTS\n              if nativeDialogOwnsAccessibility(ancestor) {\n                guard let controller = dialogues.controllers[ancestor],\n                  !(controller is UIAlertController),\n                  controller.presentingViewController != nil, !controller.isBeingDismissed,\n                  controller.viewIfLoaded?.window != nil\n                else { return nil }\n              }\n            #endif\n            parent = scene.parent(ancestor)\n          }\n",
+      "replace": "          guard role == .status || role == .alert,\n            accessState(id) & (SceneState.liveOff | SceneState.displayNone) == 0\n          else { return nil }\n          if !seeded(\"status-ignores-exposure\") {\n            guard statusExposed(id, role, in: scene) else { return nil }\n            var parent = scene.parent(id)\n            while parent >= 0 {\n              let ancestor = UInt32(parent)\n              guard covered?.contains(ancestor) != true else { return nil }\n              guard !accessHidden(ancestor) || seeded(\"hidden-reachable\"),\n                !scene.role(ancestor).control\n              else { return nil }\n              #if ALERTS\n                if nativeDialogOwnsAccessibility(ancestor)\n                  && !seeded(\"announces-closed-dialog-status\")\n                {\n                  guard let controller = dialogues.controllers[ancestor],\n                    !(controller is UIAlertController),\n                    controller.presentingViewController != nil, !controller.isBeingDismissed,\n                    controller.viewIfLoaded?.window != nil\n                  else { return nil }\n                }\n              #endif\n              parent = scene.parent(ancestor)\n            }\n          }\n"
     },
     {
       "file": "Accessibility.swift",
@@ -461,8 +461,8 @@
         "hidden-reachable"
       ],
       "infrastructure": false,
-      "find": "          guard let view = views[id] else { return true }\n          let hidden = (inert?(id) ?? scene.inert(id)) || concealed(Int64(id))\n          if view.accessibilityElementsHidden != hidden {\n",
-      "replace": "          guard let view = views[id] else { return true }\n          let hidden =\n            (inert?(id) ?? scene.inert(id)) || (!seeded(\"hidden-reachable\") && concealed(Int64(id)))\n          if view.accessibilityElementsHidden != hidden {\n"
+      "find": "          guard let view = views[id] else { return true }\n          let hidden =\n            (inert?(id) ?? chromeReadoutInert(self, id, scene) ?? scene.inert(id))\n            || concealed(Int64(id))\n          if view.accessibilityElementsHidden != hidden {\n",
+      "replace": "          guard let view = views[id] else { return true }\n          let hidden =\n            (inert?(id) ?? chromeReadoutInert(self, id, scene) ?? scene.inert(id))\n            || (!seeded(\"hidden-reachable\") && concealed(Int64(id)))\n          if view.accessibilityElementsHidden != hidden {\n"
     },
     {
       "file": "Accessibility.swift",
@@ -582,8 +582,8 @@
         "tab-visits-all"
       ],
       "infrastructure": false,
-      "find": "      for id in touched { update(id, skipAccess: gates.contains(id)) }\n    #endif\n    #if NAVIGATION\n",
-      "replace": "      for id in touched { update(id, skipAccess: gates.contains(id)) }\n    #endif\n    #if NAVIGATION && NATIVE_HINTS && DEVELOPMENT\n      if seeded(\"tab-visits-all\") { for id in snapshot.all { update(id) } }\n    #endif\n    #if NAVIGATION\n"
+      "find": "        readoutRoutes.insert(route)\n        gates.insert(id)\n      }\n    }\n    #if NAVIGATION\n",
+      "replace": "        readoutRoutes.insert(route)\n        gates.insert(id)\n      }\n    }\n    #if NAVIGATION && NATIVE_HINTS && DEVELOPMENT\n      if seeded(\"tab-visits-all\") { for id in snapshot.all { update(id) } }\n    #endif\n    #if NAVIGATION\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -609,8 +609,8 @@
         "skips-descendants"
       ],
       "infrastructure": false,
-      "find": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n      #if SCROLL || NOTES\n",
-      "replace": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n      if seeded(\"skips-descendants\") && !touched.contains(id) { continue }\n      #if SCROLL || NOTES\n"
+      "find": "      where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n",
+      "replace": "      where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n        if seeded(\"skips-descendants\") && !touched.contains(id) { continue }\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -618,8 +618,8 @@
         "skips-sibling-outlet-order"
       ],
       "infrastructure": false,
-      "find": "      #if NAVIGATION && NATIVE_HINTS\n        if !whole && (orderSet.contains(id) || tailSet.contains(id)),\n          let outlet = navigation[id]?.view, let parent = outlet.superview\n",
-      "replace": "      #if NAVIGATION && NATIVE_HINTS\n        if !whole && (orderSet.contains(id) || tailSet.contains(id))\n          && !seeded(\"skips-sibling-outlet-order\"),\n          let outlet = navigation[id]?.view, let parent = outlet.superview\n"
+      "find": "        #if NAVIGATION && NATIVE_HINTS\n          if !whole && (orderSet.contains(id) || tailSet.contains(id)),\n            let outlet = navigation[id]?.view, let parent = outlet.superview\n",
+      "replace": "        #if NAVIGATION && NATIVE_HINTS\n          if !whole && (orderSet.contains(id) || tailSet.contains(id))\n            && !seeded(\"skips-sibling-outlet-order\"),\n            let outlet = navigation[id]?.view, let parent = outlet.superview\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -669,7 +669,7 @@
       "replace": "          if view.isUserInteractionEnabled != fieldOn { view.isUserInteractionEnabled = fieldOn }\n        }\n      #endif\n      #if BUTTON\n        if seeded(\"button-keeps-enabled-face\"), let c = view as? UIButton { c.isEnabled = true }\n      #endif\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "Applier.swift",
       "seeds": [
         "keeps-scroll-extent",
         "stops-scroll-at-view"
@@ -679,7 +679,7 @@
       "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        let old = scroll.contentSize\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "Applier.swift",
       "seeds": [
         "keeps-scroll-extent",
         "stops-scroll-at-view"
@@ -754,13 +754,13 @@
       "replace": "    while parent == nil && at >= 0 {\n      if let view = views[UInt32(at)], !seeded(\"skips-entry-view\") {\n        parent = view\n        anchor = at\n      } else {\n        if let node = snapshot.node(at), !seeded(\"skips-entry-geometry\") {\n          frame.origin = CGPoint(\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ChromeReadout.swift",
       "seeds": [
         "skips-order"
       ],
       "infrastructure": false,
-      "find": "    _ = mount(\n      id, ordering: ordering, tail: false, framing: framing, skipOrder: false,\n      lastView: &lv, lastLayer: &ll)\n",
-      "replace": "    _ = mount(\n      id, ordering: ordering, tail: false, framing: framing, skipOrder: seeded(\"skips-order\"),\n      lastView: &lv, lastLayer: &ll)\n"
+      "find": "    _ = s.mount(\n      id, ordering: true, tail: false, framing: live.contains(id), skipOrder: false,\n      lastView: &lv, lastLayer: &ll)\n",
+      "replace": "    _ = s.mount(\n      id, ordering: true, tail: false, framing: live.contains(id),\n      skipOrder: seeded(\"skips-order\"), lastView: &lv, lastLayer: &ll)\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -925,8 +925,8 @@
         "chrome-scroll"
       ],
       "infrastructure": false,
-      "find": "$0.scroll != 0 || zeroIsView",
-      "replace": "($0.scroll != 0 || zeroIsView) && (!column || !seeded(\"chrome-scroll\"))"
+      "find": "      if !arrangementOwnsBar(self, c) {\n        c.setContentScrollView(\n          scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded), for: .top)\n      }\n",
+      "replace": "      if !arrangementOwnsBar(self, c) {\n        c.setContentScrollView(\n          (column && seeded(\"chrome-scroll\"))\n            ? nil : (scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded)),\n          for: .top)\n      }\n"
     },
     {
       "file": "Chrome.swift",
@@ -1342,8 +1342,8 @@
         "field-compares-live-bytes"
       ],
       "infrastructure": false,
-      "find": "  private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) {\n    guard live != value else { return }\n    worked(\"field-write\", id)\n",
-      "replace": "  private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) {\n    guard\n      live != value || (seeded(\"field-compares-live-bytes\") && !live.utf8.elementsEqual(value.utf8))\n    else { return }\n    worked(\"field-write\", id)\n"
+      "find": "  func writeTextInput(_ id: UInt32, _ input: TextInputView, _ live: String, _ value: String) {\n    guard live != value else { return }\n    worked(\"field-write\", id)\n",
+      "replace": "  func writeTextInput(_ id: UInt32, _ input: TextInputView, _ live: String, _ value: String) {\n    guard\n      live != value || (seeded(\"field-compares-live-bytes\") && !live.utf8.elementsEqual(value.utf8))\n    else { return }\n    worked(\"field-write\", id)\n"
     },
     {
       "file": "Field.swift",
@@ -1362,7 +1362,7 @@
       ],
       "infrastructure": false,
       "find": "    guard acknowledgement == nil else { return }\n    for (id, delivered) in dirtyFields where !queued.contains(id) {\n",
-      "replace": "    guard acknowledgement == nil else { return }\n    #if DEVELOPMENT\n      if seeded(\"field-extra-work\") || seeded(\"field-erases-undelivered\") {\n        for (id, value) in fieldValues {\n          guard let field = views[id] as? UITextField else { continue }\n          if seeded(\"field-extra-work\") {\n            worked(\"field-answer\", id)\n            _ = readField(id, field)\n          } else if field.markedTextRange == nil {\n            writeField(id, field, readField(id, field), value)\n          }\n        }\n      }\n    #endif\n    for (id, delivered) in dirtyFields where !queued.contains(id) {\n"
+      "replace": "    guard acknowledgement == nil else { return }\n    #if DEVELOPMENT\n      if seeded(\"field-extra-work\") || seeded(\"field-erases-undelivered\") {\n        for (id, value) in fieldValues {\n          guard let field = views[id] as? UITextField else { continue }\n          if seeded(\"field-extra-work\") {\n            worked(\"field-answer\", id)\n            _ = readTextInput(id, field)\n          } else if field.markedTextRange == nil {\n            writeTextInput(id, field, readTextInput(id, field), value)\n          }\n        }\n      }\n    #endif\n    for (id, delivered) in dirtyFields where !queued.contains(id) {\n"
     },
     {
       "file": "Field.swift",
@@ -1371,8 +1371,8 @@
         "field-keeps-rejected"
       ],
       "infrastructure": false,
-      "find": "    settleFieldDelivery(id, field)\n    guard let value = fieldValues[id] else { return }\n    let live = readField(id, field)\n    guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }\n    writeField(id, field, live, value)\n",
-      "replace": "    settleFieldDelivery(id, field)\n    guard let value = fieldValues[id], !seeded(\"field-keeps-rejected\") || delivered == nil else {\n      return\n    }\n    let live = readField(id, field)\n    if seeded(\"field-erases-newer\") && live == value { dirtyFields[id] = .some(live) }\n    guard\n      delivered?.utf8.elementsEqual(live.utf8) != false\n        || seeded(\"field-erases-newer\")\n    else { return }\n    writeField(id, field, live, value)\n"
+      "find": "    if let field = field as? UITextField { settleFieldDelivery(id, field) }\n    guard let value = fieldValues[id] else { return }\n    let live = readTextInput(id, field)\n    guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }\n    writeTextInput(id, field, live, value)\n",
+      "replace": "    if let field = field as? UITextField { settleFieldDelivery(id, field) }\n    guard let value = fieldValues[id], !seeded(\"field-keeps-rejected\") || delivered == nil else {\n      return\n    }\n    let live = readTextInput(id, field)\n    if seeded(\"field-erases-newer\") && live == value { dirtyFields[id] = .some(live) }\n    guard\n      delivered?.utf8.elementsEqual(live.utf8) != false\n        || seeded(\"field-erases-newer\")\n    else { return }\n    writeTextInput(id, field, live, value)\n"
     },
     {
       "file": "Field.swift",
@@ -1417,8 +1417,8 @@
         "field-return"
       ],
       "infrastructure": false,
-      "find": "        }\n        field.autocapitalizationType = field_capitalization(r.capitalization)\n        field.inputView = r.keyboard == 1 ? UIView(frame: .zero) : nil\n        field.keyboardType = field_keyboard(r.keyboard)\n        field.returnKeyType = field_returnkey(r.returnkey)\n        field.textContentType = fieldContent(r.content)\n        field.autocorrectionType = r.correction_off != 0 ? .no : .default\n        field.spellCheckingType = r.spelling_off != 0 ? .no : .default\n",
-      "replace": "        }\n        field.autocapitalizationType =\n          seeded(\"field-capitalization\") ? .none : field_capitalization(r.capitalization)\n        field.inputView = r.keyboard == 1 ? UIView(frame: .zero) : nil\n        field.keyboardType = seeded(\"field-keyboard\") ? .phonePad : field_keyboard(r.keyboard)\n        field.returnKeyType = seeded(\"field-return\") ? .go : field_returnkey(r.returnkey)\n        field.textContentType = seeded(\"field-content\") ? .URL : fieldContent(r.content)\n        field.autocorrectionType =\n          r.correction_off != 0 && !seeded(\"field-correction\") ? .no : .default\n        field.spellCheckingType = r.spelling_off != 0 ? .no : .default\n"
+      "find": "        traitsChanged = field.textInputApplyTraits(\n          field_capitalization(r.capitalization),\n          r.keyboard == 1 ? UIView(frame: .zero) : nil, keyboard,\n          field_returnkey(r.returnkey), fieldContent(r.content),\n          correction, r.spelling_off != 0 ? .no : .default,\n          r.secure != 0)\n",
+      "replace": "        traitsChanged = field.textInputApplyTraits(\n          seeded(\"field-capitalization\") ? .none : field_capitalization(r.capitalization),\n          r.keyboard == 1 ? UIView(frame: .zero) : nil,\n          seeded(\"field-keyboard\") ? .phonePad : keyboard,\n          seeded(\"field-return\") ? .go : field_returnkey(r.returnkey),\n          seeded(\"field-content\") ? .URL : fieldContent(r.content),\n          seeded(\"field-correction\") ? .default : correction,\n          r.spelling_off != 0 ? .no : .default, r.secure != 0)\n"
     },
     {
       "file": "Field.swift",
@@ -1426,8 +1426,8 @@
         "field-drops-marked"
       ],
       "infrastructure": false,
-      "find": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n    var readsValue = true\n",
-      "replace": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n    if seeded(\"field-drops-marked\") { field.unmarkText() }\n    var readsValue = true\n"
+      "find": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n  }\n",
+      "replace": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n    if seeded(\"field-drops-marked\") { field.unmarkText() }\n  }\n"
     },
     {
       "file": "Field.swift",
@@ -1435,8 +1435,8 @@
         "field-skips-bound-change"
       ],
       "infrastructure": false,
-      "find": "      let previous = fieldValues[id]\n      if previous?.utf8.elementsEqual(value.utf8) != true {\n        fieldValues[id] = value\n",
-      "replace": "      let previous = fieldValues[id]\n      if previous?.utf8.elementsEqual(value.utf8) != true\n        && !(previous != nil && seeded(\"field-skips-bound-change\"))\n      {\n        fieldValues[id] = value\n"
+      "find": "    guard fieldValues[id]?.utf8.elementsEqual(value.utf8) != true else { return }\n    fieldValues[id] = value\n",
+      "replace": "    guard fieldValues[id]?.utf8.elementsEqual(value.utf8) != true else { return }\n    if fieldValues[id] != nil && seeded(\"field-skips-bound-change\") { return }\n    fieldValues[id] = value\n"
     },
     {
       "file": "Field.swift",
@@ -1444,8 +1444,8 @@
         "field-drops-postponed"
       ],
       "infrastructure": false,
-      "find": "            composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n          if postponed {\n",
-      "replace": "            composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n            && !seeded(\"field-drops-postponed\")\n          if postponed {\n"
+      "find": "      let postponed = composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n      if postponed {\n",
+      "replace": "      let postponed = composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n        && !seeded(\"field-drops-postponed\")\n      if postponed {\n"
     },
     {
       "file": "Field.swift",
@@ -1454,8 +1454,8 @@
         "field-resets-selection"
       ],
       "infrastructure": false,
-      "find": "      }\n    }\n  }\n",
-      "replace": "      }\n    }\n    if seeded(\"field-resets-selection\") {\n      field.selectedTextRange = field.textRange(\n        from: field.beginningOfDocument, to: field.beginningOfDocument)\n    }\n    if seeded(\"field-loses-responder\") { field.resignFirstResponder() }\n  }\n"
+      "find": "    guard textInputReadsValue(node.flags) else { return }\n",
+      "replace": "    defer {\n      if seeded(\"field-resets-selection\") {\n        input.selectedTextRange = input.textRange(from: input.beginningOfDocument, to: input.beginningOfDocument)\n      }\n      if seeded(\"field-loses-responder\") { input.resignFirstResponder() }\n    }\n    guard textInputReadsValue(node.flags) else { return }\n"
     },
     {
       "file": "Field.swift",
@@ -1464,8 +1464,8 @@
         "field-target-generation-zero"
       ],
       "infrastructure": false,
-      "find": "    #endif\n    let target = ExactSceneTarget(\n      revision: snapshot.header.revision, node: id, generation: n.generation)\n    guard let session else {\n      #if DEVELOPMENT\n        if allowed { textSink?(target) }\n      #endif\n",
-      "replace": "    #endif\n    var target = ExactSceneTarget(\n      revision: snapshot.header.revision, node: id,\n      generation: seeded(\"field-target-generation-zero\") ? 0 : n.generation)\n    guard let session else {\n      #if DEVELOPMENT\n        if allowed && !seeded(\"field-receipt-needs-session\") { textSink?(target) }\n      #endif\n"
+      "find": "      && permitsEdit(n.flags)\n    let target = ExactSceneTarget(\n      revision: snapshot.header.revision, node: id, generation: n.generation)\n    guard let session else {\n      #if DEVELOPMENT\n        if allowed {\n",
+      "replace": "      && permitsEdit(n.flags)\n    var target = ExactSceneTarget(\n      revision: snapshot.header.revision, node: id,\n      generation: seeded(\"field-target-generation-zero\") ? 0 : n.generation)\n    guard let session else {\n      #if DEVELOPMENT\n        if allowed && !seeded(\"field-receipt-needs-session\") {\n"
     },
     {
       "file": "Field.swift",
@@ -1482,8 +1482,8 @@
         "field-repeats-composition-end"
       ],
       "infrastructure": false,
-      "find": "              if field.markedTextRange == nil { textFieldDidChangeSelection(field) }\n              return\n            } else {\n",
-      "replace": "              if field.markedTextRange == nil { textFieldDidChangeSelection(field) }\n              if !seeded(\"field-repeats-composition-end\") { return }\n            } else {\n"
+      "find": "          if input.markedTextRange == nil { textInputDidChangeSelection(input) }\n          return\n        }\n",
+      "replace": "          if input.markedTextRange == nil { textInputDidChangeSelection(input) }\n          if !seeded(\"field-repeats-composition-end\") { return }\n        }\n"
     },
     {
       "file": "Field.swift",
@@ -1491,8 +1491,8 @@
         "field-awaits-inactive-blur"
       ],
       "infrastructure": false,
-      "find": "          }\n          if n.flags & SceneFlag.fieldChange != 0 && !field.isEditing,\n            let owner = snapshot.shown(target)\n          {\n",
-      "replace": "          }\n          if n.flags & SceneFlag.fieldChange != 0 && !field.isEditing\n            && !seeded(\"field-awaits-inactive-blur\"), let owner = snapshot.shown(target)\n          {\n"
+      "find": "      if !input.textInputIsEditing, let owner = snapshot.shown(target) {\n",
+      "replace": "      if !input.textInputIsEditing && !seeded(\"field-awaits-inactive-blur\"), let owner = snapshot.shown(target) {\n"
     },
     {
       "file": "Field.swift",
@@ -1500,8 +1500,8 @@
         "field-repeats-composition-end"
       ],
       "infrastructure": false,
-      "find": "      if !marked { textFieldDidChangeSelection(field) }\n      if repeated { return }\n    }\n",
-      "replace": "      if !marked { textFieldDidChangeSelection(field) }\n      if repeated && !seeded(\"field-repeats-composition-end\") { return }\n    }\n"
+      "find": "      if !marked { textInputDidChangeSelection(input) }\n      if repeated { return }\n    }\n",
+      "replace": "      if !marked { textInputDidChangeSelection(input) }\n      if repeated && !seeded(\"field-repeats-composition-end\") { return }\n    }\n"
     },
     {
       "file": "FieldSubmit.swift",
@@ -1519,8 +1519,8 @@
         "field-accessory-without-submit"
       ],
       "infrastructure": false,
-      "find": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      pad, submits\n    else {\n",
-      "replace": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      pad || seeded(\"field-accessory-on-text\"), submits || seeded(\"field-accessory-without-submit\")\n    else {\n"
+      "find": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      field.textContentType != .oneTimeCode, pad, submits\n    else {\n",
+      "replace": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      field.textContentType != .oneTimeCode, pad || seeded(\"field-accessory-on-text\"), submits || seeded(\"field-accessory-without-submit\")\n    else {\n"
     },
     {
       "file": "FieldSubmit.swift",
@@ -1858,8 +1858,8 @@
         "css-disabled-dims"
       ],
       "infrastructure": false,
-      "find": "        if let button = view as? SceneButton {\n          let styled = r?.disabled_styled == 1\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n",
-      "replace": "        if let button = view as? SceneButton {\n          let styled = r?.disabled_styled == 1 && !seeded(\"css-disabled-dims\")\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n"
+      "find": "        if let button = view as? SceneButton, button.configuration == nil {\n          let styled = r?.disabled_styled == 1\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n",
+      "replace": "        if let button = view as? SceneButton, button.configuration == nil {\n          let styled = r?.disabled_styled == 1 && !seeded(\"css-disabled-dims\")\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n"
     },
     {
       "file": "NativeInput.swift",
@@ -1895,8 +1895,8 @@
         "resets-tab-stack"
       ],
       "infrastructure": false,
-      "find": "    for (outlet, group) in groups {\n      for entry in group {\n        stacks[outlet, default: []].append(modalEntryController(entry))\n      }\n    }\n",
-      "replace": "    for (outlet, group) in groups {\n      #if DEVELOPMENT\n        let resets =\n          seeded(\"resets-tab-stack\") && group.count > 1\n          && group.last.flatMap { controllers[$0.visit] }.map { c in\n            navigation[outlet]?.viewControllers.contains(c) == false\n          } == true\n      #endif\n      for entry in group {\n        stacks[outlet, default: []].append(modalEntryController(entry, forcesBackTitle: true))\n      }\n      #if DEVELOPMENT\n        if resets { stacks[outlet]?.removeLast() }\n        if seeded(\"blank-tab-top\") { stacks[outlet, default: []].append(UIViewController()) }\n      #endif\n    }\n"
+      "find": "    for (outlet, group) in groups {\n      prepareTabStack(self, outlet, group)\n      for entry in group {\n        stacks[outlet, default: []].append(modalEntryController(entry))\n      }\n    }\n",
+      "replace": "    for (outlet, group) in groups {\n      prepareTabStack(self, outlet, group)\n      #if DEVELOPMENT\n        let resets =\n          seeded(\"resets-tab-stack\") && group.count > 1\n          && group.last.flatMap { controllers[$0.visit] }.map { c in\n            navigation[outlet]?.viewControllers.contains(c) == false\n          } == true\n      #endif\n      for entry in group {\n        stacks[outlet, default: []].append(modalEntryController(entry, forcesBackTitle: true))\n      }\n      #if DEVELOPMENT\n        if resets { stacks[outlet]?.removeLast() }\n        if seeded(\"blank-tab-top\") { stacks[outlet, default: []].append(UIViewController()) }\n      #endif\n    }\n"
     },
     {
       "file": "Navigation.swift",
@@ -1920,8 +1920,8 @@
       "file": "Navigation.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "  }\n  func modalEntryController(_ entry: ExactSceneEntry) -> UIViewController {\n    #if NATIVE_HINTS\n",
-      "replace": "  }\n  func modalEntryController(_ entry: ExactSceneEntry, forcesBackTitle: Bool = false)\n    -> UIViewController\n  {\n    #if NATIVE_HINTS\n"
+      "find": "  }\n  func modalEntryController(_ entry: ExactSceneEntry) -> UIViewController {\n    if let existing = controllers[entry.visit] {\n",
+      "replace": "  }\n  func modalEntryController(_ entry: ExactSceneEntry, forcesBackTitle: Bool = false)\n    -> UIViewController\n  {\n    if let existing = controllers[entry.visit] {\n"
     },
     {
       "file": "Navigation.swift",
@@ -1929,8 +1929,8 @@
         "forces-back-title"
       ],
       "infrastructure": false,
-      "find": "      modalController.view = content\n      controllers[entry.visit] = modalController\n",
-      "replace": "      modalController.view = content\n      if forcesBackTitle && seeded(\"forces-back-title\") {\n        modalController.navigationItem.backButtonTitle = \"Back\"\n      }\n      controllers[entry.visit] = modalController\n"
+      "find": "    modalController.view = content\n    controllers[entry.visit] = modalController\n",
+      "replace": "    modalController.view = content\n    if forcesBackTitle && seeded(\"forces-back-title\") {\n      modalController.navigationItem.backButtonTitle = \"Back\"\n    }\n    controllers[entry.visit] = modalController\n"
     },
     {
       "file": "Navigation.swift",
@@ -1995,15 +1995,6 @@
       "infrastructure": false,
       "find": "          else { return }\n          self?.postBack(nav.outlet)\n",
       "replace": "          else { return }\n          #if DEVELOPMENT\n            if self?.seeded(\"pops-before-back-guard\") == true\n              || self?.seeded(\"replays-completed-back\") == true\n            {\n              nav.popViewController(animated: true)\n              return\n            }\n          #endif\n          self?.postBack(nav.outlet)\n"
-    },
-    {
-      "file": "Navigation.swift",
-      "seeds": [
-        "forces-back-title"
-      ],
-      "infrastructure": false,
-      "find": "      controller.view = content\n      controllers[entry.visit] = controller\n",
-      "replace": "      controller.view = content\n      if seeded(\"forces-back-title\") { controller.navigationItem.backButtonTitle = \"Back\" }\n      controllers[entry.visit] = controller\n"
     },
     {
       "file": "Navigation.swift",
@@ -2137,7 +2128,7 @@
       "replace": "        let count = Int(dismissModal?.1 ?? 1)\n        for _ in 0..<max(1, count) { sink(seed == \"wrong-pop-outlet\" ? outlet &+ 1 : outlet) }\n        return\n"
     },
     {
-      "file": "Navigation.swift",
+      "file": "ModalPresent.swift",
       "seeds": [
         "allows-guarded-swipe"
       ],
@@ -2443,8 +2434,8 @@
         "safe-area-zero"
       ],
       "infrastructure": false,
-      "find": "    guard size != viewport || font != self.font || insets != viewportInsets else { return nil }\n    let sample = ExactSafeAreaInsets(\n      top: Float(insets.top), right: Float(insets.right),\n      bottom: Float(insets.bottom), left: Float(insets.left))\n    func send() -> Int32 {\n",
-      "replace": "    guard size != viewport || font != self.font || insets != viewportInsets else { return nil }\n    var sent = seeded(\"safe-area-zero\") ? UIEdgeInsets.zero : insets\n    #if DEVELOPMENT\n      if seeded(\"safe-area-invalid\"), !publish { sent.top = -1 }\n      if seeded(\"safe-area-mixed-rotation\"), publish,\n        (size.width > size.height) != (viewport.width > viewport.height)\n      {\n        sent = viewportInsets\n      }\n    #endif\n    let sample = ExactSafeAreaInsets(\n      top: Float(sent.top), right: Float(sent.right),\n      bottom: Float(sent.bottom), left: Float(sent.left))\n    func send() -> Int32 {\n"
+      "find": "    let changed = size != viewport || font != self.font || insets != viewportInsets\n    let sample = ExactSafeAreaInsets(\n      top: Float(insets.top), right: Float(insets.right),\n      bottom: Float(insets.bottom), left: Float(insets.left))\n    func send() -> Int32? {\n",
+      "replace": "    let changed = size != viewport || font != self.font || insets != viewportInsets\n    var sent = seeded(\"safe-area-zero\") ? UIEdgeInsets.zero : insets\n    #if DEVELOPMENT\n      if seeded(\"safe-area-invalid\"), !publish { sent.top = -1 }\n      if seeded(\"safe-area-mixed-rotation\"), publish,\n        (size.width > size.height) != (viewport.width > viewport.height)\n      {\n        sent = viewportInsets\n      }\n    #endif\n    let sample = ExactSafeAreaInsets(\n      top: Float(sent.top), right: Float(sent.right),\n      bottom: Float(sent.bottom), left: Float(sent.left))\n    func send() -> Int32? {\n"
     },
     {
       "file": "Viewport.swift",
@@ -2452,8 +2443,8 @@
         "safe-area-duplicate"
       ],
       "infrastructure": false,
-      "find": "    let result = send()\n    guard result >= 0 else { return sessionError() }\n",
-      "replace": "    let result = send()\n    #if DEVELOPMENT\n      if seeded(\"safe-area-duplicate\") && result > 0 {\n        _ = send()\n      }\n    #endif\n    guard result >= 0 else { return sessionError() }\n"
+      "find": "    guard let result = send() else { return nil }\n    guard result >= 0 else { return sessionError() }\n",
+      "replace": "    guard let result = send() else { return nil }\n    #if DEVELOPMENT\n      if seeded(\"safe-area-duplicate\") && result > 0 {\n        _ = send()\n      }\n    #endif\n    guard result >= 0 else { return sessionError() }\n"
     },
     {
       "file": "Wake.swift",

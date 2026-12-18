@@ -1392,18 +1392,27 @@ pub(crate) fn entry_frame(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn visit_state(_plan: &Plan) -> bool {
     false
 }
-pub(crate) fn commit_call(plan: &Plan, routed: bool) -> &'static str {
+pub(crate) fn commit_call(plan: &Plan, routed: bool) -> String {
     if !routed {
-        ""
-    } else if plan.facts.covered_regions.get() && commit_blurs(plan) {
-        // After patching, blur can navigate before the history write. Give that turn its own undo log.
-        "const undo=cacheUndo;cacheUndo=null;try{routeCommit()}finally{cacheUndo=undo}"
-    } else {
-        "routeCommit();"
+        return String::new();
     }
-}
-pub(crate) fn visit_runtime(_: &[usize], _: usize, _: bool, _: &str) -> String {
-    String::new()
+    let cache = plan.facts.covered_regions.get();
+    let modules = crate::app_data::esm::enabled(plan);
+    if !(cache || modules) || !commit_blurs(plan) {
+        return "routeCommit();".into();
+    }
+    // A blur handler can start a turn before this turn releases its module requests.
+    let (save, restore) = if cache {
+        ("const undo=cacheUndo;cacheUndo=null;", "cacheUndo=undo")
+    } else {
+        ("", "")
+    };
+    let (jobs, resume) = if modules {
+        ("const jobs=$appPending;", "$appPending=jobs;")
+    } else {
+        ("", "")
+    };
+    format!("{save}{jobs}try{{routeCommit()}}finally{{{resume}{restore}}}")
 }
 pub(crate) fn session_template() -> Result<String, String> {
     let hooks = [

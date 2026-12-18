@@ -1,0 +1,309 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Compile each W1 seeded mutation of `FoldHost.swift` and `ContentOwners.swift`.
+pub fn compile_seeds(
+    tmp: &Path,
+    fold_src: &str,
+    fold_path: &Path,
+    owners: &str,
+    owner_path: &Path,
+    compile: &dyn Fn(&Path, &Path),
+) -> Vec<(PathBuf, &'static str, bool)> {
+    let mut seeds = Vec::new();
+    for (name, old, new, expected, ios_27_1_only) in [
+        (
+            "s1_fold_host_seed_regions",
+            "out.present = true",
+            "out.present = false",
+            "ExactLayoutRegions.present = true",
+            false,
+        ),
+        (
+            "s1_fold_host_seed_horiz",
+            "if let ys = ySplit, ys.start > 0, ys.end < h {",
+            "if false, let ys = ySplit, ys.start > 0, ys.end < h {",
+            "tabletop",
+            false,
+        ),
+        (
+            "s1_fold_host_seed_anim",
+            "animations: layout)",
+            "animations: {})\n  layout()",
+            "the button laid out outside",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_size_guard",
+            "guard abs(previous.width - sample.width) < 1 && abs(previous.height - sample.height) < 1 else {",
+            "if false {",
+            "orientation change animated",
+            false,
+        ),
+        (
+            "s1_fold_host_seed_paint_spring",
+            "layer.add(animation, forKey: key)",
+            "_ = animation",
+            "FoldHost.applyLayout missed paint layer springs",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_settle_displayed",
+            "displayed = (sample.fold, sample.width, sample.height)",
+            "_ = sample",
+            "settleDisplayed left a stale fold transition armed",
+            false,
+        ),
+        (
+            "s1_fold_host_seed_clear_unchanged_pos",
+            "    removeVerified(live, from: layer)\n    return ([:], from)",
+            "    return ([:], from)",
+            "FoldHost.applyLayout did not clear unchanged position spring",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_instant_frame",
+            "return object.superview !== target || replaced.contains(id)",
+            "return false",
+            "instantFrame gating failed",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_visible_ancestor",
+            "cur = v.superview",
+            "cur = nil",
+            "hidden ancestor wrapper ran a fold spring",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_reconcile",
+            "      reconcileActiveTargets()",
+            "",
+            "unanimated horizontal edit did not cancel superseded horizontal fold spring",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_paint_tree_sublayers",
+            "cancelTrackedLayer(sub, verticalOnly: verticalOnly)",
+            "_ = sub",
+            "cancelPaintTree left border sublayer spring running",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_vertical_only_keeps_x",
+            "keyPath: \"position.x\", current: layer.position.x, from: startX,",
+            "keyPath: \"position.x\", current: layer.position.x, from: layer.position.x,",
+            "verticalOnly height handoff dropped horizontal fold springs",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_vertical_drag_claim",
+            "verticalDragHolds[key] = VerticalDragHold(view: view, node: node)",
+            "_ = (key, view, node)",
+            "mid-hold fold animated vertical geometry during active vertical drag",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_keep_horizontal_on_repeat",
+            "equal(current, savedTarget)",
+            "false",
+            "repeated verticalOnly cancel restarted horizontal fold springs",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_superseded_width_split",
+            "let startW = hasSize ? fromSize.width : layer.bounds.size.width",
+            "let startW = fromSize.width",
+            "vertical handoff restarted a superseded width spring",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_parent_child_isolation",
+            "where activeTargets[ObjectIdentifier(sub)]?.paintRoot == rootKey {",
+            "{",
+            "parent policy cancellation removed independent child fold spring",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_foreign_paint_key",
+            "if let existing = layer.animation(forKey: key), owned[key] !== existing {",
+            "if false, let existing = layer.animation(forKey: key), owned[key] !== existing {",
+            "schedulePaint overwrote or removed foreign animation reusing a fold key",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_tx_delegate_filter",
+            "let del = a.delegate, (del as AnyObject) === txDelegate",
+            "let _ = txDelegate as Any?",
+            "verticalOnly cancel removed synchronous position-preview animation",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_keep_horizontal_on_second_fold",
+            "        activeTargets[id] = Self.scheduleHorizontalOnly(\n          layer, fromPosition: before.position, fromSize: before.size,\n          existing: existing, paintRoot: paintRoot, duration: duration)",
+            "        if let existing { Self.removeVerified(existing.posAnims, from: layer) }\n        activeTargets[id] = Self.scheduleHorizontalOnly(\n          layer, fromPosition: before.position, fromSize: before.size,\n          existing: nil, paintRoot: paintRoot, duration: duration)",
+            "pre-commit second Y-only fold dropped or restarted horizontal springs while held",
+            true,
+        ),
+        (
+            "s1_fold_host_seed_height_policy_retarget",
+            "heightPolicy(node) || isVerticallyHeld(node: node, view: viewForNode(node))",
+            "isVerticallyHeld(node: node, view: viewForNode(node))",
+            "pre-commit height-policy Y-only fold restarted horizontal springs",
+            true,
+        ),
+    ] {
+        let src = fold_src.replacen(old, new, 1);
+        assert_ne!(src, fold_src, "missing W1 anchor {old:?}");
+        let path = tmp.join(format!("{name}.swift"));
+        let out = tmp.join(name);
+        fs::write(&path, src).unwrap();
+        compile(&path, &out);
+        seeds.push((out, expected, ios_27_1_only));
+    }
+    for (name, old, new, expected) in [
+        (
+            "window_regions",
+            "FoldHost.sampleRegions(of: content)",
+            "FoldHost.sampleRegions(of: self)",
+            "wrong controller regions",
+        ),
+        (
+            "window_depth",
+            "content.bounds.intersection(content.convert(rect, from: host)).height",
+            "content.convert(content.bounds, to: host).intersection(rect).height",
+            "keyboard depth outside sheet coordinates",
+        ),
+    ] {
+        let src = owners.replace(old, new);
+        assert_ne!(src, owners, "missing W1 anchor {old:?}");
+        fs::write(owner_path, src).unwrap();
+        let out = tmp.join(name);
+        compile(fold_path, &out);
+        seeds.push((out, expected, false));
+    }
+    seeds
+}
+
+/// Compile the production `ApplierApply.swift` + `FoldHost.swift` mount/reversal probe and its
+/// paired W1 seeds forcing `instantFrame = false` and bypassing `applyFoldLayout`.
+pub fn compile_applier_probe(
+    tmp: &Path,
+    root: &Path,
+    sdk: &str,
+    triple: &str,
+    fold_path: &Path,
+) -> (PathBuf, Vec<(PathBuf, &'static str, bool)>) {
+    let applier_src = fs::read_to_string(root.join("apple/swift/ApplierApply.swift")).unwrap();
+    let applier_path = tmp.join("ApplierApply.swift");
+    let no_test_ids = root.join("apple/swift/NoTestIdentifiers.swift");
+    let probe_path = root.join("apple/tool/tests/navigation/FoldApplierProbe.swift");
+    let links_path = tmp.join("FoldLinks.swift");
+    fs::write(&applier_path, &applier_src).unwrap();
+    fs::write(&links_path, exact_apple_tool::build::emit_fold_hooks(true)).unwrap();
+
+    let compile = |files: &[&Path], out: &Path| {
+        let mut args = vec![
+            "--sdk".to_owned(),
+            "iphonesimulator".to_owned(),
+            "swiftc".to_owned(),
+            "-parse-as-library".to_owned(),
+            "-sdk".to_owned(),
+            sdk.to_owned(),
+            "-target".to_owned(),
+            triple.to_owned(),
+            "-swift-version".to_owned(),
+            "5".to_owned(),
+            "-Xcc".to_owned(),
+            "-DNATIVE_HINTS".to_owned(),
+            "-I".to_owned(),
+            tmp.to_str().unwrap().to_owned(),
+            "-I".to_owned(),
+            root.join("apple/include").to_str().unwrap().to_owned(),
+            "-import-objc-header".to_owned(),
+            tmp.join("ProbeBridge.h").to_str().unwrap().to_owned(),
+        ];
+        for file in files {
+            args.push(file.to_str().unwrap().to_owned());
+        }
+        args.push(tmp.join("stubs.o").to_str().unwrap().to_owned());
+        args.push("-o".to_owned());
+        args.push(out.to_str().unwrap().to_owned());
+        let res = std::process::Command::new("xcrun")
+            .args(&args)
+            .output()
+            .expect("run swiftc");
+        assert!(
+            res.status.success(),
+            "FoldApplierProbe swiftc failed:\n{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+    };
+
+    let base_bin = tmp.join("fold_applier_probe");
+    compile(
+        &[
+            &applier_path,
+            fold_path,
+            &links_path,
+            &no_test_ids,
+            &probe_path,
+        ],
+        &base_bin,
+    );
+
+    let mut seeds = Vec::new();
+    for (name, old, new, expected) in [
+        (
+            "fold_applier_seed_instant_frame",
+            "let instantFrame = foldInstantFrame(self, id, object, target)",
+            "let instantFrame = false",
+            "fresh button animated from zero frame",
+        ),
+        (
+            "fold_applier_seed_bypass_wrapper",
+            "applyFoldLayout(self, enabled: prevAnim && !whole, frames: frames, replaced: replacedSet) {",
+            "do {",
+            "button never displayed intermediate presentation width during fold",
+        ),
+    ] {
+        assert_eq!(
+            applier_src.matches(old).count(),
+            1,
+            "missing ApplierApply W1 anchor {old:?}"
+        );
+        let seed_path = tmp.join(format!("{name}.swift"));
+        fs::write(&seed_path, applier_src.replacen(old, new, 1)).unwrap();
+        let out = tmp.join(name);
+        compile(&[&seed_path, fold_path, &links_path, &no_test_ids, &probe_path], &out);
+        seeds.push((out, expected, true));
+    }
+    // Also verify omitting the reversal apply or disabling its animation fails FoldApplierProbe.
+    let probe_src = fs::read_to_string(&probe_path).unwrap();
+    for (name, old, new, expected) in [
+        (
+            "fold_applier_seed_skip_reverse",
+            "sendFold(active: false)\n    _ = try! hostView.apply(r3)",
+            "sendFold(active: false)",
+            "button never displayed increasing intermediate width during reversal",
+        ),
+        (
+            "fold_applier_seed_unanimated_reverse",
+            "sendFold(active: false)\n    _ = try! hostView.apply(r3)",
+            "sendFold(active: false)\n    UIView.performWithoutAnimation { _ = try! hostView.apply(r3) }",
+            "button never displayed increasing intermediate width during reversal",
+        ),
+    ] {
+        assert_eq!(
+            probe_src.matches(old).count(),
+            1,
+            "missing FoldApplierProbe anchor {old:?}"
+        );
+        let seed_probe = tmp.join(format!("{name}.swift"));
+        fs::write(&seed_probe, probe_src.replacen(old, new, 1)).unwrap();
+        let out = tmp.join(name);
+        compile(&[&applier_path, fold_path, &links_path, &no_test_ids, &seed_probe], &out);
+        seeds.push((out, expected, true));
+    }
+    (base_bin, seeds)
+}

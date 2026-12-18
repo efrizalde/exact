@@ -685,13 +685,24 @@ fn read_paired_launches(
     routed: &Product,
     source: &Path,
 ) -> Result<()> {
-    let control = |bundle: std::path::PathBuf, app: &Product| Product {
-        executable: bundle.join("Hello"),
-        bundle,
-        identifier: app.identifier.clone(),
-        executable_bytes: 0,
-        bundle_bytes: 0,
-        ledger: Default::default(),
+    let plist_str = |plist: &str, key: &str| -> Option<String> {
+        let needle = format!("<key>{key}</key><string>");
+        let tail = plist.split_once(&needle)?.1;
+        Some(tail.split_once("</string>")?.0.to_owned())
+    };
+    let control = |bundle: std::path::PathBuf, app: &Product| {
+        let exec_name = fs::read_to_string(bundle.join("Info.plist"))
+            .ok()
+            .and_then(|plist| plist_str(&plist, "CFBundleExecutable"))
+            .unwrap_or_else(|| "Hello".into());
+        Product {
+            executable: bundle.join(exec_name),
+            bundle,
+            identifier: app.identifier.clone(),
+            executable_bytes: 0,
+            bundle_bytes: 0,
+            ledger: Default::default(),
+        }
     };
     let before = control(bundle.clone(), routed);
     let fixture = source_with(&source, "root-reading", |code| {
@@ -706,7 +717,11 @@ fn read_paired_launches(
         )
     });
     let at_root = audited_product("launch-notes-root", &fixture)?;
-    let copied = root().join("target/carrier/root-reading/Hello.app");
+    let bundle_name = bundle
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "Hello.app".into());
+    let copied = root().join("target/carrier/root-reading").join(bundle_name);
     fs::create_dir_all(&copied).unwrap();
     run(
         "/bin/cp",
@@ -716,9 +731,21 @@ fn read_paired_launches(
             copied.to_str().unwrap(),
         ]),
     )?;
-    for name in ["hello.plan", "hello.sites", "Info.plist"] {
+    for name in ["hello.plan", "hello.sites"] {
         fs::copy(at_root.bundle.join(name), copied.join(name)).unwrap();
     }
+    // Keep the control binary's own executable and Swift scene delegate class when adopting
+    // `at_root`'s bundle identifier and URL schemes.
+    let old_plist = fs::read_to_string(copied.join("Info.plist")).unwrap();
+    let mut new_plist = fs::read_to_string(at_root.bundle.join("Info.plist")).unwrap();
+    for key in ["CFBundleExecutable", "UISceneDelegateClassName"] {
+        if let (Some(old), Some(new)) = (plist_str(&old_plist, key), plist_str(&new_plist, key)) {
+            let from = format!("<key>{key}</key><string>{new}</string>");
+            let to = format!("<key>{key}</key><string>{old}</string>");
+            new_plist = new_plist.replacen(&from, &to, 1);
+        }
+    }
+    fs::write(copied.join("Info.plist"), new_plist).unwrap();
     run(
         "/usr/bin/codesign",
         &strings(&["--force", "--sign", "-", copied.to_str().unwrap()]),

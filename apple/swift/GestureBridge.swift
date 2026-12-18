@@ -91,6 +91,17 @@ class ReorderGrip: UIGestureRecognizer {
   }
 }
 
+@MainActor @inline(__always)
+private func cancelFoldAnimations<T: UIView>(_: T, _: CALayer, verticalOnly: Bool) {}
+@MainActor @inline(__always)
+private func syncFoldGestureDrag<T: AnyObject>(_: T, _: AnyObject, height: CGFloat) {}
+@MainActor @inline(__always)
+private func cancelFoldGestureHeight<T: AnyObject>(_: T, _: UIView, _: CALayer?) {}
+@MainActor @inline(__always)
+private func clearFoldGestureDrag<T: AnyObject>(_: T, _: AnyObject) {}
+@MainActor @inline(__always)
+private func syncFoldHeightDrag<T: AnyObject>(_: T, node: UInt32, view: UIView?, active: Bool) {}
+
 // Each grip has its own recognizer, but a reorder session owns one contact.
 @MainActor
 struct ReorderContact {
@@ -787,6 +798,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
   }
 
   func close(returningTo host: SessionView? = nil) {
+    clearFoldGestureDrag(hostSession, self)
     (handoffScroll, dragOriginCenter) = (nil, nil)
     let id = UInt32(nodeId)
     // Style may have created or recycled the paint layer earlier in this revision.
@@ -837,13 +849,16 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
         .scaledBy(x: pose.scale, y: pose.scale)
       setVisual(CATransform3DMakeAffineTransform(transform), alpha: pose.alpha)
     }
+    syncFoldGestureDrag(hostSession, self, height: pose.height)
     if let view, pose.height.isFinite, pose.height >= 0, pose.height != view.bounds.height {
       let offset = (pose.height - view.bounds.height) / 2
       hostSession.noAnim {
+        let paint = paintLayer
+        cancelFoldGestureHeight(hostSession, view, paint)
         view.bounds.size.height = pose.height
         view.center.y += offset
-        paintLayer?.bounds.size.height = pose.height
-        paintLayer?.position.y += offset
+        paint?.bounds.size.height = pose.height
+        paint?.position.y += offset
       }
     }
     return pose.active
@@ -959,6 +974,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     case 2 where state == .began || state == .changed: state = .changed
     case 3, 4:
       guard !hostSession.hasActiveTouches(for: self) || phase == 3 else { break }
+      clearFoldGestureDrag(hostSession, self)
       if state == .began || state == .changed {
         state = code == 3 ? .ended : .cancelled
       } else if state == .possible {
@@ -982,6 +998,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     feed(touches, phase: 3)
   }
   override func reset() {
+    clearFoldGestureDrag(hostSession, self)
     (pressOrigin, handoffScroll, dragOriginCenter) = (nil, nil, nil)
     hostSession.releaseTouches(ownedBy: self, cancelAt: max(lastTime, CACurrentMediaTime()))
     super.reset()
@@ -1114,7 +1131,7 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
   let depth: UInt32
   private weak var touchedView: UIView?
   private weak var sheet: UIView?
-  private weak var paint: CALayer?
+  private var targetNode: UInt32 = 0
   private var pinnedBottom = false
   private var start: CGFloat = 0
 
@@ -1143,10 +1160,21 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
 
   private func display(_ height: CGFloat) {
     guard let sheet else { return }
+    let sheetLayer = sheet.layer
+    let host = session?.sessionView
+    let paint = host.flatMap {
+      $0.views[targetNode] === sheet ? $0.reorderPaintLayer(targetNode) : nil
+    }
+    if let host {
+      cancelFoldAnimations(host, sheetLayer, verticalOnly: true)
+      if let paint, paint !== sheetLayer {
+        cancelFoldAnimations(host, paint, verticalOnly: true)
+      }
+    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    resizeHeightDrag(sheet.layer, to: height, pinnedBottom: pinnedBottom)
-    if let paint, paint !== sheet.layer {
+    resizeHeightDrag(sheetLayer, to: height, pinnedBottom: pinnedBottom)
+    if let paint, paint !== sheetLayer {
       resizeHeightDrag(paint, to: height, pinnedBottom: pinnedBottom)
     }
     CATransaction.commit()
@@ -1154,8 +1182,9 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
 
   func cancelHold() {
     if sheet != nil { display(start) }
+    syncFoldHeightDrag(self, node: targetNode, view: nil, active: false)
     sheet = nil
-    paint = nil
+    targetNode = 0
   }
 
   @objc private func step() {
@@ -1170,8 +1199,9 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
       guard let row = host.snapshot?.node(id) else { return }
       pinnedBottom = row.flags & SceneFlag.heightDragPinnedBottom != 0
       sheet = target
-      paint = host.reorderPaintLayer(id)
+      targetNode = id
       start = target.bounds.height
+      syncFoldHeightDrag(self, node: id, view: target, active: true)
       display(max(0, start - translation(in: target.window).y))
     case .changed:
       guard target === sheet else {

@@ -15,8 +15,8 @@ private final class TabBarHostAssocKey {
 ///   right-edge floating vertical tab rail adaptation on unfolded iPhone Duo, and hosts dynamic
 ///   interactive Contract views inside `UITabBarController.bottomAccessory` (`UITabAccessory`).
 /// - On iOS 16–17: uses `UITabBarController.viewControllers` with `UITabBarItem`s.
-/// - A tab tap dispatches a native `Press` to the authored control. The engine owns selection
-///   even when UIKit starts moving the glass highlight before the press commits.
+/// - A tab tap dispatches a native `Press` to the authored control. Realized tabs select directly
+///   in the touch transaction; shared-outlet or lazy tabs keep the outgoing preview until commit.
 /// - Mirrors `testId` onto `UITab.accessibilityIdentifier` / `UITabBarItem.accessibilityIdentifier`
 ///   and exposes the tab controller’s visible controls in `SessionView.rootAccessibility`.
 @MainActor
@@ -63,6 +63,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   private var accessoryWrapper: UIView?
   private var hidden = false
   private var updating = false
+  private var pendingSelectionToken: UInt64 = 0
 
   private static func assocKey() -> UnsafeRawPointer {
     UnsafeRawPointer(Unmanaged.passUnretained(TabBarHostAssocKey.token).toOpaque())
@@ -160,6 +161,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
 
     barNode = bar.node
     outletNode = bar.outlet
+    pendingSelectionToken &+= 1
     if #available(iOS 18.0, *), tabController != nil,
       items.contains(where: { $0.identifier != nil })
         || currentItems.contains(where: { $0.identifier != nil })
@@ -311,7 +313,9 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     #else
       multiColumn = false
     #endif
-    let target = (multiColumn ? tbc.view : adoptedNav?.topViewController?.view) ?? tbc.view!
+    let activeView = adoptedNav?.topViewController?.viewIfLoaded
+    let target =
+      (multiColumn ? tbc.view : (activeView?.window != nil ? activeView : nil)) ?? tbc.view!
     let safe = target.safeAreaLayoutGuide.layoutFrame
     let whole = target.bounds
     guard whole.width > 0, whole.height > 0 else { return nil }
@@ -363,16 +367,19 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
           restoreNav(nav)
           session.layoutEntries()
         } else {
+          nav.delegate = nil
           nav.willMove(toParent: nil)
           nav.view.removeFromSuperview()
           nav.removeFromParent()
         }
       #else
+        nav.delegate = nil
         nav.willMove(toParent: nil)
         nav.view.removeFromSuperview()
         nav.removeFromParent()
       #endif
     }
+    detachInactiveSlotNavs(except: nil)
     if let tbc = tabController {
       tbc.delegate = nil
       tbc.willMove(toParent: nil)
@@ -449,21 +456,59 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
 
   private func dispatchTabPress(at index: Int, in controller: UITabBarController) -> Bool {
     guard sendTabPress(at: index) else { return false }
-    // Vetoing an in-flight glass animation sends the highlight back to the old tab.
-    // Keep the outgoing content visible until the engine moves the shared outlet.
-    guard #available(iOS 26.0, *), !UIAccessibility.isReduceMotionEnabled,
-      index != selectedTabIndex, slotControllers.indices.contains(index),
-      let source = controller.selectedViewController?.viewIfLoaded, source.window != nil
-    else { return false }
-    let preview = preview(of: source, in: slotControllers[index].view)
+    // A realized tab keeps its navigation stack mounted and selects directly in the touch turn.
+    // Lazy, inert, multi-column, retired-controller, or unacknowledged turns defer UIKit selection.
+    #if NAVIGATION && NATIVE_HINTS
+      guard let session = sessionView, let snapshot = session.snapshot,
+        let node = snapshot.node(currentItems[index].node),
+        snapshot.acceptsTarget(node.node, generation: node.generation),
+        session.acknowledgement == nil,
+        session.splitColumnCount(outletNode) <= 1,
+        slotControllers.indices.contains(index),
+        let nav = slotControllers[index].children.first as? UINavigationController,
+        !nav.viewControllers.isEmpty,
+        nav.viewControllers.allSatisfy({ vc in session.controllers.values.contains { $0 === vc } })
+      else { return false }
+      if index != selectedTabIndex {
+        pendingSelectionToken &+= 1
+        let token = pendingSelectionToken
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.pendingSelectionToken == token, self.selectedTabIndex != index,
+            let tbc = self.tabController
+          else { return }
+          self.selectTab(tbc: tbc, index: self.selectedTabIndex)
+        }
+      }
+      return true
+    #else
+      // Vetoing an in-flight glass animation sends the highlight back to the old tab.
+      // Keep the outgoing content visible until the engine moves the shared outlet.
+      guard #available(iOS 26.0, *), !UIAccessibility.isReduceMotionEnabled,
+        index != selectedTabIndex, slotControllers.indices.contains(index),
+        let source = controller.selectedViewController?.viewIfLoaded, source.window != nil
+      else { return false }
+      let preview = preview(of: source, in: slotControllers[index].view)
 
-    // A refused press can leave the revision unchanged. Reconcile after the posted input turn.
-    DispatchQueue.main.async { [weak self, weak controller] in
-      preview?.removeFromSuperview()
-      guard let self, let controller, self.tabController === controller else { return }
-      self.selectTab(tbc: controller, index: self.selectedTabIndex)
+      // A refused press can leave the revision unchanged. Reconcile after the posted input turn.
+      DispatchQueue.main.async { [weak self, weak controller] in
+        preview?.removeFromSuperview()
+        guard let self, let controller, self.tabController === controller else { return }
+        self.selectTab(tbc: controller, index: self.selectedTabIndex)
+      }
+      return true
+    #endif
+  }
+
+  private func detachInactiveSlotNavs(except active: UINavigationController?) {
+    for slot in slotControllers {
+      for child in slot.children {
+        guard let nav = child as? UINavigationController, nav !== active else { continue }
+        nav.delegate = nil
+        nav.willMove(toParent: nil)
+        nav.view.removeFromSuperview()
+        nav.removeFromParent()
+      }
     }
-    return true
   }
 
   private func findTabBar(in snapshot: Snapshot) -> ExactSceneTabBar? {
@@ -665,6 +710,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
 
     if #available(iOS 18.0, *) {
       if structureChanged {
+        detachInactiveSlotNavs(except: adoptedNav)
         slotControllers = items.map { _ in
           let vc = UIViewController()
           vc.view.backgroundColor = .clear
@@ -733,6 +779,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       }
     } else {
       if structureChanged {
+        detachInactiveSlotNavs(except: adoptedNav)
         slotControllers = items.map { spec in
           let vc = UIViewController()
           vc.view.backgroundColor = .clear
@@ -811,6 +858,69 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     return slotControllers.first
   }
 
+  #if NAVIGATION && NATIVE_HINTS
+    // Keep each realized stack in its UIKit tab. Only the selected stack projects
+    // the outlet, so a tab change never removes the outgoing hierarchy.
+    func prepareStack(_ outlet: UInt32, entries: [ExactSceneEntry]) {
+      guard outlet == outletNode, let session = sessionView, let scene = session.snapshot,
+        entries.allSatisfy({ $0.presented_stack != 0 })
+      else { return }
+      let detachOutgoingSplit = {
+        if session.splitColumnCount(outlet) > 1, let outgoing = self.adoptedNav {
+          outgoing.delegate = nil
+          outgoing.willMove(toParent: nil)
+          outgoing.view.removeFromSuperview()
+          outgoing.removeFromParent()
+        }
+      }
+      // Resolve an existing primary slot owner for any retained incoming visit before
+      // checking the current bar row or slot indices, so collapsing from 2 tabs to 1,
+      // replacing the tab list node, or hiding/reordering tabs never gives one visit
+      // controller two UINavigationController parents.
+      let primaryControllers = entries.compactMap {
+        $0.column == 0 ? session.controllers[$0.visit] : nil
+      }
+      if let ownerNav = slotControllers.compactMap({ $0.children.first as? UINavigationController })
+        .first(where: { nav in
+          primaryControllers.contains { vc in nav.viewControllers.contains { $0 === vc } }
+        })
+      {
+        if adoptedNav !== ownerNav {
+          detachOutgoingSplit()
+          adoptedNav = ownerNav
+          session.switchPrimaryNavigation(outlet: outletNode, to: ownerNav)
+        }
+        return
+      }
+      guard let bar: ExactSceneTabBar = scene.row(barNode, .tabbar), bar.outlet == outlet else {
+        return
+      }
+      let nextItems = collectItems(barNode: barNode, in: scene, session: session)
+      let selected = Int(bar.selected_index)
+      guard nextItems.count == slotControllers.count,
+        slotControllers.indices.contains(selected),
+        currentItems.indices.contains(selected),
+        nextItems[selected].node == currentItems[selected].node
+      else { return }
+      let slot = slotControllers[selected]
+      if adoptedNav?.parent === slot { return }
+      detachOutgoingSplit()
+      let nav: UINavigationController
+      if let existing = slot.children.first as? UINavigationController {
+        nav = existing
+      } else {
+        nav = session.makePrimaryNavigationController(outlet: outlet)
+        slot.addChild(nav)
+        nav.view.frame = slot.view.bounds
+        nav.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        slot.view.addSubview(nav.view)
+        nav.didMove(toParent: slot)
+      }
+      adoptedNav = nav
+      session.switchPrimaryNavigation(outlet: outletNode, to: nav)
+    }
+  #endif
+
   /// Move the outlet's navigation controllers into `container`, and answer whether one came from
   /// outside the tab slots.
   private func adoptOutletNav(
@@ -818,10 +928,26 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   ) -> Bool {
     #if NAVIGATION
       guard let nav = session.navigation[outlet] else { return false }
+      let multiColumn = session.splitColumnCount(outlet) > 1
+      let secondaryNavs =
+        multiColumn
+        ? session.splitColumnNavs().filter { session.splitColumnOwner($0)?.outlet == outlet }
+        : []
+      let activeNavs = [nav] + secondaryNavs
+      for child in container.children {
+        guard let existing = child as? UINavigationController,
+          !activeNavs.contains(where: { $0 === existing })
+        else { continue }
+        existing.delegate = nil
+        existing.willMove(toParent: nil)
+        existing.view.removeFromSuperview()
+        existing.removeFromParent()
+      }
       // When multi-column splits are active on this outlet, also adopt secondary column navs
       // into the active tab container so split panes render inside the tab controller.
       var enteredFromOutside = false
       let adoptOne: (UINavigationController) -> Void = { controller in
+        controller.view.autoresizingMask = multiColumn ? [] : [.flexibleWidth, .flexibleHeight]
         if controller.parent !== container {
           enteredFromOutside =
             enteredFromOutside || !self.slotControllers.contains { $0 === controller.parent }
@@ -835,16 +961,17 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
           container.view.addSubview(controller.view)
         }
       }
-      if let prev = adoptedNav, prev !== nav {
+      if let prev = adoptedNav, prev !== nav,
+        prev.parent === container || !slotControllers.contains(where: { $0 === prev.parent })
+      {
         prev.willMove(toParent: nil)
         prev.view.removeFromSuperview()
         prev.removeFromParent()
       }
       adoptOne(nav)
       adoptedSecondaryNavs.removeAll()
-      if session.splitColumnCount(outlet) > 1 {
-        for sec in session.splitColumnNavs()
-        where session.splitColumnOwner(sec)?.outlet == outlet {
+      if multiColumn {
+        for sec in secondaryNavs {
           adoptOne(sec)
           adoptedSecondaryNavs.append(sec)
         }
@@ -998,7 +1125,9 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     let wrap = UIView(frame: CGRect(origin: .zero, size: view.frame.size))
     wrap.backgroundColor = .clear
     view.removeFromSuperview()
-    view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    if !syncNativeAccessoryMaskHook(session, view, true) {
+      view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
     view.frame = CGRect(origin: .zero, size: view.frame.size)
     wrap.addSubview(view)
     #if APPEARANCE
@@ -1018,7 +1147,11 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       tabController?.bottomAccessory = nil
     }
     if let view = accessoryView {
-      view.autoresizingMask = []
+      if let session = sessionView {
+        if !syncNativeAccessoryMaskHook(session, view, false) { view.autoresizingMask = [] }
+      } else {
+        view.autoresizingMask = []
+      }
       view.removeFromSuperview()
     }
     #if APPEARANCE
@@ -1089,3 +1222,15 @@ extension SessionView {
     TabBarHost.detach(from: self)
   }
 }
+
+@inline(__always) private func syncNativeAccessoryMaskHook<T: UIView>(
+  _: T, _: UIView, _: Bool
+) -> Bool { false }
+
+#if NAVIGATION && NATIVE_HINTS
+  @MainActor func prepareTabStack(
+    _ session: SessionView, _ outlet: UInt32, _ entries: [ExactSceneEntry]
+  ) {
+    TabBarHost.attached(to: session)?.prepareStack(outlet, entries: entries)
+  }
+#endif

@@ -330,6 +330,7 @@ impl Selected {
             sources.push(root().join("apple/swift/LaunchMark.swift"));
         }
         if self.is_tier2() {
+            sources.push(root().join("apple/selection/GlyphLayout.swift"));
             sources.push(root().join("apple/swift/GlyphTextView.swift"));
             if self.has_tier2_stress_lab() {
                 sources.push(root().join("apple/tests/swift/Tier2StressLab.swift"));
@@ -381,6 +382,10 @@ impl Selected {
     /// Whether the product is the stampable `dev-device` dynamic-core host (LLP 1242 D2.2).
     pub(super) fn is_dynamic_core(&self) -> bool {
         self.own == Some(Own::DynamicCore)
+    }
+
+    pub(super) fn is_shared_host(&self) -> bool {
+        self.module_host || self.is_dynamic_core()
     }
 
     pub(super) fn select_haptic_commands(
@@ -1161,3 +1166,7 @@ pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf>
 #[cfg(test)]
 #[path = "core_product_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "menu_hooks_tests.rs"]
+mod menu_hooks_tests;

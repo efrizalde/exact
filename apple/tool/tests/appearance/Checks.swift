@@ -422,8 +422,9 @@ final class AppearanceChecks {
       }
       check(order == ["reference", "park", "map"], "reference order \(order)")
       let ref = (reference?.value as? UILabel)?.attributedText
+      // Contract gives nested links the LinkText role, which uses the host tint on iOS.
       let expected: [(Int, UIColor)] = [
-        (0, .label), (6, .link), (11, .label), (14, .link),
+        (0, .label), (6, host.tintColor), (11, .label), (14, host.tintColor),
         (17, UIColor(red: 170.0 / 255, green: 51.0 / 255, blue: 34.0 / 255, alpha: 1)),
       ]
       for (offset, referenceInk) in expected {

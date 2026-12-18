@@ -22,6 +22,10 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         "final class SceneScrollView: NSScrollView",
         "final class SceneScrollView: RecordingScrollView",
     );
+    let input = include_str!("../swift/Input.swift");
+    assert!(input.contains("OutsideOfEventStream, resting: true)"));
+    assert!(input.contains("if resting, appDefersRestingPointer(hit) { return }"));
+    assert!(!input.contains("SceneScrollView"));
     run_appkit(&[
         &scroll,
         include_str!("../swift/SectionHeaders.swift"),
@@ -85,6 +89,15 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     assert!(swift.contains("exact_session_navigation_clearance("));
     assert!(swift.contains("row.scroll != 0"));
     assert!(selected.scroll_indicators);
+    assert!(
+        swift.contains("(hit?.enclosingScrollView as? SceneScrollView)?.isLiveScrolling == true")
+    );
+    let label = contract::compile("component App\n  view\n    text \"Plain\"\n").unwrap();
+    let no_scroll = select_for_plan(&label, &cfg, true);
+    assert!(!no_scroll.scroll);
+    let links = emit_links(&no_scroll).1;
+    assert!(links.contains("func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }"));
+    assert!(!links.contains("SceneScrollView"));
     let plain =
         contract::compile("component App\n  view\n    scroll height=120\n      text \"Plain\"\n")
             .unwrap();
@@ -183,4 +196,63 @@ fn route_owner_retry_keeps_the_latest_sample_or_clear_for_the_live_generation() 
         include_str!("../swift/RouteOwners.swift"),
         include_str!("RouteOwnerDelivery.swift"),
     ]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn root_order_stops_at_mounted_views() {
+    let applier = include_str!("../swift/Applier.swift");
+    let start = applier
+        .find("  private func orderedDirectChildren")
+        .unwrap();
+    let end = applier.find("  func refreshAllAppearances").unwrap();
+    run_appkit(&[
+        "import AppKit\nfinal class SessionView: NSView {\n  var views: [UInt32: NSView] = [:]",
+        &applier[start..end],
+        "}",
+        include_str!("RootOrder.swift"),
+    ]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_toolbar_chrome_skips_passive_readouts() {
+    let cfg = MacosAppConfig::defaults_for("apple-navigation");
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-navigation/app.contract");
+    let plan = contract::compile_path(&source).unwrap();
+    let mut selected = select_for_plan(&plan, &cfg, true);
+    selected.nav_chrome = true;
+    selected.route_sheets = false;
+    let (_, links) = emit_links(&selected);
+    let start = links.find("func appToolbarChromeRow(").unwrap();
+    let end = links[start..]
+        .find("func isAppToolbarChromeNode(")
+        .and_then(|i| links[start + i..].find("}\n").map(|j| start + i + j + 2))
+        .unwrap();
+    let helper_fns = &links[start..end];
+    assert!(
+        links.contains("guard let row = appToolbarChromeRow(snapshot, id)"),
+        "syncAppToolbarChrome must filter rows through shared appToolbarChromeRow"
+    );
+    let probe = format!(
+        r#"import Foundation
+enum SceneTable: UInt32 {{ case chromeitem = 1 }}
+struct ExactSceneChromeItem {{ var flags: UInt32 }}
+final class Snapshot {{
+  var items: [UInt32: ExactSceneChromeItem] = [:]
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {{ items[id] as? T }}
+}}
+{helper_fns}
+let snap = Snapshot()
+snap.items[1] = ExactSceneChromeItem(flags: 1)
+snap.items[2] = ExactSceneChromeItem(flags: 1 | (1 << 5))
+snap.items[4] = ExactSceneChromeItem(flags: 1 | (1 << 1))
+precondition(appToolbarChromeRow(snap, 1) != nil && isAppToolbarChromeNode(snap, 1), "interactive chrome item must pass")
+precondition(appToolbarChromeRow(snap, 2) == nil && !isAppToolbarChromeNode(snap, 2), "passive readout must not pass shared filter")
+precondition(appToolbarChromeRow(snap, 3) == nil && !isAppToolbarChromeNode(snap, 3), "missing row must return nil/false")
+precondition(appToolbarChromeRow(snap, 4) != nil && isAppToolbarChromeNode(snap, 4), "disabled action remains a toolbar chrome node")
+"#
+    );
+    run_appkit(&[&probe]);
 }

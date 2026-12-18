@@ -388,6 +388,17 @@ struct AccentPaintMain {
     host.tintAdjustmentMode = .dimmed
     check(dimmed(direct(5)), "a reattached marker missed the presentation")
 
+    // A retained view can lose its paint entirely and later regain it.
+    s.paints[5] = nil
+    host.style(5)
+    check(boxes[5]!.subviews.isEmpty, "a view without paint kept its accent marker")
+    check(direct(5) == nil, "a view without paint kept its accent fill")
+    s.paints[5] = fill
+    host.style(5)
+    check(boxes[5]!.subviews.count == 1 && dimmed(direct(5)), "restoring paint missed the tint")
+    host.tintAdjustmentMode = .automatic
+    check(bytes(direct(5)) == bright, "restored paint missed the return to normal tint")
+
     print("ACCENT_PAINT_PASSED dimmed \(shown)")
     exit(0)
   }

@@ -453,6 +453,43 @@ fn published_pushing_list_requires_a_declared_split() {
 }
 
 #[test]
+fn sheet_local_insets_require_both_a_detent_and_a_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    for detent in [false, true] {
+        for reader in [false, true] {
+            let name = format!("sheet-{detent}-{reader}");
+            let mut source = CONTRACT.to_owned();
+            if detent {
+                source = source.replace(
+                    r#"testId="sheet""#,
+                    r#"testId="sheet" navigationDetent="medium large""#,
+                );
+            }
+            if reader {
+                source = source.replace(r#"testId="sheet-heading""#,
+                    r#"testId="sheet-heading" padding-top="var(--exact-safe-area-corners-inset-top)""#);
+            }
+            fixture(temp.path(), &name, &source);
+            for mode in ["dev", "release"] {
+                let html =
+                    fs::read_to_string(temp.path().join(&name).join(mode).join("sheet/index.html"))
+                        .unwrap();
+                let alias = "--exact-safe-area-corners-inset-top:var(--exact-safe-area-inset-top)";
+                assert_eq!(
+                    html.matches(alias).count(),
+                    usize::from(reader) + usize::from(reader && detent)
+                );
+                assert_eq!(
+                    html.contains("--exact-safe-area-inset-top:0px"),
+                    reader && detent
+                );
+                assert!(!html.contains("--exact-safe-area-corners-inset-bottom"));
+            }
+        }
+    }
+}
+
+#[test]
 fn container_units_use_the_open_split_column() {
     let temp = tempfile::tempdir().unwrap();
     let requested = std::env::var_os("EXACT_DECLARED_SPLIT_SITE").map(std::path::PathBuf::from);

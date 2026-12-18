@@ -473,7 +473,7 @@ pub fn show<C: Canvas>(
                 due: true,
                 last: String::new(),
             };
-            worker::drive::<false>(
+            worker::drive::<false, _>(
                 mounted,
                 Default::default(),
                 Default::default(),
@@ -481,6 +481,8 @@ pub fn show<C: Canvas>(
                 row,
                 origin,
                 channels,
+                #[cfg(feature = "signed-live")]
+                None,
             )
         },
     )
@@ -544,10 +546,6 @@ impl<C: Canvas> Mounted<C> {
     }
 }
 impl<C: Canvas> Backend for Mounted<C> {
-    fn durable(&self) -> bool {
-        self.keep
-    }
-
     fn close(&mut self) -> Result<(), String> {
         self.cancel()?;
         self.save(true)

@@ -172,6 +172,18 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
             } => probe.record(format!("page {focused} {kept} {restores}")),
             #[cfg(exact_host_appkit)]
             WindowEvent::TextScale(scale) => probe.record(format!("scale {scale}")),
+            WindowEvent::Inspector(visit, id, attached) => probe.record(format!(
+                "inspector {visit} {} {} {attached}",
+                id.node, id.generation
+            )),
+            WindowEvent::Column(id, sample, geometry) => probe.record(format!(
+                "column {} {} {} {} {}",
+                id.node,
+                id.generation,
+                sample.safe_area.top,
+                geometry.0.presenter_safe.top,
+                geometry.1.content_safe.top
+            )),
             WindowEvent::Sheet(id, sample, geometry) => probe.record(format!(
                 "sheet {} {} {} {}",
                 id.node, id.generation, sample.safe_area.top, geometry.presenter_safe.top
@@ -1225,6 +1237,10 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
     sample.safe_area.top = 22.;
     h.worker.update_owner(id, Some(sample)).unwrap();
     assert_eq!(h.worker.update_owner(id, None), Err(Verdict::QueueFull));
+    assert_eq!(
+        h.worker.attach_inspector(12, id, true),
+        Err(Verdict::QueueFull)
+    );
     let acked = h.worker.acknowledge(ack(7));
     h.release.send(()).unwrap();
     assert!(acked.is_ok());
@@ -1233,6 +1249,16 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
     assert!(h.worker.drain().revision.unwrap().is_none());
     let mut geometry = SheetGeometry::default();
     geometry.presenter_safe.top = 19.;
+    h.worker.attach_inspector(12, id, true).unwrap();
+    barrier(&h.worker);
+    let mut frames = WindowFrames::default();
+    frames.content_safe.top = 8.;
+    h.worker
+        .update_column(id, sample, geometry, frames)
+        .unwrap();
+    barrier(&h.worker);
+    h.worker.attach_inspector(12, id, false).unwrap();
+    barrier(&h.worker);
     h.worker.update_sheet(id, sample, geometry).unwrap();
     barrier(&h.worker);
     h.worker
@@ -1256,10 +1282,63 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
             "Back",
             "owner 9 4 Some(22.0)",
             "ack 7",
+            "inspector 12 9 4 true",
+            "column 9 4 22 19 8",
+            "inspector 12 9 4 false",
             "sheet 9 4 22 19",
             "scroll 10 9 4 Some(-2.5)",
             "scroll 11 9 4 None",
             "owner 9 4 None"
         ]
     );
+}
+
+#[cfg(exact_native)]
+fn moved(node: u32, x: u32) -> Event {
+    Event::Shown {
+        revision: 4,
+        generation: 1,
+        input: Box::new(Event::Native {
+            target: exact_scene::Target::new(4, node, 1),
+            kind: exact_scene::NativeEvent::PointerMove,
+            request: 0,
+            value: x.to_string(),
+        }),
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
+    let h = harness(6, true, Seed::None);
+    h.worker.post(Event::Back).unwrap();
+    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    // More moves than the queue holds keep one slot and the newest position.
+    let (first, _) = h.worker.post_pointer_coalesced(moved(7, 0)).unwrap();
+    for x in 1..128 {
+        let posted = h.worker.post_pointer_coalesced(moved(7, x));
+        assert_eq!(posted, Ok((first, true)));
+    }
+    let press = Event::Shown {
+        revision: 4,
+        generation: 1,
+        input: Box::new(Event::Press { node: 7 }),
+    };
+    let (pressed, _) = h.worker.post_pointer_coalesced(press.clone()).unwrap();
+    let after = h.worker.post_pointer_coalesced(moved(7, 128)).unwrap();
+    let other = h.worker.post_pointer_coalesced(moved(8, 129)).unwrap();
+    assert!(first < pressed && pressed < after.0 && after.0 < other.0);
+    assert!(
+        !after.1 && !other.1,
+        "a move passed a press or another node"
+    );
+    // Presses never replace, so a full queue still refuses one.
+    let full = h.worker.post_pointer_coalesced(press.clone());
+    assert_eq!(full, Err(Verdict::QueueFull));
+    h.release.send(()).unwrap();
+    barrier(&h.worker);
+    let order = [moved(7, 127), press, moved(7, 128), moved(8, 129)];
+    let mut expected = vec!["Back".to_string()];
+    expected.extend(order.iter().map(|e| format!("{e:?}")));
+    assert_eq!(h.log.try_iter().collect::<Vec<_>>(), expected);
 }

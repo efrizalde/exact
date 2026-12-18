@@ -335,7 +335,12 @@ pub unsafe extern "C" fn exact_mac_calls_start(
             _ => return std::ptr::null_mut(),
         }
     };
-    let plan = slice::from_raw_parts(plan, plan_len).to_vec();
+    // Only the script carrier reads the plan, so a store-only worker takes no copy.
+    let plan = if cfg!(feature = "ibex-carrier") {
+        slice::from_raw_parts(plan, plan_len).to_vec()
+    } else {
+        Vec::new()
+    };
     let input = if input_len == 0 {
         Vec::new()
     } else {

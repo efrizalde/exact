@@ -468,6 +468,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "OriginStartup.swift",
         "LaunchMark.swift",
         "LinkOffer.swift",
+        "FieldKeys.swift",
         "SessionChain.swift",
         "NativeChain.swift",
         "ViewGeometry.swift",
@@ -483,6 +484,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "Style.swift",
         "DragLinks.swift",
         "TextArea.swift",
+        "Field.swift",
         "HeaderSearch.swift",
         "SearchResults.swift",
         "Inspector.swift",
@@ -768,6 +770,63 @@ import CoreGraphics
 let base = FileManager.default.temporaryDirectory.appendingPathComponent("exic-check-\(UUID().uuidString)")
 let cache = ImageDiskCache(partition: "test", maxBytes: 4 * 1024 * 1024, baseDirectory: base)
 let url = URL(string: "https://cdn.example/hero.jpg")!
+let interests = NearbyImageInterests()
+var startedPhotos = [UUID]()
+var attempted = [URL]()
+var stopped = [UUID]()
+var finishes = [() -> Void]()
+func startPhoto(_ url: URL, _ done: @escaping () -> Void) -> UUID {
+  let id = UUID()
+  startedPhotos.append(id)
+  attempted.append(url)
+  finishes.append(done)
+  return id
+}
+func stopPhoto(_ url: URL, _ ticket: UUID) { stopped.append(ticket) }
+interests.replace([url, url], start: startPhoto, cancel: stopPhoto)
+interests.replace([url], start: startPhoto, cancel: stopPhoto)
+interests.replace([url], start: nil, cancel: stopPhoto)
+precondition(startedPhotos.count == 1 && stopped.isEmpty)
+interests.replace([], start: nil, cancel: stopPhoto)
+precondition(stopped == startedPhotos && interests.isEmpty)
+let other = url.appendingPathComponent("other")
+interests.replace([url, other], start: startPhoto, cancel: stopPhoto)
+precondition(attempted == [url, other])
+finishes[0]()
+precondition(!interests.isEmpty)
+finishes[1]()
+precondition(interests.isEmpty && stopped.count == 1)
+let cached = url.appendingPathComponent("cached")
+interests.replace([cached, cached], start: { image, done in
+  attempted.append(image)
+  done()
+  return UUID()
+}, cancel: stopPhoto)
+precondition(interests.isEmpty && attempted == [url, other, cached])
+let coldPhotos = (0..<12).map { url.appendingPathComponent("\($0)") }
+interests.replace([other, cached] + coldPhotos, start: startPhoto, cancel: stopPhoto)
+let firstTwelve = Array(([url, other, cached] + coldPhotos).prefix(12))
+precondition(attempted == firstTwelve && !interests.exhausted, "wrong speculative limit")
+interests.replace([], start: nil, cancel: stopPhoto)
+precondition(interests.exhausted && stopped.count == 10)
+interests.replace(coldPhotos, start: startPhoto, cancel: stopPhoto)
+precondition(attempted == firstTwelve)
+let fresh = NearbyImageInterests()
+fresh.replace([url], start: startPhoto, cancel: stopPhoto)
+precondition(attempted == firstTwelve + [url] && !fresh.exhausted)
+precondition(ImagePriority.visible > .nearby && ImagePriority.nearby > .lookahead)
+for active in 0...24 {
+  for (priority, cap) in [(ImagePriority.visible, 24), (.nearby, 6), (.lookahead, 6), (.behind, 6), (.prefetch, 6)] {
+    precondition(priority.canFetch(active: active, limit: 24, lookahead: 6) == (active < cap), "wrong fetch cap at \(active)")
+  }
+}
+let next = "https://cdn.example/next.jpg"
+precondition(nearbyImageURL(next, from: url)?.absoluteString == next)
+for blocked in ["//cdn.example/next.jpg", "https://other.example/next.jpg",
+                "http://cdn.example/next.jpg", "https://cdn.example:8181/next.jpg",
+                "https://user@cdn.example/next.jpg", "https://cdn.example@other.example/file"] {
+  precondition(nearbyImageURL(blocked, from: url) == nil, blocked)
+}
 let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Cache-Control": "max-age=60"])
 cache.storeSync(url, response: resp, data: Data("img-bytes".utf8))
 
@@ -1142,7 +1201,9 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(!vec_host.contains("wire.hashValue"));
     assert!(vec_host.contains("var interactiveScrub = false"));
     assert!(vec_view.contains("private var scrubRecognizer: UIPanGestureRecognizer?"));
-    assert!(recycle.contains("label.numberOfLines, label.textColor, label.lineBreakMode"));
+    assert!(recycle.contains("label.numberOfLines, label.lineBreakMode, label.textAlignment"));
+    assert!(recycle.contains("var colour = UIColor.label"));
+    assert!(recycle.contains("if label.textColor != colour { label.textColor = colour }"));
     assert!(recycle.contains("layer.maskedCorners = ["));
     assert!(recycle.contains("resetPooledLayerScope(layer)"));
     assert!(scopes.contains("func resetPooledLayerScope(_ layer: CALayer)"));

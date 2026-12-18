@@ -1,5 +1,11 @@
 use super::*;
 
+fn app_plan(name: &str) -> exact_plan::Plan {
+    contract::compile_path_mapped(&crate::root().join(format!("apps/{name}/app.contract")))
+        .unwrap()
+        .0
+}
+
 #[test]
 fn uikit_live_roles_and_separator_are_admitted_and_timer_is_still_refused() {
     use exact_scene::{Authored, Host, Item, Kind, Node, Producer, Role, Tables};
@@ -89,10 +95,7 @@ fn image_hit_selection_follows_control_ancestry() {
 #[test]
 fn hello_links_core_and_notes_links_only_its_admitted_capabilities() {
     for (app, expected) in [("hello", vec![]), ("notes", vec!["requests", "router"])] {
-        let plan =
-            contract::compile_path_mapped(&crate::root().join(format!("apps/{app}/app.contract")))
-                .unwrap()
-                .0;
+        let plan = app_plan(app);
         let (_, source) = swift(&plan.encode()).unwrap();
         let calls: Vec<_> = NAMES
             .iter()
@@ -1003,9 +1006,7 @@ fn unknown_admission_name_refuses_generation() {
 
 #[test]
 fn all_links_seed_is_refused_by_hello_selection() {
-    let plan = contract::compile_path_mapped(&crate::root().join("apps/hello/app.contract"))
-        .unwrap()
-        .0;
+    let plan = app_plan("hello");
     let (_, expected) = swift(&plan.encode()).unwrap();
     let (_, seeded) = emit(NAMES, false).unwrap();
     assert_ne!(
@@ -1016,9 +1017,7 @@ fn all_links_seed_is_refused_by_hello_selection() {
 
 #[test]
 fn route_free_presenter_omits_navigation_source() {
-    let plan = contract::compile_path_mapped(&crate::root().join("apps/hello/app.contract"))
-        .unwrap()
-        .0;
+    let plan = app_plan("hello");
     let (_, source) = swift(&plan.encode()).unwrap();
     assert!(
         source.contains("func presentEntries() throws {}"),
@@ -1069,10 +1068,7 @@ fn route_free_viewport_selects_its_adapter_without_navigation_chrome() {
 #[test]
 fn unused_appearance_is_absent_from_hello_and_reached_by_notes() {
     for (app, wanted) in [("hello", false), ("notes", true)] {
-        let plan =
-            contract::compile_path_mapped(&crate::root().join(format!("apps/{app}/app.contract")))
-                .unwrap()
-                .0;
+        let plan = app_plan(app);
         assert_eq!(appearance(&plan), wanted, "{app}");
     }
     let z_stacked = contract::compile(
@@ -1132,9 +1128,7 @@ fn device_box_paint_follows_the_plan_and_refuses_a_general_appearance_selection(
 
 #[test]
 fn hello_reaches_no_heading_adapter() {
-    let plan = contract::compile_path_mapped(&crate::root().join("apps/hello/app.contract"))
-        .unwrap()
-        .0;
+    let plan = app_plan("hello");
     assert!(!heading(&plan));
 }
 
@@ -1208,14 +1202,10 @@ fn a_heading_class_selects_styled_measurement() {
 
 #[test]
 fn an_accessibility_role_or_state_selects_its_presenter_and_hello_and_notes_select_none() {
-    let app = |name: &str| {
-        contract::compile_path_mapped(&crate::root().join(format!("apps/{name}/app.contract")))
-            .unwrap()
-            .0
-    };
-    assert!(!accessibility(&app("hello")) && !accessibility(&app("notes")));
-    assert!(accessibility(&app("product-tabs")));
-    let (_, registry) = swift(&app("product-tabs").encode()).unwrap();
+    assert!(!accessibility(&app_plan("hello")) && !accessibility(&app_plan("notes")));
+    let tabs = app_plan("product-tabs");
+    assert!(accessibility(&tabs));
+    let (_, registry) = swift(&tabs.encode()).unwrap();
     assert!(
         registry.contains("exact_links_accessibility_walk(links)"),
         "{registry}"
@@ -1331,7 +1321,10 @@ fn canvas_colour_admission_names_the_node_and_attribute() {
 #[test]
 fn a_non_image_product_refuses_the_live_image_constructor() {
     let symbols = "0000000100000040 T _exact_images_clock_shown_create_styled_inputs\n";
-    assert_eq!(image_roots(symbols), ["exact_images_clock_shown_create"]);
+    assert_eq!(
+        image_roots(symbols).unwrap(),
+        ["exact_images_clock_shown_create"]
+    );
 }
 
 #[test]

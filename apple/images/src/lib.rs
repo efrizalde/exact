@@ -358,6 +358,46 @@ unsafe fn sizes(
     })
 }
 /// # Safety
+/// A live exclusive image session and readable shown target on its owning thread.
+/// Copy the borrowed UTF-8 during each callback without re-entering the session.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_ahead(
+    raw: *mut c_void,
+    list: u32,
+    picture: *const Target,
+    forward: bool,
+    context: *mut c_void,
+    emit: extern "C" fn(*mut c_void, *const u8, usize),
+) {
+    let s = &mut *raw.cast::<ImageSession>();
+    let target = *picture;
+    let shown = s.images.producer.snapshot();
+    let Some(port) = shown.item(list) else { return };
+    if shown.header.revision != target.revision
+        || shown.inert(target.node)
+        || !shown
+            .item(target.node)
+            .is_some_and(|p| p.node.generation == target.generation)
+        || port.node.flags & scene::flag::SCROLLS == 0
+    {
+        return;
+    }
+    let Ok(owner) = s.base.engine() else { return };
+    if !owner
+        .engine
+        .image_scroll_visible(list, port.node.generation)
+        || owner.engine.node_generation(target.node) != Some(target.generation)
+    {
+        return;
+    }
+    if let Some(urls) = owner.engine.next_image_sources(list, target.node, forward) {
+        for url in urls {
+            emit(context, url.as_ptr(), url.len());
+        }
+    }
+}
+
+/// # Safety
 /// Image consumer and count are live; bytes last until its next apply.
 #[no_mangle]
 pub unsafe extern "C" fn exact_images_snapshot_source(

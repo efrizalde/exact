@@ -8,7 +8,7 @@ final class MacVectorStore {
 
   init() {
     guard let url = Bundle.main.url(forResource: "vectors", withExtension: "bin"),
-      let data = try? Data(contentsOf: url)
+      let data = try? Data(contentsOf: url, options: .mappedIfSafe)
     else { return }
     var at = 0
     func readU32() -> UInt32? {
@@ -42,7 +42,7 @@ final class MacVectorStore {
   }
 }
 
-final class SceneVectorView: NSView {
+final class SceneVectorView: NSView, MacAccessibilityLeaf {
   var nodeId: UInt32
   var incarnation: UInt64 = 1
   private var record: VectorRecord?

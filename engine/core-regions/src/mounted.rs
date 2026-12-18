@@ -1,17 +1,48 @@
-//! Mounted static sites, in publication order, and their format-6 event targets.
+//! Mounted static sites and their event targets.
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
-use exact_core::SlotId;
+use exact_core::{slot::PagedColumn, SlotId};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{ActionsId, EventKind, NodesId, Plan, StrId, Value};
+
+/// Action and argument programs keep body-relative instruction positions.
+/// Only the boundaries, in plan order, are needed to lend each slice.
+#[derive(Default)]
+pub struct Bodies {
+    steps: Box<[Step]>,
+    offsets: Box<[usize]>,
+}
+impl Bodies {
+    pub fn lower(
+        bodies: impl ExactSizeIterator<Item = Result<Vec<Step>, String>>,
+    ) -> Result<Self, String> {
+        if bodies.len() == 0 {
+            return Ok(Self::default());
+        }
+        let mut offsets = Vec::with_capacity(bodies.len() + 1);
+        let mut steps = Vec::new();
+        offsets.push(0);
+        for body in bodies {
+            steps.extend(body?);
+            offsets.push(steps.len());
+        }
+        Ok(Self {
+            steps: steps.into_boxed_slice(),
+            offsets: offsets.into_boxed_slice(),
+        })
+    }
+    pub fn get(&self, id: u32) -> &[Step] {
+        let i = id as usize;
+        &self.steps[self.offsets[i]..self.offsets[i + 1]]
+    }
+}
 
 #[derive(Default)]
 pub struct Sites {
     pub names: exact_core::scene_names::Names,
-    nodes: BTreeMap<SlotId, (NodesId, Option<StrId>)>,
-    arguments: Vec<Vec<Step>>,
+    nodes: PagedColumn<(NodesId, Option<StrId>)>,
+    arguments: Bodies,
 }
 
 #[derive(Debug, PartialEq)]
@@ -25,11 +56,7 @@ pub enum EventError {
 impl Sites {
     pub fn new(p: &Plan, lower: fn(&[u8]) -> Result<Vec<Step>, String>) -> Result<Self, String> {
         Ok(Self {
-            arguments: p
-                .args
-                .iter()
-                .map(|a| lower(p.code(a.expr)))
-                .collect::<Result<_, _>>()?,
+            arguments: Bodies::lower(p.args.iter().map(|a| lower(p.code(a.expr))))?,
             ..Self::default()
         })
     }
@@ -46,12 +73,11 @@ impl Sites {
                 .split_ascii_whitespace()
                 .any(|t| plan.str(*id).eq_ignore_ascii_case(t))
         });
-        self.nodes.insert(id, (row, control));
-        Ok(())
+        self.nodes.insert(id, (row, control))
     }
 
     pub fn node(&self, id: SlotId) -> Option<NodesId> {
-        self.nodes.get(&id).map(|(row, _)| *row)
+        self.nodes.get(id).map(|(row, _)| *row)
     }
     pub fn handler(
         &self,
@@ -61,7 +87,7 @@ impl Sites {
         kind: EventKind,
     ) -> Result<exact_plan::HandlersRow, EventError> {
         let row = occurrence
-            .or_else(|| self.nodes.get(&target).map(|n| n.0))
+            .or_else(|| self.node(target))
             .ok_or(EventError::UnknownTarget(target))?;
         // A virtual list inserts layout wrappers between a link and its
         // navigation handler. These slots have no declaration in the plan.
@@ -88,7 +114,7 @@ impl Sites {
         let handler = self.handler(p, target, occurrence, kind)?;
         if let Some(control) = self
             .nodes
-            .get(&target)
+            .get(target)
             .and_then(|n| n.1)
             .filter(|_| payload.is_some())
         {
@@ -109,7 +135,7 @@ impl Sites {
         let mut params = handler
             .args
             .iter()
-            .map(|id| run(&self.arguments[id.0 as usize], p, scope))
+            .map(|id| run(self.arguments.get(id.0), p, scope))
             .collect::<Result<Vec<_>, _>>()
             .map_err(EventError::Argument)?;
         // Only append optional host records when the action takes another argument.

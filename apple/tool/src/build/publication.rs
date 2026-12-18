@@ -255,6 +255,75 @@ pub(super) fn plist_with_network(
     exact_apple_stamp::plist::render_info_plist(&opts)
 }
 
+#[derive(Clone)]
+pub(super) struct ProductNames {
+    pub product: String,
+    pub module: String,
+    pub display_name: Option<String>,
+}
+
+impl ProductNames {
+    /// Derive `PRODUCT_NAME`, NFC Unicode XID Swift module name, and optional
+    /// `CFBundleDisplayName` for a linked Apple app. App-independent shared hosts
+    /// (resident, `dev-device`, module-host, and reference builds) keep `"Hello"` and
+    /// `"ExactHello"`.
+    pub(super) fn for_build(manifest: &contract::Manifest, shared_host: bool) -> Result<Self> {
+        if shared_host || manifest.name.trim().is_empty() {
+            return Ok(Self {
+                product: "Hello".into(),
+                module: "ExactHello".into(),
+                display_name: None,
+            });
+        }
+        let product = exact_apple_stamp::plist::product_name(&manifest.name);
+        let name_key = exact_apple_stamp::plist::manifest_name_key(manifest);
+        exact_apple_stamp::plist::validate_plist_xml_string(name_key, &product)
+            .map_err(crate::Failure::check)?;
+        let (display_key, declared) = exact_apple_stamp::plist::manifest_display_entry(manifest);
+        exact_apple_stamp::plist::validate_plist_xml_string(display_key, declared)
+            .map_err(crate::Failure::check)?;
+        let module = exact_apple_stamp::plist::product_module_name(&product);
+        let display_name = (declared != product).then(|| declared.to_owned());
+        Ok(Self {
+            product,
+            module,
+            display_name,
+        })
+    }
+
+    pub(super) fn with_resolved_module(&self, mut is_taken: impl FnMut(&str) -> bool) -> Self {
+        let mut resolved = self.clone();
+        while is_taken(&resolved.module) {
+            resolved.module.push_str("App");
+        }
+        resolved
+    }
+
+    pub(super) fn apply(&self, opts: &mut exact_apple_stamp::plist::PlistOptions) {
+        opts.bundle_name = self.product.clone();
+        opts.executable_name = self.product.clone();
+        opts.module_name = self.module.clone();
+        opts.display_name = self.display_name.clone();
+    }
+
+    pub(super) fn bundle_dir(&self) -> String {
+        format!("{}.app", self.product)
+    }
+
+    pub(super) fn prepare(
+        out: &Path,
+        manifest: &contract::Manifest,
+        shared_host: bool,
+    ) -> Result<(Self, PathBuf, PathBuf)> {
+        let names = Self::for_build(manifest, shared_host)?;
+        fs::create_dir_all(out).map_err(|e| e.to_string())?;
+        let bundle = out.join(names.bundle_dir());
+        prepare_bundle(&bundle)?;
+        let executable = bundle.join(&names.product);
+        Ok((names, bundle, executable))
+    }
+}
+
 pub(super) fn plist_options(
     identifier: &str,
     name: &str,
@@ -390,22 +459,20 @@ pub(super) struct MarkerExpectations<'a> {
 }
 
 pub(super) fn verify_executable_markers(
-    symbols: &str,
+    index: &crate::selection::SymbolIndex<'_>,
     binary: &[u8],
     expect: MarkerExpectations<'_>,
 ) -> Result<()> {
     let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
     let sites_linked = if expect.development {
-        symbols.contains(expect.sites_symbol)
+        index.has_c_symbol(expect.sites_symbol)
     } else {
-        symbols
-            .lines()
-            .any(|line| line.ends_with("_development_sites"))
+        index.has_c_suffix("_development_sites")
     };
     let markers = [
         (
             "exact_host_create",
-            symbols.contains("exact_host_create"),
+            index.has_c_symbol("exact_host_create"),
             expect.resident,
         ),
         (
@@ -413,7 +480,7 @@ pub(super) fn verify_executable_markers(
             holds("--open-own-url"),
             expect.development,
         ),
-        ("ownURL", holds("ownURL"), expect.development),
+        ("ownURL", index.has_root("ownURL"), expect.development),
         (
             "org.exact.launch",
             holds("org.exact.launch"),
@@ -431,12 +498,12 @@ pub(super) fn verify_executable_markers(
         ),
         (
             "revisionWork",
-            !expect.reference && symbols.contains("revisionWork"),
+            !expect.reference && index.has_root("revisionWork"),
             expect.development && !expect.reference,
         ),
         (
             "sceneDidBecomeActive",
-            symbols.contains("sceneDidBecomeActive"),
+            index.has_root("sceneDidBecomeActive"),
             expect.development,
         ),
         (
@@ -451,7 +518,7 @@ pub(super) fn verify_executable_markers(
         ),
         (
             "exact_snapshot_admits_canvas",
-            symbols.contains("exact_snapshot_admits_canvas"),
+            index.has_c_symbol("exact_snapshot_admits_canvas"),
             expect.admits_canvas,
         ),
     ];

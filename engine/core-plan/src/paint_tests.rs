@@ -1,0 +1,148 @@
+use super::*;
+use crate::{paint::Reader, vocab::StyleId};
+use exact_core::{style_ir::literal::Literal, CoreSession};
+
+fn plan(source: &str) -> Plan {
+    Plan::decode(&contract::compile(source).unwrap().encode()).unwrap()
+}
+
+fn rows(p: &Plan) -> Option<paint::PaintRows> {
+    let unit = DYNAMIC.styles.unwrap();
+    (unit.paint.unwrap().prepare)(p, unit.parse, unit.metric, DYNAMIC.style_column)
+}
+
+fn reader<'a>(paint: &'a paint::PaintRows, core: &'a CoreSession) -> Reader<'a> {
+    Reader {
+        windows: None,
+        paint: Some(paint),
+        core,
+    }
+}
+
+#[test]
+fn paint_rows_isolate_choices_and_empty_declarations() {
+    let p = plan(&format!(
+        "component App\n  state dim = false\n  view\n    view\n      view scale=1.5 opacity=(dim ? 0.25 : 1)\n{}      view opacity=(dim ? 0.5 : 1)\n",
+        "      view\n".repeat(64)
+    ));
+    let paint = rows(&p).unwrap();
+    let mut core = CoreSession::new(1);
+    let field = StyleId::Opacity as u16;
+    let sites = core
+        .turn(|turn| {
+            let a = turn.create_text("a")?;
+            let b = turn.create_text("b")?;
+            turn.set_style_choice(a, field, 0)?;
+            turn.set_style_choice(b, field, 2)?;
+            Ok([a, b])
+        })
+        .unwrap();
+    let [a, b] = sites.map(|site| core.reader().get(site).unwrap());
+    let read = reader(&paint, &core);
+    let first = read.paint(1, &a, [0.; 2]).unwrap();
+    assert_eq!((first.scale, first.opacity), (Some(1.5), Some(0.25)));
+    assert_eq!(read.paint(66, &a, [0.; 2]).unwrap().opacity, Some(0.5));
+    assert_eq!(read.paint(1, &b, [0.; 2]).unwrap().opacity, None);
+    for id in [0, 2, 65, 130, u32::MAX] {
+        assert!(read.paint(id, &a, [0.; 2]).is_none());
+    }
+    assert!(rows(&plan("component App\n  view\n    view\n")).is_none());
+}
+
+#[test]
+fn paint_rows_resolve_regional_choices_and_root_relative_corners() {
+    let p = plan(
+        r#"component App
+  state shown = true
+  view
+    view
+      if shown
+        view border-radius="1rem" opacity=(shown ? 0.75 : 1)
+"#,
+    );
+    let paint = rows(&p).unwrap();
+    let id = p.nodes.iter().position(|n| n.arm.is_some()).unwrap() as u32;
+    let field = StyleId::Opacity as u16;
+    let index = paint
+        .regional_choice(&p, id, field, Literal::Number(0.75))
+        .unwrap();
+    assert_eq!(
+        paint.regional_choice(&p, id, field, Literal::Number(0.5)),
+        None
+    );
+    assert!(paint.reads_body(id));
+    let mut core = CoreSession::new(1);
+    let site = core
+        .turn(|turn| {
+            let site = turn.create_text("")?;
+            turn.set_style_choice(site, field, index)?;
+            Ok(site)
+        })
+        .unwrap();
+    let node = core.reader().get(site).unwrap();
+    let result = reader(&paint, &core).paint(id, &node, [0.; 2]).unwrap();
+    assert_eq!(result.opacity, Some(0.75));
+    assert_eq!(result.corners, [[core.body_font().points(); 2]; 4]);
+}
+
+#[test]
+fn paint_rows_read_dynamic_and_inline_values_from_the_mount() {
+    let p = plan(
+        r#"component App
+  state x = 1
+  state offset = "1px 2px"
+  view
+    view opacity=(x / 2) translate=(x == 1 ? "0px 0px" : offset)
+"#,
+    );
+    let paint = rows(&p).unwrap();
+    let mut core = CoreSession::new(1);
+    let site = core
+        .turn(|turn| {
+            let site = turn.create_text("")?;
+            for (field, value) in [
+                (StyleId::Opacity, Value::Number(0.375)),
+                (StyleId::Translate, Value::str("3px 5px")),
+            ] {
+                paint.publish_host_style(&p, 0, field as u16, &value, turn, site)?;
+            }
+            Ok(site)
+        })
+        .unwrap();
+    let node = core.reader().get(site).unwrap();
+    let result = reader(&paint, &core).paint(0, &node, [0.; 2]).unwrap();
+    assert_eq!(result.opacity, Some(0.375));
+    assert_eq!(result.translate, Some([3., 5.]));
+}
+
+#[test]
+fn paint_rows_keep_the_last_operand_for_each_field() {
+    let mut p = plan("component App\n  view\n    view opacity=0.25 scale=0.75\n");
+    for binding in p.bindings.to_mut() {
+        binding.id = StyleId::Opacity as u16;
+    }
+    let unit = DYNAMIC.styles.unwrap();
+    let paint = (paint::FIXED.prepare)(&p, unit.parse, None, None).unwrap();
+    let mut core = CoreSession::new(1);
+    let site = core.turn(|turn| turn.create_text("")).unwrap();
+    let node = core.reader().get(site).unwrap();
+    let result = reader(&paint, &core).paint(0, &node, [0.; 2]).unwrap();
+    assert_eq!(result.opacity, Some(0.75));
+    assert_eq!(result.scale, None);
+}
+
+#[test]
+fn paint_rows_reuse_the_operation_range_for_repeated_guards() {
+    let allocations = |n| {
+        let p = plan(&format!(
+            "component App\n  state dim = false\n  view\n    view\n{}",
+            "      view opacity=(dim ? 0.25 : 1)\n".repeat(n)
+        ));
+        state::work_tests::allocations(|| {
+            rows(&p).unwrap();
+        })
+    };
+    let single = allocations(1);
+    let repeated = allocations(512);
+    assert!(repeated <= single + 2, "{single} vs {repeated}");
+}

@@ -1,5 +1,5 @@
 {
-  "version": 64,
+  "version": 221,
   "paint_styles": [
     "BackgroundColor",
     "BorderWidthTop",
@@ -165,12 +165,14 @@
     {
       "name": "application",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "article",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
@@ -195,6 +197,7 @@
     {
       "name": "cell",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false
     },
@@ -218,12 +221,14 @@
     {
       "name": "code",
       "uikit": null,
+      "appkit": "",
       "name_from": "prohibited",
       "control": false
     },
     {
       "name": "columnheader",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false
     },
@@ -243,6 +248,7 @@
     {
       "name": "complementary",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
@@ -337,6 +343,7 @@
     {
       "name": "grid",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false,
       "contains": [
@@ -347,6 +354,7 @@
     {
       "name": "gridcell",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": true
     },
@@ -407,6 +415,7 @@
     {
       "name": "main",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
@@ -477,18 +486,21 @@
     {
       "name": "meter",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "navigation",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "note",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
@@ -564,6 +576,7 @@
     {
       "name": "row",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false,
       "contains": [
@@ -576,6 +589,7 @@
     {
       "name": "rowgroup",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false,
       "contains": [
@@ -585,6 +599,7 @@
     {
       "name": "rowheader",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false
     },
@@ -597,12 +612,14 @@
     {
       "name": "search",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "searchbox",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": true
     },
@@ -715,6 +732,7 @@
     {
       "name": "table",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false,
       "contains": [
@@ -769,18 +787,21 @@
     {
       "name": "toolbar",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false
     },
     {
       "name": "tooltip",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": false
     },
     {
       "name": "tree",
       "uikit": null,
+      "appkit": "",
       "name_from": "author",
       "control": false,
       "contains": [
@@ -801,6 +822,7 @@
     {
       "name": "treeitem",
       "uikit": null,
+      "appkit": "",
       "name_from": "content",
       "control": true
     }
@@ -2927,7 +2949,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field; results is the controlled direct child of the route or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
+        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field, bit 3 authored inputmode, bit 4 authored autocorrect, bit 5 passive readout; results is the controlled direct child of the route or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
       }
     },
     {
@@ -3635,6 +3657,14 @@
           [
             0,
             4
+          ]
+        ],
+        [
+          "report_axis",
+          "u32",
+          [
+            0,
+            2
           ]
         ]
       ]
@@ -4503,6 +4533,32 @@
       }
     },
     {
+      "name": "ControllerMargins",
+      "rows": "controller_margins",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "minimum",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "rules": {
+        "minimum": "0 host default, 1 respect system minimum margins, 2 allow smaller margins on the mounted controller (LLP 1263.000 D5)."
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -5208,8 +5264,8 @@
       ]
     }
   ],
-  "core_version": 63,
-  "typography_version": 107,
+  "core_version": 220,
+  "typography_version": 222,
   "uikit_decoration": {
     "none": [],
     "underline": [
@@ -5223,8 +5279,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 129,
-  "admission_version": 130,
+  "native_version": 229,
+  "admission_version": 230,
   "field_traits": {
     "content": [
       [
@@ -5848,10 +5904,10 @@
       }
     ]
   },
-  "vector_version": 206,
-  "typography_vector_version": 207,
-  "native_vector_version": 220,
-  "admission_vector_version": 221,
+  "vector_version": 225,
+  "typography_vector_version": 226,
+  "native_vector_version": 231,
+  "admission_vector_version": 232,
   "vector_kinds": [
     {
       "name": "Svg",

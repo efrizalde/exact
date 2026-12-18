@@ -1,13 +1,29 @@
 import AppKit
 
 extension SessionView {
+  func reportRoute(
+    _ id: ExactContentOwnerId, content: AppRoutePane?
+  ) {
+    guard let status = routeOwners.update(self, id, content: content),
+      !macCoreOffMain
+    else { return }
+    if status > 0 {
+      take()
+    } else if status == 0 {
+      refreshNavigationInsets(self, route: id.node)
+    }
+  }
+
   func attachRoute(_ id: ExactContentOwnerId, to pane: AppRoutePane) -> Bool {
     guard !retired, let snapshot, let window, let page = views[id.node],
       snapshot.node(id.node)?.generation == id.generation,
-      snapshot.entries.contains(where: { $0.node == id.node && $0.modal_group != 0 })
+      snapshot.entries.contains(where: {
+        $0.node == id.node
+          && (pane.splitOwner == nil ? $0.modal_group != 0 : $0.modal_group == 0 && $0.column > 0)
+      })
     else { return false }
     if let current = routeOwners.pane(id.node, id.generation), current !== pane { return false }
-    guard pane.belongsToSheet(of: window) else { return false }
+    guard pane.belongs(to: window, owner: id) else { return false }
     let oldOrigin = placement(id.node, in: snapshot).2
     routeOwners.mounts[id.node] = .init(generation: id.generation, pane: pane)
     placeRoute(page, id.node, snapshot, from: oldOrigin)

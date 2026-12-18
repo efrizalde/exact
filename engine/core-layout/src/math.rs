@@ -65,6 +65,7 @@ struct InsetReads {
     local_edges: u8,
     region_credit: [i32; 4],
     region_edges: u8,
+    view_edges: u16,
     container: bool,
 }
 
@@ -151,6 +152,9 @@ impl MathEnv<'_> {
             let mut sources = read.get();
             sources.region_credit[edge] = sources.region_credit[edge].max(value);
             sources.region_edges |= 1 << edge;
+            if region != 0 {
+                sources.view_edges |= 1 << (4 * usize::from(region - 1) + edge);
+            }
             read.set(sources);
         }
         Some(f64::from(value) / 64.)
@@ -760,7 +764,7 @@ impl CoreLayoutDriver {
         }
         if sources.local_edges != 0 || sources.region_edges != 0 {
             let slot = slot.ok_or(CoreFault::InvalidPlan)?;
-            self.observe_reader(slot, sources.region_edges != 0);
+            self.observe_reader(slot, sources.region_edges != 0, sources.view_edges);
         }
         let mut limit = 0;
         let mut matched = false;

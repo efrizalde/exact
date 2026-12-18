@@ -662,7 +662,7 @@ enum DirNode {
         parent: u32,
     },
     Branch {
-        shift: u8,
+        mask: u128,
         parent: u32,
         children: [u32; 2],
     },
@@ -710,10 +710,8 @@ impl SparseIndex {
                 slot,
                 parent: new_parent,
             },
-            DirNode::Branch {
-                shift, children, ..
-            } => DirNode::Branch {
-                shift,
+            DirNode::Branch { mask, children, .. } => DirNode::Branch {
+                mask,
                 parent: new_parent,
                 children,
             },
@@ -755,7 +753,7 @@ impl SparseIndex {
             debug_assert_eq!(self.root, last);
             self.root = dead;
         } else if let DirNode::Branch {
-            shift,
+            mask,
             parent: gp,
             mut children,
         } = self.node(parent)
@@ -769,7 +767,7 @@ impl SparseIndex {
             self.write(
                 parent,
                 DirNode::Branch {
-                    shift,
+                    mask,
                     parent: gp,
                     children,
                 },
@@ -781,12 +779,10 @@ impl SparseIndex {
         }
     }
 
-    #[inline(never)]
-    fn get(&self, number: u128) -> Option<usize> {
+    // A sparse lookup stops at a leaf even for an absent page.
+    #[inline]
+    fn leaf(&self, number: u128) -> (u32, u128, u32) {
         let mut cur = self.root;
-        if cur == ABSENT {
-            return None;
-        }
         loop {
             match self.node(cur) {
                 DirNode::Leaf {
@@ -794,44 +790,37 @@ impl SparseIndex {
                     slot,
                     ..
                 } => {
-                    return (found == number).then_some(slot as usize);
+                    return (cur, found, slot);
                 }
-                DirNode::Branch {
-                    shift, children, ..
-                } => {
-                    cur = children[((number >> shift) & 1) as usize];
+                DirNode::Branch { mask, children, .. } => {
+                    cur = if number & mask == 0 {
+                        children[0]
+                    } else {
+                        children[1]
+                    };
                 }
             }
         }
     }
 
-    fn update(&mut self, number: u128, new_slot: u32) {
-        let mut cur = self.root;
-        loop {
-            match self.node(cur) {
-                DirNode::Leaf {
-                    number: found,
-                    parent,
-                    ..
-                } => {
-                    debug_assert_eq!(found, number);
-                    self.write(
-                        cur,
-                        DirNode::Leaf {
-                            number,
-                            slot: new_slot,
-                            parent,
-                        },
-                    );
-                    return;
-                }
-                DirNode::Branch {
-                    shift, children, ..
-                } => {
-                    cur = children[((number >> shift) & 1) as usize];
-                }
-            }
+    #[inline(never)]
+    fn get(&self, number: u128) -> Option<usize> {
+        if self.root == ABSENT {
+            return None;
         }
+        let (_, found, slot) = self.leaf(number);
+        (found == number).then_some(slot as usize)
+    }
+
+    fn update(&mut self, number: u128, new_slot: u32) {
+        let (i, found, _) = self.leaf(number);
+        debug_assert_eq!(found, number);
+        let i = i as usize;
+        let DirNode::Leaf { slot, .. } = &mut self.chunks[i / PAGES_PER_CHUNK][i % PAGES_PER_CHUNK]
+        else {
+            unreachable!()
+        };
+        *slot = new_slot;
     }
 
     fn insert(&mut self, number: u128, slot: u32) {
@@ -844,34 +833,21 @@ impl SparseIndex {
             self.root = self.alloc(leaf);
             return;
         }
-        let mut cur = self.root;
-        let found = loop {
-            match self.node(cur) {
-                DirNode::Leaf { number: found, .. } => break found,
-                DirNode::Branch {
-                    shift, children, ..
-                } => {
-                    cur = children[((number >> shift) & 1) as usize];
-                }
-            }
-        };
+        let (_, found, _) = self.leaf(number);
         debug_assert_ne!(found, number);
-        let split = 127 - (found ^ number).leading_zeros() as u8;
+        let split = 1u128 << (127 - (found ^ number).leading_zeros());
         let mut parent: Option<(u32, usize)> = None;
-        cur = self.root;
-        while let DirNode::Branch {
-            shift, children, ..
-        } = self.node(cur)
-        {
-            if shift < split {
+        let mut cur = self.root;
+        while let DirNode::Branch { mask, children, .. } = self.node(cur) {
+            if mask < split {
                 break;
             }
-            let side = ((number >> shift) & 1) as usize;
+            let side = usize::from(number & mask != 0);
             parent = Some((cur, side));
             cur = children[side];
         }
         let new_leaf = self.alloc(leaf);
-        let side = ((number >> split) & 1) as usize;
+        let side = usize::from(number & split != 0);
         let children = if side == 0 {
             [new_leaf, cur]
         } else {
@@ -879,7 +855,7 @@ impl SparseIndex {
         };
         let branch_parent = parent.map_or(ABSENT, |(p, _)| p);
         let branch = self.alloc(DirNode::Branch {
-            shift: split,
+            mask: split,
             parent: branch_parent,
             children,
         });
@@ -887,7 +863,7 @@ impl SparseIndex {
         self.set_parent(cur, branch);
         if let Some((p, p_side)) = parent {
             if let DirNode::Branch {
-                shift,
+                mask,
                 parent: gp,
                 mut children,
             } = self.node(p)
@@ -896,7 +872,7 @@ impl SparseIndex {
                 self.write(
                     p,
                     DirNode::Branch {
-                        shift,
+                        mask,
                         parent: gp,
                         children,
                     },
@@ -933,7 +909,7 @@ impl SparseIndex {
                     self.set_parent(sibling, new_parent);
                     if let Some((g, g_side)) = grand {
                         if let DirNode::Branch {
-                            shift,
+                            mask,
                             parent: ggp,
                             mut children,
                         } = self.node(g)
@@ -942,7 +918,7 @@ impl SparseIndex {
                             self.write(
                                 g,
                                 DirNode::Branch {
-                                    shift,
+                                    mask,
                                     parent: ggp,
                                     children,
                                 },
@@ -957,10 +933,8 @@ impl SparseIndex {
                     self.free_node(cur.min(p));
                     return;
                 }
-                DirNode::Branch {
-                    shift, children, ..
-                } => {
-                    let side = ((number >> shift) & 1) as usize;
+                DirNode::Branch { mask, children, .. } => {
+                    let side = usize::from(number & mask != 0);
                     grand = parent;
                     parent = Some((cur, side));
                     cur = children[side];
@@ -973,6 +947,26 @@ impl SparseIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_branches_route_every_bit_after_relocation() {
+        assert!(core::mem::size_of::<DirNode>() <= 32);
+        let mut tree = SparseIndex::default();
+        tree.insert(0, 7);
+        for bit in (0..128).rev() {
+            tree.insert(1 << bit, bit);
+        }
+        for bit in 0..128 {
+            let number = 1 << bit;
+            assert_eq!(tree.get(number), Some(bit as usize));
+            assert_eq!(tree.get(!number), None);
+            tree.update(number, 128 + bit);
+            assert_eq!(tree.get(number), Some(128 + bit as usize));
+            tree.remove(number);
+            assert_eq!(tree.get(number), None);
+            assert_eq!(tree.get(0), Some(7));
+        }
+    }
 
     #[test]
     fn sparse_and_dense_pages_insert_remove_pop_and_reinsert() {

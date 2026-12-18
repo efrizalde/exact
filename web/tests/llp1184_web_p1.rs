@@ -588,30 +588,28 @@ component App:
         "conditional modal route must link null attribute removal: {html}"
     );
 
-    // 2. Virtualized `windowReuse` removes attributes whose value is `null` instead of setting `"null"`.
+    // A recycled button loses both explicitly cleared and omitted attributes.
     let reuse_js = include_str!("../src/list-window-reuse.js");
     run_bun(&format!(
         r#"
         const r = {{ contains: () => true }};
         {reuse_js}
-        const attrs = new Map([['disabled', ''], ['data-k', 'row-1']]);
+        const attrs = new Map([['disabled', ''], ['aria-pressed', 'true'], ['data-k', 'row-1']]);
         const node = {{
-          localName: 'button',
-          namespaceURI: null,
-          dataset: {{ k: 'row-1' }},
-          children: [],
+          dataset: {{ set k(value) {{ attrs.set('data-k', value); }} }},
           firstElementChild: null,
           firstChild: null,
-          _text: null,
           textContent: '',
           onclick: null,
-          get attributes() {{ return [...attrs.keys()].map(name => ({{ name }})); }},
+          getAttributeNames() {{ return [...attrs.keys()]; }},
           getAttribute(k) {{ return attrs.has(k) ? attrs.get(k) : null; }},
           setAttribute(k, v) {{ attrs.set(k, String(v)); }},
           removeAttribute(k) {{ attrs.delete(k); }},
         }};
         windowReuse(node, {{ key: 'row-2', tag: 'button', attrs: {{ disabled: null, 'aria-label': 'Go' }}, text: 'Go' }});
         if (attrs.has('disabled')) throw Error('windowReuse wrote literal disabled=' + JSON.stringify(attrs.get('disabled')));
+        if (attrs.has('aria-pressed')) throw Error('kept stale aria-pressed');
+        if (attrs.get('data-k') !== 'row-2') throw Error('lost the new row key');
         if (attrs.get('aria-label') !== 'Go') throw Error('expected aria-label=Go');
         "#
     ));

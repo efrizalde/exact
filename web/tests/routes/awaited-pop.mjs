@@ -63,15 +63,21 @@ async function popHistoryWork(page, size, mode) {
     if(requested!==1)return {requested};
     if(${size}>1)await matrix.deliver();
     const intermediate={writes:matrix.recordWrites-writes,row:matrix.text('retained')};
-    while(matrix.pendingRequests())await matrix.deliver();
-    return {intermediate,requested,traversals:matrix.requestCount(),settled:matrix.observe(),row:matrix.text('retained'),
+    const read=NavigationHistoryEntry.prototype.getState;
+    let reads=0;
+    NavigationHistoryEntry.prototype.getState=function(){reads++;return read.call(this);};
+    try{
+      while(matrix.pendingRequests())await matrix.deliver();
+    }finally{NavigationHistoryEntry.prototype.getState=read;}
+    return {reads,intermediate,requested,traversals:matrix.requestCount(),settled:matrix.observe(),row:matrix.text('retained'),
       writes:matrix.recordWrites-writes,receipts:matrix.traversalTiming.length-receipts,
       historyWrites:matrix.calls.length-calls,
       ms:performance.now()-start,errors:matrix.errors};
   })()`);
   console.info('HISTORY_POP_WORK',JSON.stringify({mode,size,...work}));
-  const {ms,...effects} = work;
+  const {ms,reads,...effects} = work;
   assert.equal(effects.requested,1,'a burst submits one initial traversal');
+  assert.equal(reads,1,'the final authored Back receipt decodes its destination once');
   assert.deepEqual(effects,{intermediate:{writes:0,row:`0:${size}`},settled:['/','/','/'],
     row:`0:${size}`,requested:1,traversals:Math.min(2,size),writes:1,receipts:Math.min(2,size),historyWrites:0,errors:[]},'queued receipts publish once across the awaited window');
 }
@@ -488,6 +494,94 @@ async function entryRecordWork(page, size, scroll, mode) {
   assert.ok(work.restore.reads<=3, 'Back shares its decoded entry records');
 }
 
+async function adjacentBack(page, change) {
+  const result=await page.evaluate(`(async()=>{
+    const field=matrix.node('draft');
+    field.focus();
+    const source=navigation.currentEntry;
+    const state=source.getState();
+    state.host='saved';
+    const change=${JSON.stringify(change)};
+    if(change==='visit')state.router.stack.at(-1)[0]+=100;
+    if(change==='scope')state.scope+='other';
+    navigation.updateCurrentEntry({state});
+    matrix.node('push').click();
+    if(change==='restore')dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    if(change==='duplicate')history.pushState(null,'','/detail');
+    if(change==='intervening')navigation.updateCurrentEntry({state:navigation.currentEntry.getState()});
+    (${holdRequests})();
+    matrix.enumerations=matrix.historicalReads=0;
+    matrix.node('back').click();
+    const counts=[matrix.enumerations,matrix.historicalReads,matrix.pendingRequests()];
+    if(matrix.pendingRequests())await matrix.deliver();
+    return {counts,path:location.pathname,same:source===navigation.currentEntry,
+      host:navigation.currentEntry.getState().host,focus:document.activeElement===field};
+  })()`);
+  if(change==='visit'||change==='scope'){
+    assert.deepEqual(result.counts,[1,1,0],'a foreign record cannot select a traversal');
+    assert.equal(result.same,false);
+  }else{
+    assert.deepEqual(result.counts,change?[1,1,1]:[0,0,1],'an adjacent Back uses the last verified push');
+    assert.equal(result.same,true);
+    assert.equal(result.host,'saved');
+    assert.equal(result.focus,true);
+  }
+  assert.equal(result.path,'/');
+}
+
+async function focusHistoryWork(page, mode) {
+  const result = await page.evaluate(`(async()=>{
+    matrix.node('draft').focus();
+    const update=navigation.updateCurrentEntry;
+    const writes=[];
+    navigation.updateCurrentEntry=function(change){
+      writes.push(location.pathname);
+      return update.call(this,change);
+    };
+    async function visit(id, changes){
+      const node=matrix.node(id);
+      node.focus();
+      const entry=navigation.currentEntry;
+      if(changes)update.call(navigation,{state:{...entry.getState(),...changes}});
+      writes.length=0;
+      matrix.node('push').click();
+      const capture=writes.slice();
+      const saved=entry.getState();
+      await navigation.back().finished;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return {capture,focused:document.activeElement===node,focus:saved.focus,
+        visit:saved.focusVisit,frame:saved.focusFrame,host:saved.host,
+        clean:!('visitState' in saved||'kept' in saved)};
+    }
+    try{
+      const first=await visit('draft');
+      const same=await visit('draft',{host:'new'});
+      const other=await visit('bump');
+      const changed=await visit('bump',{focus:other.focus.map(()=>'missing'),host:'newer'});
+      const stale=await visit('bump',{focusVisit:-1});
+      const frame=await visit('bump',{focusFrame:99});
+      const malformed=await visit('bump',{focus:{}});
+      const legacy=await visit('bump',{visitState:['discard'],kept:{}});
+      return {first,same,other,changed,stale,frame,malformed,legacy};
+    }finally{navigation.updateCurrentEntry=update;}
+  })()`);
+  const {first,same,other,changed,stale,frame,malformed,legacy}=result;
+  assert.deepEqual(first.capture,['/','/detail']);
+  assert.deepEqual(same.capture,['/detail'],'repeat focus stamps only the destination');
+  assert.equal(same.host,'new');
+  for(const row of [other,changed,stale,frame,malformed,legacy]){
+    assert.deepEqual(row.capture,['/','/detail'],'a changed departure must be recorded');
+    assert.deepEqual(row.focus,other.focus);
+    assert.equal(row.visit,first.visit);
+    assert.equal(row.frame,first.frame);
+  }
+  assert.notDeepEqual(first.focus,other.focus);
+  assert.equal(legacy.clean,true);
+  assert.equal(changed.host,'newer');
+  for(const row of Object.values(result))assert.equal(row.focused,true);
+  console.info('HISTORY_FOCUS',JSON.stringify({mode,first:first.capture,same:same.capture}));
+}
+
 async function nativeDoubleBack(page, {click,wait}) {
   await click(page, 'push');
   await click(page, 'alternate');
@@ -506,6 +600,40 @@ async function nativeDoubleBack(page, {click,wait}) {
 }
 
 export function awaitedPopTests(test,run,mode,helpers,deadline) {
+  for(const change of ['', 'visit', 'scope', 'intervening', 'restore', 'duplicate']){
+    test(`history commits adjacent Back ${change||'direct'}/${mode}`,
+      ()=>run(({page})=>adjacentBack(page,change),mode,{fixture:'window'}),deadline);
+  }
+  for(const [change,from,to] of [
+    ['', 'at>0&&recentPush?.visit===id', 'false'],
+    ['visit', 'recentPush?.visit===id', 'recentPush'],
+    ['scope', 'from&&record?.scope===routeScope', 'from'],
+    ['restore', 'recentPush=null;', ''],
+    ['intervening', 'recentPush=navigationType===', 'if(navigationType)recentPush=navigationType==='],
+  ]){
+    test(`history commits adjacent Back seed ${change||'lookup'}/${mode}`,async()=>{
+      const seed=html=>once(html,from,to);
+      const why=change==='visit'||change==='scope'?'a foreign record cannot select a traversal':
+        'an adjacent Back uses the last verified push';
+      await assert.rejects(()=>run(({page})=>adjacentBack(page,change),mode,{fixture:'window',seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.startsWith(why));
+    },deadline);
+  }
+  test(`history commits focus reuse/${mode}`,()=>run(({page})=>focusHistoryWork(page,mode),mode,{fixture:'window'}),deadline);
+  for(const [field,from,to] of [
+    ['write','if(fields.focus&&old.router','if(false&&fields.focus&&old.router'],
+    ['key','fields.focus.every((key,i)=>key===old.focus[i])','true'],
+    ['visit','old.focusVisit===fields.focusVisit','true'],
+    ['frame','old.focusFrame===fields.focusFrame','true'],
+    ['cleanup',"!('kept' in old||'visitState' in old)",'true'],
+  ]){
+    test(`history commits focus reuse seed ${field}/${mode}`,async()=>{
+      const seed=html=>once(html,from,to);
+      const why=field==='write'?'repeat focus stamps only the destination':'a changed departure must be recorded';
+      await assert.rejects(()=>run(({page})=>focusHistoryWork(page,mode),mode,{fixture:'window',seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.startsWith(why));
+    },deadline);
+  }
   test(`history commits two native Back clicks/${mode}`,
     ()=>run(({page})=>nativeDoubleBack(page,helpers),mode),deadline);
   for (const [fixture,size,scroll] of [['ready',24,true],['many',192,true],['window',24,false],['window-many',192,false]]) {
@@ -630,9 +758,14 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
     test(`history commits draft writes ${fixture}/${mode}`,()=>run(({page})=>keptHistoryWork(page,size,mode),mode,{fixture}),deadline);
   }
   test(`history commits draft writes seed/${mode}`,async()=>{
-    const seed = html => once(html,'if(!url&&published&&current().router===nav)return;','');
+    const seed = html => once(html,'if(!url&&published&&record?.router===nav)return;','');
     await assert.rejects(()=>run(({page})=>draftHistoryWork(page,24,mode),mode,{seed}),
       error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='unrelated draft turn writes no history');
+  },deadline);
+  test(`history commits authored Back decode seed/${mode}`,async()=>{
+    const seed = html => once(html,'record?.router===nav','current().router===nav');
+    await assert.rejects(()=>run(({page})=>popHistoryWork(page,1,mode),mode,{fixture:'ready',seed}),
+      error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('the final authored Back receipt'));
   },deadline);
   for (const fixture of ['ready','window']) for (const size of [1,2,16]) {
     test(`history commits awaited pop law ${fixture}/${size}/${mode}`,

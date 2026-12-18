@@ -166,3 +166,48 @@ fn a_zero_inset_caption_replaces_and_restores_the_default() {
         }
     }
 }
+
+#[test]
+fn repeated_rows_share_computed_and_solver_styles() {
+    use exact_core::{layout_seam::LayoutDriver, SlotId};
+
+    let mut driver = crate::inspectable_driver();
+    let slot = SlotId::initial;
+    let kind = LayoutKind::Container;
+    let style = ComputedStyle::default();
+    driver.begin();
+    assert!(driver.mount(slot(0), None, kind, &style, "", None).unwrap());
+    while !driver.commit() {}
+    let before = driver.state_text();
+
+    let mount_rows = |driver: &mut CoreLayoutDriver| {
+        driver.begin();
+        for i in 1..=24 {
+            let mut style = ComputedStyle::default();
+            style.padding[0] = StyleValue::Length((i as i32 - 1) % 12 * 64);
+            assert!(driver
+                .mount(slot(i), Some(slot(0)), kind, &style, "", None)
+                .unwrap());
+        }
+    };
+    mount_rows(&mut driver);
+    while driver.rollback().is_none() {}
+    assert_eq!(driver.state_text(), before);
+
+    mount_rows(&mut driver);
+    while !driver.commit() {}
+    assert_eq!(driver.styled.len(), 8);
+    let computed = |i| &driver.nodes.find(&crate::slot_key(slot(i))).unwrap().style;
+    let solved = |i| {
+        let (job, key) = driver.solver_box(slot(i)).unwrap();
+        job.tree().style(key)
+    };
+    for i in 1..=12 {
+        assert_eq!(
+            computed(i).padding[0],
+            StyleValue::Length((i as i32 - 1) * 64)
+        );
+        assert!(Rc::ptr_eq(computed(i), computed(i + 12)));
+        assert!(core::ptr::eq(solved(i), solved(i + 12)));
+    }
+}

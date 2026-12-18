@@ -1,0 +1,49 @@
+type Rect = { x: number, y: number, width: number, height: number }
+type Insets = { top: number, right: number, bottom: number, left: number }
+type ChainEntry = { number: number?, relation: string?, kinds: string[], frame: Rect?, insets: Insets? }
+type Chain = { available: bool, generation: number, entries: ChainEntry[]? }
+fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case none => -1 }
+fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
+fn related(c: Chain, kind: string) -> ChainEntry? = entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0)
+fn relationTop(c: Chain, kind: string) -> number = match related(c, kind) { case some(e) => raw(e), case none => -2 }
+fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
+routes nav:
+  home "/":
+    detail "/detail":
+      info "/detail/info" detents="large"
+component App:
+  resource chain = exactNativeChain("inspector-probe") as shape Chain
+  state rows = range(80)
+  state selection = "Map"
+  action enter:
+    nav = push(nav, "/detail")
+  action inspect:
+    nav = push(nav, "/detail/info")
+  action pop:
+    nav = back(nav)
+  action change:
+    selection = "Activities"
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="pop" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationSplit="split" testId="home" position="absolute" inset=0:
+            header:
+              h2 "Library"
+            button "Open" press=enter testId="enter"
+            list virtualized=true listStyle="none" width=210 height=160 estimated-item-height=40:
+              for i in rows key=`r${i}`:
+                row height=40:
+                  text `Item ${i}`
+        if e.name == "detail":
+          column navigationKey=`${e.id}` testId="detail" position="absolute" inset=0:
+            header:
+              h2 "Detail"
+            button "Inspect" press=inspect testId="inspect"
+        if e.name == "info":
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationInspector=true testId="panel" position="absolute" inset=0:
+            button "Select" press=change testId="choose"
+            text selection testId="selection"
+            button "Close" press=pop testId="close-panel"
+            column id="inspector-probe" width=4 height=8
+            text `${round(firstTop(chain))},${round(relationTop(chain, "window"))}` testId="reported"

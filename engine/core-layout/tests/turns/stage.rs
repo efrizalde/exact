@@ -187,3 +187,38 @@ impl Stage {
         steps
     }
 }
+
+#[test]
+fn text_and_environment_edits_roll_back_together() {
+    let mut stage = Stage::new();
+    let text = stage.texts[0];
+    stage.driver.set_env_revision(1);
+    let before = (stage.trees(), stage.driver.state_text());
+    stage.driver.begin();
+    #[cfg(exact_button_metrics)]
+    let symbol = stage.mount(
+        Some(stage.button),
+        LayoutKind::Image,
+        &ComputedStyle::default(),
+        "star",
+    );
+    let driver = &mut stage.driver;
+    #[cfg(exact_button_metrics)]
+    assert!(driver.set_button_symbol(symbol, "heart").unwrap());
+    driver.set_and_retain_style(stage.rows[0], &row(4)).unwrap();
+    driver.set_owner(text, None, Some((200 * 64, None)));
+    driver.set_view_regions(text, 1, Some([[0; 4]; 4]));
+    driver
+        .set_root_font(style_ir::BodyFont::from_points(19.).unwrap())
+        .unwrap();
+    driver.set_text_reservation(text, Some("0000")).unwrap();
+    assert!(driver.set_markdown(text, true).unwrap());
+    #[cfg(any(exact_host_appkit, exact_button_metrics))]
+    driver.remeasure_text();
+    stage.flush(1);
+    let _ = stage.driver.tight_text_width(text, 200 * 64, 1);
+    assert_ne!(stage.driver.state_text(), before.1);
+    while stage.driver.rollback_step(&mut Budget::new(1)).is_none() {}
+    assert!(stage.trees() == before.0);
+    assert_eq!(stage.driver.state_text(), before.1);
+}

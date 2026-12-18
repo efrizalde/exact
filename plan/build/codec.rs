@@ -598,9 +598,35 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         "    pub fn decode_terminal_admitted<const ADMITTED: u128>(bytes: &[u8]) -> Result<Plan, PlanError> {{ Self::decode_from_admitted::<ADMITTED>(bytes, None, None, true) }}"
     );
 
-    let _ = writeln!(
-        w,
-        "    fn decode_from_admitted<const ADMITTED: u128>(bytes: &[u8], lent: Option<&'static [u8]>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {{"
+    w.push_str(
+        r#"    const SCHEMA_TABLES: u128 = (1 << table_id::TYPES) | (1 << table_id::FIELDS)
+        | (1 << table_id::SOURCES) | (1 << table_id::SOURCE_PARAMS);
+
+    /// Read a GUI plan's strings, type graph and source signatures for a store codec.
+    /// Checks the format and optional table digests, framing, references and type cycles.
+    /// Use [`Plan::decode`] for admission. Other rows and bytecode are skipped.
+    pub fn decode_schema(bytes: &[u8]) -> Result<crate::TypeSchema, PlanError> {
+        let plan = Self::read_tables::<{ table_id::ALL_MASK }, true>(bytes, None, None, false)?;
+        plan.validate_header_refs::<{ Self::SCHEMA_TABLES }>()?;
+        plan.validate_rows::<{ Self::SCHEMA_TABLES }>()?;
+        plan.validate_acyclic_types()?;
+        Ok(crate::TypeSchema {
+            strings: plan.strings,
+            types: plan.types,
+            fields: plan.fields,
+            sources: plan.sources,
+            source_params: plan.source_params,
+        })
+    }
+
+    fn decode_from_admitted<const ADMITTED: u128>(bytes: &[u8], lent: Option<&'static [u8]>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
+        let plan = Self::read_tables::<ADMITTED, false>(bytes, lent, snapshot, terminal)?;
+        plan.validate_admitted::<ADMITTED>()?;
+        Ok(plan)
+    }
+
+    fn read_tables<const ADMITTED: u128, const SCHEMA_ONLY: bool>(bytes: &[u8], lent: Option<&'static [u8]>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
+"#,
     );
     let _ = writeln!(w, "        let mut r = Reader::new(bytes);");
     let _ = writeln!(
@@ -610,7 +636,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     let _ = writeln!(w, "        let version = r.u32()?; if version != FORMAT_VERSION {{ return Err(PlanError::UnsupportedVersion(version)); }}");
     let _ = writeln!(w, "        let digest = r.u64()?; if digest != FORMAT_DIGEST {{ return Err(PlanError::FormatDigestMismatch {{ expected: FORMAT_DIGEST, actual: digest }}); }}");
     let _ = writeln!(w, "        let kernel_schema_digest = r.u64()?;");
-    let _ = writeln!(w, "        let app_id = r.string()?;");
+    let _ = writeln!(w, "        let app_id = r.str()?;");
     let _ = writeln!(w, "        let header_mask = r.u8()?;");
     if allowed_header_mask != 0xff {
         let _ = writeln!(
@@ -623,7 +649,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         if f.codec == "string" {
             let _ = writeln!(
                 w,
-                "        let {} = if (header_mask & {mask:#04x}u8) != 0 {{ let s = r.string()?; if s.is_empty() {{ return Err(PlanError::BadReference {{ table: \"header\", row: 0, field: \"{}\" }}); }} s }} else {{ String::new() }};",
+                "        let {} = if (header_mask & {mask:#04x}u8) != 0 {{ let s = r.str()?; if s.is_empty() {{ return Err(PlanError::BadReference {{ table: \"header\", row: 0, field: \"{}\" }}); }} s }} else {{ \"\" }};",
                 f.name, f.name
             );
         } else {
@@ -693,7 +719,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
 "#,
     );
     let _ = writeln!(w, "        if snapshot_entry != snapshot.unwrap_or(\"\") {{ return Err(PlanError::WrongEntry); }}");
-    let _ = writeln!(w, "        if (surface == \"terminal\") != terminal {{ return Err(PlanError::WrongSurface {{ plan: if surface.is_empty() {{ \"gui\".into() }} else {{ surface }}, host: if terminal {{ \"terminal\" }} else {{ \"gui\" }} }}); }}");
+    let _ = writeln!(w, "        if (surface == \"terminal\") != terminal {{ return Err(PlanError::WrongSurface {{ plan: if surface.is_empty() {{ \"gui\".into() }} else {{ surface.into() }}, host: if terminal {{ \"terminal\" }} else {{ \"gui\" }} }}); }}");
 
     // Typed pool_mask (bit 0 = strings, bit 1 = code, bit 2 = data; bits 3..=7 reserved 0).
     let _ = writeln!(w, "        let pool_mask = r.u8()?;");
@@ -705,12 +731,23 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         w,
         "        let strings = if (pool_mask & 1) != 0 {{ crate::pool::Strings::decode_nonempty(&mut r, bytes, lent)? }} else {{ crate::pool::Strings::default() }};"
     );
-    let _ = writeln!(
-        w,
-        "        let lend = |r: &mut Reader| -> Result<alloc::borrow::Cow<'static, [u8]>, PlanError> {{ let n = r.count()?; if n == 0 {{ return Err(PlanError::BadCount(0)); }} let at = bytes.len() - r.remaining(); let pool = r.bytes(n)?; Ok(match lent {{ Some(lent) => alloc::borrow::Cow::Borrowed(&lent[at..at + n]), None => alloc::borrow::Cow::Owned(pool.to_vec()) }}) }};"
+    w.push_str(
+        r#"        let mut pool = |bit| -> Result<alloc::borrow::Cow<'static, [u8]>, PlanError> {
+            if pool_mask & bit == 0 { return Ok(alloc::borrow::Cow::Borrowed(&[])); }
+            let n = r.count()?;
+            if n == 0 { return Err(PlanError::BadCount(0)); }
+            let at = r.position();
+            let bytes = r.bytes(n)?;
+            Ok(match lent {
+                _ if SCHEMA_ONLY => alloc::borrow::Cow::Borrowed(&[]),
+                Some(lent) => alloc::borrow::Cow::Borrowed(&lent[at..at + n]),
+                None => alloc::borrow::Cow::Owned(bytes.to_vec()),
+            })
+        };
+        let code = pool(2u8)?;
+        let data = pool(4u8)?;
+"#,
     );
-    let _ = writeln!(w, "        let code = if (pool_mask & 2) != 0 {{ lend(&mut r)? }} else {{ alloc::borrow::Cow::Borrowed(&[][..]) }};");
-    let _ = writeln!(w, "        let data = if (pool_mask & 4) != 0 {{ lend(&mut r)? }} else {{ alloc::borrow::Cow::Borrowed(&[][..]) }};");
 
     // Pass 1: sparse strictly ascending packed (table_id:8, row_count:24) directory.
     let _ = writeln!(w, "        let table_count = r.u8()? as usize;");
@@ -770,24 +807,27 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             w,
             "                    if n.checked_mul({row}).is_none() {{ s.fail(PlanError::BadCount(count), ()); continue; }}"
         );
+        // Read a partial final row normally to report the exact field shortfall.
+        let _ = writeln!(w, "                    if SCHEMA_ONLY && Self::SCHEMA_TABLES & (1 << {i}) == 0 && s.skip_rows(n, {row}) {{ continue; }}");
         if lent {
             let _ = writeln!(w, "                    let at = s.position();");
+        }
+        if t.name == "bindings" {
+            let _ = writeln!(w, "                    let mut decoded = rows::Bindings::new(if lent.is_none() {{ s.reserve(n, {row}) }} else {{ 0 }});");
+        } else if lent {
             let _ = writeln!(
                 w,
-                "                    if lent.is_none() {{ {}.to_mut().reserve(s.reserve(n, {row})); }}",
+                "                    if lent.is_none() {{ {}.to_mut().reserve_exact(s.reserve(n, {row})); }}",
                 t.name
             );
         } else {
             let _ = writeln!(
                 w,
-                "                    {}.reserve(s.reserve(n, {row}));",
+                "                    {}.reserve_exact(s.reserve(n, {row}));",
                 t.name
             );
         }
-        let _ = writeln!(
-            w,
-            "                    for _ in 0..n {{ if s.failed() {{ break; }}"
-        );
+        let _ = writeln!(w, "                    for _ in 0..n {{");
         let _ = writeln!(w, "                        let row = {p}Row {{");
         for f in &t.fields {
             let expr = match parse_codec(&f.codec) {
@@ -809,7 +849,13 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             let _ = writeln!(w, "                            {}: {expr},", f.name);
         }
         let _ = writeln!(w, "                        }};");
-        if lent {
+        let _ = writeln!(w, "                        if s.failed() {{ break; }}");
+        if t.name == "bindings" {
+            let _ = writeln!(
+                w,
+                "                        if lent.is_none() {{ decoded.push(row); }}"
+            );
+        } else if lent {
             let _ = writeln!(
                 w,
                 "                        if lent.is_none() {{ {}.to_mut().push(row); }}",
@@ -819,6 +865,12 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             let _ = writeln!(w, "                        {}.push(row);", t.name);
         }
         let _ = writeln!(w, "                    }}");
+        if t.name == "bindings" {
+            let _ = writeln!(
+                w,
+                "                    if lent.is_none() {{ bindings = decoded.finish(); }}"
+            );
+        }
         if lent {
             let _ = writeln!(w, "                    if let Some(bytes) = lent {{ if !s.failed() {{ {} = Rows::lent(&bytes[at..s.position()]); }} }}", t.name);
         }
@@ -834,13 +886,20 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         "        let plan = Plan {{ kernel_schema_digest, compiler_identity, strings, code, data"
     );
     for f in &schema.header {
-        let _ = write!(w, ", {}", f.name);
+        if f.codec == "string" {
+            let _ = write!(
+                w,
+                ", {0}: if SCHEMA_ONLY {{ String::new() }} else {{ {0}.into() }}",
+                f.name
+            );
+        } else {
+            let _ = write!(w, ", {}", f.name);
+        }
     }
     for t in &schema.tables {
         let _ = write!(w, ", {}", t.name);
     }
     let _ = writeln!(w, " }};");
-    let _ = writeln!(w, "        plan.validate_admitted::<ADMITTED>()?;");
     let _ = writeln!(w, "        Ok(plan) }}");
 
     // validate & validate_admitted
@@ -851,23 +910,55 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         w,
         "    pub fn validate_admitted<const ADMITTED: u128>(&self) -> Result<(), PlanError> {{"
     );
-    let _ = writeln!(w, "        let strings = self.strings.len() as u64; let code_len = self.code.len() as u64; let data_len = self.data.len() as u64;");
-    let _ = writeln!(w, "        let _ = (strings, code_len, data_len);");
+    let _ = writeln!(
+        w,
+        "        self.validate_header_refs::<{{ table_id::ALL_MASK }}>()?;"
+    );
+    let _ = writeln!(w, "        self.validate_rows::<ADMITTED>()?;");
+    let _ = writeln!(w, "        self.validate_base_semantics()?;");
+    let _ = writeln!(
+        w,
+        "        if (ADMITTED & table_id::PAGINATED_MASK) != 0 {{ self.validate_resource_pages()?; }}"
+    );
+    let _ = writeln!(
+        w,
+        "        if (ADMITTED & (table_id::COMPONENT_MASK | table_id::FRAMES_MASK)) != 0 {{ self.validate_components()?; }}"
+    );
+    let _ = writeln!(w, "        Ok(()) }}");
+    let _ = writeln!(
+        w,
+        "    fn validate_header_refs<const TABLES: u128>(&self) -> Result<(), PlanError> {{"
+    );
     for f in &schema.header {
         if f.codec != "string" {
             let Codec::Opt(t) = parse_codec(&f.codec) else {
                 unreachable!()
             };
-            let _ = writeln!(w, "        if let Some(v) = self.{f} {{ if v.0 as usize >= self.{t}.len() {{ return Err(PlanError::BadReference {{ table: \"header\", row: 0, field: \"{f}\" }}); }} }}", f = f.name);
+            let _ = writeln!(
+                w,
+                r#"        if TABLES & (1 << table_id::{id}) != 0 && self.{f}.is_some_and(|v| v.0 as usize >= self.{t}.len()) {{
+            return Err(PlanError::BadReference {{ table: "header", row: 0, field: "{f}" }});
+        }}"#,
+                id = t.to_ascii_uppercase(),
+                f = f.name
+            );
         }
     }
+    let _ = writeln!(w, "        Ok(()) }}");
+    let _ = writeln!(
+        w,
+        "    fn validate_rows<const ADMITTED: u128>(&self) -> Result<(), PlanError> {{"
+    );
+    let _ = writeln!(w, "        let strings = self.strings.len() as u64; let code_len = self.code.len() as u64; let data_len = self.data.len() as u64;");
+    let _ = writeln!(w, "        let _ = (strings, code_len, data_len);");
     for (i, t) in schema.tables.iter().enumerate() {
         let _ = writeln!(w, "        if (ADMITTED & (1u128 << {i})) != 0 {{");
-        let _ = writeln!(
-            w,
-            "            for (i, r) in self.{}.iter().enumerate() {{",
-            t.name
-        );
+        let rows = if t.name == "bindings" {
+            "validation_rows()"
+        } else {
+            "iter().enumerate()"
+        };
+        let _ = writeln!(w, "            for (i, r) in self.{}.{rows} {{", t.name);
         let _ = writeln!(w, "                let at = |field: &'static str| PlanError::BadReference {{ table: \"{}\", row: i as u32, field }};", t.name);
         for f in &t.fields {
             let check = match parse_codec(&f.codec) {
@@ -892,14 +983,5 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             t.name, t.name
         );
     }
-    let _ = writeln!(w, "        self.validate_base_semantics()?;");
-    let _ = writeln!(
-        w,
-        "        if (ADMITTED & table_id::PAGINATED_MASK) != 0 {{ self.validate_resource_pages()?; }}"
-    );
-    let _ = writeln!(
-        w,
-        "        if (ADMITTED & (table_id::COMPONENT_MASK | table_id::FRAMES_MASK)) != 0 {{ self.validate_components()?; }}"
-    );
     let _ = writeln!(w, "        Ok(()) }}");
 }

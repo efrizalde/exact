@@ -1,5 +1,14 @@
 use super::*;
 
+#[cfg(feature = "commands")]
+#[path = "pickers.rs"]
+mod pickers;
+
+#[path = "composition.rs"]
+mod composition;
+#[path = "semantics.rs"]
+mod semantics;
+
 #[test]
 fn seeded_modal_suspend_keeps_the_page_and_retires_the_dialog() {
     let mut visits = Visits::default();
@@ -215,7 +224,7 @@ fn seeded_square_fill_skips_css_and_restores_shaped_faces() {
             top_light: 0xffffffff,
             ..Default::default()
         });
-        button.apply(c, 0);
+        button.apply(c, 0, &mut Default::default());
         let snapshot = gtk4::Snapshot::new();
         snapshot.render_background(&button.widget.style_context(), 0., 0., 96., 32.);
         assert_eq!(
@@ -269,7 +278,7 @@ fn seeded_pressable_owns_its_face_and_keyboard_focus() {
             &views::Registry::default(),
         )
         .unwrap();
-        control.apply(c, 0);
+        control.apply(c, 0, &mut Default::default());
         let button = control.widget.downcast_ref::<Button>().unwrap();
         assert_eq!(button.css_name().as_str() == "button", themed);
         assert_eq!(button.has_frame(), kind == Kind::Button);
@@ -332,7 +341,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
         c.title = title.into();
         c.symbol = icon;
         assert!(control.reusable(c));
-        control.apply(c, 0);
+        control.apply(c, 0, &mut Default::default());
         let button = control.widget.downcast_ref::<Button>().unwrap();
         assert_eq!(button.child().is_some(), child, "{title}");
         assert_eq!(button.accessible_role(), gtk4::AccessibleRole::Button);
@@ -342,7 +351,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
     }
     c.title = "Open ticket".into();
     c.name = "Open     ticket".into();
-    control.apply(c, 0);
+    control.apply(c, 0, &mut Default::default());
     assert!(control
         .widget
         .downcast_ref::<Button>()
@@ -351,7 +360,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
         .is_none());
     c.title = "Café".into();
     c.name = "Advance".into();
-    control.apply(c, 0);
+    control.apply(c, 0, &mut Default::default());
     let button = control.widget.downcast_ref::<Button>().unwrap();
     let label = button.child().and_downcast::<Label>().unwrap();
     assert_eq!(label.text().as_str(), "Café");
@@ -372,7 +381,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
         c.rect.h = height;
         let mut pixels = |name: &str| {
             c.name = name.into();
-            control.apply(c, 0);
+            control.apply(c, 0, &mut Default::default());
             control.widget.allocate(width, height, -1, None);
             let snapshot = gtk4::Snapshot::new();
             window.snapshot_child(&control.widget, &snapshot);
@@ -467,24 +476,24 @@ fn seeded_button_drops_its_pressed_state_when_toggle_ends() {
         |w: &Widget| gtk4::test_accessible_has_state(w, gtk4::AccessibleState::Pressed);
     c.meta.toggle = true;
     c.state = exact_scene::state::PRESSED;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(has_pressed(&button.widget));
     assert!(button.widget.has_css_class("suggested-action"));
     c.state = 0;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(has_pressed(&button.widget));
     assert!(!button.widget.has_css_class("suggested-action"));
     c.meta.toggle = false;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(
         !has_pressed(&button.widget),
         "ordinary button still exposes pressed"
     );
     c.state = exact_scene::state::PRESSED;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(has_pressed(&button.widget));
     c.state = 0;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(!has_pressed(&button.widget));
     button
         .widget
@@ -636,6 +645,9 @@ fn seeded_data_commands_save_before_close_with_a_paint_pending() {
             // The edit staged another frame. Close can cancel its paint forever.
             Action::Command(save, None),
             Action::End,
+            // Releasing native focus can synchronously commit an input method candidate.
+            Action::Edit(field, 2, "After close".into()),
+            Action::Command(save, None),
         ],
         options,
     );
@@ -659,37 +671,49 @@ fn replies_with<const MOTION: bool>(
     actions: impl IntoIterator<Item = Action>,
     options: Options,
 ) -> Vec<Frame> {
+    worker_frames(options, actions, |channels| {
+        drive::<MOTION, _>(
+            host,
+            Interactions::default(),
+            HashMap::new(),
+            api::Images::default(),
+            16.,
+            Instant::now(),
+            channels,
+            #[cfg(feature = "signed-live")]
+            None,
+        )
+    })
+    .unwrap()
+}
+
+fn worker_frames(
+    options: Options,
+    actions: impl IntoIterator<Item = Action>,
+    run: impl FnOnce(Channels) -> Result<(), String>,
+) -> Result<Vec<Frame>, String> {
     let (input, events) = mpsc::channel();
     let (frames, mut sent) = unbounded();
     for action in actions {
         input.send(action).unwrap();
     }
-    drive::<MOTION>(
-        host,
-        Interactions::default(),
-        HashMap::new(),
-        api::Images::default(),
-        16.,
-        Instant::now(),
-        Channels {
-            drain_on_close: options.drain_on_close,
-            system: Default::default(),
-            entry: Default::default(),
-            #[cfg(feature = "commands")]
-            commands: options.commands.is_some(),
-            #[cfg(feature = "commands")]
-            port: None,
-            input,
-            events,
-            frames,
-        },
-    )
-    .unwrap();
+    run(Channels {
+        drain_on_close: options.drain_on_close,
+        system: Default::default(),
+        entry: Default::default(),
+        #[cfg(feature = "commands")]
+        commands: options.commands.is_some(),
+        #[cfg(feature = "commands")]
+        port: None,
+        input,
+        events,
+        frames,
+    })?;
     let mut replies = Vec::new();
     while let Ok(frame) = sent.try_recv() {
-        replies.push(frame.unwrap());
+        replies.push(frame?);
     }
-    replies
+    Ok(replies)
 }
 
 #[test]
@@ -990,10 +1014,21 @@ fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
             &mut Receipt::default(),
         )
         .unwrap();
-        let mut rows = controls.iter().filter(|c| c.title.starts_with("Volume "));
-        let top = rows.next().unwrap().rect.y;
-        let last = rows.next_back().unwrap().rect;
-        let bottom = last.y + last.h;
+        let mut rows = controls
+            .iter()
+            .filter(|c| c.title.starts_with("Volume "))
+            .map(|button| {
+                let row = controls
+                    .iter()
+                    .find(|row| Some(row.target) == button.parent)
+                    .unwrap();
+                assert_eq!(row.role, Role::Listitem);
+                assert_eq!(row.parent.unwrap().node, list);
+                let y = row.rect.y + button.rect.y;
+                y..y + button.rect.h
+            });
+        let top = rows.next().unwrap().start;
+        let bottom = rows.next_back().unwrap().end;
         let control = controls
             .into_iter()
             .find(|c| c.target.node == list)
@@ -1330,17 +1365,17 @@ fn seeded_local_caret_repaints_the_retained_editor_and_resets() {
                 .max()
                 .unwrap()
         };
-        field.apply(c, 0);
+        field.apply(c, 0, &mut Default::default());
         let initial = pixels();
         c.palette.caret = Some([0xa92d21ff, 0xff9b90ff]);
         for (dark, expected) in [(false, 0xffa92d21), (true, 0xffff9b90)] {
             c.palette.dark = dark;
-            field.apply(c, 0);
+            field.apply(c, 0, &mut Default::default());
             assert_eq!(pixels(), expected, "multiline={multiline}, dark={dark}");
         }
         c.palette.caret = None;
         c.palette.dark = false;
-        field.apply(c, 0);
+        field.apply(c, 0, &mut Default::default());
         assert_eq!(pixels(), initial);
         window.close();
     }

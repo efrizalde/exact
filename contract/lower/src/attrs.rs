@@ -403,7 +403,10 @@ impl Lowerer<'_> {
                 inset_value, MARGIN_PROPERTIES, SCROLL_PROPERTIES,
             };
             let scroll = SCROLL_PROPERTIES.contains(&prop);
-            if scroll || MARGIN_PROPERTIES.contains(&prop) {
+            if scroll
+                || MARGIN_PROPERTIES.contains(&prop)
+                || prop == exact_kernel_style::PropId::RespectsSystemMinimumLayoutMargins
+            {
                 if scroll && !matches!(tag, "scroll" | "list") {
                     return err(
                         "lower-attr-tag",

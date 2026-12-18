@@ -1,9 +1,18 @@
 import UIKit
 
 enum ProbeTable { case viewmargins }
+enum SceneTable: UInt32 { case controllermargins }
+struct Revision {
+  var controller_margins: [ExactSceneControllerMargins] = []
+  var removals: [ExactSceneRemoval] = []
+}
 struct ProbeSnapshot {
   var header = ExactSceneHeader()
   var generation: UInt32 = 2
+  var minimum: ExactSceneControllerMargins?
+  func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneControllerMargins? {
+    id == minimum?.node ? minimum : nil
+  }
   var margins: ExactSceneViewMargins?
   func row(_ id: UInt32, _ table: ProbeTable) -> ExactSceneViewMargins? {
     id == 93 ? margins : nil
@@ -170,6 +179,54 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  // The first layout enqueues a report. Its take can enqueue a second one.
+  static func drainOwnerReports() {
+    var finished = false
+    DispatchQueue.main.async {
+      DispatchQueue.main.async { finished = true }
+    }
+    let deadline = Date(timeIntervalSinceNow: 2)
+    while !finished && Date() < deadline {
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    check(finished, "main queue failed to drain owner reports")
+  }
+
+  static func verifyControllerMinimum(_ host: SessionView, _ controller: UIViewController) {
+    var row = ExactSceneControllerMargins()
+    row.node = 93
+    row.minimum = 2
+    func apply() {
+      host.snapshot?.minimum = row
+      syncControllerMargins(host, Revision(controller_margins: [row]), false)
+    }
+    apply()
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "descendant changed controller")
+    row.node = 7
+    apply()
+    check(!controller.viewRespectsSystemMinimumLayoutMargins, "owner ignored minimum opt-out")
+    drainOwnerReports()
+    check(probe_min_left() == 0 && probe_min_right() == 0, "explicit zero minimums")
+    let calls = probe_owner_calls()
+    apply()
+    drainOwnerReports()
+    check(probe_owner_calls() == calls, "identical minimum policy resampled the controller")
+    row.minimum = 1
+    apply()
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "explicit minimum ignored")
+    row.minimum = 2
+    apply()
+    row.minimum = 0
+    apply()
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "unset did not restore minimums")
+    row.minimum = 2
+    apply()
+    host.snapshot?.minimum = nil
+    syncControllerMargins(host, Revision(), true)
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "retagged owner kept opt-out")
+    drainOwnerReports()
+  }
+
   static func verifyViewMargins(_ host: SessionView) {
     let parent = UIView(frame: CGRect(x: 8, y: 28, width: 210, height: 80))
     parent.layoutMargins = UIEdgeInsets(top: 3, left: 37, bottom: 3, right: 21)

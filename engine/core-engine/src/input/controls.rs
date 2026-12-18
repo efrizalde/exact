@@ -97,48 +97,50 @@ fn valid_date_or_time(
     text: &str,
     properties: Option<&exact_core::scene_delta::Properties>,
 ) -> bool {
+    use exact_core::scene_delta::columns::Value as ColumnValue;
+    let carried = properties.and_then(|p| p.carried());
+    accepts_time(kind, text, |id| {
+        let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
+            return None;
+        };
+        s.with_str(|value| time_units(kind, value))
+    })
+}
+
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn time_units(kind: Kind, value: &str) -> Option<i64> {
+    match kind {
+        Kind::Date => exact_stdlib::time::iso_day(value),
+        Kind::Time => exact_core_plan::clock_minutes(value).map(i64::from),
+        _ => None,
+    }
+}
+
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn accepts_time(
+    kind: Kind,
+    text: &str,
+    bound: impl Fn(exact_core_plan::vocab::PropId) -> Option<i64>,
+) -> bool {
+    use exact_core_plan::vocab::PropId::{Max, Min};
     if text.is_empty() {
         return true;
     }
-    use exact_core::scene_delta::columns::Value as ColumnValue;
-    use exact_core_plan::vocab::PropId;
-    let carried = properties.and_then(|p| p.carried());
-    match kind {
-        Kind::Date => {
-            let Some(day) = exact_stdlib::time::iso_day(text) else {
-                return false;
-            };
-            let bound = |id: PropId| {
-                let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
-                    return None;
-                };
-                s.with_str(exact_stdlib::time::iso_day)
-            };
-            let (min, max) = (bound(PropId::Min), bound(PropId::Max));
-            if min.is_some_and(|lo| day < lo) {
-                return false;
-            }
-            let effective_max = max.filter(|hi| min.is_none_or(|lo| *hi >= lo));
-            !effective_max.is_some_and(|hi| day > hi)
-        }
-        Kind::Time => {
-            let Some(minutes) = exact_core_plan::clock_minutes(text) else {
-                return false;
-            };
-            let bound = |id: PropId| {
-                let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
-                    return None;
-                };
-                s.with_str(exact_core_plan::clock_minutes)
-            };
-            match (bound(PropId::Min), bound(PropId::Max)) {
-                (Some(lo), Some(hi)) if lo > hi => minutes >= lo || minutes <= hi,
-                (min, max) => {
-                    min.is_none_or(|lo| minutes >= lo) && max.is_none_or(|hi| minutes <= hi)
-                }
-            }
-        }
-        _ => false,
+    let Some(value) = time_units(kind, text) else {
+        return false;
+    };
+    match (bound(Min), bound(Max)) {
+        // Only a wall time can wrap through midnight.
+        (Some(lo), Some(hi)) if lo > hi => value >= lo || kind == Kind::Time && value <= hi,
+        (min, max) => min.is_none_or(|lo| value >= lo) && max.is_none_or(|hi| value <= hi),
     }
 }
 
@@ -156,79 +158,10 @@ where
         input_record: Value,
         writes: &mut Vec<exact_engine_api::Write>,
     ) -> exact_engine_api::Verdict {
-        use exact_engine_api::Verdict;
-        #[cfg(not(exact_core_no_std))]
-        self.sync_geometry_frames();
-        let sample = self.sample_turn_clock();
+        let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
-        let changed = match session.dispatch_control_event(id, kind, payload, input_record, sample)
-        {
-            Ok(changed) => changed,
-            Err(error) => {
-                self.log.refused.push((
-                    self.log.forgotten + self.log.turns.len() as u64,
-                    crate::refusal::Reason::Action(crate::ActionRefusal::new(
-                        session.handler(id, kind),
-                        error,
-                        false,
-                    )),
-                ));
-                return Verdict::CommitRefused;
-            }
-        };
-        let mut did_route_change = false;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let start_write = writes.len();
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let mut write_pcs = Vec::with_capacity(changed.len());
-        for slot in changed {
-            #[cfg(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            ))]
-            write_pcs.push(session.last_write_pc(slot));
-            writes.push(crate::journal::write(
-                &self.plan,
-                slot,
-                session.slot(slot).unwrap(),
-            ));
-            if Some(slot) == self.plan.router {
-                crate::routing::reproject::<DATA, ROUTES, SELECT>(
-                    &self.plan,
-                    session,
-                    self.window.split_geometry(),
-                    &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
-                );
-                self.view.status.changed(true);
-                did_route_change = true;
-            }
-        }
-        let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        let surface_messages = Self::collect_surface_messages(session);
-        self.view.status.changed(false);
-        #[cfg(not(exact_core_no_std))]
-        self.collect_host_commands(Some(id));
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.attach_write_sources(&mut writes[start_write..], &write_pcs);
-        self.apply_window_commit(did_route_change, did_reset, opened_windows);
-        self.window.surface_messages.extend(surface_messages);
-        Verdict::Accepted
+        let result = session.dispatch_control_event(id, kind, payload, input_record, sample);
+        self.finish_input(id, kind, result, writes)
     }
 
     /// Deliver `input` then `change` in one turn, preserving an accepted `input` commit if a

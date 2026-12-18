@@ -84,6 +84,11 @@ struct MacProjectionIndex<Value: Equatable> {
   private var roots: [UInt32] = []
   private var parents: [UInt32: Int64] = [:]
   private var branches: Set<UInt32> = []
+  private let inheritedChangesIncluded: Bool
+
+  init(inheritedChangesIncluded: Bool = false) {
+    self.inheritedChangesIncluded = inheritedChangesIncluded
+  }
 
   var values: [Value] { order.compactMap { records[$0] } }
 
@@ -93,11 +98,10 @@ struct MacProjectionIndex<Value: Equatable> {
     parent: (UInt32) -> Int64, children: (UInt32) -> [UInt32], read: (UInt32) -> Value?
   ) -> Bool {
     let ancestorChanged = !changed.isDisjoint(with: branches)
-    let moved = changed.contains { id in
-      guard let cached = parents[id] else { return false }
-      return parent(id) != cached
-    }
-    var structural = whole || self.roots != roots || moved || (reordered && ancestorChanged)
+    let moved =
+      self.roots != roots
+      || changed.contains { id in parents[id].map { parent(id) != $0 } ?? false }
+    var structural = whole || moved || (reordered && ancestorChanged)
     var dirty = candidates
     var updated = false
     if whole {
@@ -108,7 +112,7 @@ struct MacProjectionIndex<Value: Equatable> {
         structural = true
         updated = true
       }
-      if refreshAll || (inherits && (ancestorChanged || moved)) {
+      if refreshAll || (inherits && (moved || (ancestorChanged && !inheritedChangesIncluded))) {
         dirty.formUnion(records.keys)
       } else {
         for id in changed where records[id] != nil { dirty.insert(id) }
@@ -148,10 +152,8 @@ struct MacProjectionIndex<Value: Equatable> {
         for child in children(id).reversed() where below.contains(child) { stack.append(child) }
       }
     }
-    if order != next {
-      order = next
-      updated = true
-    }
-    return updated
+    guard order != next else { return updated }
+    order = next
+    return true
   }
 }

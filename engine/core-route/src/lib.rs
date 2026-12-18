@@ -751,6 +751,13 @@ impl Routes {
             (name.as_str()? == tab).then_some(stack.as_slice())
         })
     }
+    /// Read the selected visit without cloning the router on every drag update.
+    pub fn top_visit(&self, value: &Value) -> Option<u64> {
+        fields(Self::current_stack(value)?.last()?)?
+            .first()
+            .and_then(integer)
+    }
+
     /// Borrowed visit id at the top of the selected stack when its depth exceeds 1,
     /// matching `exact_route::back()` without cloning the router value.
     pub fn back_top_visit(&self, value: &Value) -> Option<u64> {

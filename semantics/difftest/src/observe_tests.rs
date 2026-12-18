@@ -916,3 +916,35 @@ def main : IO Unit := do
         ]
     );
 }
+
+#[test]
+fn state_literals_match_the_observed_list_and_option_shape() {
+    let source = r#"component App:
+  state ids = ["a", "b"]
+  state count: number? = some(-2)
+  state plain = -2
+  view:
+    text "Test"
+test "values":
+  expect state ids == ["a", "b"]
+  expect state count in none some(-2)
+  expect state count in some(1) -2
+  expect state count >= -2
+  expect state count == -2
+"#;
+    for (expect, passes) in [
+        ("", true),
+        ("  expect state plain == some(-2)\n", false),
+        ("  expect state ids == [\"b\", \"a\"]\n", false),
+        ("  expect state count == some(2)\n", false),
+    ] {
+        let app = format!("{source}{expect}");
+        let test = script::scripted("literals", &app, None).unwrap().remove(0);
+        assert!(
+            test.delivery.stopped.is_none(),
+            "{:?}",
+            test.delivery.stopped
+        );
+        assert_eq!(crate::expectations(&test).is_ok(), passes, "{expect}");
+    }
+}

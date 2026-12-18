@@ -789,3 +789,62 @@ fn a_changed_encoded_pass_is_asked_again_at_its_frame() {
         .or_else(|| refusal.downcast_ref::<&str>().copied());
     assert!(refusal.unwrap().contains("added before the first sync"));
 }
+
+#[test]
+fn pixel_clear_lit_scene_without_prepass_keeps_four_samples_only_for_idle_encoded_depth() {
+    use exact_gpu_device::{DepthLoad, Store};
+
+    for (with_sprite, later_reader, custom) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let (mut renderer, mut sim, mut view, passes) = cascade_renderer(|r| {
+            if with_sprite {
+                sprites(r);
+            }
+        });
+        let mut schedule = passes[1..].to_vec();
+        if custom {
+            schedule.last_mut().unwrap().name = "custom.encoded";
+        }
+        if later_reader {
+            schedule.push(
+                ScheduledPass::color()
+                    .named("overlay")
+                    .clear(None, false)
+                    .depth_from(passes[2].target),
+            );
+        }
+        renderer.advance(&mut sim, &mut [&mut view], 0, &settings());
+        let frame = renderer.frame_scheduled(&sim, &view, 1.0, target(0, 1), &schedule);
+        let mut passes = frame.commands.iter().filter_map(|c| match c {
+            Command::BeginRenderPass(pass) => Some(pass),
+            _ => None,
+        });
+        let scene = passes.nth(1).unwrap();
+        let encoded = passes.nth(1).unwrap();
+        let depth = scene.depth.as_ref().unwrap();
+        if with_sprite || later_reader || custom {
+            let read = encoded.depth.as_ref().unwrap();
+            assert_eq!((read.view, &read.load), (depth.view, &DepthLoad::Load));
+            assert_eq!(depth.store, Store::Store);
+            assert!(scene.colors[0].resolve.is_none());
+        } else {
+            assert!(
+                scene.colors[0].resolve.is_some(),
+                "an empty overlay lost 4x"
+            );
+            assert_eq!(depth.store, Store::Discard);
+            assert!(encoded.depth.is_none());
+            let Some(mut gpu) = open("pixel_clear_empty_overlay") else {
+                continue;
+            };
+            attach(&mut gpu, 0, [64, 64]).unwrap();
+            let image = draw(&mut gpu, frame, 0).unwrap();
+            let partial = image.iter().filter(|p| p[0] > 0 && p[0] < 255).count();
+            assert!(partial > 30, "the diagonal lost partial coverage");
+        }
+    }
+}

@@ -320,7 +320,7 @@ mod tests {
         fs::write(app.join("app.contract"), source).unwrap();
         fs::write(app.join("app.json"), r#"{"name":"Catalog","app":{"id":"dev.exact.catalog","name":"Catalog"},"web_entries":["/items0/concrete"]}"#).unwrap();
         let out = dir.path().join("out");
-        let built = crate::build(&crate::Build {
+        let built = crate::build_unmeasured(&crate::Build {
             app,
             out: out.clone(),
             development: false,
@@ -388,7 +388,7 @@ fn authored_notfound_does_not_spend_a_concrete_url() {
         )
         .unwrap();
         let out = dir.path().join(format!("{count}-{development}"));
-        let result = crate::build(&crate::Build {
+        let result = crate::build_unmeasured(&crate::Build {
             app: app.clone(),
             out: out.clone(),
             development,
@@ -468,7 +468,7 @@ fn seeded_closure_limit_default_512_and_override() {
     )
     .unwrap();
     let out_ok = dir.path().join("ok");
-    let ok = crate::build(&crate::Build {
+    let ok = crate::build_unmeasured(&crate::Build {
         app: app.clone(),
         out: out_ok,
         development: false,
@@ -482,7 +482,7 @@ fn seeded_closure_limit_default_512_and_override() {
         r#"{"name":"Catalog","app":{"id":"dev.exact.catalog70","name":"Catalog"},"web_closure_limit":5}"#,
     )
     .unwrap();
-    let low = crate::build(&crate::Build {
+    let low = crate::build_unmeasured(&crate::Build {
         app: app.clone(),
         out: dir.path().join("low"),
         development: false,

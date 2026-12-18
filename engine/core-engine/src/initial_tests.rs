@@ -331,3 +331,42 @@ component App
         h.engine.view.last = Some(held);
     }
 }
+
+#[test]
+fn world_canvas_sites_are_independent_of_accessible_names() {
+    use crate::failure_tests::{Host, Op};
+    use exact_engine_api::Engine;
+
+    let plan = contract::compile(
+        r#"component App
+  view
+    column
+      canvas surface=world() aria-label="Five dice" width=100 height=100
+      for i in range(2) key=i
+        canvas surface=other() aria-label="world" width=100 height=100
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    let children = &host.scene.item(host.scene.roots()[0]).unwrap().children;
+    let [first, second, third] = children[..] else {
+        panic!("expected three canvases, found {children:?}")
+    };
+    for (node, label, name) in [
+        (first, "Five dice", "world"),
+        (second, "world", "other"),
+        (third, "world", "other"),
+    ] {
+        assert_eq!(host.scene.name(node).as_deref(), Some(label));
+        let site = host
+            .scene
+            .row::<exact_scene::Site>(node)
+            .expect("canvas site")
+            .0
+            .site;
+        let surface = plan.node(exact_plan::NodesId(site)).surface.unwrap();
+        assert_eq!(plan.str(plan.surface(surface).name), name);
+    }
+}

@@ -8,6 +8,9 @@ const MIB: usize = 1024 * 1024;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Images {
+    #[cfg(feature = "transfers")]
+    #[serde(skip)]
+    pub photos: photos::Photos,
     /// Installed from the binary section before checking the plan.
     #[serde(skip)]
     pub files: BTreeMap<String, Vec<u8>>,
@@ -114,12 +117,10 @@ impl Images {
         mut body: &'a [u8],
     ) -> Result<&'a [u8], String> {
         let mut remaining = 16 * MIB;
-        let mut previous = None;
+        if !files.is_sorted_by(|a, b| a.0 < b.0) {
+            return Err("unordered Linux image paths".into());
+        }
         for (name, len) in &files {
-            if previous.is_some_and(|path| path >= name) {
-                return Err("unordered Linux image paths".into());
-            }
-            previous = Some(name);
             charge(&mut remaining, name, *len)?;
         }
         for (name, len) in files {
@@ -162,21 +163,17 @@ impl Images {
                 let closed = exact_core_plan::closed_string_words(plan, &item, |s| {
                     values.insert(s.to_owned());
                 });
-                let domain = if closed && !values.is_empty() {
-                    Some(values)
-                } else {
-                    row_images(plan, &node, &item)
-                };
+                let domain = (closed && !values.is_empty())
+                    .then_some(values)
+                    .or_else(|| row_images(plan, &node, &item));
                 if domain
                     .as_ref()
                     .is_none_or(|keys| keys.iter().any(|s| read_url(s)))
                 {
                     // Only an authored fetch can authorize a computed URL.
-                    for f in plan.fetches.iter() {
-                        let url = plan.str(f.url);
-                        if read_url(url) {
-                            images.origins.insert(origin(url).unwrap().to_owned());
-                        }
+                    let urls = plan.fetches.iter().map(|f| plan.str(f.url));
+                    for url in urls.filter(|url| read_url(url)) {
+                        images.origins.insert(origin(url).unwrap().to_owned());
                     }
                     if images.origins.is_empty() {
                         return Err(
@@ -200,20 +197,19 @@ impl Images {
         if symbol(value).is_some() {
             return Ok(());
         }
-        if let Some(name) = value.strip_prefix("symbol:") {
-            if exact_schema::symbol_path(name).is_none() {
-                return Err(format!("unsupported Linux Image source {value:?}"));
-            }
+        let local = if let Some(name) = value.strip_prefix("symbol:") {
+            exact_schema::symbol_path(name).is_some()
+        } else {
+            let image =
+                value.ends_with(".png") || value.ends_with(".svg") || photo_format(value).is_some();
+            image
+                && value.starts_with("assets/")
+                && value.split('/').all(|s| !matches!(s, "" | ".." | "."))
+        };
+        if local {
             self.files.entry(value.to_owned()).or_default();
-        } else if read_url(value) && direct {
+        } else if direct && read_url(value) {
             self.urls.insert(value.to_owned());
-        } else if value.starts_with("assets/")
-            && (value.ends_with(".png") || value.ends_with(".svg") || photo_format(value).is_some())
-            && value
-                .split('/')
-                .all(|part| !matches!(part, "" | ".." | "."))
-        {
-            self.files.entry(value.to_owned()).or_default();
         } else {
             return Err(format!("unsupported Linux Image source {value:?}"));
         }
@@ -256,6 +252,10 @@ impl Images {
 
     pub(super) fn collect(root: &Path, plan: &Plan) -> Result<Self, String> {
         let mut images = Self::baked(plan)?;
+        #[cfg(feature = "transfers")]
+        {
+            images.photos = photos::Photos::collect(root, plan)?;
+        }
         if !images.files.is_empty() {
             let base = root.canonicalize().map_err(|e| e.to_string())?;
             let mut remaining = 16 * MIB;
@@ -282,9 +282,7 @@ impl Images {
                 } else if let Some(format) = photo_format(source) {
                     *bytes = bake_photo(bytes, format).map_err(|e| format!("{source}: {e}"))?;
                 }
-                remaining = remaining
-                    .checked_sub(bytes.len())
-                    .ok_or("images exceed 16 MiB")?;
+                charge(&mut remaining, source, bytes.len())?;
             }
         }
         Ok(images)
@@ -298,6 +296,7 @@ impl Images {
         {
             return Err("image catalogue does not match the Linux plan".into());
         }
+        let mut checked = BTreeMap::new();
         let mut pixels = 8 * MIB;
         let mut remaining = 16 * MIB;
         for (name, data) in &self.files {
@@ -313,7 +312,17 @@ impl Images {
                 illustration(data).map_err(|e| format!("{name}: {e}"))?;
                 continue;
             }
-            let count = check_png(data).map_err(|e| format!("{name}: {e}"))?;
+            // Equal bytes prove the same rows, but every path spends its own pixel budget.
+            let key = (data.len(), data);
+            let count = if let Some(&count) = checked.get(&key) {
+                count
+            } else {
+                let count = check_png(data).map_err(|e| format!("{name}: {e}"))?;
+                if self.files.len() > 1 {
+                    checked.insert(key, count);
+                }
+                count
+            };
             pixels = pixels
                 .checked_sub(count)
                 .ok_or("bundled images exceed 8 megapixels")?;
@@ -399,7 +408,9 @@ fn valid_dimensions(width: u32, height: u32) -> bool {
     (1..=8192).contains(&width) && (1..=8192).contains(&height) && width * height <= 4 * MIB as u32
 }
 
-fn png_reader(bytes: &[u8]) -> Result<png::Reader<std::io::Cursor<&[u8]>>, String> {
+type PngReader<'a> = png::Reader<std::io::Cursor<&'a [u8]>>;
+
+fn png_reader(bytes: &[u8]) -> Result<PngReader<'_>, String> {
     if bytes.len() > 8 * MIB {
         return Err("PNG exceeds 8 MiB".into());
     }
@@ -423,33 +434,57 @@ fn check_png(bytes: &[u8]) -> Result<usize, String> {
     Ok(pixels as usize)
 }
 
-fn expand<const N: usize>(bytes: &[u8], pixel: impl Fn([u8; N]) -> [u8; 4]) -> Vec<u8> {
-    bytes
-        .as_chunks::<N>()
-        .0
-        .iter()
-        .copied()
-        .map(pixel)
-        .collect::<Vec<_>>()
-        .into_flattened()
+fn frame(reader: &mut PngReader<'_>) -> Result<Vec<u8>, String> {
+    let mut data = vec![0; reader.output_buffer_size().ok_or("invalid PNG size")?];
+    reader.next_frame(&mut data).map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
+fn expand<const N: usize>(
+    reader: &mut PngReader<'_>,
+    pixel: impl Fn([u8; N]) -> [u8; 4],
+) -> Result<Vec<u8>, String> {
+    let mut rgba = Vec::with_capacity((reader.info().width * reader.info().height) as usize);
+    let mut append = |bytes: &[u8]| {
+        rgba.extend(bytes.as_chunks::<N>().0.iter().copied().map(&pixel));
+    };
+    // Interlace passes scatter samples across rows. Let the decoder place them first.
+    if reader.info().interlaced {
+        append(&frame(reader)?);
+    } else {
+        while let Some(row) = reader.next_row().map_err(|e| e.to_string())? {
+            append(row.data());
+        }
+    }
+    Ok(rgba.into_flattened())
 }
 
 pub fn png(bytes: &[u8]) -> Result<Raster, String> {
-    use png::ColorType::*;
-    let mut reader = png_reader(bytes)?;
-    let mut data = vec![0; reader.output_buffer_size().ok_or("invalid PNG size")?];
-    let frame = reader.next_frame(&mut data).map_err(|e| e.to_string())?;
-    reader.finish().map_err(|e| e.to_string())?;
-    let rgba = match frame.color_type {
-        Rgba => data,
-        Rgb => expand(&data, |[r, g, b]| [r, g, b, 255]),
-        Grayscale => expand(&data, |[v]| [v, v, v, 255]),
-        GrayscaleAlpha => expand(&data, |[v, a]| [v, v, v, a]),
-        Indexed => return Err("PNG palette was not expanded".into()),
-    };
+    let (width, height, rgba) =
+        png_pixels(bytes, |[r, g, b]| [r, g, b, 255], std::convert::identity)?;
     Ok(Raster {
-        width: frame.width,
-        height: frame.height,
+        width,
+        height,
         rgba,
     })
+}
+
+/// Expand opaque rows in the destination layout. Only images with alpha
+/// need a conversion pass over four-channel samples.
+pub fn png_pixels(
+    bytes: &[u8],
+    opaque: impl Fn([u8; 3]) -> [u8; 4],
+    alpha: impl FnOnce(Vec<u8>) -> Vec<u8>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    use png::ColorType::*;
+    let mut reader = png_reader(bytes)?;
+    let pixels = match reader.output_color_type().0 {
+        Rgba => alpha(frame(&mut reader)?),
+        Rgb => expand(&mut reader, opaque)?,
+        Grayscale => expand(&mut reader, |[v]| opaque([v; 3]))?,
+        GrayscaleAlpha => alpha(expand(&mut reader, |[v, a]| [v, v, v, a])?),
+        Indexed => return Err("PNG palette was not expanded".into()),
+    };
+    reader.finish().map_err(|e| e.to_string())?;
+    Ok((reader.info().width, reader.info().height, pixels))
 }

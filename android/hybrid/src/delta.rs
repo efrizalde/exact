@@ -109,37 +109,38 @@ impl Session {
         }
     }
 
-    pub(crate) fn encode_whole_from_snapshot(&mut self, revision: u64, generation: u32) {
+    // A theme refresh and a full revision use the same scene order and metadata.
+    fn whole_entries(&mut self, _gestures: &mut Vec<(u32, String)>) -> Vec<(u32, u8)> {
         self.sent_nodes.clear();
         self.sent_children.clear();
         #[cfg(all(exact_native, exact_scene_admission))]
         self.sent_scopes.clear();
         #[cfg(exact_dynamic_colours)]
         self.dynamic_colours.clear_accent_text();
-        self.cover_roots = self.snapshot.cover_roots().collect();
         self.rebuild_sent_inert();
-        let mut node_ids = Vec::new();
-        for id in self.snapshot.all_reading_order() {
+        let snapshot = &self.snapshot;
+        let order = snapshot.all_reading_order();
+        let mut node_ids = Vec::with_capacity(order.len());
+        for id in order {
             node_ids.push((id, MASK_ALL));
-            #[cfg(all(exact_native, exact_scene_admission))]
-            material::record_whole_scope(&self.snapshot, id, &mut self.sent_scopes);
-            #[cfg(exact_dynamic_colours)]
-            dynamic_colours::record_whole_accent_text(
-                &self.snapshot,
-                id,
-                &mut self.dynamic_colours,
-            );
-        }
-        #[allow(unused_mut)]
-        let mut gestures: Vec<(u32, String)> = Vec::new();
-        #[cfg(exact_native)]
-        for &(id, _) in &node_ids {
-            if let Some((_, spec)) = self.snapshot.row::<Gesture>(id) {
+            #[cfg(exact_native)]
+            if let Some((_, spec)) = snapshot.row::<Gesture>(id) {
                 if !spec.is_empty() {
-                    gestures.push((id, spec.clone()));
+                    _gestures.push((id, spec.clone()));
                 }
             }
+            #[cfg(all(exact_native, exact_scene_admission))]
+            material::record_whole_scope(snapshot, id, &mut self.sent_scopes);
+            #[cfg(exact_dynamic_colours)]
+            dynamic_colours::record_whole_accent_text(snapshot, id, &mut self.dynamic_colours);
         }
+        node_ids
+    }
+
+    pub(crate) fn encode_whole_from_snapshot(&mut self, revision: u64, generation: u32) {
+        self.cover_roots = self.snapshot.cover_roots().collect();
+        let mut gestures = Vec::new();
+        let node_ids = self.whole_entries(&mut gestures);
         #[cfg(all(exact_native, exact_dialogs))]
         let _ = self.dialogs.update_hidden_roots(&self.snapshot, None, true);
         self.encode_nodes(
@@ -179,25 +180,10 @@ impl Session {
         let mut inert_toggled: BTreeMap<u32, bool> = BTreeMap::new();
         #[cfg(all(exact_native, exact_scene_admission))]
         let had_sent_scopes = !whole && !self.sent_scopes.is_empty();
+        let mut gesture_updates = Vec::new();
+        let mut node_entries = Vec::new();
         if whole {
-            self.sent_nodes.clear();
-            self.sent_children.clear();
-            #[cfg(all(exact_native, exact_scene_admission))]
-            self.sent_scopes.clear();
-            #[cfg(exact_dynamic_colours)]
-            self.dynamic_colours.clear_accent_text();
-            self.rebuild_sent_inert();
-            #[cfg(any(all(exact_native, exact_scene_admission), exact_dynamic_colours))]
-            for id in self.snapshot.all_reading_order() {
-                #[cfg(all(exact_native, exact_scene_admission))]
-                material::record_whole_scope(&self.snapshot, id, &mut self.sent_scopes);
-                #[cfg(exact_dynamic_colours)]
-                dynamic_colours::record_whole_accent_text(
-                    &self.snapshot,
-                    id,
-                    &mut self.dynamic_colours,
-                );
-            }
+            node_entries = self.whole_entries(&mut gesture_updates);
         } else {
             let was_inert = !self.sent_inert.is_empty();
             for &id in &removed {
@@ -274,14 +260,19 @@ impl Session {
         let mut masks: HashMap<u32, u8> = HashMap::with_capacity(rev.nodes.len() + 16);
         let mut order: Vec<u32> = Vec::with_capacity(rev.nodes.len() + 16);
         let mut add_mask = |id: u32, bit: u8| {
-            if snapshot.item(id).is_none() {
+            let Some(_item) = snapshot.item(id) else {
                 return;
-            }
+            };
             let entry = masks.entry(id).or_insert_with(|| {
                 order.push(id);
                 0
             });
             *entry |= bit;
+            // Each calendar button caption combines the ISO value and current bounds.
+            #[cfg(all(exact_native, exact_date_input))]
+            if _item.node.kind == Kind::Date as u32 && bit & (MASK_TEXT_STR | MASK_META_STR) != 0 {
+                *entry |= MASK_META_STR | MASK_TEXT_STR;
+            }
         };
 
         if !whole {
@@ -524,6 +515,12 @@ impl Session {
             for row in &rev.images {
                 add_mask(row.node, MASK_META_STR | MASK_TEXT_STYLE);
             }
+            #[cfg(all(exact_native, exact_date_input))]
+            for row in &rev.form_controls {
+                if crate::fields::is_date(snapshot, row.node) {
+                    add_mask(row.node, MASK_META_STR);
+                }
+            }
             for row in &rev.clips {
                 add_mask(row.node, MASK_CLIP);
             }
@@ -566,6 +563,8 @@ impl Session {
                     t if t == Table::Label as u32 => MASK_META_STR,
                     #[cfg(exact_native)]
                     t if t == Table::FieldHints as u32 => MASK_META_STR,
+                    #[cfg(all(exact_native, exact_date_input))]
+                    t if t == Table::FormControl as u32 => MASK_META_STR,
                     #[cfg(exact_canvas_images)]
                     t if t == Table::ImageSource as u32 => MASK_META_STR | MASK_TEXT_STYLE,
                     _ => 0,
@@ -581,21 +580,8 @@ impl Session {
         let root_count = (rev.header.roots as usize).min(rev.children.len());
         self.roots.extend_from_slice(&rev.children[..root_count]);
 
-        let mut node_entries: Vec<(u32, u8)> = Vec::with_capacity(order.len().max(rev.nodes.len()));
-        if whole {
-            let mut seen: BTreeSet<u32> = BTreeSet::new();
-            let mut stack: Vec<u32> = self.roots.iter().rev().copied().collect();
-            while let Some(id) = stack.pop() {
-                if seen.insert(id) {
-                    node_entries.push((id, MASK_ALL));
-                    if let Some(item) = self.snapshot.item(id) {
-                        for &c in item.children.iter().rev() {
-                            stack.push(c);
-                        }
-                    }
-                }
-            }
-        } else {
+        if !whole {
+            node_entries.reserve(order.len());
             #[cfg(test)]
             let force_full = self.seed_force_full_delta;
             #[cfg(not(test))]
@@ -626,43 +612,31 @@ impl Session {
         }
 
         #[allow(unused_mut)]
-        let mut gesture_updates: Vec<(u32, String)> = Vec::new();
-        #[allow(unused_mut)]
         let mut removed_gestures: Vec<u32> = Vec::new();
         #[cfg(exact_native)]
-        {
-            if whole {
-                for &(id, _) in &node_entries {
+        if !whole {
+            let mut g_seen: BTreeSet<u32> = BTreeSet::new();
+            for row in &rev.gestures {
+                if g_seen.insert(row.node) {
+                    if let Some((_, spec)) = self.snapshot.row::<Gesture>(row.node) {
+                        gesture_updates.push((row.node, spec.clone()));
+                    }
+                }
+            }
+            for &(id, mask) in &node_entries {
+                if mask == MASK_ALL && g_seen.insert(id) {
                     if let Some((_, spec)) = self.snapshot.row::<Gesture>(id) {
                         if !spec.is_empty() {
                             gesture_updates.push((id, spec.clone()));
                         }
                     }
                 }
-            } else {
-                let mut g_seen: BTreeSet<u32> = BTreeSet::new();
-                for row in &rev.gestures {
-                    if g_seen.insert(row.node) {
-                        if let Some((_, spec)) = self.snapshot.row::<Gesture>(row.node) {
-                            gesture_updates.push((row.node, spec.clone()));
-                        }
-                    }
-                }
-                for &(id, mask) in &node_entries {
-                    if mask == MASK_ALL && g_seen.insert(id) {
-                        if let Some((_, spec)) = self.snapshot.row::<Gesture>(id) {
-                            if !spec.is_empty() {
-                                gesture_updates.push((id, spec.clone()));
-                            }
-                        }
-                    }
-                }
-                for r in &rev.removals {
-                    if r.table == Table::Gesture as u32 {
-                        let id = r.key as u32;
-                        if self.snapshot.row::<Gesture>(id).is_none() {
-                            removed_gestures.push(id);
-                        }
+            }
+            for r in &rev.removals {
+                if r.table == Table::Gesture as u32 {
+                    let id = r.key as u32;
+                    if self.snapshot.row::<Gesture>(id).is_none() {
+                        removed_gestures.push(id);
                     }
                 }
             }
@@ -771,6 +745,7 @@ impl Session {
                 host_dark
             };
 
+            let bare = n.flags & flag::FIELDBARE != 0;
             if mask & MASK_GEOM != 0 {
                 let role = wire_role(self.snapshot.role(id).unwrap_or(Role::None));
                 let parent = self.snapshot.parent(id).unwrap_or(0);
@@ -784,7 +759,6 @@ impl Session {
                 let is_dialog_root = false;
                 let covered = self.cover_roots.contains(&id) || ax & state::DISPLAYNONE != 0;
                 let valued = ax & state::VALUED != 0;
-                let bare = n.flags & flag::FIELDBARE != 0;
                 let mut wire_flags = (n.flags & (NODE_WIRE_FLAGS_MASK & !FLAG_FIELD_BARE))
                     | if bare { FLAG_FIELD_BARE } else { 0 }
                     | if covered { FLAG_COVERED } else { 0 }
@@ -820,6 +794,8 @@ impl Session {
                         k if k == Kind::Text as u32 => 1,
                         k if k == Kind::Pressable as u32 => 2,
                         k if k == Kind::Button as u32 => 3,
+                        #[cfg(all(exact_native, exact_date_input))]
+                        k if k == Kind::Date as u32 => 3,
                         k if k == Kind::Field as u32 => 4,
                         k if k == Kind::Scroll as u32 => 5,
                         #[cfg(exact_canvas_images)]
@@ -930,8 +906,7 @@ impl Session {
                         &mut bl,
                     );
                 }
-                let default_field = n.kind == Kind::Field as u32 && n.flags & flag::FIELDBARE == 0;
-                if (bg & 0xFF) == 0 && default_field {
+                if (bg & 0xFF) == 0 && !bare && crate::fields::field_surface(n.kind) {
                     #[cfg(exact_dynamic_colours)]
                     let fallback = self.dynamic_colours.palette.map(|p| {
                         dynamic_colours::argb_to_rgba(
@@ -1049,7 +1024,7 @@ impl Session {
                     }
                 }
                 if text_color_opt.is_none()
-                    && (n.kind == Kind::Text as u32 || n.kind == Kind::Field as u32)
+                    && (n.kind == Kind::Text as u32 || crate::fields::field_surface(n.kind))
                 {
                     text_color_opt = Some(self.default_on_surface_argb(dark));
                 }

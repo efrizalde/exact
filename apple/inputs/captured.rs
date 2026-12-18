@@ -202,15 +202,28 @@ fn post_shown<E: ShownInputs>(
     }
 }
 
-pub fn lend<E: Deadlines>(session: &mut Session<E>, now: Now) -> bool {
-    let result = session.engine().and_then(|e| {
-        match e.engine.live_clock(Box::new(move || unsafe { now() })) {
-            Verdict::Accepted => Ok(()),
+pub fn lend<E: Deadlines>(
+    session: &mut Session<E>,
+    now: Now,
+    engine_now: impl FnOnce(&E) -> f64,
+) -> bool {
+    let result = (|| {
+        let floor = engine_now(&session.engine()?.engine);
+        let base = session.resolve_uptime_anchor(|| unsafe { now() }, floor)?;
+        let verdict = session
+            .engine()?
+            .engine
+            .live_clock(Box::new(move || unsafe { now() } - base));
+        match verdict {
+            Verdict::Accepted => {
+                session.commit_uptime_anchor(base);
+                Ok(())
+            }
             v => Err(format!(
                 "live clock {v:?}; select a live clock when building the session"
             )),
         }
-    });
+    })();
     session.record(result)
 }
 
@@ -227,8 +240,7 @@ pub fn deadline<E: Deadlines>(
     else {
         return ptr::null_mut();
     };
-    (*when, *leeway) =
-        crate::entries::arm(Some(arm.time), now).expect("an armed deadline has timing");
+    (*when, *leeway) = crate::entries::project_deadline(arm.time, now, session.uptime_at_zero());
     Box::into_raw(Box::new(arm))
 }
 
@@ -278,6 +290,7 @@ pub fn run_wake<E: Engine + Deadlines>(
     ran: &mut bool,
 ) -> bool {
     let result = (|| {
+        let now = now - session.uptime_at_zero();
         let verdict = session.engine()?.engine.post_deadline(arm, now);
         let verdict = if verdict == Verdict::Queued {
             let (verdict, recorded) = run_captured(session, Engine::run)?;
@@ -432,7 +445,11 @@ macro_rules! clock_entries {
     ($prefix:literal, $shown:literal) => {
         #[export_name = concat!($prefix, "live_clock")]
         unsafe extern "C" fn live(raw: *mut c_void, now: Now) -> bool {
-            lend(&mut *raw.cast::<Session<Selected<true, $shown>>>(), now)
+            lend(
+                &mut *raw.cast::<Session<Selected<true, $shown>>>(),
+                now,
+                |e| e.now_ms(),
+            )
         }
 
         /// # Safety

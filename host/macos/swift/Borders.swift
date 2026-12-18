@@ -9,6 +9,21 @@ func packedNSColor(_ rgba: UInt32) -> NSColor {
     alpha: CGFloat(rgba & 255) / 255.0)
 }
 
+func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
+  guard let row, let p else { return false }
+  return row.background_light == p.background_light && row.background_dark == p.background_dark
+    && (row.top, row.top_light, row.top_dark) == (p.top, p.top_light, p.top_dark)
+    && (row.right, row.right_light, row.right_dark) == (p.right, p.right_light, p.right_dark)
+    && (row.bottom, row.bottom_light, row.bottom_dark) == (
+      p.bottom, p.bottom_light, p.bottom_dark
+    )
+    && (row.left, row.left_light, row.left_dark) == (p.left, p.left_light, p.left_dark)
+    && row.top_left_x == p.top_left_x && row.top_left_y == p.top_left_y
+    && row.top_right_x == p.top_right_x && row.top_right_y == p.top_right_y
+    && row.bottom_left_x == p.bottom_left_x && row.bottom_left_y == p.bottom_left_y
+    && row.bottom_right_x == p.bottom_right_x && row.bottom_right_y == p.bottom_right_y
+}
+
 @MainActor struct MacBoxBorder {
   func matches(_ other: Self) -> Bool {
     widths == other.widths && sideRgba == other.sideRgba && radii.elementsEqual(other.radii, by: ==)

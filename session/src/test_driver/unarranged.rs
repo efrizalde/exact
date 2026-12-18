@@ -1,4 +1,4 @@
-//! The failures a hostless test did not arrange, which `expect no failures` reads.
+//! Observed send refusals and unexpected failures have independent readers.
 use super::call;
 use crate::api::{Answer, Commit, Op, Range, TestFailure};
 use crate::client::Client;
@@ -11,6 +11,7 @@ pub(super) struct Unarranged {
     last_refusal: Option<u64>,
     first_hit: usize,
     arrived: Vec<String>,
+    pub(super) refused: std::collections::BTreeSet<String>,
 }
 
 impl Unarranged {
@@ -31,6 +32,10 @@ impl Unarranged {
                 let (target, message) = (&failure.target, &failure.message);
                 self.arrived
                     .push(format!("{kind} {target} failed: {message}"));
+            }
+            // A supplied error is expected, but still proves the send failed.
+            if failure.send {
+                self.refused.insert(failure.target);
             }
         }
 

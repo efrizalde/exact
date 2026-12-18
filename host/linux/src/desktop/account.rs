@@ -221,7 +221,11 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         self.settle()
     }
 
-    fn finish(self, events: &Receiver<Action>) -> Result<(), String> {
+    fn finish(
+        self,
+        events: &Receiver<Action>,
+        #[cfg(feature = "commands")] _: &super::windows::Ticket,
+    ) -> Result<(), String> {
         if let Some(closing) = self.door.begin_close() {
             origin::drain(closing, events)?;
         }
@@ -315,7 +319,7 @@ fn run<B: LeasedBackend + 'static>(
         agent: reads::agent(),
     };
     session.settle()?;
-    worker::drive::<false>(
+    worker::drive::<false, _>(
         session,
         Default::default(),
         Default::default(),
@@ -323,6 +327,8 @@ fn run<B: LeasedBackend + 'static>(
         row,
         zero,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }
 

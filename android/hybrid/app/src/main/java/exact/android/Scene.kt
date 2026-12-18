@@ -296,7 +296,7 @@ private class SavedScroll(
     val y: Float,
 )
 
-class SceneState {
+class SceneState : ExactPickerHost() {
     internal val layoutMotion = LayoutMotion(this)
     internal val transforms = ExactTransforms()
     var revision: Long = 0L
@@ -407,6 +407,10 @@ class SceneState {
     private fun clearNodes(hardReset: Boolean) {
         for (old in nodes.values) recycleNode(old)
         nodes.clear()
+        if (DATE_PICKERS) {
+            if (hardReset) dismissPicker()
+            clearPickers()
+        }
         imageNodesByUrl.clear()
         editableIds.clear()
         _liveRegionIds?.clear()
@@ -497,6 +501,7 @@ class SceneState {
         } else {
             for (id in removedIds) {
                 val old = nodes.remove(id)
+                if (DATE_PICKERS) removePicker(id)
                 vectorRemoveHook?.invoke(id)
                 layoutMotion.remove(id)
                 if (transforms.removeNode(id)) gesturesChanged = true
@@ -753,12 +758,18 @@ class SceneState {
                 node.imageUrl = readUtf8(buf)
                 node.placeholder = readUtf8(buf)
                 val hasHints = buf.get().toInt() and 0xFF
+                if (DATE_PICKERS) removePicker(id)
                 if (hasHints == 1) {
                     node.hasFieldHints = true
                     node.fieldHints = buf.int
                     node.placeholderColor = buf.int
                 } else {
-                    check(hasHints == 0) { "unexpected field_hints tag $hasHints" }
+                    if (DATE_PICKERS && hasHints == 2) {
+                        check(mask and MASK_TEXT_STR != 0)
+                        readPicker(node, buf)
+                    } else {
+                        check(hasHints == 0) { "unexpected field_hints tag $hasHints" }
+                    }
                     node.hasFieldHints = false
                     node.fieldHints = 0
                     node.placeholderColor = 0
@@ -1232,6 +1243,7 @@ class SceneState {
         }
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
+        if (DATE_PICKERS) reconcilePicker()
     }
 
     internal fun isOverflowAncestor(id: Int): Boolean =

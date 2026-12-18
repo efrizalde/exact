@@ -755,6 +755,16 @@ extension MacWheelState {
   host.anchorShift -= 80
   grow(2640)
   precondition(list.mainAxis().offset == 360, "a trim at constant height lost the reading row")
+  host.snapshot?.parents[11] = 8
+  host.snapshot?.frames[11] = NSMakeRect(0, 340, 320, 40)
+  var reveal = MacReveal()
+  list.isLiveScrolling = true
+  move(440)
+  host.anchorShift -= 80
+  grow(2640)
+  reveal.apply(host, 11, Float(20).bitPattern ^ Float.infinity.bitPattern)
+  list.finishScrollSettle()
+  precondition(list.mainAxis().offset == 360, "settlement repeated the keyed restore")
   list.isLiveScrolling = true
   host.anchorShift += 80
   grow(2800)

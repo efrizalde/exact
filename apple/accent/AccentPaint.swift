@@ -81,6 +81,10 @@ func paintsAccent(_ host: SessionView, _ paint: ExactScenePaint) -> Bool {
   paint.accent != 0
 }
 
+@MainActor func clearAccent(_ host: SessionView, _ id: UInt32) {
+  if let view = host.views[id] { AccentMarker.clear(view) }
+}
+
 /// Replace each pair the scene marks as the accent while UIKit dims this view's tint.
 /// A literal colour carries no mark and keeps its pair.
 @MainActor func dimAccent(_ host: SessionView, _ id: UInt32, _ paint: inout ExactScenePaint) {

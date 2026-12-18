@@ -33,6 +33,77 @@ mod desktop {
     use super::*;
     use exact_scene::Snapshot;
 
+    /// The binding and constraints that must survive while a desktop picker is open.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Picker {
+        pub kind: Kind,
+        pub value: String,
+        pub min: Option<String>,
+        pub max: Option<String>,
+        pub read_only: bool,
+        site: u32,
+        row: Option<exact_core::keyed::Scalar>,
+    }
+
+    impl Picker {
+        pub fn accepts(&self, text: &str) -> bool {
+            use crate::input::controls::{accepts_time, time_units};
+            use exact_core_plan::vocab::PropId;
+            accepts_time(self.kind, text, |id| {
+                let limit = if id == PropId::Min {
+                    &self.min
+                } else {
+                    &self.max
+                };
+                time_units(self.kind, limit.as_deref()?)
+            })
+        }
+    }
+
+    impl CoreEngine {
+        pub fn picker(&self, node: u32) -> Option<Picker> {
+            use crate::input::controls::time_units;
+            use exact_core::scene_delta::{columns::Value, StringProperty};
+            use exact_core_plan::vocab::PropId;
+            let target = self.form_target(node)?;
+            let session = self.session.as_ref()?;
+            let slot = session.shown_target(&self.view.numbers, node, target.generation)?;
+            let (kind @ (Kind::Date | Kind::Time), _) =
+                self.view.sites.site(session.core(), slot)?
+            else {
+                return None;
+            };
+            let reader = session.reader();
+            let properties = reader.get(slot)?.properties;
+            let carried = properties.carried();
+            let bound = |id: PropId| {
+                let Value::Str(value) = carried.as_ref()?.get(id as u16)? else {
+                    return None;
+                };
+                value.with_str(|s| time_units(kind, s).map(|_| s.to_owned()))
+            };
+            let min = bound(PropId::Min);
+            let max = bound(PropId::Max)
+                .filter(|hi| kind == Kind::Time || min.as_ref().is_none_or(|lo| hi >= lo));
+            Some(Picker {
+                kind,
+                value: properties
+                    .owned(StringProperty::Value)
+                    .ok()?
+                    .unwrap_or_default(),
+                min,
+                max,
+                read_only: properties.flag(PropId::Editable as u16) == Some(false),
+                site: session.node_site(slot)?.0,
+                row: session
+                    .core()
+                    .repeated_row(slot)
+                    .and_then(|row| row.fields().first())
+                    .cloned(),
+            })
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Choice {
         node: u32,
@@ -162,7 +233,7 @@ mod desktop {
     }
 }
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
-pub use desktop::{Choice, Choices};
+pub use desktop::{Choice, Choices, Picker};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FormState {
     Toggle {

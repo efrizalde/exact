@@ -524,7 +524,7 @@ const stack=nav.stack;if(!stack.length)return;\
 for(const e of stack){{\
 const d=routeURL(e[2]+(e[5]?'#'+e[5]:''),true),adm=routeAdmit(d);\
 if(adm.held){{{set_hold_true}return;}}\
-if(adm.redirected){{{hold_replace}try{{nav=routeMove(op,nav,adm.url+(adm.fragment?'#'+adm.fragment:''),adm);}}catch{{nav=routeMove('open',nav,adm.url+(adm.fragment?'#'+adm.fragment:''),adm);}}return;}}\
+if(adm.redirected){{{hold_replace}try{{nav=routeMove(op,nav,adm.url+(adm.fragment?'#'+adm.fragment:''),adm);}}catch{{nav=routeMove('open',nav,adm.url+(adm.fragment?'#'+adm.fragment:''),adm);}}break;}}\
 }}\
 if(nav.tabs){{\
 let tabs=nav.tabs,cloned=false;\

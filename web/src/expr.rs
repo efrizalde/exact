@@ -403,6 +403,27 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
     lower_checked(plan, code, scope, None, &mut false, None).map(|v| v.js)
 }
 
+pub(crate) fn lower_with_literal_length_arms(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+) -> Checked<(String, bool)> {
+    fn has_non_number(value: &Entry) -> Option<bool> {
+        if let Some((_, yes, no)) = value.choice.as_deref() {
+            return Some(has_non_number(yes)? | has_non_number(no)?);
+        }
+        let text = value.value.as_ref()?.as_str()?;
+        let mut input = cssparser::ParserInput::new(text);
+        let mut parser = cssparser::Parser::new(&mut input);
+        Some(parser.expect_number().is_err() || !parser.is_exhausted())
+    }
+
+    let value = lower_checked(plan, code, scope, None, &mut false, None)?;
+    // Bare numeric text already takes pixels through the numeric style writer.
+    let literal_length_arms = value.choice.is_some() && has_non_number(&value) == Some(true);
+    Ok((value.js, literal_length_arms))
+}
+
 /// Continue past refused values while retaining the compiled result shape.
 #[derive(Debug)]
 pub(crate) struct CollectedError {

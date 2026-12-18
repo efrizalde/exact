@@ -109,6 +109,24 @@ pub(super) fn link_if_selected(
     Ok(())
 }
 
+/// Scene nodes can be repeated or renumbered. Each keeps its canvas declaration's site.
+pub fn world_surface_selector(plan: &exact_plan::Plan, default: &str) -> String {
+    let mut out = String::from(
+        "func worldSurface(_ row: ExactSceneSite?) -> String? {\n  switch row?.site {\n",
+    );
+    for (site, node) in plan.nodes.iter().enumerate() {
+        if node.node_type != exact_schema::NodeType::Canvas as u8 {
+            continue;
+        }
+        let name = node
+            .surface
+            .map_or(default, |id| plan.str(plan.surface(id).name));
+        let _ = writeln!(out, "  case {site}: return {name:?}");
+    }
+    out.push_str("  default: return nil\n  }\n}\n");
+    out
+}
+
 pub(super) fn emit_view_hooks(out: &mut String, selection: &super::swift_hooks::SwiftHooks) {
     let canvas_type = if !selection.contact_surfaces.is_empty() {
         "TwoContactWorldView.self"
@@ -126,7 +144,7 @@ pub(super) fn emit_view_hooks(out: &mut String, selection: &super::swift_hooks::
     emit_swift_hooks(
         out,
         selection.worlds,
-        selection.world_surface.as_deref(),
+        &selection.world_selector,
         &selection.contact_surfaces,
     );
 }
@@ -135,7 +153,7 @@ pub(super) fn emit_view_hooks(out: &mut String, selection: &super::swift_hooks::
 pub(super) fn emit_swift_hooks(
     out: &mut String,
     worlds: bool,
-    default_surface: Option<&str>,
+    selector: &str,
     contacts: &[String],
 ) {
     if !worlds {
@@ -143,20 +161,18 @@ pub(super) fn emit_swift_hooks(
         out.push_str("  @inline(__always) func drainWorldCommands() {}\n");
         return;
     }
-    let fallback = serde_json::to_string(default_surface.unwrap_or("world"))
-        .unwrap_or_else(|_| "\"world\"".into());
-    let _ = writeln!(out, "  func worldFace(_ id: UInt32) {{");
-    let _ = writeln!(
-        out,
-        "    guard let world = views[id] as? WorldView else {{ return }}"
+    out.push_str(selector);
+    out.push_str(
+        r#"  func worldFace(_ id: UInt32) {
+    guard let world = views[id] as? WorldView else { return }
+    if world.onRecord == nil {
+      guard let surface = worldSurface(snapshot?.row(id, .site)) else {
+        NSLog("Exact world refusal: missing canvas surface for node %u", id)
+        return
+      }
+      world.surfaceName = surface
+"#,
     );
-    let _ = writeln!(out, "    if world.onRecord == nil {{");
-    let _ = writeln!(out, "      let nodeSurface = snapshot?.name(id) ?? \"\"");
-    let _ = writeln!(
-        out,
-        "      let surface = nodeSurface.isEmpty ? {fallback} : nodeSurface"
-    );
-    let _ = writeln!(out, "      world.surfaceName = surface");
     if !contacts.is_empty() {
         let names = contacts
             .iter()

@@ -349,3 +349,26 @@ fn settings_link_opens_and_reuses_its_own_window() {
         false,
     );
 }
+
+#[test]
+#[ignore = "presents an AppKit status popover on a logged-in Mac"]
+fn status_popover_follows_its_button() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        include_str!("popover.contract"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Panel","id":"org.example.panel"},"host":{"macos":{"activationPolicy":"accessory"}}}"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-status-popover"),
+        "Panel",
+        include_str!("PopoverWindow.swift"),
+        true,
+    );
+}

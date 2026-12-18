@@ -53,6 +53,7 @@ struct AppRouteOwners {
 
   private var admitted: [UInt32: Report] = [:]
   private var pending: [UInt32: Retry] = [:]
+  var clearing: Bool { pending.values.contains { $0.source == nil } }
 
   mutating func retainMounted(_ snapshot: Snapshot) {
     func mounted(_ id: ExactContentOwnerId) -> Bool {
@@ -76,14 +77,14 @@ struct AppRouteOwners {
     else { return nil }
     var allocation: Allocation?
     if let content {
-      guard let window = host.window, content.belongsToSheet(of: window) else { return nil }
+      guard let window = host.window, content.belongs(to: window, owner: id) else { return nil }
       let size = content.bounds.size
       let safe = content.safeAreaInsets
       guard size.width > safe.left + safe.right, size.height > safe.top + safe.bottom else {
         return nil
       }
       let cover = window.styleMask.contains(.fullSizeContentView)
-      guard let hierarchy = content.source.sample(content, host) else { return nil }
+      guard let hierarchy = content.source.sample(content, host, safe: safe) else { return nil }
       allocation = Allocation(size: size, safe: safe, cover: cover, hierarchy: hierarchy)
     }
     let previous = admitted[id.node]
@@ -137,7 +138,14 @@ final class AppRoutePane: NSView {
   fileprivate let source = SheetSource()
   var onLayout: (() -> Void)?
 
-  func belongsToSheet(of document: NSWindow) -> Bool {
+  var splitOwner: ExactContentOwnerId?
+  weak var split: NSSplitView?
+
+  func belongs(to document: NSWindow, owner: ExactContentOwnerId) -> Bool {
+    if let splitOwner {
+      return window === document && splitOwner.node == owner.node
+        && splitOwner.generation == owner.generation
+    }
     var parent = window?.sheetParent
     while let current = parent, current !== document { parent = current.sheetParent }
     return parent === document

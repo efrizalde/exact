@@ -1,14 +1,19 @@
-import {afterAll, expect, test} from 'bun:test';
+import {afterAll, beforeAll, describe, expect, test} from 'bun:test';
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {publications, site} from './sites.mjs';
 import {shapes, shapeActs, shapeName, contract} from './shapes.mjs';
 
 const documents = ['request','split'];
 const published = new Map();
-function directory(shape, doc, mode) {
+function documentCases(shape, doc, register) {
   const name = doc+'-'+shapeName(shape);
-  if (!published.has(name)) published.set(name, publications({[name]:contract(shape,doc)}));
-  return published.get(name).dirs.get(name+'/'+mode);
+  // An unnamed group keeps full test names stable for exact filters.
+  describe(() => {
+    beforeAll(() => {
+      if (!published.has(name)) published.set(name, publications({[name]:contract(shape,doc)}));
+    }, 120000);
+    register(mode => published.get(name).dirs.get(name+'/'+mode));
+  });
 }
 afterAll(() => { for (const publication of published.values()) publication.close(); });
 
@@ -84,9 +89,9 @@ function expected(shape, act, refused, before) {
     started:String(!refused), attempted:true};
 }
 
-async function readRow(engine, mode, doc, shape, act, refused, mutate=s=>s, inspectHold=false) {
+async function readRow(engine, dir, shape, act, refused, mutate=s=>s, inspectHold=false) {
   let visits=0;
-  const origin=site(directory(shape,doc,mode), act==='back'?'back':'script',
+  const origin=site(dir, act==='back'?'back':'script',
     html=>{
       if (act==='back' && html.startsWith('<!doctype') && visits++===0) {
         // The earlier entry has an available editor. Its replacement can close or disable it.
@@ -138,24 +143,28 @@ async function readRow(engine, mode, doc, shape, act, refused, mutate=s=>s, insp
     if(inspectHold){seen.hold=await page.getByTestId('field').evaluate(n=>!!n._hold);want.hold=false;}
     const differences=Object.fromEntries(Object.keys(want).filter(k=>JSON.stringify(want[k])!==JSON.stringify(seen[k])).map(k=>[k,[seen[k],want[k]]]));
     return differences;
-  } finally { origin.close(); await page.context().close(); await browser.close(); }
+  } finally {
+    await page.context().close().finally(origin.close).finally(() => browser.close());
+  }
 }
 
 test.skip('Firefox driver cannot start and confirm a native composition across script delivery', () => {});
 
-for (const shape of shapes()) for (const act of shapeActs(shape)) {
-  for (const engine of ['chromium','firefox']) {
-    // This driver exposes native composition through the Chromium protocol alone.
-    if (act==='compose' && engine==='firefox') continue;
-    for (const doc of documents) for (const mode of ['release','development']) for (const refused of [false,true]) {
-      const id=[engine, mode, doc, shapeName(shape), act, refused?'refused':'accepted'].join('/');
-      test(id, async () => {
-        const differences=await readRow(engine, mode, doc, shape, act, refused);
-        if (Object.keys(differences).length) console.info('SHAPE '+id+' '+JSON.stringify(differences));
-        expect(differences).toEqual({});
-      },15000);
+for (const shape of shapes()) for (const doc of documents) {
+  documentCases(shape, doc, directory => {
+    for (const act of shapeActs(shape)) for (const engine of ['chromium','firefox']) {
+      // This driver exposes native composition through the Chromium protocol alone.
+      if (act==='compose' && engine==='firefox') continue;
+      for (const mode of ['release','development']) for (const refused of [false,true]) {
+        const id=[engine, mode, doc, shapeName(shape), act, refused?'refused':'accepted'].join('/');
+        test(id, async () => {
+          const differences=await readRow(engine, directory(mode), shape, act, refused);
+          if (Object.keys(differences).length) console.info('SHAPE '+id+' '+JSON.stringify(differences));
+          expect(differences).toEqual({});
+        },15000);
+      }
     }
-  }
+  });
 }
 
 const removals = [
@@ -168,16 +177,19 @@ const removals = [
   ['submit cancellation','submit','none','keep','enter',false,'e.preventDefault();sample();','sample();', 'loads'],
 ];
 for (const [name,field,next,transition,act,refused,needle,replacement,reading] of removals) {
-  for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
-    if (act==='compose' && engine==='firefox') continue;
-    test([engine,mode,'seed',name].join('/'),async()=>{
-      const mutate=html=>{
-        if(!html.startsWith('<!doctype'))return html;
-        expect(html.split(needle).length,needle).toBe(2);
-        return html.replace(needle,replacement);
-      };
-      const differences=await readRow(engine,mode,'request',{field,next,transition},act,refused,mutate,reading==='hold');
-      expect(differences[reading],name).toBeDefined();
-    },15000);
-  }
+  const shape = {field,next,transition};
+  documentCases(shape, 'request', directory => {
+    for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
+      if (act==='compose' && engine==='firefox') continue;
+      test([engine,mode,'seed',name].join('/'),async()=>{
+        const mutate=html=>{
+          if(!html.startsWith('<!doctype'))return html;
+          expect(html.split(needle).length,needle).toBe(2);
+          return html.replace(needle,replacement);
+        };
+        const differences=await readRow(engine,directory(mode),shape,act,refused,mutate,reading==='hold');
+        expect(differences[reading],name).toBeDefined();
+      },15000);
+    }
+  });
 }

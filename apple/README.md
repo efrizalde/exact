@@ -30,9 +30,13 @@ from it. In an app with a timer, the session clock is the device's monotonic clo
 leeway is the timers' declared tolerance or a tenth of the wait. The development host keeps
 a seek clock that only `clock` moves, and carries the wake unarmed.
 
-An acknowledgement runs in a before-waiting observer, after layout, once no
-layer under a navigation bar differs from its presentation: UIKit's bar chrome
-can still move after a pop's `didShow`, and the answer is the settled window.
+An acknowledgment runs in a before-waiting observer, after layout, once no
+layer under a navigation bar differs from its presentation (`barsMoving()`):
+UIKit's bar chrome can still move after a pop's `didShow`, and the answer is
+the settled window. `barsMoving()` skips entire refresh-control subtrees (when
+pull-to-refresh is linked) and live session-owned views hosted in the bar, even
+during finite fades; for other layers, standing infinite animations suppress
+only that layer's comparison while descendants are still checked.
 The next revision is taken only after that acknowledgement. Entries supply the
 navigation controllers in visit order. Covered controllers remain alive and
 have input/accessibility disabled. The bar's completed pop posts Back from
@@ -179,9 +183,9 @@ cargo test -p exact-apple-tool --test ratchets -- --ignored
 engine: the session archive by the catalogue's recipe with `--cfg exact_core_product` and
 the links generated for the plan, in the product's own directory, and no link registry.
 `core-seed` is that build with the current engine in the core's place, the pair the core's
-bytes and launch are read against. The core's session has no development sites or driver,
-identifier reader or styled constructor yet, so the build is a release build of a plan that selects
-the base session archive.
+bytes and launch are read against. Hello selects the base session archive for this release build.
+Product sessions omit development inspection even when a test dependency enables
+the development feature.
 
 ```sh
 cargo test -p exact-apple-tool --test product_paths hello_on_the_core -- --ignored
@@ -196,9 +200,18 @@ stripped bytes and the forbidden-object gate over the link map that build wrote.
 charges a forbidden crate with the bytes of the symbols it defines and of other crates'
 symbols instantiated over its functions or closures; bytes of symbols that only name its
 types are listed and not charged. The second launches both in a simulator and compares
-the first frame, a text size change and ten cold launches. The third drives the core
-through the session on the Mac beside the current engine, with the links a core build
-wrote. `core` and `core-seed` each refuse `reference`, which builds an app with no engine.
+the first frame, a text size change and ten cold launches. The third compares the plain and
+styled Apple sessions on the Mac with the links a core build wrote. `core` and
+`core-seed` each refuse `reference`, which builds an app with no engine.
+
+To run the session checks with dynamic links, use the following command from
+the repository root. It also checks the opening revisions of Hello, Notes and
+both tab apps, and the initial Notes request.
+
+```sh
+RUSTFLAGS='--cfg exact_core_product --cfg exact_core_dynamic' \
+  cargo test --locked -p exact-apple-session --features ibex-carrier --test core_product
+```
 
 The notes test builds its plan from `apps/notes/app.contract`, selects steps
 from `slice.toml` and embeds their JSON and fixture bodies in a development

@@ -6,6 +6,7 @@ use added_hulls::AddedHulls;
 mod common;
 use common::*;
 use exact_game_data::{decode, encode};
+use exact_game_math::{atan2, sqrt, Quat};
 
 fn cube() -> Vec<Vec3> {
     (0..8)
@@ -124,6 +125,95 @@ fn an_authored_point_hull_uses_the_existing_density_and_contact_path() {
         game.step(1);
         load.step(1);
         assert_eq!(game.save(), load.save());
+    }
+}
+
+/// The right half of the base is one binary32 epsilon higher. The cloud
+/// seals with four bottom triangles. No single triangle supports the full base.
+#[test]
+fn a_split_base_settles_on_the_floor_in_either_order() {
+    let ring = [
+        (-2., 0.),
+        (-1., -2.),
+        (1., -2.),
+        (2., 0.),
+        (1., 2.),
+        (-1., 2.),
+    ];
+    let mut points = Vec::new();
+    for y in [-1., 1.] {
+        for (x, z) in ring {
+            let lift = if x > 0. && y < 0. { f32::EPSILON } else { 0. };
+            points.push(Vec3::new(x, y + lift, z));
+        }
+    }
+    check_rest(points, Quat::IDENTITY, 11);
+}
+
+/// Rounding the golden ratio and its reciprocal splits each pentagon into
+/// three triangles. A diagonal between two triangles must not separate the
+/// body from the floor on an axis outside its adjacent normals.
+#[test]
+fn a_dodecahedron_settles_on_the_floor_in_either_order() {
+    let phi = (1. + sqrt(5.)) * 0.5;
+    let inv = phi.recip();
+    let mut points = cube();
+    for x in [-inv, inv] {
+        for y in [-phi, phi] {
+            points.extend([
+                Vec3::new(0., x, y),
+                Vec3::new(x, y, 0.),
+                Vec3::new(y, 0., x),
+            ]);
+        }
+    }
+    let turn = Quat::from_axis_angle(Vec3::X, -atan2(1., phi));
+    check_rest(points, turn, 36);
+}
+
+fn check_rest(points: Vec<Vec3>, rotation: Quat, faces: usize) {
+    let hull = ConvexHull3D::from_points(points.clone()).unwrap();
+    assert_eq!(sealed(&hull).1.len(), faces);
+    let height = points
+        .iter()
+        .map(|&v| -rotation.rotate(v).y)
+        .fold(0., f32::max);
+    for floor_first in [true, false] {
+        let mut game = scene();
+        let root = game.edit(|w| {
+            if floor_first {
+                floor(w);
+            }
+            w.insert_resource(Shapes3D::seal(vec![hull.clone()], vec![]).unwrap());
+            let def = BodyDef::new(
+                Motion::Dynamic,
+                Pose {
+                    translation: Vec3::Y * height,
+                    rotation,
+                    ..Pose::IDENTITY
+                },
+            );
+            let e = spawn_body(w, def, &[BodyShape::new(ShapeSource::convex(0))]).unwrap();
+            if !floor_first {
+                floor(w);
+            }
+            e
+        });
+        for tick in 1..=90 {
+            game.step(1);
+            let pose = game.world().get::<Transform>(root).unwrap().0;
+            for &v in &points {
+                let y = pose.translation.y + pose.rotation.rotate(v).y;
+                assert!(
+                    y >= -0.008,
+                    "floor first {floor_first} tick {tick} vertex y {y}"
+                );
+            }
+        }
+        assert_eq!(
+            game.world().get::<Velocity3D>(root).unwrap().flags,
+            FLAG_ASLEEP
+        );
     }
 }
 

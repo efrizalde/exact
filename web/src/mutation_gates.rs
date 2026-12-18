@@ -152,8 +152,10 @@ component App:
     next p => p.after
     limit 3
     as shape Page
+  action load:
+    refresh other
   view:
-    text top(nav).url
+    input value=top(nav).url blur=load aria-label="Query"
 "#;
         let gates = |source: &str| {
             let compiled = contract::compile(source).unwrap();
@@ -164,10 +166,18 @@ component App:
             let tail = &runtime[start..];
             let end = tail.find("navigation.addEventListener(").unwrap();
             plan.facts.app_module.asset_path = "app.mjs".into();
-            (tail[..end].to_owned(), crate::app_data::esm::runtime(&plan))
+            let commits = [false, true].map(|covered| {
+                plan.facts.covered_regions.set(covered);
+                crate::routes::commit_call(&plan, true)
+            });
+            (
+                tail[..end].to_owned(),
+                crate::app_data::esm::runtime(&plan),
+                commits,
+            )
         };
-        let (dependent, app) = gates(source);
-        let (independent, _) = gates(&source.replace("    when current(other)\n", ""));
+        let (dependent, app, [direct, covered]) = gates(source);
+        let (independent, ..) = gates(&source.replace("    when current(other)\n", ""));
         assert!(!independent.contains("resource gate cycle"));
         let helpers = crate::resource::sources::page_helpers(false);
         let check = r#"
@@ -237,12 +247,23 @@ $appMod=null;
 forced.add(1);routeGates();
 if(!head||feed.active!==head||!moduleRow.pending)throw Error('transient module gate');
 "#;
+        // Blur re-evaluates the same gates before the first request can start.
+        let blur = |call: &str| {
+            format!("{app_check}
+let cacheUndo=[], nested=false;
+function routeCommit(){{nested=true;routeGates()}}
+{call}
+if(!nested||!cacheUndo||$appPending.length!==1||$appPending[0][1]!==moduleRow.seq)throw Error('lost module request');")
+        };
+        let stale = blur("routeCommit();");
         let plain_check = app_check.replace("routeGates()", "gates()");
         let mut script = String::new();
         for (code, body, expected) in [
             (&dependent, check, ""),
             (&independent, check, "stale dependent"),
-            (&app_gates, app_check, ""),
+            (&app_gates, blur(&covered).as_str(), ""),
+            (&app_gates, blur(&direct).as_str(), ""),
+            (&app_gates, &stale, "lost module request"),
             (&plain_gates, &plain_check, ""),
         ] {
             script.push_str(&format!(

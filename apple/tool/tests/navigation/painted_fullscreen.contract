@@ -1,0 +1,19 @@
+routes nav:
+  home "/":
+    overlay "/overlay" fullscreen
+component App:
+  action present:
+    nav = push(nav, "/overlay")
+  action previous:
+    nav = back(nav)
+  view:
+    main navigationBack="back" width="100%" height="100%" navigationKey=`${top(nav).id}` viewport-fit="cover":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="none" background-color="#1465bb":
+            button press=present position="absolute" top=420 left=40 width=250 height=64 background-color="#ffffff":
+              text "Show overlay"
+        else:
+          column navigationKey=`${e.id}` navigationPresentation="fullscreen" navigationBar="none" position="absolute" inset=0 background-color="transparent":
+            button press=previous position="absolute" top=500 left=30 width=250 height=60 background-color="#ffffff":
+              text "Dismiss"

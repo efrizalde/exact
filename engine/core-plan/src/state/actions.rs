@@ -36,6 +36,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .map_err(|e| ActionError::argument(e, self.plan.str(row.name), name))?;
         }
         let writes = |plan: &Plan, state: &State| {
+            let body = state.actions.get(id.0);
             let snapshot = BTreeMap::new();
             let mut scope = Image::<DATA>::new(state, &snapshot);
             scope.context = context.clone();
@@ -73,7 +74,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     .eval_marked(
                         plan,
                         id,
-                        &state.actions[id.0 as usize],
+                        body,
                         &mut scope,
                         &slot_values,
                         &mut extra_writes,
@@ -86,7 +87,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 }
                 res
             } else {
-                eval(state.run, &state.actions[id.0 as usize], plan, &mut scope)
+                eval(state.run, body, plan, &mut scope)
                     .map(drop)
                     .map_err(ActionError::Trap)
             };
@@ -96,8 +97,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 eval_result?;
             }
             #[cfg(exact_core_no_std)]
-            eval(state.run, &state.actions[id.0 as usize], plan, &mut scope)
-                .map_err(ActionError::Trap)?;
+            eval(state.run, body, plan, &mut scope).map_err(ActionError::Trap)?;
             if DATA {
                 for send in &scope.sends {
                     send.check_arguments().map_err(ActionError::Trap)?;

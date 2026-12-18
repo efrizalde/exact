@@ -381,9 +381,6 @@ func test_scene_ack_calls() -> UInt32
 @_silgen_name("test_scene_last_ack_revision")
 func test_scene_last_ack_revision() -> UInt64
 
-// The list links of this harness select no menus.
-func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
-
 func check(_ cond: Bool, _ msg: String) {
   if !cond {
     fputs("FAIL: \(msg)\n", stderr)

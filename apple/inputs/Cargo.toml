@@ -15,6 +15,7 @@ default = ["captured-carrier"]
 captured-carrier = []
 worker-haptics = []
 clipboard-writer = ["exact-apple-session/clipboard-writer"]
+ibex-carrier = ["exact-apple-session/ibex-carrier"]
 
 [dependencies]
 exact-apple-session = { path = "..", features = ["captured-archive"] }

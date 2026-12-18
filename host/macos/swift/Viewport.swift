@@ -64,7 +64,8 @@ final class AppViewport {
     guard !fitting, size.width > 0, size.height > 0 else { return 0 }
     let safe = view.safeAreaInsets
     let next = Sample(
-      size: size, font: Float(NSFont.systemFontSize), insets: safe, window: source.sample(view))
+      size: size, font: Float(NSFont.systemFontSize), insets: safe,
+      window: source.sample(view, safe: safe))
     let changed = next != last
     let result = changed ? report(next, session) : 0
     if result == -2 {

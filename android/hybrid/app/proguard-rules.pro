@@ -10,6 +10,7 @@
 -keep class exact.android.ExactFoldBridge {
     public *;
 }
+-keep class exact.android.ExactPickerHost
 -keep class exact.android.ExactActivity {
     public *;
 }

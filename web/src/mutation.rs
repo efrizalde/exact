@@ -38,6 +38,7 @@ pub(crate) fn script(
     let retire = (if cold { hover } else { plan_hover })
         || kinds.contains(&exact_plan::EventKind::Resize)
         || kinds.contains(&exact_plan::EventKind::Pointerdown);
+    let platform = crate::resource::sources::platforms(plan);
     let no_requests =
         plan.fetches.is_empty() && plan.resources.is_empty() && plan.mutations.is_empty();
     if let Some(why) = crate::admission::auth::refusal(plan, census, true) {
@@ -68,7 +69,7 @@ pub(crate) fn script(
     if !development
         && plan.router.is_some()
         && !crate::routes::stateful(plan)
-        && !crate::resource::sources::platforms(plan)
+        && !platform
         && !local
     {
         return Err("mutation routes".into());
@@ -191,7 +192,7 @@ pub(crate) fn script(
     let shell = authored.unwrap_or(plan);
     let startup = routed
         && page.initial_read
-        && !crate::resource::sources::platforms(plan)
+        && !platform
         && shell.nodes.len()
             + shell.regions.len()
             + shell.arms.len()
@@ -241,7 +242,7 @@ pub(crate) fn script(
         js.push_str(remove);
     }
     if development {
-        js.push_str(if crate::resource::sources::platforms(plan) {
+        js.push_str(if platform {
             "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0,leafWork:0,rowVisits:0,patchRows:0,domScans:0};r.turnWork=$work;"
         } else {
             "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0,leafWork:0};r.turnWork=$work;"
@@ -253,11 +254,6 @@ pub(crate) fn script(
         crate::visit_writes::indices(authored.unwrap_or(plan), reached, &census.visit_excluded)?
     } else {
         Vec::new()
-    };
-    let visit_bounds = if visit && !plan.list_maxima.is_empty() {
-        crate::list_maximum::visit(plan, reached, &excluded)
-    } else {
-        String::new()
     };
     if visit {
         plan.facts.visit_restored_slots.replace(
@@ -387,14 +383,6 @@ pub(crate) fn script(
     let write_start = js.len();
     js.push_str(crate::tx_opt::apply_write(plan, development));
     let write_span = write_start..js.len();
-    if visit {
-        js.push_str(&crate::routes::visit_runtime(
-            &excluded,
-            reached.len(),
-            development,
-            &visit_bounds,
-        ));
-    }
     reply_source |=
         crate::tx_opt::emit_source_tables(plan, development, &reached, page, census, &mut js)?;
     if crate::routes::joined(plan) {
@@ -662,8 +650,7 @@ pub(crate) fn script(
         runtime
     };
 
-    let runtime =
-        crate::active::events::replace_once(&runtime, "/*turn.validate*/", &derive_validation)?;
+    let runtime = events::replace_once(&runtime, "/*turn.validate*/", &derive_validation)?;
     let runtime = if development {
         crate::turn_work::instrument(&runtime)?
     } else {
@@ -756,7 +743,7 @@ pub(crate) fn script(
     let has_derives = !plan.facts.derive_functions.borrow().is_empty()
         || (plan.facts.tx_split && !plan.derives.is_empty());
     let runtime = if has_derives && plan.facts.cold_region.is_none() {
-        crate::active::events::replace_once(&runtime, crate::derive::equality(), "")?
+        events::replace_once(&runtime, crate::derive::equality(), "")?
     } else {
         runtime
     };
@@ -797,7 +784,7 @@ pub(crate) fn script(
     if mode_sheet {
         js.push_str("const modeSheet=Array.from(r.children).findLast(n=>n.matches('style[data-exact-mode-sheet]'));");
     }
-    let count_platform = development && crate::resource::sources::platforms(plan);
+    let count_platform = development && platform;
     let count_scans = count_platform && !viewport_lists;
     let pins = match (census.mode_children, window_pins) {
         (false, _) => "",
@@ -1061,8 +1048,7 @@ pub(crate) fn script(
     let dom = crate::viewport_list::dom(plan, dom, &range_retire)?;
     let ordered = root_only
         && !mode_sheet
-        && (!crate::resource::sources::platforms(plan)
-            || plan.regions.len() == 1 && plan.facts.fixed_text_range.get());
+        && (!platform || plan.regions.len() == 1 && plan.facts.fixed_text_range.get());
     let mut dom = if ordered {
         dom
     } else {
@@ -1070,8 +1056,7 @@ pub(crate) fn script(
     };
     if count_platform {
         const ROWS: &str = "for(const row of rows){";
-        let hook = crate::active::events::replace_once;
-        dom = hook(&dom, ROWS, &format!("{ROWS}$work.patchRows++;"))?;
+        dom = events::replace_once(&dom, ROWS, &format!("{ROWS}$work.patchRows++;"))?;
     }
     let cold_patch = !ordered
         && !plan.facts.range_selection.get()
@@ -1104,13 +1089,14 @@ pub(crate) fn script(
         page.rebind_controls = true;
     }
     head.push_str(&row_hooks.binding);
-    if ordered {
-        let plain = plan.facts.fixed_text_range.get()
-            && pins.is_empty()
-            && !retire
-            && row_hooks.mount.is_empty()
-            && row_hooks.record.is_empty()
-            && kinds.iter().all(|k| *k == exact_plan::EventKind::Press);
+    let plain = plan.facts.fixed_text_range.get()
+        && pins.is_empty()
+        && !retire
+        && row_hooks.mount.is_empty()
+        && row_hooks.record.is_empty()
+        && kinds.iter().all(|k| *k == exact_plan::EventKind::Press);
+    let mixed = routed && no_requests && !cold && !split && !mode_sheet && !row_hooks.window_rows;
+    if ordered || mixed && plain && !cold_patch && plan.facts.view_each.get() {
         dom = crate::resource::range_rows::ordered_dom(plan, &mut js, dom, plain)?;
     }
     if plan.facts.range_selection.get() {
@@ -1316,7 +1302,6 @@ pub(crate) fn script(
             "finishDraw();};",
         ));
     }
-    let platform = crate::resource::sources::platforms(plan);
     if platform && (controls.ordinary || !remove_script) {
         js.push_str(remove);
     }

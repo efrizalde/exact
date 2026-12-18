@@ -2,6 +2,28 @@
 //! (split from `publication.rs` to stay under the 1,500-line source cap).
 use super::*;
 
+// An unpainted box normally has no UIView. Give a local region reader a
+// default margin row, replaced below by any authored margin inputs.
+#[cfg(exact_native)]
+pub(super) fn mount_view_reader(
+    core: &exact_core::CoreSession,
+    slot: SlotId,
+    node: u32,
+    sides: &mut exact_scene::Sides,
+) {
+    if core
+        .layout_driver()
+        .and_then(|d| d.view_regions())
+        .and_then(|v| v.get(&slot))
+        .is_some_and(|r| r.edges != 0)
+    {
+        side(
+            sides,
+            exact_scene::ViewMargins::new(node, 0, 0, 0, 0., 0., 0., 0.),
+        );
+    }
+}
+
 impl<const SELECT: u32> Sites<SELECT> {
     pub(super) fn repeated_site(&self, declared: exact_plan::NodesId) -> Option<(Kind, Site)> {
         let read = || {
@@ -45,7 +67,14 @@ pub(super) fn header_flags<const SELECT: u32>(
     }
 }
 
-pub(super) fn editor_flags(row: &TextNode) -> u32 {
+pub(super) fn editor_flags(kind: Kind, row: &TextNode) -> u32 {
+    #[cfg(all(exact_native, exact_date_input))]
+    if kind == Kind::Date && row.properties.flag(PropId::Editable as u16) == Some(false) {
+        return exact_scene::flag::FIELDREADONLY;
+    }
+    if kind != Kind::Field {
+        return 0;
+    }
     let mut flags = 0;
     if row
         .properties

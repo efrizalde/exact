@@ -161,9 +161,11 @@ impl CoreLayoutDriver {
             root_specs.push((viewport, cs, Solver::Block));
         }
         let mut dirty_emit: Vec<SlotId> = core::mem::take(&mut self.releafed);
+        let mut saved = dirty_emit.len()..dirty_emit.len();
         let mut dirty_seen = FlushMarks(NodeMarks::default(), self.job.arena().clone());
         let mut stats = DriverStats::default();
-        let mut remaining = 8;
+        const MAX_PASSES: usize = 8;
+        let mut remaining = MAX_PASSES;
         let mut released = BTreeMap::new();
         loop {
             let mut res = self
@@ -241,6 +243,11 @@ impl CoreLayoutDriver {
                     }
                 }
             }
+            // The first pass's removals and geometry edits already saved each box.
+            // Absolute boxes and observations can queue other slots after this point.
+            if remaining == MAX_PASSES {
+                saved.end = dirty_emit.len();
+            }
             if any_moved {
                 for (i, &slot) in self.abs_nodes.iter().enumerate() {
                     if i % 32 == 0 {
@@ -277,11 +284,11 @@ impl CoreLayoutDriver {
             if i % 32 == 0 {
                 slices.charge().await;
             }
-            let offset = self.placed_box_offset(slot);
             let Some(meta) = self.nodes.find(&slot_key(slot)) else {
                 continue;
             };
             let delta = if meta.participates {
+                let offset = self.placed_box_offset(slot, meta);
                 LayoutDelta {
                     id: slot,
                     rect: Rect {
@@ -306,7 +313,9 @@ impl CoreLayoutDriver {
                 }
             };
             if meta.last_delta != Some(delta) {
-                self.save_meta(slot);
+                if !saved.contains(&i) {
+                    self.save_meta(slot);
+                }
                 self.nodes.find_mut(&slot_key(slot)).unwrap().last_delta = Some(delta);
                 emit(delta)?;
             }

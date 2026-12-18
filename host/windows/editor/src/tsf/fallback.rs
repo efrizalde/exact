@@ -1,3 +1,4 @@
+use exact_text_tables::{bidi_class, script, BidiClass, Script};
 use std::{
     collections::HashMap,
     sync::{
@@ -15,9 +16,15 @@ struct Options {
     direction: DWRITE_READING_DIRECTION,
     collection: Option<IDWriteFontCollection>,
     family: Option<Box<[u16]>>,
-    weight: DWRITE_FONT_WEIGHT,
-    style: DWRITE_FONT_STYLE,
     stretch: DWRITE_FONT_STRETCH,
+}
+
+// A Markdown span can change either value before the next font lookup.
+#[derive(Eq, Hash, PartialEq)]
+struct Lookup {
+    text: Box<[u16]>,
+    weight: i32,
+    style: i32,
 }
 
 #[derive(Clone)]
@@ -33,7 +40,7 @@ struct Table {
     reuse: bool,
     dense: bool,
     options: OnceLock<Options>,
-    by_text: Mutex<HashMap<Box<[u16]>, Mapping>>,
+    by_text: Mutex<HashMap<Lookup, Mapping>>,
 }
 
 pub(super) const DENSE_PARAGRAPH: usize = 1024;
@@ -194,7 +201,7 @@ unsafe fn request(
     weight: DWRITE_FONT_WEIGHT,
     style: DWRITE_FONT_STYLE,
     stretch: DWRITE_FONT_STRETCH,
-) -> Option<(Box<[u16]>, Options)> {
+) -> Option<(Lookup, Options)> {
     if !(1..=16).contains(&count) {
         return None;
     }
@@ -229,15 +236,17 @@ unsafe fn request(
         return None;
     }
     Some((
-        text,
+        Lookup {
+            text,
+            weight: weight.0,
+            style: style.0,
+        },
         Options {
             locale,
             numbers,
             direction: source.GetParagraphReadingDirection(),
             collection: collection.cloned(),
             family,
-            weight,
-            style,
             stretch,
         },
     ))
@@ -298,19 +307,19 @@ impl IDWriteFontFallback_Impl for Local_Impl {
                 .as_ref()
                 .filter(|t| t.reuse && start == 0)
                 .and_then(|table| {
-                    let (text, options) =
+                    let (lookup, options) =
                         request(source, count, collection, *family, weight, style, stretch)?;
                     if table.options.get_or_init(|| options.clone()) != &options {
                         return None;
                     }
-                    Some(text)
+                    Some(lookup)
                 });
-            if let (Some(table), Some(text)) = (&table, &key) {
+            if let (Some(table), Some(key)) = (&table, &key) {
                 let hit = table
                     .by_text
                     .try_lock()
                     .ok()
-                    .and_then(|t| t.get(text).cloned());
+                    .and_then(|t| t.get(key).cloned());
                 if let Some(hit) = hit {
                     *length = hit.length;
                     *scale = hit.scale;
@@ -347,10 +356,10 @@ impl IDWriteFontFallback_Impl for Local_Impl {
                 Some(reply) => reply,
                 None => map(count)?,
             };
-            if let (Some(table), Some(text)) = (table, key) {
+            if let (Some(table), Some(key)) = (table, key) {
                 if let Ok(mut entries) = table.by_text.try_lock() {
                     if entries.len() < 1024 {
-                        entries.insert(text, reply.clone());
+                        entries.insert(key, reply.clone());
                     }
                 }
             }
@@ -405,7 +414,22 @@ fn han_or_hangul(c: u16) -> bool {
 }
 
 fn label_unit(c: u16) -> bool {
-    han_or_hangul(c) || matches!(c, 0x0900..=0x0eff | 0x1000..=0x109f)
+    han_or_hangul(c)
+        || matches!(c, 0x0900..=0x0eff | 0x1000..=0x109f | 0xff66..=0xffdc)
+        || (c >= 0x1200
+            && char::from_u32(u32::from(c)).is_some_and(|ch| {
+                matches!(
+                    script(ch),
+                    Script::Bopomofo
+                        | Script::Braille
+                        | Script::CanadianAboriginal
+                        | Script::Cherokee
+                        | Script::Ethiopic
+                        | Script::Han
+                        | Script::Vai
+                        | Script::Yi
+                )
+            }))
 }
 
 fn frequent(text: &[u16]) -> bool {
@@ -418,20 +442,26 @@ fn frequent(text: &[u16]) -> bool {
     let mut transitions = 0;
     let mut units = 0;
     let mut ideographs = 0;
+    let mut supplementary = 0;
     for w in text.windows(2) {
         transitions += usize::from(short(w[0]) != short(w[1]));
         units += usize::from(label_unit(w[1]));
         ideographs += usize::from(han(w[1]));
+        // Leading surrogates for planes 2 and 3. Check the actual
+        // character before counting a recurring Han label.
+        supplementary += usize::from(matches!(w[1], 0xd840..=0xd8bf));
     }
     let threshold = text.len() / 32;
     transitions >= text.len() / 8
         || (units > threshold && recurring_labels(text, Sample::Labels))
+        || (supplementary >= threshold && recurring_labels(text, Sample::Supplementary))
         // Han can alternate with another label script, even without spaces.
         || (ideographs > threshold && units > ideographs && recurring_labels(text, Sample::Han))
 }
 
 enum Sample {
     Labels,
+    Supplementary,
     Han,
     Pairs,
 }
@@ -441,16 +471,22 @@ enum Sample {
 fn recurring_labels(text: &[u16], sample: Sample) -> bool {
     let label: fn(u16) -> bool = match sample {
         Sample::Labels => label_unit,
+        Sample::Supplementary => |c| matches!(c, 0xd800..=0xdfff),
         Sample::Han => han,
         Sample::Pairs => |c| matches!(c, 0x0590..=0x06ff),
     };
     let paired = matches!(sample, Sample::Pairs);
-    let separates = |c| {
+    let separates = |run: &[u16]| {
         if paired {
-            ascii_letter(c)
-        } else {
-            c == u16::from(b'\t') || char::from_u32(u32::from(c)).is_some_and(char::is_alphabetic)
+            return run.len() <= 16
+                && char::decode_utf16(run.iter().copied()).any(|c| {
+                    c.is_ok_and(|ch| ch.is_alphabetic() && bidi_class(ch) == BidiClass::L)
+                });
         }
+        run.iter().any(|&c| {
+            matches!(c, 0x09 | 0x200b | 0x2028 | 0x2029)
+                || char::from_u32(u32::from(c)).is_some_and(char::is_alphabetic)
+        })
     };
     let mut saved = [(&[][..], &[][..]); 16];
     let mut next = 0;
@@ -458,9 +494,14 @@ fn recurring_labels(text: &[u16], sample: Sample) -> bool {
     let mut preceding = None;
     for run in text.chunk_by(|a, b| label(*a) == label(*b)) {
         if !label(run[0]) {
-            preceding = run.iter().copied().any(separates).then_some(run);
+            preceding = separates(run).then_some(run);
         } else if let Some(prefix) = preceding {
-            if run.len() > 16 || (paired && prefix.len() > 16) {
+            if run.len() > 16 {
+                continue;
+            }
+            if matches!(sample, Sample::Supplementary)
+                && !matches!(char::decode_utf16(run.iter().copied()).next(), Some(Ok(ch)) if script(ch)==Script::Han)
+            {
                 continue;
             }
             // Numbered Latin labels can make each adjacent request unique.

@@ -5,51 +5,7 @@ use crate::vocab::no_std_prelude::*;
 use crate::{regions, sites, state, support, theme, StyleUnit};
 use exact_plan::Plan;
 
-/// Shared plan reference: `Arc<Plan>` on `std` targets (supporting `ExactApp` multi-window
-/// sharing per `LLP 1212.000` D1), `Rc<Plan>` on `no_std` targets.
-#[cfg(not(exact_core_no_std))]
-pub type PlanRef = alloc::sync::Arc<Plan>;
-#[cfg(exact_core_no_std)]
-pub type PlanRef = alloc::rc::Rc<Plan>;
-
-/// The plan a session holds for as long as it lives, shared by reference count with the
-/// engine and the sites built on it. A caller that hands its plan over, or shares it, is
-/// not copied; a caller that only lends its plan keeps it, and the session holds a copy.
-pub trait IntoPlan {
-    fn into_plan(self) -> PlanRef;
-}
-impl IntoPlan for PlanRef {
-    fn into_plan(self) -> PlanRef {
-        self
-    }
-}
-impl IntoPlan for &PlanRef {
-    fn into_plan(self) -> PlanRef {
-        self.clone()
-    }
-}
-#[cfg(not(exact_core_no_std))]
-impl IntoPlan for alloc::rc::Rc<Plan> {
-    fn into_plan(self) -> PlanRef {
-        alloc::sync::Arc::new((*self).clone())
-    }
-}
-#[cfg(not(exact_core_no_std))]
-impl IntoPlan for &alloc::rc::Rc<Plan> {
-    fn into_plan(self) -> PlanRef {
-        alloc::sync::Arc::new((**self).clone())
-    }
-}
-impl IntoPlan for Plan {
-    fn into_plan(self) -> PlanRef {
-        PlanRef::new(self)
-    }
-}
-impl IntoPlan for &Plan {
-    fn into_plan(self) -> PlanRef {
-        PlanRef::new(self.clone())
-    }
-}
+pub use exact_plan::input::{IntoPlan, PlanInput, PlanRef};
 
 /// The source book and optional current-time scheduler named by a generated product.
 #[derive(Clone, Copy)]

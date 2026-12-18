@@ -170,6 +170,16 @@ impl StylePropId {
                     | Self::LETTER_SPACING
             )
     }
+    /// Whether a font-relative or point length on this property admits `n`.
+    pub fn accepts_font_relative(self, n: f32) -> bool {
+        let signed = self.margin_side().is_some()
+            || self.scroll_margin()
+            || matches!(
+                self,
+                Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT | Self::LETTER_SPACING
+            );
+        self.font_relative_length() && n.is_finite() && (n >= 0. || signed)
+    }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;
         if let MathPx(id, bits) = v {
@@ -189,14 +199,7 @@ impl StylePropId {
             return number.is_finite() && number >= 0.;
         }
         if let Em(bits) | Points(bits) = v {
-            let n = f32::from_bits(bits);
-            let signed = self.margin_side().is_some()
-                || self.scroll_margin()
-                || matches!(
-                    self,
-                    Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT | Self::LETTER_SPACING
-                );
-            return self.font_relative_length() && n.is_finite() && (n >= 0. || signed);
+            return self.accepts_font_relative(f32::from_bits(bits));
         }
         if let Inset(inset) = v {
             return inset.edge < 4

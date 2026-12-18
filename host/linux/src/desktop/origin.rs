@@ -160,7 +160,7 @@ pub(super) fn run(
         },
     };
     host.settle()?;
-    worker::drive::<false>(
+    worker::drive::<false, _>(
         host,
         Default::default(),
         catalogue,
@@ -168,6 +168,8 @@ pub(super) fn run(
         symbol,
         zero,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }
 
@@ -236,7 +238,11 @@ impl Backend for Device {
         self.session.engine.0.clock_to(now);
         self.settle()
     }
-    fn finish(self, events: &Receiver<Action>) -> Result<(), String> {
+    fn finish(
+        self,
+        events: &Receiver<Action>,
+        #[cfg(feature = "commands")] _: &super::windows::Ticket,
+    ) -> Result<(), String> {
         let notify = self.input;
         let closing = self.session.begin_close(move || {
             let _ = notify.send(Action::Wake);

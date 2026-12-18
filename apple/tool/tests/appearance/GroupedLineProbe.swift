@@ -33,7 +33,7 @@ struct ExactSceneSite {
 
 struct ExactSceneNode {
   let node: UInt32
-  let kind: UInt32
+  var kind: UInt32
   var flags: UInt32 = 0
   var frame: CGRect
 }
@@ -177,6 +177,7 @@ final class SessionView: UIView {
     precondition(fill.sublayers?.isEmpty != false)
     if #available(iOS 26.0, *) {
       host.snapshot = scene
+      scene.nodes[5]?.kind = SceneKind.image.rawValue
       scene.arrow = true
       scene.sourceKind = 2
       scene.marks = [2: 1, 3: 1]

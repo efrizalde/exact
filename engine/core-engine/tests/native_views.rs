@@ -566,7 +566,11 @@ fn scale_origin_tracks_the_mounted_border_box() {
 
 #[test]
 fn transition_gates_keep_the_current_pose_for_release() {
-    let plan = contract::compile(r#"component App:
+    let plan = contract::compile(r#"style Fade:
+  transition="opacity 125ms linear"
+  -exact-layout-transition="250ms ease"
+
+component App:
   state dragging = false
   action move(dx: number, dy: number):
     dragging = dx != 0 || dy != 0
@@ -575,6 +579,7 @@ fn transition_gates_keep_the_current_pose_for_release() {
   view:
     column:
       button "Toggle" testId="trigger" press=toggle
+      view testId="optional" width=(dragging ? 40 : 60) height=12 opacity=(dragging ? 0.5 : 1) style=[dragging ? Fade : none]
       view testId="panel" pan=move width=(dragging ? 220 : 100) height=80 opacity=(dragging ? 0.7 : 1) translate=(dragging ? "31px 0px" : "100px 0px") transition=(dragging ? "none" : "translate 220ms ease-out, rotate 250ms linear, opacity 100ms linear, background-color 350ms ease") -exact-layout-transition=(dragging ? "none" : "300ms ease-in")
       for name in ["badge", "peer"] key=name:
         view testId=name width=12 height=12 scale=(dragging ? 1.2 : 1)
@@ -607,7 +612,11 @@ fn transition_gates_keep_the_current_pose_for_release() {
     let panel = find("panel");
     let badge = find("badge");
     let peer = find("peer");
+    let optional = find("optional");
     for drag in [false, true, false] {
+        let fade = scene.row::<exact_scene::Transform>(optional).unwrap().0;
+        assert_eq!(fade.opacity_timing.duration, if drag { 0.125 } else { 0. });
+        assert_eq!(fade.layout_timing.duration, if drag { 0.25 } else { 0. });
         let row = scene.row::<exact_scene::Transform>(panel).unwrap().0;
         let scale = scene.row::<exact_scene::Transform>(badge).unwrap().0;
         assert_eq!(row.transitions, 2 | 4 | 16 | 64 | 128);
@@ -624,6 +633,51 @@ fn transition_gates_keep_the_current_pose_for_release() {
         assert_eq!(scale.layout_timing.duration, if drag { 0. } else { 0.18 });
         assert_eq!(other.layout_timing, scale.layout_timing);
         assert_eq!(engine.post(Event::Press { node: trigger }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        apply_next(&mut engine, &mut scene);
+    }
+}
+
+#[test]
+fn layout_transition_publishes_the_duration_its_state_selects() {
+    let plan = contract::compile(r#"component App:
+  state ms = 0
+  action step:
+    ms = ms >= 400 ? 0 : ms + 100
+  view:
+    column:
+      button "Step" testId="step" press=step
+      view testId="panel" width=(100 + ms) height=80 -exact-layout-transition=(ms > 0 ? (ms <= 100 ? "100ms ease-out" : ms <= 200 ? "200ms ease-out" : "400ms ease-out") : "none")
+"#).unwrap();
+    let host = HostInputs {
+        column: StyleColumn::Ios,
+        platform: Box::new(FixedMeasure),
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+    };
+    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    apply_next(&mut engine, &mut scene);
+    let mut find = |name: &str| match engine
+        .sync(Question::Find {
+            test_id: name.into(),
+        })
+        .unwrap()
+    {
+        Answered::Node(Some(id)) => id,
+        _ => panic!("missing {name}"),
+    };
+    let (step, panel) = (find("step"), find("panel"));
+    for duration in [0., 0.1, 0.2, 0.4, 0.4, 0.] {
+        let row = scene.row::<exact_scene::Transform>(panel).unwrap().0;
+        assert_eq!(row.transitions, 16);
+        assert_eq!(row.layout_timing.duration, duration);
+        assert_eq!(row.layout_timing.curve, if duration == 0. { 0 } else { 3 });
+        assert_eq!(engine.post(Event::Press { node: step }), Verdict::Queued);
         assert_eq!(engine.run(), Verdict::Accepted);
         apply_next(&mut engine, &mut scene);
     }
