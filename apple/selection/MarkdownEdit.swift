@@ -13,6 +13,22 @@ func runMarkdown(_ source: String, _ range: NSRange?, _ command: String = "") ->
   return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
 }
 
+func markdownFormats(_ source: String, _ range: NSRange) -> [(String, String, Bool)] {
+  guard let status = runMarkdown(source, range, "selection"),
+    let active = (status["formats"] as? String)?.split(separator: " "),
+    let blocked = (status["unavailable"] as? String)?.split(separator: " ")
+  else { return [] }
+  return [
+    ("Bold", "bold"), ("Italic", "italic"), ("Strikethrough", "strike"),
+    ("Inline Code", "code"), ("Toggle Link", "link"), ("Bulleted List", "bullet"),
+    ("Numbered List", "ordered"), ("Checklist", "task"), ("Quote", "quote"),
+    ("Code Block", "codeblock"),
+  ].compactMap { title, key in
+    let name = Substring(key)
+    return blocked.contains(name) ? nil : (title, key, active.contains(name))
+  }
+}
+
 // Keep untouched runs, including AppKit attachments, in a single undoable edit.
 func markdownEdit(_ storage: NSAttributedString, _ selected: NSRange, _ command: String)
   -> (span: NSRange, text: NSAttributedString, selection: NSRange)?

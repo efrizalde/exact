@@ -8,22 +8,10 @@ extension SessionView {
     let id = UInt32(clamping: textView.tag)
     guard let area = textView as? MarkdownTextArea, area.markdownMode != 0,
       let generation = snapshot?.node(id)?.generation, range.length > 0,
-      area.selectedRange == range, let source = area.text,
-      let status = runMarkdown(source, range, "selection"),
-      let active = (status["formats"] as? String)?.split(separator: " "),
-      let blocked = (status["unavailable"] as? String)?.split(separator: " ")
+      area.selectedRange == range, let source = area.text
     else { return nil }
-
-    let formats = [
-      ("Bold", "bold"), ("Italic", "italic"), ("Strikethrough", "strike"),
-      ("Inline Code", "code"), ("Toggle Link", "link"), ("Bulleted List", "bullet"),
-      ("Numbered List", "ordered"), ("Checklist", "task"), ("Quote", "quote"),
-      ("Code Block", "codeblock"),
-    ]
-    let items = formats.compactMap { title, command -> UIAction? in
-      guard !blocked.contains(Substring(command)) else { return nil }
-      let checked = active.contains(Substring(command))
-      return UIAction(title: title, state: checked ? .on : .off) { [weak self, weak area] _ in
+    let items = markdownFormats(source, range).map { title, command, checked in
+      UIAction(title: title, state: checked ? .on : .off) { [weak self, weak area] _ in
         // The field can be recycled or changed while the menu is visible.
         guard let self, let area, area.textInputHost === self, area.activeMode != 0,
           UInt32(exactly: area.tag) == id,
@@ -69,16 +57,14 @@ final class MarkdownTextArea: MarkdownTextAreaBase {
   }
 
   @objc private func insertMarkdownLine() {
-    guard activeMode == 2 else { return }
-    if !applyMarkdown("newline") { super.insertText("\n") }
+    if activeMode == 2 && !applyMarkdown("newline") { super.insertText("\n") }
   }
 
   override func insertText(_ text: String) {
-    if text == "\n" {
-      let mode = activeMode
-      if mode != 0 && applyMarkdown(mode == 2 ? "paragraph" : "newline") { return }
+    let mode = text == "\n" ? activeMode : 0
+    if mode == 0 || !applyMarkdown(mode == 2 ? "paragraph" : "newline") {
+      super.insertText(text)
     }
-    super.insertText(text)
   }
 
   // One replacement gives list renumbering a single Undo step. UIKit owns plain newlines.
