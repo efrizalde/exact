@@ -49,13 +49,14 @@ fn evaluator(_app: &Path) -> Result<Command, Refusal> {
     Ok(Command::new(executable))
 }
 
-fn invoke(
+pub(super) fn invoke(
     plan: &exact_plan::Plan,
     app: &Path,
     package: &str,
+    action: &str,
 ) -> Result<(exact_plan::Plan, String), Refusal> {
     let mut child = evaluator(app)?
-        .arg("plan")
+        .arg(action)
         .arg(app)
         .arg(package)
         .stdin(Stdio::piped())
@@ -149,5 +150,5 @@ pub(super) fn specialize(
     name: &str,
     package: &str,
 ) -> Result<(exact_plan::Plan, String), Box<Diagnostic>> {
-    invoke(compiled, app, package).map_err(|error| report(error, name, compiled, map, app))
+    invoke(compiled, app, package, "plan").map_err(|error| report(error, name, compiled, map, app))
 }

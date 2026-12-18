@@ -55,6 +55,11 @@ pub struct LeafMetrics {
 /// A read of immutable, already acquired host data. A changed source is installed
 /// through a tree write. A constrained answer must echo each known content size.
 pub trait MeasureLeaf {
+    /// The sole inline offer, natural block size and unclamped baseline if
+    /// these determine every retained answer. Recheck at the given width.
+    fn text_offer(&self, _: Option<U>) -> Result<Option<[U; 3]>, LeafFailure> {
+        Ok(None)
+    }
     /// The last measured first line from the content top, before the box clamps its baseline.
     fn first_line(&self) -> i32 {
         0
@@ -156,6 +161,7 @@ pub(crate) trait LeafTable {
     fn get(&self, node: NodeKey) -> Option<Option<&Source>>;
     fn set(&mut self, node: NodeKey, entry: Option<Option<Source>>);
     fn save(&mut self, node: NodeKey) -> bool;
+    fn saved(&self, i: usize) -> &Source;
     fn restore(&mut self, node: NodeKey, was_present: bool);
     fn clear_saved(&mut self, keep: usize);
     fn retire_saved(&mut self) -> bool;
@@ -174,13 +180,12 @@ impl LeafTable for MeasuredLeaves {
     }
     fn set(&mut self, node: NodeKey, entry: Option<Option<Source>>) {
         match entry {
-            Some(entry) => {
-                self.entries.insert(node, entry);
-            }
-            None => {
-                self.entries.remove(&node);
-            }
-        }
+            Some(entry) => self.entries.insert(node, entry),
+            None => self.entries.remove(&node),
+        };
+    }
+    fn saved(&self, i: usize) -> &Source {
+        self.saved[i].as_ref().unwrap()
     }
     fn save(&mut self, node: NodeKey) -> bool {
         let Some(entry) = self.entries.get(&node) else {

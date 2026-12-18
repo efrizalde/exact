@@ -628,13 +628,24 @@ pub fn unlinked_wakelock(plan: &Plan) -> Option<(&'static str, &'static str)> {
     ))
 }
 
+/// The shared shell has no per-window orientation reader (LLP 1172.008.001 D3).
+pub fn unlinked_orientationlock(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::orientationlock_required(plan).then_some((
+        "prop.orientationlock",
+        "Omit `orientationlock` or build a standalone UIKit app with an orientation reader.",
+    ))
+}
+
+fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.kind == BindingKind::Prop && props.iter().any(|&prop| prop as u16 == b.id))
+}
+
 /// Only a linked UIKit host installs controller preferences (LLP 1105).
 pub fn system_bars(plan: &Plan) -> bool {
     use exact_schema::PropId;
-    plan.bindings.iter().any(|b| {
-        b.kind == BindingKind::Prop
-            && (b.id == PropId::StatusBarStyle as u16 || b.id == PropId::SystemBarsHidden as u16)
-    })
+    uses_any_prop(plan, &[PropId::StatusBarStyle, PropId::SystemBarsHidden])
 }
 
 fn classify_plan(
@@ -643,50 +654,42 @@ fn classify_plan(
     template: &HostTemplate,
     reasons: &mut Vec<NativeReason>,
 ) -> Result<(), StampError> {
-    for (kind, unsupported) in [
+    let mut unsupported = |kind: &str, message: &str| {
+        push(reasons, kind, message, Some("app.contract"), None);
+    };
+    if let Some(message) = crate::popovers::inspect(plan, |_, _| false).message() {
+        unsupported("uikit_popover_unsupported", &message);
+    }
+    for (kind, check) in [
         ("list_placement_unlinked", unlinked_list_placement(plan)),
+        ("orientationlock_unlinked", unlinked_orientationlock(plan)),
         ("wakelock_unlinked", unlinked_wakelock(plan)),
     ] {
-        if let Some((_, message)) = unsupported {
-            push(reasons, kind, message, Some("app.contract"), None);
+        if let Some((_, message)) = check {
+            unsupported(kind, message);
         }
     }
-    if plan.bindings.iter().any(|b| {
-        b.kind == BindingKind::Prop
-            && exact_schema::safe_area::SCROLL_PROPERTIES
-                .iter()
-                .any(|&prop| prop as u16 == b.id)
-    }) {
-        push(
-            reasons,
+    if uses_any_prop(plan, &exact_schema::safe_area::SCROLL_PROPERTIES) {
+        unsupported(
             "scroll_policy_unlinked",
             "Authored scroll insets require a per-app UIKit link.",
-            Some("app.contract"),
-            None,
         );
     }
-    if plan.bindings.iter().any(|b| {
-        b.kind == BindingKind::Prop
-            && (b.id == exact_schema::PropId::RespectsSystemMinimumLayoutMargins as u16
-                || exact_schema::safe_area::MARGIN_PROPERTIES
-                    .iter()
-                    .any(|&p| p as u16 == b.id))
-    }) {
-        push(
-            reasons,
+    if uses_any_prop(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
+        || uses_any_prop(
+            plan,
+            &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
+        )
+    {
+        unsupported(
             "view_margins_unlinked",
             "View margins require a per-app UIKit link.",
-            Some("app.contract"),
-            None,
         );
     }
     if system_bars(plan) {
-        push(
-            reasons,
+        unsupported(
             "system_bars_unlinked",
             "Status bar style and system bar visibility require a per-app UIKit link.",
-            Some("app.contract"),
-            None,
         );
     }
     if crate::gesture::needs_gesture_bridge(plan) {
@@ -802,11 +805,7 @@ fn classify_plan(
             None,
         );
     }
-    if plan
-        .bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Style && b.id == exact_schema::StyleId::ControlSize as u16)
-    {
+    if exact_core_plan::needs_button_metrics(plan) {
         push(reasons, "button_metrics_required", "A literal -exact-control-size needs a per-app archive with the button metrics for this plan.", Some("app.contract"), None);
     }
     if exact_core_link::plan_uses_material(plan)
@@ -1107,6 +1106,7 @@ pub fn uikit_node_style(
                 && !glyph_conflict
                 && trim_label(plan, site))
             || exact_core_plan::plain_text_style(plan, &node, binding) == Some(true)
+            || exact_core_plan::uikit_inert(plan, &node, binding)
             || exact_core_plan::selectable_group(plan, site, binding)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site))

@@ -5,7 +5,7 @@ use exact_scene::{
     Table, Text, TextColour, TextStyle,
 };
 #[cfg(exact_native)]
-use exact_scene::{Effect, FieldHints, Gesture, Material, ScrollPosition};
+use exact_scene::{Effect, FieldHints, Gesture, Material, ScrollPosition, SnapArea, SnapPort};
 #[cfg(exact_canvas_images)]
 use exact_scene::{ImageSource, ImageStyle};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -384,6 +384,15 @@ impl Session {
             for row in &rev.scroll_positions {
                 add_mask(row.node, MASK_GEOM);
             }
+            #[cfg(exact_native)]
+            if crate::core_engine::SNAP {
+                for row in &rev.snapports {
+                    add_mask(row.node, MASK_GEOM);
+                }
+                for row in &rev.snapareas {
+                    add_mask(row.node, MASK_GEOM);
+                }
+            }
             for row in &rev.roles {
                 add_mask(row.node, MASK_GEOM);
             }
@@ -538,46 +547,54 @@ impl Session {
             for row in &rev.fields {
                 add_mask(row.node, MASK_META_STR);
             }
+            #[cfg(exact_native)]
+            for row in &rev.field_insets {
+                if crate::fields::is_textarea(snapshot, row.node) {
+                    add_mask(row.node, MASK_META_STR);
+                }
+            }
             #[cfg(exact_canvas_images)]
             for row in &rev.imagery {
                 add_mask(row.node, MASK_TEXT_STYLE);
             }
             for r in &rev.removals {
                 let id = r.key as u32;
-                let bit = match r.table {
-                    t if t == Table::Authored as u32 => MASK_GEOM,
+                let bit = match Table::of(r.table) {
+                    Some(Table::Authored) => MASK_GEOM,
                     #[cfg(exact_native)]
-                    t if t == Table::ScrollPosition as u32 => MASK_GEOM,
-                    t if t == Table::Paint as u32 => MASK_PAINT,
-                    t if t == Table::TextColour as u32
-                        || t == Table::Font as u32
-                        || t == Table::Heading as u32
-                        || t == Table::TextStyle as u32 =>
-                    {
+                    Some(Table::ScrollPosition) => MASK_GEOM,
+                    #[cfg(exact_native)]
+                    Some(Table::SnapPort | Table::SnapArea) if crate::core_engine::SNAP => {
+                        MASK_GEOM
+                    }
+                    Some(Table::Paint) => MASK_PAINT,
+                    Some(Table::TextColour | Table::Font | Table::Heading | Table::TextStyle) => {
                         MASK_TEXT_STYLE
                     }
                     #[cfg(exact_native)]
-                    t if t == Table::Effect as u32 => MASK_TEXT_STYLE,
+                    Some(Table::Effect) => MASK_TEXT_STYLE,
                     #[cfg(exact_native)]
-                    t if t == Table::Material as u32 => MASK_PAINT,
+                    Some(Table::Material) => MASK_PAINT,
                     #[cfg(exact_dynamic_colours)]
-                    t if t == Table::ColourRoles as u32 => MASK_PAINT | MASK_TEXT_STYLE,
+                    Some(Table::ColourRoles) => MASK_PAINT | MASK_TEXT_STYLE,
                     #[cfg(exact_canvas_images)]
-                    t if t == Table::ImageStyle as u32 => MASK_TEXT_STYLE,
-                    t if t == Table::ClipRect as u32 => MASK_CLIP,
-                    t if t == Table::Text as u32 => MASK_TEXT_STR,
-                    t if t == Table::Label as u32 => MASK_META_STR,
+                    Some(Table::ImageStyle) => MASK_TEXT_STYLE,
+                    Some(Table::ClipRect) => MASK_CLIP,
+                    Some(Table::Text) => MASK_TEXT_STR,
+                    Some(Table::Label) => MASK_META_STR,
                     #[cfg(exact_native)]
-                    t if t == Table::FieldHints as u32 => MASK_META_STR,
+                    Some(Table::FieldHints) => MASK_META_STR,
+                    #[cfg(exact_native)]
+                    Some(Table::FieldInsets) if crate::fields::is_textarea(snapshot, id) => {
+                        MASK_META_STR
+                    }
                     #[cfg(all(exact_native, exact_date_input))]
-                    t if t == Table::FormControl as u32 => MASK_META_STR,
+                    Some(Table::FormControl) => MASK_META_STR,
                     #[cfg(exact_canvas_images)]
-                    t if t == Table::ImageSource as u32 => MASK_META_STR | MASK_TEXT_STYLE,
-                    _ => 0,
+                    Some(Table::ImageSource) => MASK_META_STR | MASK_TEXT_STYLE,
+                    _ => continue,
                 };
-                if bit != 0 {
-                    add_mask(id, bit);
-                }
+                add_mask(id, bit);
             }
         }
         self.cover_roots = covered;
@@ -694,24 +711,13 @@ impl Session {
         let ignore_colour_scope = false;
         let mut buf = std::mem::take(&mut self.delta_buf);
         buf.clear();
-        push_u64(&mut buf, revision);
+        buf.extend_from_slice(&revision.to_le_bytes());
         push_u32(&mut buf, generation);
         buf.push(u8::from(whole));
 
-        push_u32(&mut buf, self.roots.len() as u32);
-        for &r in &self.roots {
-            push_u32(&mut buf, r);
-        }
-
-        push_u32(&mut buf, removed.len() as u32);
-        for &id in removed {
-            push_u32(&mut buf, id);
-        }
-
-        push_u32(&mut buf, renewed.len() as u32);
-        for &id in renewed {
-            push_u32(&mut buf, id);
-        }
+        push_ids(&mut buf, &self.roots);
+        push_ids(&mut buf, removed);
+        push_ids(&mut buf, renewed);
 
         if whole {
             self.prev_quiet.clear();
@@ -826,10 +832,7 @@ impl Session {
                 buf.push(role);
                 push_u32(&mut buf, wire_flags);
                 push_u32(&mut buf, parent);
-                push_f32(&mut buf, n.x);
-                push_f32(&mut buf, n.y);
-                push_f32(&mut buf, n.width);
-                push_f32(&mut buf, n.height);
+                push_floats(&mut buf, [n.x, n.y, n.width, n.height]);
                 let authored_inert = self.sent_inert.contains(&id);
                 debug_assert_eq!(authored_inert, self.snapshot.authored_inert(id));
                 let across = feedback.is_some_and(|(_, _, across)| across);
@@ -837,22 +840,42 @@ impl Session {
                 let geometry = u8::from(covered || authored_inert)
                     | (u8::from(across) << 1)
                     | (u8::from(n.flags & flag::AUTOFOCUS != 0) << 4);
-                // Only requested coordinates follow the geometry byte, left before top.
-                #[cfg(not(exact_native))]
+                #[cfg(exact_native)]
+                let flags_at = buf.len();
                 buf.push(geometry);
                 #[cfg(exact_native)]
                 if let Some((request, _)) =
                     feedback.and_then(|_| self.snapshot.row::<ScrollPosition>(id))
                 {
-                    buf.push(geometry | ((request.axes as u8) << 2));
+                    buf[flags_at] |= (request.axes as u8) << 2;
                     if request.axes & 1 != 0 {
                         push_f32(&mut buf, request.left);
                     }
                     if request.axes & 2 != 0 {
                         push_f32(&mut buf, request.top);
                     }
-                } else {
-                    buf.push(geometry);
+                }
+                #[cfg(exact_native)]
+                if crate::core_engine::SNAP {
+                    if let Some((p, _)) = self.snapshot.row::<SnapPort>(id) {
+                        buf[flags_at] |= 1 << 5;
+                        buf.extend([p.axes as u8, p.mandatory as u8]);
+                        push_floats(
+                            &mut buf,
+                            [
+                                p.padding_top,
+                                p.padding_right,
+                                p.padding_bottom,
+                                p.padding_left,
+                            ],
+                        );
+                    }
+                    if let Some((a, _)) = self.snapshot.row::<SnapArea>(id) {
+                        buf[flags_at] |= 1 << 6;
+                        push_u32(&mut buf, a.owner);
+                        buf.extend([a.x_align as u8, a.y_align as u8]);
+                        push_floats(&mut buf, [a.x, a.y, a.width, a.height]);
+                    }
                 }
                 if valued {
                     valued_entries.push((id, ax_value.min(AX_VALUE_MAX)));
@@ -943,18 +966,11 @@ impl Session {
                     bg = fallback.unwrap_or(if dark { 0x1E29_3BFF } else { 0xF1F5_F9FF });
                 }
                 push_u32(&mut buf, rgba_to_argb(bg));
-                push_f32(&mut buf, top);
-                push_f32(&mut buf, right);
-                push_f32(&mut buf, bottom);
-                push_f32(&mut buf, left);
-                push_u32(&mut buf, rgba_to_argb(bt));
-                push_u32(&mut buf, rgba_to_argb(br));
-                push_u32(&mut buf, rgba_to_argb(bb));
-                push_u32(&mut buf, rgba_to_argb(bl));
-                push_f32(&mut buf, tl_x);
-                push_f32(&mut buf, tr_x);
-                push_f32(&mut buf, br_x);
-                push_f32(&mut buf, bl_x);
+                push_floats(&mut buf, [top, right, bottom, left]);
+                for color in [bt, br, bb, bl] {
+                    push_u32(&mut buf, rgba_to_argb(color));
+                }
+                push_floats(&mut buf, [tl_x, tr_x, br_x, bl_x]);
             }
 
             if mask & MASK_TEXT_STYLE != 0 {
@@ -1079,39 +1095,26 @@ impl Session {
             }
 
             if mask & MASK_CLIP != 0 {
-                if let Some((clip, _)) = self.snapshot.row::<ClipRect>(id) {
-                    buf.push(1);
-                    push_f32(&mut buf, clip.x);
-                    push_f32(&mut buf, clip.y);
-                    push_f32(&mut buf, clip.width);
-                    push_f32(&mut buf, clip.height);
-                } else {
-                    buf.push(0);
-                    for _ in 0..4 {
-                        push_f32(&mut buf, 0.0);
-                    }
-                }
+                let clip = self.snapshot.row::<ClipRect>(id);
+                buf.push(u8::from(clip.is_some()));
+                push_floats(
+                    &mut buf,
+                    clip.map_or([0.; 4], |(c, _)| [c.x, c.y, c.width, c.height]),
+                );
             }
 
             if mask & MASK_SCROLL != 0 {
-                let (content_w, content_h, quiet_lo, quiet_hi) = if let Some((lo, hi, _)) = feedback
-                {
+                let scroll = if let Some((lo, hi, _)) = feedback {
                     let (ew, eh) = scroll_extent(&self.snapshot, &item.children, 0.0, 0.0);
-                    (ew.max(n.width), eh.max(n.height), lo, hi)
+                    [ew.max(n.width), eh.max(n.height), lo, hi]
                 } else {
-                    (0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY)
+                    [0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY]
                 };
-                push_f32(&mut buf, content_w);
-                push_f32(&mut buf, content_h);
-                push_f32(&mut buf, quiet_lo);
-                push_f32(&mut buf, quiet_hi);
+                push_floats(&mut buf, scroll);
             }
 
             if mask & MASK_CHILDREN != 0 {
-                push_u32(&mut buf, item.children.len() as u32);
-                for &c in &item.children {
-                    push_u32(&mut buf, c);
-                }
+                push_ids(&mut buf, &item.children);
             }
 
             if mask & MASK_TEXT_STR != 0 {
@@ -1374,14 +1377,22 @@ fn push_u32(buf: &mut Vec<u8>, v: u32) {
     buf.extend_from_slice(&v.to_le_bytes());
 }
 
-#[inline]
-fn push_u64(buf: &mut Vec<u8>, v: u64) {
-    buf.extend_from_slice(&v.to_le_bytes());
+fn push_ids(buf: &mut Vec<u8>, ids: &[u32]) {
+    push_u32(buf, ids.len() as u32);
+    for &id in ids {
+        push_u32(buf, id);
+    }
 }
 
 #[inline]
 fn push_f32(buf: &mut Vec<u8>, v: f32) {
     buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_floats<const N: usize>(buf: &mut Vec<u8>, values: [f32; N]) {
+    for value in values {
+        push_f32(buf, value);
+    }
 }
 
 #[inline]
@@ -1441,15 +1452,13 @@ fn encode_motion(
             _ => (0, 0),
         };
         let t = snapshot.row::<Transform>(id).map(|(t, _)| t);
-        let scale = t.map_or(1.0, |t| t.scale);
+        let transform = t.map_or([0., 0., 1.], |t| [t.tx, t.ty, t.scale]);
         let timing = t.filter(|t| t.transitions & 1 != 0).map(|t| t.scale_timing);
         let curve = timing.unwrap_or_default();
         for word in [id, kind, depth, t.map_or(0, |t| t.touch_action)] {
             push_u32(buf, word);
         }
-        for value in [t.map_or(0.0, |t| t.tx), t.map_or(0.0, |t| t.ty), scale] {
-            push_f32(buf, value);
-        }
+        push_floats(buf, transform);
         #[cfg(exact_layout_motion)]
         let layout = t
             .filter(|t| t.transitions & 16 != 0)
@@ -1470,15 +1479,10 @@ fn encode_motion(
 #[cfg(exact_native)]
 fn encode_timing(buf: &mut Vec<u8>, curve: exact_scene::TransitionTiming) {
     push_u32(buf, curve.curve);
-    push_f32(buf, curve.duration);
-    push_f32(buf, curve.delay);
+    push_floats(buf, [curve.duration, curve.delay]);
     if curve.curve == 6 {
-        for value in [curve.x1, curve.y1, curve.x2, curve.y2] {
-            push_f32(buf, value);
-        }
+        push_floats(buf, [curve.x1, curve.y1, curve.x2, curve.y2]);
     } else {
-        for value in [curve.stiffness, curve.damping, curve.mass] {
-            push_f32(buf, value);
-        }
+        push_floats(buf, [curve.stiffness, curve.damping, curve.mass]);
     }
 }

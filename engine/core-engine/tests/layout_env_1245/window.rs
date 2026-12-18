@@ -37,7 +37,7 @@ component App
         let extra = WindowInsets {
             content: content.map(insets),
             screen: screen.map(insets),
-            frames: None,
+            ..Default::default()
         };
         assert_eq!(
             engine.resize_with_window_insets(viewport, insets(view), extra),
@@ -828,6 +828,7 @@ component App
             content: Some(insets(44.)),
             screen: screen.map(insets),
             frames: Some(frames),
+            ..Default::default()
         };
         assert_eq!(
             engine.resize_with_window_insets(viewport, insets(88.), extra),
@@ -1249,6 +1250,71 @@ component App
         assert_eq!(node_text(&mut engine, &scene, "insets"), expected);
         assert_eq!(
             engine.update_controller(owner, sample, None, minimum),
+            Verdict::Idle
+        );
+        assert!(engine.take_revision().unwrap().is_none());
+    }
+}
+
+#[test]
+fn system_scheme_and_window_edges_commit_together() {
+    let plan = compile(
+        r#"type Sample = { prefersColorScheme: string, safeAreaTop: number, prefersReducedMotion: bool }
+component App:
+  resource vp = exactViewport() as shape Sample
+  view:
+    column height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content":
+      text `${vp.prefersColorScheme}:${vp.safeAreaTop}:${vp.prefersReducedMotion}` testId="facts"
+"#,
+    );
+    let mut sample = sample_at(951., 669.);
+    let viewport = sample.viewport();
+    let mut engine = CoreEngine::new(&plan, 1, host(viewport)).unwrap();
+    sample.preferences = (1 << 17) | 1;
+    sample.keyboard_height = 75.;
+    sample.fold = duo_fold();
+    assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+    let mut window = WindowInsets {
+        content: Some(insets(60.)),
+        system_dark: Some(true),
+        ..Default::default()
+    };
+    sample.safe_area = insets(12.);
+    assert_eq!(
+        engine.resize_with_window_insets(viewport, sample.safe_area, window),
+        Verdict::Accepted
+    );
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "facts"), "dark:12:true");
+    sample.preferences |= 16;
+    assert_eq!(engine.viewport_sample(), sample);
+    window.system_dark = Some(false);
+    let bad = WindowInsets {
+        content: Some(insets(f32::NAN)),
+        ..window
+    };
+    assert_eq!(
+        engine.resize_with_window_insets(viewport, sample.safe_area, bad),
+        Verdict::AppRefused
+    );
+    assert_eq!(engine.viewport_sample(), sample);
+    for (dark, top, expected) in [
+        (Some(false), 12., "light:12:true"),
+        (Some(true), 19., "dark:19:true"),
+        (None, 22., "dark:22:true"),
+    ] {
+        window.system_dark = dark;
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, insets(top), window),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "facts"), expected);
+        assert_eq!(node_frame(&mut engine, &scene, "content").3, 60.);
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, insets(top), window),
             Verdict::Idle
         );
         assert!(engine.take_revision().unwrap().is_none());

@@ -1,6 +1,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use crate::TextOrientation;
 use exact_layout_unit::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -15,8 +16,8 @@ impl NodeKey {
     /// The anonymous block box that holds this node's own text where it
     /// becomes a flex or grid item (CSS Display 3 §2.5, CSS Flexbox 1 §4,
     /// CSS Grid 2 §6). A tree answers for this key: no children, the
-    /// owner's text and text style, and a block style that inherits only
-    /// the owner's writing mode and direction.
+    /// owner's text and text style, and a block style that inherits
+    /// the owner's writing mode, direction and text orientation.
     pub fn anonymous_text(self) -> Self {
         Self {
             index: self.index,
@@ -82,6 +83,13 @@ pub struct Writing {
     pub mode: WritingMode,
     pub direction: Direction,
 }
+
+impl TextOrientation {
+    /// CSS Writing Modes 4 §4.2 keeps the alphabetic baseline for sideways text.
+    pub fn uses_central_baseline(self, mode: WritingMode) -> bool {
+        mode.is_vertical() && self == Self::Mixed
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct MarginStrut {
     pub positive: LayoutUnit,
@@ -133,11 +141,14 @@ impl Baselines {
     pub fn for_export(
         self,
         parent: WritingMode,
+        orientation: TextOrientation,
         item: WritingMode,
         block: LayoutUnit,
     ) -> [LayoutUnit; 2] {
-        let fallback = if parent.is_vertical() {
+        let fallback = if orientation.uses_central_baseline(parent) {
             LayoutUnit::from_raw(block.raw() / 2)
+        } else if parent == WritingMode::VerticalLr {
+            LayoutUnit::ZERO
         } else {
             block
         };
@@ -154,6 +165,7 @@ impl Baselines {
     pub fn in_axis(
         self,
         parent: Writing,
+        orientation: TextOrientation,
         axis: usize,
         item: WritingMode,
         size: LayoutUnit,
@@ -175,7 +187,9 @@ impl Baselines {
             Some(b) => b,
             // Synthesize from the border box using the parent's dominant
             // baseline. The alphabetic edges are the bottom and the left.
-            None if parent.mode.is_vertical() => LayoutUnit::from_raw(size.raw() / 2),
+            None if orientation.uses_central_baseline(parent.mode) => {
+                LayoutUnit::from_raw(size.raw() / 2)
+            }
             None if vertical => LayoutUnit::ZERO,
             None => size,
         };

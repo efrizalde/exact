@@ -655,7 +655,7 @@ component App:
 }
 
 #[test]
-fn desktop_and_apple_hosts_admit_error_only_on_images() {
+fn image_errors_require_a_provider_and_an_image_target() {
     let source = r#"component App:
   state result = ""
   action failed(message: string):
@@ -666,27 +666,35 @@ fn desktop_and_apple_hosts_admit_error_only_on_images() {
       text result
 "#;
     let image = contract::compile(source).unwrap();
-    let inspect = |host, plan: &Plan| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap();
+    let mut images = DYNAMIC;
+    images.property_mask |= IMAGES;
+    let mut driver = images;
+    driver.property_mask |= IMAGE_ERRORS;
     let iframe = contract::compile(&source.replace("image \"", "iframe src=\"")).unwrap();
-    for host in [
-        AdmissionHost::UIKit,
-        AdmissionHost::AppKit,
-        AdmissionHost::Gtk,
+    for (host, links) in [
+        (AdmissionHost::UIKit, DYNAMIC),
+        (AdmissionHost::AppKit, DYNAMIC),
+        (AdmissionHost::Gtk, DYNAMIC),
+        (AdmissionHost::Portable, driver),
     ] {
-        let accepted = inspect(host, &image);
+        let inspect = |plan: &Plan| links.admit_on(host, plan, |_, _| {}).unwrap();
+        let accepted = inspect(&image);
         assert_eq!(accepted.used.get("handlers.event.error"), Some(&1));
         assert!(!accepted.missing.contains_key("handlers.event.error"));
         assert!(!accepted.missing.contains_key("handlers.error-target"));
         assert_eq!(
-            inspect(host, &iframe).missing.get("handlers.error-target"),
+            inspect(&iframe).missing.get("handlers.error-target"),
             Some(&1)
         );
     }
-    for host in [AdmissionHost::Portable, AdmissionHost::AndroidCanvas] {
-        assert_eq!(
-            inspect(host, &image).missing.get("handlers.event.error"),
-            Some(&1)
-        );
+    for (host, links) in [
+        (AdmissionHost::Portable, DYNAMIC),
+        (AdmissionHost::Portable, images),
+        (AdmissionHost::AndroidCanvas, DYNAMIC),
+        (AdmissionHost::AndroidCanvas, driver),
+    ] {
+        let refused = links.admit_on(host, &image, |_, _| {}).unwrap();
+        assert_eq!(refused.missing.get("handlers.event.error"), Some(&1));
     }
 }
 
@@ -1110,12 +1118,7 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
     )
     .unwrap();
     assert!(wakelock_required(&plan));
-    for (name, host) in [
-        ("UIKit", AdmissionHost::UIKit),
-        ("hostless", AdmissionHost::Portable),
-        ("AppKit", AdmissionHost::AppKit),
-        ("Android", AdmissionHost::AndroidCanvas),
-    ] {
+    for (name, host) in SCREEN_HOSTS {
         for linked in [false, true] {
             let links = DYNAMIC.with_wakelock(linked);
             let missing = links
@@ -1123,17 +1126,28 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
                 .unwrap()
                 .missing
                 .contains_key("prop.wakelock");
-            let admitted = linked && support::WAKE_ROWS;
+            let admitted = linked && support::WAKE_ROWS && host != AdmissionHost::Gtk;
             assert_eq!(missing, !admitted, "{name} linked={linked}");
         }
     }
-    // The column holds the request's string; no other carried property changes its kind.
-    let column = crate::vocab::PropId::Wakelock as u16;
+    check_screen_column(crate::vocab::PropId::Wakelock, support::WAKE_ROWS);
+}
+
+const SCREEN_HOSTS: [(&str, AdmissionHost); 5] = [
+    ("UIKit", AdmissionHost::UIKit),
+    ("hostless", AdmissionHost::Portable),
+    ("AppKit", AdmissionHost::AppKit),
+    ("Android", AdmissionHost::AndroidCanvas),
+    ("GTK", AdmissionHost::Gtk),
+];
+
+fn check_screen_column(prop: crate::vocab::PropId, available: bool) {
+    let column = prop as u16;
     assert!(support::carried(column).is_none());
-    assert!(matches!(
+    assert_eq!(
         support::held_kind(column),
-        Some(exact_core::scene_delta::columns::Kind::Str)
-    ));
+        available.then_some(exact_core::scene_delta::columns::Kind::Str)
+    );
 }
 
 #[test]

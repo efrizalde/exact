@@ -65,8 +65,9 @@ impl Product {
 pub(super) fn collection(
     root: &Path,
     bytes: Vec<u8>,
-    account: bool,
+    plan: &exact_plan::collection::CollectionPlan,
     dev: bool,
+    release: bool,
 ) -> Result<(api::App, exact_plan::Plan), String> {
     if drawing::setting(root)?.is_some() {
         return Err("Linux drawings need an ordinary Contract app.".into());
@@ -74,11 +75,23 @@ pub(super) fn collection(
     if updates::setting(root)?.is_some() {
         return Err("Linux updates do not support collections.".into());
     }
-    if root.join("app.ts").exists() {
-        return Err("Linux collections cannot run an app.ts worker. Use an ordinary plan for application calls.".into());
+    if plan.account_partition().is_none() {
+        if !root.join("app.ts").exists() {
+            return api::origin::describe(root, bytes, dev);
+        }
+        if root.join("app.ibc").exists()
+            || !contract::kept_secret_names(root).is_empty()
+            || exact_static_web::rust_snapshot::package(root)
+                .map_err(|e| e.detail)?
+                .is_some()
+        {
+            return Err("Use app.ts without bundled bytecode, secrets or a Rust worker in a Linux device collection.".into());
+        }
+        let module = compile_script(root, plan.plan(), &[], release)?;
+        return api::origin::describe_script(root, bytes, dev, module);
     }
-    if !account {
-        return api::origin::describe(root, bytes, dev);
+    if root.join("app.ts").exists() {
+        return Err("Linux account collections cannot run an app.ts worker.".into());
     }
     let auth = contract::Manifest::read(root)?
         .auth()?
@@ -176,14 +189,22 @@ fn ordinary(
     }
     let store = api::documents::read(root, plan)?;
     let native = store.as_ref().map_or(&[][..], |s| s.sources.as_slice());
+    let bytes = compile_script(root, plan, native, release.is_some())?;
+    Ok((api::script::prepared(root, plan, dev, bytes, store)?, None))
+}
+
+fn compile_script(
+    root: &Path,
+    plan: &exact_plan::Plan,
+    native: &[String],
+    release: bool,
+) -> Result<Vec<u8>, String> {
     let sources = exact_js_ts_build::calls::partition(exact_core_plan::app_sources(plan), native)?;
     if sources.is_empty() {
         return Err("Linux app.ts needs declared app sources".into());
     }
     let declarations = contract::typescript_exporting(plan, None, native)?;
-    let bytes =
-        exact_js_ts_build::calls::compile(root, &declarations, &sources, release.is_some())?;
-    Ok((api::script::prepared(root, plan, dev, bytes, store)?, None))
+    exact_js_ts_build::calls::compile(root, &declarations, &sources, release)
 }
 
 fn compile(
@@ -208,7 +229,7 @@ fn compile(
             Ok((app, folded.unwrap_or(plan), None))
         }
         contract::PortCompiled::Collection(c) => {
-            collection(root, c.envelope, c.plan.account_partition().is_some(), dev)
+            collection(root, c.envelope, &c.plan, dev, release.is_some())
                 .map(|(app, plan)| (app, plan, None))
         }
     }
@@ -227,7 +248,7 @@ fn needs_verification(provider: api::Provider, extended_origin: bool) -> bool {
     use api::Provider::*;
     can_prelaunch(provider)
         || matches!(provider.base(), Account | Providers | Documents)
-        || provider == OriginCommands
+        || matches!(provider, OriginCommands | OriginScript)
         || (provider == Origin && extended_origin)
 }
 

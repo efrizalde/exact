@@ -12,6 +12,27 @@ use exact_kernel_style::style::{
 };
 use std::sync::{LazyLock, Mutex, Once};
 
+#[derive(PartialEq)]
+pub(crate) enum Source {
+    Dimension(u32, Option<Combine>),
+    FontTemplate(Node),
+}
+
+impl Source {
+    pub(crate) fn lower(&self, ops: &mut Vec<MathOp>) -> Option<u16> {
+        match self {
+            Self::FontTemplate(tree) => lower_node(tree, ops),
+            Self::Dimension(id, combine) => {
+                let root = lower_dimension(&dimension(*id)?, ops)?;
+                match combine {
+                    Some(op) => op.apply(ops, root),
+                    None => Some(root),
+                }
+            }
+        }
+    }
+}
+
 /// Combine the statically linked reading with one live length. Operand roots
 /// are adjacent in the math table, including when the first one has children.
 #[derive(Clone, Copy, PartialEq)]
@@ -22,7 +43,7 @@ pub(crate) enum Combine {
 }
 
 impl Combine {
-    pub(crate) fn apply(self, ops: &mut Vec<MathOp>, fixed: u16) -> Option<u16> {
+    fn apply(self, ops: &mut Vec<MathOp>, fixed: u16) -> Option<u16> {
         if usize::from(fixed) + 1 != ops.len() {
             return None;
         }
@@ -61,13 +82,14 @@ pub fn dimension(id: u32) -> Option<Dimension> {
 
 pub(crate) fn resolve_font(
     id: u32,
+    input_px: f64,
     viewport: [f32; 2],
     root_font: f32,
     parent: f32,
 ) -> Option<exact_core::layout_seam::FontCalculation> {
     let mut ops = Vec::new();
     let root = lower_dimension(&dimension(id)?, &mut ops)?;
-    exact_core_layout::math::eval_font_ops(&ops, root, viewport, root_font, parent)
+    exact_core_layout::math::eval_font_ops(&ops, root, input_px, viewport, root_font, parent)
 }
 
 pub fn attach(driver: Box<dyn LayoutDriver>) -> Result<Box<dyn LayoutDriver>, String> {
@@ -181,6 +203,7 @@ fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
             push(ops, Op::ViewportF64(lower_viewport_unit(*u), *v))
         }
         Node::Value(v, Unit::Rem) => push(ops, Op::Rem(*v)),
+        Node::Env(EnvTerm::InputPx) => push(ops, Op::InputPx),
         Node::Env(EnvTerm::Inset(edge)) => push(ops, Op::EnvInset(*edge as u8)),
         Node::Env(EnvTerm::Region(region, edge)) => {
             push(ops, Op::Region(*region as u8, *edge as u8))

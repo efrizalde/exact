@@ -35,6 +35,7 @@ fn self_only_style_change(
         )
         || old_s.display != new_s.display
         || old_s.writing != new_s.writing
+        || old_s.text_orientation != new_s.text_orientation
         || old_s.box_sizing != new_s.box_sizing
         || old_s.leaf_sizing != new_s.leaf_sizing
         || old_s.position != new_s.position

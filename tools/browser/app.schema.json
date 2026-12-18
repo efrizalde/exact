@@ -90,7 +90,7 @@
     },
     "launch": {
       "type": "array",
-      "description": "Modules whose launch parts run at launch, in this order. Each names modules/<name>/ in the app, else in exact2. Its apple/launch/*.swift is linked into the executable. Its apple/service/*.swift becomes lib<name>_service.dylib, loaded after startup.",
+      "description": "On macOS, launch modules run in the order listed. Each module supplies Swift sources in modules/<name>/apple/launch/. iOS builds reject nonempty launch lists.",
       "items": {
         "type": "string",
         "pattern": "^[a-z][a-z0-9]*$"
@@ -99,7 +99,7 @@
     },
     "moduleConfig": {
       "type": "object",
-      "description": "Per-module settings a launch part reads at launch (the Info.plist key ExactModuleConfig): module name to its settings.",
+      "description": "Settings keyed by module name. Settings alone do not activate a launch module. iOS builds omit these settings from Info.plist.",
       "additionalProperties": {
         "type": "object"
       },

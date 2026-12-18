@@ -277,7 +277,7 @@ class ExactActivity : WakeActivity() {
         }
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
-        rootLayout = FrameLayout(this)
+        rootLayout = FieldScrollLayout(this)
         canvasView = ExactCanvasView(
             context = this,
             scene = scene,
@@ -1344,12 +1344,6 @@ class ExactActivity : WakeActivity() {
         const val NATIVE_EVENT_FOCUS = 4
         const val NATIVE_EVENT_BLUR = 5
         fun shouldInterceptBack(predictiveBackEnabled: Boolean): Boolean = predictiveBackEnabled
-
-        fun shouldDispatchFieldEdit(
-            composing: Boolean,
-            value: String,
-            lastDispatched: String?,
-        ): Boolean = !composing && value != lastDispatched
 
         fun shouldSyncFieldText(
             hasFocus: Boolean,

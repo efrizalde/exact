@@ -67,3 +67,75 @@ fn unbounded_control_targets_are_refused_by_name() {
         assert!(!out.exists());
     }
 }
+
+#[test]
+fn tab_buttons_reference_unique_panels_in_a_separate_router_loop() {
+    let source = r#"routes nav:
+  tab home "/"
+  tab saved "/saved"
+component App:
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for panel in nav.tabs key=panel.name:
+        column role="tabpanel" id=`pane-${panel.name}`:
+          for entry in panel.stack key=entry.id:
+            column navigationKey=`${entry.id}`:
+              text entry.name
+      row role="tablist" appearance="none":
+        for tab in nav.tabs key=tab.name:
+          button tab.name role="tab" aria-controls=`pane-${tab.name}` aria-selected=(nav.tab == tab.name) press=pick(tab.name)
+"#;
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    std::fs::write(
+        app.join("app.json"),
+        include_str!("../../apps/web-fixture/dynamic-controls/app.json"),
+    )
+    .unwrap();
+    let publish = |source: &str, out: &str| {
+        std::fs::write(app.join("app.contract"), source).unwrap();
+        build(&Build {
+            app: app.into(),
+            out: app.join(out),
+            development: false,
+            fragment: None,
+        })
+    };
+    let result = publish(source, "site");
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(app.join("site/index.html")).unwrap();
+    for name in ["home", "saved"] {
+        for attribute in ["aria-controls", "id"] {
+            let value = format!(r#" {attribute}="pane-{name}""#);
+            assert_eq!(html.matches(&value).count(), 1, "{value}");
+        }
+    }
+
+    for invalid in [
+        source.replace(
+            "tab in nav.tabs",
+            "tab in nav.tabs.filter(t => t.name == nav.tab)",
+        ),
+        source.replace(
+            "panel in nav.tabs",
+            "panel in nav.tabs.filter(t => t.name == nav.tab)",
+        ),
+        source.replace("key=tab.name", "key=tab.name.toLowerCase()"),
+        format!("{source}      text \"Duplicate\" id=\"pane-saved\"\n"),
+        format!("{source}      text \"Changing\" id=`pane-${{nav.tab}}`\n"),
+    ] {
+        let result = publish(&invalid, "refused");
+        assert_ne!(result.exit_code, 0, "{invalid}");
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|d| d.message.contains("id reference")),
+            "{:?}",
+            result.findings
+        );
+        assert!(!app.join("refused").exists());
+    }
+}

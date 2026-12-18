@@ -607,3 +607,41 @@ fn seeded_field_group_only_sees_the_live_account_visit() {
         assert!(target(&log, "Trace +draft-draft").is_some());
     });
 }
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_text_commands_ignore_a_retired_account() {
+    let source = fixture::NOTES
+        .replace(
+            "  action typeDraft",
+            "  action choose:\n    setRangeText(\"note\", \"Oak\")\n  action typeDraft",
+        )
+        .replace("input value=draft ", "input id=\"note\" value=draft ")
+        .replace(
+            "    column gap=8:",
+            "    column gap=8:\n      button \"Choose\" press=choose",
+        );
+    signed_in(&source, |input, pages, list, retired, _| {
+        let press = target(&list, "Choose").unwrap();
+        let field = target(&list, "New note").unwrap();
+        input
+            .send(Action::Press(Target {
+                visit: retired,
+                ..press
+            }))
+            .unwrap();
+        input.send(Action::Size(520, 460)).unwrap();
+        let resized = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(resized.aim.is_empty());
+        input.send(Action::Presented(resized.receipt.id)).unwrap();
+        input.send(Action::Press(press)).unwrap();
+        let command = page(pages);
+        use crate::host::Aimed;
+        use exact_core_engine::EditorCommand;
+        let [(node, Aimed::Edit(EditorCommand::Replace(edit)))] = command.aim.as_slice() else {
+            panic!("expected one replacement");
+        };
+        assert_eq!(*node, field.node);
+        assert_eq!(edit.text, "Oak");
+    });
+}

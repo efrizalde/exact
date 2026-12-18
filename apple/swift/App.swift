@@ -229,6 +229,8 @@ class ScreenController: LaunchScreen {
   var rootedLaunch = false
   var restorationActivity: NSUserActivity?
   var sessions: [SessionView] = []
+  // The first session can paint before its sibling has been added.
+  var soleSession: SessionView? { count == 1 && sessions.count == 1 ? sessions.first : nil }
   #if RESIDENT
     var listener: ResidentListener?
   #endif

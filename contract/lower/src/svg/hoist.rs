@@ -1,6 +1,7 @@
 //! Hoisting non-constant `if`/`elif`/`else` conditionals out of `<svg>` (`LLP 1254.001` D2).
 
 use super::{constant_children, plain_svg};
+use crate::keyframes::Limit;
 use contract_syntax::{Expr, Node};
 use std::collections::BTreeSet;
 
@@ -13,7 +14,7 @@ const MAX_HOISTED_SVG_ARMS: usize = 32;
 /// arm-owned component state, up to [`MAX_HOISTED_SVG_ARMS`] arms.
 pub(crate) fn hoist_conditional_svg(
     node: &Node,
-    decide: &mut impl FnMut(&Expr) -> Result<Option<bool>, crate::keyframes::Limit>,
+    decide: &mut impl FnMut(&Expr) -> Result<Option<bool>, Limit>,
     arm_owners: &BTreeSet<u32>,
 ) -> Option<Node> {
     let Node::Element {
@@ -27,15 +28,20 @@ pub(crate) fn hoist_conditional_svg(
     else {
         return None;
     };
-    if tag != "svg" {
+    if tag != "svg"
+        || !children
+            .iter()
+            .any(|node| matches!(node, Node::When { .. }))
+    {
         return None;
     }
 
     let folded = constant_children(children, decide, arm_owners);
-    let [(when @ Node::When { .. }, None)] = folded.as_slice() else {
-        return None;
-    };
-    if !plain_svg(std::slice::from_ref(*when), arm_owners) {
+    if !folded
+        .iter()
+        .any(|(node, _)| matches!(node, Node::When { .. }))
+        || !plain_svg(children, arm_owners)
+    {
         return None;
     }
 
@@ -49,16 +55,29 @@ pub(crate) fn hoist_conditional_svg(
         span: *span,
         instance: *instance,
     };
-    distribute(when, decide, arm_owners, &wrap_svg, &mut remaining_splits)
+    distribute(folded, decide, arm_owners, &wrap_svg, &mut remaining_splits)
 }
 
 fn distribute(
-    when: &Node,
-    decide: &mut impl FnMut(&Expr) -> Result<Option<bool>, crate::keyframes::Limit>,
+    folded: Vec<(&Node, Option<Limit>)>,
+    decide: &mut impl FnMut(&Expr) -> Result<Option<bool>, Limit>,
     arm_owners: &BTreeSet<u32>,
     wrap_svg: &impl Fn(Vec<Node>) -> Node,
     remaining_splits: &mut usize,
 ) -> Option<Node> {
+    let mut choices = folded
+        .iter()
+        .enumerate()
+        .filter(|(_, (node, _))| matches!(node, Node::When { .. }));
+    let Some((index, (when, limit))) = choices.next() else {
+        return Some(wrap_svg(
+            folded.into_iter().map(|(node, _)| node.clone()).collect(),
+        ));
+    };
+    // Independent conditions would multiply the number of drawings.
+    if limit.is_some() || choices.next().is_some() {
+        return None;
+    }
     let Node::When {
         tag,
         cond,
@@ -71,16 +90,13 @@ fn distribute(
     };
     *remaining_splits = remaining_splits.checked_sub(1)?;
     let mut arm = |children: &[Node]| {
-        let folded = constant_children(children, decide, arm_owners);
-        if folded.iter().any(|(_, limit)| limit.is_some()) {
-            return None;
-        }
-        let selected = match folded.as_slice() {
-            [(nested @ Node::When { .. }, None)] => {
-                distribute(nested, decide, arm_owners, wrap_svg, remaining_splits)?
-            }
-            _ => wrap_svg(folded.into_iter().map(|(node, _)| node.clone()).collect()),
-        };
+        // Substitute at the original paint position. Clone shapes only at the leaves.
+        let mut branch = folded.clone();
+        branch.splice(
+            index..=index,
+            constant_children(children, decide, arm_owners),
+        );
+        let selected = distribute(branch, decide, arm_owners, wrap_svg, remaining_splits)?;
         Some(vec![selected])
     };
     Some(Node::When {

@@ -134,7 +134,7 @@ impl StyleUnit {
         match value {
             StyleValue::Rem(_) if self.named.is_none() => Some("style.body-unlinked"),
             StyleValue::Inset(_) if self.insets.is_none() => Some("style.inset-unlinked"),
-            StyleValue::Math(_)
+            StyleValue::Math(_) | StyleValue::MathPx(..)
                 if prop.font_math() && (self.font_math.is_none() || self.insets.is_none()) =>
             {
                 Some("style.font-calculation-unlinked")

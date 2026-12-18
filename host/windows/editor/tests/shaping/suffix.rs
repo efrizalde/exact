@@ -1,4 +1,12 @@
 use super::*;
+use exact_windows_editor::{Document, Edit, Field};
+
+const FIELD: Field = Field {
+    session: 1,
+    generation: 1,
+    node: 1,
+};
+const MAX_UNITS: usize = 4096;
 
 pub(super) fn format(factory: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat> {
     family_format(factory, w!("Segoe UI"), scale)
@@ -65,9 +73,17 @@ fn restart(text: &[u16], changed: &[u16], rows: &[DWRITE_LINE_METRICS]) -> Optio
     {
         return None;
     }
+    boundary(text, rows)
+}
+
+fn boundary(text: &[u16], rows: &[DWRITE_LINE_METRICS]) -> Option<(usize, usize)> {
+    let last = text.len() - rows.last()?.length as usize;
     let mut start = text.len();
     for (row, metrics) in rows.iter().enumerate().rev().take(16) {
         start -= metrics.length as usize;
+        if text.len() - start > MAX_UNITS {
+            return None;
+        }
         if rows.len() - row >= 9
             && start > 0
             && text[start - 1] == u16::from(b' ')
@@ -304,7 +320,8 @@ struct Paragraph {
     text: Vec<u16>,
     // Each style change gets a new format. Never mutate a shared one.
     format: IDWriteTextFormat,
-    text_font: bool,
+    eligible: bool,
+    revision: u64,
     original: IDWriteTextLayout,
     lines: Vec<DWRITE_LINE_METRICS>,
     ending: Option<Ending>,
@@ -313,76 +330,99 @@ struct Paragraph {
 impl Paragraph {
     fn new(
         factory: &IDWriteFactory,
-        text: Vec<u16>,
+        mut text: Vec<u16>,
         format: &IDWriteTextFormat,
         width: f32,
     ) -> Result<Self> {
         let original = unsafe { factory.CreateTextLayout(&text, format, width, f32::MAX)? };
+        let eligible = text_font(format)? && text.iter().copied().all(plain);
+        let mut lines = rows(&original)?;
+        // The cut never advances. Reserve once so extending either
+        // vector cannot move the prefix during a keystroke.
+        if eligible {
+            text.reserve_exact(MAX_UNITS);
+            lines.reserve_exact(16);
+        }
         Ok(Self {
-            lines: rows(&original)?,
+            lines,
             original,
             text,
             format: format.clone(),
-            text_font: text_font(format)?,
+            eligible,
+            revision: 0,
             ending: None,
         })
     }
 
-    fn candidate(
-        &self,
-        text: &[u16],
+    fn edit(
+        &mut self,
+        factory: &IDWriteFactory,
+        edit: &Edit,
         format: &IDWriteTextFormat,
         width: f32,
-    ) -> Option<(usize, usize)> {
-        if !self.text_font
-            || self.format != *format
-            || unsafe { self.original.GetMaxWidth() } != width
-        {
-            return None;
+    ) -> Result<bool> {
+        if edit.field != FIELD || edit.composing || edit.revision != self.revision + 1 {
+            return Ok(false);
         }
-        let mut cut = restart(&self.text, text, &self.lines)?;
-        // Moving forward could expose stale rows in the original.
-        // Moving back is safe because the prefix is still unchanged.
-        if let Some(end) = &self.ending {
-            cut = cut.min((end.row, end.start));
+        let changed = self.reuse(
+            factory,
+            edit.replaced.clone(),
+            edit.inserted.encode_utf16(),
+            format,
+            width,
+        )?;
+        if changed {
+            self.revision = edit.revision;
         }
-        (text.len() - cut.1 <= 4096).then_some(cut)
+        Ok(changed)
     }
 
     fn reuse(
         &mut self,
         factory: &IDWriteFactory,
-        text: &[u16],
+        at: std::ops::Range<usize>,
+        inserted: impl Iterator<Item = u16>,
         format: &IDWriteTextFormat,
         width: f32,
     ) -> Result<bool> {
-        let Some((row, start)) = self.candidate(text, format, width) else {
+        if !self.eligible
+            || self.format != *format
+            || unsafe { self.original.GetMaxWidth() } != width
+            || at.start > at.end
+            || at.end > self.text.len()
+            || at.start < self.text.len() - self.lines.last().unwrap().length as usize
+        {
+            return Ok(false);
+        }
+        let Some(mut cut) = boundary(&self.text, &self.lines) else {
             return Ok(false);
         };
-        let layout = unsafe { factory.CreateTextLayout(&text[start..], format, width, f32::MAX)? };
+        // Moving forward could expose stale rows in the original.
+        if let Some(end) = &self.ending {
+            cut = cut.min((end.row, end.start));
+        }
+        let (row, start) = cut;
+        let retained = self.text.len() - start - at.len();
+        let mut text = Vec::with_capacity(MAX_UNITS);
+        text.extend_from_slice(&self.text[start..at.start]);
+        for (i, unit) in inserted.enumerate() {
+            if retained + i >= MAX_UNITS || !plain(unit) {
+                return Ok(false);
+            }
+            text.push(unit);
+        }
+        text.extend_from_slice(&self.text[at.end..]);
+        let layout = unsafe { factory.CreateTextLayout(&text, format, width, f32::MAX)? };
         let lines = rows(&layout)?;
         if lines.len() > 16 {
             return Ok(false);
         }
         self.lines.truncate(row);
         self.lines.extend(lines);
-        self.text.clear();
-        self.text.extend_from_slice(text);
+        self.text.truncate(start);
+        self.text.extend(text);
         self.ending = Some(Ending { row, start, layout });
         Ok(true)
-    }
-
-    fn update(
-        &mut self,
-        factory: &IDWriteFactory,
-        text: Vec<u16>,
-        format: &IDWriteTextFormat,
-        width: f32,
-    ) -> Result<()> {
-        if !self.reuse(factory, &text, format, width)? {
-            *self = Self::new(factory, text, format, width)?;
-        }
-        Ok(())
     }
 }
 
@@ -431,29 +471,29 @@ fn check_reuse(p: &Paragraph, end: &Ending, full: &IDWriteTextLayout) -> Result<
 
 #[test]
 fn seeded_rows_survive_typing_and_undo() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use exact_windows_editor::{tsf::Store, Document, Field};
+    use exact_windows_editor::tsf::Store;
     use windows::Win32::Foundation::HWND;
 
     let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
     let face = format(&factory, 1.)?;
     let width = 144.;
     let initial = "Latin עברית كتب ".repeat(80) + "draft";
-    let mut doc = Document::new(
-        Field {
-            session: 1,
-            generation: 1,
-            node: 1,
-        },
-        1,
-        &initial,
-    )
-    .unwrap();
+    let mut doc = Document::new(FIELD, 1, &initial).unwrap();
     let at = initial.encode_utf16().count();
     doc.select(at..at).unwrap();
     let store = Store::multiline(HWND::default(), doc);
     store.enable_history();
     let wide = || -> Result<Vec<u16>> { Ok(store.value()?.encode_utf16().collect()) };
     let mut p = Paragraph::new(&factory, wide()?, &face, width)?;
+    let update = |p: &mut Paragraph, font: &IDWriteTextFormat, width| -> Result<()> {
+        let edits = store.take_edits();
+        assert_eq!(edits.len(), 1);
+        if store.is_composing() || !p.edit(&factory, &edits[0], font, width)? {
+            *p = Paragraph::new(&factory, wide()?, font, width)?;
+            p.revision = edits[0].revision;
+        }
+        Ok(())
+    };
     let mut reused = [0; 2];
     for step in 0..96 {
         if step < 48 {
@@ -464,7 +504,7 @@ fn seeded_rows_survive_typing_and_undo() -> std::result::Result<(), Box<dyn std:
         let text = wide()?;
         assert_eq!(store.selection(), text.len()..text.len());
         let full = unsafe { factory.CreateTextLayout(&text, &face, width, f32::MAX)? };
-        p.update(&factory, text.clone(), &face, width)?;
+        update(&mut p, &face, width)?;
         assert_eq!(p.text, text);
         assert_eq!(p.lines, rows(&full)?);
         if let Some(end) = &p.ending {
@@ -488,15 +528,11 @@ fn seeded_rows_survive_typing_and_undo() -> std::result::Result<(), Box<dyn std:
         (&larger, 206., true),
     ] {
         store.insert("s")?;
-        p.update(&factory, wide()?, font, w)?;
+        update(&mut p, font, w)?;
         assert_eq!(p.ending.is_some(), reuse);
     }
-    let mut paste = wide()?;
-    paste.extend(std::iter::repeat_n(b' ' as u16, 4096));
-    assert!(restart(&p.text, &paste, &p.lines).is_some());
-    assert!(p.candidate(&paste, &larger, 206.).is_none());
     store.insert("\u{301}")?;
-    p.update(&factory, wide()?, &larger, 206.)?;
+    update(&mut p, &larger, 206.)?;
     assert!(p.ending.is_none());
     Ok(())
 }
@@ -507,12 +543,18 @@ fn catch_up(
     mut ready: Paragraph,
     factory: &IDWriteFactory,
     current: &[u16],
+    revision: u64,
     format: &IDWriteTextFormat,
     width: f32,
 ) -> Result<Option<Paragraph>> {
-    if !current.starts_with(&ready.text) || !ready.reuse(factory, current, format, width)? {
+    let Some(append) = current.strip_prefix(ready.text.as_slice()) else {
+        return Ok(None);
+    };
+    let len = ready.text.len();
+    if !ready.reuse(factory, len..len, append.iter().copied(), format, width)? {
         return Ok(None);
     }
+    ready.revision = revision;
     Ok(Some(ready))
 }
 
@@ -526,21 +568,34 @@ fn seeded_late_layout_only_catches_up_with_appends() -> Result<()> {
     for ending in ["draf", "drain", "draft\u{301}"] {
         let changed: Vec<_> = text.replace("draft", ending).encode_utf16().collect();
         assert!(
-            catch_up(snapshot()?, &factory, &changed, &face, width)?.is_none(),
+            catch_up(snapshot()?, &factory, &changed, 1, &face, width)?.is_none(),
             "{ending}"
         );
     }
-    let current: Vec<_> = format!("{text} Windows בית كتب Windows בית كتب")
-        .encode_utf16()
-        .collect();
-    assert!(catch_up(snapshot()?, &factory, &current, &face, 219.5)?.is_none());
+    let mut doc = Document::new(FIELD, 1, &text).unwrap();
+    for _ in 0..2 {
+        doc.replace(doc.units()..doc.units(), " Windows בית كتب")
+            .unwrap();
+    }
+    let mut current = vec![0; doc.units()];
+    doc.read(0..doc.units(), &mut current).unwrap();
+    let revision = doc.revision();
+    assert!(catch_up(snapshot()?, &factory, &current, revision, &face, 219.5)?.is_none());
     let larger = format(&factory, 1.25)?;
-    assert!(catch_up(snapshot()?, &factory, &current, &larger, width)?.is_none());
-    let p = catch_up(snapshot()?, &factory, &current, &face, width)?.expect("append");
+    assert!(catch_up(snapshot()?, &factory, &current, revision, &larger, width)?.is_none());
+    let mut p = catch_up(snapshot()?, &factory, &current, revision, &face, width)?.expect("append");
     assert_eq!(p.text, current);
     let end = p.ending.as_ref().unwrap();
     let full = unsafe { factory.CreateTextLayout(&current, &face, width, f32::MAX)? };
-    check_reuse(&p, end, &full)
+    check_reuse(&p, end, &full)?;
+    let edit = doc
+        .replace(doc.units()..doc.units(), " W")
+        .unwrap()
+        .unwrap();
+    assert!(p.edit(&factory, &edit, &face, width)?);
+    current.extend(" W".encode_utf16());
+    assert_eq!(p.text, current);
+    Ok(())
 }
 
 #[test]
@@ -561,7 +616,16 @@ fn seeded_restarts_require_a_known_text_font() -> Result<()> {
         assert!(restart(&wide, &wide, &p.lines).is_some());
         let mut text = wide;
         text.push(u16::from(b'X'));
-        p.update(&factory, text.clone(), &format, width)?;
+        let len = p.text.len();
+        if !p.reuse(
+            &factory,
+            len..len,
+            text[len..].iter().copied(),
+            &format,
+            width,
+        )? {
+            p = Paragraph::new(&factory, text.clone(), &format, width)?;
+        }
         assert_eq!(p.ending.is_some(), reuse);
         let full = unsafe { factory.CreateTextLayout(&text, &format, width, f32::MAX)? };
         if let Some(end) = &p.ending {
@@ -570,5 +634,61 @@ fn seeded_restarts_require_a_known_text_font() -> Result<()> {
             assert_eq!(draws(&p.original, 0, 0.)?, draws(&full, 0, 0.)?);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn seeded_restart_requires_the_next_edit_in_this_field() -> Result<()> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let face = format(&factory, 1.)?;
+    let width = 406.;
+    let body = "Latin עברית كتب ".repeat(4096) + "draft";
+    let mut doc = Document::new(FIELD, 1, &body).unwrap();
+    let len = doc.units();
+    let mut p = Paragraph::new(&factory, body.encode_utf16().collect(), &face, width)?;
+    let saved = (p.text.as_ptr(), p.lines.as_ptr());
+    let first = doc.replace(len..len, " בית").unwrap().unwrap();
+    let second = doc
+        .replace(doc.units()..doc.units(), " كتب")
+        .unwrap()
+        .unwrap();
+    let mut skipped = first.clone();
+    skipped.revision += 1;
+    let mut stale = first.clone();
+    stale.field.generation += 1;
+    let mut composing = first.clone();
+    composing.composing = true;
+    let mut before = first.clone();
+    before.replaced = 0..1;
+    let mut isolate = first.clone();
+    isolate.inserted.push('\u{2067}');
+    for edit in [&skipped, &stale, &composing, &before, &isolate] {
+        assert!(!p.edit(&factory, edit, &face, width)?);
+        assert!(p.ending.is_none());
+    }
+    let paste = std::iter::repeat_n(b' ' as u16, MAX_UNITS).chain(std::iter::once_with(|| {
+        panic!("read past the suffix budget")
+    }));
+    assert!(!p.reuse(&factory, len..len, paste, &face, width)?);
+    assert!(p.edit(&factory, &first, &face, width)?);
+    assert!(!p.edit(&factory, &first, &face, width)?);
+    assert!(p.edit(&factory, &second, &face, width)?);
+    // Preserve the letter after a replacement inside the final word.
+    let at = doc.units() - 2;
+    let third = doc.replace(at..at + 1, "لا").unwrap().unwrap();
+    assert!(p.edit(&factory, &third, &face, width)?);
+    assert_eq!(saved, (p.text.as_ptr(), p.lines.as_ptr()));
+    let mut wide = vec![0; doc.units()];
+    doc.read(0..doc.units(), &mut wide).unwrap();
+    assert!(
+        p.text == wide,
+        "the replacement changed the surrounding text"
+    );
+    let full = unsafe { factory.CreateTextLayout(&wide, &face, width, f32::MAX)? };
+    check_reuse(&p, p.ending.as_ref().unwrap(), &full)?;
+    // A disallowed character well outside the inspected rows rules out reuse.
+    let initial: Vec<_> = format!("\t{}", &body[1..]).encode_utf16().collect();
+    let mut bad = Paragraph::new(&factory, initial, &face, width)?;
+    assert!(!bad.edit(&factory, &first, &face, width)?);
     Ok(())
 }

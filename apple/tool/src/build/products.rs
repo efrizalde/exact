@@ -5,6 +5,15 @@ pub fn build(options: Options) -> Result<Product> {
     build_app(options, "hello")
 }
 
+pub(crate) fn build_preparing(
+    options: Options,
+    source: &Path,
+    prebuild: fn(bool) -> Result<PathBuf>,
+) -> Result<Product> {
+    let action = BuildAction::PrepareAndLink(prebuild);
+    app_product_at(options, ("hello", source), true, false, None, action, None)
+}
+
 pub fn build_app(options: Options, app: &str) -> Result<Product> {
     build_app_from(
         options,

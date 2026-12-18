@@ -831,12 +831,21 @@ mod scalar {
         arm: Option<ArmsId>,
         op: Op,
         id: u32,
+        rotation: bool,
     ) -> Option<TypesId> {
         match op {
             Op::LoadSlot => super::guard_slot::<COMPONENTS>(p, arm, SlotsId(id)),
             Op::LoadDerive => {
                 let row = p.derives.get(id as usize)?;
-                (!row.unsettled && row.owner.is_none()).then_some(row.ty)
+                if row.unsettled {
+                    // Inlining can leave a Boolean argument in the caller's row.
+                    // Check visibility at every read, even for a body already checked.
+                    return (rotation
+                        && p.type_(row.ty).kind == Kind::Bool
+                        && crate::grid_guard_in_scope::<COMPONENTS>(p, arm, row.owner?))
+                    .then_some(row.ty);
+                }
+                row.owner.is_none().then_some(row.ty)
             }
             _ => None,
         }
@@ -859,7 +868,7 @@ mod scalar {
     }
 
     // The domain walk bounds the returned values. Check the stack on every path
-    // to a decision, including predicates and alternatives inside settled derives.
+    // to a decision, including predicates and alternatives inside derives.
     fn result<const COMPONENTS: bool>(
         plan: &Plan,
         arm: Option<ArmsId>,
@@ -871,16 +880,17 @@ mod scalar {
         if depth == super::MAX_CHOICE_DEPTH {
             return None;
         }
-        let mut checked_input = |owner, op, id| {
-            let ty = input_type::<COMPONENTS>(plan, owner, op, id)?;
+        let rotation = crate::paint::rotates(b);
+        let mut checked_input = |reader, op, id| {
+            let ty = input_type::<COMPONENTS>(plan, reader, op, id, rotation)?;
             if op == Op::LoadDerive && seen.insert((id, depth)) {
                 let inner = BindingsRow {
                     expr: super::domain::alternative_body(plan, id)?,
                     ..*b
                 };
-                // Settled derives run outside the use site's item and component frames.
+                let owner = plan.derives[id as usize].owner;
                 let row = plan.type_(ty);
-                if result::<COMPONENTS>(plan, None, &inner, Some(ty), seen, depth + 1)? != row.kind
+                if result::<COMPONENTS>(plan, owner, &inner, Some(ty), seen, depth + 1)? != row.kind
                 {
                     return None;
                 }
@@ -1028,7 +1038,7 @@ mod scalar {
             arm,
             op,
             depth,
-            |owner, op, id| input_type::<true>(p, owner, op, id),
+            |owner, op, id| input_type::<true>(p, owner, op, id, false),
             |item| Some(p.type_(item).kind),
         )
     }
@@ -1367,12 +1377,23 @@ pub fn binding_literal_value(
 pub fn binding_closed_values(
     p: &exact_plan::Plan,
     b: &exact_plan::BindingsRow,
+    add: impl FnMut(exact_plan::Value) -> Option<()>,
+) -> Option<()> {
+    binding_closed_values_with::<0>(p, b, true, add)
+}
+
+/// Like [`binding_closed_values`], with the selected guard calls. Border admission
+/// requires distinct conditional results when proving a side has its own colour.
+pub fn binding_closed_values_with<const SELECT: u32>(
+    p: &Plan,
+    b: &BindingsRow,
+    allow_identical_arms: bool,
     mut add: impl FnMut(exact_plan::Value) -> Option<()>,
 ) -> Option<()> {
     if let Some(value) = binding_literal_value(p, b) {
         return add(value);
     }
-    domain::values::<0>(p, b, true, true, add)
+    domain::values::<SELECT>(p, b, allow_identical_arms, true, add)
 }
 
 /// An authored press action or link can turn a label into a press target.

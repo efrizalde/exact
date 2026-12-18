@@ -642,6 +642,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     ) -> Result<(), exact_core::CoreFault> {
         host.settle(&mut self.core, revision, present)
     }
+    /// Append a line to the session's journal buffer.
+    pub fn push_log(&mut self, line: String) {
+        self.journal.push(line);
+    }
+
     pub fn reader(&self) -> exact_core::scene_delta::ReaderProjection {
         self.core.reader()
     }

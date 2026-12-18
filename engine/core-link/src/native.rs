@@ -332,10 +332,8 @@ pub fn admit_ios(plan: &Plan, with_images: bool) -> Result<Admission, String> {
     if with_images {
         links.property_mask |= exact_core_plan::IMAGES;
     }
-    let admission = links
-        .with_clipboard_writer(exact_core_plan::clipboard_writer_required(plan))
-        .with_wakelock(exact_core_plan::wakelock_required(plan))
-        .admit_on(AdmissionHost::UIKit, plan, |_, _| {})?;
+    links.property_mask |= provider_mask(AdmissionHost::UIKit, plan);
+    let admission = links.admit_on(AdmissionHost::UIKit, plan, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     Ok(admission)
 }
@@ -377,6 +375,106 @@ pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {
     )
 }
 
+pub struct AndroidStyleRefusal {
+    pub key: String,
+    pub message: String,
+    pub repair: String,
+    pub sites: BTreeSet<exact_core_plan::AdmissionSite>,
+}
+
+/// The canvas receives final translations and opacity, and the width and colour of each edge.
+pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefusal> {
+    use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
+    use exact_kernel_style::StyleId;
+    use exact_motion::{Property, Transitions};
+    use std::collections::BTreeMap;
+
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Gap {
+        Transition(Property),
+        OpenTransition,
+        BorderPattern,
+    }
+
+    let mut gaps = BTreeMap::<Gap, BTreeSet<_>>::new();
+    for (index, b) in p.bindings.iter().enumerate() {
+        if b.kind != exact_plan::BindingKind::Style {
+            continue;
+        }
+        let site = AdmissionSite::Binding(BindingsId(index as u32));
+        if b.id == StyleId::Transition as u16 {
+            let known = binding_closed_values(p, &b, |value| {
+                let rows = Transitions::parse(transition_text(&value)?).ok()?;
+                for property in [Property::Translate, Property::Opacity] {
+                    if rows.matching(property).is_some_and(|row| row.starts()) {
+                        gaps.entry(Gap::Transition(property))
+                            .or_default()
+                            .insert(site);
+                    }
+                }
+                Some(())
+            });
+            if known.is_none() {
+                gaps.entry(Gap::OpenTransition).or_default().insert(site);
+            }
+        } else if super::predicates::border_pattern(p, &b) {
+            gaps.entry(Gap::BorderPattern).or_default().insert(site);
+        }
+    }
+    gaps.into_iter().map(|(gap, sites)| {
+        let (key, message, repair) = match gap {
+            Gap::Transition(property) => {
+                let name = property.name();
+                (
+                    format!("host.android.transition.{name}"),
+                    format!("Android cannot animate `{name}` with `transition`."),
+                    format!("Omit `transition` for an immediate `{name}` change. For a scale animation, keep only the `scale` entry."),
+                )
+            }
+            Gap::OpenTransition => (
+                "host.android.transition".into(),
+                "Android cannot check every property in this transition.".into(),
+                "Use a literal scale transition or omit `transition`.".into(),
+            ),
+            Gap::BorderPattern => (
+                "host.android.border-pattern".into(),
+                "Android draws dashed and dotted borders as solid lines.".into(),
+                "Use `solid` for the border style or `none` to hide the border.".into(),
+            ),
+        };
+        AndroidStyleRefusal { key, message, repair, sites }
+    })
+}
+
+#[test]
+fn android_links_refuse_missing_canvas_effects() {
+    let canvas = Some(NativeTarget {
+        host: AdmissionHost::AndroidCanvas,
+        scene_admission: None,
+    });
+    for (style, reason) in [
+        (r#"transition="translate -exact-spring()""#, "translate"),
+        (r#"transition="all 1s, translate 0s""#, "opacity"),
+        (r#"transition=(on ? "opacity 2s" : "none")"#, "opacity"),
+        ("transition=timing", "literal"),
+        (r#"border-right-style="dashed""#, "solid"),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state on = false
+  state timing = "none"
+  action update(value: string):
+    timing = value
+  view:
+    view {style}
+"#
+        ))
+        .unwrap();
+        let message = require_presenters(&plan, canvas).expect_err(style);
+        assert!(message.contains(reason), "{style} received {message}");
+    }
+}
+
 /// Check that the selected native target can present every admitted style and control.
 pub(super) fn require_presenters(
     p: &Plan,
@@ -389,8 +487,13 @@ pub(super) fn require_presenters(
     if scene.is_none() && super::plan_uses_gradient(p) {
         return Err("linear backgrounds require a native LinearGradient presenter".into());
     }
-    // The metric column alone cannot supply a transform presenter.
     let host = native_target.map(|t| t.host);
+    if host == Some(AdmissionHost::AndroidCanvas) {
+        if let Some(issue) = android_style_refusals(p).next() {
+            return Err(format!("{} {}", issue.message, issue.repair));
+        }
+    }
+    // The metric column alone cannot supply a transform presenter.
     let presents_rotation = match host {
         Some(AdmissionHost::UIKit | AdmissionHost::AppKit) => scene.is_some(),
         Some(AdmissionHost::AndroidCanvas) => true,
@@ -424,4 +527,24 @@ pub(super) fn require_presenters(
         }
     }
     Ok(())
+}
+
+/// Admission and the generated product must agree on which host readers are present.
+pub(super) fn provider_mask(host: AdmissionHost, plan: &Plan) -> u32 {
+    use exact_core_plan as core;
+    use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
+    let mut mask = 0;
+    if !matches!(host, UIKit | AppKit | AndroidCanvas) {
+        return 0;
+    }
+    if core::clipboard_writer_required(plan) {
+        mask |= core::CLIPBOARD_WRITER;
+    }
+    if core::wakelock_required(plan) {
+        mask |= core::WAKELOCK;
+    }
+    if host == UIKit && core::orientationlock_required(plan) {
+        mask |= core::ORIENTATIONLOCK;
+    }
+    mask
 }

@@ -31,7 +31,7 @@ pub struct RegionTree {
         Vec<Node<Value>>,
         &Instances<Value>,
         &mut Instances<Value>,
-        Option<&exact_core::keyed::tree::Siblings>,
+        Option<&exact_core::keyed::tree::Siblings<Value>>,
         &crate::Repeated<'_>,
     ) -> Result<(), CoreFault>,
 }
@@ -39,6 +39,9 @@ pub struct RegionTree {
 /// Keyed renderer operations selected by products with regions.
 #[derive(Clone, Copy)]
 pub struct RegionLinks {
+    /// An authored test has no presenter to place the list or retain its initial rows.
+    #[cfg(not(exact_core_product))]
+    pub hostless_lists: bool,
     pub shape: crate::RegionShape,
     /// The child interval the plan's outer regions share, which places the marker.
     pub interval: fn(&Plan) -> Option<Interval<NodesId>>,
@@ -230,6 +233,13 @@ pub(super) fn lower<const ROWS: u32>(
 }
 
 impl crate::RegionLinks {
+    pub(crate) fn hostless_lists(&self) -> bool {
+        #[cfg(not(exact_core_product))]
+        return self.hostless_lists;
+        #[cfg(exact_core_product)]
+        false
+    }
+
     /// Install the implied margins of fixed description tags on each region mount.
     pub const fn with_descriptions(mut self) -> Self {
         self.descriptions = Some(&DescriptionMargins {

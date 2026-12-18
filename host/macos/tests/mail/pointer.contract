@@ -35,7 +35,7 @@ component App:
     motionLog = motionLog + "C"
   state detail = ""
   action describe(source: string, e: MouseEvent):
-    detail = source + (e.shiftKey ? "S" : "") + (e.ctrlKey ? "C" : "") + (e.altKey ? "A" : "") + (e.metaKey ? "M" : "") + "/" + e.clientX.toString() + "/" + e.clientY.toString()
+    detail = source + (e.shiftKey ? "S" : "") + (e.ctrlKey ? "C" : "") + (e.altKey ? "A" : "") + (e.metaKey ? "M" : "") + "/" + e.clientX.toString() + "/" + e.clientY.toString() + "/" + e.detail.toString()
   action click(e: MouseEvent):
     clicks = clicks + 1
     describe("drag", e)

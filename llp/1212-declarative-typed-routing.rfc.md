@@ -149,6 +149,7 @@ Keep the Decided, model-checked web route session (`LLP 1172.007.000`, two `hold
    - Keep `LLP 1191` D2's `visibility: hidden` covered-pane paint sheet (never `display: none`).
 2. **Generate per-app typed URL codecs and redirects from the plan IR:**
    - Replace `web/src/route-url.js`'s hand-written URL parser with a compiled per-app codec generated from the plan's typed `routes`, `redirects`, and `route_guards` tables (`web/src/routes.rs`'s duplicate `Kind::Text` adapter is already retired onto `exact_location`).
+   - Keep eligible tab names on a sole destination. When several destinations admit a context, emit the list once in the context check. Each eligible destination then carries a default tab name or a null marker when there is no default. Omit a default context from the URL only when the selected tab has no query.
    - When a tabbed app declares no query keys, only a non-default tab context can add a query to the canonical URL. Encode that context directly after validating the input. Both opening and live codecs still check duplicates, unknown names and context placement.
    - Keep match-time request launch (`web/src/route_requests.rs`) working against guarded destinations (serving the bootstrap shell when auth is unknown on cold load) and extend `web/tests/routed-turn-differential/` to verify Rust-vs-emitted-JS agreement on typed parameters, fragments, redirects, `reset`, and entity-change `replace`.
 3. **Retire `precommitHandler` cleanly across all four runtime sites (`LLP 1212` D4):**

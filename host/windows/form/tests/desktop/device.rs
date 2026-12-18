@@ -306,6 +306,13 @@ fn seeded_checklist_keeps_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_headings_keep_unfinished_markdown_edits_local() -> Result<()> {
+    markdown_edit("## Museum visits")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
@@ -338,6 +345,7 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
+    let sections = first_row.starts_with("## ");
     let fenced = first_row.starts_with("~~~");
     let prefix = if first_row.starts_with("- [ ] ") {
         "- [ ] "
@@ -350,13 +358,22 @@ fn markdown_edit(first_row: &str) -> Result<()> {
             writeln!(source, "{:<63}", "~~~").unwrap();
             break;
         }
-        writeln!(source, "{row:<58}{i:05}").unwrap();
+        let text = match i % 8 {
+            0 if sections => first_row,
+            7 if sections => "Status *pending",
+            _ => &row,
+        };
+        writeln!(source, "{text:<58}{i:05}").unwrap();
     }
     assert_eq!(source.len(), 1 << 20);
-    let point = 8192 * 64 + prefix.len() + 2;
+    let edited = 8192 + usize::from(sections);
+    let point = edited * 64 + prefix.len() + 2;
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
+    if sections {
+        assert_eq!(view.context(edited), 8192..8200);
+    }
     let store = Store::multiline(hwnd, doc);
     store.enable_history();
     let _binding = Binding::focus(&store)?;
@@ -398,14 +415,14 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     store.invalidate_layout();
     assert_eq!(line.draw(&store, area, 96, 0)?, first);
     assert!(before == pixels()?);
-    let runs = view.line(8192);
+    let runs = view.line(edited);
     if fenced {
-        assert_eq!(view.context(8192), 8192..8193);
+        assert_eq!(view.context(edited), 8192..8193);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 0..63);
         assert_eq!(runs[0].rgba, 0x126553ff);
     } else {
-        assert!(view.context(8192).len() <= 64);
+        assert!(view.context(edited).len() <= 64);
         let start = prefix.len() + 1;
         assert_eq!(
             runs.iter().find(|s| s.italic).unwrap().range,

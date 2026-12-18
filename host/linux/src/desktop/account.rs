@@ -179,6 +179,11 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         &()
     }
 
+    #[cfg(feature = "commands")]
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
+        std::mem::take(&mut self.view.aim)
+    }
+
     fn stale(&self) -> bool {
         self.view.dirty
     }

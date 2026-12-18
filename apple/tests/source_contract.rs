@@ -165,6 +165,7 @@ fn swift_files_are_formatted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let entries = [
         "swift",
+        "controls",
         "auth/swift",
         "account-origin/swift",
         "row-raster",
@@ -468,6 +469,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "OriginStartup.swift",
         "LaunchMark.swift",
         "WallClock.swift",
+        "DeleteDismissal.swift",
         "LinkOffer.swift",
         "FieldKeys.swift",
         "SessionChain.swift",

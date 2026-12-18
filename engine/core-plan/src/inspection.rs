@@ -134,19 +134,17 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             record(key, n);
         }
     }
-    // An entry that varies by app tuple or names a value the core reads as no literal
-    // changes what every node shows; fixed colour (including fixed literal role overrides
-    // such as `AccentColor` in `app.forma`, `LLP 1258.003` D3), family, length, number, and shadow
-    // entries translate.
+    // A theme entry can change every node. Check even the rows no literal names.
     if let (false, Some(theme)) = (p.theme.is_empty(), links.theme) {
         if !theme.contextual {
+            let scale = host.uikit_viewport(links.style_column);
             let contextual = |r: &exact_plan::ThemeRow| {
                 let name = p.str(r.name);
                 r.slices.len != 0
                     || (theme.colour)(p, name).is_none()
                         && (!p.str(r.role).is_empty()
                             || theme::family(p, name).is_none()
-                                && theme::fixed_style(p, r).is_none())
+                                && theme::fixed_style(p, r, scale).is_none())
             };
             if !p.axes.is_empty() || p.theme.iter().any(contextual) {
                 record("theme.contextual", 1);
@@ -390,8 +388,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             record(r, 1);
         }
     }
-    // Only the kind and ordinal select a lowering. Values and ownership
-    // still need checking at each use, including implied declarations.
     let rule_key = |kind: BindingKind, id: u16| (u128::from(kind as u8) << 16) | u128::from(id);
     let mut rules = exact_core::vm::KeyTable::<(String, Option<Lower>, usize, [u16; 4])>::new();
     #[derive(Default, PartialEq)]
@@ -468,9 +464,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut native_required = native_tables::handlers(p);
     for (index, b) in p.bindings.iter().enumerate() {
         let id = exact_plan::BindingsId(index as u32);
+        let switch_size = SELECT & LISTS != 0 && implicit_control_size(&b);
         if b.kind == BindingKind::Style && !b.written {
             site(AdmissionSite::Binding(id), "style-binding.implied");
-            implied_count += 1;
+            implied_count += usize::from(!switch_size);
         }
         let s = slot(id);
         if s < next {
@@ -506,8 +503,15 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         {
             native_required |= native_tables::binding(&b);
         }
-        let (rule_idx, _) = rules.get_or_insert_with(rule_key(b.kind, b.id), || {
-            let key = binding_name(&b);
+        // Grouped switches share the button size ordinal. Count their rule
+        // only as implied metadata, separate from any button on the same page.
+        let key = rule_key(b.kind, b.id) | (u128::from(switch_size) << 24);
+        let (rule_idx, _) = rules.get_or_insert_with(key, || {
+            let key = if switch_size {
+                "style-binding.implied".into()
+            } else {
+                binding_name(&b)
+            };
             let rule =
                 lookup(&key).or_else(|| columns::column(&b, links.selected_columns::<SELECT>()));
             (key, rule, 0, [0u16; 4])
@@ -860,19 +864,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let has_list_props = has_prop(vocab::PropId::Virtualized)
         || has_prop(vocab::PropId::InitialItemCount)
         || has_prop(vocab::PropId::ReachMargin);
-    for (index, n) in p.nodes.iter().enumerate() {
-        if SELECT & LISTS != 0
-            && links.property_mask & LISTS != 0
-            && (n.node_type == vocab::NodeType::List as u8
-                || !n.handlers.is_empty()
-                || has_list_props)
-        {
-            let id = exact_plan::NodesId(index as u32);
-            lists::inspect::<SELECT>(p, id, links, host, &mut |key, row| {
-                site(row, &key);
-                a.count_str(&key, 1, true);
-            });
-        }
+    for n in p.nodes.iter() {
         if let Some(parent) = n.parent {
             children[parent.0 as usize] += 1;
         }
@@ -917,6 +909,17 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let (mut arm_nodes, mut surface_nodes) = (0usize, 0usize);
     for (i, n) in p.nodes.iter().enumerate() {
         let node_id = exact_plan::NodesId(i as u32);
+        if SELECT & LISTS != 0
+            && links.property_mask & LISTS != 0
+            && (n.node_type == vocab::NodeType::List as u8
+                || !n.handlers.is_empty()
+                || has_list_props)
+        {
+            lists::inspect::<SELECT>(p, node_id, links, host, &fixed_children, &mut |key, row| {
+                site(row, &key);
+                a.count_str(&key, 1, true);
+            });
+        }
         if filters {
             for id in n.bindings.iter().filter(|id| {
                 let b = p.binding(*id);
@@ -1148,8 +1151,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 site(at, key);
                 a.count_str(key, usize::from(count), true);
             };
-            #[cfg(any(not(exact_core_product), exact_button_metrics))]
-            if is_style(StyleId::ControlSize) && uikit && !sites::button_sizing(p, &n, &b) {
+            if (SELECT & LISTS != 0 || sites::BUTTON_METRICS)
+                && is_style(StyleId::ControlSize)
+                && rule.is_some()
+                && !sites::control_sizing::<SELECT>(p, &n, &b)
+            {
                 mark(location, "value.style.control_size", true);
             }
             if is_style(StyleId::ClipRule) && !sites::literal_clip_rule(p, &n, &b) {
@@ -1254,7 +1260,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
-                && !(uikit && selectable_group(p, node_id, &b))
+                && !(uikit && (uikit_inert(p, &n, &b) || selectable_group(p, node_id, &b)))
                 && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !((host == AdmissionHost::AppKit || uikit)
                     && selection_binding(p, &b)
@@ -1351,9 +1357,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         p.regions
             .iter()
             .filter_map(|r| r.parent.map(|n| n.0 as usize)),
-        cfg!(not(any(target_os = "ios", exact_no_scene_colours)))
-            && links.style_column != Some(StyleColumn::Ios)
-            && links.property_mask & LITERAL_COLOURS == 0,
+        supports_colour_roles(links.style_column) && links.property_mask & LITERAL_COLOURS == 0,
         |key| a.count_str(key, 1, true),
     );
     for (key, &n) in &a.used {
@@ -1380,7 +1384,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if const { SELECT & WINDOWS != 0 && SELECT & COMPONENTS != 0 } && !p.component_slots.is_empty()
     {
         let mut filled = alloc::collections::BTreeSet::new();
-        let windows = lists::window_arms(p, theme::contextual(links), &mut filled);
+        let windows = lists::window_arms(p, &links, &mut filled);
         for slot in &p.component_slots {
             if let Some(list) = slot
                 .arm

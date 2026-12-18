@@ -490,6 +490,15 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `expect name "testId" == "value"` reads a control's accessible name.
+    ExpectName {
+        /// The control's test ID.
+        target: String,
+        /// The whole nonblank name.
+        value: String,
+        /// Source extent.
+        span: Span,
+    },
     /// Inspect a mounted source without starting a drag (LLP 1263.003 D1).
     ExpectDrag {
         /// Source test ID.
@@ -617,6 +626,17 @@ pub enum Step {
         at_most: bool,
         /// The count.
         value: u32,
+        /// Where.
+        span: Span,
+    },
+    /// Count matching HTTP releases since the test began, including earlier launches.
+    ExpectFetch {
+        /// Prefix of the released request URL.
+        prefix: String,
+        /// Optional HTTP method restriction.
+        method: Option<String>,
+        /// Expected number of releases.
+        times: u32,
         /// Where.
         span: Span,
     },

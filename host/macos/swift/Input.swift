@@ -326,7 +326,7 @@ extension SessionView {
     let mouseValue: String
     if macMouseActivation != nil, let mouse {
       let p = pointerRoot.convert(mouse.locationInWindow, from: nil)
-      mouseValue = "\(p.x),\(p.y),\(macMouseModifiers(mouse))"
+      mouseValue = "\(p.x),\(p.y),\(macMouseModifiers(mouse)),\(mouse.clickCount)"
     } else {
       mouseValue = ""
     }

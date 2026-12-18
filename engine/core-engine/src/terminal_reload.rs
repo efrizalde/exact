@@ -142,6 +142,8 @@ where
         self.view.entries = entries;
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        self.orientation.open();
         self.session = Some(session);
         #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
         {

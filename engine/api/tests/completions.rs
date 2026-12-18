@@ -44,6 +44,10 @@ fn closed_input(event: exact_engine_api::Event) {
         Event::Text { node, text } | Event::Paste { node, text } => {
             let _ = (node, text);
         }
+        #[cfg(not(exact_core_no_std))]
+        Event::Pick { node, wire } => {
+            let _ = (node, wire);
+        }
         Event::Field { node, action } => {
             let _ = (node, action);
         }

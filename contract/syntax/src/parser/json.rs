@@ -8,6 +8,17 @@ use super::*;
 const MAX_JSON_DEPTH: usize = 128;
 
 impl Parser<'_> {
+    pub(super) fn fetch_filter(&mut self, word: &str) -> R<(String, Option<String>)> {
+        let prefix = self.launch_str(word, "the URL prefix a fetch starts with")?;
+        let method = if self.at_ident("method") {
+            self.next();
+            Some(self.request_method()?)
+        } else {
+            None
+        };
+        Ok((prefix, method))
+    }
+
     pub(super) fn answer_fetch(&mut self, span: Span) -> R<Step> {
         if self.at_ident("stream") {
             return self.err(
@@ -20,13 +31,7 @@ impl Parser<'_> {
             );
         }
         self.expect_word("fetch")?;
-        let prefix = self.launch_str("answer fetch", "the URL prefix a fetch starts with")?;
-        let method = if self.at_ident("method") {
-            self.next();
-            Some(self.request_method()?)
-        } else {
-            None
-        };
+        let (prefix, method) = self.fetch_filter("answer fetch")?;
         self.expect_word("with")?;
         let status = self.step_number("a final HTTP response status")?;
         if status.fract() != 0.0

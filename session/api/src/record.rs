@@ -63,6 +63,10 @@ pub enum Input {
     Enter {
         target: String,
     },
+    Pick {
+        target: String,
+        cancel: bool,
+    },
     ContextMenu {
         target: String,
     },
@@ -190,6 +194,9 @@ impl Display for Input {
                 )
             }
             Input::Enter { target } => write!(f, "enter {target}"),
+            Input::Pick { target, cancel } => {
+                write!(f, "pick {target}{}", if *cancel { " cancel" } else { "" })
+            }
             Input::ContextMenu { target } => write!(f, "contextmenu {target}"),
             Input::Press { target } => write!(f, "press {target}"),
             Input::Type { target, text } => write!(f, "type {target} {}", quoted(text)),

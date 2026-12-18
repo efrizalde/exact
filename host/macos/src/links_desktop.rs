@@ -66,7 +66,7 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }
-    swift.push_str(if selected.mouse_press && !selected.origin {
+    swift.push_str(if selected.mouse_press {
         "let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"
     } else {
         "let macMouseActivation: UInt32? = nil\n"
@@ -818,6 +818,11 @@ func appLiveWindowCount(_ app: ExactMacAppDelegate?) -> Int {
         );
     }
 
+    // A URL opens Core immediately. Captured windows also open "/" for null links.
+    swift.push_str(&format!(
+        "let macWindowOpensAtCreation = {}\n",
+        !selected.worker_engine && !selected.system_scheme
+    ));
     if selected.multi_window && !selected.origin {
         swift.push_str(
             r#"func closeAuxiliarySessions(_ app: ExactMacAppDelegate) {
@@ -905,10 +910,10 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
     guard let ctx else { return }
     Unmanaged<MacWindowWakeBox>.fromOpaque(ctx).release()
   }
-  let bytes = Array(url.utf8)
+  let bytes = macWindowOpensAtCreation ? Array(url.utf8) : []
   return bytes.withUnsafeBufferPointer { buf in
     exact_session_create_styled_in_app(
-      app, id, primary, rooted, w, h, font, measureStyledTextMac, appLinks(true),
+      app, id, primary, rooted, w, h, font, measureStyledTextMac, appLinks(macWindowOpensAtCreation),
       buf.baseAddress, buf.count, wakeBox, wakeFn, wakeDrop)
   }
 }

@@ -13,6 +13,7 @@ pub(in crate::state) mod readers;
 use crate::vocab::no_std_prelude::*;
 use exact_core::keyed::tree::{place, Node, Placed};
 use exact_core_eval::equivalent;
+pub(super) use exact_core_eval::same as identical;
 use exact_core_regions::template::{
     Enclosing, Forest, Fresh, Keyed, Occurrences, Rendered, Sole, SoleSite,
 };
@@ -32,6 +33,7 @@ pub(crate) struct Kept {
     key: Value,
     item: Value,
     reads: BTreeSet<usize>,
+    first_else: bool,
     key_bytes: usize,
     /// The key read nothing but the item and its index.
     own: bool,
@@ -577,6 +579,7 @@ impl<'a> Program<'a> {
                 identity: keyed.identity,
                 key: keyed.key,
                 item: keyed.item,
+                first_else: r.first_else,
                 reads: r.reads,
                 key_bytes: keyed.bytes,
                 own: keyed.own,
@@ -597,20 +600,6 @@ impl Recurring<'_> {
     fn visit(&self) {
         #[cfg(debug_assertions)]
         self.1.set(self.1.get() + 1);
-    }
-}
-
-/// One allocation for a list, record, option or heap text; equal bits for a number.
-pub(super) fn identical(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::List(a), Value::List(b)) | (Value::Record(a), Value::Record(b)) => {
-            exact_plan::Items::ptr_eq(a, b)
-        }
-        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Unit, Value::Unit) | (Value::Option(None), Value::Option(None)) => true,
-        (Value::Option(Some(a)), Value::Option(Some(b))) => alloc::rc::Rc::ptr_eq(a, b),
-        _ => Value::same_str(a, b),
     }
 }
 
@@ -998,6 +987,13 @@ impl Rows {
             .collect();
         pending.sort_unstable_by_key(|((_, index), _)| *index);
         let group = if whole { self.kept.as_slice() } else { &[] };
+        let mut empty_guard = if whole && program.enclosing.is_empty() {
+            crate::links::forest(program.program)
+                .ok()
+                .and_then(|f| f.empty_guard(self.region, p))
+        } else {
+            None
+        };
         let ordered = group
             .iter()
             .enumerate()
@@ -1015,6 +1011,14 @@ impl Rows {
         let mut check_fields = stationary;
         for ((keyed, index), nested_only) in ordered {
             let old = self.get_at(index, &keyed.identity);
+            if old.is_some_and(|kept| {
+                kept.first_else
+                    && empty_guard.as_mut().is_some_and(|probe| {
+                        probe.unchanged(p, scope, &kept.item, index, &kept.reads)
+                    })
+            }) {
+                continue;
+            }
             if nested_only {
                 if self.turn_nested(
                     program,
@@ -1092,12 +1096,16 @@ impl Rows {
             let retained = stationary
                 && nested.is_empty()
                 && old.is_some_and(|old| {
-                    old.nested.is_empty() && old.bytes == r.bytes && old.reads == r.reads
+                    old.nested.is_empty()
+                        && old.bytes == r.bytes
+                        && old.reads == r.reads
+                        && old.first_else == r.first_else
                 });
             let record = |slots| Kept {
                 identity: keyed.identity.clone(),
                 key: keyed.key,
                 item: keyed.item,
+                first_else: r.first_else,
                 reads: r.reads,
                 key_bytes: keyed.bytes,
                 own: keyed.own,

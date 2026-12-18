@@ -4,6 +4,7 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use alloc::collections::BTreeSet;
 
 pub struct Styles<'a> {
     region: u32,
@@ -29,7 +30,7 @@ impl Forest {
         false
     }
 
-    pub fn retained_styles(&self, region: u32, p: &Plan) -> Option<Styles<'_>> {
+    fn stateless_row(&self, region: u32, p: &Plan) -> Option<u32> {
         let arm = p.regions.get(region as usize)?.arms.iter().next()?.0;
         let [site] = self.tree.children(Group::Arm(arm)) else {
             return None;
@@ -37,8 +38,59 @@ impl Forest {
         let Site::Node(id) = site.unpack() else {
             return None;
         };
-        if self.scoped(arm as usize)
-            || !self.tree.children(Group::Node(id)).is_empty()
+        (!self.scoped(arm as usize)).then_some(id)
+    }
+
+    /// A stationary wrapper can stay empty when its only conditional still
+    /// selects the empty else arm. The wrapper's fields must be independent
+    /// of the changing cells.
+    pub fn empty_guard(&self, region: u32, p: &Plan) -> Option<EmptyGuard> {
+        let id = self.stateless_row(region, p)?;
+        let [child] = self.tree.children(Group::Node(id)) else {
+            return None;
+        };
+        let Site::Branch(branch) = child.unpack() else {
+            return None;
+        };
+        let guard = &p.regions[branch as usize];
+        if guard.kind != RegionKind::When
+            || guard
+                .arms
+                .iter()
+                .nth(1)
+                .is_some_and(|a| !self.tree.children(Group::Arm(a.0)).is_empty())
+            || p.node(NodesId(id))
+                .bindings
+                .iter()
+                .any(|id| !Self::invariant(p.code(p.binding(id).expr)))
+        {
+            return None;
+        }
+        // Only pure reads may be probed before the ordinary render.
+        let mut code = exact_plan::bytes::Reader::new(p.code(guard.subject));
+        while !code.is_empty() {
+            use Opcode::*;
+            match exact_core_eval::instruction(&mut code).ok()?.0 {
+                LoadItem | LoadIndex | LoadSlot | Number | Bool | Add | Sub | Mul | Div | Rem
+                | Neg | Eq | Ne | Lt | Le | Gt | Ge | Not | Jump | JumpIfFalse | BindLocal
+                | LoadLocal | DropLocal | Return => (),
+                _ => return Option::None,
+            }
+        }
+        let ExecBody::Steps(steps) = self.region_exec(p, branch).ok()?.subject else {
+            return None;
+        };
+        Some(EmptyGuard {
+            region,
+            steps,
+            scratch: Default::default(),
+            reads: BTreeSet::new(),
+        })
+    }
+
+    pub fn retained_styles(&self, region: u32, p: &Plan) -> Option<Styles<'_>> {
+        let id = self.stateless_row(region, p)?;
+        if !self.tree.children(Group::Node(id)).is_empty()
             || !p.node(NodesId(id)).handlers.is_empty()
             || !p.theme.is_empty()
         {
@@ -70,6 +122,58 @@ impl Forest {
             scratch: exact_core_eval::Scratch::default(),
             _forest: core::marker::PhantomData,
         })
+    }
+}
+
+pub struct EmptyGuard {
+    region: u32,
+    steps: Rc<[Step]>,
+    scratch: exact_core_eval::Scratch,
+    reads: BTreeSet<usize>,
+}
+
+impl EmptyGuard {
+    pub(super) fn still_empty(
+        &mut self,
+        p: &Plan,
+        frame: &mut super::super::Item<'_>,
+        index: usize,
+    ) -> bool {
+        let Some((parts, _)) = frame.outer.siblings() else {
+            return false;
+        };
+        let Some(prior) = parts.guard_reads(index) else {
+            return false;
+        };
+        self.unchanged(
+            p,
+            frame.outer,
+            frame.value.expect("keyed item"),
+            index,
+            &prior,
+        )
+    }
+
+    /// A short circuit can change the subscriptions even when the guard
+    /// stays false. Leave the caller's reads intact for a normal replay.
+    pub fn unchanged(
+        &mut self,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        item: &Value,
+        index: usize,
+        prior: &BTreeSet<usize>,
+    ) -> bool {
+        let Some(outer) = scope.reads() else {
+            return false;
+        };
+        core::mem::swap(outer, &mut self.reads);
+        let mut frame = super::super::Item::row(scope, Some(self.region), item, index);
+        let value = self.scratch.run(&self.steps, p, &mut frame);
+        core::mem::swap(scope.reads().unwrap(), &mut self.reads);
+        let keep = matches!(value, Ok(Value::Bool(false))) && self.reads == *prior;
+        self.reads.clear();
+        keep
     }
 }
 

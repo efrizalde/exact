@@ -108,7 +108,7 @@ fn seeded_work_acceptance_refuses_extra_instantiation() {
     std::fs::copy(fixture.join("app.rust.json"), input.path().join("app.json")).unwrap();
     let contract = input.path().join("app.contract");
 
-    for tuples in [1, 8, 64] {
+    for (mode, tuples) in [("plan", 1), ("plan", 8), ("plan", 64), ("queries", 2)] {
         let mut app = String::from("component App\n");
         for tuple in 1..=tuples {
             let value = "b".repeat(tuple);
@@ -126,7 +126,7 @@ fn seeded_work_acceptance_refuses_extra_instantiation() {
 
         let start = Instant::now();
         let mut child = Command::new(env!("CARGO_BIN_EXE_exact-web-bake"))
-            .arg("plan")
+            .arg(mode)
             .arg(&fixture)
             .arg("web-fixture-rust-data")
             .env("EXACT_WEB_BAKE_TRACE", "1")
@@ -151,8 +151,20 @@ fn seeded_work_acceptance_refuses_extra_instantiation() {
         let digest: String = serde_json::from_slice(output.next().unwrap()).unwrap();
         assert_eq!(digest.len(), 64);
         let baked = exact_plan::Plan::decode(output.next().unwrap()).unwrap();
-        assert!(baked.resources.is_empty());
-        assert!(baked.derives.len() > tuples);
+        if mode == "queries" {
+            assert_eq!(baked.resources.len(), tuples + 1);
+            for (row, count) in baked.resources.iter().zip([1, 2, 1]) {
+                let args = Value::list(vec![Value::from("b".repeat(count))]);
+                assert_eq!(baked.bytes(row.initial_args), args.to_bytes());
+                assert_eq!(
+                    baked.bytes(row.initial),
+                    Value::Number(count as f64).to_bytes()
+                );
+            }
+        } else {
+            assert!(baked.resources.is_empty());
+            assert!(baked.derives.len() > tuples);
+        }
         let trace = String::from_utf8(result.stderr).unwrap();
         let final_record: serde_json::Value =
             serde_json::from_str(trace.lines().last().unwrap()).unwrap();

@@ -52,6 +52,7 @@ object AndroidHybridRegressionTest {
             return
         }
         testMeasurementKeepRules(java.io.File(args.single()).readText())
+        testUnboxedFieldDispatch()
         testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
         testVectorIconReuse()
@@ -87,8 +88,11 @@ object AndroidHybridRegressionTest {
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
         testScrollReportAxis()
+        testScrollSnap()
         testQuietScrollWakeSuppression()
         testBidiUtf16SelectionPreservation()
+        testTextareaViewport()
+        testFieldReveal()
         testFieldBackgroundAndAutofocus()
         testWholeDeltaPreservesScrollAcrossSameGenAndDropsOnRenewal()
         testKeptSnapshotReplacement()
@@ -150,6 +154,20 @@ object AndroidHybridRegressionTest {
         store.setting("value", "null", 4)
         check(applied == 1)
         check(SettingsNative(preferences).setting("value", null, 4) == "null")
+    }
+
+    private fun testUnboxedFieldDispatch() {
+        for (name in listOf("onDispatchText", "onDispatchSubmit")) {
+            val dispatch = ExactFieldHost::class.java.getDeclaredField(name).type
+            val params = dispatch.declaredMethods.single { it.name == "invoke" }.parameterTypes
+            check(params[0] == Int::class.java && params[1] == Long::class.java &&
+                params[2] == Int::class.java && params[4] == Boolean::class.java
+            ) { "Boxed field dispatch in $name: ${params.toList()}" }
+            val result = params.last().declaredMethods.single { it.name == "invoke" }
+            check(result.parameterTypes.contentEquals(arrayOf(Int::class.java, Boolean::class.java, Boolean::class.java))) {
+                "Boxed field result in $name: $result"
+            }
+        }
     }
 
     private fun testOwnerGateCommands() {
@@ -926,6 +944,41 @@ object AndroidHybridRegressionTest {
             ExactFieldHost.clampSelectionUtf16(withEmoji, 8),
             "post-surrogate code point boundary preserved",
         )
+    }
+
+    private fun testTextareaViewport() {
+        val scene = SceneState()
+        val area = SceneNode(1).apply {
+            kind = KIND_FIELD
+            flags = FLAG_FIELD_MULTILINE
+        }
+        scene.nodes[1] = area
+        fun update(tag: Int) {
+            val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putLong(1L).putInt(1).put(0.toByte())
+            buf.putInt(1).putInt(1).putInt(0).putInt(0)
+            buf.putInt(1).putInt(1).put(MASK_META_STR.toByte())
+            repeat(4) { buf.putInt(0) }
+            buf.put(tag.toByte()).putInt(7).putInt(0)
+            if (tag == 3) buf.putFloat(3f).putFloat(7f).putFloat(5f).putFloat(19f)
+            repeat(4) { buf.putInt(0) }
+            scene.applyDelta(buf.bytes())
+        }
+        update(3)
+        val field = checkNotNull(area.fieldHints)
+        check(field.top == 3f && field.right == 7f && field.bottom == 5f && field.left == 19f)
+        update(1)
+        val plain = checkNotNull(area.fieldHints)
+        check(plain.traits == 7 && plain.top == 0f && plain.bottom == 0f && plain.left == 0f && plain.right == 0f)
+
+        // At 450 dpi the 47 px row leaves no room for TextView's 11 px scroll margin.
+        for (top in listOf(94, 0, 47)) {
+            val nativeScroll = minOf(top + 11, 94)
+            requireHybridEquals(top, ExactFieldHost.caretScrollY(nativeScroll, 47, top, top + 47), "active row at $top")
+        }
+        requireHybridEquals(10, ExactFieldHost.caretScrollY(10, 120, 47, 94), "visible row stays put")
+        requireHybridEquals(47, ExactFieldHost.caretScrollY(5, 94, 94, 141), "reveal the bottom edge")
+        requireHybridEquals(5, ExactFieldHost.caretScrollY(5, 20, 0, 47), "native scroll for an oversized line")
     }
 
     private fun testFieldBackgroundAndAutofocus() {

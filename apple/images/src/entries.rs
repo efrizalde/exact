@@ -199,7 +199,7 @@ macro_rules! companion {
                 if let Err(error) = s.drain::<0>(DISPATCH, &mut false) {
                     return s.base.record(Err(error));
                 }
-                // Core can advance without publishing a change to the image scene.
+                // Ignore answers for a retired image revision. The displayed one can span several core revisions.
                 let mut target = *target;
                 let Some(revision) = s.images.inner_revision(target.revision) else {
                     return true;

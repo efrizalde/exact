@@ -626,13 +626,14 @@ impl BTree {
                         unreachable!()
                     };
                     let mut merged = core::mem::take(&mut self.edit(left)?.entries);
+                    let boundary = merged.len();
                     {
                         let mut right = self.edit(right)?;
                         merged.try_reserve(right.entries.len())?;
                         merged.append(&mut right.entries);
                     }
                     if merged.len() <= FANOUT {
-                        self.adopt(left, &merged)?;
+                        self.adopt(left, &merged[boundary..])?;
                         self.edit(left)?.entries = merged;
                         self.storage.remove(right)?;
                         self.edit(p)?.entries.remove(a + 1);
@@ -640,8 +641,12 @@ impl BTree {
                     } else {
                         let middle = merged.len() / 2;
                         let r = split_entries(&mut merged, middle)?;
-                        self.adopt(right, &r)?;
-                        self.adopt(left, &merged)?;
+                        // Only entries crossing the old boundary change leaf or parent.
+                        if middle < boundary {
+                            self.adopt(right, &r[..boundary - middle])?;
+                        } else {
+                            self.adopt(left, &merged[boundary..])?;
+                        }
                         self.edit(left)?.entries = merged;
                         self.edit(right)?.entries = r;
                         self.edit(p)?.entries[a + 1] = self.child(right);

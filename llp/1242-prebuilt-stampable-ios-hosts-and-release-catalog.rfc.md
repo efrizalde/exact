@@ -187,6 +187,8 @@ The iOS stamper and per-app link both select the UIKit catalogue, which accepts 
    - **Empirical corpus count (`LLP 1172.010` Q1):** S2 runs the classifier across every app in `apps/` and records the resulting corpus breakdown in `LLP 1172.010` §6 Q1.
 
 2. **Fast, zero-subprocess classification (`exact build ios --plan --json`):**
+   - iOS preflight refuses each `launch` entry at its JSON pointer before host selection. Neither prebuilt nor per-app iOS hosts run these modules, including Observe (LLP 1265.007). Settings in `moduleConfig` alone do not request activation.
+   - A nonempty `widgets` array requires a WidgetKit extension. Until the iOS builder can package one (LLP 1172.016 E10), standalone builds refuse the declaration before preparing the catalogue or touching the output bundle. An empty array requests no extension.
    - A status bar style or system bar visibility declaration needs a per-app UIKit link (LLP 1105). Both templates report `system_bars_unlinked`. Animation alone leaves the choice unchanged.
    - A windowed list with `scroll-start="end"` requires the per-app UIKit placement consumer (LLP 1172.002.001). Both device and simulator templates require a native build for this plan.
    - Mark descendants of lowered SVGs in plan order. Walk ancestors for plans with later parents or a region, component use or slot attached inside a marked subtree.

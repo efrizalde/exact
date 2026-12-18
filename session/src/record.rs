@@ -195,6 +195,10 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             Cause::Event(Event::Enter { node }) => Input::Enter {
                 target: label(*node),
             },
+            Cause::Event(Event::Pick { node, wire }) => Input::Pick {
+                target: label(*node),
+                cancel: wire.is_none(),
+            },
             Cause::Event(Event::Press { node }) => Input::Press {
                 target: label(*node),
             },

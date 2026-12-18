@@ -758,6 +758,36 @@ test "read":
 }
 
 #[test]
+fn fetch_counts_require_a_prefix_and_a_whole_number() {
+    let tests = contract::tests(
+        r#"test "count":
+  expect fetch "/items" times == 0
+  expect fetch "/items" method PATCH times == 2
+"#,
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
+    assert_eq!(
+        json[0]["steps"],
+        serde_json::json!([
+            {"op":"expect-fetch", "prefix":"/items", "times":0, "line":2},
+            {"op":"expect-fetch", "prefix":"/items", "method":"PATCH", "times":2, "line":3}
+        ])
+    );
+    for bad in [
+        "times == -1",
+        "times == 0.5",
+        "times == 4294967296",
+        "times 1",
+        "method GTE times == 1",
+    ] {
+        let source = format!("test \"bad\":\n  expect fetch \"/items\" {bad}\n");
+        assert!(contract::tests(&source).is_err(), "{bad}");
+    }
+    assert!(contract::tests("test \"bad\":\n  expect fetch \"\" times == 0\n").is_err());
+}
+
+#[test]
 fn only_a_tests_leading_fail_fetch_overrides_the_files() {
     // A later `fail fetch` of the same prefix is a step: the file's launch
     // line still arms it before the first data load (LLP 1103 D3).

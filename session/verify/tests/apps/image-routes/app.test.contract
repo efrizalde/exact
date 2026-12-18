@@ -1,0 +1,3 @@
+test "file input names":
+  expect name "photo" == "Photo"
+  expect name "album" == "Album"

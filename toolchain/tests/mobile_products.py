@@ -585,6 +585,15 @@ class Products(unittest.TestCase):
                          ("<application ", '<application android:usesCleartextTraffic="true" ')]:
             with self.assertRaises(ValueError):
                 release.android_manifest(xml.replace(old, bad), meta)
+        game = dict(meta, world="plant-life")
+        vulkan = ('<uses-feature android:name="android.hardware.vulkan.version" '
+                  'android:required="true" android:version="0x00401000"/>')
+        xml = xml.replace("<uses-sdk ", '<uses-sdk android:minSdkVersion="33" ')
+        xml = xml.replace("<application ", vulkan + "<application ")
+        release.android_manifest(xml, game)
+        for old, bad in [(vulkan, ""), ("33", "29"), ("0x00401000", "0x00400000"), ("true", "false")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                release.android_manifest(xml.replace(old, bad), game)
 
     def test_ci_plans_the_exact_inputs_it_exports(self):
         guide = Path(__file__).resolve().parents[1] / "guides/ci-release.yml"
@@ -619,23 +628,26 @@ class Products(unittest.TestCase):
              patch.object(release, "run", side_effect=AssertionError("unexpected SDK or signer")):
             return release.main(meta["platform"], root, approval, out, "", "", "plan")
 
+    def preview_module(self, root, meta, entries, out=""):
+        with ZipFile(root / "base.zip", "w") as z:
+            for name, data in entries.items():
+                z.writestr(name, data)
+        return self.preview(root, meta, out)
+
     def test_plan_refuses_approved_but_unusable_android_modules(self):
         root, meta = self.prepared("android")
         with self.assertRaisesRegex(ValueError, "base.zip"):
             self.preview(root, meta)
-        with ZipFile(root / "base.zip", "w") as z:
-            z.writestr("assets/app.plan", b"plan")
-        symbols = root / release.SYMBOL
+        symbols = root / "symbols/arm64-v8a/libexact_android.so"
         symbols.parent.mkdir(parents=True)
         symbols.write_bytes(b"symbols")
+        inputs = {"assets/app.plan": b"plan"}
         with self.assertRaisesRegex(ValueError, "base module"):
-            self.preview(root, meta)
-        with ZipFile(root / "base.zip", "a") as z:
-            for name in ("manifest/AndroidManifest.xml", "resources.pb", "assets/launch.exls",
-                         "dex/classes.dex", release.LIB):
-                z.writestr(name, b"file")
+            self.preview_module(root, meta, inputs)
+        inputs.update(dict.fromkeys(("manifest/AndroidManifest.xml", "resources.pb",
+                                     "dex/classes.dex", release.LIB), b"file"))
         with self.assertRaisesRegex(ValueError, "arm64"):
-            self.preview(root, meta)
+            self.preview_module(root, meta, {**inputs, "assets/launch.exls": b"launch"})
         with patch.object(release, "elf", return_value=(meta["native"], "code")):
             for change in (dict(native="c" * 40), dict(plan="d" * 64)):
                 with self.assertRaisesRegex(ValueError, "plan or native"):
@@ -644,22 +656,67 @@ class Products(unittest.TestCase):
                 self.preview(root, meta, self.app / "nested")
             with self.assertRaises(FileExistsError):
                 self.preview(root, meta, self.root)
+            for extra, value, reason in [("assets/world.name", b"plant-life", "world"),
+                                         (release.SURFACE, b"renderer", "base module"),
+                                         ("assets/launch.exls", b"", "empty")]:
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.preview_module(root, meta, {**inputs, extra: value})
             out = self.root / "new" / "publish"
-            with ZipFile(root / "base.zip") as z:
-                inputs = {n: z.read(n) for n in z.namelist() if n != "assets/launch.exls"}
-            with ZipFile(root / "base.zip", "w") as z:
-                for name, data in inputs.items():
-                    z.writestr(name, data)
-            result = self.preview(root, meta, out)
-            with ZipFile(root / "base.zip", "a") as z:
-                z.writestr("assets/launch.exls", b"")
-            with self.assertRaisesRegex(ValueError, "empty"):
-                self.preview(root, meta, out)
+            result = self.preview_module(root, meta, inputs, out)
             self.assertFalse(out.parent.exists())
             self.assertIn("native-symbols", result["checked"])
             self.assertIn("signing", result["pending"])
             self.assertFalse(result["store_qualified"])
             self.assertNotIn("files", result)
+
+    def test_play_requires_the_declared_world_and_its_own_symbols(self):
+        root, meta = self.prepared("android")
+        self.app = worker.ROOT / "apps/plant-life"
+        meta.update(id="org.exact3.plant_life", name="Plant Life", source=release.source_id(self.app),
+                    world="plant-life")
+        raw = self.root / "raw"
+        surface = "lib/arm64-v8a/libexact_surface.so"
+        for name, data in [(release.LIB, b"host"), (surface, b"renderer"), ("dex/classes.dex", b"dex"),
+                           ("unstripped/libexact_android.so", b"host-debug"),
+                           ("unstripped/libexact_surface.so", b"renderer-debug")]:
+            (raw / name).parent.mkdir(parents=True, exist_ok=True)
+            (raw / name).write_bytes(data)
+        proto = self.root / "resources.apk"
+        with ZipFile(proto, "w") as z:
+            for name, data in [("AndroidManifest.xml", b"manifest"), ("resources.pb", b"resources"),
+                               ("assets/app.plan", b"plan"), ("assets/world.name", b"plant-life"),
+                               ("assets/plant-life.shaders", b"shaders"), ("assets/plant-life.assets", b"art")]:
+                z.writestr(name, data)
+
+        def elf(data, symbols):
+            self.assertEqual(symbols, data.endswith(b"-debug"))
+            code = data.removesuffix(b"-debug")
+            return ("b" * 40 if code == b"host" else "c" * 40, release.digest(code))
+
+        with patch.object(release, "elf", elf):
+            worker.write_module(raw, proto, root, meta)
+            self.assertEqual(self.preview(root, meta)["surface"], "c" * 40)
+            with ZipFile(root / "base.zip") as z:
+                complete = {n: z.read(n) for n in z.namelist()}
+            for missing in (surface, "assets/world.name", "assets/plant-life.shaders", "assets/plant-life.assets"):
+                with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
+                    self.preview_module(root, meta, {k: v for k, v in complete.items() if k != missing})
+            for name, value in [("assets/world.name", b"drift"), ("assets/plant-life.assets", b""),
+                                ("assets/other.shaders", b"extra"), ("lib/arm64-v8a/other.so", b"code")]:
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    self.preview_module(root, meta, {**complete, name: value})
+            with self.assertRaisesRegex(ValueError, "plan or native"):
+                self.preview_module(root, dict(meta, surface="d" * 40), complete)
+            debug = root / "symbols/arm64-v8a/libexact_surface.so"
+            for wrong in (b"host-debug", b"other-code-debug"):
+                debug.write_bytes(wrong)
+                with self.assertRaisesRegex(ValueError, "symbol mismatch"):
+                    self.preview(root, meta)
+            debug.unlink()
+            with self.assertRaisesRegex(ValueError, "symbols"):
+                self.preview(root, meta)
+            with self.assertRaisesRegex(ValueError, "world differs"):
+                self.preview(root, {k: v for k, v in meta.items() if k not in ("surface", "world")})
 
     def test_plan_checks_apple_archive_before_requesting_signing_tools(self):
         root, meta = self.prepared("ios")
@@ -733,12 +790,15 @@ class Products(unittest.TestCase):
         self.assertIn("signing", result["pending"])
         with self.assertRaisesRegex(ValueError, "rehearsal"):
             release.sign_apple(root, meta, self.root, self.root)
-        for path in ("embedded.mobileprovision", "_CodeSignature/CodeResources",
-                     "Frameworks/Unknown.framework/Other", "PlugIns/Extra.appex/Extra"):
+        nested = "nested code.*ios-archive.*externally signed App Store.*ios-payload.*unsigned IPA.*AppDrop"
+        for path, reason in (("embedded.mobileprovision", "unsigned"),
+                             ("_CodeSignature/CodeResources", "unsigned"),
+                             ("Frameworks/Unknown.framework/Other", nested),
+                             ("PlugIns/Extra.appex/Extra", nested)):
             extra = app / path
             extra.parent.mkdir(exist_ok=True, parents=True)
             extra.write_bytes(b"extra")
-            with self.assertRaises(ValueError, msg=path):
+            with self.assertRaisesRegex(ValueError, reason, msg=path):
                 self.preview(root, meta)
             extra.unlink()
         (app / "Info.plist").write_bytes(plist(dict(info, DTPlatformName="iphonesimulator")))

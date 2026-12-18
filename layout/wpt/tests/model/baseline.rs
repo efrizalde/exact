@@ -203,7 +203,11 @@ impl Build<'_, '_, '_> {
             let height = self.fixed_height(block)?;
             let mut line = LeafMetrics::fixed([LayoutUnit::ZERO, height]);
             line.baseline = Some(if axis == 0 {
-                if !style.writing.mode.is_vertical() || !shares_vertical_baseline(container, style)
+                let text = &self.computed[block].style;
+                if !text
+                    .text_orientation
+                    .uses_central_baseline(text.writing.mode)
+                    || !shares_vertical_baseline(container, style)
                 {
                     return None;
                 }

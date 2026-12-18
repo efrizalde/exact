@@ -55,6 +55,48 @@ fn refused(plan: &Plan) -> Vec<String> {
 const COMPUTED: [&str; 2] = ["regions.style-binding.computed", "style-binding.computed"];
 
 #[test]
+fn includes_keeps_border_colour_choices_closed_on_every_side() {
+    use exact_core_link::{emit_appkit, emit_uikit, plan_uses_colour_roles};
+
+    for (derive, guard) in [
+        ("", r#"query.includes("a")"#),
+        (r#"  derive picked = query.includes("a")"#, "picked"),
+    ] {
+        for side in ["top", "right", "bottom", "left"] {
+            let source = format!(
+                r##"component App:
+  state query = "a"
+  action edit(value: string):
+    query = value
+{derive}
+  view:
+    view border-{side}-width=1 border-{side}-style="solid" border-{side}-color=({guard} ? "#1C1B19" : "#E6E1D9")
+"##
+            );
+            let explicit = contract::compile(&source).unwrap();
+            let current = contract::compile(&source.replace("#E6E1D9", "currentcolor")).unwrap();
+            let open = contract::compile(&source.replace(r##""#E6E1D9""##, "query")).unwrap();
+            let case = format!("{side} {guard}");
+            assert!(!plan_uses_colour_roles(&explicit), "{case}");
+            assert!(plan_uses_colour_roles(&current), "{case}");
+            assert!(plan_uses_colour_roles(&open), "{case}");
+            for emit in [emit_uikit, emit_appkit] {
+                let refusal = emit(&current, false, false, true, false);
+                assert!(
+                    refusal.is_err_and(|error| error.contains("paint.border-current-colour")),
+                    "{case} should refuse currentcolor"
+                );
+                let links = emit(&explicit, false, false, true, false).unwrap();
+                assert!(!links.contains("parse_scalar_open"), "{case}");
+                assert_eq!(links.matches("PaintOp::border(").count(), 2, "{case}");
+                let links = emit(&open, false, false, true, false).unwrap();
+                assert!(links.contains("parse_scalar_open_with::<true>"), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
 fn uikit_links_the_press_cue_behind_each_supported_guard_call() {
     for guard in [
         "query.isEmpty()",

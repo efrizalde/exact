@@ -65,7 +65,7 @@ struct MountedRegion {
     position: RegionPosition,
     row_names: core::cell::OnceCell<bool>,
     program: Box<dyn core::any::Any>,
-    reads: Subscriptions,
+    reads: Subscriptions<Value>,
     /// The kept occurrences, when the region is the root's only content, behind the link
     /// that keeps them.
     rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
@@ -75,7 +75,7 @@ struct MountedRegion {
 enum RegionChange {
     Unread(LocalWrites<Value>),
     Whole {
-        reads: Subscriptions,
+        reads: Subscriptions<Value>,
         live: Instances<Value>,
         rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
     },
@@ -574,7 +574,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let input = bound.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
             let (action, mut args, context) = s.invocation(target, kind, bound)?;
             if kind == EventKind::Press && args.len() < s.plan.action(action).params.len as usize {
-                args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0.)));
+                args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0., 0.)));
             } else if input && args.len() + 1 == s.plan.action(action).params.len as usize {
                 if let Some(value) = args.last().filter(|v| v.is_str()) {
                     // A full value alone supplies neither a caret nor an insertion.
@@ -1101,7 +1101,7 @@ struct Image<'a, const DATA: bool> {
     journal: Vec<String>,
     context: Context<Value>,
     state: &'a State,
-    siblings: Option<Box<Siblings>>,
+    siblings: Option<Box<Siblings<Value>>>,
     deriving: u32,
     questions: Option<&'a BTreeMap<usize, exact_core_data::Question>>,
     changes: &'a BTreeMap<usize, Value>,
@@ -1136,7 +1136,7 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
     }
 }
 impl<const DATA: bool> Scope for Image<'_, DATA> {
-    fn siblings(&mut self) -> Option<(&mut Siblings, &mut BTreeSet<usize>)> {
+    fn siblings(&mut self) -> Option<(&mut Siblings<Value>, &mut BTreeSet<usize>)> {
         Some((self.siblings.as_deref_mut()?, &mut self.reads))
     }
     fn note_route_reset(&mut self) {
@@ -1473,7 +1473,7 @@ mod settings_tests;
 mod update_wait_tests;
 
 /// Contract MouseEvent fields in declaration order. A non-pointer press uses zeroes.
-pub fn mouse_record(flags: u8, x: f64, y: f64) -> Value {
+pub fn mouse_record(flags: u8, x: f64, y: f64, detail: f64) -> Value {
     Value::record(vec![
         Value::Bool(flags & 1 != 0),
         Value::Bool(flags & 2 != 0),
@@ -1481,5 +1481,6 @@ pub fn mouse_record(flags: u8, x: f64, y: f64) -> Value {
         Value::Bool(flags & 8 != 0),
         Value::Number(x),
         Value::Number(y),
+        Value::Number(detail),
     ])
 }

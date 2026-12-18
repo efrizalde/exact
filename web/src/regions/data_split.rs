@@ -30,7 +30,7 @@ const SCRIPT_END: &str = "})();</script>";
 /// press gets back the values its fields held when it was pressed, a later one only the edits made
 /// since the press before it, and after the last a field edited since gets what it holds now, each
 /// change delivered as the input it was. Any other field keeps what the presses left in it.
-fn runtime(library: Option<&str>) -> String {
+fn runtime(library: Option<&str>, mouse: bool) -> String {
     format!(
         concat!(
             "{library}const regionLoaded=globalThis.__exactLoaded=new Map(),regionLoads=new Map();",
@@ -55,9 +55,12 @@ fn runtime(library: Option<&str>) -> String {
             "r.removeEventListener('click',door,true);door.held=null;",
             "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();",
             "m.default(regionScript{argument});",
-            "let last;for(const[n,values]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n))n.click();}}",
+            "let last;for(const[n,values{event}]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n){enabled})n.{click};}}",
             "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
         ),
+        event = if mouse { ",e" } else { "" },
+        enabled = if mouse { "&&!n.closest(':disabled')" } else { "" },
+        click = crate::active::events::replay_click(mouse),
         library = library.unwrap_or_default(),
         argument = if library.is_some() { ",regionLibrary" } else { "" },
     )
@@ -96,7 +99,7 @@ pub(crate) fn tab_panel_active_expr(
 /// module, the document's own first. It fetches them all at once. A press on a link navigates
 /// natively; any other press is held for the activation with the values its fields held when
 /// it was pressed, and a failed fetch refuses the presses held until then.
-fn boot(runtime: &str, routes: &[(&str, &str)]) -> String {
+fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     let imports: String = routes
         .iter()
         .map(|(_, path)| format!(",import({})", resource::quote(path)))
@@ -108,12 +111,13 @@ fn boot(runtime: &str, routes: &[(&str, &str)]) -> String {
             "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
             ".catch(e=>{{d.held?.splice(0);console.error(e)}}),",
             "d=e=>{{if(!d.held||e.target.closest('a[href]'))return;",
-            "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values()]);open();}};",
+            "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values(){event}]);open();}};",
             "d.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
             "n=>[n,n.value,n.checked]);",
             "d.held=[];r.addEventListener('click',d,true);open();}}",
             "</script>"
         ),
+        event = if mouse { ",e" } else { "" },
         runtime = resource::quote(runtime),
         names = serde_json::to_string(&names).unwrap(),
         imports = imports,
@@ -269,11 +273,12 @@ pub(crate) fn split(
         templates.insert(*route, chunk(&mut region_files, module));
     }
     let manifest = serde_json::to_string(&templates).unwrap();
+    let mouse = plan.takes_mouse_record();
     let runtime = chunk(
         &mut region_files,
         &format!(
             "const regionPaths={manifest};{}",
-            runtime(library.as_deref())
+            runtime(library.as_deref(), mouse)
         ),
     );
     let integrity: BTreeMap<_, _> = region_files
@@ -315,7 +320,7 @@ pub(crate) fn split(
                 routes.push((name, path));
             }
         }
-        let boot = boot(&runtime, &routes);
+        let boot = boot(&runtime, &routes, mouse);
         map.attach(import_map, &file, range.start);
         html.splice(range, map.markup.bytes().chain(boot.bytes()));
         entries.insert(

@@ -1157,15 +1157,18 @@ fn grid_insets_and_native_tables_are_selected_by_use() {
         "refuse an inset declaration before boot"
     );
 
-    if cfg!(exact_native) {
-        for (markup, bit) in [
-            ("input aria-label=\"Name\" enterkeyhint=\"next\"", 1),
-            ("main viewport-fit=\"cover\"", 2),
-            ("view opacity=0.5", 8),
-            ("scroll height=100 scroll-snap-type=\"x mandatory\"", 64),
-        ] {
-            let plan =
-                contract::compile(&format!("component App\n  view\n    {markup}\n")).unwrap();
+    for (markup, bit) in [
+        ("input aria-label=\"Name\" enterkeyhint=\"next\"", 1),
+        ("main viewport-fit=\"cover\"", 2),
+        ("view opacity=0.5", 8),
+        ("scroll height=100 scroll-snap-type=\"x mandatory\"", 64),
+    ] {
+        let plan = contract::compile(&format!("component App\n  view\n    {markup}\n")).unwrap();
+        assert_eq!(
+            exact_core_plan::native_tables::uses_scroll_snap(&plan),
+            bit == 64
+        );
+        if cfg!(exact_native) {
             assert_eq!(exact_core_plan::native_tables::selection(&plan), bit);
             let generated = exact_core_link::emit(&plan).unwrap();
             assert!(

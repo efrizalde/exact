@@ -237,6 +237,13 @@ fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
         .is_some_and(|id| p.str(exact_plan::StrId(id)) == "none")
 }
 
+/// Additional literal resets that match the UIKit control's own appearance.
+pub fn uikit_inert(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Style
+        && support::UIKIT_NONE.contains(&(node.node_type, b.id))
+        && literal_none(p, b)
+}
+
 pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == crate::vocab::StyleId::OutlineStyle as u16

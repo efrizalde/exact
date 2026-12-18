@@ -176,3 +176,38 @@ fn seeded_field_groups_require_a_capable_presenter() {
         "incompatible Linux application"
     );
 }
+
+#[test]
+fn seeded_text_commands_require_the_command_presenter() {
+    use exact_linux_api::{decode_desktop, describe, encode, Provider};
+    let dir = tempfile::tempdir().unwrap();
+    for command in [
+        r#"selectText("note")"#,
+        r#"setSelectionRange("note", 1, 3, "backward")"#,
+        r#"setRangeText("note", "new")"#,
+        r#"setRangeText("note", "", 1, 3, "end")"#,
+        r#"focus("note")"#,
+    ] {
+        let source = format!(
+            r#"component App:
+  action apply:
+    {command}
+  view:
+    column:
+      input id="note" aria-label="Note" value="a😀b"
+      button "Apply" press=apply
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let app = describe(dir.path(), &plan, false).unwrap();
+        let expected = if command.starts_with("focus") {
+            Provider::Plain
+        } else {
+            Provider::Commands
+        };
+        assert_eq!(app.provider(&plan), expected, "{command}");
+        let bytes = encode(&app, &plan).unwrap();
+        let (app, loaded) = decode_desktop::<false, false>(&bytes).unwrap();
+        assert_eq!(app.provider(&loaded), expected, "{command}");
+    }
+}

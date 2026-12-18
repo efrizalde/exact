@@ -744,3 +744,372 @@ fn seeded_collection_markdown_projects_only_acknowledged_source() {
     assert!(!buffer.can_undo());
     assert!(rx.try_recv().is_err());
 }
+
+#[cfg(feature = "commands")]
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_text_commands_follow_the_live_selection_once() {
+    use native::aim::{bind, mount, run};
+    for field in ["input", "textarea", r#"textarea markup="markdown""#] {
+        let source = format!(
+            r#"component Note:
+  state draft = "a😀b"
+  action update(next: string):
+    draft = next
+  action apply:
+    focus("note")
+    setSelectionRange("note", 1, 3, "backward")
+    focus("note")
+    setRangeText("note", "é")
+    setRangeText("note", "x")
+    setRangeText("note", "x", 1, 2, "select")
+    setRangeText("missing", "no")
+  view:
+    column:
+      button "Apply" testId="apply" press=apply
+      {field} id="note" aria-label="Note" value=draft input=update height=80
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut host: Host =
+            Host::boot_product(plan, "/", (), (), (320, 240), api::desktop_links()).unwrap();
+        host.take_native_aim();
+        let press = target(&host, "apply");
+        let frames = replies(
+            host,
+            [
+                Action::Presented(1),
+                Action::Press(press),
+                Action::Presented(2),
+                Action::Press(press),
+                Action::Presented(3),
+                Action::End,
+            ],
+        );
+        let mut commands = frames.into_iter().filter(|f| !f.aim.is_empty());
+        let mut first = commands.next().expect("command-only frame");
+        let mut second = commands.next().expect("repeated action");
+        assert!(commands.next().is_none());
+        assert_eq!(first.aim.len(), 6);
+        let c = first
+            .controls
+            .iter()
+            .find(|c| c.kind == Kind::Field)
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let serial = Rc::new(Cell::new(0));
+        let mut native = Native::create(
+            c,
+            tx.clone(),
+            serial.clone(),
+            &Default::default(),
+            #[cfg(feature = "providers")]
+            &views::Registry::default(),
+        )
+        .unwrap();
+        native.apply(c, 0, &mut Default::default());
+        let window = Window::new();
+        window.set_child(Some(&native.widget));
+        let editors = native::Editors::watch(&window, tx);
+        editors.register(&native);
+        window.present();
+        wait_for_editor_frame(&window);
+        let body = native::editor(&native.widget);
+        let line = native
+            .widget
+            .downcast_ref::<Entry>()
+            .and_then(|e| e.delegate())
+            .and_downcast::<gtk4::Text>();
+        let selection = || {
+            if let Some(line) = &line {
+                (line.selection_bound(), line.position())
+            } else {
+                let b = body.as_ref().unwrap().buffer();
+                (
+                    b.iter_at_mark(&b.selection_bound()).offset(),
+                    b.cursor_position(),
+                )
+            }
+        };
+        let field_target = c.target;
+        let widgets = HashMap::from([(c.target, native)]);
+        let requests = |frame: &mut Frame| {
+            mount(
+                &widgets,
+                &editors,
+                bind(std::mem::take(&mut frame.aim), &frame.controls, false),
+                frame.edit,
+            )
+        };
+        use crate::host::Aimed;
+        use exact_core_engine::EditorCommand;
+        let select = || Aimed::Edit(EditorCommand::Select);
+        let requested = || vec![(field_target.node, select())];
+        assert!(bind(requested(), &first.controls, true).is_empty());
+        for stale in [
+            Target {
+                visit: field_target.visit + 1,
+                ..field_target
+            },
+            Target {
+                generation: field_target.generation + 1,
+                ..field_target
+            },
+        ] {
+            assert!(mount(&widgets, &editors, vec![(stale, select())], 0).is_empty());
+        }
+        let mut batch = requests(&mut first);
+        let overdue = requests(&mut second);
+        let rest = batch.split_off(3);
+        run(batch);
+        assert_eq!(selection(), (2, 1), "{field}");
+        assert_eq!(serial.get(), 0);
+        let editor: Widget = match &line {
+            Some(text) => text.clone().upcast(),
+            None => body.as_ref().unwrap().clone().upcast(),
+        };
+        let rejected = |command| {
+            run(mount(
+                &widgets,
+                &editors,
+                vec![(field_target, Aimed::Edit(command))],
+                0,
+            ));
+            assert_eq!(selection(), (2, 1));
+            assert_eq!(serial.get(), 0);
+        };
+        rejected(EditorCommand::Range {
+            offsets: [2, 3],
+            backward: false,
+        });
+        editor.emit_by_name::<()>("preedit-changed", &[&"木"]);
+        rejected(EditorCommand::Select);
+        editor.emit_by_name::<()>("preedit-changed", &[&""]);
+        rejected(EditorCommand::Select);
+        settle_composition();
+        run(rest);
+        wait_for_editor_frame(&window);
+        assert_eq!(selection(), (1, 2));
+        assert_eq!(serial.get(), 2);
+        assert!(editor.is_focus(), "after command batch on {field}");
+        run(overdue);
+        assert!(editor.is_focus(), "after repeated focus on {field}");
+        assert_eq!(selection(), (1, 2));
+        let edits = || {
+            rx.try_iter()
+                .filter_map(|a| match a {
+                    Action::Edit(t, n, value) => {
+                        assert_eq!(t, field_target);
+                        Some((n, value))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(edits(), [(1, "aéb".into()), (2, "axb".into())]);
+
+        use gtk4::gdk::{Key, ModifierType as M};
+        let history = |key: Key, mods: M, expected: &str| {
+            let keys = editor
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .filter_map(|c| c.downcast::<gtk4::EventControllerKey>().ok())
+                .find(|k| {
+                    k.propagation_phase() == gtk4::PropagationPhase::Capture
+                        && k.im_context().is_none()
+                })
+                .expect("history controller");
+            keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &(mods | M::CONTROL_MASK)]);
+            wait_for_editor_frame(&window);
+            if let Some(text) = &line {
+                assert_eq!(text.text(), expected);
+            } else {
+                let b = body.as_ref().unwrap().buffer();
+                let (a, z) = b.bounds();
+                assert_eq!(b.text(&a, &z, true), expected);
+            }
+        };
+        let undo = |expected| history(Key::z, M::empty(), expected);
+        undo("aéb");
+        undo("a😀b");
+        if line.is_some() {
+            let (a, z) = selection();
+            assert_eq!((a.min(z), a.max(z)), (1, 2));
+        }
+        assert_eq!(edits(), [(3, "aéb".into()), (4, "a😀b".into())]);
+        history(Key::z, M::SHIFT_MASK, "aéb");
+        history(Key::y, M::empty(), "axb");
+        assert_eq!(edits(), [(5, "aéb".into()), (6, "axb".into())]);
+
+        let mut widgets = widgets;
+        let native = widgets.get_mut(&field_target).unwrap();
+        let mut control = first
+            .controls
+            .into_iter()
+            .find(|c| c.kind == Kind::Field)
+            .unwrap();
+        control.title = "axb".into();
+        native.apply(&control, serial.get(), &mut Default::default());
+        undo("aéb");
+        assert_eq!(edits(), [(7, "aéb".into())]);
+        if let Some(text) = &line {
+            text.select_region(2, 1);
+        }
+        control.title = "fresh".into();
+        native.apply(&control, serial.get(), &mut Default::default());
+        undo("fresh");
+        history(Key::y, M::empty(), "fresh");
+        if let Some(text) = &line {
+            use exact_core_engine::{ReplacementSelection, TextReplacement};
+            let replace = |value: &str, range| {
+                let command = EditorCommand::Replace(Box::new(TextReplacement {
+                    text: value.into(),
+                    range: Some(range),
+                    selection: ReplacementSelection::End,
+                }));
+                run(mount(
+                    &widgets,
+                    &editors,
+                    vec![(field_target, Aimed::Edit(command))],
+                    serial.get(),
+                ));
+            };
+            text.set_max_length(6);
+            text.set_overwrite_mode(true);
+            replace("xy", [1, 1]);
+            assert_eq!(text.text(), "fresh");
+            assert!(edits().is_empty());
+            replace("é", [1, 1]);
+            assert!(text.is_overwrite_mode());
+            assert_eq!(text.text(), "féresh");
+            replace("", [3, 5]);
+            assert_eq!(text.text(), "férh");
+            assert_eq!(edits(), [(8, "féresh".into()), (9, "férh".into())]);
+            undo("féresh");
+            undo("fresh");
+            assert_eq!(edits(), [(10, "féresh".into()), (11, "fresh".into())]);
+            text.set_visibility(false);
+            replace("a", [2, 3]);
+            assert_eq!(edits(), [(12, "frash".into())]);
+            text.set_visibility(true);
+            undo("frash");
+        }
+        assert!(edits().is_empty());
+        window.close();
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_textarea_hint_stays_out_of_the_document() {
+    use gtk4::cairo::{Context, Format, ImageSurface};
+    let plan = contract::compile(
+        r##"component Draft:
+  state note = ""
+  action edit(next: string):
+    note = next
+  view:
+    column:
+      textarea value=note input=edit aria-label="Body" placeholder="Start here" height=88:
+        ::placeholder:
+          color="#ff0000"
+"##,
+    )
+    .unwrap();
+    let host: Host = Host::boot(plan, "/", (), (), (260, 160)).unwrap();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0].controls.iter_mut().find(|c| c.multiline).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (mut native, widget) = mounted_field(c, tx);
+    let view = widget.downcast::<gtk4::TextView>().unwrap();
+    let buffer = view.buffer();
+    let window = Window::builder().child(&native.widget).build();
+    window.present();
+    view.grab_focus();
+    let hint = || {
+        wait_for_editor_frame(&window);
+        let (w, h) = (view.width(), view.height());
+        let frame = gtk4::Snapshot::new();
+        gtk4::WidgetPaintable::new(Some(&view)).snapshot(&frame, w.into(), h.into());
+        let image = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+        frame
+            .to_node()
+            .unwrap()
+            .draw(&Context::new(&image).unwrap());
+        let mut ink = [false; 2];
+        image
+            .with_data(|pixels| {
+                for pixel in pixels.chunks_exact(4) {
+                    let [_, r, g, b] = u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
+                    ink[0] |= r > 165 && g < 100 && b < 100;
+                    ink[1] |= g > 165 && r < 100 && b < 100;
+                }
+            })
+            .unwrap();
+        ink
+    };
+    let accessible =
+        || gtk4::test_accessible_has_property(&view, gtk4::AccessibleProperty::Placeholder);
+    assert_eq!(
+        hint(),
+        [true, false],
+        "show the hint on a focused empty field"
+    );
+    assert!(accessible());
+    assert_eq!(buffer.char_count(), 0);
+    assert!(!buffer.can_undo());
+    let extent = || {
+        (
+            view.width(),
+            view.height(),
+            view.vadjustment().unwrap().upper(),
+        )
+    };
+    let empty = extent();
+    view.emit_by_name::<()>("preedit-changed", &[&"字"]);
+    assert_eq!(hint(), [false, false]);
+    view.emit_by_name::<()>("preedit-changed", &[&""]);
+    settle_composition();
+    assert_eq!(hint(), [true, false]);
+    let prefs = c.meta.preferences.as_mut().unwrap();
+    prefs.placeholder_colour = Some([0xff0000ff, 0x00ff00ff]);
+    prefs.read_only = true;
+    c.palette.dark = true;
+    native.apply(c, 0, &mut Default::default());
+    assert!(!view.is_editable());
+    assert_eq!(hint(), [false, true], "the same hint follows the palette");
+    c.meta.preferences.as_mut().unwrap().read_only = false;
+    c.meta.placeholder = Some("Another line\n".repeat(40));
+    native.apply(c, 0, &mut Default::default());
+    assert_eq!(hint(), [false, true]);
+    assert_eq!(extent(), empty);
+    assert!(rx.try_iter().all(|a| !matches!(a, Action::Edit(..))));
+    buffer.begin_user_action();
+    buffer.insert_at_cursor("draft");
+    buffer.end_user_action();
+    native.apply(c, 0, &mut Default::default());
+    assert_eq!(
+        hint(),
+        [false, false],
+        "use live text before the acknowledgment"
+    );
+    assert!(accessible());
+    buffer.undo();
+    assert_eq!(hint(), [false, true]);
+    c.meta.placeholder = None;
+    native.apply(c, 2, &mut Default::default());
+    assert_eq!(hint(), [false, false]);
+    assert!(!accessible());
+    assert_eq!(extent(), empty);
+    assert!(buffer.can_redo());
+    let edits: Vec<_> = rx
+        .try_iter()
+        .filter_map(|a| match a {
+            Action::Edit(_, _, text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edits, ["draft", ""]);
+    window.close();
+}

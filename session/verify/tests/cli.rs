@@ -177,6 +177,60 @@ fn set_save_guard(app: &Path, guard: &str) {
     std::fs::write(path, source.replace(SAVE_GUARD, guard)).unwrap();
 }
 
+#[test]
+fn seeded_fetch_counts_survive_batch_checks_edits_and_reload() {
+    let app = Copy::of("../../apps/notes", "fetch-counts");
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "the batch and the count are independent":
+  at "/notes/1"
+  before data
+  expect fetch "https://notes.example/notes" times == 2
+  expect fetch "https://notes.example/notes/1" method PATCH times == 0
+  type "title" "Revised"
+  tap "save"
+  expect fetch "https://notes.example/notes/1" method PATCH times == 1
+  expect request PATCH "https://notes.example/notes/1" {"id":"1","title":"Revised"}
+  expect fetch "https://notes.example/notes/1" times == 2
+  expect no requests
+test "count releases across fixture changes":
+  at "/notes/1"
+  answer fetch "https://notes.example/notes" with 200 []
+  fail fetch "https://notes.example/notes/1" times 1
+  expect fetch "https://notes.example/notes" method GET times == 2
+  pass fetch "https://notes.example/notes"
+  reload
+  back
+  expect fetch "https://notes.example/notes" method GET times == 4
+  expect fetch "https://notes.example/notes/1" times == 2
+test "a later edit cannot hide a save":
+  at "/notes/1"
+  before data
+  type "title" "Revised"
+  tap "save"
+  type "title" "Another edit"
+  expect no requests
+  expect fetch "https://notes.example/notes/1" method PATCH times == 0
+"#,
+    )
+    .unwrap();
+    let tested = run_any(&app.0, &["test"]);
+    let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["failures"], serde_json::json!([]));
+    assert_eq!(rows[1]["failures"], serde_json::json!([]));
+    assert_eq!(rows[1]["injected"].as_array().unwrap().len(), 2);
+    let mismatch = r#"fetch "https://notes.example/notes/1" method PATCH expected 0, got 1"#;
+    assert_eq!(rows[2]["failures"], serde_json::json!([mismatch]));
+    let verified = run(&app.0, &["verify"]);
+    let props = &verified["result"]["properties"];
+    assert_eq!(props[0]["verdict"], "held", "{props}");
+    assert_eq!(props[1]["verdict"], "held", "{props}");
+    assert_eq!(props[2]["verdict"], "false", "{props}");
+    assert_eq!(props[2]["detail"], mismatch);
+    assert_eq!(props[2]["counterexample"]["inputs"], rows[2]["inputs"]);
+}
+
 /// An unconditional save releases a PATCH even though the field still looks empty.
 #[test]
 fn seeded_notes_save_reports_the_wire_body_and_replays_the_two_inputs() {

@@ -99,6 +99,8 @@ pub struct Sites {
     pub binding_spans: Option<BindingSpans>,
     /// Names of root tool declarations, in plan order, for host admission.
     pub tool_names: Box<[Span]>,
+    /// First read of the click count, for hosts that cannot supply it.
+    pub mouse_detail: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
     pub translations: Option<std::collections::BTreeSet<Span>>,
     /// Authored commands and sends keyed by action and instruction offset.
@@ -381,6 +383,7 @@ impl Sites {
             } else {
                 Box::default()
             },
+            mouse_detail: None,
             translations: (capture == CaptureSites::Admission).then(Default::default),
             commands: matches!(
                 capture,

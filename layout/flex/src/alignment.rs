@@ -12,7 +12,8 @@ impl Item {
     pub fn cross_baseline(&self, c: &Container, lines: Baselines, size: U) -> (U, bool) {
         let axis = 1 - c.main;
         let last = self.align == AlignItems::LastBaseline;
-        let (offset, end) = lines.in_axis(c.writing, axis, self.mode, size, last);
+        let (offset, end) =
+            lines.in_axis(c.writing, c.text_orientation, axis, self.mode, size, last);
         (
             if c.flex_reverse[axis] {
                 size - offset

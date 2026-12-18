@@ -150,14 +150,31 @@ fn seeded_window_needs_a_back_button_only_for_routes_or_dialogs() {
 #[test]
 fn seeded_large_package_prepares_the_display_on_the_caller() {
     let caller = std::thread::current().id();
-    let little = Package(vec![0; (1 << 20) - 1]);
-    let id = little
+    let serial = |bytes| {
+        let id = Package(bytes)
+            .prepare(
+                |_| Ok(std::thread::current().id()),
+                || panic!("eager display"),
+            )
+            .unwrap();
+        assert_eq!(id, caller);
+    };
+    serial(vec![0; (1 << 20) - 1]);
+    let mut pictures = vec![0; 128 * 1024];
+    pictures[64..72].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    serial(pictures.clone());
+    pictures[65536..65544].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    serial(pictures[1..].to_vec());
+    let id = Package(pictures)
         .prepare(
             |_| Ok(std::thread::current().id()),
-            || panic!("eager display"),
+            || {
+                assert_eq!(std::thread::current().id(), caller);
+                Ok(())
+            },
         )
         .unwrap();
-    assert_eq!(id, caller);
+    assert_ne!(id, caller);
 
     // Neither step may finish before both have started.
     let limit = std::time::Duration::from_secs(5);

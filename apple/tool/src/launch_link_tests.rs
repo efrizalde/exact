@@ -63,6 +63,62 @@ fn wrong_manifest_value_refuses_before_compilation() {
 }
 
 #[test]
+fn seeded_widgets_stop_standalone_ios_builds_before_prebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    fs::write(
+        &source,
+        r#"component App:
+  view:
+    text "Ready"
+
+type SummaryProps = { note: string }
+component Summary:
+  props:
+    note: string
+  view:
+    text note
+"#,
+    )
+    .unwrap();
+    let write_widgets = |widgets: serde_json::Value| {
+        let app =
+            json!({"app": {"id": "org.example.sample", "name": "Sample"}, "widgets": widgets});
+        fs::write(dir.path().join("app.json"), app.to_string()).unwrap();
+    };
+    let options = Options::release(true);
+    let prepare =
+        || build_preparing(options, &source, |_| Err("reached prebuild".into())).unwrap_err();
+    write_widgets(json!([]));
+    assert_eq!(prepare().to_string(), "reached prebuild");
+
+    let mut widget = json!({
+        "kind": "sample", "families": ["systemSmall"], "component": "Summary",
+        "props": "SummaryProps", "refresh": "refreshSummary", "preview": {"note": "Sample"}
+    });
+    write_widgets(json!([widget]));
+    let refusal = prepare();
+    assert_eq!(refusal.class(), exact_diag::Class::Finding, "{refusal}");
+    let message = refusal.to_string();
+    assert!(message.contains("WidgetKit extension"), "{message}");
+    assert!(
+        message.contains("Remove `widgets` from app.json"),
+        "{message}"
+    );
+    let core = build_app_core_from(options, "sample", &source).unwrap_err();
+    assert_eq!(core.to_string(), message);
+
+    widget.as_object_mut().unwrap().remove("refresh");
+    write_widgets(json!([widget]));
+    let invalid = build_app_core_from(options, "sample", &source).unwrap_err();
+    assert_eq!(invalid.class(), exact_diag::Class::Finding, "{invalid}");
+    assert!(
+        invalid.to_string().contains("/widgets/0/refresh"),
+        "{invalid}"
+    );
+}
+
+#[test]
 fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
     // Missing or empty worlds map succeeds with empty map.
     assert!(worlds(&json!({})).unwrap().is_empty());

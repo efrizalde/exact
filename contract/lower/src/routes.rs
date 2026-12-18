@@ -1,6 +1,7 @@
 //! @ref LLP 1038 D2/D3 — the table and launch slot; generated paths use the standard URL encoders.
 
 use super::*;
+pub(crate) use contract_syntax::inline::routes::is_stack_list;
 
 /// Metadata from a declarative `routes` block used to synthesize `NavigationKey`,
 /// `NavigationBack`, and `NavigationScroll` when not authored explicitly (LLP 1212 D2/D3).
@@ -13,7 +14,7 @@ pub(crate) struct DeclaredRoutesMeta {
 
 impl DeclaredRoutesMeta {
     pub(crate) fn from_file(file: &File) -> Option<Self> {
-        let routes = file.routes.as_ref()?;
+        let routes = contract_syntax::inline::routes::declared_router(file)?;
         let back_field = routes
             .fields
             .iter()
@@ -35,16 +36,6 @@ impl DeclaredRoutesMeta {
                     .map(|f| (r.name.clone(), f.value.clone()))
             })
             .collect();
-        let declarative = back_field.is_some()
-            || !scrolls.is_empty()
-            || routes.fields.iter().any(|f| f.name == "shell")
-            || routes
-                .rows
-                .iter()
-                .any(|r| r.component.is_some() || r.presentation.is_some());
-        if !declarative {
-            return None;
-        }
         Some(Self {
             slot: routes.slot.clone(),
             back: back_field.unwrap_or_default(),
@@ -152,16 +143,6 @@ pub(crate) fn entry_id_expr(entry_var: &str, span: Span) -> Expr {
         ))],
         span,
     )
-}
-
-pub(crate) fn is_stack_list(list: &Expr, slot: &str) -> bool {
-    match list {
-        Expr::Call(f, args, _) => {
-            f == "stack" && matches!(args.as_slice(), [Expr::Ident(name, _)] if name == slot)
-        }
-        Expr::Member(_, field, _) => field == "stack",
-        _ => false,
-    }
 }
 
 pub(crate) fn route_arm_match(cond: &Expr) -> Option<String> {

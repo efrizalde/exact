@@ -840,6 +840,12 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
             "list stopped above the home indicator",
         ),
         (
+            "fractional_bottom",
+            "abs(rect.maxY - safeBottom) <= bottom.ulp",
+            "rect.maxY == safeBottom",
+            "fractional safe bottom interrupted the title transition",
+        ),
+        (
             "bottom_gap",
             "? bottom : rect.maxY",
             "? bottom : bottom",
@@ -1097,8 +1103,11 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let bin = tmp.path().join("detail_search");
     let header = root.join("apple/swift/HeaderSearch.swift");
     let navigation = fs::read_to_string(root.join("apple/swift/Navigation.swift")).unwrap();
-    let start = navigation.find("  func barsMoving()").unwrap();
-    let end = start + navigation[start..].find("\n  }").unwrap() + 4;
+    let start = navigation
+        .find("  private func isInteractiveTransition(")
+        .unwrap();
+    let bars = navigation.find("  func barsMoving(").unwrap();
+    let end = bars + navigation[bars..].find("\n  }").unwrap() + 4;
     let text = format!(
         "{}\nextension SessionView {{\n{}\n}}\n@inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool {{ false }}\n",
         fs::read_to_string(&source).unwrap(),

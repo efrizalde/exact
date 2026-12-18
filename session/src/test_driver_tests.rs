@@ -1,6 +1,21 @@
 use super::*;
 use crate::api::Range;
 use exact_engine_api::{FailureKind, Reply};
+use std::path::PathBuf;
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn fresh() -> std::io::Result<Self> {
+        tempfile::tempdir().map(|d| Self(d.keep()))
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[path = "test_driver_tests/clock_budget_tests.rs"]
 mod clock_budget_tests;
@@ -367,7 +382,7 @@ test "ordinary release"
     let suite = crate::startup::SuitePlan::new(true, None);
     for (index, test) in tests.iter().enumerate() {
         run_case(
-            &dir.0,
+            (&dir.0, &dir.0),
             crate::built_carrier(),
             test,
             CompileMode::Development,
@@ -1196,13 +1211,17 @@ test "second"
             .unwrap()
             .bytes)
     }
+    let build = crate::cli::AppBuilder {
+        typescript: build,
+        rust: |_, _| Ok(None),
+    };
     let suite = crate::startup::SuitePlan::new(true, Some(build));
     let mode = CompileMode::Authored;
     let tests = parse(&dir.0, source, mode).unwrap();
     assert_eq!(tests.len(), 2);
     for (index, test) in tests.iter().enumerate() {
         run_case(
-            &dir.0,
+            (&dir.0, &dir.0),
             crate::built_carrier(),
             test,
             mode,

@@ -1,5 +1,5 @@
 //! The corpus (LLP 1004 D6): accepted plans round-trip and keep their observed
-//! behavior; each rejected fixture is refused with exactly its diagnostic id.
+//! behavior. The reject fixtures are checked in `rejects.rs`.
 
 use crate::exact_runner::{DataError, DataSource, Event, Kernel, Runner};
 use exact_kernel_style::{Dimension, Display, FlexDirection, NodeType, PropId, TextAlign};
@@ -200,35 +200,6 @@ fn corpus(name: &str) -> String {
         .join("../corpus")
         .join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-#[test]
-fn reject_fixtures_are_refused_by_exactly_their_id() {
-    let text = corpus("rejects.txt");
-    let mut checked = 0;
-    for case in text.split("\n---\n") {
-        let case = case.trim();
-        let Some(rest) = case.strip_prefix("== ") else {
-            continue;
-        };
-        let (id, src) = rest.split_once('\n').unwrap();
-        let src: String = src
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        match contract::compile(&src) {
-            Err(e) => assert_eq!(e.id, id, "fixture `{id}` was refused as `{}`: {e}", e.id),
-            Ok(plan) if id.starts_with("bake-") => {
-                let error = contract::bake(plan, Schedule).unwrap_err();
-                assert!(error.to_string().starts_with(&format!("[{id}]")), "{error}");
-            }
-            Ok(_) => panic!("fixture `{id}` compiled"),
-        }
-        checked += 1;
-    }
-    assert!(checked >= 26, "{checked} reject fixtures");
 }
 
 #[test]
@@ -453,7 +424,7 @@ fn dynamic_invalid_integer_props_are_unset_and_journaled_at_boot() {
 
 /// The same miniature data source the runner's hand-built test uses.
 #[derive(Default)]
-struct Schedule;
+pub(super) struct Schedule;
 
 fn station(id: &str, name: &str) -> Value {
     Value::record(vec![Value::str(id), Value::str(name)])

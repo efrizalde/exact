@@ -117,9 +117,9 @@ For a moving camera or irregular terrain, try `Solids::cull()` before `renderer.
 
 For a fixed camera and a regular row, you can select the visible instances yourself. This viaduct has 129 piers over a kilometre. The portrait view below needs nine. Keep the total for the HUD in `present.global` and choose which piers to draw in `Game::view`. The session calls it when a view attaches or changes size, even while paused. Key each pier by its permanent position in the row so it keeps its identity as neighbours enter and leave.
 
-The camera looks down −Z with a 90° vertical field of view. At depth `d` the picture extends `d × width / height` metres to either side. Use the far face of the pier and add its half-width so a corner can enter before the centre. Dividing by the spacing gives the last index on either side without scanning the row.
+The camera looks down −Z with a 90° vertical field of view. At depth `d` the picture extends `d × width / height` metres to either side. Use the far face of the pier and add its half-width so a corner can enter before the centre. Dividing by the spacing gives the number of piers on either side of the centre pier without scanning the row.
 
-The native test in `main` builds frames without a GPU. It checks that a pier crosses each edge of the picture at all three sizes.
+The native test in `main` builds frames without a GPU. It checks that a pier crosses each edge of the picture at all three sizes. Then it checks a second camera aimed at pier 12. Both cameras need nine piers in portrait, but they need different piers.
 
 ```rust
 use exact_game_3d::{Fill, Material, MaterialId, Shape, ShapeId, Solid, Solids, Sun};
@@ -140,8 +140,8 @@ struct Args {
     paused: bool,
 }
 
-struct Viaduct;
-impl Game for Viaduct {
+struct Viaduct<const CENTRE: i32, const ALL: bool>;
+impl<const CENTRE: i32, const ALL: bool> Game for Viaduct<CENTRE, ALL> {
     type Args = Args;
     fn registration() -> Registration {
         Registration::new()
@@ -165,12 +165,22 @@ impl Game for Viaduct {
 
     fn view(_: &Read, view: &mut ViewTick) {
         let lens = Lens::perspective(std::f32::consts::FRAC_PI_2, 0.1);
-        view.camera(Camera::new(Pose::IDENTITY, lens));
+        let eye = Pose {
+            translation: Vec3::X * (CENTRE as f32 * SPACING),
+            ..Pose::IDENTITY
+        };
+        view.camera(Camera::new(eye, lens));
         let [width, height] = view.size_pixels();
         let aspect = width as f32 / height as f32;
         let span = (DEPTH + HALF_DEPTH) * aspect + HALF_WIDTH;
-        let last = ((span / SPACING) as i32).min(PIERS / 2);
-        for i in -last..=last {
+        let radius = (span / SPACING) as i32;
+        let end = PIERS / 2;
+        let piers = if ALL {
+            -end..=end
+        } else {
+            (CENTRE - radius).max(-end)..=(CENTRE + radius).min(end)
+        };
+        for i in piers {
             let pose = Pose {
                 translation: Vec3::new(i as f32 * SPACING, 0.0, -DEPTH),
                 ..Pose::IDENTITY
@@ -197,10 +207,10 @@ fn check(session: &mut Session, id: ViewId, count: usize) {
     session.frame(id, 1.0).unwrap();
 }
 
-fn main() {
-    let (main, side) = (ViewId(0), ViewId(1));
-    let start =
-        Start::<Viaduct>::new(Identity::default(), Args { paused: true }).producers(|renderer| {
+fn session<const CENTRE: i32, const ALL: bool>() -> Session {
+    let start = Start::<Viaduct<CENTRE, ALL>>::new(Identity::default(), Args { paused: true });
+    start
+        .producers(|renderer| {
             let mut solids = Solids::new();
             let pier = Shape::cuboid(Vec3::new(HALF_WIDTH, 5.0, HALF_DEPTH));
             assert_eq!(solids.shape(pier), ShapeId(0));
@@ -210,8 +220,39 @@ fn main() {
             renderer.add(Post::builtins().lit());
             renderer.light(ViewId(0));
             renderer.light(ViewId(1));
-        });
-    let mut session = start.session(None).unwrap();
+        })
+        .session(None)
+        .unwrap()
+}
+
+fn check_second_camera(size: [f32; 2]) {
+    let id = ViewId(0);
+    let mut all = session::<12, true>();
+    let mut selected = session::<12, false>();
+    all.attach(id, size, 1.0).unwrap();
+    selected.attach(id, size, 1.0).unwrap();
+    assert_eq!(all.hash().unwrap(), selected.hash().unwrap());
+    let reference = all.report(id, 1.0).unwrap();
+    let actual = selected.report(id, 1.0).unwrap();
+    assert!(reference.rejected.is_empty() && actual.rejected.is_empty());
+    assert_eq!(reference.seen.len(), PIERS as usize);
+    let owners: std::collections::BTreeSet<_> = actual.seen.iter().map(|p| &p.owner).collect();
+    assert_eq!(owners.len(), 9);
+    let [width, height] = reference.pixels.map(|n| n as f32);
+    let mut overlaps = 0;
+    for pier in reference.seen {
+        let [left, top, right, bottom] = pier.placed.rect;
+        if right > 0.0 && left < width && bottom > 0.0 && top < height {
+            overlaps += 1;
+            assert!(owners.contains(&pier.owner), "missing {:?} at {:?}", pier.owner, pier.placed.rect);
+        }
+    }
+    assert_eq!(overlaps, owners.len(), "piers in the reference picture");
+}
+
+fn main() {
+    let (main, side) = (ViewId(0), ViewId(1));
+    let mut session = session::<0, false>();
     assert!(session.sim().unwrap().is_paused());
     let save = session.save().unwrap();
     let hash = session.hash().unwrap();
@@ -244,6 +285,7 @@ fn main() {
     session
         .take_publications(&mut hud, &mut |_| panic!("HUD changed"))
         .unwrap();
+    check_second_camera(portrait);
 }
 ```
 
@@ -260,6 +302,14 @@ To check a native game, save these lines as `resize.script` in its directory.
 Run `cargo run -- --held --ticks 0 --input resize.script --screenshot resized.png`. The explicit draw renders the portrait view offscreen. The final draw captures the panorama at the same tick. Compare it with a fresh draw from `cargo run -- --held --ticks 0 --size 3200x720 --screenshot wide.png`.
 
 If you select chunks yourself, include geometry needed during interpolation and any offscreen shadow casters or reflections. Each view owns a separate set of these records. Keep shared scenery in `present` when all views need it.
+
+### Find scenery missing from a second camera
+
+If a game drops a pier before submitting it, the renderer has nothing to report for that pier. In a test, compare two reports at the same tick, phase, lens and camera pose. Turn off the game's early selection for the reference. For each pier whose projected bounds overlap the picture, check that its owner appears in the selected view. The bounds identify candidates even if another object covers them.
+
+Check that nine piers overlap this portrait shot. If the camera points past the bridge, the test could otherwise pass without checking a single owner.
+
+Try selecting `-radius..=radius` for both cameras. The count still passes, but the second camera loses piers 8 through 16. Choose the [review camera](../fixtures/storm/README.md) before selecting scenery. The gameplay camera can still control aiming.
 
 ## Lower the world resolution and keep the HUD sharp
 
@@ -472,6 +522,52 @@ EXACT_MODEL_CORPUS=/path/to/assets cargo test --locked --manifest-path game/Carg
 ```
 
 `CORPUS_PACKING` counts each distinct baked model once and reports raw and packed bytes before compression. The test checks every restored record against its bake after timing the import. Pictures and the archive index are outside both totals.
+
+## Catch a character walking in place
+
+A walker can take a step to avoid a neighbour and step back on the next tick. Both steps advance the walk cycle, but the walker ends up where they started. Test how far the character gets along the route while the legs are moving.
+
+On a straight stretch of the route, record the starting position and the direction of the lane. Each tick, pair the position after collision handling with the distance used to advance the walk cycle. In [the run example](#layer-a-gesture-over-a-run) this distance is `metres_per_tick`. Sum the increments because the clip position wraps at the end of a stride.
+
+```rust
+use exact_game_core::math::Vec3;
+
+fn stalled(start: Vec3, lane: Vec3, steps: impl IntoIterator<Item = (Vec3, f32)>) -> bool {
+    assert!(lane.length_squared() > 0.0, "choose a direction along the route");
+    let mut end = start;
+    let mut walked = 0.0;
+    for (at, metres) in steps {
+        end = at;
+        walked += metres;
+    }
+    let progress = (end - start).dot(lane.normalize_or_zero());
+    walked >= 0.5 && progress < walked * 0.25
+}
+
+let start = Vec3::ZERO;
+let lane = Vec3::X * 5.0;
+let blocked = (1..=60).map(|i| (Vec3::Z * ((i % 2) as f32 * 0.02), 0.02));
+assert!(stalled(start, lane, blocked));
+assert!(stalled(start, lane, [(Vec3::Z, 1.0)]));
+assert!(stalled(start, lane, [(-Vec3::X, 1.0)]));
+assert!(!stalled(start, lane, [(Vec3::Z * 0.1, 0.1)]));
+let clear = (1..=60).map(|i| (Vec3::X * (i as f32 * 0.02), 0.02));
+assert!(!stalled(start, lane, clear));
+assert!(!stalled(start, lane, [(start, 0.0); 60]));
+
+let turn = start + lane;
+let detour = |forward: f32| {
+    let side = 0.5 - forward;
+    let at = turn + Vec3::Z * side;
+    [(at, side), (at - Vec3::X * forward, forward)]
+};
+assert!(stalled(turn, -lane, detour(0.1)));
+assert!(!stalled(turn, -lane, detour(0.125)));
+```
+
+Check one second at a time (60 ticks here). This example flags a stall when the walker covers at least half a metre but advances less than a quarter of that distance along the lane. Choose the limits for your route. On failure, log the character, tick and both distances.
+
+Reset the check at each planned turn so a return trip cannot cancel the outward walk. Both detours on the way back cover half a metre. The first advances only 10 cm along the lane. The second advances 12.5 cm and passes.
 
 ## Layer a gesture over a run
 
@@ -689,6 +785,34 @@ Wind uses the instance origin’s X and Z for phase. Bend grows with positive lo
 
 To iterate visually without opening a window, run `cargo run -- --held --ticks 60 --screenshot frame.png` and inspect the rendered PNG directly.
 
+## See which surfaces a post effect reaches
+
+A wet paving effect can paint a bright stripe across a wall that passes
+through the same height as the ground. To see which pixels the effect
+selects, temporarily use its blend weight to tint the scene magenta.
+Capture the same tick and camera angle with each mask.
+
+For example, take a custom `Effect` that reads depth and computes each
+pixel's world position, as in the [aerial effect](../post/src/aerial.wgsl).
+This example uses Y up and paving within 5 cm of zero. The cross product
+of changes in position across neighbouring pixels estimates the surface
+normal. Compute it before branching on depth so all neighbours take part.
+Keep `world` finite even for sky pixels, then exclude them from the mask.
+
+```wgsl
+let face = cross(dpdx(world), dpdy(world));
+let flatness = abs(face.y) / max(length(face), 1e-8);
+let band = select(0.0, 1.0, depth.x > 0.0 && abs(world.y) < 0.05);
+let wet = band * smoothstep(0.6, 0.9, flatness);
+let tint = vec3f(colour.a, 0.0, colour.a);
+return vec4f(mix(colour.rgb * 0.25, tint, wet), colour.a);
+```
+
+Try `band` in place of `wet` in the last line. The wall lights up along
+with the paving. Switch back to `wet` and the stripe disappears. Use that
+same weight when you restore the reflection. The estimate can be unreliable
+at silhouettes and cannot distinguish materials on equally flat surfaces.
+
 ## Compare several shots from one replay
 
 With `--grouped`, the inspector advances one simulation and reuses the GPU resources. This example draws ticks 30 and 90 once each. The report compares `early` with `late`, then `again` with `early`. Both names for tick 90 get their own files.
@@ -703,6 +827,60 @@ To replay the same input at every shot, append the script path to each name and 
 Each script path gets its own host. Shots without a script share another. Each `--playtest` save always opens separately. If the host keeps a persistent save, omit `--grouped`.
 
 For a pixel comparison, use the same set of capture ticks on both runs. Earlier draws can affect later pixels even when the world hashes match. Reusing GPU resources can also change command digests. Omit `--grouped` to isolate each shot from earlier draws.
+
+## Find the closest pass in an animation
+
+A boot can clear both ends of a moving rail and still catch its toe in the middle.
+In a replay test, advance the renderer one tick at a time. Call
+[`sample_boot`](#check-a-boot-between-ticks) once for the toe and once for each
+end of the rail. If a second character carries the rail, sample its ends on
+that character. Compare the three world positions at the same tick and phase.
+
+Project the toe onto the rail’s centre line. Clamp the fraction so that a toe
+beyond either end is measured against that end. Keep the smallest gap and
+where it occurred so you can replay that pose. Here the rail rises as the toe
+dips, bringing them closest halfway through tick 7.
+
+```rust
+use exact_game_core::{math::Vec3, Tick};
+fn rail_gap(toe: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let edge = b - a;
+    let offset = toe - a;
+    let length2 = edge.length_squared();
+    assert!(length2 > 0.0, "the rail needs two distinct ends");
+    let along = (offset.dot(edge) / length2).clamp(0.0, 1.0);
+    (offset - edge * along).length()
+}
+for x in [-2.0, 2.0] {
+    assert_eq!(rail_gap(Vec3::X * x, -Vec3::X, Vec3::X), 1.0);
+}
+// sample_boot returns each point’s positions at phases 0, 0.5 and 1.
+let toe = [Vec3::Y, Vec3::new(0.5, 0.625, 0.0), Vec3::Y];
+let centre = [Vec3::ZERO, Vec3::Y * 0.5, Vec3::ZERO];
+let a = centre.map(|v| v - Vec3::X);
+let b = centre.map(|v| v + Vec3::X);
+let motion = [
+    (Tick(6), [Vec3::Y; 3], [-Vec3::X; 3], [Vec3::X; 3]),
+    (Tick(7), toe, a, b),
+];
+let mut closest = (f32::INFINITY, Tick(0), 0.0);
+for (tick, toe, a, b) in motion {
+    for (i, phase) in [0.0_f32, 0.5, 1.0].into_iter().enumerate() {
+        let gap = rail_gap(toe[i], a[i], b[i]);
+        if gap < closest.0 {
+            closest = (gap, tick, phase);
+        }
+    }
+}
+let (gap, tick, phase) = closest;
+assert!(gap > 0.1, "toe to rail {gap} m at {tick:?}, phase {phase}");
+assert_eq!(closest, (0.125, Tick(7), 0.5));
+```
+
+Choose the threshold in world units to cover the rail radius and the clearance
+the toe needs. Repeat for the heel and sole. A closer pass can occur between
+samples. For a fast swing, sample more phases with `AnimationState::node`
+because joining the two tick positions with a straight line can miss the arc.
 
 ## Check a boot between ticks
 

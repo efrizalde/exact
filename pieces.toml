@@ -393,6 +393,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [21, "Type-check imported functions for Linux device collections (LLP 1231.000 D25)."],
   [1, "Verify Linux collection menu presenters during packaging (LLP 1231.000 D15)."],
   [2, "Verify collection field support before publishing a Linux application (LLP 1231.000 D10)."],
   [2, "Verify the selected Linux presenter before publishing a routed device collection (LLP 1231.000 D10)."],
@@ -640,6 +641,10 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [3, "Keep the selected list behind the home indicator when fractional UIKit edges round differently (LLP 1245.000 S3)."],
+  [10, "Match UIKit and layout edges at fractional insets and share list clearance across galleries in one update (LLP 1245.000 S3)."],
+  [7, "Keep a clamped gallery reader distinct from the last card within the UIKit edge tolerance (LLP 1245.000 S3)."],
+  [-6, "Share the UIKit content and indicator remainder calculation and preserve the native inspector end (LLP 1245.000 S3)."],
   [19, "Apply UIKit list clearance before sizing nested galleries as the list gains or loses travel (LLP 1245.000 S3)."],
   [6, "Select both ordinary UIKit label classes for scroll row translations (LLP 1245.000 S3)."],
   [19, "Reuse unchanged UIKit row content when an inset moves direct scroll children (LLP 1245.000 S3)."],
@@ -1383,6 +1388,7 @@ grow = [
   [38, "Restore the reading position clipped by an attached UIKit inspector (LLP 1245.000 S3)."],
   [9, "Select nearby photo reads only for the image session with list reports (LLP 1240.005 D2.3)."],
   [-66, "Share native string lookups and transfer the saved lines to the AppKit Markdown reader (LLP 1186.005 D1)."],
+  [288, "Link scene feedback and narrow the window mask in selected UIKit apps (LLP 1172.008.001 D3)."],
 ]
 
 [[piece]]
@@ -1461,6 +1467,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [76, "Read ordered text commands and drain them independently of collection dialogs (LLP 1231.000 D22)."],
   [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
   [61, "Share mounted focus listeners across native responders, shown fields and companion actions (LLP 1231.000 D27)."],
   [119, "Sequence displayed dialog commands and preserve accepted writes through cancellation and close (LLP 1231.000 D23)."],
@@ -2166,6 +2173,7 @@ grow = [
   [13, "Project passive leaf header status readouts into ChromeItem rows with bit 5."],
   [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
   [85, "Preserve the cutoff and fire count across replies in an authored clock advance (LLP 1172.025.000 §1.1)."],
+  [470, "Resolve committed orientation requests and share route visibility with wake (LLP 1172.008.001 D3)."],
 ]
 
 [[piece]]
@@ -3727,6 +3735,10 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [102, "Deliver application calls independently of the device collection writer (LLP 1231.000 D25)."],
+  [132, "Show multiline hints without affecting editing, layout or Undo (LLP 1231.000 D3)."],
+  [272, "Keep focus on the editor, group native replacements and publish the final value on Undo and Redo (LLP 1231.000 D22)."],
+  [406, "Apply text commands to mounted GTK fields and publish each changed value once (LLP 1231.000 D22)."],
   [61, "Share delayed opening status and paint checks across device and account collections, including explicit Retry (LLP 1231.000 D10)."],
   [10, "Post crossings on listening collection controls through the ordered writer (LLP 1231.000 D10)."],
   [7, "Verify a desktop package with the selected presenter without opening a display (LLP 1231.000 D27)."],
@@ -3943,6 +3955,8 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [56, "Bind device collections to verified application bytecode and a matching presenter (LLP 1231.000 D25)."],
+  [21, "Select and verify a Linux presenter that can apply text commands (LLP 1231.000 D22)."],
   [1, "Select the collection command presenter for hover handlers (LLP 1231.000 D10)."],
   [16, "Mark packages with field group listeners and admit them in collections (LLP 1231.000 D10)."],
   [8, "Select the collection command editor for Markdown textareas and reject markup on single-line inputs (LLP 1231.000 D10, D15)."],
@@ -4020,6 +4034,9 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [38, "Preserve the inspector reader when AppKit moves clearance between edges before placing the pane (LLP 1252 D3)."],
+  [9, "Keep the AppKit scrollbar drag on the held axis across safe-area and listener changes (LLP 1252 D3)."],
+  [17, "Accept the final native scrollbar movement at mouse-up while rejecting jumps during release (LLP 1252 D3)."],
   [2, "Refresh custom AppKit controls whose accessible names depend on changed descendants (LLP 1253.000 D1)."],
   [31, "Link AppKit document translation only for eligible scroll plans to keep unused row metadata out of text-only apps (LLP 1253.000 D1)."],
   [49, "Move direct AppKit rows together through the document bounds and place later updates in that coordinate system (LLP 1253.000 D1)."],

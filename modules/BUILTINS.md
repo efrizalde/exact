@@ -16,11 +16,11 @@ nothing.
 | Built-in | Web | iOS | Android | macOS | Linux |
 |---|---|---|---|---|---|
 | `exactTime`, `exactViewport`, `exactPage` | Yes | Yes | Yes | Yes | Yes |
-| `exactDelivery` | No | Yes | Yes | Yes | Yes |
+| `exactDelivery` | No | Accepted | Accepted | Accepted | Yes |
 | `openURL`, `share` | Yes | Yes | No | Yes | No |
 | `copyText` | Yes | Yes | Yes | Yes | Yes |
 | `haptic` | No | Yes | Accepted | Accepted | Accepted |
-| `wakelock` attribute | No | Yes | Yes | No | No |
+| `wakelock` attribute | No | Yes | Yes | Yes | No |
 | `video` element | Yes | Yes | Yes | Yes | No |
 | `audio` element | Yes | No | No | No | No |
 | Live activities | No | Accepted | Accepted | Accepted | Yes |
@@ -63,13 +63,20 @@ lists the fields of each resource.
 
 ## Read the app's release
 
-`exactDelivery()` gives the installed release of a native app, such as
-`version`, `buildNumber` and `staged`. `staged` is `true` when an update is
-ready to use. Call `deliveryActivate()` to switch to it. On Linux,
-`deliveryActivate()` and `deliveryCheck()` require a signed live-update
-setup (`host.linux.updates` in `app.json` and `delivery.json`) and are
-refused in standalone apps; `buildNumber` reads `host.linux.buildNumber` or
-`app.buildNumber` in `app.json` (or `--build-number` on a release build).
+On Linux, `exactDelivery()` gives the installed `version` and
+`buildNumber`. If you read `buildNumber`, set `host.linux.buildNumber`
+or `app.buildNumber` in `app.json` to a numeric string, or pass
+`--build-number` on a release build.
+
+With [live updates](../docs/site/pages/platforms/linux.md#signed-updates)
+enabled, `deliveryCheck()` checks for an update. When a compatible
+update is ready, `staged` turns `true` and `deliveryActivate()` switches
+to it. Standalone Linux apps and `"nextLaunch"` builds refuse both
+commands.
+
+On iOS, Android and macOS, `exact check` accepts the example below and
+refuses `deliveryCheck()`. The version and build number stay empty,
+`staged` stays `false` and `deliveryActivate()` has no effect.
 
 ```contract
 type Delivery = {
@@ -152,8 +159,10 @@ component App:
 
 ## Keep the screen on
 
-Set `wakelock="screen"` on an element to keep the display on while the
-element shows on the screen. Set `wakelock="none"` to release it.
+Set `wakelock="screen"` on an element to keep the screen awake while the
+element is displayed on a visible route. Scrolling it out of view leaves
+the request in place if the element stays mounted. Set `wakelock="none"`
+to withdraw that element's request.
 
 ```contract
 component App:
@@ -161,6 +170,15 @@ component App:
     column wakelock="screen":
       text "Recipe step 3"
 ```
+
+On macOS, a visible window can keep the display awake even when another
+app has focus. Hiding, fully covering or minimizing the window withdraws
+its request.
+
+On iOS and macOS, `exact check` refuses `wakelock` if the app declares an
+origin collection or has a nonempty `worlds` object in `app.json`. On iOS,
+it also refuses `wakelock` if the app has both a `canvas` element and a
+`data/Cargo.toml` file.
 
 ## Play video and audio
 

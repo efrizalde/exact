@@ -151,6 +151,7 @@ pub(crate) struct Container {
     pub flex_reverse: [bool; 2],
     pub gap: [U; 2],
     pub writing: Writing,
+    pub text_orientation: TextOrientation,
 }
 
 impl Container {
@@ -258,6 +259,7 @@ impl Container {
             flex_reverse,
             gap,
             writing: s.writing,
+            text_orientation: s.text_orientation,
         })
     }
     pub fn used_inner(&self, axis: usize, content: U) -> U {

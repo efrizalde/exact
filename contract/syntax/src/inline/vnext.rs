@@ -116,8 +116,11 @@ pub(super) fn inline_element(
             .iter()
             .all(|a| a.name != "virtualized" || matches!(literal(&a.value), Expr::Bool(false, _)));
     let tabs = ctx.tabs;
-    if has("navigationKey") {
-        ctx.tabs = has("navigationBack");
+    // Lowering supplies the root's Back binding even when it names no control.
+    if std::mem::take(&mut ctx.first_root) {
+        ctx.tabs = has("navigationKey") || ctx.declared_router.is_some();
+    } else if has("navigationKey") {
+        ctx.tabs = false;
     }
     // @ref LLP 1075.003 §9.14 — a tab panel's contents are made
     // when its tab is first selected: they are one arm, which
@@ -164,6 +167,7 @@ pub(super) fn inline_compiled_use(
     ctx: &mut Ctx<'_>,
     out: &mut Vec<Node>,
 ) -> Result<(), SyntaxError> {
+    ctx.first_root = false;
     ctx.instances.push(Instance {
         component: name.to_owned(),
         parent: Some(ctx.instance),

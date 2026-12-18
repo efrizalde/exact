@@ -1114,15 +1114,22 @@ impl Parser<'_> {
 
     // ---- view -------------------------------------------------------------
 
-    fn node(&mut self, out: &mut Vec<Node>) -> R<()> {
+    fn enter_view_site(&mut self) -> R<()> {
         // The compiler accepts at most 256 nested sites. Refuse before constructing
         // a deeper AST: all later compiler passes recursively walk this tree.
         if self.view_depth >= 256 {
             return self.err("syntax-view-depth", "views nest more than 256 sites deep");
         }
         self.view_depth += 1;
+        Ok(())
+    }
+
+    fn node(&mut self, out: &mut Vec<Node>) -> R<()> {
+        // Restore the caller's depth even if an `elif` entered more sites.
+        let depth = self.view_depth;
+        self.enter_view_site()?;
         let result = self.node_inner(out);
-        self.view_depth -= 1;
+        self.view_depth = depth;
         result
     }
 
@@ -1181,13 +1188,7 @@ impl Parser<'_> {
             "with" if matches!(self.peek2(), TokenKind::Ident(w) if w == "style") => {
                 self.node_with_style(false, out)
             }
-            "children" => {
-                self.next();
-                self.newline()?;
-                self.record_extent(span);
-                out.push(Node::Children { span });
-                Ok(())
-            }
+            "children" => self.node_children(span, out),
             "if" => self.node_if(span, out),
             "for" => self.node_for(span, out),
             // @ref LLP 1116.015 D1 — the view's former words, refused with the edit.

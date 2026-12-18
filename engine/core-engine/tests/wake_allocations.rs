@@ -1,4 +1,4 @@
-//! LLP 1172.008.001 D1: an unrelated edit and an idle take cost a page of a thousand wake
+//! LLP 1172.008.001 D1: an unrelated edit and an idle take cost a page of a thousand screen
 //! holders what they cost the same page holding none. Neither judges a holder or copies
 //! the holder index.
 #![cfg(feature = "development")]
@@ -46,14 +46,14 @@ fn present(engine: &mut CoreEngine) {
     }
 }
 
-/// The cost of a renamed label and of an idle take, with `rows` columns saying `word`.
-fn costs(word: &str, rows: usize) -> [(usize, usize); 2] {
+/// The cost of a renamed label and of an idle take, with `rows` columns binding `request`.
+fn costs(request: &str, rows: usize) -> [(usize, usize); 2] {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("app.contract");
     std::fs::write(
         &entry,
         format!(
-            "component App\n  state label = \"x\"\n  action rename\n    label = label + \"y\"\n  view\n    column\n      button \"Rename\" press=rename testId=\"rename\"\n      text label\n      for i in range({rows}) key=i\n        column wakelock=\"{word}\" height=1\n"
+            "component App\n  state label = \"x\"\n  action rename\n    label = label + \"y\"\n  view\n    column\n      button \"Rename\" press=rename testId=\"rename\"\n      text label\n      for i in range({rows}) key=i\n        column {request} height=1\n"
         ),
     )
     .unwrap();
@@ -71,7 +71,11 @@ fn costs(word: &str, rows: usize) -> [(usize, usize); 2] {
     assert_eq!(engine.run(), Verdict::Accepted);
     present(&mut engine);
     let holders = engine.wakelock();
-    assert_eq!(holders.held, word == "screen");
+    assert_eq!(holders.held, request == r#"wakelock="screen""#);
+    let orientation = engine.orientationlock();
+    if request.starts_with("orientationlock") {
+        assert_eq!(orientation.mask, 12);
+    }
     let visits = engine.wake_visits();
     let edit = measured(|| {
         assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
@@ -79,15 +83,20 @@ fn costs(word: &str, rows: usize) -> [(usize, usize); 2] {
         present(&mut engine);
     });
     let idle = measured(|| present(&mut engine));
-    assert_eq!(engine.wake_visits(), visits, "{word}: a holder was judged");
+    assert_eq!(
+        engine.wake_visits(),
+        visits,
+        "{request}: a holder was judged"
+    );
     assert_eq!(engine.wakelock(), holders);
+    assert_eq!(engine.orientationlock(), orientation);
     [edit, idle]
 }
 
 #[test]
 fn an_unrelated_edit_costs_a_thousand_holders_nothing() {
-    let held = costs("screen", 1000);
-    let none = costs("none", 1000);
+    let held = costs(r#"wakelock="screen""#, 1000);
+    let none = costs(r#"wakelock="none""#, 1000);
     for (what, (held, none)) in ["edit", "idle take"]
         .into_iter()
         .zip(held.into_iter().zip(none))
@@ -97,5 +106,16 @@ fn an_unrelated_edit_costs_a_thousand_holders_nothing() {
             held.0 <= none.0 + 8 && held.1 <= none.1 + 1024,
             "{what}: {held:?} with holders, {none:?} without"
         );
+    }
+}
+
+#[test]
+fn orientation_adds_no_allocations_to_a_label_edit_or_idle_take() {
+    for rows in [100, 1000] {
+        let plain = costs("", rows);
+        let locked = costs(r#"orientationlock="landscape""#, rows);
+        eprintln!("{rows} rows, edit and idle (allocations, bytes) with locks {locked:?}, without {plain:?}");
+        assert_eq!(locked, plain);
+        assert_eq!(locked[1], (0, 0));
     }
 }

@@ -407,7 +407,7 @@ pub(super) fn scene<const SELECT: u32>(
         }
         for binding_id in n.bindings.iter() {
             let b = p.binding(binding_id);
-            if defer_properties {
+            if defer_properties || SELECT & crate::LISTS != 0 && crate::implicit_control_size(&b) {
                 continue;
             }
             let key = binding_name(&b);
@@ -437,12 +437,7 @@ pub(super) fn scene<const SELECT: u32>(
             }
         }
         if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-            crate::lists::cells::rules(
-                p,
-                id,
-                links.style_column.unwrap_or(crate::StyleColumn::Web),
-                &mut rules,
-            );
+            crate::lists::cells::rules(p, id, &links, &mut rules);
         }
         let kind = if let Some(progress) = crate::sites::progress(p, &n) {
             progress

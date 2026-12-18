@@ -16,11 +16,7 @@ impl Collecting {
 
     #[cfg(all(feature = "development", not(exact_core_product)))]
     pub fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
-        let before = self.engine.next_turn_index();
-        let result = self.engine.test_clock(step);
-        self.after_turns(before);
-        self.publish_owed();
-        result
+        self.turn(|engine| engine.test_clock(step))
     }
 
     /// Take the displayed revision with its matching desktop metadata (LLP 1231.000 D10).
@@ -29,6 +25,11 @@ impl Collecting {
         previous: Option<&exact_core_engine::TerminalCompanion>,
     ) -> Result<Option<(Revision, exact_core_engine::TerminalCompanion)>, String> {
         self.engine.take_revision_with_terminal(previous)
+    }
+
+    /// Editor commands belong to the current collection, even when the scene is unchanged.
+    pub fn take_editor_commands(&mut self) -> Vec<(String, exact_core_engine::EditorCommand)> {
+        self.engine.take_editor_commands()
     }
 
     /// Has a committed action replaced the displayed modal scope?
@@ -83,17 +84,15 @@ impl Collecting {
         verdict
     }
 
+    #[cfg(feature = "development")]
+    pub fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        self.dispatch(|engine| engine.test_preference(name, value))
+    }
+
     /// Dispatch a development carrier's text as `CoreEngine::type_from_host` does, then
     /// publish what its turns left owed.
     pub fn type_from_host(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
-        while self.engine.posted_len() > 0 {
-            let _ = self.run();
-        }
-        let before = self.engine.next_turn_index();
-        let typed = self.engine.type_from_host(test_id, text);
-        self.after_turns(before);
-        self.publish_owed();
-        typed
+        self.dispatch(|engine| engine.type_from_host(test_id, text))
     }
 
     /// Deliver an ordinary reply as `CoreEngine::deliver_recorded` does, `admitted` seeing it

@@ -499,9 +499,14 @@ impl Active {
         if single.is_none() {
             js.push_str(&cold.activation());
         }
+        let compact_form = form(plan);
         let control_hooks = (!self.controls.is_empty()).then(|| {
             let mut hooks =
                 crate::control::Hooks::for_plan(plan, plan, false, census.fragment.is_some());
+            // A standalone form dispatches submit and button presses outside the input writer.
+            if compact_form {
+                hooks.general_events = false;
+            }
             hooks.presses = cold.ordered();
             hooks.cold_ime = cold.reader;
             if hooks.input_text() && self.controls.len() == 1 {
@@ -530,7 +535,6 @@ impl Active {
                 js.push_str(&format!("n{id}.append(document.createTextNode(''));"));
             }
         }
-        let compact_form = form(plan);
         // The control writer delivers a managed text input's own input and change.
         let written_control = |node: &u32, event: EventKind| {
             self.controls.contains_key(node)

@@ -204,6 +204,12 @@ pub enum Event {
     KeyboardHeight {
         points: Option<f32>,
     },
+    /// An authored file selection in the native metadata format. None cancels the picker.
+    #[cfg(not(exact_core_no_std))]
+    Pick {
+        node: Node,
+        wire: Option<String>,
+    },
     /// A field action from a terminal presenter, addressed through post_shown.
     Field {
         node: Node,
@@ -1058,6 +1064,8 @@ pub struct WindowInsets {
     pub content: Option<SafeAreaInsets>,
     pub screen: Option<SafeAreaInsets>,
     pub frames: Option<WindowFrames>,
+    /// Geometry-only reports retain the last system scheme.
+    pub system_dark: Option<bool>,
 }
 
 /// A native host reports all four insets with the viewport before opening the

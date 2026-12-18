@@ -91,6 +91,8 @@ pub enum Payload {
     Script(Vec<u8>),
     #[cfg(feature = "script")]
     Documents(Box<documents::Binding>, Vec<u8>),
+    #[cfg(feature = "script")]
+    DeviceScript(Vec<u8>, Vec<u8>),
     Device(Vec<u8>),
     #[cfg(feature = "account")]
     Account(Box<account::Account>),
@@ -131,6 +133,8 @@ pub enum Provider {
     Commands,
     World(World),
     Origin,
+    #[cfg(feature = "script")]
+    OriginScript,
     OriginCommands,
     Motion,
     MotionWindow(MotionWindow),
@@ -171,8 +175,9 @@ fn command_control(name: &str) -> bool {
 fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     use PropId::*;
     let mut motion = false;
-    let mut collection_commands = false;
-    let other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
+    let commands = presenter::commands(plan);
+    let mut collection_commands = commands.editor;
+    let other_commands = commands.open_window || reads_page(plan);
     for b in plan.bindings.iter().filter(|b| b.kind == BindingKind::Prop) {
         match PropId::from_wire(b.id) {
             Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
@@ -204,6 +209,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     }
 }
 
+use presenter::package_protocol;
 pub use presenter::{field_groups, DataWindow, MotionWindow};
 mod presenter;
 
@@ -1360,15 +1366,6 @@ struct Header<A = App> {
     photos: Vec<(String, usize)>,
 }
 
-fn package_protocol(app: &App, plan: &Plan) -> String {
-    let provider = app.provider(plan);
-    let mut protocol = provider.protocol();
-    if provider.collection() && origin::field_actions(plan) {
-        protocol.push_str("-fields");
-    }
-    protocol
-}
-
 pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
     let mut body = vec![0; 32];
     serde_json::to_writer(
@@ -1421,6 +1418,10 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         }
         #[cfg(feature = "queries")]
         Some(Payload::Queries(r)) => live::encode(&mut body, r, plan)?,
+        #[cfg(feature = "script")]
+        Some(Payload::DeviceScript(bytes, module)) => {
+            script::encode_bytes(&mut body, bytes, module)
+        }
         Some(Payload::Device(bytes)) => body.extend_from_slice(bytes),
         #[cfg(feature = "account")]
         Some(Payload::Account(account)) => account.encode(&mut body)?,

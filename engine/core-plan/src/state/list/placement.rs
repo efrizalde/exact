@@ -20,7 +20,7 @@ pub(super) struct Placement {
     published: Option<Request>,
     /// A reveal ran since the planner's last turn.
     revealed: bool,
-    /// A reveal ran since the last host report.
+    /// A reveal ran since the last host report. AppKit tracks only nearest alignment.
     directed: bool,
     /// An element reveal may leave a prepared window ahead of the clip.
     resume_at_clip: bool,
@@ -51,9 +51,13 @@ impl Placement {
         }
     }
 
-    pub(super) fn reveal(&mut self) {
+    pub(super) fn reveal(&mut self, nearest: bool) {
         self.revealed = true;
-        self.directed = true;
+        self.directed = !cfg!(exact_host_appkit) || nearest;
+    }
+
+    pub(super) fn take_mac_reveal(&mut self) -> bool {
+        cfg!(exact_host_appkit) && core::mem::take(&mut self.directed)
     }
 }
 
@@ -125,7 +129,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if let Some((list, _)) = self.window_mut(id) {
                 let placement = &mut list.placement;
                 placement.resume_at_clip |= placement.planner.gesture_epoch().is_some();
-                placement.reveal();
+                placement.reveal(false);
                 self.place_list(id, pixel);
             }
             target = id;

@@ -15,6 +15,10 @@ mod indexed;
 mod line_clamp;
 #[path = "support/line_height.rs"]
 mod line_height;
+#[path = "support/live_font.rs"]
+mod live_font;
+#[path = "support/width.rs"]
+mod width;
 
 const VIEWPORT: Viewport = Viewport {
     width: 390.,

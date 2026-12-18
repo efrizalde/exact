@@ -127,7 +127,7 @@ struct GroundData {
     drawn: Cell<bool>,
     pending: Cell<Option<u64>>,
     first: Cell<bool>,
-    aim: RefCell<Vec<(Widget, bool)>>,
+    aim: RefCell<Vec<native::aim::Request>>,
 }
 
 #[glib::object_subclass]
@@ -415,6 +415,7 @@ impl WindowState {
         } else {
             controls
         };
+        let aim = native::aim::bind(frame.aim, &controls, frame.dialog.is_some());
         for mut c in controls {
             if let Some(handle) = &mut c.handle {
                 handle.deliveries = frame.receipt.deliveries;
@@ -631,15 +632,12 @@ impl WindowState {
                     .announce(&message, if urgent { High } else { Medium });
             }
         }
-        for (node, focus) in frame.aim {
-            if let Some(native) = self
-                .widgets
-                .iter()
-                .find_map(|(t, n)| (t.node == node).then_some(n))
-            {
-                ground.aim.borrow_mut().push((native.widget.clone(), focus));
-            }
-        }
+        ground.aim.replace(native::aim::mount(
+            &self.widgets,
+            &self.editors,
+            aim,
+            frame.edit,
+        ));
         if let Some(update) = &self.reorder {
             update(mounts, order, frame.receipt);
         }
@@ -690,6 +688,8 @@ mod origin;
 
 #[cfg(feature = "origin")]
 pub use origin::run_product as run_origin;
+#[cfg(all(feature = "origin", feature = "script"))]
+pub use origin::run_script_product as run_origin_script;
 
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {
@@ -1293,9 +1293,7 @@ async fn session(
                 return;
             }
             // Scroll only once GTK has allocated the target in this revision.
-            for (widget, focus) in clock.aim.take() {
-                scroll::reveal(&widget, focus);
-            }
+            native::aim::run(clock.aim.take());
             #[cfg(feature = "signed-live")]
             if clock_display.is_some() && !ground.is_mapped() {
                 return;

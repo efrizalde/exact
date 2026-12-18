@@ -30,13 +30,13 @@ from it. In an app with a timer, the session clock is the device's monotonic clo
 leeway is the timers' declared tolerance or a tenth of the wait. The development host keeps
 a seek clock that only `clock` moves, and carries the wake unarmed.
 
-An acknowledgment runs in a before-waiting observer, after layout, once no
-layer under a navigation bar differs from its presentation (`barsMoving()`):
-UIKit's bar chrome can still move after a pop's `didShow`, and the answer is
-the settled window. `barsMoving()` skips entire refresh-control subtrees (when
-pull-to-refresh is linked) and live session-owned views hosted in the bar, even
-during finite fades; for other layers, standing infinite animations suppress
-only that layer's comparison while descendants are still checked.
+A before-waiting observer acknowledges each revision after layout. During a
+noninteractive push the destination can show new data and run field commands
+while its bar moves. Back waits for the outgoing bar items to disappear,
+which can happen after UIKit calls `didShow`. Other visible bars must also
+settle. `barsMoving()` skips refresh controls and live session views hosted
+in the bar, even during finite fades. For other layers, an animation that
+repeats forever exempts only that layer. The observer still checks its children.
 The next revision is taken only after that acknowledgement. Entries supply the
 navigation controllers in visit order. Covered controllers remain alive and
 have input/accessibility disabled. The bar's completed pop posts Back from

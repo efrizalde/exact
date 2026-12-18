@@ -6,6 +6,11 @@ use exact_engine_api::{StyledPlatform, Viewport};
 #[cfg(exact_core_product)]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
 
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const SNAP: bool = matches!(LINKS.native, Some(tables) if tables.snap.is_some());
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const SNAP: bool = true;
+
 #[cfg(exact_core_product)]
 pub(crate) type CoreEngine = exact_core_engine::CoreEngine<
     { LINKS.data.is_some() },

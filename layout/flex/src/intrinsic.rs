@@ -84,6 +84,8 @@ impl Intrinsic {
             let mut border = item.metrics.clamp(child_inline_axis, value);
             if c.main == 0 {
                 border = border.max(item.minimum.unwrap_or(ZERO) + item.metrics.edges[item.axis]);
+            } else if s.display == Display::Table {
+                border = border.max(sizes.min_content);
             }
             let outer = i64::from(border.raw()) + item.margin_sum(c, 0);
             let sum = c.main == 0 && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap);
@@ -140,6 +142,7 @@ impl Intrinsic {
                             Err(error) => return error.into(),
                         };
                     let can_skip = item.metrics.size[0].is_some()
+                        && s.display != Display::Table
                         && vertical(s.writing) == vertical(self.c.writing)
                         && !item.has_keywords(s, 0)
                         && s.aspect_ratio.is_none()

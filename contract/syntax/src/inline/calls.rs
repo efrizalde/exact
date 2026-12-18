@@ -23,10 +23,10 @@
 //! A call's body is closed over its caller's names: only the arguments,
 //! and the parameters' `let`s that bind them, are the caller's expressions.
 //! Cycles are refused (D4), and so is a body that grows past [`LIMIT`]
-//! statements or generated argument bindings, as soon as it does.
+//! statements or generated argument bindings, before expansion copies any body.
 
 use super::subst::{subst_expr, subst_outcome_subject, subst_stmts, Subst};
-use crate::ast::{Action, Component, Expr, File, ShapeDecl, Stmt};
+use crate::ast::{Action, BinOp, Component, Expr, File, ShapeDecl, Stmt};
 use crate::parser::SyntaxError;
 use crate::{Span, HOST_COMMANDS};
 use std::borrow::Cow;
@@ -46,37 +46,38 @@ const CAPTURE: &str = "@capture:";
 /// The lifted pass can start with local calls already expanded. Their
 /// leading parameter locals include captures and curried arguments, just
 /// like the full argument vector used to build them (LLP 1268.000).
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Cost {
     statements: usize,
     bindings: usize,
 }
 
 impl Cost {
-    fn charge(&mut self, body: &[Stmt]) {
+    fn charge(&mut self, body: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
         self.statements += body.len();
         for stmt in body {
             match stmt {
                 Stmt::If {
                     then, otherwise, ..
                 } => {
-                    self.charge(then);
-                    self.charge(otherwise);
+                    self.charge(then, visit);
+                    self.charge(otherwise, visit);
                 }
                 Stmt::Match { some, none, .. } => {
-                    self.charge(&some.1);
-                    self.charge(none);
+                    self.charge(&some.1, visit);
+                    self.charge(none, visit);
                 }
                 Stmt::MatchArms { arms, .. } => {
                     for arm in arms {
-                        self.charge(&arm.body);
+                        self.charge(&arm.body, visit);
                     }
                 }
                 Stmt::Call { args, body, .. } if !body.is_empty() => {
                     let bindings = args.len().min(body.len());
                     self.bindings += bindings;
-                    self.charge(&body[bindings..]);
+                    self.charge(&body[bindings..], visit);
                 }
+                Stmt::Command { .. } | Stmt::Call { .. } => visit(stmt),
                 _ => {}
             }
         }
@@ -86,7 +87,7 @@ impl Cost {
 /// Every statement node in `body`, including generated argument bindings.
 pub fn size(body: &[Stmt]) -> usize {
     let mut cost = Cost::default();
-    cost.charge(body);
+    cost.charge(body, &mut |_| {});
     cost.statements + cost.bindings
 }
 
@@ -220,46 +221,21 @@ fn any_call(body: &[Stmt], want: &dyn Fn(&Stmt) -> bool) -> bool {
 /// The file with every same-component call expanded, each component's in
 /// its own scope, and what could not be. Running it again changes nothing.
 pub fn expand_file(file: &File) -> (Cow<'_, File>, Vec<SyntaxError>) {
-    let any_same_component_call = file.components.iter().any(|c| {
-        !c.actions.is_empty() && {
-            let own = |s: &Stmt| matches!(s, Stmt::Command { name, .. } if calls_own(c, name));
-            c.actions.iter().any(|a| any_call(&a.body, &own))
-        }
-    });
-    if !any_same_component_call {
-        return (Cow::Borrowed(file), Vec::new());
-    }
-    let records = super::record_constructors(file);
-    let writes = file
-        .names
-        .collection_writes()
-        .map(|(span, _)| *span)
-        .collect();
-    let mut out = Cow::Borrowed(file);
-    let mut errors = Vec::new();
+    let mut checked = Vec::new();
+    let records = std::cell::LazyCell::new(|| super::record_constructors(file));
     for (ci, c) in file.components.iter().enumerate() {
         let own = |s: &Stmt| matches!(s, Stmt::Command { name, .. } if calls_own(c, name));
-        if !c.actions.iter().any(|a| any_call(&a.body, &own)) {
-            continue;
-        }
-        let mut cx = Cx {
-            actions: by_name(&c.actions),
-            local: true,
-            records: &records,
-            writes: &writes,
-            tags: ('s', 'v'),
-            path: Vec::new(),
-            fresh: 0,
-            cost: Cost::default(),
-            over: false,
-            errors: Vec::new(),
-            curried_args: BTreeSet::new(),
-        };
-        for (ai, action) in c.actions.iter().enumerate() {
-            if !any_call(&action.body, &own) {
-                continue;
+        if c.actions.iter().any(|a| any_call(&a.body, &own)) {
+            match Cx::checked(&c.actions, true, file, &records) {
+                Ok(cx) => checked.push((ci, cx)),
+                Err(error) => return (Cow::Borrowed(file), vec![error]),
             }
-            let body = cx.action(action);
+        }
+    }
+    let mut out = Cow::Borrowed(file);
+    let mut errors = Vec::new();
+    for (ci, mut cx) in checked {
+        for (ai, body) in cx.expand() {
             out.to_mut().components[ci].actions[ai].body = body;
         }
         errors.extend(cx.errors);
@@ -282,34 +258,20 @@ pub(super) fn resolve(
         curried_args.clear();
         return;
     }
-    let originals: Vec<Action> = actions.to_vec();
-    let writes = file
-        .names
-        .collection_writes()
-        .map(|(span, _)| *span)
-        .collect();
-    let mut cx = Cx {
-        actions: by_name(&originals),
-        local: false,
-        records,
-        writes: &writes,
-        tags: ('t', 'u'),
-        path: Vec::new(),
-        fresh: 0,
-        cost: Cost::default(),
-        over: false,
-        errors: Vec::new(),
-        curried_args: BTreeSet::new(),
-    };
-    for action in actions.iter_mut() {
-        if any_call(&action.body, &marked) {
-            action.body = cx.action(action);
+    let mut cx = match Cx::checked(actions, false, file, records) {
+        Ok(cx) => cx,
+        Err(error) => {
+            errors.push(error);
+            return;
         }
-    }
+    };
+    let bodies: Vec<_> = cx.expand().collect();
     curried_args.retain(|name, _| cx.curried_args.contains(name));
-    let mut found = cx.errors;
-    dedup(&mut found);
-    errors.extend(found);
+    dedup(&mut cx.errors);
+    errors.extend(cx.errors);
+    for (ai, body) in bodies {
+        actions[ai].body = body;
+    }
 }
 
 /// Rename every caller's own parameters and binders apart (`name@c{k}`,
@@ -487,91 +449,283 @@ fn apart(
     }
 }
 
-/// Keep one refusal per place: a cycle met from each action on it is one
-/// cycle.
+/// Keep one refusal per source site, even if several callers reach it.
 fn dedup(errors: &mut Vec<SyntaxError>) {
     let mut seen = BTreeSet::new();
     errors.retain(|e| seen.insert((e.span, e.id, e.message.clone())));
 }
 
-#[derive(Clone, Copy)]
-struct Callee<'a> {
-    action: &'a Action,
-    /// The first step on the current path with this name, if any.
-    start: Option<usize>,
-}
-
-/// Keep the first declaration on a duplicate, as the lookup before expansion does.
-fn by_name(actions: &[Action]) -> BTreeMap<&str, Callee<'_>> {
-    let mut named = BTreeMap::new();
-    for action in actions {
-        named.entry(action.name.as_str()).or_insert(Callee {
-            action,
-            start: None,
-        });
-    }
-    named
+#[derive(Default)]
+struct Budget {
+    expand: bool,
+    cost: Cost,
+    calls: Vec<(usize, Span)>,
+    write: Option<Span>,
 }
 
 struct Cx<'a> {
-    actions: BTreeMap<&'a str, Callee<'a>>,
+    actions: &'a [Action],
+    named: BTreeMap<&'a str, usize>,
+    budgets: Vec<Budget>,
     /// Step 1 recognizes local calls. Step 2 expands only the calls lifting marked.
     local: bool,
     records: &'a BTreeSet<String>,
-    writes: &'a BTreeSet<Span>,
-    /// The letters a callee's parameters and binders are renamed with:
-    /// each step its own, so a name one step draws never spells another's.
     tags: (char, char),
-    /// The actions on the way to this call, the caller first.
-    path: Vec<String>,
     fresh: u32,
-    /// The statements the action being expanded holds so far.
-    cost: Cost,
-    /// It passed [`LIMIT`]: no further call of it expands.
-    over: bool,
     errors: Vec<SyntaxError>,
     curried_args: BTreeSet<String>,
 }
 
-impl Cx<'_> {
+impl<'a> Cx<'a> {
+    fn checked(
+        actions: &'a [Action],
+        local: bool,
+        file: &File,
+        records: &'a BTreeSet<String>,
+    ) -> Result<Self, SyntaxError> {
+        let mut named = BTreeMap::new();
+        for (i, action) in actions.iter().enumerate() {
+            // As in name lookup, keep the first declaration on a duplicate.
+            named.entry(action.name.as_str()).or_insert(i);
+        }
+        let mut cx = Self {
+            actions,
+            named,
+            budgets: Vec::with_capacity(actions.len()),
+            local,
+            records,
+            tags: if local { ('s', 'v') } else { ('t', 'u') },
+            fresh: 0,
+            errors: Vec::new(),
+            curried_args: BTreeSet::new(),
+        };
+        let collections = file.names.collections.as_ref();
+        for action in actions {
+            let mut budget = Budget::default();
+            budget.cost.charge(&action.body, &mut |stmt| {
+                if let Stmt::Command { span, .. } = stmt {
+                    if collections.is_some_and(|c| c.writes.contains_key(span)) {
+                        budget.write.get_or_insert(*span);
+                    }
+                }
+                let Some((target, arity)) = cx.target(stmt) else {
+                    return;
+                };
+                budget.expand = true;
+                if let Some(&i) = cx.named.get(target) {
+                    // The type pass refuses bad arity. It contributes no body.
+                    if actions[i].params.len() == arity {
+                        budget.calls.push((i, stmt.span()));
+                    }
+                }
+            });
+            cx.budgets.push(budget);
+        }
+        cx.check_sizes()?;
+        Ok(cx)
+    }
+
+    fn target<'s>(&self, stmt: &'s Stmt) -> Option<(&'s str, usize)> {
+        match stmt {
+            Stmt::Command { name, args, .. } if self.calls_local(name) => Some((name, args.len())),
+            Stmt::Call { action, args, .. } => Some((action.strip_prefix(MARK)?, args.len())),
+            _ => None,
+        }
+    }
+
     fn calls_local(&self, name: &str) -> bool {
-        self.local && !HOST_COMMANDS.contains(&name) && self.actions.contains_key(name)
+        self.local && !HOST_COMMANDS.contains(&name) && self.named.contains_key(name)
     }
 
-    /// `action`'s body with its calls expanded.
-    fn action(&mut self, action: &Action) -> Vec<Stmt> {
-        self.cost = Cost::default();
-        self.cost.charge(&action.body);
-        self.over = false;
-        let mut body = action.body.clone();
-        self.expand(&action.name, &mut body);
-        #[cfg(debug_assertions)]
-        if !self.over && self.errors.is_empty() {
-            let mut actual = Cost::default();
-            actual.charge(&body);
-            debug_assert_eq!(self.cost, actual);
+    /// Finish each callee once, then add its full cost at every site. An
+    /// unchecked chain can be much deeper than the compiler's stack.
+    fn check_sizes(&mut self) -> Result<(), SyntaxError> {
+        #[derive(Clone, Copy)]
+        enum Visit {
+            New,
+            Active,
+            Done,
         }
-        body
+        let mut visits = vec![Visit::New; self.actions.len()];
+        let mut stack = Vec::new();
+        for root in 0..self.actions.len() {
+            if matches!(visits[root], Visit::Done) {
+                continue;
+            }
+            let mut first_over = None;
+            stack.push((root, 0));
+            while let Some((i, next)) = stack.last_mut() {
+                let i = *i;
+                visits[i] = Visit::Active;
+                let Some(&(j, span)) = self.budgets[i].calls.get(*next) else {
+                    visits[i] = Visit::Done;
+                    stack.pop();
+                    continue;
+                };
+                match visits[j] {
+                    Visit::New => {
+                        stack.push((j, 0));
+                        continue;
+                    }
+                    Visit::Active => return Err(self.cycle(&stack, j, span)),
+                    Visit::Done => {}
+                }
+                *next += 1;
+                let child = self.budgets[j].cost;
+                let cost = &mut self.budgets[i].cost;
+                cost.statements = cost.statements.saturating_add(child.statements);
+                cost.bindings = cost
+                    .bindings
+                    .saturating_add(child.bindings)
+                    .saturating_add(self.actions[j].params.len());
+                if i == root && (cost.statements > LIMIT || cost.bindings > LIMIT) {
+                    first_over.get_or_insert((span, cost.statements > LIMIT));
+                }
+            }
+            // Report in declaration order, independent of traversal order.
+            if let Some((span, statements)) = first_over {
+                return Err(self.size_error(root, span, statements));
+            }
+        }
+        Ok(())
     }
 
-    /// A lifted body can repeat a name. Keep the outermost step for the cycle diagnostic.
-    fn expand(&mut self, name: &str, body: &mut [Stmt]) {
-        let depth = self.path.len();
-        if let Some(callee) = self.actions.get_mut(name) {
-            callee.start.get_or_insert(depth);
+    fn cycle(&self, stack: &[(usize, usize)], target: usize, span: Span) -> SyntaxError {
+        let mut pending = vec![target];
+        let mut seen = BTreeSet::new();
+        while let Some(i) = pending.pop() {
+            if seen.insert(i) {
+                if let Some(span) = self.budgets[i].write {
+                    return SyntaxError {
+                        id: "syntax-collection-write-cycle",
+                        message: "a recursive call reaches this write; move the write to a bounded action".into(),
+                        span,
+                    };
+                }
+                pending.extend(self.budgets[i].calls.iter().map(|&(j, _)| j));
+            }
         }
-        self.path.push(name.to_string());
-        self.block(body);
-        self.path.pop();
-        if let Some(callee) = self.actions.get_mut(name) {
-            if callee.start == Some(depth) {
-                callee.start = None;
+        let name = shown(&self.actions[target].name);
+        let mut way: Vec<_> = stack
+            .iter()
+            .map(|&(i, _)| shown(&self.actions[i].name))
+            .collect();
+        way.push(name);
+        SyntaxError {
+            id: "syntax-call-cycle",
+            message: format!(
+                "calling `{name}` comes back to an action already on the way: {}; an action never calls itself, directly or through others",
+                way.join(" → ")
+            ),
+            span,
+        }
+    }
+
+    fn size_error(&self, root: usize, span: Span, statements: bool) -> SyntaxError {
+        let action = &self.actions[root];
+        let budget = &self.budgets[root];
+        let (total, unit) = if statements {
+            (budget.cost.statements, "statements")
+        } else {
+            (budget.cost.bindings, "argument bindings")
+        };
+        let caller = shown(&action.name);
+        let mut message = if total == usize::MAX {
+            format!("`{caller}` expands past the limit of {LIMIT} {unit}. ")
+        } else {
+            format!("`{caller}` expands to {total} {unit}. The limit is {LIMIT}. ")
+        };
+        let mut sites = BTreeMap::<usize, usize>::new();
+        for &(i, _) in &budget.calls {
+            *sites.entry(i).or_default() += 1;
+        }
+        let per_call = |i: usize| {
+            let cost = self.budgets[i].cost;
+            if statements {
+                cost.statements
+            } else {
+                cost.bindings.saturating_add(self.actions[i].params.len())
+            }
+        };
+        let repeated = sites
+            .into_iter()
+            .filter(|&(i, n)| n > 1 && per_call(i) > 0)
+            .max_by_key(|&(i, n)| n.saturating_mul(per_call(i)));
+        if let Some((i, n)) = repeated {
+            let target = &self.actions[i].name;
+            let name = shown(target);
+            let each = per_call(i);
+            if each == usize::MAX {
+                message += &format!("The {n} calls to `{name}` each exceed that limit. ");
+            } else {
+                message += &format!("The {n} calls to `{name}` add {each} each. ");
+            }
+            if self.dispatches(&action.body, target) {
+                message += &format!(
+                    "Select the argument with `match` and call `{name}` once when a case matches."
+                );
+            } else if statements {
+                message += &format!("Call `{name}` from fewer places or shorten its body.");
+            } else {
+                message += &format!("Call `{name}` from fewer places or pass fewer arguments.");
+            }
+        } else {
+            message += "Shorten the call chain or reduce the work in its actions.";
+        }
+        SyntaxError {
+            id: "syntax-call-size",
+            message,
+            span,
+        }
+    }
+
+    fn dispatches(&self, body: &[Stmt], target: &str) -> bool {
+        let calls = |arm: &[Stmt]| matches!(arm, [s] if self.target(s) == Some((target, 1)));
+        match body {
+            [Stmt::MatchArms { arms, .. }] => arms.iter().all(|a| calls(&a.body)),
+            [Stmt::Match { some, none, .. }] => calls(&some.1) && calls(none),
+            _ => {
+                // Independent guards can become one selection only if they
+                // compare the same key against distinct values.
+                let mut key = None;
+                let mut values = BTreeSet::new();
+                body.iter().all(|s| {
+                    let Stmt::If {
+                        cond: Expr::Binary(BinOp::Eq, lhs, rhs, _),
+                        then,
+                        otherwise,
+                        ..
+                    } = s
+                    else {
+                        return false;
+                    };
+                    let (Expr::Ident(name, _), Expr::Str(value, _)) = (&**lhs, &**rhs) else {
+                        return false;
+                    };
+                    *key.get_or_insert(name) == name
+                        && values.insert(value)
+                        && calls(then)
+                        && (otherwise.is_empty() || (body.len() == 1 && calls(otherwise)))
+                })
             }
         }
     }
 
-    fn refuse(&mut self, id: &'static str, message: String, span: Span) {
-        self.errors.push(SyntaxError { id, message, span });
+    fn expand(&mut self) -> impl Iterator<Item = (usize, Vec<Stmt>)> + use<'_, 'a> {
+        self.actions.iter().enumerate().filter_map(|(i, action)| {
+            if !self.budgets[i].expand {
+                return None;
+            }
+            let mut body = action.body.clone();
+            self.block(&mut body);
+            #[cfg(debug_assertions)]
+            if self.errors.is_empty() {
+                let mut actual = Cost::default();
+                actual.charge(&body, &mut |_| {});
+                debug_assert_eq!(self.budgets[i].cost, actual);
+            }
+            Some((i, body))
+        })
     }
 
     /// A block with every call in it expanded, at every position: a call's
@@ -615,8 +769,8 @@ impl Cx<'_> {
                         *span,
                     );
                 }
-                Stmt::Call { action, body, .. } if !self.local => {
-                    self.expand(action, body);
+                Stmt::Call { body, .. } if !self.local => {
+                    self.block(body);
                 }
                 _ => {}
             }
@@ -637,10 +791,9 @@ impl Cx<'_> {
         binding: Option<Span>,
         span: Span,
     ) -> Stmt {
-        let callee = self.actions.get(target).copied();
+        let callee = self.named.get(target).map(|&i| &self.actions[i]);
         let captures = callee.map_or(0, |c| {
-            c.action
-                .params
+            c.params
                 .iter()
                 .take_while(|p| p.name.starts_with(CAPTURE))
                 .count()
@@ -663,125 +816,30 @@ impl Cx<'_> {
         }
     }
 
-    fn recursive_write(&self, start: usize) -> Option<Span> {
-        if self.writes.is_empty() {
-            return None;
-        }
-        let mut pending: Vec<_> = self.path[start..].iter().map(String::as_str).collect();
-        let mut seen = BTreeSet::new();
-        while let Some(name) = pending.pop() {
-            if !seen.insert(name) {
-                continue;
-            }
-            let Some(Callee { action, .. }) = self.actions.get(name) else {
-                continue;
-            };
-            let mut blocks = vec![action.body.as_slice()];
-            while let Some(block) = blocks.pop() {
-                for stmt in block {
-                    match stmt {
-                        Stmt::Command { name, span, .. } => {
-                            if self.writes.contains(span) {
-                                return Some(*span);
-                            }
-                            if self.calls_local(name) {
-                                pending.push(name);
-                            }
-                        }
-                        Stmt::Call { action, body, .. } => {
-                            pending.push(action.strip_prefix(MARK).unwrap_or(action));
-                            blocks.push(body);
-                        }
-                        Stmt::If {
-                            then, otherwise, ..
-                        } => {
-                            blocks.extend([otherwise.as_slice(), then.as_slice()]);
-                        }
-                        Stmt::Match { some, none, .. } => {
-                            blocks.extend([none.as_slice(), some.1.as_slice()]);
-                        }
-                        Stmt::MatchArms { arms, .. } => {
-                            blocks.extend(arms.iter().map(|arm| arm.body.as_slice()));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        None
-    }
-
     fn body(
         &mut self,
-        callee: Option<Callee<'_>>,
+        callee: Option<&Action>,
         target: &str,
         args: &[Expr],
         span: Span,
     ) -> Vec<Stmt> {
-        let Some(Callee {
-            action: callee,
-            start,
-        }) = callee
-        else {
-            // A missing action prop was already refused at the component call.
-            if target == "?" {
-                return Vec::new();
+        let Some(callee) = callee else {
+            if target != "?" {
+                self.errors.push(SyntaxError {
+                    id: "syntax-call-target",
+                    message: format!("`{target}` is not an action"),
+                    span,
+                });
             }
-            self.refuse(
-                "syntax-call-target",
-                format!("`{target}` is not an action"),
-                span,
-            );
             return Vec::new();
         };
-        if self.over {
-            return Vec::new();
-        }
-        if let Some(start) = start {
-            if let Some(write) = self.recursive_write(start) {
-                self.refuse(
-                    "syntax-collection-write-cycle",
-                    "a recursive call reaches this write; move the write to a bounded action"
-                        .into(),
-                    write,
-                );
-                return Vec::new();
-            }
-            let mut way: Vec<&str> = self.path.iter().map(|p| shown(p)).collect();
-            way.push(shown(target));
-            let message = format!(
-                "calling `{}` comes back to an action already on the way: {}; an action never calls itself, directly or through others",
-                shown(target),
-                way.join(" → ")
-            );
-            self.refuse("syntax-call-cycle", message, span);
-            return Vec::new();
-        }
-        // An arity the type pass refuses (`type-call-arity`), from the counts.
         if args.len() != callee.params.len() {
-            return Vec::new();
-        }
-        self.cost.bindings += callee.params.len();
-        self.cost.charge(&callee.body);
-        if self.cost.statements > LIMIT || self.cost.bindings > LIMIT {
-            let unit = if self.cost.statements > LIMIT {
-                "statements"
-            } else {
-                "argument bindings"
-            };
-            self.over = true;
-            let message = format!(
-                "`{}` grows past {LIMIT} {unit} as its calls expand, at this call of `{}`: an action and every action it calls are one body; call fewer, or move the shared work into one action",
-                shown(&self.path[0]),
-                shown(target)
-            );
-            self.refuse("syntax-call-size", message, span);
             return Vec::new();
         }
         self.fresh += 1;
         if callee.params.is_empty() && name_counts(&callee.body).0 == 0 {
             let mut body = callee.body.clone();
-            self.expand(target, &mut body);
+            self.block(&mut body);
             return body;
         }
         let k = self.fresh;
@@ -804,7 +862,7 @@ impl Cx<'_> {
             &mut self.fresh,
             BTreeMap::new(),
         );
-        self.expand(target, &mut own);
+        self.block(&mut own);
         let mut body: Vec<Stmt> = callee
             .params
             .iter()

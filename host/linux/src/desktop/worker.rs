@@ -145,7 +145,7 @@ pub(super) struct Frame {
     pub receipt: Receipt,
     pub parts: HashMap<u32, exact_core_engine::ReorderPart>,
     pub blur: Option<crate::host::Editor>,
-    pub aim: Vec<(u32, bool)>,
+    pub aim: Vec<(u32, crate::host::Aimed)>,
 }
 
 mod live;

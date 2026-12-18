@@ -1,6 +1,7 @@
 use crate::Result;
 use exact_apple_stamp::classify::{container_nodes, has_heading};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
+use exact_plan::bytecode::instructions;
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_schema::{NodeType, PropId, StyleId, StyleMask};
 include!("../../link_table.rs");
@@ -86,7 +87,7 @@ fn scan_required_links(
     needs_account: impl FnOnce() -> bool,
     each_unit: impl FnOnce(&mut dyn FnMut(exact_plan::Code)),
 ) -> RequiredLinks {
-    use exact_plan::{bytes::Reader, BindingKind, Opcode, Operand, Stdlib, StrId};
+    use exact_plan::{BindingKind, Opcode, Stdlib, StrId};
 
     let node = |kind: NodeType| plan.nodes.iter().any(|n| n.node_type == kind as u8);
     let mut format = plan.format.is_some();
@@ -101,32 +102,9 @@ fn scan_required_links(
     }
     each_unit(&mut |code| {
         let (bytes, _) = plan.read_code(plan.code(code));
-        let mut reader = Reader::new(bytes);
-        while !reader.is_empty() {
-            let Some(op) = reader.u8().ok().and_then(Opcode::from_wire) else {
-                break;
-            };
-            let mut args = [0u64; 3];
-            let mut ok = true;
-            for (arg, operand) in args.iter_mut().zip(op.operands()) {
-                let parsed = match operand {
-                    Operand::U8 | Operand::Enum(_) => reader.u8().map(u64::from),
-                    Operand::U16 => reader.u16().map(u64::from),
-                    Operand::U32 | Operand::Idx(_) | Operand::Str => reader.u32().map(u64::from),
-                    Operand::F64 => reader.f64().map(f64::to_bits),
-                };
-                match parsed {
-                    Ok(value) => *arg = value,
-                    Err(_) => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if !ok {
-                break;
-            }
-            match op {
+        for instruction in instructions(bytes).flatten() {
+            let args = instruction.args;
+            match instruction.op {
                 Opcode::Command => {
                     let name = plan.str(StrId(args[0] as u32));
                     if name == "scrollIntoView" && args[1] == 7 {
@@ -944,6 +922,28 @@ pub fn status_role(plan: &exact_plan::Plan) -> bool {
     })
 }
 
+pub(crate) fn radio_segments(plan: &exact_plan::Plan) -> bool {
+    use exact_scene::Role;
+    let has = |role: Role| {
+        let roles = [role.name().to_owned()];
+        plan.nodes.iter().any(|node| {
+            crate::admit::last_prop(plan, &node, PropId::AccessibilityRole)
+                .is_some_and(|b| names_role(plan, b.expr, &roles))
+                && !node.bindings.iter().any(|id| {
+                    let b = plan.binding(id);
+                    b.kind == exact_plan::BindingKind::Style
+                        && b.id == StyleId::Appearance as u16
+                        && literal_string(plan, b.expr) == Some("none")
+                })
+                && (role == Role::Radiogroup
+                    || native_kind(plan, &node) == Some(exact_scene_images::Kind::Button))
+        })
+    };
+    native_property(plan, &[PropId::AccessibilityChecked])
+        && has(Role::Radiogroup)
+        && has(Role::Radio)
+}
+
 fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
     if flag.is_some() && !native_property(plan, &[PropId::AccessibilityRole]) {
         return false;
@@ -982,42 +982,18 @@ fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
 /// Whether a role binding's code can name one of `roles`: a string it pushes has one as a
 /// token, or it reads anything but constants.
 fn names_role(plan: &exact_plan::Plan, code: exact_plan::Code, roles: &[String]) -> bool {
-    use exact_plan::{Opcode, Operand};
-    let bytes = &plan.code[code.offset as usize..(code.offset + code.len) as usize];
-    let mut at = 0;
-    while at < bytes.len() {
-        let Some(op) = Opcode::from_wire(bytes[at]) else {
-            return true;
-        };
-        at += 1;
-        for operand in op.operands() {
-            let width = match operand {
-                Operand::U8 | Operand::Enum(_) => 1,
-                Operand::U16 => 2,
-                Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-                Operand::F64 => 8,
-            };
-            if let (Operand::Str, Some(word)) = (operand, bytes.get(at..at + 4)) {
-                let text = plan.str(exact_plan::StrId(u32::from_le_bytes(
-                    word.try_into().unwrap(),
-                )));
-                if text
-                    .split_ascii_whitespace()
-                    .any(|t| roles.iter().any(|r| r.eq_ignore_ascii_case(t)))
-                {
-                    return true;
-                }
-            }
-            at += width;
+    use exact_plan::{Opcode, StrId};
+    instructions(plan.code(code)).any(|decoded| {
+        let Ok(i) = decoded else { return true };
+        match i.op {
+            Opcode::Str => plan
+                .str(StrId(i.args[0] as u32))
+                .split_ascii_whitespace()
+                .any(|token| roles.iter().any(|r| r.eq_ignore_ascii_case(token))),
+            Opcode::Number | Opcode::Bool | Opcode::Return => false,
+            _ => true,
         }
-        if !matches!(
-            op,
-            Opcode::Str | Opcode::Number | Opcode::Bool | Opcode::Return
-        ) {
-            return true;
-        }
-    }
-    false
+    })
 }
 
 /// The worker does not use the label's hyphenation or trim its line boxes.
@@ -1227,14 +1203,7 @@ pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool)
 }
 
 pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
-    plan.resources.iter().any(|row| {
-        plan.str(row.source) == "exactGeometry"
-            && plan
-                .type_(row.ty)
-                .fields
-                .iter()
-                .any(|i| plan.str(plan.field(i).name) == "scroll")
-    })
+    reads_resource(plan, "exactGeometry", &["scroll"])
 }
 
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
@@ -1299,9 +1268,13 @@ pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
 }
 
 fn reads_viewport(plan: &exact_plan::Plan, names: &[&str]) -> bool {
+    reads_resource(plan, "exactViewport", names)
+}
+
+pub fn reads_resource(plan: &exact_plan::Plan, source: &str, names: &[&str]) -> bool {
     plan.resources.iter().any(|res| {
         let reads = |id| names.contains(&plan.str(plan.field(id).name));
-        plan.str(res.source) == "exactViewport" && plan.type_(res.ty).fields.iter().any(reads)
+        plan.str(res.source) == source && plan.type_(res.ty).fields.iter().any(reads)
     })
 }
 
@@ -1347,40 +1320,19 @@ pub(crate) fn style_reads(
     plan: &exact_plan::Plan,
     reads: impl Fn(u16, exact_plan::Code, &str) -> bool,
 ) -> bool {
+    use exact_plan::{BindingKind, Operand, StrId};
     plan.bindings
         .iter()
-        .filter(|b| b.kind == exact_plan::BindingKind::Style)
+        .filter(|b| b.kind == BindingKind::Style)
         .any(|b| {
-            let code = b.expr;
-            use exact_plan::{Opcode, Operand};
-            let bytes = &plan.code[code.offset as usize..(code.offset + code.len) as usize];
-            let mut at = 0;
-            while at < bytes.len() {
-                let Some(op) = Opcode::from_wire(bytes[at]) else {
-                    return false;
-                };
-                at += 1;
-                for operand in op.operands() {
-                    let width = match operand {
-                        Operand::U8 | Operand::Enum(_) => 1,
-                        Operand::U16 => 2,
-                        Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-                        Operand::F64 => 8,
-                    };
-                    if let (Operand::Str, Some(word)) = (operand, bytes.get(at..at + 4)) {
-                        let text = plan.str(exact_plan::StrId(u32::from_le_bytes(
-                            word.try_into().unwrap(),
-                        )));
-                        if reads(b.id, code, text) {
-                            return true;
-                        }
-                    }
-                    at = at.saturating_add(width);
-                }
-            }
-            false
+            instructions(plan.code(b.expr)).flatten().any(|i| {
+                i.op.operands().iter().zip(i.args).any(|(kind, arg)| {
+                    matches!(kind, Operand::Str) && reads(b.id, b.expr, plan.str(StrId(arg as u32)))
+                })
+            })
         })
 }
+
 /// SVG admission belongs to the build-time lowering, including every descendant's bindings.
 pub fn vector_sites(plan: &exact_plan::Plan) -> std::collections::BTreeSet<u32> {
     exact_apple_stamp::classify::vector_sites(plan)

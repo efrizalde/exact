@@ -194,6 +194,8 @@ impl Item {
             }
             transferred
         });
+        let measure_minimum =
+            s.display == Display::Table || s.min_size[axis].is_intrinsic_keyword();
         let mut item = Self {
             node,
             mode: s.writing.mode,
@@ -210,9 +212,9 @@ impl Item {
             needs_inline_fit,
             base,
             basis_definite: base.is_some(),
-            minimum: (!automatic && !s.min_size[axis].is_intrinsic_keyword())
+            minimum: (!automatic && !measure_minimum)
                 .then_some(metrics.min[axis] - metrics.edges[axis]),
-            deferred: deferred && !s.has_intrinsic_bounds(axis),
+            deferred: deferred && !measure_minimum && !s.max_size[axis].is_intrinsic_keyword(),
             cross,
             cross_size_suggestion: transfer_cross,
             natural: ZERO,
@@ -285,7 +287,10 @@ impl Item {
         let a = self.axis;
         let edges = self.metrics.edges[a];
         self.base.get_or_insert((max - edges).max(ZERO));
-        if self.minimum.is_none() {
+        if s.display == Display::Table {
+            // A specified size or maximum cannot shrink the table below its cells.
+            self.minimum = Some((min.max(self.metrics.min[a]) - edges).max(ZERO));
+        } else if self.minimum.is_none() {
             let cross = 1 - a;
             let mut suggestion = min;
             if let Some(lower) = self.metrics.ratio(s, a, self.metrics.min[cross]) {

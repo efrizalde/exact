@@ -586,7 +586,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let program = (link.lower)(p, lower, links.styles, columns, template)?;
         let (link, program) =
             if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-                crate::lists::cells::select(p, links.style_column.unwrap(), link, program)
+                crate::lists::cells::select(p, &links, link, program)
             } else {
                 (link, program)
             };
@@ -598,7 +598,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         };
         let contextual = crate::theme::contextual(links);
         let windowed = windowed_parent::<SELECT>(p, parent)
-            && !(contextual && crate::lists::fallback_eager(p, parent));
+            && !(contextual && crate::lists::fallback_eager(p, parent, &links));
         let direct = windowed && window_link.is_none();
         if direct {
             link = list::select(p, parent, link);
@@ -611,7 +611,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             .and_then(|k| (k.rows)(program.as_ref()))
             .filter(|_| !windowed || direct);
         let regions = if const { SELECT & crate::WINDOWS != 0 } && !direct {
-            crate::lists::window_regions(p, contextual)
+            crate::lists::window_regions(p, &links)
                 .map(|(i, _)| i)
                 .collect()
         } else {

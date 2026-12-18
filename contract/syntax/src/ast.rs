@@ -19,7 +19,7 @@ pub use collections::{
 #[cfg(test)]
 mod extent_tests;
 mod spelling;
-pub use spelling::{one_spelling_edit, suggestion};
+pub use spelling::{edit_distance, one_spelling_edit, suggestion};
 /// Authored source ranges beside the AST's diagnostic spans.
 /// Compiler tooling consumes these; they never enter an executable plan.
 #[derive(Debug, Clone, PartialEq, Default)]

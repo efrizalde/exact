@@ -96,6 +96,17 @@ macro_rules! core_entries {
         ) -> bool {
             $crate::exact_session_wakelock(raw, out)
         }
+        /// # Safety
+        /// The session is live and exclusive and `out` is writable.
+        #[cfg(exact_orientationlock)]
+        #[export_name = concat!($prefix, "orientationlock")]
+        pub unsafe extern "C" fn exact_session_orientationlock(
+            raw: *mut $crate::Session,
+            sample: $crate::OrientationSample,
+            out: *mut $crate::OrientationRecord,
+        ) -> bool {
+            $crate::exact_session_orientationlock(raw, sample, out)
+        }
         // Canvas drains haptics from its drawing session through the unprefixed entry.
         #[cfg(not(exact_apple_canvas))]
         #[export_name = concat!($prefix, "take_haptics")]

@@ -104,7 +104,11 @@ impl Package {
         read: impl Fn(&[u8]) -> Result<T, String> + Sync,
         init: impl FnOnce() -> Result<(), String>,
     ) -> Result<T, String> {
-        if self.0.len() < 1024 * 1024 {
+        // Compressed galleries can be small on disk. PNG signatures only
+        // guide scheduling. A stray match cannot bypass package validation.
+        let mut images = self.0.windows(8).filter(|w| *w == b"\x89PNG\r\n\x1a\n");
+        let size = self.0.len();
+        if size < 128 * 1024 || (size < 1024 * 1024 && images.nth(1).is_none()) {
             return self.decode(read);
         }
         std::thread::scope(|scope| {
