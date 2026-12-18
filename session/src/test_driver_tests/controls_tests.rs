@@ -31,6 +31,7 @@ component App:
   state city = "sf"
   state level = 2
   state cleared = false
+  state opens = 0
   resource calc = doubleVal(level) as shape Calc else empty(doubled=0, label="empty")
 
   action setCity(v: string):
@@ -41,7 +42,9 @@ component App:
     showModal("confirm")
   action doClear:
     cleared = true
+    close("confirm")
   action openDetail:
+    opens = opens + 1
     nav = push(nav, "detail")
 
   view:
@@ -89,11 +92,16 @@ component App:
   type "level" "7"
   expect text "calc-out" == "x2=14"
   tap "open-action-modal"
+  tap "go-detail" expect refusal
+  expect state opens == 0
+  tap "cancel-clear"
   tap "open-cmd-modal"
   tap "confirm-clear"
   expect text "cleared-out" == "cleared"
   tap "go-detail"
   expect text "detail-out" == "Detail sheet"
+  tap "go-detail" expect refusal
+  expect state opens == 1
 "#,
     )
     .unwrap();
@@ -382,6 +390,216 @@ component App:
 }
 
 #[test]
+fn authored_paste_appends_plain_text_and_identifies_the_edit() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state query = ""
+  state draft = "🫖 "
+  state source = ""
+  state inserted = ""
+  state caret = 0
+  action edit(value: string):
+    query = value
+  action compose(value: string, event: InputEvent):
+    draft = value
+    source = event.inputType
+    inserted = event.data ?? ""
+    caret = event.selectionEnd
+  view:
+    column:
+      input value=query input=edit aria-label="Search" testId="search"
+      textarea value=draft input=compose aria-label="Draft" testId="draft"
+
+test "paste into a field after typing":
+  type "search" "a"
+  type "search" paste "b"
+  expect state query == "ab"
+test "paste a URL":
+  type "draft" paste "https://example.com"
+  expect state draft == "🫖 https://example.com"
+  expect state source == "insertFromPaste"
+  expect state inserted == "https://example.com"
+  expect state caret == 22
+test "type the same URL":
+  type "draft" "https://example.com"
+  expect state draft == "https://example.com"
+  expect state source == "insertText"
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "app.contract");
+    assert_eq!(out.text, "3 tests, 0 failed", "{:?}", out.findings);
+    assert_eq!(
+        out.result["tests"][0]["inputs"],
+        serde_json::json!(["open /", r#"type search "a""#, r#"type search paste "b""#])
+    );
+}
+
+#[test]
+fn authored_paste_requires_an_editable_field_and_replays_the_insert() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state draft = "a"
+  action edit(text: string):
+    draft = text
+  view:
+    column:
+      input value=draft change=edit aria-label="Title" testId="title"
+      input value=draft input=edit readonly=true aria-label="Locked" testId="locked"
+      input value=draft input=edit disabled=true aria-label="Disabled" testId="disabled"
+      input value=draft input=edit display="none" aria-label="Hidden" testId="hidden"
+      text draft testId="label"
+"#,
+    )
+    .unwrap();
+    let mode = CompileMode::Authored;
+    let test = parse(
+        &dir.0,
+        "test \"paste\"\n  type \"title\" paste \"b\"\n",
+        mode,
+    )
+    .unwrap();
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &test[0],
+        mode,
+        |client, result| {
+            assert!(result.failures.is_empty(), "{result:?}");
+            let after = client.checkpoint();
+            let node = find(client, "title")?.unwrap();
+            for target in ["locked", "disabled", "hidden", "label"] {
+                let step = Step::Clipboard {
+                    target: target.into(),
+                    edit: "paste".into(),
+                    text: "x".into(),
+                    span: Default::default(),
+                };
+                let error = run_step(client, &step).expect_err(target);
+                assert!(error.contains("was refused"), "{target}: {error}");
+            }
+            assert_eq!(read_text(client, node, "title")?, "ab");
+            assert!(matches!(call(client, Op::Reopen(after))?, Answer::Url(_)));
+            let node = find(client, "title")?.unwrap();
+            assert_eq!(read_text(client, node, "title")?, "ab");
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn seeded_enter_submits_the_edited_value_and_replays_the_handler() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state query = ""
+  state sent = ""
+  action edit(value: string):
+    query = value
+  action send:
+    sent = sent + query + "!"
+    query = ""
+  view:
+    main:
+      input value=query input=edit submit=send aria-label="Search" testId="search"
+      button "Send" press=send testId="button"
+      input aria-label="Other" testId="other"
+      input keydown=edit submit=send aria-label="Custom" testId="custom"
+      input disabled=true submit=send aria-label="Disabled" testId="disabled"
+      column inert=true:
+        input submit=send aria-label="Inert" testId="inert"
+      column display="none":
+        input submit=send aria-label="Hidden" testId="hidden"
+"#,
+    )
+    .unwrap();
+    let mode = CompileMode::Authored;
+    let cases = parse(
+        &dir.0,
+        r#"test "send":
+  type "search" "Tea"
+  type "search" key "Enter"
+  expect state sent == "Tea!"
+  expect state query == ""
+test "unavailable":
+  type "button" key "Enter"
+  type "other" key "Enter"
+  type "custom" key "Enter"
+  type "disabled" key "Enter"
+  type "inert" key "Enter"
+  type "hidden" key "Enter"
+  type "missing" key "Enter"
+  type "search" key "Escape"
+  type "search" key "Enter" down
+  type "search" key "Enter" up
+  type "search" key "Enter" for 10
+"#,
+        mode,
+    )
+    .unwrap();
+    use exact_engine_api::Engine;
+    let mut live = CompileMode::Development.engine(&dir.0).unwrap();
+    live.open("/").unwrap();
+    let Answered::Node(Some(node)) = live
+        .sync(Question::Find {
+            test_id: "search".into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing search field")
+    };
+    assert_eq!(live.post(Event::Enter { node }), Verdict::Queued);
+    assert_eq!(live.run(), Verdict::AppRefused);
+
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &cases[0],
+        mode,
+        |client, result| {
+            assert!(
+                result.failures.is_empty() && result.assertions.is_empty(),
+                "{result:?}"
+            );
+            let Answer::Record(turns) = call(client, Op::Record(Range::Last))? else {
+                panic!("missing submit turn")
+            };
+            assert_eq!(turns[0].input.to_string(), "enter search");
+            assert!(matches!(
+                &turns[0].handler,
+                crate::api::Handler::Action { name, .. } if name == "send"
+            ));
+            let after = client.checkpoint();
+            for step in &cases[1].steps {
+                assert!(run_step(client, step).is_err(), "{step:?}");
+            }
+            let check_sent = || {
+                let answer = call(client, Op::TestValue("sent".into())).unwrap();
+                assert!(matches!(
+                    answer,
+                    Answer::TestValue(Ok(crate::api::TestValue::Text(s))) if s == "Tea!"
+                ));
+            };
+            check_sent();
+            assert!(matches!(
+                call(client, Op::Reopen(after.clone()))?,
+                Answer::Url(_)
+            ));
+            assert_eq!(client.checkpoint(), after);
+            check_sent();
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
 fn authored_keyboard_settles_the_committed_overlap_once_and_replays() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(
@@ -504,4 +722,54 @@ fn authored_keyboard_preserves_the_viewport_and_order_and_cannot_drive_a_live_se
     }
     assert_eq!(engine.run(), Verdict::AppRefused);
     assert_eq!(engine.viewport_sample(), sample);
+}
+
+#[test]
+fn unavailable_hosts_stay_unknown_beside_a_pass_and_a_failed_check() {
+    let dir = card_app(CARD);
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "side strip" on ios, macos
+  tap "title" at 3 5
+test "present"
+  expect tree has "title"
+test "absent"
+  expect tree missing "title"
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(out.text, "3 tests, 1 failed, 1 unknown");
+    let rows = &out.result["tests"];
+    assert_eq!(rows[0]["unknown"], "requires a host from ios, macos");
+    assert!(rows[0]["checkpoint"].is_null());
+    assert!(rows[0]["inputs"].as_array().unwrap().is_empty());
+    assert!(rows[1]["failures"].as_array().unwrap().is_empty());
+    assert!(rows[2]["failures"][0].is_string());
+    assert_eq!(out.findings[0].id, "verify.incomplete");
+    assert_eq!(out.findings[1].id, "verify.false");
+}
+
+#[test]
+fn a_hostless_pointer_step_cannot_earn_a_refusal_or_a_press() {
+    let dir = card_app(CARD);
+    let file = "app.test.contract";
+    for (input, kind) in [
+        ("at 1 2", "a press at a point"),
+        ("drop text \"text\" refused", "a drop"),
+        ("dragenter item \"x-exact/id\" \"42\"", "drag entry"),
+        ("drag 1 0 then -1 0", "a drag"),
+    ] {
+        std::fs::write(
+            dir.0.join(file),
+            format!("test \"pointer\"\n  tap \"title\" {input}\n"),
+        )
+        .unwrap();
+        let out = exact_test(&dir.0, file);
+        let row = &out.result["tests"][0];
+        assert_eq!(row["unknown"], format!("line 2 requires a host for {kind}"));
+        assert!(row["checkpoint"].is_null());
+        assert!(row["inputs"].as_array().unwrap().is_empty());
+        assert_eq!(out.findings[0].id, "verify.incomplete");
+    }
 }

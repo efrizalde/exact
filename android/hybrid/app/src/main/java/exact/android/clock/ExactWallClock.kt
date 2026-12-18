@@ -40,7 +40,7 @@ internal object WallClockNative {
     @JvmStatic external fun create(
         plan: ByteArray, sharedApp: Long, sid: Long, primary: Boolean, rooted: Boolean,
         initialUrl: String, savedNav: ByteArray?, kept: ByteArray?, ibc: ByteArray?,
-        width: Float, height: Float, font: Float, top: Float, right: Float, bottom: Float, left: Float,
+        width: Float, height: Float, font: WindowFont, top: Float, right: Float, bottom: Float, left: Float,
         measurer: TextMeasurer, waker: AuthFenceWaker,
         epochMs: Double, utcOffsetMinutes: Double, timeZone: String, locale: String, formatLocale: String,
     ): Long

@@ -276,17 +276,7 @@ pub(crate) fn lanes_item_geometry(
         let safe = alignments.map(|(_, s)| s);
         let pct_w = parent.basis[0];
         let margin_values = resolve_lengths(child_style.margin, [pct_w; 4], calc)?;
-        let margin_l = logical_sides(
-            parent.writing,
-            sides(margin_values.map(Option::unwrap_or_default)),
-        );
-        let auto = logical_sides(
-            parent.writing,
-            sides(margin_values.map(|v| LayoutUnit::from_raw(i32::from(v.is_none())))),
-        );
-        let margin = core::array::from_fn(|axis| {
-            core::array::from_fn(|side| (auto[axis][side] == ZERO).then_some(margin_l[axis][side]))
-        });
+        let margin = logical_edges(parent.writing, margin_values);
         let avail_h =
             (track_size - margin[1][0].unwrap_or_default() - margin[1][1].unwrap_or_default())
                 .max(ZERO);
@@ -322,18 +312,6 @@ pub(crate) fn lanes_item_geometry(
             size: [ZERO, track_size],
             fit_inline: false,
         })
-    }
-}
-
-#[inline]
-pub(crate) fn child_solver(d: Display) -> Solver {
-    match d {
-        Display::Flex | Display::InlineFlex => Solver::Flex,
-        Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes => {
-            Solver::Grid
-        }
-        Display::Table => Solver::Table,
-        _ => Solver::Block,
     }
 }
 
@@ -699,7 +677,7 @@ impl LanesFrame {
                 ignore_inline_bounds: false,
                 ..Default::default()
             };
-            let solver = child_solver(ctx.tree.style(it.node).display);
+            let solver = ctx.tree.style(it.node).display.child_solver();
             return Some(FrameStep::Ask(Question {
                 solver,
                 node: it.node,
@@ -923,7 +901,7 @@ impl LanesFrame {
             geometry: item_geom,
         });
         Some(FrameStep::Ask(Question {
-            solver: child_solver(cs.display),
+            solver: cs.display.child_solver(),
             node: it.node,
             kind: QuestionKind::Layout(child_space),
         }))
@@ -967,7 +945,7 @@ impl LanesFrame {
         };
         self.pending = Some(LanesPending::PositionedLayout { node, origin });
         Some(FrameStep::Ask(Question {
-            solver: child_solver(cs.display),
+            solver: cs.display.child_solver(),
             node,
             kind: QuestionKind::Layout(space),
         }))

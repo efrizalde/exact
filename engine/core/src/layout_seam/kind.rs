@@ -6,6 +6,15 @@ pub const fn native_button_size() -> [i32; 2] {
     named::BUTTON_SIZE
 }
 
+/// Qualified `buttonStyles` ordinals for LLP 1258.004. An omitted style uses plain.
+pub const fn measured_button_ordinal(style: u32) -> Option<u32> {
+    match style {
+        0 => Some(1),
+        1 | 6 | 8..=12 => Some(style),
+        _ => None,
+    }
+}
+
 /// Fixed default intrinsic size of a form control leaf in 1/64 px units.
 pub const fn form_control_size(kind: LayoutKind) -> Option<[i32; 2]> {
     match kind {

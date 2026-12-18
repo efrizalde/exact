@@ -154,7 +154,7 @@ fn declared_split_regression_publication() {
             ),
         "visible-child" => CONTRACT.replacen(
             "            text \"/*split-top{*/\"",
-            "            link href=\"/second\" visibility=\"visible\" position=\"absolute\" z-index=2 testId=\"visible-link\":\n              text \"Escaping link\"\n            text \"/*split-top{*/\"",
+            "            link href=\"/second\" visibility=\"visible\" position=\"absolute\" z-index=2 testId=\"visible-link\":\n              text \"Escaping link\"\n            table:\n              tbody visibility=\"collapse\" testId=\"collapsed\":\n                tr:\n                  td:\n                    text \"Collapsed\"\n            text \"/*split-top{*/\"",
             1,
         ),
         "retained-tab-8" => retained_tab(8),

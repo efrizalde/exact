@@ -13,9 +13,10 @@ import { publicationStyle, styleDifferences } from '../support/publication-style
 import { documentFor } from '../routes-publication.mjs';
 import { summarize } from '../bar-driver.mjs';
 import { scriptText, seedPublication, withoutDevelopmentHost } from './declared-split-bytes.mjs';
+import { coveringDescendantFixtures, coveringDescendantTests } from './covering-descendants.mjs';
 
 const entry = '/detail/a/more';
-const marker = '[data-route-pane][inert]{visibility:hidden}';
+const marker = '@layer{:where([data-route-pane=""][inert]){visibility:hidden}[data-route-pane]{transition-behavior:normal!important}[data-route-pane=""][inert]{clip-path:polygon(0 0)!important}}';
 const baselineFile = new URL('./covering-main.json', import.meta.url);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const node = id => `document.querySelector('[data-testid="${id}"]')`;
@@ -41,7 +42,7 @@ function publicationText(html, mode, seed) {
 
 function stackFixture(f) {
   return once(contract(f, 'https://covering.invalid'), '      text total testId="state-cart-label"',
-    `      text "${marker}" id="covering-marker" testId="covering-marker"
+    `      text ${JSON.stringify(marker)} id="covering-marker" testId="covering-marker"
       text total testId="state-cart-label"`);
 }
 
@@ -258,6 +259,7 @@ ${rowPane}`)});
     sources.push({id:'literal-resources',source:literalResources,entries:['/','/detail']});
     const nativeCold = readFileSync(new URL('./history-commits-native-cold.contract',import.meta.url),'utf8');
     sources.push({id:'native-cold',source:nativeCold,entries:['/','/other']});
+    sources.push(...coveringDescendantFixtures);
     const scalar = sources.find(source => source.id === 'scalar');
     assert.ok(scalar, 'the comparison has a scalar route fixture');
     await runner(root,[...sources.map(source => ({...source,entry_policy:'deferred'})),
@@ -753,7 +755,9 @@ ${rowPane}`)});
           if (tags.length !== 1) throw Error(`cold visible pane seed needs one ${anchor}, found ${tags.length}`);
           const [tag] = tags[0];
           html = once(html,tag,id === 'visit-home' ? once(tag,/ inert(?=[ >])/,'')
-            : tag.includes(' inert') ? tag : tag.slice(0,-1)+' data-route-pane inert>');
+            : tag.includes(' inert') ? tag
+            : tag.includes(' data-route-pane="0"') ? once(tag,' data-route-pane="0"',' data-route-pane inert')
+            : tag.slice(0,-1)+' data-route-pane inert>');
         }
         return html;
       };
@@ -943,4 +947,6 @@ ${rowPane}`)});
     assert.deepEqual([active.inert,active.styles['authored-inert'].visibility],[true,'visible'],
       'active authored inert content stays inert and visibly painted');
   },180_000);
+
+  coveringDescendantTests({ test, tab, modes, marker, node, settle, observe });
 }

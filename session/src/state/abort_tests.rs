@@ -1,6 +1,6 @@
 use super::*;
 use exact_core_engine::{Compiled, CoreEngine};
-use exact_engine_api::{Call, Cause, Engine, Event, Reply, Turn, Verdict, Viewport};
+use exact_engine_api::{Call, Cause, Engine, Event, Reply, TestClock, Turn, Verdict, Viewport};
 
 /// Thin test wrapper around [`CoreEngine`] that records an extra aborted `Cause::Deliver`
 /// turn immediately ahead of a live delivery, verifying [`State`] pairs the admitted reply
@@ -80,6 +80,9 @@ impl Engine for AbortingSibling {
 }
 
 impl crate::Carries for AbortingSibling {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        self.inner.test_clock(step)
+    }
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         self.inner.take_calls()
     }

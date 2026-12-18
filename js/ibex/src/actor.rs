@@ -109,7 +109,7 @@ impl IbexActorRuntime {
     }
 
     /// Executes an actor turn fenced by `account_partition_epoch`.
-    /// In `BuildBake` mode, any entropy read taints and refuses the call (`LLP 1209.001` D1).
+    /// In `BuildBake` mode, any clock or entropy read taints and refuses the call (`LLP 1209.001` D1).
     pub fn call_turn(
         &mut self,
         epoch: u64,
@@ -138,9 +138,11 @@ impl IbexActorRuntime {
                 prior_fault: "actor runtime closed".into(),
             })?;
         let outcome = engine.call_stateless(module, export, args, signature)?;
-        if self.mode == ExecutionMode::BuildBake && outcome.entropy_draws > 0 {
+        if self.mode == ExecutionMode::BuildBake
+            && (outcome.entropy_draws > 0 || outcome.clock_reads > 0)
+        {
             return Err(RuntimeFault::ForbiddenGlobal {
-                name: "render=build tainted by entropy read".into(),
+                name: "render=build tainted by a clock or entropy read".into(),
             });
         }
         Ok(outcome)

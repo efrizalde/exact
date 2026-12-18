@@ -972,9 +972,7 @@ fn resolve(
     mut handler: impl FnMut(Opcode, Option<Stdlib>) -> Result<Handler, String>,
 ) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    // A literal or direct load followed by Return needs exactly two steps.
-    // Avoid growing to four and then shrinking every such mounted binding.
-    let mut steps = Vec::with_capacity(if bytes.len() <= 10 { 2 } else { 0 });
+    let mut steps = Vec::with_capacity(exact_plan::bytecode::instructions(bytes).count());
     let mut jumps = Vec::new();
     while !r.is_empty() {
         let pc = r.position();
@@ -1036,9 +1034,7 @@ pub fn resolve_symbols(
 
 /// Dynamic loading for the hostless plan adapter.
 pub fn lower(bytes: &[u8]) -> Result<Vec<Step>, String> {
-    let mut steps = resolve_symbols(bytes, |_, _, _| {})?;
-    steps.shrink_to_fit();
-    Ok(steps)
+    resolve_symbols(bytes, |_, _, _| {})
 }
 
 /// Lower a matched product body with only its plan's opcode and standard call handlers.
@@ -1046,12 +1042,10 @@ pub fn lower_linked(
     bytes: &[u8],
     lookup: impl Fn(Opcode, Option<Stdlib>) -> Option<Handler>,
 ) -> Result<Vec<Step>, String> {
-    let mut steps = resolve(bytes, |op, call| {
+    resolve(bytes, |op, call| {
         lookup(op, call)
             .ok_or_else(|| "unlinked instruction; regenerate the evaluator links".into())
-    })?;
-    steps.shrink_to_fit();
-    Ok(steps)
+    })
 }
 
 /// Append the selected steps to the product source without linking the resolver.

@@ -1,6 +1,6 @@
 //! Dispatch, navigation, and explicit-landing hooks on [`CoreEngine`] for SSR and test harnesses
 //! (compiled only under the opt-in `ssr` feature; 0 B in native/mobile products).
-use crate::{journal, refusal, routing, Capability, CoreEngine, DataPath};
+use crate::{input::WindowCommit, Capability, CoreEngine, DataPath};
 use exact_core_plan::Session;
 use exact_engine_api::{Cause, Event, Node, Reply, Verdict};
 use exact_plan::Value;
@@ -87,21 +87,8 @@ where
         let changed = session
             .dispatch_at_args(slot, kind, args, sample)
             .map_err(|e| format!("{e:?}"))?;
-        let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
-        if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
-        }
-        let (did_reset, opened) =
-            Self::collect_window_commit(session, &mut self.view, &self.window);
-        self.view.status.changed(routed);
-        self.apply_window_commit(routed, did_reset, opened);
+        let windows = self.project_changes(&changed, false);
+        self.apply_changes(windows);
         Ok(())
     }
 
@@ -116,24 +103,21 @@ where
     pub fn host_navigate_go(&mut self, location: &str) -> Verdict {
         let mut writes = Vec::new();
         let verdict = self.go(location, &mut writes);
-        self.record(Cause::Open(self.url.clone()), verdict, writes);
-        verdict
+        self.record(Cause::Open(self.url.clone()), verdict, writes)
     }
 
     /// Apply a host-initiated back step on the current router stack.
     pub fn host_navigate_back(&mut self) -> Verdict {
         let mut writes = Vec::new();
         let verdict = self.back(&mut writes);
-        self.record(Cause::Event(Event::Back), verdict, writes);
-        verdict
+        self.record(Cause::Event(Event::Back), verdict, writes)
     }
 
     /// Set the committed router directly (used by reload/carry test harnesses).
     pub fn set_committed_router(&mut self, router: exact_route::Router) -> Verdict {
         let mut writes = Vec::new();
         let verdict = self.set_router_value(router, &mut writes);
-        self.record(Cause::Open(self.url.clone()), verdict, writes);
-        verdict
+        self.record(Cause::Open(self.url.clone()), verdict, writes)
     }
 
     /// Return the committed router struct when the plan declares a router.
@@ -163,9 +147,7 @@ where
     /// stall a refused queue head until a standing commit changes state.
     pub fn land_due_now(&mut self) -> (Verdict, Option<usize>) {
         let now = self.now_ms();
-        let mut any_routed = false;
-        let mut any_reset = false;
-        let mut due_opened = Vec::new();
+        let mut windows = WindowCommit::default();
         let mut result = Verdict::Accepted;
         let mut stalled_queue = None;
         while let Some((at, due)) = self.session.as_ref().and_then(Session::due) {
@@ -177,75 +159,17 @@ where
             {
                 break;
             }
-            let session = self.session.as_mut().unwrap();
-            let index = self.log.forgotten + self.log.turns.len() as u64;
-            match session.run_due_at(false, now) {
-                Ok(slots) => {
-                    let routed = ROUTES && self.plan.router.is_some_and(|s| slots.contains(&s));
-                    if routed {
-                        any_routed = true;
-                        routing::reproject::<DATA, ROUTES, SELECT>(
-                            &self.plan,
-                            session,
-                            self.window.split_geometry(),
-                            &mut self.url,
-                            &mut self.view.entries,
-                            &self.view.covered,
-                        );
-                    }
-                    let (did_reset, opened) =
-                        Self::collect_window_commit(session, &mut self.view, &self.window);
-                    any_reset |= did_reset;
-                    due_opened.extend(opened);
-                    self.view.status.changed(routed);
-                    let writes = slots
-                        .into_iter()
-                        .map(|id| {
-                            journal::write(
-                                &self.plan,
-                                id,
-                                session.slot(id).expect("committed slot"),
-                            )
-                        })
-                        .collect();
-                    journal::record_with_arrival(
-                        &mut self.log.turns,
-                        index,
-                        &self.url,
-                        Cause::Event(Event::Clock { by_ms: Some(0.) }),
-                        Verdict::Accepted,
-                        writes,
-                        session.take_work_events(),
-                        None,
-                    );
+            let (verdict, writes) = self.run_firing(due, false, now, &mut windows);
+            let cause = Cause::Event(Event::Clock { by_ms: Some(0.) });
+            result = self.record_turn(cause, verdict, writes, None);
+            if result != Verdict::Accepted {
+                if let exact_core_plan::Due::Queue(i) = due {
+                    stalled_queue = Some(i);
                 }
-                Err(error) => {
-                    let action = match due {
-                        exact_core_plan::Due::Then(i) => self.plan.mutations[i].then,
-                        exact_core_plan::Due::Queue(i) => {
-                            stalled_queue = Some(i);
-                            None
-                        }
-                        _ => None,
-                    };
-                    let (reason, verdict) = refusal::Reason::delivery(action, error);
-                    self.log.refused.push((index, reason));
-                    journal::record_with_arrival(
-                        &mut self.log.turns,
-                        index,
-                        &self.url,
-                        Cause::Event(Event::Clock { by_ms: Some(0.) }),
-                        verdict,
-                        Vec::new(),
-                        session.take_work_events(),
-                        None,
-                    );
-                    result = verdict;
-                    break;
-                }
+                break;
             }
         }
-        self.apply_window_commit(any_routed, any_reset, due_opened);
+        self.apply_changes(windows);
         (result, stalled_queue)
     }
 

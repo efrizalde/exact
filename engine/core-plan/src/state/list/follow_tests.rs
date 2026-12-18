@@ -77,6 +77,11 @@ fn seeded_non_boolean_follow_reader_is_refused() {
     follow.expr = p.regions[0].subject;
     let gaps = crate::tests::DYNAMIC.admit_appkit(&p).unwrap().missing;
     assert_eq!(gaps.get("list.follow-end"), Some(&1));
+    let gaps = crate::tests::DYNAMIC
+        .admit_linked::<true, { !crate::COMPONENTS }>(&p)
+        .unwrap()
+        .missing;
+    assert_eq!(gaps.get("list.follow-end"), Some(&1));
 }
 
 const CONDITION: &str = "(pane == 1 && !finding && !folded)";
@@ -153,9 +158,23 @@ fn each_mounted_pane_owns_its_derived_policy() {
           for i in range(count) key=i:
             view height=20
 "#;
-    let mut s = crate::boot(&plan(source), 1, Constraints::new(120 * 64, 200 * 64)).unwrap();
+    let p = plan(source);
+    let admission = crate::tests::DYNAMIC
+        .admit_linked::<true, { !crate::COMPONENTS }>(&p)
+        .unwrap();
+    assert!(admission.missing.is_empty(), "{:?}", admission.missing);
+    let mut s = crate::boot(&p, 1, Constraints::new(120 * 64, 200 * 64)).unwrap();
     let a = s.target("pane-1").unwrap();
     let b = s.target("pane-2").unwrap();
+    let reader = |id| {
+        s.list(id)
+            .unwrap()
+            .options
+            .follow_reader
+            .as_deref()
+            .unwrap()
+    };
+    assert!(Rc::ptr_eq(&reader(a).body, &reader(b).body));
     for id in [a, b] {
         settle(&mut s, id, 60.);
     }
@@ -283,4 +302,27 @@ fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_
     assert!(s.acknowledge_list(id, answer(second.sequence, 120.)).0);
     assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)).0);
     assert_eq!(s.list_request(id), None);
+}
+
+#[test]
+fn a_follow_reader_uses_the_selected_body() {
+    let p = plan(&CHAT.replace(CONDITION, "finding"));
+    let mut links = crate::DYNAMIC;
+    links.body.lower = |_| Err("unlinked".into());
+    let gaps = links.admit_appkit(&p).unwrap().missing;
+    assert_eq!(gaps.get("list.follow-end"), Some(&1));
+
+    links.body.lower = |wire| {
+        let mut steps = exact_core_eval::lower(wire)?;
+        if wire.first() == Some(&(exact_plan::Opcode::LoadSlot as u8)) && steps.len() == 2 {
+            steps[0].run = exact_core_eval::op::boolean;
+            steps[0].operand = 1;
+        }
+        Ok(steps)
+    };
+    let mut s =
+        crate::boot_selected(&p, 1, Constraints::new(120 * 64, 100 * 64), "/", 0., links).unwrap();
+    let id = s.target("chat").unwrap();
+    settle(&mut s, id, 60.);
+    assert!(following(&s, id));
 }

@@ -1019,6 +1019,7 @@ fn build_simulator_binary(dir: &Path) -> Result<PathBuf> {
         root().join("apple/swift/ApplierTake.swift"),
         root().join("apple/swift/ApplierApply.swift"),
         root().join("apple/swift/Snapshot.swift"),
+        root().join("apple/scene/SceneReads.swift"),
         root().join("apple/swift/Reports.swift"),
         root().join("apple/swift/RowRecycle.swift"),
         root().join("apple/row-raster/RowRasterShelf.swift"),

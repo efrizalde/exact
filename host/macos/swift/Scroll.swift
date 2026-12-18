@@ -697,6 +697,8 @@ final class SceneScrollView: NSScrollView {
     let y =
       (replacingPolicy && top == 0) || (listAnchor != nil && saved.visibleTop <= previous.top)
       ? range.minY + saved.offsetY : saved.origin.y + top
+    // Resolve a clamped inspector before scrolling past its saved row.
+    let reader = saved.bottom && !keepListY ? inspectorReader.recover(self) : nil
     let point = CGPoint(
       x: resolve(
         saved.origin.x
@@ -705,7 +707,9 @@ final class SceneScrollView: NSScrollView {
             : left),
         saved.left, saved.right, range.minX, range.maxX),
       y: keepListY
-        ? contentView.bounds.minY : resolve(y, saved.top, saved.bottom, range.minY, range.maxY))
+        ? contentView.bounds.minY
+        : reader.map { range.minY + $0 }
+          ?? resolve(y, saved.top, saved.bottom, range.minY, range.maxY))
     if point != contentView.bounds.origin {
       contentView.scroll(to: point)
       reflectScrolledClipView(contentView)
@@ -1287,6 +1291,7 @@ extension SessionView {
     // Clip scaling can leave subpixel roundoff at the constrained edge.
     if abs(delta) > 1e-7 && !scroll.adjustingGeometry && scroll.movedGeneration == nil {
       scroll.movedGeneration = node.generation
+      if !axis.across && !scroll.isLiveScrolling { scroll.inspectorReader = MacInspectorReader() }
     }
     // Geometry can change twice during one drag. Keep its pending motion
     // live even if the final axis matches the last delivered one.

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Shared defense-in-depth secret redaction, high-entropy detection, and reproUrl sanitization test vectors (LLP 5000.033 §5.4) enforced across snapback6 (Rust), exact3 (TS/Rust), and ibex3 (Rust).",
+  "description": "Test vectors for secret redaction, high-entropy detection and reproUrl sanitization shared by snapback6, exact3 and ibex3.",
   "redactionCases": [
     {
       "name": "authorization-bearer-header",

@@ -2,8 +2,19 @@
 
 Generated from `diag/tables/diagnostics.toml` and `diag/fixtures/`; do not edit. `exact explain <id>` prints the same entry.
 
+Choose a section by ID prefix.
+
+- [Command line](#command-line): `cli.*`, `explain.*`, `governs.*`, `feedback.*`
+- [Compiler](#compiler): `analyze-*`, `lower-*`, `forma.*`
+- [Checks and fixes](#checks-and-fixes): `check.*`, `fmt.*`, `fix.*`, `verify.*`
+- [Sessions](#sessions): `session.*`
+- [Studio boards](#studio-boards): `studio.*`
+- [Development and delivery](#development-and-delivery): `dev.*`, `build.*`, `push.*`
+
+## Command line
+
 <a id="cli.missing-verb"></a>
-## `cli.missing-verb`
+### `cli.missing-verb`
 
 No verb was given. usage, error; emitted by cli.
 
@@ -28,7 +39,7 @@ Repaired, by its machine-applicable fix:
 ```
 
 <a id="cli.unknown-verb"></a>
-## `cli.unknown-verb`
+### `cli.unknown-verb`
 
 The verb is not in the operation table. usage, error; emitted by cli.
 
@@ -55,7 +66,7 @@ Repaired, by its machine-applicable fix:
 ```
 
 <a id="cli.host-unsupported"></a>
-## `cli.host-unsupported`
+### `cli.host-unsupported`
 
 The verb does not run on that host. usage, error; emitted by cli.
 
@@ -84,7 +95,7 @@ Repaired, by its machine-applicable fix:
 ```
 
 <a id="cli.unexpected-argument"></a>
-## `cli.unexpected-argument`
+### `cli.unexpected-argument`
 
 The command has more arguments than the verb takes. usage, error; emitted by cli.
 
@@ -110,7 +121,7 @@ Repaired, by its machine-applicable fix:
 ```
 
 <a id="cli.missing-argument"></a>
-## `cli.missing-argument`
+### `cli.missing-argument`
 
 The verb needs a host or target that was not given. usage, error; emitted by cli.
 
@@ -136,7 +147,7 @@ Repaired, by its machine-applicable fix:
 ```
 
 <a id="cli.unknown-flag"></a>
-## `cli.unknown-flag`
+### `cli.unknown-flag`
 
 The flag is not one the verb takes. usage, error; emitted by cli.
 
@@ -163,7 +174,7 @@ Repaired, by its machine-applicable fix:
 ```
 
 <a id="cli.internal"></a>
-## `cli.internal`
+### `cli.internal`
 
 exact failed inside itself. internal, error; emitted by cli.
 
@@ -189,7 +200,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="cli.argument-encoding"></a>
-## `cli.argument-encoding`
+### `cli.argument-encoding`
 
 An argument is not UTF-8. usage, error; emitted by cli.
 
@@ -219,7 +230,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="cli.output-failed"></a>
-## `cli.output-failed`
+### `cli.output-failed`
 
 The result could not be printed. environment, error; emitted by cli.
 
@@ -246,8 +257,35 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
+<a id="cli.argument-malformed"></a>
+### `cli.argument-malformed`
+
+A named argument's value is not of its type. usage, error; emitted by cli.
+
+```text
+A row declares each named argument's type: a string, a path (a file that
+exists, read from the current directory) or an integer. A value of another
+type is refused before anything runs. `exact help <verb>` lists the types.
+
+Failing input:
+  $ exact wait list --shows Ideas --within soon
+
+Its record:
+  error[cli.argument-malformed] usage: A named argument's value is not of its type
+    `--within` takes an integer from 0 to 86400000, not `soon`
+    at        command:1:31 (bytes 30..43)
+    expected  an integer from 0 to 86400000
+    actual    `--within soon`
+    lost      Nothing ran.
+    fix       See what `wait` takes: exact help wait [machine-applicable]
+    doc       diag/REFERENCE.md#cli.argument-malformed
+
+Repaired, by its machine-applicable fix:
+  $ exact help wait
+```
+
 <a id="explain.unknown-id"></a>
-## `explain.unknown-id`
+### `explain.unknown-id`
 
 No diagnostic has that id. usage, error; emitted by cli.
 
@@ -273,8 +311,530 @@ Repaired, by its machine-applicable fix:
   $ exact explain
 ```
 
+<a id="governs.ungoverned"></a>
+### `governs.ungoverned`
+
+No LLP governs the path. finding, error; emitted by cli.
+
+```text
+Every path in the repository is governed by an LLP whose `**Governs:**` line
+covers it or something in it (LLP 1172.025 B3). A path nothing covers meets
+no stated property and no check when it changes. Add the path's top-level
+directory, or the file at the root, to the `**Governs:**` line of the LLP
+that decides it, in the form `llp/AGENTS.md` states; where none decides it,
+the nearest honest one.
+
+Failing input:
+  $ exact governs tools
+  --- llp/1177-exact3.rfc.md
+  # LLP 1177: exact3
+  
+  **Type:** RFC
+  **Status:** Draft
+  **Governs:** `src/`
+  --- src/lib.rs
+  //! The library (LLP 1177 §2).
+
+Its record:
+  error[governs.ungoverned] finding: No LLP governs the path
+    no LLP governs `tools`
+    expected  a document whose `**Governs:**` line covers `tools`
+    actual    no `**Governs:**` line covers it or anything in it
+    lost      A change here meets no stated property and no check.
+    fix       Add `tools` to the `**Governs:**` line of the LLP that decides it: exact explain governs.ungoverned [a step to complete]
+    doc       diag/REFERENCE.md#governs.ungoverned
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="governs.unknown-llp"></a>
+### `governs.unknown-llp`
+
+A citation names an LLP with no document. finding, error; emitted by cli.
+
+```text
+Every number cited as `LLP <number>`, in code, comments, `@ref` annotations
+or another LLP, has a document in `llp/`, in full or as a stub, so every
+citation resolves (LLP 1177 §6). Add a stub for the number (its title, a
+sentence on what it names, and the status "Stub; public text pending") with
+its row in the map, `llp/0000-exact3.explainer.md`; or correct the citation.
+
+Failing input:
+  $ exact governs src
+  --- llp/1177-exact3.rfc.md
+  # LLP 1177: exact3
+  
+  **Type:** RFC
+  **Status:** Draft
+  **Governs:** `src/`
+  --- src/layout.rs
+  //! Lays out the tree as the kernel does (LLP 1001 §2).
+  --- src/lib.rs
+  //! The library (LLP 1177 §2).
+
+Its record:
+  error[governs.unknown-llp] finding: A citation names an LLP with no document
+    LLP 1001 is cited once, but the record has no document 1001
+    at        src/layout.rs:1:47 (bytes 46..50)
+    expected  a document `llp/1001-<slug>.<type>.md`, in full or as a stub
+    actual    no document with that number
+    fix       Add a stub for LLP 1001 with its row in the map, or correct the citation: exact explain governs.unknown-llp [a step to complete]
+    doc       diag/REFERENCE.md#governs.unknown-llp
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="governs.malformed"></a>
+### `governs.malformed`
+
+A file governs reads does not hold to its form. finding, error; emitted by cli.
+
+```text
+`exact governs` reads every LLP's header, the copy records in `copied/*.toml`
+and the ownership map `owners.toml`. A header line, property row or file that
+does not hold to its form is reported at its line, and what it declares is
+not read. `llp/AGENTS.md` states the header's form: the labels, the
+`**Governs:**` patterns, supersession in both documents, and the Properties
+table with its ids, checks and statuses.
+
+Failing input:
+  $ exact governs src
+  --- llp/1005-the-plan.spec.md
+  # LLP 1005: The plan
+  
+  **Type:** Spec
+  **Status:** Draft
+  **Governs:** src
+  --- llp/1177-exact3.rfc.md
+  # LLP 1177: exact3
+  
+  **Type:** RFC
+  **Status:** Draft
+  **Governs:** `src/`
+  --- src/lib.rs
+  //! The library (LLP 1177 §2).
+
+Its record:
+  error[governs.malformed] finding: A file governs reads does not hold to its form
+    `src` is not one backticked item
+    at        llp/1005-the-plan.spec.md:5:1 (bytes 55..71)
+    lost      What this header declares is not read.
+    fix       Write the header in the form llp/AGENTS.md states: exact explain governs.malformed [a step to complete]
+    doc       diag/REFERENCE.md#governs.malformed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="governs.no-record"></a>
+### `governs.no-record`
+
+No design record answers here. environment, error; emitted by cli.
+
+```text
+`exact governs` reads the record of the nearest directory, at or above the
+current one, that has an entry named `llp`, and answers for paths inside that
+directory. With no such directory, with an `llp/` that holds no document
+`NNNN-slug.type.md`, or for a path outside the repository, nothing runs. Run
+it inside the repository, on a path in it.
+
+Failing input:
+  $ exact governs src
+  --- llp/README
+  The design record.
+
+Its record:
+  error[governs.no-record] environment: No design record answers here
+    `llp/` holds no design documents
+    expected  a directory at or above the current one whose `llp/` holds the design record
+    actual    no file `llp/NNNN-slug.type.md`
+    lost      Nothing ran.
+    fix       Run it inside the repository, on a path in it: exact explain governs.no-record [a step to complete]
+    doc       diag/REFERENCE.md#governs.no-record
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="feedback.audit-incomplete"></a>
+### `feedback.audit-incomplete`
+
+Feedback session has unexplained blocking receipts. finding, error; emitted by cli.
+
+```text
+`exact feedback audit` found one or more blocking CLI receipts or an unexamined
+local code diff without a linked note or explicit acknowledgement. Record a note
+with `exact feedback note --for <id> --kind workaround --summary "..."` or clear
+with `exact feedback ack --receipt <id> --reason "..."`.
+
+Failing input:
+  --- .exact3/feedback/active-session
+  fix-1
+  --- .exact3/feedback/sessions/fix-1/meta.json
+  {"sessionId":"fix-1","startedAt":"2026-12-10T00:00:00Z","startedEpoch":0,"lastActivityEpoch":0,"sealed":false}
+  --- .exact3/feedback/sessions/fix-1/telemetry.jsonl
+  {"id":"r-001","ts":"2026-12-10T00:00:01Z","epoch":1,"source":"cli","component":"exact3","verb":"check","target":null,"exit":1,"ms":42,"errorCodes":["CHECK_FINDING"]}
+  $ exact feedback audit
+
+Its record:
+  error[feedback.audit-incomplete] finding: Feedback session has unexplained blocking receipts
+    1 blocking feedback receipt(s) still unexplained
+    fix       Record a workaround note or acknowledge each receipt: exact feedback audit [a step to complete]
+    doc       diag/REFERENCE.md#feedback.audit-incomplete
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+## Compiler
+
+<a id="analyze-read-after-assign"></a>
+### `analyze-read-after-assign`
+
+A read follows an assignment to its snapshot dependency. finding, error; emitted by analyze.
+
+```text
+An action reads the state before it. A read after an effective assignment to
+that name is refused, directly or through transitive derives and called
+actions in statement order. A conditional write counts on every path it can
+reach. An unchanged copied field, an identity assignment and arms proved
+exclusive by an unchanged discriminator are exempt (LLP 1172.013 Q9).
+Bind the intended value before assigning and read the binding: for the new
+value, ``let next = count + 1; count = next; label = `n=${next}` ``; for the old
+value, ``let was = count; count = count + 1; label = `n=${was}` ``.
+Intent is ambiguous, so no edit is machine-applicable. Related locations name
+the write and each call; the message names the derive dependency path.
+Snapshot execution, the Lean semantics and proofs retain their meaning.
+
+Failing input:
+  --- app.contract
+  component App:
+    state count = 0
+    state label = ""
+    action go:
+      count = count + 1
+      label = `n=${count}`
+    view:
+      text label
+
+Its record:
+  error[analyze-read-after-assign] finding: A read follows an assignment to its snapshot dependency
+    `count` is read after its assignment at line 5. Reads see the state before the action; writes publish together. Bind the intended value before assigning and read the binding: for the new value, ``let next = count + 1; count = next; label = `n=${next}` ``; for the old value, ``let was = count; count = count + 1; label = `n=${was}` ``.
+    at        app.contract:6:18 (bytes 102..107)
+    expected  An explicit binding for the intended old or new value.
+    actual    The action reads count after assigning it.
+    lost      No plan is emitted.
+    related   app.contract:5:5: `count` is assigned here
+    fix       For the new value, bind let next = count + 1 before assigning and read next.: exact explain analyze-read-after-assign [a step to complete]
+    fix       For the old value, bind let was = count before assigning and read was.: exact explain analyze-read-after-assign [a step to complete]
+    doc       diag/REFERENCE.md#analyze-read-after-assign
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="lower-control-unnamed"></a>
+### `lower-control-unnamed`
+
+A control has no accessible name. finding, error; emitted by lower.
+
+```text
+A control (a button, link, text field, checkbox or switch, radio button,
+slider, date or time picker, file picker, picker and its rows, or any element
+with a written widget role) has a name, or the program does not compile
+(LLP 1172.024 V11). Its name is a non-empty `aria-labelledby` or `aria-label`,
+or, for a button, a link, an option and a role named from its content, a text
+inside it that is not the empty string or an image inside it with `alt`. A
+`placeholder` is no name. A name bound to state is accepted; whether it is
+empty at run time is `exact verify`'s to read. A control hidden by
+`aria-hidden` needs none. The name says what the control does or sets, so
+no edit is machine-applicable.
+
+Failing input:
+  --- app.contract
+  component App:
+    state email = ""
+    view:
+      column:
+        text "Email"
+        input value=email
+
+Its record:
+  error[lower-control-unnamed] finding: A control has no accessible name
+    this text field has no name: nothing labels it, so VoiceOver reads just "text field" and a person on a screen reader cannot tell what it sets. Give it `aria-label="…"` saying what it sets (`aria-label="Email"`), or `aria-labelledby` with the `id` of the `text` that labels it
+    at        app.contract:6:7 (bytes 76..81)
+    expected  A non-empty name: text inside a button, link or option, or `aria-label` or `aria-labelledby` on any control.
+    actual    The control has no text, `aria-label` or `aria-labelledby`.
+    lost      No plan is emitted.
+    fix       Name it by what it does: aria-label="…" on the control, or text inside a button.: exact explain lower-control-unnamed [a step to complete]
+    doc       diag/REFERENCE.md#lower-control-unnamed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="lower-control-image-unnamed"></a>
+### `lower-control-image-unnamed`
+
+A control shows only an image with no name. finding, error; emitted by lower.
+
+```text
+A control whose only content is an image with no `alt` (a symbol, an `svg`
+with no text) is drawn and has no name: the web reads it by its role alone
+and VoiceOver by the symbol's own name, not by what it does (LLP 1172.024
+V11). Write `aria-label` on the control, beside its image, saying what it
+does.
+
+Failing input:
+  --- app.contract
+  component App:
+    state count = 0
+    action add:
+      count = count + 1
+    view:
+      row:
+        text `${count}`
+        button press=add:
+          image "symbol:add"
+
+Its record:
+  error[lower-control-image-unnamed] finding: A control shows only an image with no name
+    this button shows only an image with no name: the web reads it as just "button", and VoiceOver by the symbol's own name, not what it does. Name it: `aria-label="Add"` on it, beside its `image`
+    at        app.contract:8:7 (bytes 110..116)
+    expected  A non-empty `aria-label` on the control, or `alt` on its image.
+    actual    The control shows an image with no `alt` and has no other name.
+    lost      No plan is emitted.
+    fix       Name it by what it does: aria-label="…" on the control, beside its image.: exact explain lower-control-image-unnamed [a step to complete]
+    doc       diag/REFERENCE.md#lower-control-image-unnamed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="lower-press-not-control"></a>
+### `lower-press-not-control`
+
+`press` on an element that is no control. finding, error; emitted by lower.
+
+```text
+`press` belongs to a control: a `button`, a `link`, a form control, or an
+element with a written widget role (`role="button"`, `"tab"`, `"menuitem"`,
+…). On a box or a text it makes something a person can press that a screen
+reader does not announce as pressable (LLP 1172.024 V11). Make it a `button`
+holding the same content, or write `role="button"` on it; either is then a
+control, and named as one.
+SVG elements and hidden inputs cannot take that widget role: move their
+`press` to a named `button` around the content.
+
+Failing input:
+  --- app.contract
+  component App:
+    state count = 0
+    action add:
+      count = count + 1
+    view:
+      column press=add:
+        text "Add one"
+        text `${count}`
+
+Its record:
+  error[lower-press-not-control] finding: `press` on an element that is no control
+    `press` on a `column`, which is no control: a screen reader is not told it can be pressed. Make it a `button` holding this content, with text inside it or an `aria-label` for its name
+    at        app.contract:6:5 (bytes 78..84)
+    expected  `press` on a control: a `button`, or an element with a widget role such as `role="button"`.
+    actual    The element writes `press` and is no control.
+    lost      No plan is emitted.
+    fix       Make it a button holding the same content.: exact explain lower-press-not-control [a step to complete]
+    doc       diag/REFERENCE.md#lower-press-not-control
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="lower-termination-bound"></a>
+### `lower-termination-bound`
+
+An evaluation may exceed the list-step limit. finding, warning; emitted by lower.
+
+```text
+An action, derive or render evaluation with work that may exceed 65,536 list
+steps gets a warning (LLP 1172.024 V4). The warning identifies the site and
+the inputs whose sizes have no established bound, the upper bound computed
+from the plan, or the analysis limit that prevented a bound. Apply the named
+caps together when an evaluation combines several kinds of work. The plan is
+still emitted.
+
+Failing input:
+  --- app.contract
+  type Entry = {
+    id: number,
+  }
+  
+  source count() -> Entry[]:
+    url "https://bounds.example/entries"
+  
+  component Bounds:
+    resource size = count() as shape Entry[] else empty()
+    state result = 0
+    action compute:
+      result = range(size.length).map(x => range(size.length).map(y => x + y).length).length
+    view:
+      column:
+        text `${result}` testId="result"
+        button press=compute testId="compute":
+          text "Compute"
+
+Its record:
+  warning[lower-termination-bound] finding: An evaluation may exceed the list-step limit
+    The reply to `size` can change the list-step work in action `compute`. The compiler cannot establish that it stays within 65,536 steps. Apply these caps together. Cap a range count with `range(min(count, 1))`. Cap each list before iterating, for example `items.slice(0, 1)`.
+    at        app.contract:10:3 (bytes 192..198)
+    expected  At most 65,536 list steps in one evaluation.
+    actual    The number of steps depends on the length of the reply to size.
+    lost      The compiler cannot establish a bound on this evaluation.
+    fix       Apply the caps named for this evaluation: exact explain lower-termination-bound [a step to complete]
+    doc       diag/REFERENCE.md#lower-termination-bound
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="forma.inherit-computed"></a>
+### `forma.inherit-computed`
+
+An inherited dial supplies no value to compute with. finding, error; emitted by forma.
+
+```text
+An inherited dial leaves presentation unsaid. An expression cannot compute with a platform-owned value: author the dial, or use it directly (LLP 1172.020 E3).
+
+Failing input:
+  --- app.forma
+  forma inherited
+  
+  dials
+    accent: color = inherit
+  
+  theme
+    paint = color-mix(in srgb, accent, white)
+
+Its record:
+  error[forma.inherit-computed] finding: An inherited dial supplies no value to compute with
+    `accent` inherits the platform's value, which cannot be computed from: author the dial, or use it directly
+    at        app.forma:7:11 (bytes 66..99)
+    expected  An authored literal dial value or a direct token read.
+    actual    An expression computes from an inherited dial.
+    lost      No plan is emitted.
+    fix       Author the dial, or use it directly: exact explain forma.inherit-computed [a step to complete]
+    doc       diag/REFERENCE.md#forma.inherit-computed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+## Checks and fixes
+
+<a id="check.finding"></a>
+### `check.finding`
+
+Contract compiler check reported an error. finding, error; emitted by cli.
+
+```text
+`exact check` runs the full multi-file Contract compiler (`parse`, `types`,
+`analyze`, `assert`, `lower`) and reports every error with its authored range
+and structured fixes (LLP 1223.003 D2). Machine-applicable edits apply directly
+with `exact check app.contract --json | exact fix -`.
+
+Failing input:
+  --- app.contract
+  component App:
+    state n = 0
+    action tap:
+      n = 1
+    view:
+      button("Go", onClick=tap)
+  $ exact check app.contract
+exact build ios --release --plan
+exact release ios
+
+Its record:
+  error[check.finding] finding: Contract compiler check reported an error
+    [lower-unknown-attr] `button` has no attribute `onClick`; `onClick` is `press` here: a handler is named for its event (LLP 1005 §3)
+    at        app.contract:6:18 (bytes 78..85)
+    actual    [lower-unknown-attr]
+    fix       Rename `onClick` to `press` [machine-applicable]
+                edit app.contract at sha256:6bc2b327d25e9aeed465fd4313255ba0518c1435690bef994cb963d19d4446aa
+                  78..85 -> "press"
+    doc       diag/REFERENCE.md#check.finding
+
+Repaired, by its machine-applicable fix:
+  --- app.contract
+  component App:
+    state n = 0
+    action tap:
+      n = 1
+    view:
+      button("Go", press=tap)
+  $ exact check app.contract
+exact build ios --release --plan
+exact release ios
+```
+
+<a id="check.warning"></a>
+### `check.warning`
+
+Contract compiler check reported a warning. finding, warning; emitted by cli.
+
+```text
+`exact check` reported a non-fatal compiler warning that does not block a Plan
+unless `--strict` is set (LLP 1223.003 D2). The message preserves the compiler's
+warning id and authored range.
+
+Failing input:
+  --- app.contract
+  component App:
+    view:
+      text("Title", aria-level=2)
+  $ exact check --strict app.contract
+
+Its record:
+  warning[check.warning] finding: Contract compiler check reported a warning
+    [lower-level-without-heading] `aria-level` on a `text` with no `role="heading"` does not make a heading: a screen reader is not told it is one on any platform, it gets no heading style, and the iOS navigation bar does not take it for the screen's title. Write the role beside it: `text "Results" role="heading" aria-level=2`
+    at        app.contract:3:19 (bytes 41..51)
+    actual    [lower-level-without-heading]
+    fix       Mark this element as a heading [possibly wrong: read it first]
+                edit app.contract at sha256:d6bcf1df962b37bdea2f060a2837dc943077b1f6a7dcc512d71c29ae3eff318b
+                  41..41 -> "role=\"heading\", "
+    doc       diag/REFERENCE.md#check.warning
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="fmt.unformatted"></a>
+### `fmt.unformatted`
+
+Contract source file is not formatted. finding, error; emitted by cli.
+
+```text
+`exact fmt --check` found that the source differs from the formatter's output
+(LLP 1223.003 D2). Run `exact fmt` or apply the machine-applicable edit fix with
+`exact fix -`.
+
+Failing input:
+  --- app.contract
+  component App:
+      view:
+          text("hi")
+  $ exact fmt --check app.contract
+
+Its record:
+  error[fmt.unformatted] finding: Contract source file is not formatted
+    `app.contract` is not formatted; run `exact fmt app.contract`
+    at        app.contract:1:1 (bytes 0..44)
+    fix       Format `app.contract` [machine-applicable]
+                edit app.contract at sha256:338fa59a5ca76a7c670a6661951ee8fbfd0f037905050bcef72c8405bbdbb3ef
+                  0..44 -> "component App:\n  view:\n    text(\"hi\")\n"
+    doc       diag/REFERENCE.md#fmt.unformatted
+
+Repaired, by its machine-applicable fix:
+  --- app.contract
+  component App:
+    view:
+      text("hi")
+  $ exact fmt --check app.contract
+```
+
 <a id="fix.io-failed"></a>
-## `fix.io-failed`
+### `fix.io-failed`
 
 A file is not replaceable whole, or replacing it failed. finding, error; emitted by cli.
 
@@ -345,7 +905,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="fix.records-malformed"></a>
-## `fix.records-malformed`
+### `fix.records-malformed`
 
 The records file cannot be read as records. usage, error; emitted by cli.
 
@@ -374,7 +934,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="fix.stale-revision"></a>
-## `fix.stale-revision`
+### `fix.stale-revision`
 
 A file changed after its fix was computed. finding, error; emitted by cli.
 
@@ -437,7 +997,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="fix.edit-invalid"></a>
-## `fix.edit-invalid`
+### `fix.edit-invalid`
 
 An edit does not fit its file. finding, error; emitted by cli.
 
@@ -498,7 +1058,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="fix.not-machine-applicable"></a>
-## `fix.not-machine-applicable`
+### `fix.not-machine-applicable`
 
 An edit needs a reader. finding, error; emitted by cli.
 
@@ -560,7 +1120,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="fix.unrepaired"></a>
-## `fix.unrepaired`
+### `fix.unrepaired`
 
 An error record has no edit to apply. finding, error; emitted by cli.
 
@@ -645,178 +1205,89 @@ exact version
   ]
 ```
 
-<a id="governs.ungoverned"></a>
-## `governs.ungoverned`
+<a id="verify.false"></a>
+### `verify.false`
 
-No LLP governs the path. finding, error; emitted by cli.
+A fact the app does not hold. finding, error; emitted by verify.
 
 ```text
-Every path in the repository is governed by an LLP whose `**Governs:**` line
-covers it or something in it (LLP 1172.025 B3). A path nothing covers meets
-no stated property and no check when it changes. Add the path's top-level
-directory, or the file at the root, to the `**Governs:**` line of the LLP
-that decides it, in the form `llp/AGENTS.md` states; where none decides it,
-the nearest honest one.
+`exact verify` walks the app hostless and checks the facts every app gets
+without writing them (LLP 1172.024 V4). A fact is false only with a
+counterexample a fresh session replayed to the state the walk reached: its
+inputs from launch, and the checkpoint they reach. Replay them in a session
+that has no other journal, and change the app so the fact holds there.
 
 Failing input:
-  $ exact governs tools
-  --- llp/1177-exact3.rfc.md
-  # LLP 1177: exact3
+  --- app.contract
+  // A control whose name empties at run time: pressing it clears its own label.
+  routes nav:
+    home "/"
   
-  **Type:** RFC
-  **Status:** Draft
-  **Governs:** `src/`
-  --- src/lib.rs
-  //! The library (LLP 1177 §2).
+  component Unnamed:
+    state label = "Clear"
+    action clear:
+      label = ""
+    view:
+      column:
+        button press=clear testId="clear":
+          text label
+  $ exact verify
 
 Its record:
-  error[governs.ungoverned] finding: No LLP governs the path
-    no LLP governs `tools`
-    expected  a document whose `**Governs:**` line covers `tools`
-    actual    no `**Governs:**` line covers it or anything in it
-    lost      A change here meets no stated property and no check.
-    fix       Add `tools` to the `**Governs:**` line of the LLP that decides it: exact explain governs.ungoverned [a step to complete]
-    doc       diag/REFERENCE.md#governs.ungoverned
+  error[verify.false] finding: A fact the app does not hold
+    controls does not hold: node 2 (button) at / has the name ""
+    actual    open /; press clear -> checkpoint 2.4af5ed32ee4634b9
+    lost      The app is not verified, hostless.
+    fix       Read the rule for verify.false: exact explain verify.false [a step to complete]
+    doc       diag/REFERENCE.md#verify.false
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
-<a id="governs.unknown-llp"></a>
-## `governs.unknown-llp`
+<a id="verify.incomplete"></a>
+### `verify.incomplete`
 
-A citation names an LLP with no document. finding, error; emitted by cli.
+Verification coverage is incomplete. finding, error; emitted by verify.
 
 ```text
-Every number cited as `LLP <number>`, in code, comments, `@ref` annotations
-or another LLP, has a document in `llp/`, in full or as a stub, so every
-citation resolves (LLP 1177 §6). Add a stub for the number (its title, a
-sentence on what it names, and the status "Stub; public text pending") with
-its row in the map, `llp/0000-exact3.explainer.md`; or correct the citation.
+`exact verify` reports `incomplete` and exits non-zero whenever one or more
+in-scope facts or authored properties remain `unknown` (LLP 1194 D2.1).
+Each open claim names the obligation that would decide it — such as raising
+walk depth/state bounds or narrowing unbounded state iterations. Satisfy the
+named obligations and rerun `exact verify`.
 
 Failing input:
-  $ exact governs src
-  --- llp/1177-exact3.rfc.md
-  # LLP 1177: exact3
+  --- app.contract
+  // Unbounded list iteration keeps the termination claim open (`unknown`).
+  routes nav:
+    home "/"
   
-  **Type:** RFC
-  **Status:** Draft
-  **Governs:** `src/`
-  --- src/layout.rs
-  //! Lays out the tree as the kernel does (LLP 1001 §2).
-  --- src/lib.rs
-  //! The library (LLP 1177 §2).
+  component OpenObligation:
+    state items = [1, 2]
+    state ticks = 0
+    action tick:
+      ticks = ticks + 1
+    task poll when items.map(n => n).length > 0:
+      every(1000, tick)
+    view:
+      text ticks.toString()
+  $ exact verify --depth 0
 
 Its record:
-  error[governs.unknown-llp] finding: A citation names an LLP with no document
-    LLP 1001 is cited once, but the record has no document 1001
-    at        src/layout.rs:1:47 (bytes 46..50)
-    expected  a document `llp/1001-<slug>.<type>.md`, in full or as a stub
-    actual    no document with that number
-    fix       Add a stub for LLP 1001 with its row in the map, or correct the citation: exact explain governs.unknown-llp [a step to complete]
-    doc       diag/REFERENCE.md#governs.unknown-llp
+  error[verify.incomplete] finding: Verification coverage is incomplete
+    verification coverage is incomplete (1 unknown)
+    actual    termination: app.contract:10:3: main entry `app`: Carried state `items` can change the list-step work in timer `poll`. The compiler cannot establish that it stays within 65,536 steps. Cap each list before iterating, for example `items.slice(0, 1)`. Or declare a bounded list type on the state slot, for example `state items: Item[256] = ...`.
+    lost      The app is not verified until all open obligations are decided.
+    fix       Read the rule for verify.incomplete: exact explain verify.incomplete [a step to complete]
+    doc       diag/REFERENCE.md#verify.incomplete
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
-<a id="governs.malformed"></a>
-## `governs.malformed`
-
-A file governs reads does not hold to its form. finding, error; emitted by cli.
-
-```text
-`exact governs` reads every LLP's header, the copy records in `copied/*.toml`
-and the ownership map `owners.toml`. A header line, property row or file that
-does not hold to its form is reported at its line, and what it declares is
-not read. `llp/AGENTS.md` states the header's form: the labels, the
-`**Governs:**` patterns, supersession in both documents, and the Properties
-table with its ids, checks and statuses.
-
-Failing input:
-  $ exact governs src
-  --- llp/1005-the-plan.spec.md
-  # LLP 1005: The plan
-  
-  **Type:** Spec
-  **Status:** Draft
-  **Governs:** src
-  --- llp/1177-exact3.rfc.md
-  # LLP 1177: exact3
-  
-  **Type:** RFC
-  **Status:** Draft
-  **Governs:** `src/`
-  --- src/lib.rs
-  //! The library (LLP 1177 §2).
-
-Its record:
-  error[governs.malformed] finding: A file governs reads does not hold to its form
-    `src` is not one backticked item
-    at        llp/1005-the-plan.spec.md:5:1 (bytes 55..71)
-    lost      What this header declares is not read.
-    fix       Write the header in the form llp/AGENTS.md states: exact explain governs.malformed [a step to complete]
-    doc       diag/REFERENCE.md#governs.malformed
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="governs.no-record"></a>
-## `governs.no-record`
-
-No design record answers here. environment, error; emitted by cli.
-
-```text
-`exact governs` reads the record of the nearest directory, at or above the
-current one, that has an entry named `llp`, and answers for paths inside that
-directory. With no such directory, with an `llp/` that holds no document
-`NNNN-slug.type.md`, or for a path outside the repository, nothing runs. Run
-it inside the repository, on a path in it.
-
-Failing input:
-  $ exact governs src
-  --- llp/README
-  The design record.
-
-Its record:
-  error[governs.no-record] environment: No design record answers here
-    `llp/` holds no design documents
-    expected  a directory at or above the current one whose `llp/` holds the design record
-    actual    no file `llp/NNNN-slug.type.md`
-    lost      Nothing ran.
-    fix       Run it inside the repository, on a path in it: exact explain governs.no-record [a step to complete]
-    doc       diag/REFERENCE.md#governs.no-record
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="cli.argument-malformed"></a>
-## `cli.argument-malformed`
-
-A named argument's value is not of its type. usage, error; emitted by cli.
-
-```text
-A row declares each named argument's type: a string, a path (a file that
-exists, read from the current directory) or an integer. A value of another
-type is refused before anything runs. `exact help <verb>` lists the types.
-
-Failing input:
-  $ exact wait list --shows Ideas --within soon
-
-Its record:
-  error[cli.argument-malformed] usage: A named argument's value is not of its type
-    `--within` takes an integer from 0 to 86400000, not `soon`
-    at        command:1:31 (bytes 30..43)
-    expected  an integer from 0 to 86400000
-    actual    `--within soon`
-    lost      Nothing ran.
-    fix       See what `wait` takes: exact help wait [machine-applicable]
-    doc       diag/REFERENCE.md#cli.argument-malformed
-
-Repaired, by its machine-applicable fix:
-  $ exact help wait
-```
+## Sessions
 
 <a id="session.no-app"></a>
-## `session.no-app`
+### `session.no-app`
 
 No app the session can run. usage, error; emitted by session.
 
@@ -840,7 +1311,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.not-running"></a>
-## `session.not-running`
+### `session.not-running`
 
 No session runs for this app. usage, error; emitted by session.
 
@@ -885,7 +1356,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.no-target"></a>
-## `session.no-target`
+### `session.no-target`
 
 No node carries the test id. finding, error; emitted by session.
 
@@ -930,7 +1401,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.no-selection"></a>
-## `session.no-selection`
+### `session.no-selection`
 
 No selected node is mounted. finding, error; emitted by session.
 
@@ -958,7 +1429,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.expectation"></a>
-## `session.expectation`
+### `session.expectation`
 
 The edit differs from the expectation. finding, error; emitted by session.
 
@@ -988,7 +1459,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.nothing-to-undo"></a>
-## `session.nothing-to-undo`
+### `session.nothing-to-undo`
 
 The host has no accepted source edit to undo. finding, error; emitted by session.
 
@@ -1015,7 +1486,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.source-moved"></a>
-## `session.source-moved`
+### `session.source-moved`
 
 The source file changed since the edit. finding, error; emitted by session.
 
@@ -1055,7 +1526,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.refused"></a>
-## `session.refused`
+### `session.refused`
 
 The app's engine refused the operation. finding, error; emitted by session.
 
@@ -1101,7 +1572,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.stale-generation"></a>
-## `session.stale-generation`
+### `session.stale-generation`
 
 The restore abandoned this request's release. finding, error; emitted by session.
 
@@ -1153,7 +1624,7 @@ Repaired, by its machine-applicable fix:
 ```
 
 <a id="session.conflicting-arguments"></a>
-## `session.conflicting-arguments`
+### `session.conflicting-arguments`
 
 The arguments do not make one request. usage, error; emitted by session.
 
@@ -1201,7 +1672,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.wait-missed"></a>
-## `session.wait-missed`
+### `session.wait-missed`
 
 The wait's condition did not hold within its bound. finding, error; emitted by session.
 
@@ -1247,7 +1718,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.unknown-checkpoint"></a>
-## `session.unknown-checkpoint`
+### `session.unknown-checkpoint`
 
 The checkpoint is not on this session's journal. usage, error; emitted by session.
 
@@ -1293,7 +1764,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.not-reproduced"></a>
-## `session.not-reproduced`
+### `session.not-reproduced`
 
 Replaying the checkpoint gave other turn records. finding, error; emitted by session.
 
@@ -1363,7 +1834,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="session.why-unanswered"></a>
-## `session.why-unanswered`
+### `session.why-unanswered`
 
 The record does not answer for the subject. finding, error; emitted by session.
 
@@ -1410,246 +1881,10 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
-<a id="verify.false"></a>
-## `verify.false`
-
-A fact the app does not hold. finding, error; emitted by verify.
-
-```text
-`exact verify` walks the app hostless and checks the facts every app gets
-without writing them (LLP 1172.024 V4). A fact is false only with a
-counterexample a fresh session replayed to the state the walk reached: its
-inputs from launch, and the checkpoint they reach. Replay them in a session
-that has no other journal, and change the app so the fact holds there.
-
-Failing input:
-  --- app.contract
-  // A control whose name empties at run time: pressing it clears its own label.
-  routes nav:
-    home "/"
-  
-  component Unnamed:
-    state label = "Clear"
-    action clear:
-      label = ""
-    view:
-      column:
-        button press=clear testId="clear":
-          text label
-  $ exact verify
-
-Its record:
-  error[verify.false] finding: A fact the app does not hold
-    controls does not hold: node 2 (button) at / has the name ""
-    actual    open /; press clear -> checkpoint 2.4af5ed32ee4634b9
-    lost      The app is not verified, hostless.
-    fix       Read the rule for verify.false: exact explain verify.false [a step to complete]
-    doc       diag/REFERENCE.md#verify.false
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="verify.incomplete"></a>
-## `verify.incomplete`
-
-Verification coverage is incomplete. finding, error; emitted by verify.
-
-```text
-`exact verify` reports `incomplete` and exits non-zero whenever one or more
-in-scope facts or authored properties remain `unknown` (LLP 1194 D2.1).
-Each open claim names the obligation that would decide it — such as raising
-walk depth/state bounds or narrowing unbounded state iterations. Satisfy the
-named obligations and rerun `exact verify`.
-
-Failing input:
-  --- app.contract
-  // Unbounded list iteration keeps the termination claim open (`unknown`).
-  routes nav:
-    home "/"
-  
-  component OpenObligation:
-    state items = [1, 2]
-    state ticks = 0
-    action tick:
-      ticks = ticks + 1
-    task poll when items.map(n => n).length > 0:
-      every(1000, tick)
-    view:
-      text ticks.toString()
-  $ exact verify --depth 0
-
-Its record:
-  error[verify.incomplete] finding: Verification coverage is incomplete
-    verification coverage is incomplete (1 unknown)
-    actual    termination: app.contract:10:3: main entry `app`: Carried state `items` can change the list-step work in timer `poll`. The compiler cannot establish that it stays within 65,536 steps. Cap each list before iterating, for example `items.slice(0, 1)`. Or declare a bounded list type on the state slot, for example `state items: Item[256] = ...`.
-    lost      The app is not verified until all open obligations are decided.
-    fix       Read the rule for verify.incomplete: exact explain verify.incomplete [a step to complete]
-    doc       diag/REFERENCE.md#verify.incomplete
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="analyze-read-after-assign"></a>
-## `analyze-read-after-assign`
-
-A read follows an assignment to its snapshot dependency. finding, error; emitted by analyze.
-
-```text
-An action reads the state before it. A read after an effective assignment to
-that name is refused, directly or through transitive derives and called
-actions in statement order. A conditional write counts on every path it can
-reach. An unchanged copied field, an identity assignment and arms proved
-exclusive by an unchanged discriminator are exempt (LLP 1172.013 Q9).
-Bind the intended value before assigning and read the binding: for the new
-value, ``let next = count + 1; count = next; label = `n=${next}` ``; for the old
-value, ``let was = count; count = count + 1; label = `n=${was}` ``.
-Intent is ambiguous, so no edit is machine-applicable. Related locations name
-the write and each call; the message names the derive dependency path.
-Snapshot execution, the Lean semantics and proofs retain their meaning.
-
-Failing input:
-  --- app.contract
-  component App:
-    state count = 0
-    state label = ""
-    action go:
-      count = count + 1
-      label = `n=${count}`
-    view:
-      text label
-
-Its record:
-  error[analyze-read-after-assign] finding: A read follows an assignment to its snapshot dependency
-    `count` is read after its assignment at line 5. Reads see the state before the action; writes publish together. Bind the intended value before assigning and read the binding: for the new value, ``let next = count + 1; count = next; label = `n=${next}` ``; for the old value, ``let was = count; count = count + 1; label = `n=${was}` ``.
-    at        app.contract:6:18 (bytes 102..107)
-    expected  An explicit binding for the intended old or new value.
-    actual    The action reads count after assigning it.
-    lost      No plan is emitted.
-    related   app.contract:5:5: `count` is assigned here
-    fix       For the new value, bind let next = count + 1 before assigning and read next.: exact explain analyze-read-after-assign [a step to complete]
-    fix       For the old value, bind let was = count before assigning and read was.: exact explain analyze-read-after-assign [a step to complete]
-    doc       diag/REFERENCE.md#analyze-read-after-assign
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="lower-control-unnamed"></a>
-## `lower-control-unnamed`
-
-A control has no accessible name. finding, error; emitted by lower.
-
-```text
-A control (a button, link, text field, checkbox or switch, radio button,
-slider, date or time picker, file picker, picker and its rows, or any element
-with a written widget role) has a name, or the program does not compile
-(LLP 1172.024 V11). Its name is a non-empty `aria-labelledby` or `aria-label`,
-or, for a button, a link, an option and a role named from its content, a text
-inside it that is not the empty string or an image inside it with `alt`. A
-`placeholder` is no name. A name bound to state is accepted; whether it is
-empty at run time is `exact verify`'s to read. A control hidden by
-`aria-hidden` needs none. The name says what the control does or sets, so
-no edit is machine-applicable.
-
-Failing input:
-  --- app.contract
-  component App:
-    state email = ""
-    view:
-      column:
-        text "Email"
-        input value=email
-
-Its record:
-  error[lower-control-unnamed] finding: A control has no accessible name
-    this text field has no name: nothing labels it, so VoiceOver reads just "text field" and a person on a screen reader cannot tell what it sets. Give it `aria-label="…"` saying what it sets (`aria-label="Email"`), or `aria-labelledby` with the `id` of the `text` that labels it
-    at        app.contract:6:7 (bytes 76..81)
-    expected  A non-empty name: text inside a button, link or option, or `aria-label` or `aria-labelledby` on any control.
-    actual    The control has no text, `aria-label` or `aria-labelledby`.
-    lost      No plan is emitted.
-    fix       Name it by what it does: aria-label="…" on the control, or text inside a button.: exact explain lower-control-unnamed [a step to complete]
-    doc       diag/REFERENCE.md#lower-control-unnamed
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="lower-control-image-unnamed"></a>
-## `lower-control-image-unnamed`
-
-A control shows only an image with no name. finding, error; emitted by lower.
-
-```text
-A control whose only content is an image with no `alt` (a symbol, an `svg`
-with no text) is drawn and has no name: the web reads it by its role alone
-and VoiceOver by the symbol's own name, not by what it does (LLP 1172.024
-V11). Write `aria-label` on the control, beside its image, saying what it
-does.
-
-Failing input:
-  --- app.contract
-  component App:
-    state count = 0
-    action add:
-      count = count + 1
-    view:
-      row:
-        text `${count}`
-        button press=add:
-          image "symbol:add"
-
-Its record:
-  error[lower-control-image-unnamed] finding: A control shows only an image with no name
-    this button shows only an image with no name: the web reads it as just "button", and VoiceOver by the symbol's own name, not what it does. Name it: `aria-label="Add"` on it, beside its `image`
-    at        app.contract:8:7 (bytes 110..116)
-    expected  A non-empty `aria-label` on the control, or `alt` on its image.
-    actual    The control shows an image with no `alt` and has no other name.
-    lost      No plan is emitted.
-    fix       Name it by what it does: aria-label="…" on the control, beside its image.: exact explain lower-control-image-unnamed [a step to complete]
-    doc       diag/REFERENCE.md#lower-control-image-unnamed
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="lower-press-not-control"></a>
-## `lower-press-not-control`
-
-`press` on an element that is no control. finding, error; emitted by lower.
-
-```text
-`press` belongs to a control: a `button`, a `link`, a form control, or an
-element with a written widget role (`role="button"`, `"tab"`, `"menuitem"`,
-…). On a box or a text it makes something a person can press that a screen
-reader does not announce as pressable (LLP 1172.024 V11). Make it a `button`
-holding the same content, or write `role="button"` on it; either is then a
-control, and named as one.
-SVG elements and hidden inputs cannot take that widget role: move their
-`press` to a named `button` around the content.
-
-Failing input:
-  --- app.contract
-  component App:
-    state count = 0
-    action add:
-      count = count + 1
-    view:
-      column press=add:
-        text "Add one"
-        text `${count}`
-
-Its record:
-  error[lower-press-not-control] finding: `press` on an element that is no control
-    `press` on a `column`, which is no control: a screen reader is not told it can be pressed. Make it a `button` holding this content, with text inside it or an `aria-label` for its name
-    at        app.contract:6:5 (bytes 78..84)
-    expected  `press` on a control: a `button`, or an element with a widget role such as `role="button"`.
-    actual    The element writes `press` and is no control.
-    lost      No plan is emitted.
-    fix       Make it a button holding the same content.: exact explain lower-press-not-control [a step to complete]
-    doc       diag/REFERENCE.md#lower-press-not-control
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
+## Studio boards
 
 <a id="studio.unknown"></a>
-## `studio.unknown`
+### `studio.unknown`
 
 Board unknown refusal. finding, error; emitted by studio.
 
@@ -1672,7 +1907,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="studio.declared"></a>
-## `studio.declared`
+### `studio.declared`
 
 Board declared refusal. finding, error; emitted by studio.
 
@@ -1695,7 +1930,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="studio.no-host"></a>
-## `studio.no-host`
+### `studio.no-host`
 
 Board no-host refusal. finding, error; emitted by studio.
 
@@ -1718,7 +1953,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="studio.live-bound"></a>
-## `studio.live-bound`
+### `studio.live-bound`
 
 Board live-bound refusal. finding, error; emitted by studio.
 
@@ -1741,7 +1976,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="studio.not-reproduced"></a>
-## `studio.not-reproduced`
+### `studio.not-reproduced`
 
 Board not-reproduced refusal. finding, error; emitted by studio.
 
@@ -1764,7 +1999,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="studio.edit"></a>
-## `studio.edit`
+### `studio.edit`
 
 Board edit refusal. finding, error; emitted by studio.
 
@@ -1786,85 +2021,10 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
-<a id="forma.inherit-computed"></a>
-## `forma.inherit-computed`
-
-An inherited dial supplies no value to compute with. finding, error; emitted by forma.
-
-```text
-An inherited dial leaves presentation unsaid. An expression cannot compute with a platform-owned value: author the dial, or use it directly (LLP 1172.020 E3).
-
-Failing input:
-  --- app.forma
-  forma inherited
-  
-  dials
-    accent: color = inherit
-  
-  theme
-    paint = color-mix(in srgb, accent, white)
-
-Its record:
-  error[forma.inherit-computed] finding: An inherited dial supplies no value to compute with
-    `accent` inherits the platform's value, which cannot be computed from: author the dial, or use it directly
-    at        app.forma:7:11 (bytes 66..99)
-    expected  An authored literal dial value or a direct token read.
-    actual    An expression computes from an inherited dial.
-    lost      No plan is emitted.
-    fix       Author the dial, or use it directly: exact explain forma.inherit-computed [a step to complete]
-    doc       diag/REFERENCE.md#forma.inherit-computed
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="lower-termination-bound"></a>
-## `lower-termination-bound`
-
-An evaluation may exceed the list-step limit. finding, warning; emitted by lower.
-
-```text
-An action, derive or render evaluation with work that may exceed 65,536 list
-steps gets a warning (LLP 1172.024 V4). The warning identifies the site and
-the inputs whose sizes have no established bound, the upper bound computed
-from the plan, or the analysis limit that prevented a bound. Apply the named
-caps together when an evaluation combines several kinds of work. The plan is
-still emitted.
-
-Failing input:
-  --- app.contract
-  type Entry = {
-    id: number,
-  }
-  
-  source count() -> Entry[]:
-    url "https://bounds.example/entries"
-  
-  component Bounds:
-    resource size = count() as shape Entry[] else empty()
-    state result = 0
-    action compute:
-      result = range(size.length).map(x => range(size.length).map(y => x + y).length).length
-    view:
-      column:
-        text `${result}` testId="result"
-        button press=compute testId="compute":
-          text "Compute"
-
-Its record:
-  warning[lower-termination-bound] finding: An evaluation may exceed the list-step limit
-    The reply to `size` can change the list-step work in action `compute`. The compiler cannot establish that it stays within 65,536 steps. Apply these caps together. Cap a range count with `range(min(count, 1))`. Cap each list before iterating, for example `items.slice(0, 1)`.
-    at        app.contract:10:3 (bytes 192..198)
-    expected  At most 65,536 list steps in one evaluation.
-    actual    The number of steps depends on the length of the reply to size.
-    lost      The compiler cannot establish a bound on this evaluation.
-    fix       Apply the caps named for this evaluation: exact explain lower-termination-bound [a step to complete]
-    doc       diag/REFERENCE.md#lower-termination-bound
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
+## Development and delivery
 
 <a id="dev.no-app"></a>
-## `dev.no-app`
+### `dev.no-app`
 
 No app.contract in the current directory. usage, error; emitted by cli.
 
@@ -1887,7 +2047,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="dev.refused"></a>
-## `dev.refused`
+### `dev.refused`
 
 The development launcher could not start or reach its target. environment, error; emitted by cli.
 
@@ -1914,118 +2074,8 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
-<a id="check.finding"></a>
-## `check.finding`
-
-Contract compiler check reported an error. finding, error; emitted by cli.
-
-```text
-`exact check` runs the full multi-file Contract compiler (`parse`, `types`,
-`analyze`, `assert`, `lower`) and reports every error with its authored range
-and structured fixes (LLP 1223.003 D2). Machine-applicable edits apply directly
-with `exact check app.contract --json | exact fix -`.
-
-Failing input:
-  --- app.contract
-  component App:
-    state n = 0
-    action tap:
-      n = 1
-    view:
-      button("Go", onClick=tap)
-  $ exact check app.contract
-exact build ios --release --plan
-exact release ios
-
-Its record:
-  error[check.finding] finding: Contract compiler check reported an error
-    [lower-unknown-attr] `button` has no attribute `onClick`; `onClick` is `press` here: a handler is named for its event (LLP 1005 §3)
-    at        app.contract:6:18 (bytes 78..85)
-    actual    [lower-unknown-attr]
-    fix       Rename `onClick` to `press` [machine-applicable]
-                edit app.contract at sha256:6bc2b327d25e9aeed465fd4313255ba0518c1435690bef994cb963d19d4446aa
-                  78..85 -> "press"
-    doc       diag/REFERENCE.md#check.finding
-
-Repaired, by its machine-applicable fix:
-  --- app.contract
-  component App:
-    state n = 0
-    action tap:
-      n = 1
-    view:
-      button("Go", press=tap)
-  $ exact check app.contract
-exact build ios --release --plan
-exact release ios
-```
-
-<a id="check.warning"></a>
-## `check.warning`
-
-Contract compiler check reported a warning. finding, warning; emitted by cli.
-
-```text
-`exact check` reported a non-fatal compiler warning that does not block a Plan
-unless `--strict` is set (LLP 1223.003 D2). The message preserves the compiler's
-warning id and authored range.
-
-Failing input:
-  --- app.contract
-  component App:
-    view:
-      text("Title", aria-level=2)
-  $ exact check --strict app.contract
-
-Its record:
-  warning[check.warning] finding: Contract compiler check reported a warning
-    [lower-level-without-heading] `aria-level` on a `text` with no `role="heading"` does not make a heading: a screen reader is not told it is one on any platform, it gets no heading style, and the iOS navigation bar does not take it for the screen's title. Write the role beside it: `text "Results" role="heading" aria-level=2`
-    at        app.contract:3:19 (bytes 41..51)
-    actual    [lower-level-without-heading]
-    fix       Mark this element as a heading [possibly wrong: read it first]
-                edit app.contract at sha256:d6bcf1df962b37bdea2f060a2837dc943077b1f6a7dcc512d71c29ae3eff318b
-                  41..41 -> "role=\"heading\", "
-    doc       diag/REFERENCE.md#check.warning
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="fmt.unformatted"></a>
-## `fmt.unformatted`
-
-Contract source file is not formatted. finding, error; emitted by cli.
-
-```text
-`exact fmt --check` found that the source differs from the formatter's output
-(LLP 1223.003 D2). Run `exact fmt` or apply the machine-applicable edit fix with
-`exact fix -`.
-
-Failing input:
-  --- app.contract
-  component App:
-      view:
-          text("hi")
-  $ exact fmt --check app.contract
-
-Its record:
-  error[fmt.unformatted] finding: Contract source file is not formatted
-    `app.contract` is not formatted; run `exact fmt app.contract`
-    at        app.contract:1:1 (bytes 0..44)
-    fix       Format `app.contract` [machine-applicable]
-                edit app.contract at sha256:338fa59a5ca76a7c670a6661951ee8fbfd0f037905050bcef72c8405bbdbb3ef
-                  0..44 -> "component App:\n  view:\n    text(\"hi\")\n"
-    doc       diag/REFERENCE.md#fmt.unformatted
-
-Repaired, by its machine-applicable fix:
-  --- app.contract
-  component App:
-    view:
-      text("hi")
-  $ exact fmt --check app.contract
-```
-
 <a id="build.release-requires-catalogue-link"></a>
-## `build.release-requires-catalogue-link`
+### `build.release-requires-catalogue-link`
 
 Release iOS builds require per-app catalogue linking. finding, error; emitted by cli.
 
@@ -2055,7 +2105,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="build.host-unavailable"></a>
-## `build.host-unavailable`
+### `build.host-unavailable`
 
 The developer host is missing a build prerequisite. environment, error; emitted by cli.
 
@@ -2079,7 +2129,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="build.signing-unavailable"></a>
-## `build.signing-unavailable`
+### `build.signing-unavailable`
 
 Code signing is unavailable on this host. environment, error; emitted by cli.
 
@@ -2103,7 +2153,7 @@ It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
 <a id="build.stamp-refused"></a>
-## `build.stamp-refused`
+### `build.stamp-refused`
 
 The app cannot be stamped onto the prebuilt iOS development host. finding, error; emitted by cli.
 
@@ -2132,84 +2182,8 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
-<a id="feedback.audit-incomplete"></a>
-## `feedback.audit-incomplete`
-
-Feedback session has unexplained blocking receipts. finding, error; emitted by cli.
-
-```text
-`exact feedback audit` found one or more blocking CLI receipts or an unexamined
-local code diff without a linked note or explicit acknowledgement. Record a note
-with `exact feedback note --for <id> --kind workaround --summary "..."` or clear
-with `exact feedback ack --receipt <id> --reason "..."`.
-
-Failing input:
-  --- .exact3/feedback/active-session
-  fix-1
-  --- .exact3/feedback/sessions/fix-1/meta.json
-  {"sessionId":"fix-1","startedAt":"2026-12-10T00:00:00Z","startedEpoch":0,"lastActivityEpoch":0,"sealed":false}
-  --- .exact3/feedback/sessions/fix-1/telemetry.jsonl
-  {"id":"r-001","ts":"2026-12-10T00:00:01Z","epoch":1,"source":"cli","component":"exact3","verb":"check","target":null,"exit":1,"ms":42,"errorCodes":["CHECK_FINDING"]}
-  $ exact feedback audit
-
-Its record:
-  error[feedback.audit-incomplete] finding: Feedback session has unexplained blocking receipts
-    1 blocking feedback receipt(s) still unexplained
-    fix       Record a workaround note or acknowledge each receipt: exact feedback audit [a step to complete]
-    doc       diag/REFERENCE.md#feedback.audit-incomplete
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="push.unavailable"></a>
-## `push.unavailable`
-
-This CLI cannot publish an OTA update. environment, error; emitted by cli.
-
-```text
-A local distribution check cannot confirm publication. Use `exact push --check`
-for profile validation. Supply both --recovery and --candidate to check
-persisted-state compatibility. This command never signs or uploads an update.
-
-Failing input:
-  $ exact push
-
-Its record:
-  error[push.unavailable] environment: This CLI cannot publish an OTA update
-    This CLI cannot publish over-the-air updates. No update was uploaded.
-    fix       Check the distribution profile locally without publishing: exact push --check --profile app-store [possibly wrong: read it first]
-    doc       diag/REFERENCE.md#push.unavailable
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
-<a id="push.evolution-refused"></a>
-## `push.evolution-refused`
-
-The candidate fails OTA persisted-state compatibility. finding, error; emitted by cli.
-
-```text
-The recovery generation must be able to read the candidate's state.
-The finding identifies the incompatible surface (LLP 1209.000 D3).
-
-Failing input:
-  --- candidate.json
-  {"collections":{},"byte_store":{"min_reader_version":1,"written_version":2},"game_save":null}
-  $ exact push --check --recovery recovery.json --candidate candidate.json
-  --- recovery.json
-  {"collections":{},"byte_store":{"min_reader_version":1,"written_version":1},"game_save":null}
-
-Its record:
-  error[push.evolution-refused] finding: The candidate fails OTA persisted-state compatibility
-    The candidate failed the compatibility check: RequiresStagedRecovery { surface: "byte_store", recovery_max_reader: 1, candidate_written: 2 }
-    fix       Show OTA check options: exact help push [a step to complete]
-    doc       diag/REFERENCE.md#push.evolution-refused
-
-It has no machine-applicable fix: its fixes are steps to complete.
-```
-
 <a id="build.producer-unavailable"></a>
-## `build.producer-unavailable`
+### `build.producer-unavailable`
 
 No package producer is installed. finding, error; emitted by cli.
 
@@ -2236,8 +2210,55 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
+<a id="push.unavailable"></a>
+### `push.unavailable`
+
+This CLI cannot publish an OTA update. environment, error; emitted by cli.
+
+```text
+A local distribution check cannot confirm publication. Use `exact push --check`
+for profile validation. Supply both --recovery and --candidate to check
+persisted-state compatibility. This command never signs or uploads an update.
+
+Failing input:
+  $ exact push
+
+Its record:
+  error[push.unavailable] environment: This CLI cannot publish an OTA update
+    This CLI cannot publish over-the-air updates. No update was uploaded.
+    fix       Check the distribution profile locally without publishing: exact push --check --profile app-store [possibly wrong: read it first]
+    doc       diag/REFERENCE.md#push.unavailable
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="push.evolution-refused"></a>
+### `push.evolution-refused`
+
+The candidate fails OTA persisted-state compatibility. finding, error; emitted by cli.
+
+```text
+The recovery generation must be able to read the candidate's state.
+The finding identifies the incompatible surface (LLP 1209.000 D3).
+
+Failing input:
+  --- candidate.json
+  {"collections":{},"byte_store":{"min_reader_version":1,"written_version":2},"game_save":null}
+  $ exact push --check --recovery recovery.json --candidate candidate.json
+  --- recovery.json
+  {"collections":{},"byte_store":{"min_reader_version":1,"written_version":1},"game_save":null}
+
+Its record:
+  error[push.evolution-refused] finding: The candidate fails OTA persisted-state compatibility
+    The candidate failed the compatibility check: RequiresStagedRecovery { surface: "byte_store", recovery_max_reader: 1, candidate_written: 2 }
+    fix       Show OTA check options: exact help push [a step to complete]
+    doc       diag/REFERENCE.md#push.evolution-refused
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
 <a id="push.update-refused"></a>
-## `push.update-refused`
+### `push.update-refused`
 
 The update comparison could not complete. finding, error; emitted by cli.
 

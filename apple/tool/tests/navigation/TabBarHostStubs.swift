@@ -28,6 +28,7 @@ struct ExactSceneTabBar {
   var hidden: UInt32
   var accessory: UInt32
   var item_count: UInt32 = 2
+  var minimize: UInt32 = 0
 }
 
 struct ExactSceneEntry {

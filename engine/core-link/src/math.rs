@@ -54,7 +54,6 @@ pub(super) fn intern(dim: Dimension) -> u32 {
     table.len() as u32
 }
 
-#[allow(dead_code)]
 pub fn dimension(id: u32) -> Option<Dimension> {
     let table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
     table.get(id.checked_sub(1)? as usize).cloned()
@@ -89,6 +88,7 @@ fn to_kernel_env(env: &LayoutEnv) -> Env {
     if env.regions.present {
         k.regions = Some(env.regions.edges);
     }
+    k.titlebar_area = env.titlebar_area.map(|[x, y, w, h]| Rect::new(x, y, w, h));
     k.cols = env.fold.cols.max(1);
     k.rows = env.fold.rows.max(1);
     if env.fold.segment_count > 0 {
@@ -141,18 +141,6 @@ fn resolve_at(
     exact_core_layout::math::eval_ops(&ops, root, env, signed, intern_calc)
 }
 
-#[allow(dead_code)]
-pub fn driver_all() -> Box<dyn LayoutDriver> {
-    attach(exact_core_layout::driver_all_without_inline())
-        .expect("CoreLayoutDriver accepts math resolver")
-}
-
-#[allow(dead_code)]
-pub fn driver_terminal() -> Box<dyn LayoutDriver> {
-    attach(exact_core_layout::driver_terminal()).expect("CoreLayoutDriver accepts math resolver")
-}
-
-#[allow(dead_code)]
 fn lower_viewport_unit(
     u: exact_kernel_style::style::ViewportUnit,
 ) -> exact_core_layout::math::ViewportAxis {
@@ -166,14 +154,14 @@ fn lower_viewport_unit(
     }
 }
 
-#[allow(dead_code)]
+fn push(ops: &mut Vec<MathOp>, op: MathOp) -> Option<u16> {
+    let idx = u16::try_from(ops.len()).ok()?;
+    ops.push(op);
+    Some(idx)
+}
+
 fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
     use exact_core_layout::math::MathOp as Op;
-    let push = |ops: &mut Vec<Op>, op: Op| -> Option<u16> {
-        let idx = u16::try_from(ops.len()).ok()?;
-        ops.push(op);
-        Some(idx)
-    };
     match node {
         Node::Value(v, Unit::Px) => push(ops, Op::Px(*v)),
         Node::Value(v, Unit::Percent) => push(ops, Op::PercentF64(*v)),
@@ -207,7 +195,11 @@ fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
             Op::WindowInset(*screen, *edge as u8, fallback.map(f32::from_bits)),
         ),
         Node::Env(EnvTerm::KeyboardBottom) => push(ops, Op::KeyboardBottom),
-        Node::Env(EnvTerm::TitleBar(_)) => None,
+        Node::Env(EnvTerm::TitleBar(var)) => push(ops, Op::TitleBar(*var as u8, None)),
+        Node::Env(EnvTerm::TitleBarOr(var, p, px)) => {
+            let fallback = (f32::from_bits(*p), f32::from_bits(*px));
+            push(ops, Op::TitleBar(*var as u8, Some(fallback)))
+        }
         Node::Negate(inner) => {
             let child = lower_node(inner, ops)?;
             push(ops, Op::Negate(child))
@@ -264,10 +256,13 @@ fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
 /// Copy a child subtree rooted at `sub_root` in `sub_ops` into `ops`, returning the
 /// relocated root `MathOp` (without pushing the root itself so callers can place
 /// sibling roots contiguously).
-#[allow(dead_code)]
 fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Option<MathOp> {
     use exact_core_layout::math::MathOp as Op;
     let op = *sub_ops.get(usize::from(sub_root))?;
+    let mut append_child = |index| {
+        let child = emit_sub_into(ops, sub_ops, index)?;
+        push(ops, child)
+    };
     match op {
         Op::Auto
         | Op::InputPx
@@ -290,19 +285,10 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
         | Op::Region(..)
         | Op::RegionPlus(..)
         | Op::Segment(..)
-        | Op::SegmentPlus(..) => Some(op),
-        Op::Negate(c) => {
-            let child = emit_sub_into(ops, sub_ops, c)?;
-            let idx = u16::try_from(ops.len()).ok()?;
-            ops.push(child);
-            Some(Op::Negate(idx))
-        }
-        Op::Invert(c) => {
-            let child = emit_sub_into(ops, sub_ops, c)?;
-            let idx = u16::try_from(ops.len()).ok()?;
-            ops.push(child);
-            Some(Op::Invert(idx))
-        }
+        | Op::SegmentPlus(..)
+        | Op::TitleBar(..) => Some(op),
+        Op::Negate(c) => append_child(c).map(Op::Negate),
+        Op::Invert(c) => append_child(c).map(Op::Invert),
         Op::Sum(start, len)
         | Op::Product(start, len)
         | Op::Min(start, len)
@@ -322,39 +308,19 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
             })
         }
         Op::Clamp(lo, val, hi) => {
-            let new_val_op = emit_sub_into(ops, sub_ops, val)?;
-            let new_val = u16::try_from(ops.len()).ok()?;
-            ops.push(new_val_op);
-            let new_lo = if lo == u16::MAX {
-                u16::MAX
-            } else {
-                let lo_op = emit_sub_into(ops, sub_ops, lo)?;
-                let idx = u16::try_from(ops.len()).ok()?;
-                ops.push(lo_op);
-                idx
+            let value = append_child(val)?;
+            let mut bound = |index| match index {
+                u16::MAX => Some(u16::MAX),
+                _ => append_child(index),
             };
-            let new_hi = if hi == u16::MAX {
-                u16::MAX
-            } else {
-                let hi_op = emit_sub_into(ops, sub_ops, hi)?;
-                let idx = u16::try_from(ops.len()).ok()?;
-                ops.push(hi_op);
-                idx
-            };
-            Some(Op::Clamp(new_lo, new_val, new_hi))
+            Some(Op::Clamp(bound(lo)?, value, bound(hi)?))
         }
     }
 }
 
 /// Lower a `Dimension` into `ops`, returning its root index, or `None` when not representable.
-#[allow(dead_code)]
 pub fn lower_dimension(dim: &Dimension, ops: &mut Vec<MathOp>) -> Option<u16> {
     use exact_core_layout::math::MathOp as Op;
-    let push = |ops: &mut Vec<Op>, op: Op| -> Option<u16> {
-        let idx = u16::try_from(ops.len()).ok()?;
-        ops.push(op);
-        Some(idx)
-    };
     match dim {
         Dimension::Auto => push(ops, Op::Auto),
         Dimension::Intrinsic(_) => None,
@@ -384,9 +350,7 @@ pub fn lower_dimension(dim: &Dimension, ops: &mut Vec<MathOp>) -> Option<u16> {
     }
 }
 
-/// Whether a lowered slice of `MathOp`s reads any environment-dependent term (safe area,
-/// layout region, or viewport segment) that must arm `StyleUnit::insets` invalidation.
-#[allow(dead_code)]
+/// Whether a change to the layout environment can invalidate this expression.
 pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
     ops.iter().any(|op| {
         matches!(
@@ -401,12 +365,12 @@ pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
                 | MathOp::RegionPlus(..)
                 | MathOp::Segment(..)
                 | MathOp::SegmentPlus(..)
+                | MathOp::TitleBar(..)
         )
     })
 }
 
 /// Format one `MathOp` as a valid Rust expression assuming `exact_core_layout::math::{MathOp as Op, ViewportAxis as Axis}` are in scope.
-#[allow(dead_code)]
 pub(crate) fn format_op(op: MathOp) -> String {
     use exact_core_layout::math::{MathOp as Op, ViewportAxis as A};
     let axis = |a: A| match a {
@@ -444,6 +408,7 @@ pub(crate) fn format_op(op: MathOp) -> String {
         Op::SegmentPlus(var, x, y, v) => {
             format!("Op::SegmentPlus({var}, {x}, {y}, {})", f32_lit(v))
         }
+        Op::TitleBar(var, fallback) => format!("Op::TitleBar({var}, {fallback:?})"),
         Op::Sum(s, l) => format!("Op::Sum({s}, {l})"),
         Op::Product(s, l) => format!("Op::Product({s}, {l})"),
         Op::Negate(i) => format!("Op::Negate({i})"),
@@ -456,7 +421,6 @@ pub(crate) fn format_op(op: MathOp) -> String {
 
 /// Build an immutable `#![no_std]` `MathTable` representation for a sequence of
 /// interned `StyleValue::Math(id)` values, returning `(roots, ops)`.
-#[allow(dead_code)]
 pub fn build_table(ids: &[u32]) -> Option<(Vec<u16>, Vec<MathOp>)> {
     let mut roots = Vec::with_capacity(ids.len());
     let mut ops = Vec::new();

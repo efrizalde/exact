@@ -172,7 +172,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     use PropId::*;
     let mut motion = false;
     let mut collection_commands = false;
-    let mut other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
+    let other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
     for b in plan.bindings.iter().filter(|b| b.kind == BindingKind::Prop) {
         match PropId::from_wire(b.id) {
             Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
@@ -190,7 +190,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
             _ => {}
         }
     }
-    other_commands |= plan.nodes.iter().any(|n| {
+    collection_commands |= plan.nodes.iter().any(|n| {
         NodeType::from_wire(n.node_type) == Some(NodeType::TextInput)
             && n.bindings
                 .iter()
@@ -204,7 +204,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     }
 }
 
-pub use presenter::{DataWindow, MotionWindow};
+pub use presenter::{field_groups, DataWindow, MotionWindow};
 mod presenter;
 
 #[derive(Deserialize)]
@@ -749,19 +749,22 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             .find(|b| b.kind == BindingKind::Style && b.id == StyleId::PositionArea as u16);
         let button = kind == NodeType::Pressable
             || (kind == NodeType::Control && literal(PropId::Type, "button"));
-        if presenter.collection()
-            && (prop_value(PropId::MenuPlacement).is_some()
+        if presenter.collection() {
+            let command = prop_value(PropId::Command).is_some();
+            if command != prop_value(PropId::Commandfor).is_some() || (command && !button) {
+                return Err("A collection dialog command needs a button and commandfor".into());
+            }
+            if (prop_value(PropId::MenuPlacement).is_some()
                 || prop_value(PropId::AccessibilityKeyShortcuts).is_some())
-            && (!button
-                || !n
-                    .handlers
-                    .iter()
-                    .any(|i| p.handler(i).event == exact_plan::EventKind::Press))
-        {
-            return Err(
-                "A Linux collection menu item or shortcut needs a button with a press action"
-                    .into(),
-            );
+                && (!button
+                    || (!command
+                        && !n
+                            .handlers
+                            .iter()
+                            .any(|i| p.handler(i).event == exact_plan::EventKind::Press)))
+            {
+                return Err("A collection menu item or shortcut needs a button with a press action or dialog command".into());
+            }
         }
         if root || target || action || popup || area.is_some() {
             if presenter.collection()
@@ -1347,6 +1350,8 @@ impl Binding {
 struct Header<A = App> {
     schema: Option<String>,
     protocol: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    field_groups: bool,
     app: A,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<(String, usize)>,
@@ -1370,6 +1375,7 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         &mut body,
         &Header {
             protocol: package_protocol(app, plan),
+            field_groups: field_groups(plan),
             schema: app
                 .regions
                 .map(|p| p.digest().to_string())
@@ -1483,6 +1489,7 @@ fn validate_header<const MOTION: bool, const DATA: bool>(
     p: &Plan,
 ) -> Result<App, String> {
     if header.protocol != package_protocol(&header.app, p)
+        || header.field_groups != field_groups(p)
         || header.schema != header.app.binding.as_ref().map(Binding::fingerprint)
     {
         return Err("incompatible Linux application".into());

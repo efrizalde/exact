@@ -559,6 +559,27 @@ fn check_legacy_config(
 }
 
 impl ModuleRequirements {
+    pub(crate) fn web_config_keys<'a>(
+        &'a self,
+        slices: &'a BTreeSet<&str>,
+    ) -> impl Iterator<Item = &'a String> {
+        self.rows(slices.iter().copied(), &["web"])
+            .flat_map(|row| &row.required_config_keys)
+    }
+
+    fn rows<'a>(
+        &'a self,
+        slices: impl Iterator<Item = &'a str> + 'a,
+        targets: &'a [&str],
+    ) -> impl Iterator<Item = &'a Requirements> {
+        slices.filter_map(|slice| self.slices.get(slice)).chain(
+            self.target_requirements
+                .iter()
+                .filter(|(target, _)| targets.is_empty() || targets.contains(&target.as_str()))
+                .map(|(_, row)| row),
+        )
+    }
+
     fn operation_refused_on_all(&self, op_name: &str, targets: &[&str]) -> bool {
         if targets.is_empty() {
             return false;
@@ -631,7 +652,22 @@ impl ModuleRequirements {
                 }
                 if !refused_slices.contains(slice_name) {
                     for grant in &slice.grants {
-                        check_grant(issues, name, &operation.operation.name, manifest, grant);
+                        match grant {
+                            GrantSpec::Capability { name: access }
+                                if name.starts_with("local/")
+                                    && targets == ["web"]
+                                    && matches!(access.as_str(), "fs.read" | "fs.write") =>
+                            {
+                                check_temporary_files(issues, manifest, access);
+                            }
+                            _ => check_grant(
+                                issues,
+                                name,
+                                &operation.operation.name,
+                                manifest,
+                                grant,
+                            ),
+                        }
                     }
                 }
             }
@@ -664,16 +700,7 @@ impl ModuleRequirements {
                 .iter()
                 .any(|target| matches!(*target, "ios" | "macos" | "tvos"));
         let android = targets.is_empty() || targets.contains(&"android");
-        let rows = active_reached
-            .into_iter()
-            .filter_map(|slice| self.slices.get(slice))
-            .chain(
-                self.target_requirements
-                    .iter()
-                    .filter(|(target, _)| targets.is_empty() || targets.contains(&target.as_str()))
-                    .map(|(_, row)| row),
-            );
-        for row in rows {
+        for row in self.rows(active_reached.into_iter(), targets) {
             for key in &row.required_config_keys {
                 if nonempty(&manifest["config"][name][key]).is_none() {
                     issues.named(
@@ -711,6 +738,30 @@ impl ModuleRequirements {
                 }
             }
         }
+    }
+}
+
+fn check_temporary_files(issues: &mut Issues<'_>, manifest: &Value, name: &str) {
+    use exact_grants::{GrantSet, Operation};
+    let path = "app:/tmp".to_owned();
+    let access = match name {
+        "fs.read" => Operation::FsRead { path },
+        _ => Operation::FsWrite { path },
+    };
+    let mut lines = manifest["grants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    if !lines
+        .any(|line| !line.contains('\n') && GrantSet::parse(line).is_ok_and(|g| g.permits(&access)))
+    {
+        issues.named(
+            "manifest-grant-missing",
+            "/grants/-",
+            name,
+            format!("Add `{name} app:/tmp` to grants."),
+        );
     }
 }
 

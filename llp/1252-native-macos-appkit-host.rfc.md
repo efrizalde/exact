@@ -79,6 +79,7 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
    - Keeps `apple/swift/` completely untouched (`apple/ratchets.toml` `applier_lines = 8500` / `swift_lines = 13500`, `apple/tests/source_contract.rs` `<= 568` `#if`s, `<= 53` flags, `240` `seed_patches.json` anchors, and iOS `apps/hello` `apple/ledger.toml` all remain at `+0 B`).
    - Adding `"host/macos"` to root `Cargo.toml` and updating `scene/build.rs` triggers a one-time iOS resident cache-key roll (because `apple/tool/src/build/prebuilt.rs:465-468,639` hashes root `Cargo.toml`, `Cargo.lock`, and dependency roots); every subsequent edit inside `host/macos/` leaves the iOS resident and prebuilt catalogue keys completely untouched.
 2. **One shared Core-product archive selector (`P11`):**
+   - The scene generator supplies native property names, style groups and typography fields with the native headers. The Apple build tool uses these lists and the generated kernel identifiers and layout mask to select links independently for each plan.
    - Expose the pure plan-to-archive selection logic from `apple/tool/src/build/{core_product,scene_headers,swift_hooks}.rs` (or a small shared crate/module `exact-apple-tool::core_recipe` used by both `apple/tool` and `host/macos/`, avoiding any second copy of catalogue/cfg/header/piece mapping):
      - Given `(plan, target_triple, development, options)`, returns:
        - **One** primary archive piece (`session`, `shown`, `inputs`, or `transport` — **strictly one `.a` per binary**, because `transport`, `shown`, and `inputs` each embed `exact-apple-session` and linking two causes duplicate `_exact_snapshot_*`/runtime symbols),
@@ -274,21 +275,27 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      allocations across 32-row openings and 40-row scrolls, and tracks
      1,000 retired boxes through teardown with weak references.
    - **Accessibility updates.** A new box reports an enabled group with
-     no label, subrole or identifier. Answer the role and enabled queries
-     from the box and use AppKit’s empty defaults for the other attributes.
-     Mounting an ordinary box calls no accessibility setters. An empty
-     identifier also needs no initial write on a text or image view.
-     Use the subrole to distinguish
-     landmarks that share the group role. Only a named region gets the
-     region landmark subrole. Role selection reads the accessible name only
-     for a region. For other roles, a second lookup can walk a button’s
-     caption subtree again. Read a link’s name once and use its text when
-     the name is empty. Write only the properties that change.
-     Read the native subrole when changing a role because the default
-     can depend on that role. Until the next role change compare against
-     the last assignment, including direct writes to the native view.
-     When recycling, restore the native group role and clear the subrole,
-     name and identifier. Restore the enabled state and reset hidden state.
+     no label, subrole or identifier. Store the role, subrole, label and
+     enabled state on the box. Scene updates write these fields without
+     calling accessibility setters so AppKit need not allocate attribute
+     storage. Accessibility getters and explicit setter calls use the same
+     fields. Track the identifier on the box and call its AppKit setter
+     once whenever the identifier’s UTF-8 bytes change.
+     An empty identifier needs no initial write on a box, text or image view.
+     Use the subrole to distinguish landmarks that share the group role.
+     Only a named region gets the region landmark subrole. Role selection
+     reads the accessible name only for a region. For other roles, a
+     second lookup can walk a button’s caption subtree again. Read a
+     link’s name once and use its text when the name is empty.
+     When recycling, restore the group role and clear the subrole,
+     label and identifier. Restore the enabled state and reset hidden state.
+     A default row needs no accessibility setter calls on mount or reuse.
+     Preserve the exact UTF-8 bytes of box and image labels. Two
+     canonically equivalent spellings can have different glyphs.
+     The scroll window counts getter and setter calls, checks each landmark
+     subrole and compares label and identifier bytes across updates. It
+     checks that recycling clears explicit assignments too. The image test
+     changes the spelling of a symbol label and checks it after reuse.
      Every button remembers native selection assignments and clears
      selection on reuse. Draw the bezel and restore focus when a strip
      wraps using that selection. In plans with choices, remember native
@@ -313,12 +320,6 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      keeps the same control, focus and selection. Check assignment and
      removal in Product Tabs, selection in Fieldbook and hiding and showing
      the focused Period strip in the keyboard window.
-     A default row can then reuse those values without another write.
-     Compare identifiers and box and image labels by their exact UTF-8.
-     Two canonically equivalent spellings can have different glyphs.
-     The scroll window counts native reads and writes through reuse
-     and checks the reset before the next row arrives. The image test
-     changes the spelling of a symbol label and checks it after reuse.
      Native buttons follow LLP 1258.003 D1 for the accessible name.
    - **Inherited accessibility.** A change to `aria-hidden` updates the
      mounted descendants of that node, even through layout-only parents.
@@ -1117,6 +1118,7 @@ A burst of scripted reveals inside the quiet range reports the final offset once
 - **Deliverables:**
   1. Async HTTP transport via reused `apple/transport/Carrier.swift` + `EXLS`/`EXKP` kept answers (single `transport`/`inputs` archive).
   2. Shared CoreGraphics/ImageIO `ImageDiskCache` / `ImageDecodeScheduler` core (cleanly factored out of `apple/image-pipeline/` without touching `apple/swift/`), `CGImage` image layers + `exact_session_image_sizes` intrinsic sizing, `SceneVectorLayer` (`exact_vector::bake`), and route `Entry` stack/tab switching.
+     A vector paint row with no resolved colour uses the current appearance’s label colour (LLP 1177.019 §6). An explicit zero RGBA value is transparent. The bitmap cache skips drawings that depend on the system label colour.
   3. `exact dev macos` (`MacosRunner` backed by a fast-reloading dynamic-core macOS host so `.contract` edits do not trigger a fat-LTO Rust relink, updating `cli/tables/operations.toml`, `help_bytes`, and `cli/REFERENCE.md`).
   4. **Measured Slice 1c Apps:** `apps/apple-list` (against local fixture server), `apps/notes`, and `apps/shop`.
 

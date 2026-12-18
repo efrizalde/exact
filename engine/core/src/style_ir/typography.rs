@@ -3,24 +3,31 @@ use crate::CoreFault;
 
 impl Default for BodyFont {
     fn default() -> Self {
-        Self(range::Ranged {
+        Self::plain(range::Ranged {
             units: 16 * 64,
             precise: 0,
         })
     }
 }
 impl BodyFont {
+    fn plain(size: range::Ranged) -> Self {
+        Self {
+            size,
+            #[cfg(any(test, exact_material_type))]
+            material: None,
+        }
+    }
     /// A positive size in points: `None` at zero and the range's refusal outside it.
     pub fn at(points: f32) -> Result<Option<Self>, CoreFault> {
         let size = range::font_size(f64::from(points))?;
-        Ok((points > 0.).then_some(Self(size)))
+        Ok((points > 0.).then_some(Self::plain(size)))
     }
     /// A positive size inside the range.
     pub fn from_points(points: f32) -> Option<Self> {
         Self::at(points).ok().flatten()
     }
     pub fn points(self) -> f32 {
-        range::points(self.0.units, self.0.precise)
+        range::points(self.size.units, self.size.precise)
     }
 }
 

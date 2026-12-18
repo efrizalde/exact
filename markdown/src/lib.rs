@@ -43,8 +43,8 @@ pub use edit::{edit, Command, Edit};
 pub use pieces::{pieces, pieces_with, spoken, AtomPiece, Piece, Role};
 pub use reply::{reply_runs, ReplyRun};
 pub use segment::{
-    embed, plain, plain_range, plain_with, segments, segments_with_fences, video, Embed, Provider,
-    Segment,
+    embed, plain, plain_range, plain_with, segments, segments_with_fences, table_segments, video,
+    Embed, Provider, Segment,
 };
 pub use selection::{selection, Selection};
 pub use style::{

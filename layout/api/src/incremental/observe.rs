@@ -20,7 +20,7 @@ pub(crate) enum ObservedEntry {
     Intrinsic(Solver, alloc::rc::Rc<IntrinsicAnswer>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct IntrinsicAnswer {
     pub(super) input: CompactIntrinsicKey,
     pub(super) sizes: MinMaxSizes,
@@ -175,14 +175,6 @@ impl ObservedQuestions {
                 *self = Self::from_vec(list);
             }
         }
-    }
-    pub(crate) fn set_from_vec(&mut self, list: Vec<ObservedEntry>) -> Vec<ObservedEntry> {
-        let old = match core::mem::take(self) {
-            Self::Many(v) => v,
-            Self::Empty | Self::One(_) | Self::Two(_) => Vec::new(),
-        };
-        *self = Self::from_vec(list);
-        old
     }
 }
 
@@ -373,10 +365,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                                             CacheInput::Intrinsic(input),
                                             FrameAnswer::Intrinsic(sizes),
                                             ObservedEntry::Intrinsic(_, ia),
-                                        ) => {
-                                            ia.input == CompactIntrinsicKey::pack(solver, input)
-                                                && ia.sizes == sizes
-                                        }
+                                        ) => ia.input.matches(solver, input) && ia.sizes == sizes,
                                         _ => false,
                                     }
                             };

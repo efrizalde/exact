@@ -351,13 +351,25 @@ component App:
         .unwrap_or_else(|e| panic!("compile contract failed: {e:?}"));
     let _ = std::fs::remove_file(&tmp_contract);
 
+    // Reserve the same exact peer for both directions until the worker is ready to bind.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = listener.local_addr().unwrap();
+    let mut grants = vec![
+        format!("--allow-listen={peer}"),
+        format!("--allow-connect={peer}"),
+    ];
+    ibex_standalone::capabilities::Launch::parse(&mut grants)
+        .unwrap()
+        .activate(None)
+        .unwrap();
+    let policy = ibex_standalone::capabilities::current().expect("restricted test policy");
     let js_src = r#"
 let report = { status: "init", sseText: "", pooledCount: 0, diStrip: "" };
 let ran = false;
 
 async function runCompat() {
   const srv = Ibex.serve({
-    port: 0,
+    port: TEST_PORT,
     hostname: "127.0.0.1",
     async fetch(req) {
       const url = new URL(req.url);
@@ -420,14 +432,15 @@ async function runCompat() {
 export async function getReport() {
   if (!ran) {
     ran = true;
-    await runCompat();
+    try { await runCompat(); } catch (e) { report.status = String(e); }
   }
   return report;
 }
-"#;
+"#
+    .replace("TEST_PORT", &peer.port().to_string());
 
     let ibc_bytes = compile_source(
-        js_src,
+        &js_src,
         &CompileOptions {
             filename: "compat_test.js".into(),
             return_module_namespace: true,
@@ -436,18 +449,22 @@ export async function getReport() {
     )
     .expect("compile compat_test.js");
 
-    let bridge = TsWorkerBridge::spawn(WorkerConfig {
-        plan: plan.clone(),
-        ibc_bytes,
-        is_snapshot: false,
-        vfs: EmbeddedVfs::new(),
-        argv: vec!["compat_test".into()],
-        web_fetch: true,
-        lockdown: true,
-        allow_piped_stdin: false,
-        hot_reload_enabled: false,
-        aot: None,
-    })
+    drop(listener);
+    let bridge = TsWorkerBridge::spawn_with_policy(
+        WorkerConfig {
+            plan: plan.clone(),
+            ibc_bytes,
+            is_snapshot: false,
+            vfs: EmbeddedVfs::new(),
+            argv: vec!["compat_test".into()],
+            web_fetch: true,
+            lockdown: true,
+            allow_piped_stdin: false,
+            hot_reload_enabled: false,
+            aot: None,
+        },
+        policy,
+    )
     .expect("spawn TsWorkerBridge");
 
     let mut host = Host::boot(plan, "/", bridge, (), Mode::Fullscreen, 80, 10).expect("boot");

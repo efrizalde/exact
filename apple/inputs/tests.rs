@@ -853,26 +853,8 @@ fn secure_key_payload_is_absent_from_session_recorder_json() {
     assert_eq!(turn["cause"]["Event"]["Native"]["value"], "");
 }
 
-#[test]
-#[cfg(all(exact_native, exact_host_appkit))]
-fn secure_key_captured_by_parent_is_absent_from_the_recorder() {
-    let source = r#"component App:
-  state saved = ""
-  action save(value: string):
-    saved = value
-  view:
-    column keycapture=save:
-      input type="password" testId="field" aria-label="Field"
-"#;
-    let (mut session, shown, target, _) = field_reader_plan(source, Some(true));
-    let key = "private-capture";
-    assert_eq!(
-        post_key(&mut session, &shown, &target, key.as_bytes()),
-        (true, true)
-    );
-    let turn = assert_private_turn(&mut session, key);
-    assert_eq!(turn["cause"]["Event"]["Native"]["value"], "");
-}
+#[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
+mod keyboard;
 
 #[test]
 #[cfg(exact_native)]

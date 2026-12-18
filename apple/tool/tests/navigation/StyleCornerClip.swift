@@ -260,6 +260,10 @@ struct StyleCornerClipMain {
   }
 }
 
+extension UIViewController {
+  var inPresentedSheet: Bool { modalPresentationStyle == .pageSheet }
+}
+
 final class SceneContent: UIView {
   var top: CGFloat = 153
   override var safeAreaInsets: UIEdgeInsets { .init(top: top, left: 0, bottom: 34, right: 0) }
@@ -369,6 +373,12 @@ extension StyleCornerClipMain {
     snapshot.paints[11] = ExactScenePaint(top_left_x: 12)
     check(place(small) == small, "rounded list lost its boundary")
     snapshot.paints[11] = nil
+    let page = UIViewController()
+    page.view = parent
+    page.modalPresentationStyle = .pageSheet
+    check(place(small) == small, "sheet list moved outside the controller safe area")
+    page.modalPresentationStyle = .fullScreen
+    check(place(small) == full, "full screen list stopped below the large title")
     parent.top = 60
     check(place(small) == small, "authored gap was removed")
   }

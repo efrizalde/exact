@@ -1,7 +1,7 @@
 //! Link app-owned Android providers from the resolved plan (LLP 1172.008.003 D2–D3).
 //! Kotlin checks the generated references against isolated provider sources.
 use crate::Result;
-use exact_module_schema::{local, ModuleSchema, Target, TypeRef};
+use exact_module_schema::{local, BundleContribution, ModuleSchema, Target, TypeRef};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -193,6 +193,53 @@ fn write(dir: &Path, name: &str, src: &str) -> Result<()> {
     fs::write(dir.join(name), src).map_err(|e| format!("staging {name}: {e}"))
 }
 
+fn needs_window_extensions(plan: &exact_plan::Plan) -> bool {
+    use exact_plan::{bytecode::instructions, BindingKind, Opcode, StrId};
+
+    if !plan.route_splits.is_empty() {
+        return true;
+    }
+    let reads_fold = |id| {
+        matches!(
+            plan.str(plan.field(id).name),
+            "devicePosture"
+                | "horizontalViewportSegments"
+                | "verticalViewportSegments"
+                | "segments"
+        )
+    };
+    if plan.resources.iter().any(|res| {
+        plan.str(res.source) == "exactViewport" && plan.type_(res.ty).fields.iter().any(reads_fold)
+    }) {
+        return true;
+    }
+
+    // A style can interpolate a live value into a segment length. Follow its
+    // inputs so a literal in a label alone never opts the app in.
+    let mut pending: Vec<_> = plan
+        .bindings
+        .iter()
+        .filter(|b| b.kind == BindingKind::Style)
+        .map(|b| b.expr)
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some(code) = pending.pop() {
+        if !seen.insert(code) {
+            continue;
+        }
+        for ins in instructions(plan.code(code)).flatten() {
+            let id = ins.args[0] as u32;
+            match ins.op {
+                Opcode::Str if plan.str(StrId(id)).contains("viewport-segment-") => return true,
+                Opcode::LoadDerive => pending.push(plan.derives[id as usize].body),
+                Opcode::LoadSlot => pending.push(plan.slots[id as usize].init),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 /// Stage a fresh directory outside the app. Publish it only after every provider passed.
 pub fn stage_android_native_views(
     plan: &exact_plan::Plan,
@@ -211,7 +258,8 @@ pub fn stage_android_native_views(
     let orientation = crate::activity::orientation(app)?;
     protocol::validate(plan, &routes)?;
     let has_local = packages.values().any(|id| id.starts_with("local/"));
-    if !has_views && !has_local && routes.is_empty() && orientation.is_none() {
+    let folds = needs_window_extensions(plan);
+    if !has_views && !has_local && routes.is_empty() && orientation.is_none() && !folds {
         return Ok(0);
     }
     let root = app.canonicalize().map_err(|e| e.to_string())?;
@@ -311,10 +359,16 @@ pub fn stage_android_native_views(
     if has_local && views.is_empty() && calls.is_empty() {
         return Err("no supported Android call or view for the selected local package".into());
     }
-    let contributions = permissions
+    let mut contributions = permissions
         .into_iter()
-        .map(|name| exact_module_schema::BundleContribution::AndroidPermission { name })
+        .map(|name| BundleContribution::AndroidPermission { name })
         .collect::<Vec<_>>();
+    if folds {
+        contributions.push(BundleContribution::AndroidManifestFragment {
+            path: "src/native_views/window-extensions.xml".into(),
+            xml: include_str!("native_views/window-extensions.xml").into(),
+        });
+    }
     let base = include_str!("../../hybrid/app/src/main/AndroidManifest.xml");
     let mut manifest =
         exact_module_schema::android::assemble_android_manifest(base, &contributions)?;

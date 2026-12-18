@@ -183,8 +183,16 @@ pub fn schema() -> ModuleSchema {
                     optional: false,
                     doc: "Whether crash-safe fragmented MP4 framing was written.".into(),
                 },
+                FieldDecl {
+                    name: "path".into(),
+                    ty: TypeRef::String {
+                        max_bytes: Some(128),
+                    },
+                    optional: true,
+                    doc: "Temporary app file until removal or session end.".into(),
+                },
             ],
-            doc: "Completed media recording metadata.".into(),
+            doc: "Completed media recording.".into(),
         }],
         enums: vec![EnumDecl {
             name: "AudioCodec".into(),
@@ -316,7 +324,7 @@ pub fn schema() -> ModuleSchema {
                 sync_from_owner: false,
                 args: vec![],
                 result: TypeRef::Unit,
-                errors: vec!["AlreadyRecording".into()],
+                errors: vec!["AlreadyRecording".into(), "Unavailable".into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "microphone")],
                 coordinators: vec!["audio-capture-session".into()],
                 contention: ContentionPolicy::Busy,
@@ -343,6 +351,7 @@ pub fn schema() -> ModuleSchema {
                     "NotRecording".into(),
                     "DurationExceeded".into(),
                     "PayloadTooLarge".into(),
+                    "RecordingFailed".into(),
                 ],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "microphone")],
                 coordinators: vec!["audio-capture-session".into()],
@@ -355,7 +364,7 @@ pub fn schema() -> ModuleSchema {
                 }],
                 requires_user_activation: false,
                 requires_foreground: false,
-                doc: "Stop the session's audio recording and return its metadata.".into(),
+                doc: "Finish the recording and return its metadata and available app file.".into(),
             },
             OperationDecl {
                 name: "takePhoto".into(),
@@ -490,21 +499,18 @@ impl L1Reducer for MediaReducer {
                     let fragmented = next.session["recordedBoxes"]
                         .as_array()
                         .is_some_and(|boxes| boxes.iter().any(|b| b == "moof"));
-                    match env.target {
-                        Target::Web => {
-                            if duration > crate::native::MAX_RECORDING_DURATION_MS {
-                                Err("DurationExceeded".to_string())
-                            } else {
-                                Ok(json!({
-                                    "durationMs": duration,
-                                    "fragmentedMp4": fragmented,
-                                }))
-                            }
-                        }
-                        _ => Ok(json!({
-                            "durationMs": duration.min(crate::native::MAX_RECORDING_DURATION_MS),
+                    let limit = crate::native::MAX_RECORDING_DURATION_MS;
+                    if env.target == Target::Web && duration > limit {
+                        Err("DurationExceeded".into())
+                    } else {
+                        let mut output = json!({
+                            "durationMs": duration.min(limit),
                             "fragmentedMp4": fragmented,
-                        })),
+                        });
+                        if env.target == Target::Web {
+                            output["path"] = json!(format!("app:/tmp/{request_id}"));
+                        }
+                        Ok(output)
                     }
                 } else {
                     Err("NotRecording".to_string())

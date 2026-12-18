@@ -51,8 +51,8 @@ impl StyleSite {
     ) -> Result<ComputedStyle, CoreFault> {
         let safe_area = environment.map(|e| e.values);
         let mut style = ComputedStyle::default();
-        style.font_size = body.0.units;
-        style.text.precise_size = body.0.precise;
+        style.font_size = body.size.units;
+        style.text.precise_size = body.size.precise;
         if let Some(p) = parent {
             style.text = p.text;
             style.text.presence &= !8;
@@ -62,7 +62,7 @@ impl StyleSite {
         let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
         let metadata = kind == crate::layout_seam::LayoutKind::Metadata;
         let mut implied = 0u64;
-        if rules.is_empty() && inline.0.is_empty() {
+        if rules.is_empty() && inline.is_empty() {
             if let Some(p) = parent.filter(|p| !p.tokens.is_empty()) {
                 style.tokens = tokens::resolve_tokens(Vec::new(), Some(p), work)?;
             }
@@ -81,7 +81,7 @@ impl StyleSite {
                 .iter()
                 .filter(|r| state.matches(r.selector))
                 .map(|r| (r.property.0, r.operand))
-                .chain(inline.0.iter().copied());
+                .chain(inline.as_slice().iter().copied());
             for (property, operand) in cascade {
                 if property < 0x8000 {
                     let idx = usize::from(property) - 1;

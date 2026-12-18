@@ -8,6 +8,8 @@ mod admission_tests;
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
 mod grid;
+#[path = "inspection_tests.rs"]
+mod inspection_tests;
 #[path = "paint_tests.rs"]
 mod paint_tests;
 
@@ -42,7 +44,10 @@ pub(crate) const DYNAMIC: Links = Links {
         | TIMERS,
     style_column: Some(StyleColumn::Web),
     layout: Some(exact_core_layout::driver_all_without_inline),
-    body: exact_core_eval::lower,
+    body: Bodies {
+        admits: None,
+        lower: exact_core_eval::lower,
+    },
     run: Some(exact_core_eval::run),
     styles: Some(&StyleUnit {
         borders: Some(exact_core::layout_seam::read_border),
@@ -65,6 +70,7 @@ pub(crate) const DYNAMIC: Links = Links {
             },
         ),
         parse: dynamic_style::parse,
+        line_height: Some(LineHeights::with_theme(dynamic_style::parse)),
         bind: Some(bind_painted_style),
     }),
     routes: Some(ROUTES),
@@ -244,12 +250,15 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     // by the links' names, and translation refuses the body.
     let claimed = Links {
         opcodes: |name| name == "CurrentResource" || exact_core_eval::supports(name),
-        body: |bytes| {
-            if bytes.first() == Some(&(Opcode::CurrentResource as u8)) {
-                Err("translation lacks opcode.CurrentResource".into())
-            } else {
-                exact_core_eval::lower(bytes)
-            }
+        body: Bodies {
+            admits: None,
+            lower: |bytes| {
+                if bytes.first() == Some(&(Opcode::CurrentResource as u8)) {
+                    Err("translation lacks opcode.CurrentResource".into())
+                } else {
+                    exact_core_eval::lower(bytes)
+                }
+            },
         },
         ..DYNAMIC
     };
@@ -1114,7 +1123,7 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
                 .unwrap()
                 .missing
                 .contains_key("prop.wakelock");
-            let admitted = linked && host != AdmissionHost::AppKit;
+            let admitted = linked && support::WAKE_ROWS;
             assert_eq!(missing, !admitted, "{name} linked={linked}");
         }
     }
@@ -1185,7 +1194,7 @@ fn bundled_actions_borrow_the_validated_pool_through_dispatch() {
         .strings
         .iter()
         .all(|s| bytes.as_ptr_range().contains(&s.as_ptr())));
-    assert!(!decoded.nodes.is_lent() && !decoded.bindings.is_lent());
+    assert!(decoded.nodes.is_lent() && !decoded.bindings.is_lent());
     assert_eq!(decoded.encode(), bytes);
     plan.each_code(&mut |range| {
         assert_eq!(decoded.code(range), plan.code(range));
@@ -1315,11 +1324,12 @@ fn display_sources_follow_a_single_fill_but_refuse_ambiguous_callers() {
     let mut p = framed_calls();
     let fill = p.component_use_frames[0].slot_arm;
     let arm = p.component_uses[0].arm.unwrap();
-    let source = |p: &Plan, arm| display_scope::guard_source(p, arm, 0, Opcode::LoadItem).cloned();
+    let source =
+        |p: &Plan, arm| display_scope::guard_source::<true>(p, arm, 0, Opcode::LoadItem).cloned();
     let expected = Some(p.region(p.arm(arm).region).clone());
     assert_eq!(source(&p, Some(arm)), expected);
     assert_eq!(source(&p, fill), expected);
-    assert!(display_scope::guard_source(&p, fill, 1, Opcode::LoadItem).is_none());
+    assert!(display_scope::guard_source::<true>(&p, fill, 1, Opcode::LoadItem).is_none());
     p.component_use_frames[1].slot_arm = fill;
     p.validate().unwrap();
     assert_eq!(source(&p, fill), None);

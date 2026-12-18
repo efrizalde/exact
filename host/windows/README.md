@@ -254,8 +254,11 @@ Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
 or emoji fill most of the paragraph or ASCII letters or digits often
 alternate with Han or Hangul. Even shorter paragraphs use the worker
-when they contain at least 256 units of Nko or Mandaic in total.
-Try 128 copies of `ߞߊ߲ ` or a few hundred copies of `City ࡌࡀࡍࡃࡀ `,
+when 256 UTF-16 units come from [scripts that can take longer to
+measure](editor/src/tsf/fallback.rs), including Sinhala, Tibetan,
+Mongolian, Nko, Mandaic, Adlam, Gurung Khema and Miao. One Adlam
+letter counts for two units. Try 128 copies of `ߞߊ߲ `, 80 copies of
+`བོད་ཡིག་ ` or a few hundred copies of `City ࡌࡀࡍࡃࡀ `,
 `A 東京駅 B 新宿駅 C 品川駅 `, `第1区 第2区 第3区 第4区 ` or
 `1호선 2호선 3호선 4호선 `. Type two letters at the end, select
 across languages and check the selection after delete and undo.
@@ -296,6 +299,25 @@ and then Right. Hold Shift and press Left to select the d. Type X and
 check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
 Left and Shift+Right to select the first letter. Undo after typing
 should restore the word in either case.
+
+Try the same steps with “école”. Here the e and its accent are
+separate characters. Right moves over both. Shift+Left selects both.
+Typing X should give “Xcole”. Undo should restore the letter with
+its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
+and Shift+Right. Check that replacing or restoring the letter also
+replaces or restores its vowel mark.
+
+Repeat with a separate first paragraph containing a direction
+override. The edit can still go through while the word wraps.
+If the override is in the same paragraph as the word, the arrows
+wait for Windows to place the letters.
+
+An isolate keeps a passage from changing the direction of the text
+around it. For example, a pasted price can carry an isolate in a
+paragraph that mixes Hebrew and English. You can still step into
+the first letter of a word and select it as above while Windows
+wraps the paragraph. Moving past punctuation or collapsing a
+selection can require the new layout.
 
 In Notes, paste a long paragraph starting with a word in English.
 Press Ctrl+A, then Right and type X. The field can append X while
@@ -440,7 +462,10 @@ Use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** for plain text. Windows line
 endings become line breaks in Notes. The other fields strip line breaks
 on paste. The private code allows paste and suppresses copy, cut and
 history. Text you copy from the ordinary fields goes to the system
-clipboard and can outlive the app.
+clipboard and can outlive the app. Copy and Cut allow up to 16 MiB
+of Windows text, including both units of each line break and the final
+zero. If the selection is too large, Cut leaves the draft and previous
+clipboard contents intact.
 
 The private trial uses Windows text services for the name and notes and
 DirectWrite for all three fields and the form labels. Enter an emoji
@@ -460,6 +485,12 @@ to show the email range. The page should reveal the email field
 while focus stays on **Review**. Check that `IsOffscreen` changes
 to false when the field appears. It should stay false while any part
 of the field is visible, including just the border.
+
+In a long draft, put **🦊Oak** near the start and **🦊OAK** near the
+end. Ask UI Automation for **🦊oak** with case ignored. Check that
+forward search returns the first spelling and backward search returns
+the second. Replace the first match and search again. Both directions
+should now find the second match. Undo should restore both spellings.
 
 On a wrapped line, compare the text from the caret to the start of the line with
 the selection after **Shift+Home**. Outside the paragraphs DirectWrite
@@ -620,6 +651,18 @@ cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin 
 
 ## Check the editor
 
+In Letter, type W after “Week” in the subject. Have a UI Automation
+client call `SetValue` with the current text. Type X at the new caret.
+Undo should remove X, then W. A text range over “plan” should still
+read “plan” after each step. Check [Undo and Redo](editor/tests/tsf.rs)
+and [vertical movement](tests/multiline/reflow/composition.rs)
+in a signed-in Windows session.
+
+```powershell
+cargo test -p exact-windows-editor --test tsf seeded_same_value_separates_backspaces
+cargo test -p exact-windows --test multiline seeded_unchanged_service_text_moves_the_caret -- --ignored
+```
+
 Run the [submission test](form/tests/desktop/actions.rs) alone in a
 signed-in Windows session. It checks the submitted value, Undo, tab
 order and button activation. A second process checks the button’s
@@ -706,8 +749,9 @@ cargo test --release -p exact-windows-form --bin exact-windows-form seeded_servi
 The clipboard test needs a runner that can create a new noninteractive
 [window station](https://learn.microsoft.com/en-us/windows/win32/winstation/window-stations).
 It fails before touching a clipboard if it cannot isolate the test.
-Run it separately from the interactive checks. The history tests need
-only the native Windows build.
+Run it separately from the interactive checks. It covers the 16 MiB
+limit, padded allocations, invalid UTF-16 and the memory used to
+convert a selection. The history tests need only the native Windows build.
 
 ```powershell
 cargo test -p exact-windows-form --test clipboard -- --ignored --test-threads=1
@@ -781,6 +825,16 @@ layout and paint.
 ```powershell
 cargo test -p exact-windows-editor --test words -- --nocapture
 cargo test --release -p exact-windows-editor --test words repeated_word_movement_cost -- --ignored --nocapture
+```
+
+Compare one request to move across a Japanese note with pressing
+Ctrl+Right or Ctrl+Left one word at a time. Check both directions.
+Windows can supply different word counts depending on the installed
+dictionary. Each grouped move must reach the same word as the
+individual steps on that machine.
+
+```powershell
+cargo test --release -p exact-windows-editor --test words japanese_word_movement_cost -- --ignored --nocapture
 ```
 
 On an interactive Windows desktop, check composition, readback and the
@@ -907,6 +961,17 @@ when running over SSH.
 
 ```powershell
 cargo test --release -p exact-windows --test multiline seeded_dense_paragraph -- --ignored --nocapture
+```
+
+To compare [the edited field](tests/multiline/reflow/dense.rs)
+with a fresh layout, run this test in a signed-in session. It types
+one letter at a time, selects the paragraph and scrolls up twenty
+rows and back at four scales. It checks the pixels, caret, text
+service hits, selection bounds and the ranges used by UI Automation.
+It runs on its own desktop.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite,quads --test multiline seeded_edit_and_scroll_across_a_wrapped_word -- --ignored
 ```
 
 On an idle desktop, check wrapped lines, CRLF, range geometry after

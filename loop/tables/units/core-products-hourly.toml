@@ -3,6 +3,8 @@ gate = false
 package = "exact-core-products"
 paths = [
     "apps/hello/app.contract",
+    "color/src/legacy.rs",
+    "color/src/named.rs",
     "contract",
     "engine/api",
     "engine/core",

@@ -198,7 +198,7 @@ component App:
         (
             Hosts::default(),
             None,
-            Some(case),
+            Some((case, &[])),
             None,
             CompileMode::Authored,
         ),

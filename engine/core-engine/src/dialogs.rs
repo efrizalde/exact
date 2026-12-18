@@ -105,23 +105,9 @@ where
             return;
         };
         let numbers = staged.unwrap_or(&self.view.numbers);
-        let reader = session.reader();
         let mut by_id = std::collections::BTreeMap::new();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        while let Some(slot) = stack.pop() {
-            if let Some(row) = reader.get(slot) {
-                if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
-                    if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
-                        by_id.insert(id, node);
-                    }
-                }
-            }
-            let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
+        for (id, node, _) in self.command_targets(&session.reader(), numbers) {
+            by_id.insert(id, node);
         }
         let dialogs = &mut self.view.dialogs;
         for (action, id) in commands {

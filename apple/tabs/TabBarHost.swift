@@ -47,6 +47,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
 
   private weak var sessionView: SessionView?
   private var tabController: UITabBarController?
+  private var appliedMinimize: UInt32 = 0
   private weak var mountParent: UIView?
   private var barNode: UInt32 = 0
   private var outletNode: UInt32 = 0
@@ -183,6 +184,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       syncTabs(tbc: tbc, items: items, selectedIndex: Int(bar.selected_index), on: session)
     } else {
       tbc = UITabBarController()
+      appliedMinimize = 0
       tbc.delegate = self
       if #available(iOS 18.0, *) {
         tbc.mode = .tabBar
@@ -193,6 +195,18 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       tabController = tbc
       ensureTabController(tbc: tbc, outlet: bar.outlet, on: session)
     }
+    #if os(iOS)
+      // Apply only authored changes so native overrides survive unrelated updates.
+      if #available(iOS 26.0, *), appliedMinimize != bar.minimize {
+        appliedMinimize = bar.minimize
+        switch bar.minimize {
+        case 1: tbc.tabBarMinimizeBehavior = .never
+        case 2: tbc.tabBarMinimizeBehavior = .onScrollDown
+        case 3: tbc.tabBarMinimizeBehavior = .onScrollUp
+        default: tbc.tabBarMinimizeBehavior = .automatic
+        }
+      }
+    #endif
     syncTabBarScope(
       barNode: bar.node, outletNode: bar.outlet, snapshot: snapshot, tbc: tbc, on: session)
     // The selected slot takes the outlet's navigation controller before UIKit shows it.
@@ -335,6 +349,12 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
         right: max(0, whole.maxX - safe.maxX)))
   }
 
+  private static func detachController(_ controller: UIViewController) {
+    controller.willMove(toParent: nil)
+    controller.view.removeFromSuperview()
+    controller.removeFromParent()
+  }
+
   func teardown(restoringSession session: SessionView?) {
     let releasedAccessory = accessoryNode
     releaseAccessory()
@@ -342,9 +362,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       session.mount(releasedAccessory, ordering: true, framing: true)
     }
     let restoreNav: (UINavigationController) -> Void = { nav in
-      nav.willMove(toParent: nil)
-      nav.view.removeFromSuperview()
-      nav.removeFromParent()
+      Self.detachController(nav)
       guard let session else { return }
       if let owner = session.hostViewController() {
         owner.addChild(nav)
@@ -368,23 +386,17 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
           session.layoutEntries()
         } else {
           nav.delegate = nil
-          nav.willMove(toParent: nil)
-          nav.view.removeFromSuperview()
-          nav.removeFromParent()
+          Self.detachController(nav)
         }
       #else
         nav.delegate = nil
-        nav.willMove(toParent: nil)
-        nav.view.removeFromSuperview()
-        nav.removeFromParent()
+        Self.detachController(nav)
       #endif
     }
     detachInactiveSlotNavs(except: nil)
     if let tbc = tabController {
       tbc.delegate = nil
-      tbc.willMove(toParent: nil)
-      tbc.view.removeFromSuperview()
-      tbc.removeFromParent()
+      Self.detachController(tbc)
       tabController = nil
     }
     mountParent = nil
@@ -504,9 +516,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       for child in slot.children {
         guard let nav = child as? UINavigationController, nav !== active else { continue }
         nav.delegate = nil
-        nav.willMove(toParent: nil)
-        nav.view.removeFromSuperview()
-        nav.removeFromParent()
+        Self.detachController(nav)
       }
     }
   }
@@ -699,13 +709,8 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     if structureChanged {
       // Detach adopted navigation controllers before replacing slotControllers so UIKit
       // never orphans them inside discarded slot view controllers.
-      let detachNav: (UINavigationController) -> Void = { nav in
-        nav.willMove(toParent: nil)
-        nav.view.removeFromSuperview()
-        nav.removeFromParent()
-      }
-      if let nav = adoptedNav { detachNav(nav) }
-      for sec in adoptedSecondaryNavs { detachNav(sec) }
+      if let nav = adoptedNav { Self.detachController(nav) }
+      for sec in adoptedSecondaryNavs { Self.detachController(sec) }
     }
 
     if #available(iOS 18.0, *) {
@@ -868,9 +873,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       let detachOutgoingSplit = {
         if session.splitColumnCount(outlet) > 1, let outgoing = self.adoptedNav {
           outgoing.delegate = nil
-          outgoing.willMove(toParent: nil)
-          outgoing.view.removeFromSuperview()
-          outgoing.removeFromParent()
+          Self.detachController(outgoing)
         }
       }
       // Resolve an existing primary slot owner for any retained incoming visit before
@@ -939,9 +942,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
           !activeNavs.contains(where: { $0 === existing })
         else { continue }
         existing.delegate = nil
-        existing.willMove(toParent: nil)
-        existing.view.removeFromSuperview()
-        existing.removeFromParent()
+        Self.detachController(existing)
       }
       // When multi-column splits are active on this outlet, also adopt secondary column navs
       // into the active tab container so split panes render inside the tab controller.
@@ -951,9 +952,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
         if controller.parent !== container {
           enteredFromOutside =
             enteredFromOutside || !self.slotControllers.contains { $0 === controller.parent }
-          controller.willMove(toParent: nil)
-          controller.view.removeFromSuperview()
-          controller.removeFromParent()
+          Self.detachController(controller)
           container.addChild(controller)
           container.view.addSubview(controller.view)
           controller.didMove(toParent: container)
@@ -964,9 +963,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       if let prev = adoptedNav, prev !== nav,
         prev.parent === container || !slotControllers.contains(where: { $0 === prev.parent })
       {
-        prev.willMove(toParent: nil)
-        prev.view.removeFromSuperview()
-        prev.removeFromParent()
+        Self.detachController(prev)
       }
       adoptOne(nav)
       adoptedSecondaryNavs.removeAll()

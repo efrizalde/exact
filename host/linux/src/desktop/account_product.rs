@@ -88,21 +88,24 @@ pub fn run(commands: bool) -> Result<(), String> {
     let package_api::Account { auth, envelope, .. } = *record;
     browser::launch(&app.id, auth.clone(), callback, move |browser| {
         let root = data_root()?.join("accounts");
-        let journal = Arc::new(Mutex::new(Vec::new()));
-        let store =
-            LinuxStore::open(&root, &namespace, journal.clone()).map_err(|e| e.to_string())?;
-        if !journal.lock().unwrap().is_empty() {
-            eprintln!("Using private 0600 credential files for this account application.");
-        }
         let config = DoorConfig {
             grants: vec![auth.access_secret.clone()],
             auth,
             envelope,
             read: exact_plan::collection::CollectionPlan::decode_extended,
-            base: root.join(namespace),
+            base: root.join(&namespace),
             url: entry.url().into(),
             silent: Duration::from_secs(10),
         };
-        present(config, SharedStore::new(store), browser, app.name, options)
+        let open = move || {
+            let journal = Arc::new(Mutex::new(Vec::new()));
+            let store =
+                LinuxStore::open(&root, &namespace, journal.clone()).map_err(|e| e.to_string())?;
+            if !journal.lock().unwrap().is_empty() {
+                eprintln!("Using private 0600 credential files for this account application.");
+            }
+            Ok(SharedStore::new(store))
+        };
+        present(config, open, browser, app.name, options)
     })
 }

@@ -9,8 +9,8 @@ use exact_js_test262::meta::Meta;
 use exact_js_test262::run::{judge, verdict, End, Judge, Run, Runs, State, HARNESS_LOADED};
 use exact_js_test262::suite::{self, Dir};
 use exact_js_test262::totals::Totals;
-use exact_js_test262::{Engine, Failure, Limits, Profile, Program, Refused};
 use exact_js_test262::vm_api::Thrown;
+use exact_js_test262::{Engine, Failure, Limits, Profile, Program, Refused};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -18,9 +18,9 @@ const SAMPLED: usize = 482;
 const LEDGER: &str = include_str!("sample/ledger-ibex3.txt");
 /// The sample's passing files on the ledger (`passed` plus `passed-strict`);
 /// a run that passes fewer is refused before the ledger is read.
-const PASSING: usize = 329;
+const PASSING: usize = 336;
 /// The sample's failed files on the ledger.
-const FAILED: usize = 58;
+const FAILED: usize = 51;
 
 fn runs_of<E: Engine>(engine: &E) -> Vec<(String, Runs)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sample");

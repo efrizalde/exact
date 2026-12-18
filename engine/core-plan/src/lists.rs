@@ -47,7 +47,9 @@ pub fn places(p: &Plan) -> bool {
 /// Whether a windowed list opens at its end.
 pub fn starts_at_end(p: &Plan) -> bool {
     (0..p.nodes.len()).map(|i| NodesId(i as u32)).any(|id| {
-        enabled(p, id) && Options::read(p, id, AdmissionHost::CURRENT).is_ok_and(|o| o.start_end)
+        let follow = Follow::Check(crate::code::boolean_choice::<true>, exact_core_eval::lower);
+        enabled(p, id)
+            && Options::read(p, id, AdmissionHost::CURRENT, follow).is_ok_and(|o| o.start_end)
     })
 }
 
@@ -151,6 +153,16 @@ pub(crate) struct FollowReader {
     pub reads: BTreeSet<usize>,
 }
 
+/// Admission proves the expression in the list's scope. A mounted window
+/// shares the admitted body with other occurrences in the same session.
+pub(crate) enum Follow<'a> {
+    Check(
+        fn(&Plan, Option<ArmsId>, &BindingsRow) -> bool,
+        crate::BodyLink,
+    ),
+    Mount(&'a exact_core_regions::mounted::Bodies),
+}
+
 #[derive(Clone)]
 pub(crate) struct Options {
     pub estimate: f64,
@@ -175,7 +187,12 @@ fn estimate_expr(p: &Plan, expr: exact_plan::Code) -> Result<exact_plan::Code, &
 }
 
 impl Options {
-    pub fn read(p: &Plan, id: NodesId, host: AdmissionHost) -> Result<Self, &'static str> {
+    pub fn read(
+        p: &Plan,
+        id: NodesId,
+        host: AdmissionHost,
+        follow: Follow<'_>,
+    ) -> Result<Self, &'static str> {
         use PropId::{
             EstimatedItemHeight, InitialItemCount, ReachMargin, ScrollFollowEnd, ScrollStart,
         };
@@ -216,16 +233,21 @@ impl Options {
                 (ReachMargin, _) => return Err("list.reach-margin"),
                 (ScrollFollowEnd, Ok(Literal::Bool(flag))) => follow_end = flag,
                 (ScrollFollowEnd, Err(_))
-                    if (host == AdmissionHost::AppKit
-                        || host == AdmissionHost::Portable && !cfg!(target_family = "wasm"))
-                        && crate::code::boolean_choice(p, p.node(id).arm, &b) =>
+                    if host == AdmissionHost::AppKit
+                        || host == AdmissionHost::Portable && !cfg!(target_family = "wasm") =>
                 {
-                    let body =
-                        exact_core_eval::lower(p.code(expr)).map_err(|_| "list.follow-end")?;
-                    follow_reader = Some(Rc::new(FollowReader {
-                        body: body.into(),
-                        reads: BTreeSet::new(),
-                    }));
+                    follow_reader = match follow {
+                        Follow::Check(prove, lower) => {
+                            if !prove(p, p.node(id).arm, &b) || lower(p.code(expr)).is_err() {
+                                return Err("list.follow-end");
+                            }
+                            None
+                        }
+                        Follow::Mount(bodies) => Some(Rc::new(FollowReader {
+                            body: bodies.resolve(p, expr).map_err(|_| "list.follow-end")?,
+                            reads: BTreeSet::new(),
+                        })),
+                    };
                 }
                 (ScrollFollowEnd, _) => return Err("list.follow-end"),
                 (ScrollStart, Ok(Literal::Str(s))) => start_end = p.str(s) == "end",
@@ -861,20 +883,23 @@ pub(super) fn inspect<const SELECT: u32>(
     {
         count("list.edge-without-window".into(), AdmissionSite::Node(id));
     }
-    if list {
-        let images = crate::IMAGE_NODES || (SELECT & links.property_mask & crate::IMAGES != 0);
-        if const { SELECT & crate::COMPONENTS != 0 } {
-            box_shape::<true>(p, id, virtualized, count);
-            row_geometry::<true>(p, id, virtualized, images, links.styles, count);
-        } else {
-            box_shape::<false>(p, id, virtualized, count);
-            row_geometry::<false>(p, id, virtualized, images, links.styles, count);
-        }
+    if !list {
+        return;
     }
+    let images = crate::IMAGE_NODES || (SELECT & links.property_mask & crate::IMAGES != 0);
+    let prove = if const { SELECT & crate::COMPONENTS != 0 } {
+        box_shape::<true>(p, id, virtualized, count);
+        row_geometry::<true>(p, id, virtualized, images, links.styles, count);
+        crate::code::boolean_choice::<true>
+    } else {
+        box_shape::<false>(p, id, virtualized, count);
+        row_geometry::<false>(p, id, virtualized, images, links.styles, count);
+        crate::code::boolean_choice::<false>
+    };
     if !virtualized {
         return;
     }
-    if let Err(reason) = Options::read(p, id, host) {
+    if let Err(reason) = Options::read(p, id, host, Follow::Check(prove, links.body.lower)) {
         count(reason.into(), AdmissionSite::Node(id));
     }
     if links.regions.is_none_or(|r| r.kept.is_none()) {

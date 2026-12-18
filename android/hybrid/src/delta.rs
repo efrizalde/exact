@@ -833,7 +833,10 @@ impl Session {
                 let authored_inert = self.sent_inert.contains(&id);
                 debug_assert_eq!(authored_inert, self.snapshot.authored_inert(id));
                 let across = feedback.is_some_and(|(_, _, across)| across);
-                let geometry = u8::from(covered || authored_inert) | (u8::from(across) << 1);
+                // Scene bit 21 means checked in Android's accessibility flags.
+                let geometry = u8::from(covered || authored_inert)
+                    | (u8::from(across) << 1)
+                    | (u8::from(n.flags & flag::AUTOFOCUS != 0) << 4);
                 // Only requested coordinates follow the geometry byte, left before top.
                 #[cfg(not(exact_native))]
                 buf.push(geometry);

@@ -112,6 +112,16 @@ fn every_tracked_path_is_governed() {
 }
 
 #[test]
+fn every_cli_and_diagnostic_table_citation_resolves() {
+    let record = record();
+    for path in ["cli/tables", "diag/tables"] {
+        let answer = answer::answer(&root(), &record, path);
+        assert!(answer.files_read > 0, "no tables under {path}");
+        assert!(answer.unknown.is_empty(), "{path}: {:#?}", answer.unknown);
+    }
+}
+
+#[test]
 fn every_copy_record_names_its_oracle() {
     let (copies, malformed) = copied::read_copies(&root());
     let mut failures: Vec<String> = malformed

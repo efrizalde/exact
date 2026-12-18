@@ -186,13 +186,9 @@ impl SolverFrame for TableFrame {
             let first = if let Some(space) = shrink {
                 self.measuring = true;
                 QuestionKind::Intrinsic(IntrinsicInput {
-                    writing: space.writing,
-                    epoch: ctx.tree.epoch(ctx.node),
-                    env: space.env,
-                    percent_basis: space.percent_basis,
-                    definite_block: space.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
                     ignore_preferred_inline_size: false,
                     ignore_inline_bounds: false,
+                    ..space.intrinsic_input(ctx.tree.epoch(ctx.node))
                 })
             } else {
                 self.kind.clone()

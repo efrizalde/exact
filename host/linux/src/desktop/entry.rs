@@ -16,13 +16,7 @@ impl LaunchUrl {
             return Err(usage.into());
         };
         let path = raw.to_str().ok_or(usage)?;
-        if flag != "--url"
-            || path.len() > 8192
-            || !path.starts_with('/')
-            || path.starts_with("//")
-            || path.contains(['#', '\\'])
-            || path.chars().any(|c| c.is_control() || c.is_whitespace())
-        {
+        if flag != "--url" || !api::origin::local_path(path) {
             return Err(usage.into());
         }
         Ok((Self(Some(path.into())), &[]))
@@ -69,6 +63,23 @@ impl<B: AsRef<[u8]>> Package<B> {
 }
 
 impl Package {
+    // Keep one decoder for verification and launch, including threaded preparation.
+    #[inline(never)]
+    fn read<const MOTION: bool>(
+        bytes: &[u8],
+        provider: api::Provider,
+        dev: bool,
+        entry: &LaunchUrl,
+    ) -> Result<(api::App, exact_plan::Plan), String> {
+        const DATA: bool = cfg!(any(feature = "reads", feature = "local"));
+        let (app, plan) = api::open_window::<MOTION, DATA>(bytes)?;
+        if provider != app.provider(&plan) || (dev && !app.dev) {
+            return Err("wrong Linux host or launch mode".into());
+        }
+        entry.check(&plan)?;
+        Ok((app, plan))
+    }
+
     pub(super) fn open<const MOTION: bool>(
         self,
         provider: api::Provider,
@@ -76,15 +87,7 @@ impl Package {
         entry: &LaunchUrl,
     ) -> Result<(api::App, exact_plan::Plan), String> {
         self.prepare(
-            |bytes| {
-                const DATA: bool = cfg!(any(feature = "reads", feature = "local"));
-                let (app, plan) = api::open_window::<MOTION, DATA>(bytes)?;
-                if provider != app.provider(&plan) || (dev && !app.dev) {
-                    return Err("wrong Linux host or launch mode".into());
-                }
-                entry.check(&plan)?;
-                Ok((app, plan))
-            },
+            |bytes| Self::read::<MOTION>(bytes, provider, dev, entry),
             || {
                 gtk4::init().map_err(|e| e.to_string())?;
                 // The first widget would otherwise wait for GTK to load the theme.
@@ -114,12 +117,6 @@ impl Package {
             display.map(|()| app)
         })
     }
-}
-
-pub(super) fn package(
-    provider: api::Provider,
-) -> Result<Option<(Package, bool, LaunchUrl)>, String> {
-    package_for::<false>(provider)
 }
 
 pub(super) fn package_for<const MOTION: bool>(
@@ -182,6 +179,10 @@ pub(super) fn package_for<const MOTION: bool>(
     if provider == api::Provider::Providers && args.len() == 1 && args[0] == "--verify" {
         return Ok(Some((Package(bytes), false, entry)));
     }
+    if args.len() == 1 && args[0] == "--verify" {
+        Package::read::<MOTION>(&bytes, provider, false, &entry)?;
+        return Ok(None);
+    }
     if !args.is_empty() && !dev {
         return Err("unexpected Linux host arguments".into());
     }
@@ -234,4 +235,12 @@ pub(super) fn back_button(
         }
     });
     Some(back)
+}
+
+pub(super) fn launch(url: &str, parent: Option<&gtk4::Window>) {
+    gtk4::UriLauncher::new(url).launch(parent, None::<&gtk4::gio::Cancellable>, |result| {
+        if let Err(error) = result {
+            eprintln!("Could not open link: {error}");
+        }
+    });
 }

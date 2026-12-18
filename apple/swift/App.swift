@@ -106,6 +106,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       }
     }
     prepareAppTransport(controller)
+    observeWallClock(controller)
     #if FIELD_KEYS
       let window = KeyWindow(windowScene: scene)
     #else
@@ -134,6 +135,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   }
   func sceneWillEnterForeground(_ scene: UIScene) {
     guard let screen = window?.rootViewController as? ScreenController else { return }
+    refreshWallClock(screen)
     screen.sessions.forEach { $0.syncWindowAuthFence() }
     observeLaunchForeground(screen)
   }
@@ -213,6 +215,9 @@ func dockedKeyboardFrame(in host: UIView) -> CGRect? {
 func openKeyboardMinY(in host: UIView) -> CGFloat? {
   dockedKeyboardFrame(in: host)?.minY
 }
+
+@MainActor @inline(__always) private func observeWallClock<T: UIViewController>(_: T) {}
+@MainActor @inline(__always) private func refreshWallClock<T: UIViewController>(_: T) {}
 
 @MainActor private func makeWindowScreen<T: UIScene>(_: T) -> ScreenController {
   ScreenController()
@@ -517,6 +522,15 @@ class ScreenController: LaunchScreen {
   }
 #endif
 #if NAVIGATION || ALERTS
+  extension UIViewController {
+    var inPresentedSheet: Bool {
+      // UIKit can supply sheet configuration before anything is presented.
+      guard let nav = navigationController else { return false }
+      return nav.presentingViewController?.presentedViewController === nav
+        && nav.presentationController is UISheetPresentationController
+    }
+  }
+
   final class SceneContent: UIView {
     weak var host: SessionView? {
       didSet {

@@ -378,6 +378,7 @@ grow = [
   [19, "Scope local edge reads and requested region aliases to positioned route sheets (LLP 1263.000 D2)."],
   [10, "Observe the CSS bottom band for selected viewport reads without a window resize (LLP 1263.000 D2)."],
   [34, "Share one observer across selected document edges and preserve fractional CSS insets (LLP 1263.000 D2)."],
+  [99, "Clip covered route panes and restore focus and pointer input on traversal (LLP 1172.007.000 D6)."],
 ]
 
 [[piece]]
@@ -639,6 +640,9 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [19, "Apply UIKit list clearance before sizing nested galleries as the list gains or loses travel (LLP 1245.000 S3)."],
+  [6, "Select both ordinary UIKit label classes for scroll row translations (LLP 1245.000 S3)."],
+  [19, "Reuse unchanged UIKit row content when an inset moves direct scroll children (LLP 1245.000 S3)."],
   [77, "Keep the selected list under the large navigation bar with a full native clip (LLP 1245.000 S3)."],
   [15, "Let UIKit place the large title again when the selected scroll view moves (LLP 1245.000 S3)."],
   [10, "Keep the resting list at UIKit’s adjusted top when a controller selects it (LLP 1245.000 S3)."],
@@ -1378,6 +1382,7 @@ grow = [
   [651, "Animate same-display FoldHost posture and separating transitions in one UIKit spring transaction with transaction-delegate frame capture, verified per-key animation identity, pre-mutation paint-layer springs, policy- and recognizer-aware zero-cost fold-gated height/drag/recycle handoffs, active target reconciliation, visibility chain checks, and Links.swift wiring."],
   [38, "Restore the reading position clipped by an attached UIKit inspector (LLP 1245.000 S3)."],
   [9, "Select nearby photo reads only for the image session with list reports (LLP 1240.005 D2.3)."],
+  [-66, "Share native string lookups and transfer the saved lines to the AppKit Markdown reader (LLP 1186.005 D1)."],
 ]
 
 [[piece]]
@@ -1444,6 +1449,9 @@ grow = [
   [138, "Report refused turns and unexpected request failures across authored reloads (LLP 1172.025.000)."],
   [64, "Resolve the authored epoch and time zone once for ordinary and collection tests, including reloads (LLP 1172.025.000 §1.1)."],
   [119, "Compare lists and options in one committed read and report the first differing item in authored tests (LLP 1172.025.000 §1.3)."],
+  [36, "Share host requirements between authored replay and verification and report unavailable pointer input separately from a failed assertion."],
+  [3, "Retain host-dependent declarations without request assertions in the verification receipt."],
+  [29, "Validate and install stored root settings before an authored test first opens its app (LLP 1172.025.000 §1.1)."],
 ]
 
 [[piece]]
@@ -1453,6 +1461,9 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
+  [61, "Share mounted focus listeners across native responders, shown fields and companion actions (LLP 1231.000 D27)."],
+  [119, "Sequence displayed dialog commands and preserve accepted writes through cancellation and close (LLP 1231.000 D23)."],
   [29, "Check the shown file declaration and decode its Picked list in the collection turn (LLP 1231.000 D22)."],
   [159, "Record shown form edits and recheck the live choice before change in the same turn (LLP 1231.000 D22)."],
   [69, "Deliver captured field actions as recorded turns with a displayed target and a collection verdict (LLP 1231.000 D10)."],
@@ -2154,6 +2165,7 @@ grow = [
   [10, "Keep explicit keyboard and autocorrection requests distinct from implicit search field hints (LLP 1263.002 D1)."],
   [13, "Project passive leaf header status readouts into ChromeItem rows with bit 5."],
   [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
+  [85, "Preserve the cutoff and fire count across replies in an authored clock advance (LLP 1172.025.000 §1.1)."],
 ]
 
 [[piece]]
@@ -3598,6 +3610,7 @@ grow = [
   [20, "Admit editable Markdown source in the private Windows form and draw it on the software target (LLP 1197 D2)."],
   [1, "Use the Windows editor for UI Automation line moves (LLP 1197 D2)."],
   [-24, "Remove the Windows form loop over individual text range steps (LLP 1197 D2)."],
+  [-2, "Let the Windows editor bound text search and return the matching range (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3672,6 +3685,8 @@ grow = [
   [2, "Keep the insertion point in a shorter Windows field while preserving a scrolled reading position (LLP 1197 D2)."],
   [4, "Use Windows edit history for a wrapped emoji paragraph that fits below the worker threshold (LLP 1197 D2)."],
   [1, "Check Windows run and glyph limits together for text and strikethroughs (LLP 1197 D2)."],
+  [-1, "Share caret placement across Windows edits and explicit selections (LLP 1197 D2)."],
+  [33, "Search live Windows text ranges in overlapping UTF-16 blocks (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3712,6 +3727,16 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [61, "Share delayed opening status and paint checks across device and account collections, including explicit Retry (LLP 1231.000 D10)."],
+  [10, "Post crossings on listening collection controls through the ordered writer (LLP 1231.000 D10)."],
+  [7, "Verify a desktop package with the selected presenter without opening a display (LLP 1231.000 D27)."],
+  [129, "Open the account provider on the worker and withhold paint receipts while GTK shows the opening status (LLP 1231.000 D23 and D24)."],
+  [9, "Write inset borders straight to GTK CSS to keep the desktop within its size budget (LLP 1231.000 D3)."],
+  [15, "Give GTK the replacement bounds before unmapping a hovered control (LLP 1231.000 D3)."],
+  [197, "Retry a refused device collection start after its writer releases the directory (LLP 1231.000 D10)."],
+  [185, "Route displayed collection links through Core and retire pending browser launches (LLP 1231.000 D10, D23)."],
+  [73, "Size dialog content, bind collection input to the displayed dialog and retire a reopened visit (LLP 1231.000 D3, D23)."],
+  [12, "Release installed PNG bytes once fixed image nodes have their checked pixels (LLP 1231.000 D3)."],
   [87, "Publish accepted file selections through the collection writer and revoke the session copies and previews on retirement (LLP 1231.000 D22 and D23)."],
   [106, "Prepare a fixed reduction while waiting for allocation, then validate the paint and keep the original for resizing (LLP 1231.000 D3)."],
   [3, "Take checked pixels once for a first frame and release unused buffers (LLP 1231.000 D3)."],
@@ -3905,6 +3930,10 @@ grow = [
   [23, "Keep one copy of identical installed raster files and preserve each node’s source (LLP 1231.000 D3)."],
   [28, "Use the default GTK title bar for fixed plans without routes or dialogs and keep Back for other windows (LLP 1231.000 D3)."],
   [52, "Reuse a bounded reduction of a shared raster for identical allocations at unit scale (LLP 1231.000 D3)."],
+  [-2, "Reuse the native handoff for both checked and on-demand images (LLP 1231.000 D3)."],
+  [43, "Build GTK dialog widgets on first use and share their open state with window input (LLP 1231.000 D3)."],
+  [15, "Skip theme row measurements for single windows containing only views and scroll views (LLP 1231.000 D3)."],
+  [4, "Keep a prepared reduction through a temporary allocation within the original image budget (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
@@ -3914,6 +3943,11 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [1, "Select the collection command presenter for hover handlers (LLP 1231.000 D10)."],
+  [16, "Mark packages with field group listeners and admit them in collections (LLP 1231.000 D10)."],
+  [8, "Select the collection command editor for Markdown textareas and reject markup on single-line inputs (LLP 1231.000 D10, D15)."],
+  [32, "Check collection link destinations and select the link presenter (LLP 1231.000 D10, D15)."],
+  [14, "Select the collection command presenter for dialog buttons and handlers (LLP 1231.000 D15)."],
   [-4, "Select collection presenters for file controls through the existing control rule (LLP 1231.000 D15)."],
   [17, "Offer checked pixels for an exact proportional reduction at most one quarter of each side (LLP 1231.000 D3)."],
   [49, "Keep checked large PNGs for fixed first-frame sources and verify the file digest before reuse (LLP 1231.000 D3)."],
@@ -3971,6 +4005,7 @@ grow = [
   [4, "Return the verified account plan to check the requested launch URL (LLP 1231.000 D1)."],
   [10, "Validate each distinct PNG once and charge each path against both bundle limits (LLP 1231.000 D3)."],
   [11, "Expand PNG rows into the final pixel buffer while preserving interlace order (LLP 1231.000 D3)."],
+  [50, "Expand checked opaque PNGs into native pixels and preserve RGBA for catalogue callers (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
@@ -3985,6 +4020,10 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [2, "Refresh custom AppKit controls whose accessible names depend on changed descendants (LLP 1253.000 D1)."],
+  [31, "Link AppKit document translation only for eligible scroll plans to keep unused row metadata out of text-only apps (LLP 1253.000 D1)."],
+  [49, "Move direct AppKit rows together through the document bounds and place later updates in that coordinate system (LLP 1253.000 D1)."],
+  [34, "Carry a scroll column through a top inset change in one AppKit view and recheck its mount when siblings change (LLP 1253.000 D1)."],
   [4, "Preserve the scene frame when AppKit lays out a material backdrop (LLP 1253.000 D7)."],
   [-2, "Use the pane size comparison for AppKit placement and inspector scroll recovery (LLP 1263.001 D1)."],
   [14, "Apply a primary AppKit scroll inset with its replacement document padding (LLP 1252 D3)."],
@@ -4326,6 +4365,8 @@ grow = [
   [7, "Read the AppKit clip range on the listener axis through reconfiguration and reuse (LLP 1172.002 E7)."],
   [7, "Preserve AppKit clip positions when a resized pane reaches a covered edge at unchanged padding (LLP 1252 D3)."],
   [70, "Keep AppKit field materials behind their editors through appearance, size and order changes (LLP 1252 D3)."],
+  [66, "Use the lines from the Apple snapshot reader to draw Markdown runs alone and inside paragraphs (LLP 1186.005 D1)."],
+  [91, "Select a standalone AppKit wake reader and share one display assertion across visible windows (LLP 1172.008.001 D2)."],
 ]
 
 [[piece]]

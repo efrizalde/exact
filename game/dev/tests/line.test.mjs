@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { stat, utimes } from 'node:fs/promises';
 import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { BODIES, main as command, NAMES } from '../tool.mjs';
+import { BODIES, main as command, NAMES, stripPublishedBanner } from '../tool.mjs';
 import { assertLock, cargoEnv, engineState, holds, INPUTS, OUTPUTS, readGame, Refusal } from '../line.mjs';
 import { gained, scaffold as copy } from '../new.mjs';
 import { apart, copiedLock, ENGINE, git, scratch, scratched, scratchEngine, unconfigured } from './games.mjs';
@@ -364,7 +364,9 @@ describe('the launcher and the engine command', () => {
   test('the launcher runs the engine\'s tool through the link, and a refusal is one line with its fix and exit 2', () => {
     const { engine, game } = fresh();
     const guide = launch(game, 'guide');
-    assert.deepEqual([guide.code, guide.err, guide.out], [0, '', read(engine, 'game/GUIDE.md')]);
+    const expectedGuide = stripPublishedBanner(read(engine, 'game/GUIDE.md'));
+    assert.deepEqual([guide.code, guide.err, guide.out], [0, '', expectedGuide]);
+    assert.equal(guide.out.includes('Published on exact.expo.dev'), false);
     assert.deepEqual(launch(game, 'play'), { code: 2, out: '', err: 'refused: game has no command "play"; fix: usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | inspect | ship [--webgpu hardware|software] | dev | guide | engine --at <path> | engine <commit>\n' });
     for (const flags of [['--webgpu'], ['--webgpu', 'typo'], ['--gpu', 'hardware'], ['--webgpu', 'hardware', '--record']]) {
       const run = launch(game, 'ship', ...flags);

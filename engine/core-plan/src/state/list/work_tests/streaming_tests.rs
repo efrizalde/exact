@@ -288,12 +288,10 @@ fn mac_edge_jump_returns_through_mounted_rows_only() {
                 }
                 // Only part of the extra band fits. A missing neighbor stops the extension.
                 landed.mounted = prior.clone();
-                landed
-                    .mounted
-                    .retain(|m| matches!(m.child, Child::Row(40..94)));
+                Rc::make_mut(&mut landed.mounted).retain(|m| matches!(m.child, Child::Row(40..94)));
                 assert_eq!(indices(&landed).len(), 54);
                 let gap = if edge == 0. { 49 } else { 85 };
-                landed.mounted.retain(|m| m.child != Child::Row(gap));
+                Rc::make_mut(&mut landed.mounted).retain(|m| m.child != Child::Row(gap));
                 assert_eq!(indices(&landed).len(), 49);
                 // A collapsed neighbor spends no slot. Once positive, it stops the run again.
                 let token = landed.index.borrow().measurement_token_at(gap).unwrap();

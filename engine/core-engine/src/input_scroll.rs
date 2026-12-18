@@ -201,7 +201,7 @@ where
             && listener().is_some_and(|s| s.horizontal_scroll())
     }
 
-    pub(super) fn scroll_event(
+    pub(crate) fn scroll_event(
         &mut self,
         node: u32,
         motion: ScrollMotion,

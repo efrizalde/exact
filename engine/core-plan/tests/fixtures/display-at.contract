@@ -1,0 +1,10 @@
+component App:
+  state items: string[2] = ["shop", "news"]
+  state index = -1
+  action toggle:
+    index = (index == -1 ? 2 : -1)
+  view:
+    column:
+      view height=24 display=(items.at(index) == some("news") ? "flex" : "none")
+      view height=36 display=(items.at(index) == none ? "flex" : "none")
+      button "Toggle" press=toggle testId="apply"

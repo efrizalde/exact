@@ -61,6 +61,7 @@ serde_json = "1"
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_native)',
+  'cfg(exact_material_type)',
   'cfg(exact_typography)',
   'cfg(exact_scene_admission)',
   'cfg(exact_canvas_measure)',

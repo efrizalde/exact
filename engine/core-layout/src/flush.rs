@@ -81,8 +81,7 @@ impl CoreLayoutDriver {
                     })
                     .or(face);
                 let leaf = leaf::button::ButtonLeaf::new(configuration, metrics, joined, face);
-                let cell = leaf.first_line.clone();
-                self.install_button_leaf(id, key, Rc::new(leaf), cell);
+                self.install_button_leaf(id, key, Rc::new(leaf));
                 // A new face can change only the cross size of a column child.
                 if let Some(parent) = self.job.tree().parent(key) {
                     self.job.mark_dirty(parent);
@@ -99,27 +98,19 @@ impl CoreLayoutDriver {
                 self.measurer.clone(),
                 self.asked.clone(),
             );
-            let cell = leaf.first_line.clone();
             let leaf: Rc<dyn MeasureLeaf> = match self.typography {
                 Some(attach) => attach(leaf, style),
                 None => Rc::new(leaf),
             };
-            self.install_button_leaf(id, key, leaf, cell);
+            self.install_button_leaf(id, key, leaf);
         }
     }
 
     #[inline(always)]
-    fn install_button_leaf(
-        &mut self,
-        id: SlotId,
-        key: NodeKey,
-        leaf: Rc<dyn MeasureLeaf>,
-        cell: Rc<Cell<i32>>,
-    ) {
+    fn install_button_leaf(&mut self, id: SlotId, key: NodeKey, leaf: Rc<dyn MeasureLeaf>) {
         self.save_meta(id);
         self.job.txn_set_leaf(key, Some(leaf));
         if let Some(meta) = self.nodes.find_mut(&slot_key(id)) {
-            meta.first_line = Some(cell);
             meta.leaf_stale = false;
         }
         self.releafed.push(id);
@@ -184,8 +175,9 @@ impl CoreLayoutDriver {
                 let first = self
                     .nodes
                     .get(&slot_key(slot))
-                    .and_then(|meta| meta.first_line.as_ref());
-                if let Some(first) = first.map(|cell| cell.get()) {
+                    .and_then(|meta| meta.key)
+                    .and_then(|key| self.job.tree().measured_leaf(key));
+                if let Some(first) = first.map(|leaf| leaf.first_line()) {
                     if self.nodes.find(&slot_key(slot)).unwrap().first_baseline != first {
                         self.save_meta(slot);
                         self.nodes.find_mut(&slot_key(slot)).unwrap().first_baseline = first;

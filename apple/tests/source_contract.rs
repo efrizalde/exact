@@ -467,6 +467,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
     for reader in [
         "OriginStartup.swift",
         "LaunchMark.swift",
+        "WallClock.swift",
         "LinkOffer.swift",
         "FieldKeys.swift",
         "SessionChain.swift",

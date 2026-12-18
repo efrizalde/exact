@@ -142,12 +142,9 @@ impl Pieces {
         });
     }
 
-    pub(super) fn attachment(&self, i: usize) -> Option<[(usize, f64); 2]> {
+    pub(super) fn attachment(&self, i: usize) -> Option<[(usize, InlineEdge); 2]> {
         let piece = self.members.get(i)?;
-        Some([
-            (piece.first, piece.edges[0].advance()),
-            (piece.last, piece.edges[1].advance()),
-        ])
+        Some([(piece.first, piece.edges[0]), (piece.last, piece.edges[1])])
     }
 
     /// Whether the cell sets the box's piece baseline: one alignment lookup

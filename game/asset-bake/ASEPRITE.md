@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Bake an Aseprite animation
 
 Export a PNG and a JSON array with distinct frame filenames, tags, and any gameplay slices. Use unrotated atlas rectangles. Trimming and merged duplicates are supported. Two cels can occupy the same pixels and still have different frame indices and gameplay data. [Aseprite export options](https://www.aseprite.org/docs/cli/)

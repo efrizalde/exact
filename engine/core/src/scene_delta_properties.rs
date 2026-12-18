@@ -440,7 +440,7 @@ impl Field {
                 } else {
                     None
                 };
-                match scalar.or_else(|| turn.baked?.get(declaration, property, written, value)) {
+                match scalar.or_else(|| turn.baked_style(declaration, property, written, value)) {
                     Some(typed) => {
                         if let Some(ordinal) = edge {
                             turn.set_style_choice(

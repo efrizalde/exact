@@ -4,7 +4,7 @@ use std::{io::Write, path::Path, process::ExitCode};
 
 mod ts;
 
-pub(crate) const USAGE: &str = "usage: contract build <file.contract> [--stdin | --stdin-as <used.contract>] [-o <file.plan>] [--json] [--errors-only] [--map (requires -o)] [--entry <kind> (requires -o; no --map or --stdin)] [--surface terminal (no --entry)] [--dev [--skip-typecheck]] [--dep-root <dir>] [--target <ios|macos|tvos|android|web|linux|windows>]";
+pub(crate) const USAGE: &str = "usage: contract build <file.contract> [--stdin | --stdin-as <used.contract>] [-o <file.plan>] [--json] [--errors-only] [--map | --map-detail (requires -o)] [--entry <kind> (requires -o; no map or --stdin)] [--surface terminal (no --entry)] [--dev [--skip-typecheck]] [--dep-root <dir>] [--target <ios|macos|tvos|android|web|linux|windows>]";
 pub(crate) const PREFLIGHT_USAGE: &str = "contract preflight <app-directory> [--target <ios|macos|tvos|android|web|linux|windows>] [--json]";
 
 pub(crate) fn preflight(args: &[String]) -> ExitCode {
@@ -73,12 +73,17 @@ fn report_preflight(errors: &[contract::PreflightDiagnostic], json: bool) -> Exi
     ExitCode::from(1)
 }
 
+enum Map {
+    Source,
+    Detail,
+}
+
 struct Options<'a> {
     input: &'a str,
     output: Option<&'a str>,
     json: bool,
     errors_only: bool,
-    map: bool,
+    map: Option<Map>,
     /// The file's text is stdin's, read as if saved at `input` (an editor's
     /// unsaved buffer): its `use` lines and diagnostics name that path.
     stdin: bool,
@@ -101,7 +106,7 @@ struct Options<'a> {
 }
 
 fn options(args: &[String]) -> Option<Options<'_>> {
-    let (mut input, mut output, mut json, mut map, mut entry) = (None, None, false, false, None);
+    let (mut input, mut output, mut json, mut map, mut entry) = (None, None, false, None, None);
     let (mut errors_only, mut stdin, mut profile, mut target) = (false, false, None, None);
     let (mut stdin_as, mut dev, mut skip_typecheck, mut dep_root) = (None, false, false, None);
     let mut args = args.iter();
@@ -109,7 +114,8 @@ fn options(args: &[String]) -> Option<Options<'_>> {
         match arg.as_str() {
             "--json" if !json => json = true,
             "--errors-only" if !errors_only => errors_only = true,
-            "--map" if !map => map = true,
+            "--map" if map.is_none() => map = Some(Map::Source),
+            "--map-detail" if map.is_none() => map = Some(Map::Detail),
             "--stdin" if !stdin => stdin = true,
             "--dev" if !dev => dev = true,
             "--skip-typecheck" if !skip_typecheck => skip_typecheck = true,
@@ -155,8 +161,8 @@ fn options(args: &[String]) -> Option<Options<'_>> {
         }
     }
     // The build exports a source map only for the app plan; release builds always type-check.
-    if (map || entry.is_some()) && output.is_none()
-        || (map || stdin || profile.is_some()) && entry.is_some()
+    if (map.is_some() || entry.is_some()) && output.is_none()
+        || (map.is_some() || stdin || profile.is_some()) && entry.is_some()
         || (skip_typecheck && !dev)
     {
         return None;
@@ -496,7 +502,10 @@ fn build(session: &mut contract::CompileSession, options: &Options) -> ExitCode 
             refresh_local && std::fs::read(&declaration).ok().as_deref() != Some(types.as_bytes())
         });
     let bytes = plan.encode();
-    let map_json = contract::module_plan_map(&plan, &bytes, source_map, options.map);
+    let map_json = match options.map {
+        Some(Map::Detail) => Some(source_map.detailed_plan_map(&plan, &bytes)),
+        _ => contract::module_plan_map(&plan, &bytes, source_map, options.map.is_some()),
+    };
     let map_path = output.map(|output| format!("{output}.map.json"));
     let admission_path = output.map(|output| contract::package_admission_path(Path::new(output)));
     let admission_json = output.map(|_| {

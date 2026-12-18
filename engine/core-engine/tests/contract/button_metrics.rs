@@ -73,6 +73,9 @@ fn prominent_and_clear_glass_use_their_native_face_on_the_first_pass() {
       button "Go" buttonStyle="clear-glass" -exact-control-size="small"
       button "Go" buttonStyle="clear-glass" -exact-control-size="regular"
       button "Go" buttonStyle="clear-glass" -exact-control-size="large"
+      button "Go" buttonStyle="prominent-clear-glass" -exact-control-size="small"
+      button "Go" buttonStyle="prominent-clear-glass" -exact-control-size="regular"
+      button "Go" buttonStyle="prominent-clear-glass" -exact-control-size="large"
 "#,
     )
     .unwrap();
@@ -93,8 +96,9 @@ fn prominent_and_clear_glass_use_their_native_face_on_the_first_pass() {
     let mut scene = Snapshot::default();
     let ack = received(&mut engine, &mut scene);
     let kids = &scene.item(scene.tables().roots[0]).unwrap().children;
-    let faces = [[10, 1], [10, 2], [10, 3], [11, 1], [11, 2], [11, 3]];
-    for (&node, configuration) in kids.iter().zip(faces) {
+    let faces = (10..=12).flat_map(|style| (1..=3).map(move |size| [style, size]));
+    assert_eq!(kids.len(), faces.clone().count());
+    for (&node, configuration) in kids.iter().zip(faces.clone()) {
         let material = scene.row::<exact_scene::Material>(node).unwrap().0;
         assert_eq!(
             [material.button_style, material.control_size],
@@ -103,7 +107,7 @@ fn prominent_and_clear_glass_use_their_native_face_on_the_first_pass() {
         let frame = &scene.item(node).unwrap().node;
         assert_eq!((frame.width, frame.height), face(configuration));
     }
-    assert_eq!(*measured.borrow(), faces.into_iter().collect());
+    assert_eq!(*measured.borrow(), faces.collect());
     assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
     assert!(engine.take_revision().unwrap().is_none());
 }

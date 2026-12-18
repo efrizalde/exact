@@ -3,7 +3,7 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use crate::shaping::{Edges, IsolatedShape, LineSource};
+use crate::shaping::{IsolatedShape, LineSource};
 use core::ops::Range;
 mod alignment;
 mod ends;
@@ -149,9 +149,6 @@ pub(super) struct PaintJob {
     has_empty_inline: bool,
     has_line_content: bool,
     hanging: Option<[f64; 2]>,
-    /// Edges on removed collapsible spaces at a soft wrap: in the line's
-    /// used width, not in its fit.
-    fit_excess: f64,
     glyphs: Vec<PlacedGlyph>,
     text_ranges: Vec<PlacedTextRange>,
     range_count: usize,
@@ -171,10 +168,7 @@ pub(super) struct PaintJob {
     alignment_lookups: usize,
     #[cfg(test)]
     justification_corrections: usize,
-    /// The walk in progress of the three that find where the line's
-    /// content, its trailing white space and its last places end, in a
-    /// paragraph that has a place: each reads one cell a step, before the
-    /// line's own steps.
+    /// Each step of the line-end search reads at most one cell.
     ends: Option<Ends>,
     /// White space trails before the places that end the line.
     space: bool,
@@ -201,9 +195,9 @@ impl Drop for PaintJob {
     }
 }
 
-impl Prepared {
+impl PreparedRef<'_> {
     pub(crate) fn paint(
-        &self,
+        self,
         start: usize,
         b: BreakPoint,
         block: LayoutUnit,
@@ -211,10 +205,10 @@ impl Prepared {
         available: f64,
         shaper: &mut dyn Shaper,
     ) -> (Line, f64) {
-        let mut job = PaintJob::new(self.as_ref(), start, b, block, origin, available);
+        let mut job = PaintJob::new(self, start, b, block, origin, available);
         job.synchronous = true;
         loop {
-            if let Poll::Ready(line) = job.poll(self.as_ref(), shaper, &mut Budget::new(u32::MAX)) {
+            if let Poll::Ready(line) = job.poll(self, shaper, &mut Budget::new(u32::MAX)) {
                 return line;
             }
         }
@@ -232,16 +226,7 @@ impl PaintJob {
     ) -> Self {
         let end = p.flow.index(b.byte());
         let first = p.trim_start_at(start).min(end);
-        // An out-of-flow box's place is no content of its line: white space
-        // that would trail without it trails before it (CSS Text 3 §4.1.3).
-        // The place stays on the line only where that space fits, so the
-        // measure counts the space and the painted line does not. The line's
-        // content ends before the last run of trailing white space and
-        // places, however they alternate.
-        // In a paragraph with no place the line's content ends where its
-        // trailing white space is trimmed, and no cell is read to find it.
-        // With one, three walks back from the line's end find it, a cell a
-        // step (`find_ends`).
+        // The final trim can extend through out-of-flow places in find_ends.
         let fit_end = p.trim_end_at(end).max(first);
         let space = fit_end < end;
         let root = extents(p.strut, &p.styles[0]);
@@ -293,7 +278,6 @@ impl PaintJob {
             has_empty_inline: false,
             has_line_content: false,
             hanging: None,
-            fit_excess: 0.,
             glyphs: Vec::new(),
             text_ranges: Vec::new(),
             range_count: 0,
@@ -369,19 +353,11 @@ impl PaintJob {
         }
         match &mut self.phase {
             Phase::Trim => {
-                if self.ink_end > self.fit_end {
-                    let c = p.flow.cells[self.ink_end - 1];
-                    // A place is passed whatever its own `white-space`.
-                    if c.is_forced_break()
-                        || (c.is_place() && p.settings.applies(PlaceRule::TrailingTrim))
-                        || whitespace::phase_two(
-                            p.styles[p.flow.style(self.ink_end - 1)].white_space,
-                        ) != whitespace::Trailing::Hang
-                    {
-                        self.ink_end -= 1;
-                        return Poll::Ready(false);
-                    }
+                if self.ink_end > self.fit_end && p.trims_ink(self.ink_end - 1, self.end) {
+                    self.ink_end -= 1;
+                    return Poll::Ready(false);
                 }
+                self.fit_end = p.measured_end(self.fit_end, self.ink_end);
                 self.slots.reserve_exact(self.end - self.start);
                 self.glyphs.reserve(self.end - self.start);
                 self.phase = Phase::Slots;
@@ -390,10 +366,8 @@ impl PaintJob {
                 let i = self.start + self.slots.len();
                 let cell = &p.flow.cells[i];
                 self.range_count += usize::from(has_text_range(&p.flow, i, &p.settings));
-                if cell.is_empty_inline() {
-                    self.has_empty_inline = true;
-                    self.has_line_content |= !cell.is_undecorated_empty();
-                }
+                self.has_empty_inline |=
+                    cell.is_empty_inline() || cell.is_place() && p.itemization.context(i).is_some();
                 let separate = |c: &Cell| c.is_atomic() || c.is_empty_inline();
                 let text_item = self
                     .slots
@@ -486,7 +460,8 @@ impl PaintJob {
                 let has_content = if c.is_forced_break() {
                     *cell + 1 == bx.cells.end && bx.edges[1].advance() != 0.
                 } else {
-                    (self.first..self.ink_end).contains(cell) && !c.is_bidi_control()
+                    c.is_place()
+                        || (self.first..self.ink_end).contains(cell) && !c.is_bidi_control()
                 };
                 if !bx.culled && bx.cells.start.max(self.start) == *cell {
                     self.slots[*cell - self.start].opening_box = Some(*index);
@@ -501,8 +476,11 @@ impl PaintJob {
             }
             Phase::Attach => {
                 if let Some(edges) = self.pieces.attachment(self.visual_cursor) {
-                    for (side, (cell, advance)) in edges.into_iter().enumerate() {
-                        self.slots[cell - self.start].visual_edges[side] += advance;
+                    for (side, (cell, edge)) in edges.into_iter().enumerate() {
+                        // A margin can cancel the advance of a real border or padding.
+                        self.has_line_content |= edge != Default::default()
+                            && p.flow.cells[cell].is_outside_line_breaking();
+                        self.slots[cell - self.start].visual_edges[side] += edge.advance();
                     }
                     self.visual_cursor += 1;
                 } else {
@@ -698,27 +676,13 @@ impl PaintJob {
             self.phase = Phase::Metrics;
             return;
         }
-        let joining = shaping::joining_run(&cache.run);
-        let joined = |at: usize| {
-            cache.run.bytes.contains(&at)
-                && at > cache.run.bytes.start
-                && !p.flow.text[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_whitespace() || c == '\u{ad}')
-                && !p.flow.text[at..].starts_with(char::is_whitespace)
-        };
         // The text run can contain trailing paint positions after the break.
         let range = range.start
             ..self
                 .hyphen_end
                 .filter(|&end| range.start < end && end < range.end)
                 .unwrap_or(range.end);
-        let edges = Edges {
-            join_start: joining && joined(range.start),
-            join_end: joining && joined(range.end),
-            hyphen: Some(range.end) == self.hyphen_end,
-        };
+        let edges = p.shaping_edges(cache, &range, Some(range.end) == self.hyphen_end);
         self.phase = match cache.line_source(
             &p.styles[cache.run.style],
             range,
@@ -855,6 +819,27 @@ impl PaintJob {
             let t = tabs.binary_search_by_key(&i, |p| p.0).unwrap();
             slot.advance = tabs[t].1.advance(self.x + self.tab_offset + ew.0);
         }
+        // When the next run shares a minimum contribution with the
+        // preceding word, only the inline edges survive its trailing trim.
+        if p.filter == BreakFilter::MinContent
+            && cell.ch() == ' '
+            && matches!(
+                whitespace::wrapping_mode(&p.styles[cell_style]),
+                WhiteSpace::Pre | WhiteSpace::BreakSpaces | WhiteSpace::Nowrap
+            )
+        {
+            let cut = p.trim_end_at(i).max(self.first);
+            if cut < i
+                && p.flow.cells[cut].ch() == ' '
+                && whitespace::wraps(p.styles[p.flow.style(cut)].white_space)
+            {
+                let edges = p
+                    .edge_prefix()
+                    .get(i)
+                    .map_or(0., |after| after - p.edge_prefix()[cut]);
+                self.x -= p.prefix[i] - p.prefix[cut] - edges;
+            }
+        }
         slot.advance += ew.0 + ew.1;
         let advance = slot.advance;
         self.x += advance;
@@ -869,15 +854,7 @@ impl PaintJob {
                 self.leading_width += advance;
             }
         } else {
-            let edges = ew.0 + ew.1;
-            self.used += edges;
-            if matches!(self.b.kind, BreakKind::Soft | BreakKind::Emergency)
-                && cell.ch() == ' '
-                && whitespace::phase_two(p.styles[cell_style].white_space)
-                    == whitespace::Trailing::Remove
-            {
-                self.fit_excess += edges;
-            }
+            self.used += ew.0 + ew.1;
         }
         self.cursor += 1;
     }
@@ -1206,10 +1183,12 @@ impl PaintJob {
         // (CSS Text 3 §4.1.2: a preserved segment break is a forced break).
         let empty_inline_line =
             self.has_empty_inline && !self.has_line_content && self.b.kind != BreakKind::Forced;
-        let mut typed = unit(self.used, Rounding::Ceil);
-        if fits(self.used, self.available) {
-            typed = typed.min(unit(self.available.max(0.), Rounding::Trunc));
-        }
+        let (height, baseline) = if empty_inline_line {
+            (0., 0.)
+        } else {
+            (self.ascent + self.descent, self.ascent)
+        };
+        let typed = line_width(self.used, self.available);
         let scrollable_width = self
             .justification_edges
             .map_or(typed, |[_, end]| unit(end - self.aligned, Rounding::Trunc));
@@ -1225,16 +1204,8 @@ impl PaintJob {
                 source: p.flow.source_start(self.start)..p.flow.source_end(self.end - 1),
                 block: self.block,
                 origin: unit(self.aligned, Rounding::Trunc),
-                height: if empty_inline_line {
-                    LayoutUnit::ZERO
-                } else {
-                    unit(self.ascent + self.descent, Rounding::Ceil)
-                },
-                baseline: if empty_inline_line {
-                    LayoutUnit::ZERO
-                } else {
-                    unit(self.ascent, Rounding::Trunc)
-                },
+                height: unit(height, Rounding::Ceil),
+                baseline: unit(baseline, Rounding::Trunc),
                 used: typed,
                 available: unit(self.available, Rounding::NearestAway),
                 scrollable_width,
@@ -1253,7 +1224,12 @@ impl PaintJob {
                 pieces: core::mem::take(&mut self.placed_pieces),
                 shape_failure: self.shape_failure,
             },
-            self.used - self.fit_excess,
+            self.used
+                - p.overflow_edges(
+                    self.fit_end,
+                    self.end,
+                    matches!(self.b.kind, BreakKind::Soft | BreakKind::Emergency),
+                ),
         )
     }
 }

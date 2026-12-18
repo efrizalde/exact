@@ -287,6 +287,8 @@ impl Session {
         if let Some(settings) = &app.settings {
             engine.set_root_settings(settings.clone());
         }
+        #[cfg(exact_material_type)]
+        engine.stage_window_font(inputs.material);
         before_open(&mut engine)?;
         #[cfg(feature = "ibex-carrier")]
         let carrier = crate::core_engine::open_ibc_carrier(&engine, ibc)?;

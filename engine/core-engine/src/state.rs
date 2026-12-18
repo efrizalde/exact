@@ -44,10 +44,29 @@ pub struct ShareRequest<Id> {
 
 #[cfg(not(exact_core_no_std))]
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextReplacement {
+    pub text: String,
+    pub range: Option<[u32; 2]>,
+    pub selection: ReplacementSelection,
+}
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ReplacementSelection {
+    Preserve = 0,
+    Select = 1,
+    Start = 2,
+    End = 3,
+}
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCommand<Id = u32, Target = u32> {
     SetScheme(u8),
     Focus(Id),
     SelectText(Id),
+    ReplaceText(Id, Box<TextReplacement>),
     Blur,
     FocusWindow,
     HideWindow,
@@ -111,6 +130,8 @@ pub(super) struct WindowState {
     pub(super) insets: [i32; 4],
     /// The host's body font, which the session's roots are styled at.
     pub(super) body: BodyFont,
+    #[cfg(exact_material_type)]
+    pub(super) next_font: Option<BodyFont>,
 }
 
 impl WindowState {
@@ -140,6 +161,8 @@ impl WindowState {
             points,
             insets: [0; 4],
             body,
+            #[cfg(exact_material_type)]
+            next_font: None,
         }
     }
 
@@ -170,6 +193,8 @@ impl WindowState {
             points: self.points,
             insets: self.insets,
             body: self.body,
+            #[cfg(exact_material_type)]
+            next_font: None,
         }
     }
 
@@ -311,6 +336,10 @@ impl HostConfig {
         }
         #[cfg(exact_host_appkit)]
         {
+            #[cfg(exact_mac_markdown)]
+            {
+                inputs.markdown_runs = Some(crate::carried::markdown::runs);
+            }
             // Keep cached CoreText advances display independent. Only the
             // layout receipt belongs to this particular window's pixel grid.
             let measure = self.measure.clone();
@@ -413,12 +442,42 @@ pub(super) type WallClock =
 /// Live clock source, boot timestamp, and armed timer deadline state.
 #[derive(Default)]
 pub(super) struct ClockState {
+    #[cfg(all(
+        feature = "development",
+        not(exact_core_no_std),
+        not(exact_core_product)
+    ))]
+    pub(super) seek: Option<(f64, usize)>,
     pub(super) clock: Option<Box<dyn FnMut() -> f64>>,
     pub(super) boot_clock: f64,
     #[cfg(any(exact_wall_clock, feature = "development"))]
     pub(super) wall_clock: Option<WallClock>,
     #[cfg(not(exact_core_no_std))]
     pub(super) arm: clock_arm::ClockArm,
+}
+
+impl ClockState {
+    pub(super) fn cutoff(&self, first: Deadline, by_ms: Option<f64>) -> Option<f64> {
+        let end = match (self.authored_seek(), by_ms) {
+            (Some((until, _)), _) => until,
+            (None, Some(delta)) => first.now_ms + delta,
+            (None, None) => first.at_ms.max(first.now_ms),
+        };
+        (first.now_ms..=exact_core_plan::MAX_CLOCK)
+            .contains(&end)
+            .then_some(end)
+    }
+
+    pub(super) fn authored_seek(&self) -> Option<(f64, usize)> {
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        return self.seek;
+        #[cfg(any(not(feature = "development"), exact_core_no_std, exact_core_product))]
+        None
+    }
 }
 
 /// Scene publication, node numbering, projection cache, route entries, and native chrome state.

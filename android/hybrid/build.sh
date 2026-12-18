@@ -327,10 +327,15 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_layout_motion has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings < "$stage/plan-flags"
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings < "$stage/plan-flags"
+if [ "$material_sp" != 0 ]; then
+    has_font_typography=1
+    cp "$root/android/hybrid/app/src/material/WindowFont.kt" "$stage/WindowFont.kt"
+    printf '\nprivate val materialSp = intArrayOf(%s)\n' "$material_sp" >> "$stage/WindowFont.kt"
+fi
 rm -f "$stage/assets/app.plan.map.json" "$stage/assets/app.bundle.json" "$stage/assets/app.bundle.mjs" "$stage/assets"/.app.*.exact-publication.lock
 if [ "$has_ibc" = "1" ]; then
     if [ ! -s "$stage/assets/app.ibc" ]; then
@@ -365,6 +370,9 @@ if [ "$force_tier2" = "1" ]; then
     has_tier2="1"
 fi
 rustflags="--cfg exact_android_canvas --cfg exact_native -C force-unwind-tables=no -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all -C link-arg=-Wl,--no-eh-frame-hdr -C link-arg=-Wl,--pack-dyn-relocs=android+relr -C link-arg=-Wl,--use-android-relr-tags -C link-arg=-Wl,--exclude-libs,ALL -C link-arg=-Wl,-z,max-page-size=16384"
+if [ "$material_sp" != 0 ]; then
+    rustflags="--cfg exact_material_type $rustflags"
+fi
 if [ "$has_images" = "1" ]; then
     rustflags="--cfg exact_typography --cfg exact_canvas_images $rustflags"
 fi
@@ -641,35 +649,33 @@ if [ -n "$world_game" ]; then
     if [ -z "${EXACT_SPIRV_VAL:-}" ] && command -v bun >/dev/null 2>&1; then
         eval "$(bun "$root/gpu/scripts/vulkan-environment.mjs")"
     fi
-    case "$world_crate" in
-        exact-game-plant-life)
-            cargo run --offline --manifest-path "$root/game/Cargo.toml" \
-                -p exact-game-plant-life --example bake_shaders -- \
-                --bake-assets "$stage/assets/$world_game.assets"
-            cargo run --offline --manifest-path "$root/game/Cargo.toml" \
-                -p exact-game-plant-life --example bake_shaders -- \
-                --contract vulkan "$stage/assets/$world_game.shaders" \
-                --meta "$stage/bake.meta" --assets "$stage/assets/$world_game.assets"
+    world_manifest=$(sed -n 's/^world_manifest=//p' "$stage/world-table.meta")
+    world_baker=$(sed -n 's/^world_baker=//p' "$stage/world-table.meta")
+    shaders="$stage/assets/$world_game.shaders"
+    assets="$stage/assets/$world_game.assets"
+    bake_world() {
+        cargo run --offline --manifest-path "$world_manifest" -p "$world_crate" \
+            --example bake_shaders -- "$@" || {
+            echo "Vulkan bake failed for $world_crate ($world_manifest)" >&2
+            exit 1
+        }
+    }
+    case "$world_baker" in
+        shaders|assets)
+            set -- --contract vulkan "$shaders" --meta "$stage/bake.meta"
+            if [ "$world_baker" = assets ]; then
+                bake_world --bake-assets "$assets"
+                set -- "$@" --assets "$assets"
+            fi
+            bake_world "$@"
             ;;
-        exact-game-vector-swarm)
-            cargo run --offline --manifest-path "$root/game/Cargo.toml" \
-                -p exact-game-vector-swarm --example bake_shaders -- \
-                --contract vulkan "$stage/assets/$world_game.shaders" \
-                --meta "$stage/bake.meta"
-            ;;
-        chronobounce)
-            cargo run --offline --manifest-path "$root/game/Cargo.toml" \
-                -p chronobounce --example bake_shaders -- \
-                --contract vulkan "$stage/assets/$world_game.shaders" \
-                --meta "$stage/bake.meta"
-            ;;
-        exact-game-drift|exact-game-greybox)
+        standalone)
             cargo run --offline --manifest-path "$root/game/Cargo.toml" \
                 -p exact-game-android --example bake_shaders -- \
-                --game "$world_game" --out "$stage/assets/$world_game.shaders" --meta "$stage/bake.meta"
+                --game "$world_game" --out "$shaders" --meta "$stage/bake.meta"
             ;;
         *)
-            echo "Android Vulkan shader baker is not registered for world crate $world_crate (rules/DEFERRED.md)" >&2
+            echo "Missing shader baker for $world_crate in $stage/world-table.meta" >&2
             exit 2
             ;;
     esac
@@ -677,7 +683,7 @@ if [ -n "$world_game" ]; then
     bundle_sha=$(awk -F= '$1=="bundle_sha256"{print $2}' "$stage/bake.meta")
     manifest_sha=$(awk -F= '$1=="manifest_sha256"{print $2}' "$stage/bake.meta")
     if [ "$bake_renderer" != "baked" ] || [ -z "$bundle_sha" ] || [ -z "$manifest_sha" ]; then
-        echo "shader bake metadata $stage/bake.meta did not produce a valid baked bundle pin" >&2
+        echo "$world_crate shader bake metadata $stage/bake.meta did not produce a valid baked bundle pin" >&2
         cat "$stage/bake.meta" >&2 || true
         exit 1
     fi
@@ -722,6 +728,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ -n "$world_game" ] && [ "$base" = "ExactWorldHostStub.kt" ]; then
         continue
+    fi
+    if [ "$base" = "WindowFont.kt" ] && [ "$material_sp" != 0 ]; then
+        f="$stage/WindowFont.kt"
     fi
     if [ "$has_images" = "1" ] && [ "$base" = "ExactSymbolStub.kt" ]; then
         continue

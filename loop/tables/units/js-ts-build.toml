@@ -7,6 +7,6 @@ gate = true
 
 package = "exact-js-ts-build"
 
-paths = ["apps/web-fixture/data"]
+paths = ["apps/web-fixture/data", "js/ibex/sdk-matrix/refusals.tsv"]
 
 reason = "The native TypeScript check, bundle, and origin-aware admission crate runs its seeded W1/W10 and corpus tests."

@@ -29,18 +29,21 @@ impl Layout {
         line_cross: U,
     ) -> FrameStep {
         let b = 1 - self.c.main;
-        let item = &self.items[self.i];
+        let item = &mut self.items[self.i];
         let style = ctx.tree.style(item.node);
+        let fit = item
+            .stretch_bound
+            .then(|| item.fit_line_limits(style, &self.c, line_cross));
         let ratio_content_floor =
             item.uses_ratio_content_floor(style) && !style.leaf_sizing.is_replaced();
-        // Keep the preferred percentage basis when stretching leaves the
-        // measured ratio item unchanged.
+        // If the line already fits the measured item, its content must
+        // keep the percentage basis that produced that measurement.
         let measured_auto = parent.flex_wrap != FlexWrap::Nowrap || self.c.inner[b].is_none();
-        let unchanged_ratio_size = ratio_content_floor
+        let unchanged_fit = (ratio_content_floor || item.cross.is_some())
             && item.axis == 0
             && measured_auto
             && item.stretched(&self.c, line_cross) == item.natural;
-        let stretch = (item.stretch && !unchanged_ratio_size).then_some((
+        let stretch = (item.stretch && !unchanged_fit).then_some((
             line_cross,
             if measured_auto {
                 true
@@ -49,7 +52,7 @@ impl Layout {
             },
         ));
         self.phase = Phase::PlaceAnswer;
-        FrameStep::Ask(item.layout_question(
+        let mut question = item.layout_question(
             style,
             &self.c,
             self.space.env,
@@ -57,7 +60,11 @@ impl Layout {
             stretch,
             false,
             ratio_content_floor,
-        ))
+        );
+        if let QuestionKind::Layout(space) = &mut question.kind {
+            space.stretch_fit[1 - item.axis] = fit;
+        }
+        FrameStep::Ask(question)
     }
 
     #[cold]
@@ -84,7 +91,7 @@ impl Layout {
             },
             static_writing: c.writing,
             static_rect: Some(StaticPositionRect {
-                size: physical_size(self.inner(), c.writing),
+                size: physical_size(c.writing, self.inner()),
                 align: sides,
             }),
             containing_block: None,
@@ -275,10 +282,16 @@ impl Layout {
                 Phase::InlineSize => {
                     self.phase = Phase::InlineSizeAnswer;
                     let mut input = intrinsic_input(ctx.tree, ctx.node, &self.space);
-                    if parent.size[0].is_intrinsic_keyword()
-                        || parent.min_size[0].is_intrinsic_keyword()
-                        || parent.max_size[0].is_intrinsic_keyword()
+                    input.ignore_inline_bounds |= self.space.stretch_fit[0].is_some();
+                    // Carry the fitted height into the probe so it cannot subtract margins again.
+                    if self.space.stretch_fit[1].is_some()
+                        && parent.aspect_ratio.is_some()
+                        && self.c.ratio_axis != Some(1)
+                        && self.c.definite[1]
                     {
+                        input.definite_block = self.c.inner[1].map(|v| v + self.c.metrics.edges[1]);
+                    }
+                    if parent.uses_intrinsic_keyword(0) {
                         input.ignore_preferred_inline_size = true;
                         input.ignore_inline_bounds = true;
                     }
@@ -292,9 +305,7 @@ impl Layout {
                     let FrameAnswer::Intrinsic(sizes) = child_answer(ctx) else {
                         panic!("expected intrinsic flex sizes")
                     };
-                    let has_kw = parent.size[0].is_intrinsic_keyword()
-                        || parent.min_size[0].is_intrinsic_keyword()
-                        || parent.max_size[0].is_intrinsic_keyword();
+                    let has_kw = parent.uses_intrinsic_keyword(0);
                     let (border, was_kw_definite) = if !has_kw {
                         let border = if let Some(inline) = self.c.inner[0] {
                             // A transferred preferred inline size uses the min-content
@@ -311,61 +322,46 @@ impl Layout {
                         };
                         (border, false)
                     } else {
-                        let offer = match self.space.available[0] {
-                            Available::Definite(v) => Some(v),
-                            _ => None,
-                        };
-                        let mut min_b = self.c.metrics.min[0];
-                        let mut max_b = self.c.metrics.max[0].unwrap_or(U::MAX);
-                        if !self.space.ignore_own_bounds[0] {
-                            if let Some(kw) = parent.min_size[0].intrinsic_keyword() {
-                                if let Some(v) = kw.evaluate(sizes, offer) {
-                                    min_b = min_b.max(v);
-                                }
-                            }
-                            if let Some(kw) = parent.max_size[0].intrinsic_keyword() {
-                                if let Some(v) = kw.evaluate(sizes, offer) {
-                                    max_b = max_b.min(v);
-                                }
-                            }
-                        }
-                        let clamp_kw = |v: U| v.min(max_b).max(min_b);
-                        let border = if let Some(inline) = self.c.inner[0] {
-                            clamp_kw((inline + self.c.metrics.edges[0]).max(sizes.min_content))
-                        } else if !self.space.ignore_own_size[0]
-                            && parent.size[0].is_intrinsic_keyword()
-                        {
-                            let kw = parent.size[0].intrinsic_keyword().unwrap();
-                            clamp_kw(kw.evaluate(sizes, offer).unwrap_or(sizes.max_content))
-                        } else if !self.space.ignore_own_size[0] && self.c.metrics.size[0].is_some()
-                        {
-                            clamp_kw(self.c.metrics.size[0].unwrap())
+                        let offer = self.space.inline_offer();
+                        let metrics = self.c.metrics;
+                        let transfer = self
+                            .c
+                            .inline_transfer(parent)
+                            .filter(|_| !self.space.ignore_own_bounds[0]);
+                        let (sizes, base) =
+                            self.space.fit_intrinsic_inline(parent, sizes, transfer);
+                        let [min, max] = sizes.inline_limits(
+                            parent,
+                            [metrics.min[0], metrics.max[0].unwrap_or(U::MAX)],
+                            offer,
+                            self.space.ignore_own_bounds[0],
+                        );
+                        let preferred = if self.space.ignore_own_size[0] {
+                            None
+                        } else if let Some(kw) = parent.size[0].intrinsic_keyword() {
+                            Some(kw.evaluate(sizes, offer).unwrap_or(sizes.max_content))
                         } else {
-                            clamp_kw(match self.space.available[0] {
-                                Available::MinContent => sizes.min_content,
-                                Available::MaxContent => sizes.max_content,
-                                Available::Definite(v) => {
-                                    if parent.display == Display::Flex
-                                        && (parent.min_size[0].is_intrinsic_keyword()
-                                            || parent.max_size[0].is_intrinsic_keyword())
-                                    {
-                                        v
-                                    } else {
-                                        v.min(sizes.max_content).max(sizes.min_content)
-                                    }
-                                }
-                            })
+                            metrics.size[0]
                         };
-                        let definite = (!self.space.ignore_own_size[0]
-                            && (parent.size[0].is_intrinsic_keyword()
-                                || self.c.metrics.size[0].is_some()))
+                        let width = if let Some(inline) = self.c.inner[0] {
+                            let width = inline + metrics.edges[0];
+                            if parent.aspect_ratio.is_some() && metrics.size[0].is_none() {
+                                width.max(sizes.min_content)
+                            } else {
+                                width
+                            }
+                        } else {
+                            preferred.unwrap_or(base)
+                        };
+                        let definite = preferred.is_some()
                             || (parent.display == Display::Flex && offer.is_some());
-                        (border, definite)
+                        self.c.metrics.min[0] = min;
+                        (width.min(max).max(min), definite)
                     };
                     if let Err(error) = self.c.set_intrinsic_inline(
                         parent,
                         border,
-                        !self.space.ignore_own_size[1],
+                        &self.space,
                         ctx.tree.calc_table(),
                     ) {
                         return Some(error.into());
@@ -402,11 +398,17 @@ impl Layout {
                         panic!("expected the flex item's intrinsic inline sizes")
                     };
                     let item = self.items.last_mut().unwrap();
-                    let inline = item.fitted_inline(offer, sizes);
+                    let style = ctx.tree.style(item.node);
+                    let inline = item.resolve_inline_fit(
+                        style,
+                        offer,
+                        sizes,
+                        &self.c,
+                        ctx.tree.calc_table(),
+                    );
                     if !fitted_minimum {
                         item.cross = Some(inline);
                     }
-                    let style = ctx.tree.style(item.node);
                     if let Some(q) =
                         self.measure_base(ctx, parent, style, fitted_minimum.then_some(inline))
                     {
@@ -420,19 +422,11 @@ impl Layout {
                         let item = &self.items[self.i];
                         if item.minimum.is_none() && self.targets[self.i].css.shrink > 0. {
                             let style = ctx.tree.style(item.node);
-                            // A replaced item's host measurement supplies its
-                            // content suggestion without a fitted inline probe.
-                            if !style.leaf_sizing.is_replaced() {
-                                if let Some((offer, question)) = item.fit_inline_question(
-                                    style,
-                                    &self.c,
-                                    ctx,
-                                    self.space.env,
-                                    true,
-                                ) {
-                                    self.phase = Phase::MinimumFitAnswer(offer);
-                                    return Some(FrameStep::Ask(question));
-                                }
+                            if let Some((offer, question, _)) =
+                                item.fit_inline_question(style, &self.c, ctx, self.space.env, true)
+                            {
+                                self.phase = Phase::MinimumFitAnswer(offer);
+                                return Some(FrameStep::Ask(question));
                             }
                             self.phase = Phase::MinimumAnswer;
                             return Some(FrameStep::Ask(item.content_question(
@@ -451,14 +445,22 @@ impl Layout {
                     let FrameAnswer::Intrinsic(sizes) = child_answer(ctx) else {
                         panic!("expected the flex item's intrinsic inline sizes");
                     };
-                    let item = &self.items[self.i];
+                    let item = &mut self.items[self.i];
+                    let style = ctx.tree.style(item.node);
+                    let inline = item.resolve_inline_fit(
+                        style,
+                        offer,
+                        sizes,
+                        &self.c,
+                        ctx.tree.calc_table(),
+                    );
                     self.phase = Phase::MinimumAnswer;
                     return Some(FrameStep::Ask(item.content_question(
-                        ctx.tree.style(item.node),
+                        style,
                         &self.c,
                         ctx,
                         self.space.env,
-                        Some(item.fitted_inline(offer, sizes)),
+                        Some(inline),
                     )));
                 }
                 Phase::MinimumAnswer => {
@@ -475,7 +477,8 @@ impl Layout {
                     };
                     let item = &mut self.items[self.i];
                     let style = ctx.tree.style(item.node);
-                    let fitted = item.fitted_inline(
+                    let sizes = item.wrapped_column_sizes(style, &self.c, sizes);
+                    let preferred = item.inline_preference(
                         match offer {
                             Available::Definite(width) => width,
                             Available::MaxContent => sizes.max_content,
@@ -483,11 +486,15 @@ impl Layout {
                         },
                         sizes,
                     );
-                    // A stretched item is measured and stretched later; any other
-                    // keeps the fit-content size as its final cross size.
-                    let measure = item.stretch;
-                    if !measure {
-                        item.cross = Some(fitted);
+                    // The final line can still change a stretch size or limit.
+                    let measure = item.stretch || item.stretch_bound;
+                    let fitted = item.metrics.clamp(0, preferred);
+                    if !item.stretch {
+                        item.cross = Some(if item.stretch_bound {
+                            preferred
+                        } else {
+                            fitted
+                        });
                     }
                     let mut question = item.layout_question(
                         style,

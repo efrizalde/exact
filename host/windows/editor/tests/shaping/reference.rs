@@ -571,15 +571,32 @@ mod local {
         let defer = |text: &[u16]| defer_layout(text.len(), text.iter().copied());
         assert!(!defer(&units[..1023]));
         assert!(defer(&units[..1024]));
-        for letter in ['ߞ', 'ࡌ'] {
-            let mut text = [u16::from(b' '); 1024];
-            text[..255].fill(letter as u16);
-            assert!(!defer(&text));
-            text[255] = letter as u16;
-            assert!(!defer(&text[..255]));
-            assert!(defer(&text[..256]));
-            assert!(defer(&text));
-            assert!(!dense_fallback(text.len(), text.iter().copied()));
+        // The threshold counts UTF-16 units across runs. A supplementary
+        // letter contributes two. The intervening Latin text contributes none.
+        for letter in [
+            'ߞ', 'ࡌ', 'ස', 'བ', 'ᜀ', 'ᠮ', 'ᤁ', 'ᥐ', 'ᨠ', 'ᬓ', 'ⵜ', 'ꠍ', 'ꤰ', 'ꦏ', 'ꪀ', 'ꯀ', '𐕰',
+            '𐺀', '𑀅', '𑊀', '𓀀', '𖄀', '𖹀', '𖼀', '𘬀', '𛰀', '𞊐', '𞤀',
+        ] {
+            let count = 256 / letter.len_utf16();
+            let mut text = letter.to_string().repeat(count - 1);
+            assert!(!defer(&text.encode_utf16().collect::<Vec<_>>()));
+            text.push(letter);
+            assert!(defer(&text.encode_utf16().collect::<Vec<_>>()), "{letter}");
+            let mut mixed = format!(
+                "{} A {}",
+                "ߞ".repeat(127),
+                letter.to_string().repeat(count / 2)
+            );
+            mixed.push_str(&" ".repeat(1024));
+            assert!(!defer(&mixed.encode_utf16().collect::<Vec<_>>()));
+            mixed.push('ࡌ');
+            let mixed = mixed.encode_utf16().collect::<Vec<_>>();
+            assert!(defer(&mixed), "{letter}");
+            assert!(!dense_fallback(mixed.len(), mixed.iter().copied()));
+        }
+        for letter in ['𐐀', '𝒜', '🦊', '𠀀'] {
+            let text = letter.to_string().repeat(256);
+            assert!(!defer(&text.encode_utf16().collect::<Vec<_>>()), "{letter}");
         }
         let mixed: Vec<_> = "ߞ ࡌ ".repeat(128).encode_utf16().collect();
         assert!(defer(&mixed));

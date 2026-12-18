@@ -1,0 +1,38 @@
+prepare = "bun install --frozen-lockfile"
+tool_build = "cargo build --locked -p exact-cli --bin exact"
+check = "CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun test web/tests/verifier-fail-open-browser.test.mjs --timeout 90000"
+
+gate = false
+# defects-web-chrome runs this candidate each hour.
+daily = true
+platform = "linux"
+hourly_seconds = 45.0
+package = "exact-static-web"
+
+builds = "Prepare pinned browser dependencies and build the static-web publisher before driving Chrome."
+exclusive = ["browser", "build-directory", "bun-install"]
+requires = ["command -v bun"]
+
+paths = [
+    "apps/web-fixture/bar.toml",
+    "cli",
+    "web/src",
+    "web/serve/build-lock.mjs",
+    "web/tests/verifier-fail-open-browser.test.mjs",
+    "web/tests/bar-driver.mjs",
+    "web/tests/bar-frames.mjs",
+    "web/tests/bar-readings.mjs",
+    "web/tests/routes-publication.mjs",
+    "web/tests/routes-visible.mjs",
+    "web/tests/routes-browser.mjs",
+    "web/tests/comparison.mjs",
+    "web/tests/routes-disagreements.json",
+    "web/tests/route-loading/app.json",
+    "web/tests/support/browser.mjs",
+    "web/tests/support/route-scripts.mjs",
+    "tools/browser",
+    "package.json",
+    "bun.lock",
+]
+
+reason = "Check that Chrome measurements reject invisible updates, page errors, missing evidence and byte growth. Verify that the release import map blocks a tampered module."

@@ -162,6 +162,18 @@ mod seeds {
         vec![
             same("control", control.clone(), "pass"),
             same(
+                "vertical-line-overflow",
+                simple(
+                    "",
+                    &format!(
+                        r#"<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:baseline;width:200px">
+                        <div style="writing-mode:vertical-lr;font:10px/10px monospace" data-offset-x="0">{}</div></div>"#,
+                        "W".repeat(200)
+                    ),
+                ),
+                "fails",
+            ),
+            same(
                 "preceding-block-overflow",
                 simple(
                     "",
@@ -252,7 +264,11 @@ mod seeds {
                 ),
                 "pass",
             ),
-            same("static-position", static_position, "reading-differs"),
+            same("inline-static-position", static_position.clone(), "pass"),
+            Seed {
+                edit: Some(("display:inline;", "display:block;")),
+                ..same("static-position", static_position, "reading-differs")
+            },
             same(
                 "float-below-viewport",
                 simple(

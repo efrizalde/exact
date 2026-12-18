@@ -241,6 +241,7 @@ export function validateCoverage(bar, profiles, readings, inputPresentation = []
     }
     for(const s of row.samples){
       if(!Number.isFinite(s.lcp)||s.lcp<=0||!Number.isFinite(s.cls))failures.push(`${label}: missing vitals`);
+      for (const error of s.errors ?? []) failures.push(`${label}: page error: ${error}`);
       failures.push(...codeRequestsFail(s.code_requests??[]).map(f=>`${label}: ${f}`));
     }
   }
@@ -266,6 +267,7 @@ function machine() {
 const observation=`
 self.bar={id:crypto.randomUUID(),lcp:0,cls:0,shifts:[],events:[],errors:[],pageshows:[],effects:[]};
 addEventListener('error',e=>bar.errors.push(e.message));
+addEventListener('unhandledrejection',e=>bar.errors.push(e.reason?.message||String(e.reason)));
 addEventListener('pageshow',e=>bar.pageshows.push({persisted:e.persisted,time:performance.now()}));
 new PerformanceObserver(l=>{for(const e of l.getEntries())bar.lcp=e.startTime}).observe({type:'largest-contentful-paint',buffered:true});
 new PerformanceObserver(l=>{for(const e of l.getEntries())if(!e.hadRecentInput){bar.cls+=e.value;bar.shifts.push({...e.toJSON(),sources:e.sources.map(s=>({node:s.node?.outerHTML.slice(0,300),previous:s.previousRect.toJSON(),current:s.currentRect.toJSON()}))})}}).observe({type:'layout-shift',buffered:true});
@@ -578,6 +580,8 @@ async function interaction(p, route, keyboard, warm, saveTrace) {
     await pause(160);
     trace = await finish();
     saveTrace?.(kind, trace);
+    const errors = await p.evaluate('bar.errors');
+    if (errors.length) throw Error(`${route.name}/${kind}: page error: ${errors.join('\n')}`);
     const events = inputTimings(trace, frameId, before);
     const duration = events.length ? Math.max(...events.map(event => event.duration)) : null;
     const pressed = key && { key, changed: [appearance.after, appearance.held].filter(Boolean).some(state =>

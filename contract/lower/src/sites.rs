@@ -76,8 +76,8 @@ pub struct Sites {
     pub extents: std::collections::BTreeMap<Span, Span>,
     /// The expanded app followed by each shared body, whose root has no caller.
     pub instances: Vec<Instance>,
-    /// The authored extent of each compiled use, in plan use order.
-    pub component_uses: Vec<(Span, Span)>,
+    /// Calls finish after their slot fills. Keep the plan ID beside each call site.
+    pub component_uses: Vec<(Span, exact_plan::ComponentUsesId)>,
     /// The declaring instance of each plan region.
     pub regions: Vec<u32>,
     /// Each plan region's `if`, `for` or `match` declaration: its first token and its last.

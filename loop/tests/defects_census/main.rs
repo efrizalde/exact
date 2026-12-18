@@ -402,6 +402,45 @@ fn defects_census_follows_listed_intermediate_src_modules() {
 }
 
 #[test]
+fn defects_census_follows_native_cargo_to_the_selected_binary() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "shipping/Cargo.toml",
+        "[package]\nname = 'shipping'\n[[bin]]\nname = 'app'\npath = 'src/main.rs'\n",
+    );
+    fixture.write("shipping/src/main.rs", "#[path = \"../tests/ui.rs\"]\nmod ui;\n");
+    fixture.write("shipping/tests/ui.rs", "#[test]\n#[ignore]\nfn focus() {}\n");
+    fixture.write(
+        "loop/tables/units/defects-census.toml",
+        "check = 'true'\npaths = ['shipping/src/main.rs', 'shipping/tests', 'web/tests']\n",
+    );
+    let check = |args: &str| {
+        fixture.write(
+            "loop/tables/units/desktop.toml",
+            &format!(
+                "check = 'cargo.exe test -p shipping {args} -- --ignored --exact ui::focus'\n"
+            ),
+        );
+    };
+    for args in ["--lib", "--test app", "--bin other", "--bin app --no-run"] {
+        check(args);
+        fixture.refuses(&["shipping/tests/ui.rs#focus: ignored Rust test has no scheduled unit; name a unit that runs it"]);
+    }
+    check("--bin app");
+    fixture.refuses(&[]);
+}
+
+#[test]
+fn defects_census_follows_cargo_under_a_virtual_display() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "loop/tables/units/rust.toml",
+        "check = 'xvfb-run -a cargo test -p shipping --test check -- --ignored'\npaths = ['shipping/tests']\n",
+    );
+    fixture.refuses(&[]);
+}
+
+#[test]
 fn defects_census_visits_a_shared_path_under_each_module_scope() {
     let fixture = Fixture::new();
     fixture.write(

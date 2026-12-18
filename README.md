@@ -62,6 +62,14 @@ Run these in the app's directory. The first build for a platform compiles its ho
 | [Windows](host/windows/README.md) | `contract build app.contract --target windows -o app.plan`, then `exact-windows app.plan` |
 | Terminal | `exact tui dev terminal.contract app.ts` runs with live reload. `exact tui build terminal.contract app.ts -o my-app` writes one executable. |
 
+On macOS, run `exact dev macos --once` and then `exact why macos/publication` in the app directory. Add `--json` to the second command to compare required and available features. Exact stamps the current plan and assets into a copy of a compatible host and signs it. The JSON field `why.build.validation` shows whether Exact checked the last validated inputs (`snapshot`) or ran Cargo and the native tool checks (`full`). Changed or missing inputs trigger full validation and a rebuild when needed. App-specific bindings such as a native store get a dedicated build.
+
+A dedicated build can still reuse compiled parts. On macOS, worktrees using one source CLI can share Core and Swift compiler work for local Swift providers or for apps with a native store or launch files and no providers. The app’s Rust workspace builds in its own directory. Check `why.build.native_cache.scope` for `shared` or `local`. Matching `core_slot` values mean the builds use the same Cargo directory. Cargo and Swift still check their inputs. Each app links and signs its own bundle.
+
+Exact normally keeps the four most recently used Core registries under `target/dev-macos/native/work/cores`. Set `EXACT_MACOS_CORE_SLOTS=1` to keep only the current one on the next shared build. Active builds keep their directories until a later cleanup. Swift manages its job cache separately.
+
+Worktrees using the same source-installed CLI can share its host under `target/dev-macos/dynamic`. Each worktree keeps its own signed app and build record. Standalone apps use `.exact/dev-macos` and apps in the Exact repository use `target/dev-macos/apps/<app>/host`. Use the CLI built from a worktree when testing changes to Exact itself. That CLI may need its own host.
+
 Windows and the terminal each need one more install, run from the clone:
 
 ```sh

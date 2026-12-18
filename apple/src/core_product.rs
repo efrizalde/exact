@@ -50,7 +50,13 @@ pub(super) type Interim = exact_core_engine::CoreEngine<
 pub(super) type Interim = exact_core_engine::CoreEngine;
 
 /// Keep per-app and stamped products on the same style metrics.
-pub(super) const COLUMN: Column = if cfg!(all(exact_button_metrics, not(exact_core_product))) {
+pub(super) const COLUMN: Column = if cfg!(all(
+    not(exact_core_product),
+    any(
+        exact_button_metrics,
+        all(exact_key_routes, not(target_os = "ios"))
+    )
+)) {
     // The portable worker harness requests the same UIKit admission as a device.
     Column::Ios
 } else {
@@ -263,4 +269,19 @@ fn prepare_apple(engine: &mut Interim) {
     if PAGE_LINKED {
         engine.set_window_focus(false);
     }
+}
+
+/// # Safety
+/// The caller exclusively owns this live standalone session for the turn.
+#[cfg(all(any(exact_wall_clock, all(test, unix)), not(exact_apple_canvas)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c_void) -> bool {
+    let session = &mut *raw.cast::<crate::Session>();
+    let settle = session.settler();
+    let result = session.engine().and_then(|loaded| {
+        loaded.engine.refresh_wall_clock()?;
+        settle(loaded);
+        Ok(())
+    });
+    session.record(result)
 }

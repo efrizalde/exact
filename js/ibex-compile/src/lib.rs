@@ -79,7 +79,10 @@ pub fn compile_app_entry(source: &str) -> Result<AppEntry, RuntimeFault> {
     };
     let result = compile_with_resolver("app.ts", &mut entry, &opts);
     match (result, entry.dependency) {
-        (Ok(bytes), _) => Ok(AppEntry::Standalone(bytes)),
+        (Ok(mut bytes), _) => {
+            exact_js_prelude::admit_standalone(source)?.append_to(&mut bytes);
+            Ok(AppEntry::Standalone(bytes))
+        }
         (Err(_), Some(path)) => Ok(AppEntry::NeedsBundle(path)),
         (Err(e), None) => Err(invalid_bytecode(format!(
             "ibex-compile failed for app.ts: {e}"
@@ -236,5 +239,30 @@ mod tests {
             matches!(err, RuntimeFault::ForbiddenGlobal { ref name } if name == "window"),
             "expected ForbiddenGlobal(window), got {err:?}"
         );
+    }
+
+    #[test]
+    fn seeded_standalone_entry_checks_app_admission() {
+        for expr in [
+            "Date.now()",
+            "crypto.randomUUID()",
+            "Math.random()",
+            "a[key]",
+        ] {
+            let src = format!("export function run(a: any, key: string) {{ return {expr}; }}");
+            assert!(compile_app_entry(&src).is_err(), "{expr}");
+        }
+
+        let granted = r#"export const grants = `clock
+crypto.random`;
+export function run() { return Date.now() + crypto.randomUUID(); }"#;
+        let AppEntry::Standalone(bytes) = compile_app_entry(granted).unwrap() else {
+            panic!("no imports");
+        };
+        let expected = compile_module("app.ts", granted)
+            .unwrap()
+            .with_grants(exact_js_api::StatelessGrants::BOTH);
+        assert_eq!(bytes, expected.bytes);
+        assert!(compile_app_entry("export const grants = getGrants();").is_err());
     }
 }

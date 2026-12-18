@@ -134,6 +134,44 @@ impl Store {
             .collect())
     }
 
+    /// Search UTF-16 blocks in order. The callback returns the offset of
+    /// the first match in that direction, relative to the block.
+    pub fn span_find(
+        &self,
+        mut at: Range<usize>,
+        width: usize,
+        backward: bool,
+        mut find: impl FnMut(&[u16]) -> Option<usize>,
+    ) -> Result<Option<Range<usize>>> {
+        require(width != 0)?;
+        let doc = self.document.try_borrow().map_err(|_| TS_E_SYNCHRONOUS)?;
+        doc.chars(&at).map_err(position)?;
+        if width > at.len() {
+            return Ok(None);
+        }
+        // Overlap by width - 1 so each possible start belongs to one block.
+        // For long terms, advance at least as far as the overlap.
+        let capacity = at.len().min(4096.max(width) + width - 1);
+        let mut block = vec![0; capacity];
+        while at.len() >= width {
+            let n = at.len().min(capacity);
+            let base = if backward { at.end - n } else { at.start };
+            doc.read(base..base + n, &mut block[..n])
+                .map_err(position)?;
+            if let Some(i) = find(&block[..n]) {
+                require(i <= n - width)?;
+                return Ok(Some(base + i..base + i + width));
+            }
+            let step = n - width + 1;
+            if backward {
+                at.end -= step;
+            } else {
+                at.start += step;
+            }
+        }
+        Ok(None)
+    }
+
     pub fn caret_offset(&self) -> usize {
         self.active_end(&self.selection())
     }
@@ -154,10 +192,7 @@ impl Store {
                 .select(range.clone())
                 .map_err(position)?;
             self.stop_group();
-            self.style.set(caret());
-            self.trailing.set(false);
-            self.column.take();
-            self.reveal.set(Reveal::Caret);
+            self.place_caret(caret());
             self.notify(None, before != range)
         })
     }

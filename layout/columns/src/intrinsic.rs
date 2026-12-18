@@ -33,15 +33,7 @@ impl Intrinsic {
         content: MinMaxSizes,
     ) -> Result<MinMaxSizes, LayoutRefusal> {
         let i = self.input;
-        let space = ConstraintSpace {
-            writing: i.writing,
-            env: i.env,
-            percent_basis: i.percent_basis,
-            fixed: [None, i.definite_block.map(|v| (v, Definite(true)))],
-            ignore_own_size: [i.ignore_preferred_inline_size, false],
-            ignore_own_bounds: [i.ignore_inline_bounds, false],
-            ..Default::default()
-        };
+        let space = i.constraint_space();
         let style = ctx.tree.style(ctx.node);
         let calc = ctx.tree.calc_table();
         let metrics =

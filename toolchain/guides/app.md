@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Build an app and check a mobile update
 
 Run these commands in the app directory. Setup checks host prerequisites.
@@ -11,6 +13,10 @@ exact verify
 exact build web --release --profile direct
 ```
 
+The web needs no platform SDK on any computer. For a website, the last
+command is the release: it writes the site to `.exact/build/web/` in the
+app directory.
+
 ## Inspect mobile releases
 
 ```sh
@@ -23,6 +29,15 @@ Without a prepared input these plans are `blocked`. Follow the
 [store guide](store.md) to prepare a module or archive, export locally
 and review optional service handoffs. Development stamping still uses
 the matching iOS host pack.
+
+A game runs the same commands: `exact check` and `exact verify` cover its
+Contract HUD, and `exact build web` adds the world only when `web_worlds` in
+`app.json` names a built game directory.
+[Package the game](../../web/AUTHORING.md#package-a-game-and-its-contract-hud)
+to build the HUD and the world together. The `app-store` and `play` plans report
+`permits_native_code_ota: false`: a store release takes no compiled Rust
+through an update, so a change to a game's simulation ships as a new store
+build. The initial Android Play product has no world renderer.
 
 ## Check one pair of updates
 
@@ -54,4 +69,4 @@ exact push --stage --bootstrap delivery.json --recovery prior/update.json \
 Use a fresh directory under an existing parent. Check the release identities
 and the file receipts. The local result contains `stage/candidate.json` and
 verified blobs. Neither command changes a live origin, verifies that a device
-runs the named predecessor or tests recovery on hardware. See LLP 1209.002.000.
+runs the named predecessor or tests recovery on hardware.

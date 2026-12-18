@@ -2,16 +2,13 @@
 use super::*;
 use exact_linux_api::{account as package, origin, Payload};
 
-#[test]
-fn seeded_account_packages_bind_the_declared_login() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
-    let compiled = contract::compile_path_collection_mapped(&root.join("app.contract")).unwrap();
-    let auth = contract::Manifest::read(&root)
+fn login(root: &Path) -> package::AuthConfig {
+    let auth = contract::Manifest::read(root)
         .unwrap()
         .auth()
         .unwrap()
         .unwrap();
-    let login = package::AuthConfig {
+    package::AuthConfig {
         issuer: auth.issuer,
         authorization_endpoint: auth.authorization_endpoint,
         token_endpoint: auth.token_endpoint,
@@ -19,7 +16,14 @@ fn seeded_account_packages_bind_the_declared_login() {
         scopes: auth.scopes,
         callback_uri: auth.callback,
         access_secret: auth.secret,
-    };
+    }
+}
+
+#[test]
+fn seeded_account_packages_bind_the_declared_login() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
+    let compiled = contract::compile_path_collection_mapped(&root.join("app.contract")).unwrap();
+    let login = login(&root);
     let (app, p) = package::describe(&root, compiled.envelope, login.clone(), false).unwrap();
     let bytes = encode(&app, &p).unwrap();
     assert!(decode(&bytes).is_err());
@@ -97,6 +101,14 @@ fn seeded_collection_field_handlers_require_a_matching_presenter() {
         let unmarked = encode(&app, &plain).unwrap();
         assert!(origin::decode(&unmarked).is_err());
     }
+    for event in ["focusin", "focusout"] {
+        let listener = format!("column gap=8 {event}=done:");
+        let (app, plan) =
+            origin::describe(dir, compile("column gap=8:", &listener), false).unwrap();
+        assert!(origin::field_actions(&plan));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+        assert!(origin::decode(&encode(&app, &plain).unwrap()).is_err());
+    }
     let misplaced = compile("column gap=8:", "column gap=8 focus=done:");
     assert!(origin::describe(dir, misplaced, true).is_err());
 }
@@ -141,7 +153,7 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v3"));
+            .ends_with("/origin-commands-v6"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
     for source in [&source, &menu] {
@@ -154,8 +166,23 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v3"));
+            .ends_with("/origin-commands-v6"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    }
+    for dialog in [
+        r#"dialog id="question" cancel=done"#,
+        r#"dialog id="question" close=done"#,
+        r#"button "Confirm" commandfor="question" command="show-modal"
+        dialog id="question""#,
+    ] {
+        let (app, plan) =
+            compile(&source.replace(r#"button "Done" press=done testId="done""#, dialog)).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v6"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+        assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
     }
     let inert = menu.replace(
         "button \"Done\"",
@@ -163,4 +190,118 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         button "Done""#,
     );
     assert!(compile(&inert).is_err());
+}
+
+#[test]
+fn seeded_device_routes_keep_the_origin_boundary() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let compile = |detail: &str| {
+        let body = include_str!("../../../../apps/notes/fixtures/local/app.contract").replace(
+            "    column gap=8:",
+            &format!("    column gap=8:\n      if top(nav).name == \"note\":\n        {detail}"),
+        );
+        let path = dir.join("app.contract");
+        std::fs::write(
+            &path,
+            format!("routes nav:\n  home \"/\":\n    note \"/notes/:id\"\n{body}"),
+        )
+        .unwrap();
+        contract::compile_path_collection_mapped(&path)
+            .unwrap()
+            .envelope
+    };
+    let (mut app, plan) = origin::describe(dir, compile("text top(nav).params.id"), false).unwrap();
+    let bytes = encode(&app, &plan).unwrap();
+    let (_, selected) = origin::decode(&bytes).unwrap();
+    assert!(selected.plan().router.is_some());
+    assert!(decode(&bytes).is_err());
+
+    // Direct entry exposes links absent from the first frame.
+    for href in ["//elsewhere", "file:///tmp/a", "https://x@y.test"] {
+        let link = compile(&format!("link href=\"{href}\":\n          text \"Home\""));
+        assert!(origin::describe(dir, link.clone(), true).is_err(), "{href}");
+        app.payload = Some(Payload::Device(link));
+        assert!(origin::decode(&encode(&app, &plan).unwrap()).is_err());
+    }
+    let link = compile("link href=path(\"home\"):\n          text \"Home\"");
+    let (linked, routes) = origin::describe(dir, link.clone(), true).unwrap();
+    assert!(linked
+        .provider(&routes)
+        .protocol()
+        .ends_with("/origin-commands-v6"));
+    origin::decode(&encode(&linked, &routes).unwrap()).unwrap();
+    app.payload = Some(Payload::Device(link));
+    assert!(origin::decode(&encode(&app, &plan).unwrap()).is_err());
+}
+
+#[test]
+fn seeded_collection_markdown_picks_an_editor_before_the_first_visit() {
+    for (sample, provider, flavor) in [
+        (
+            "fixtures/local",
+            Provider::OriginCommands,
+            "/origin-commands-v6",
+        ),
+        ("release", Provider::AccountCommands, "/account-commands-v6"),
+    ] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/notes")
+            .join(sample);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+        let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+        let account = provider == Provider::AccountCommands;
+        let compile = |field: &str| {
+            let file = dir.join("app.contract");
+            let edited = source.replace("input value=title", &format!("{field} value=title"));
+            assert_ne!(source, edited);
+            std::fs::write(&file, edited).unwrap();
+            let bytes = contract::compile_path_collection_mapped(&file)
+                .unwrap()
+                .envelope;
+            if account {
+                package::describe(dir, bytes, login(dir), false)
+            } else {
+                origin::describe(dir, bytes, false)
+            }
+        };
+        let read = |bytes: &[u8]| {
+            if account {
+                package::decode(bytes)
+            } else {
+                origin::decode(bytes).map(|(app, _)| app)
+            }
+        };
+        let (ordinary, plain) = compile("textarea").unwrap();
+        assert_eq!(ordinary.provider(&plain), provider.base());
+        for field in [
+            r#"textarea markup="markdown""#,
+            r#"textarea markup="none""#,
+            r#"textarea markup=(draft == "" ? "none" : "markdown")"#,
+        ] {
+            let (app, plan) = compile(field).unwrap();
+            assert_eq!(app.provider(&plan), provider);
+            assert!(provider.protocol().ends_with(flavor));
+            let bytes = encode(&app, &plan).unwrap();
+            read(&bytes).unwrap();
+            assert!(read(&encode(&app, &plain).unwrap()).is_err());
+            assert!(read(&encode(&ordinary, &plan).unwrap()).is_err());
+        }
+
+        // The compiler rejects markup on an input. Check a package that changes the tag.
+        let (mut app, plan) = compile(r#"textarea markup="markdown""#).unwrap();
+        let envelope = match app.payload.as_mut().unwrap() {
+            Payload::Device(bytes) => bytes,
+            Payload::Account(account) => &mut account.envelope,
+            _ => unreachable!(),
+        };
+        let at = envelope.windows(8).position(|w| w == b"textarea").unwrap();
+        envelope[at..at + 8].copy_from_slice(b"password");
+        let error = read(&encode(&app, &plan).unwrap()).err().unwrap();
+        assert!(error.contains("multiline"), "{error}");
+    }
 }

@@ -789,6 +789,10 @@ print("SESSION VIEW PROBE OK")
             root().join("apple/transport").display().to_string(),
             dir.join("SceneReader.swift").display().to_string(),
             root()
+                .join("apple/scene/SceneReads.swift")
+                .display()
+                .to_string(),
+            root()
                 .join("apple/swift/Snapshot.swift")
                 .display()
                 .to_string(),

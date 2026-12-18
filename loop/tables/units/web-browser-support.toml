@@ -1,0 +1,27 @@
+prepare = "bun install --frozen-lockfile"
+check = "CHROME_NO_SANDBOX=1 bun test web/tests/browser-support.test.mjs --timeout 90000"
+
+builds = "Bun installs frozen dependencies before running browser-support tests without Cargo compilation."
+
+gate = false
+
+daily = true
+
+platform = "linux"
+
+hourly_seconds = 45.0
+
+exclusive = ["browser", "build-directory", "bun-install"]
+
+requires = ["command -v bun"]
+
+paths = [
+    "tools/browser/launch.mjs",
+    "tools/browser/paths.mjs",
+    "web/tests/browser-support.test.mjs",
+    "web/tests/support/browser.mjs",
+    "package.json",
+    "bun.lock",
+]
+
+reason = "Verify shared CDP Chromium launch, sandbox argument parsing, fixtureReady deadlines, hourly child-group registration, and profile teardown across Bun test and standalone script exits."

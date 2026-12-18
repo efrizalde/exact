@@ -5,7 +5,9 @@ import UIKit
 
   // Every selected native event source uses the authority for this revision.
   func publishShownInputs(_ snapshot: Snapshot, _ session: UnsafeMutableRawPointer?) {
-    if let session { snapshot.publishNativeInputs(session) }
+    if let session {
+      snapshot.authority = exact_session_shown_identity(session).map(ShownAuthority.init)
+    }
   }
 #else
   struct NativeTarget {
@@ -14,15 +16,6 @@ import UIKit
 #endif
 
 extension Snapshot {
-  #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-    func publishNativeInputs(_ session: UnsafeMutableRawPointer) {
-      #if CANVAS_FIELD_EVENTS
-        authority = exact_canvas_shown_identity(session).map(ShownAuthority.init)
-      #else
-        authority = exact_session_shown_identity(session).map(ShownAuthority.init)
-      #endif
-    }
-  #endif
   func nativeTarget(_ id: UInt32) -> NativeTarget? {
     guard let node = node(id) else { return nil }
     let target = ExactSceneTarget(revision: header.revision, node: id, generation: node.generation)
@@ -56,14 +49,7 @@ extension SessionView {
     guard let session else { return false }
     var target = input.target
     let bytes = Array(value.utf8)
-    #if CANVAS_FIELD_EVENTS
-      var queued = false
-      let accepted = bytes.withUnsafeBufferPointer {
-        exact_canvas_post_native(
-          session, &target, input.authority.raw, kind.rawValue, request,
-          $0.baseAddress, $0.count, &queued)
-      }
-    #elseif CAPTURED_SHOWN
+    #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
       var queued = false
       let accepted = bytes.withUnsafeBufferPointer {
         exact_session_native(

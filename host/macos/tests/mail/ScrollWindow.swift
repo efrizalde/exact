@@ -413,11 +413,15 @@ private final class LabelLayer: CALayer {
       "recycled row wrote appearance \(box.appearanceWrites) times and default visibility \(box.visibilityWrites) times"
     )
   }
+  box.accessibilityWrites = []
   box.syncAccessibility(role: .button, label: "Prior", identifier: "before", enabled: false)
   precondition(box.accessibilityRole() == .button && !box.isAccessibilityEnabled())
   precondition(box.accessibilityLabel() == "Prior" && box.accessibilityIdentifier() == "before")
   recycle(box)
-  guard box.accessibilityRole() == .group, box.accessibilityLabel()?.isEmpty != false,
+  guard box.accessibilityWrites == ["identifier", "identifier"] else {
+    fatalError("expected only identifier assignment and reset, got \(box.accessibilityWrites)")
+  }
+  guard box.accessibilityRole() == .group, box.accessibilityLabel() == nil,
     box.isAccessibilityEnabled(), !box.isAccessibilityElement()
   else { fatalError("recycled box still exposes the old native role, label or enabled state") }
   box.accessibilityWrites = []
@@ -437,26 +441,36 @@ private final class LabelLayer: CALayer {
   }
   for landmark in ["AXLandmarkRegion", "AXLandmarkNavigation"] {
     let subrole = NSAccessibility.Subrole(rawValue: landmark)
-    box.accessibilityWrites = []
     for _ in 0..<2 {
       box.syncAccessibility(
         role: .group, subrole: subrole, label: "", identifier: "", enabled: true)
-    }
-    guard box.accessibilityWrites == ["subrole"], box.accessibilitySubrole() == subrole else {
-      fatalError("wrong landmark updates \(box.accessibilityWrites)")
+      guard box.accessibilitySubrole() == subrole else { fatalError("expected \(landmark)") }
     }
   }
   recycle(box)
   precondition(box.accessibilitySubrole() == nil)
-  box.setAccessibilitySubrole(.init(rawValue: "AXLandmarkMain"))
+  guard box.accessibilityWrites.isEmpty else {
+    fatalError("landmark updates called setters \(box.accessibilityWrites)")
+  }
+  let main = NSAccessibility.Subrole(rawValue: "AXLandmarkMain")
+  box.setAccessibilitySubrole(main)
+  box.setAccessibilityLabel("Main")
+  guard box.accessibilitySubrole() == main, box.accessibilityLabel() == "Main" else {
+    fatalError("box ignored an explicit subrole or label")
+  }
+  box.accessibilityWrites = []
   recycle(box)
-  precondition(box.accessibilitySubrole() == nil)
+  guard box.accessibilitySubrole() == nil, box.accessibilityLabel() == nil,
+    box.accessibilityWrites.isEmpty
+  else { fatalError("expected a cleared subrole and label without setter calls") }
   for name in ["é", "e\u{301}"] {
-    box.accessibilityWrites = []
     box.syncAccessibility(role: .group, label: name, identifier: "", enabled: true)
-    guard box.accessibilityWrites == ["label"],
-      box.accessibilityLabel()?.utf8.elementsEqual(name.utf8) == true
-    else { fatalError("wrong writes for changed label \(box.accessibilityWrites)") }
+    guard box.accessibilityLabel()?.utf8.elementsEqual(name.utf8) == true else {
+      fatalError("expected label bytes \(Array(name.utf8))")
+    }
+  }
+  guard box.accessibilityWrites.isEmpty else {
+    fatalError("label updates called setters \(box.accessibilityWrites)")
   }
   for identifier in ["é", "e\u{301}"] {
     box.accessibilityWrites = []

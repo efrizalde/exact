@@ -58,9 +58,103 @@ impl MeasureLeaf for FixedTextLeaf {
     }
 }
 
-fn assert_same_geometry(a: &FragmentArena, aid: FragmentId, b: &FragmentArena, bid: FragmentId) {
-    let fa = a.get(aid);
-    let fb = b.get(bid);
+#[derive(Clone, Copy, Debug)]
+enum StretchItem {
+    Empty,
+    Container,
+    Measured,
+}
+
+fn stretch_item_height(
+    solver: Solver,
+    item: StretchItem,
+    align: AlignSelf,
+    budget: u32,
+    lengths: [LengthValue; 3],
+) -> LayoutUnit {
+    let [height, min, max] = lengths;
+    let mut tree = SimpleTree::default();
+    let mut parent = common::sized(100., 100.);
+    if solver == Solver::Grid {
+        parent.display = Display::Grid;
+        parent.grid.columns = vec![GridTrackSize::Length(lpx(100.))];
+        parent.grid.rows = vec![if max.is_stretch() {
+            GridTrackSize::Length(lpx(100.))
+        } else {
+            GridTrackSize::Auto
+        }];
+    }
+    let root = tree.insert(None, parent);
+    let node = tree.insert(
+        Some(root),
+        BoxStyle {
+            leaf_sizing: match item {
+                StretchItem::Measured => LeafSizing::BlockText,
+                _ => LeafSizing::Intrinsic,
+            },
+            align_self: align,
+            size: [LengthValue::Auto, height],
+            min_size: [LengthValue::Auto, min],
+            max_size: [LengthValue::Auto, max],
+            margin: [lpx(5.); 4],
+            padding: [lpx(3.); 4],
+            ..block()
+        },
+    );
+    match item {
+        StretchItem::Measured => tree
+            .set_measured_leaf(
+                node,
+                tree.epoch(node),
+                Some(Rc::new(FixedTextLeaf {
+                    chars: 4,
+                    line_h: 20,
+                })),
+            )
+            .unwrap(),
+        StretchItem::Container => {
+            tree.insert(Some(node), common::sized(10., 10.));
+        }
+        StretchItem::Empty => {}
+    }
+    let mut job = new_session(tree);
+    job.start(root, space(100), solver).unwrap();
+    let id = finish(&mut job, budget).root;
+    let child = job.arena().get(id).children.get(0).unwrap().fragment;
+    job.arena().get(child).size.height
+}
+
+#[test]
+fn stretch_sizes_and_limits_use_the_final_offer_at_both_budgets() {
+    let stretch = LengthValue::Keyword(SizeKeyword::Stretch);
+    let auto = LengthValue::Auto;
+    for (solver, item) in [
+        (Solver::Block, StretchItem::Measured),
+        (Solver::Grid, StretchItem::Measured),
+        (Solver::Grid, StretchItem::Container),
+        (Solver::Grid, StretchItem::Empty),
+    ] {
+        for lengths in [
+            [stretch, auto, auto],
+            [auto, stretch, auto],
+            [lpx(150.), auto, stretch],
+            [auto, stretch, lpx(50.)],
+        ] {
+            for align in [AlignSelf::Start, AlignSelf::Stretch] {
+                for budget in [1, u32::MAX] {
+                    let height = stretch_item_height(solver, item, align, budget, lengths);
+                    assert_eq!(
+                        height,
+                        u(90),
+                        "{solver:?} {item:?} {lengths:?} {align:?} budget {budget}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn assert_same_box(fa: &Fragment, fb: &Fragment) {
     assert_eq!(fa.node, fb.node);
     assert_eq!(fa.size, fb.size, "size mismatch on {:?}", fa.node);
     assert_eq!(
@@ -81,6 +175,12 @@ fn assert_same_geometry(a: &FragmentArena, aid: FragmentId, b: &FragmentArena, b
     assert_eq!(fa.end_margin_strut, fb.end_margin_strut);
     assert_eq!(fa.proof, fb.proof);
     assert_eq!(fa.children.len(), fb.children.len());
+}
+
+fn assert_same_geometry(a: &FragmentArena, aid: FragmentId, b: &FragmentArena, bid: FragmentId) {
+    let fa = a.get(aid);
+    let fb = b.get(bid);
+    assert_same_box(&fa, &fb);
     for i in 0..fa.children.len() {
         let ca = fa.children.get(i).unwrap();
         let cb = fb.children.get(i).unwrap();
@@ -518,6 +618,52 @@ fn float_clear_and_bfc_expansion_match_across_budgets() {
     );
 }
 
+#[test]
+fn a_column_measures_an_orthogonal_items_inline_basis_before_stretch() {
+    let writing = Writing {
+        mode: WritingMode::VerticalRl,
+        ..Default::default()
+    };
+    let stretch = LengthValue::Keyword(SizeKeyword::Stretch);
+    let auto = LengthValue::Auto;
+    for (min, max, width) in [(stretch, auto, 190), (auto, stretch, 55)] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    writing,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Stretch,
+                    ..common::sized(100., 200.)
+                },
+            );
+            let item = tree.insert(
+                Some(root),
+                BoxStyle {
+                    padding: [lpct(0.1); 4],
+                    margin: [lpct(0.05); 4],
+                    min_size: [min, auto],
+                    max_size: [max, auto],
+                    ..block()
+                },
+            );
+            tree.insert(Some(item), common::sized(35., 20.));
+            let mut job = new_session(tree);
+            let mut offer = space(100);
+            offer.writing = writing;
+            job.start(root, offer, Solver::Flex).unwrap();
+            let id = finish(&mut job, budget).root;
+            let parent = job.arena().get(id);
+            let child = parent.children.get(0).unwrap();
+            let size = job.arena().get(child.fragment).size;
+            assert_eq!((size.width, size.height), (u(width), u(90)));
+            assert_eq!((child.offset.x, child.offset.y), (u(195 - width), u(5)));
+        }
+    }
+}
+
 /// Wave 8D (D4a): Single-pass non-destructive inline min/max intrinsics produce
 /// exact results under Budget::new(1) for both pure text and mixed inline-block text.
 #[test]
@@ -697,7 +843,12 @@ fn absolute_inset_reaches_the_containing_block_across_static_wrappers() {
 
 #[test]
 fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
-    fn build(relative: bool, chars: usize) -> (LayoutSession, NodeKey, NodeKey) {
+    check_scroll_rows(LengthValue::Auto);
+    check_scroll_rows(lpct(1.));
+}
+
+fn check_scroll_rows(port_height: LengthValue) {
+    let build = |relative: bool, chars: usize| {
         let mut tree = SimpleTree::default();
         let root = tree.insert(
             None,
@@ -711,6 +862,7 @@ fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
             Some(root),
             BoxStyle {
                 overflow: [Overflow::Auto; 2],
+                size: [LengthValue::Auto, port_height],
                 flex_grow: 1.,
                 flex_shrink: 1.,
                 flex_basis: lpx(0.),
@@ -748,7 +900,7 @@ fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
             );
         }
         (new_session(tree), root, leaf)
-    }
+    };
     fn at(job: &mut LayoutJob, root: NodeKey, h: i32, units: u32) -> (FragmentId, u64) {
         let mut sp = space(320);
         sp.fixed = [Some((u(320), Definite(true))), Some((u(h), Definite(true)))];
@@ -905,5 +1057,16 @@ fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
     let (got, _) = at(&mut job, root, 450, 7);
     let (mut fresh, other, _) = build(true, 20);
     let (expected, _) = at(&mut fresh, other, 450, u32::MAX);
-    assert_same_geometry(job.arena(), got, fresh.arena(), expected);
+    // A port can keep its place in the root and publish new contents independently.
+    let page = job.arena().get(got);
+    let other_page = fresh.arena().get(expected);
+    assert_same_box(&page, &other_page);
+    let placement = other_page.children.get(0).unwrap();
+    assert_eq!(page.children.get(0).unwrap().offset, placement.offset);
+    assert_same_geometry(
+        job.arena(),
+        job.accepted_fragment(port).unwrap(),
+        fresh.arena(),
+        placement.fragment,
+    );
 }

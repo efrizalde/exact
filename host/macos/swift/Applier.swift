@@ -38,7 +38,7 @@ func includeMacOwners(
     var foundButton = false
     while at >= 0 {
       let aid = UInt32(at)
-      // Each path needs only its nearest button but every enclosing scroll and select.
+      // Each path needs only its nearest native button but every enclosing scroll and select.
       // A sibling can reach this ancestor without passing through the same button.
       if shared,
         foundButton ? !aboveButton.insert(aid).inserted : !seekingButton.insert(aid).inserted
@@ -51,6 +51,8 @@ func includeMacOwners(
         if isFormControlSceneKind(pn.kind) && pn.kind == SceneKind.select.rawValue {
           set.insert(aid)
         }
+        // Custom buttons and links can take their accessible name from descendant text.
+        if pn.kind == SceneKind.pressable.rawValue { set.insert(aid) }
         if !foundButton && pn.kind == SceneKind.button.rawValue {
           set.insert(aid)
           foundButton = true
@@ -234,6 +236,8 @@ extension SessionView {
     var reorderedParents = [UInt32]()
     var placementSet = Set<UInt32>()
     var movedParents = Set<UInt32>()
+    var changedColumns: [UInt32] = []
+    var motion = MacDocumentMotion()
     var extentTriggers = Set<UInt32>()
     var scrollExtentDirty = Set<UInt32>()
     let grid = PixelGrid(scale: textScale)
@@ -262,6 +266,11 @@ extension SessionView {
     }
     if !whole {
       var preTriggers = removed
+      if macosHasScroll {
+        for id in removed where views[id].map(isMacScrollView) == true {
+          if let column = snapshot.firstChild(id, only: true) { changedColumns.append(column) }
+        }
+      }
       let children = revision.children
       for r in children.prefix(Int(revision.header.roots)) where snapshot.parent(r) >= 0 {
         preTriggers.append(r)
@@ -272,16 +281,31 @@ extension SessionView {
         | SceneFlag.fieldInput | SceneFlag.fieldChange
       for row in revision.nodes {
         let before = snapshot.node(row.node)
+        // A sibling can change the document mount without changing the column's frame.
+        if macosHasScroll {
+          let old =
+            before?.kind == SceneKind.scroll.rawValue
+            ? snapshot.firstChild(row.node, only: true) : nil
+          let next =
+            row.kind == SceneKind.scroll.rawValue && row.children_count == 1
+            ? children.dropFirst(Int(row.children_offset)).first : nil
+          if old != next {
+            if let old { changedColumns.append(old) }
+            if let next { changedColumns.append(next) }
+          }
+        }
         if before.map({
           ($0.x, $0.y, $0.width, $0.height, $0.flags & SceneFlag.scrolls)
             != (row.x, row.y, row.width, row.height, row.flags & SceneFlag.scrolls)
         }) ?? true {
           extentTriggers.insert(row.node)
         }
+        var sameChildren = true
         if row.children_count > 0 {
           let next = children.dropFirst(Int(row.children_offset)).prefix(Int(row.children_count))
           let oldKids = snapshot.children(row.node)
           let changedKids = !oldKids.elementsEqual(next)
+          sameChildren = !changedKids
           var reparented = false
           if changedKids || row.children_count == 1 {
             for child in next {
@@ -312,6 +336,9 @@ extension SessionView {
         }
         guard let before else { continue }
         if before.generation != row.generation { transitions.placing(self, snapshot, row.node) }
+        if !newScale && sameChildren && before.y != row.y {
+          motion.collect(self, snapshot, before, row, grid)
+        }
         let changed = before.flags ^ row.flags
         if changed & SceneFlag.authoredInert != 0 { inertRoots.append(row.node) }
         if changed & focusFlags != 0
@@ -390,7 +417,9 @@ extension SessionView {
       updates = snapshot.all
     } else {
       var set = Set(revision.nodes.map(\.node))
+      if resnapRoots.isEmpty { motion.apply(self, snapshot, &set) }
       set.formUnion(changedRoots)
+      for id in changedColumns where snapshot.node(id) != nil { set.insert(id) }
       set.formUnion(revision.presented)
       set.formUnion(revision.raising)
       // Side-table removals (e.g. a field's `Text` row clearing to `""`, or `Paint`/`TextColour`/
@@ -542,7 +571,7 @@ extension SessionView {
         continue
       }
       let (targetParent, frame, absOrigin) = cachedPlacement(id)
-      let snapped = grid.snapRect(frame, origin: absOrigin)
+      let snapped = grid.snapRect(frame, origin: absOrigin, in: targetParent)
       if !whole { transitions.placing(self, snapshot, id) }
       var attachedOrMoved = false
       var placedBeforeAttachment = false
@@ -943,8 +972,8 @@ extension SessionView {
       let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
       let rawText = snapshot.text(id)
       let runs =
-        linkText == nil && rawText.isEmpty
-        ? MacInlineRuns(self, snapshot, id, &fonts) : MacInlineRuns()
+        linkText != nil && rawText.isEmpty
+        ? MacInlineRuns() : MacInlineRuns(self, snapshot, id, rawText, &fonts)
       let isInsideLink: Bool = {
         if linkText != nil { return true }
         if ink != nil { return false }

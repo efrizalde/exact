@@ -107,7 +107,7 @@ fn shape(rng: &mut Rng) -> Shape {
     // A box narrower than the exporter, wider than it, and wider than the
     // root, of an odd or even count of units.
     let width = rng.pick(&[23, 137, 331, 420]) * 64 + rng.below(2);
-    let mut child = BoxStyle {
+    let child = BoxStyle {
         position: Position::Absolute,
         writing: rng.direction(),
         size: [units(width), units(17 * 64 + rng.below(2))],
@@ -124,10 +124,6 @@ fn shape(rng: &mut Rng) -> Shape {
         },
         ..block()
     };
-    if exporter.display == Display::Block {
-        // Block flow refuses a positioned box's own block-axis alignment.
-        child.grid_item.align_self = GridAlignment::default();
-    }
     Shape {
         styles: [root, outer, inner, exporter, child],
     }

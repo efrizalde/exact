@@ -155,7 +155,7 @@ pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<St
 }
 
 pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<String, String> {
-    let mut out = String::from("exact_core_plan::Links {\n");
+    let mut out = String::from("{\n");
     let mut bodies = BTreeSet::new();
     if session {
         p.each_code(&mut |row| {
@@ -170,80 +170,89 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
         for bytes in bodies {
             exact_core_eval::lower(bytes)?;
         }
-        out.push_str(
-            "    body: exact_core_eval::lower,\n    opcodes: exact_core_eval::supports,\n",
-        );
+        out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: None, lower: exact_core_eval::lower },\n    opcodes: exact_core_eval::supports,\n");
         return Ok(out);
     }
     if bodies.len() > 4_096 || bodies.iter().map(|b| b.len()).sum::<usize>() > 262_144 {
         capped_bodies(&mut out, bodies)?;
     } else {
-        const MAX_BODY_PATTERNS: usize = 256;
-        const MAX_PATTERN_BYTES: usize = 256;
-        // Thousands of overlapping patterns exhaust rustc's pattern checker.
-        let indexed = bodies.len() > MAX_BODY_PATTERNS;
-        out.push_str(if indexed {
-            "    body: |wire| {\n        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
-        } else {
-            "    body: |wire| match wire {\n"
-        });
-        for bytes in bodies {
-            if indexed {
-                write!(out, "            (b\"{}\", ", bytes.escape_ascii()).unwrap();
-            } else if bytes.len() > MAX_PATTERN_BYTES {
-                // Slice patterns recurse once per byte. Compare long bodies in a guard.
-                let wire = bytes.escape_ascii();
-                write!(out, "        _ if wire == b\"{wire}\" => Ok((").unwrap();
-            } else {
-                write!(out, "        {bytes:?} => Ok((").unwrap();
-            }
-            exact_core_eval::write_linked_body(bytes, &mut out)?;
-            out.push_str(if indexed { "),\n" } else { ").to_vec()),\n" });
-        }
-        out.push_str(if indexed {
-            r#"        ];
-        match BODIES.binary_search_by(|(bytes, _)| (*bytes).cmp(wire)) {
-            Ok(i) => Ok(BODIES[i].1.to_vec()),
-            Err(_) => Err("unlinked Contract body; regenerate the evaluator links".into()),
-        }
-    },
-"#
-        } else {
-            "        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n"
-        });
+        static_bodies(&mut out, bodies)?;
+        out.push_str("    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }\n");
+        out.push_str(BODY_LINK);
+        out.push_str("        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }\n");
     }
-    // A product's bodies are its admission of instructions.
-    out.push_str("    opcodes: |_| true,\n");
+    out.push_str("        Err(\"unlinked Contract body; regenerate the evaluator links\".into())\n    } },\n    opcodes: |_| true,\n");
     Ok(out)
+}
+
+const BODY_LINK: &str = "exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n";
+
+fn static_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String> {
+    // Thousands of overlapping patterns exhaust rustc's pattern checker.
+    let indexed = bodies.len() > 256;
+    out.push_str("    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n");
+    out.push_str(if indexed {
+        "        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
+    } else {
+        "        match wire {\n"
+    });
+    for bytes in bodies {
+        if indexed {
+            write!(out, "            (b\"{}\", ", bytes.escape_ascii()).unwrap();
+        } else if bytes.len() > 256 {
+            // Slice patterns recurse once per byte. Compare long bodies in a guard.
+            write!(
+                out,
+                "        _ if wire == b\"{}\" => Some(",
+                bytes.escape_ascii()
+            )
+            .unwrap();
+        } else {
+            write!(out, "        {bytes:?} => Some(").unwrap();
+        }
+        exact_core_eval::write_linked_body(bytes, out)?;
+        out.push_str("),\n");
+    }
+    out.push_str(if indexed {
+        r#"        ];
+        BODIES.binary_search_by(|(bytes, _)| (*bytes).cmp(wire)).ok().map(|i| BODIES[i].1)
+    }
+"#
+    } else {
+        "        _ => None,\n        }\n    }\n"
+    });
+    Ok(())
 }
 
 /// Large products keep one reference per handler instead of one per instruction.
 /// Check membership before decoding so even a valid foreign operand is refused.
 fn capped_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String> {
     let mut handlers = BTreeSet::new();
-    out.push_str("    body: |wire| {\n        static BODIES: &[&[u8]] = &[\n");
-    for bytes in bodies {
+    for bytes in &bodies {
         exact_core_eval::resolve_symbols(bytes, |op, call, name| {
             handlers.insert((op as u8, call.map(|f| f as u8), name));
         })?;
-        writeln!(out, "            b\"{}\",", bytes.escape_ascii()).unwrap();
     }
+    let exact_core::vm::bodies::Index {
+        directory,
+        data,
+        hashed,
+    } = exact_core::vm::bodies::encode(&bodies)?;
+    writeln!(out, "    fn admits_body(wire: &[u8]) -> bool {{\n        exact_core::vm::bodies::contains::<{hashed}>(&{directory:?}, b\"{}\", wire)\n    }}", data.escape_ascii()).unwrap();
+    out.push_str(BODY_LINK);
     out.push_str(
-        r#"        ];
-        if BODIES.binary_search(&wire).is_err() {
-            return Err("unlinked Contract body; regenerate the evaluator links".into());
-        }
-        exact_core_eval::lower_linked(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {
+        r#"        if admits_body(wire) {
+            return exact_core_eval::lower_linked(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {
 "#,
     );
     for (op, call, name) in handlers {
         writeln!(
             out,
-            "            ({op}, {call:?}) => Some(exact_core_eval::{name}),"
+            "                ({op}, {call:?}) => Some(exact_core_eval::{name}),"
         )
         .unwrap();
     }
-    out.push_str("            _ => None,\n        })\n    },\n");
+    out.push_str("                _ => None,\n            });\n        }\n");
     Ok(())
 }
 

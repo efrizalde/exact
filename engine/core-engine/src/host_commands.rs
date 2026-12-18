@@ -1,6 +1,60 @@
 use super::*;
+use exact_core::{
+    scene_delta::{ReaderProjection, StringProperty},
+    scene_names::NodeNumbers,
+    SlotId,
+};
 use exact_core_plan::host_facts::NATIVE_SHARE;
 use exact_plan::Value;
+use HostCommand::*;
+
+fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
+    let (id, args) = args.split_first()?;
+    let id = id.as_str().filter(|s| !s.is_empty())?.to_owned();
+    match (name, args) {
+        ("focus", _) => Some(Focus(id)),
+        ("selectText", []) => Some(SelectText(id)),
+        ("setRangeText", args) => Some(ReplaceText(id, replacement(args)?)),
+        ("scrollBy", [Value::Number(x), Value::Number(y)]) => {
+            let delta = [*x as f32, *y as f32];
+            delta
+                .iter()
+                .all(|v| v.is_finite())
+                .then(|| ScrollBy(id, delta.map(f32::to_bits)))
+        }
+        _ => None,
+    }
+}
+
+fn replacement(args: &[Value]) -> Option<Box<TextReplacement>> {
+    let (text, rest) = args.split_first()?;
+    let (range, mode) = match rest {
+        [] => (None, "preserve"),
+        [Value::Number(start), Value::Number(end), mode @ ..]
+            if start.is_finite() && end.is_finite() && *start >= 0.0 && start <= end =>
+        {
+            let mode = match mode {
+                [] => "preserve",
+                [value] => value.as_str()?,
+                _ => return None,
+            };
+            (Some([*start as u32, *end as u32]), mode)
+        }
+        _ => return None,
+    };
+    let selection = match mode {
+        "preserve" => ReplacementSelection::Preserve,
+        "select" => ReplacementSelection::Select,
+        "start" => ReplacementSelection::Start,
+        "end" => ReplacementSelection::End,
+        _ => return None,
+    };
+    Some(Box::new(TextReplacement {
+        text: text.as_str()?.to_owned(),
+        range,
+        selection,
+    }))
+}
 
 fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
     let [title, text, url, files] = args else {
@@ -30,10 +84,7 @@ fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>
     }))
 }
 
-fn reveal<const DATA: bool, const SELECT: u32>(
-    session: &mut exact_core_plan::Session<DATA, SELECT>,
-    args: &[Value],
-) -> Option<PendingHostCommand> {
+pub(super) fn alignment(block: &Value, inline: &Value) -> [u8; 2] {
     let align = |v: &Value, default| match v.as_str() {
         Some("start") => 0,
         Some("center") => 1,
@@ -41,10 +92,20 @@ fn reveal<const DATA: bool, const SELECT: u32>(
         Some("nearest") => 3,
         _ => default,
     };
-    let options = |block: &Value, inline: &Value, behavior: &Value| RevealPosition::Align {
-        block: align(block, 0),
-        inline: align(inline, 3),
-        smooth: behavior.as_str() == Some("smooth"),
+    [align(block, 0), align(inline, 3)]
+}
+
+fn reveal<const DATA: bool, const SELECT: u32>(
+    session: &mut exact_core_plan::Session<DATA, SELECT>,
+    args: &[Value],
+) -> Option<PendingHostCommand> {
+    let options = |block: &Value, inline: &Value, behavior: &Value| {
+        let [block, inline] = alignment(block, inline);
+        RevealPosition::Align {
+            block,
+            inline,
+            smooth: behavior.as_str() == Some("smooth"),
+        }
     };
     let (target, position) = match args {
         [name, block, inline, behavior] => (
@@ -75,7 +136,7 @@ fn reveal<const DATA: bool, const SELECT: u32>(
         }
         _ => return None,
     };
-    Some(PendingHostCommand::Reveal(target, position))
+    Some(Reveal(target, position))
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -95,11 +156,12 @@ where
         let drained = session.drain_command_overloads(|name, n| {
             matches!(name, "setScheme" | "focus" | "blur")
                 || (NATIVE_SHARE && name == "share")
+                || (cfg!(any(exact_host_appkit, target_os = "ios"))
+                    && (matches!(name, "selectText" | "setRangeText")
+                        || (name == "openURL" && n == 1)))
                 || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
-                || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
-                || (cfg!(exact_host_appkit)
-                    && (exact_core_plan::appkit_command(name) || name == "selectText"))
+                || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))
         });
         let session_id = self.view.scene.session();
         for (name, args) in drained {
@@ -111,29 +173,11 @@ where
                             .held(slot)
                             .or_else(|| session.reader().number(slot))
                     });
-                    PendingHostCommand::Share(share(args, node))
-                }
-                ("scrollBy", [name, Value::Number(x), Value::Number(y)]) => {
-                    let Some(id) = name.as_str().filter(|id| !id.is_empty()) else {
-                        continue;
-                    };
-                    let delta = [*x as f32, *y as f32];
-                    if !delta.iter().all(|v| v.is_finite()) {
-                        continue;
-                    }
-                    PendingHostCommand::ScrollBy(id.to_owned(), delta.map(f32::to_bits))
+                    Share(share(args, node))
                 }
                 ("openURL", [url]) => {
                     let Some(url) = url.as_str() else { continue };
-                    PendingHostCommand::OpenUrl(url.to_owned())
-                }
-                ("scrollIntoView", args) => {
-                    // Revealing a row can move its window without a scene edit.
-                    self.view.forget_frames();
-                    let Some(command) = reveal(session, args) else {
-                        continue;
-                    };
-                    command
+                    OpenUrl(url.to_owned())
                 }
                 ("setScheme", [arg, ..]) => {
                     let Some(raw) = arg.as_str() else { continue };
@@ -148,24 +192,12 @@ where
                     } else {
                         self.window.local_app_scheme = scheme;
                     }
-                    PendingHostCommand::SetScheme(scheme)
+                    SetScheme(scheme)
                 }
-                ("selectText", [arg]) => {
-                    let Some(id) = arg.as_str().filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    PendingHostCommand::SelectText(id.to_owned())
-                }
-                ("focus", [arg, ..]) => {
-                    let Some(id) = arg.as_str().filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    PendingHostCommand::Focus(id.to_owned())
-                }
-                ("focus", []) if cfg!(exact_host_appkit) => PendingHostCommand::FocusWindow,
-                ("blur", _) => PendingHostCommand::Blur,
-                ("hideWindow", []) => PendingHostCommand::HideWindow,
-                ("exitFullscreen", []) => PendingHostCommand::ExitFullscreen,
+                ("focus", []) if cfg!(exact_host_appkit) => FocusWindow,
+                ("blur", _) => Blur,
+                ("hideWindow", []) => HideWindow,
+                ("exitFullscreen", []) => ExitFullscreen,
                 ("setWindowOpacity", [Value::Number(value)]) => {
                     // Refuse before rounding a value just outside the range back into it.
                     let opacity = if (0.0..=1.0).contains(value) {
@@ -173,9 +205,20 @@ where
                     } else {
                         f32::NAN
                     };
-                    PendingHostCommand::SetWindowOpacity(opacity.to_bits())
+                    SetWindowOpacity(opacity.to_bits())
                 }
-                _ => continue,
+                (name, args) => {
+                    let command = match name {
+                        "scrollIntoView" => {
+                            // Revealing a row can move its window without a scene edit.
+                            self.view.forget_frames();
+                            reveal(session, args)
+                        }
+                        _ => element_command(name, args),
+                    };
+                    let Some(command) = command else { continue };
+                    command
+                }
             };
             self.window.pending_host_commands.push(command);
         }
@@ -195,50 +238,22 @@ where
                 let PendingHostCommand::Reveal(RevealTarget::Element(id), _) = command else {
                     continue;
                 };
-                let targets = targets.get_or_insert_with(|| self.command_targets(None));
-                if let (Some(session), Some(&(_, slot))) = (self.session.as_mut(), targets.get(id))
-                {
+                let targets = targets.get_or_insert_with(|| {
+                    let mut map = alloc::collections::BTreeMap::new();
+                    if let Some(session) = self.session.as_ref() {
+                        for (id, _, slot) in
+                            self.command_targets(&session.reader(), &self.view.numbers)
+                        {
+                            map.entry(id).or_insert(slot);
+                        }
+                    }
+                    map
+                });
+                if let (Some(session), Some(&slot)) = (self.session.as_mut(), targets.get(id)) {
                     session.reveal_list_ancestors(slot, pixel);
                 }
             }
         }
-    }
-
-    fn command_targets(
-        &self,
-        mut ambiguous: Option<&mut alloc::collections::BTreeSet<String>>,
-    ) -> alloc::collections::BTreeMap<String, (u32, exact_core::SlotId)> {
-        let numbers = &self.view.numbers;
-        let mut map = alloc::collections::BTreeMap::new();
-        if let Some(session) = self.session.as_ref() {
-            let reader = session.reader();
-            let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-            while let Some(slot) = stack.pop() {
-                if let Some(row) = reader.get(slot) {
-                    if let Ok(Some(id)) = row
-                        .properties
-                        .owned(exact_core::scene_delta::StringProperty::Id)
-                    {
-                        if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
-                            if let Some(duplicates) =
-                                ambiguous.as_deref_mut().filter(|_| map.contains_key(&id))
-                            {
-                                duplicates.insert(id);
-                            } else {
-                                map.entry(id).or_insert((node, slot));
-                            }
-                        }
-                    }
-                }
-                let order = reader.child_order(slot);
-                for i in (0..order.len()).rev() {
-                    if let Some(child) = order.get(i) {
-                        stack.push(child);
-                    }
-                }
-            }
-        }
-        map
     }
 
     // Read only the target and its scroll ancestors, from the same scene as the command.
@@ -263,10 +278,23 @@ where
                 if let Some(node) = self.view.numbers.held(slot).or_else(|| reader.number(slot)) {
                     self.window
                         .resolved_host_commands
-                        .push(HostCommand::RevealInsets(node, edges));
+                        .push(RevealInsets(node, edges));
                 }
             }
         }
+    }
+
+    pub(super) fn command_targets<'a>(
+        &self,
+        reader: &'a ReaderProjection,
+        numbers: &'a NodeNumbers,
+    ) -> impl Iterator<Item = (String, u32, SlotId)> + 'a {
+        self.mounted_slots(reader).filter_map(move |slot| {
+            let row = reader.get(slot)?;
+            let id = row.properties.owned(StringProperty::Id).ok()??;
+            let node = numbers.held(slot).or_else(|| reader.number(slot))?;
+            Some((id, node, slot))
+        })
     }
 
     /// Resolve pending host commands (`focus("id")` against post-projection `id -> node` map)
@@ -282,48 +310,40 @@ where
         }
         let pictures = pending
             .iter()
-            .any(|c| matches!(c, PendingHostCommand::Share(Some(r)) if !r.pictures.is_empty()));
+            .any(|c| matches!(c, Share(Some(r)) if !r.pictures.is_empty()));
         let mut ambiguous = alloc::collections::BTreeSet::new();
         let needs_ids = pictures
             || pending.iter().any(|c| {
                 matches!(
                     c,
-                    PendingHostCommand::Focus(_)
-                        | PendingHostCommand::SelectText(_)
-                        | PendingHostCommand::ScrollBy(..)
-                        | PendingHostCommand::Reveal(RevealTarget::Element(_), _)
+                    Focus(_)
+                        | SelectText(_)
+                        | ReplaceText(..)
+                        | ScrollBy(..)
+                        | Reveal(RevealTarget::Element(_), _)
                 )
             });
-        let by_id = if needs_ids {
-            self.command_targets(pictures.then_some(&mut ambiguous))
-        } else {
-            alloc::collections::BTreeMap::new()
-        };
+        let mut by_id = alloc::collections::BTreeMap::new();
+        if let Some(session) = self.session.as_ref().filter(|_| needs_ids) {
+            for (id, node, slot) in self.command_targets(&session.reader(), &self.view.numbers) {
+                if pictures && by_id.contains_key(&id) {
+                    ambiguous.insert(id);
+                } else {
+                    by_id.entry(id).or_insert((node, slot));
+                }
+            }
+        }
+        let node = |id: &str| by_id.get(id).map(|&(node, _)| node);
         for cmd in pending {
             let command = match cmd {
-                PendingHostCommand::SetScheme(s) => HostCommand::SetScheme(s),
-                PendingHostCommand::Focus(id) => {
-                    let Some(&(node, _)) = by_id.get(&id) else {
-                        continue;
-                    };
-                    HostCommand::Focus(node)
-                }
-                PendingHostCommand::SelectText(id) => {
-                    let Some(&(node, _)) = by_id.get(&id) else {
-                        continue;
-                    };
-                    HostCommand::SelectText(node)
-                }
-                PendingHostCommand::ScrollBy(id, delta) => {
-                    let Some(&(node, _)) = by_id.get(&id) else {
-                        continue;
-                    };
-                    HostCommand::ScrollBy(node, delta)
-                }
-                PendingHostCommand::RevealInsets(..) => {
+                Focus(id) => node(&id).map(Focus),
+                SelectText(id) => node(&id).map(SelectText),
+                ReplaceText(id, edit) => node(&id).map(|n| ReplaceText(n, edit)),
+                ScrollBy(id, delta) => node(&id).map(|n| ScrollBy(n, delta)),
+                RevealInsets(..) => {
                     unreachable!("insets resolve after projection")
                 }
-                PendingHostCommand::Reveal(target, position) => {
+                Reveal(target, position) => {
                     let node = match target {
                         RevealTarget::Element(id) => by_id.get(&id).copied(),
                         RevealTarget::Row(slot) => self.session.as_ref().and_then(|s| {
@@ -341,9 +361,9 @@ where
                     if matches!(position, RevealPosition::Align { .. }) {
                         self.reveal_insets(slot);
                     }
-                    HostCommand::Reveal(node, position)
+                    Some(Reveal(node, position))
                 }
-                PendingHostCommand::Share(request) => HostCommand::Share(request.and_then(|r| {
+                Share(request) => Some(Share(request.and_then(|r| {
                     let pictures = r
                         .pictures
                         .iter()
@@ -361,15 +381,16 @@ where
                         url: r.url,
                         pictures,
                     }))
-                })),
-                PendingHostCommand::OpenUrl(url) => HostCommand::OpenUrl(url),
-                PendingHostCommand::Blur => HostCommand::Blur,
-                PendingHostCommand::FocusWindow => HostCommand::FocusWindow,
-                PendingHostCommand::HideWindow => HostCommand::HideWindow,
-                PendingHostCommand::SetWindowOpacity(bits) => HostCommand::SetWindowOpacity(bits),
-                PendingHostCommand::ExitFullscreen => HostCommand::ExitFullscreen,
+                }))),
+                OpenUrl(url) => Some(OpenUrl(url)),
+                SetScheme(s) => Some(SetScheme(s)),
+                Blur => Some(Blur),
+                FocusWindow => Some(FocusWindow),
+                HideWindow => Some(HideWindow),
+                SetWindowOpacity(bits) => Some(SetWindowOpacity(bits)),
+                ExitFullscreen => Some(ExitFullscreen),
             };
-            self.window.resolved_host_commands.push(command);
+            self.window.resolved_host_commands.extend(command);
         }
     }
 }

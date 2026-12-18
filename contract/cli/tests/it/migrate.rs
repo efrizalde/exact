@@ -419,6 +419,31 @@ fn scoped_properties_keep_source_trivia_and_unrelated_design_reads() {
 }
 
 #[test]
+fn captured_safe_area_suggests_padding_on_the_declaring_box() {
+    let source = r#"component App
+  view
+    column -exact-safe-area="left right bottom" --diary-right="var(--exact-safe-area-inset-right)"
+      text "Today" padding-right="var(--diary-right)"
+"#;
+    let error = contract::migrate_source(source).unwrap_err().remove(0);
+    assert_eq!(error.id, "migrate-scoped-property");
+    assert_eq!((error.span.line, error.span.col), (3, 49));
+    let padding = r#"padding-right="var(--exact-safe-area-inset-right)""#;
+    assert!(
+        error
+            .message
+            .contains(&format!("`{padding}` on the declaring box"))
+            && error.message.contains("env(safe-area-inset-right)")
+            && error.message.contains("`-exact-safe-area`"),
+        "{error:?}"
+    );
+    contract::compile(&format!(
+        "component App:\n  view:\n    column {padding}:\n      text \"Today\"\n"
+    ))
+    .unwrap();
+}
+
+#[test]
 fn migration_refuses_properties_whose_value_or_read_would_move() {
     let app = App::new("refuse-scoped-css");
     for (decl, reader, why) in [
@@ -439,9 +464,14 @@ fn migration_refuses_properties_whose_value_or_read_would_move() {
             "cascade keyword",
         ),
         (
-            "--ink=\"var(--exact-safe-area-inset-top)\"",
+            "--ink=\"var(--exact-safe-area-inset-top, 0px)\"",
             "text \"hi\"",
-            "declaring box",
+            r#"padding-top="var(--exact-safe-area-inset-top)""#,
+        ),
+        (
+            "--ink=\"var(--exact-safe-area-inset-middle)\"",
+            "text \"hi\"",
+            "resolve --exact-safe-area-inset-middle",
         ),
         ("--ink=\"red\"", "Child()", "component or slot"),
         ("--ink=\"red\"", "outlet", "routed component"),

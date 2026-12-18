@@ -97,11 +97,11 @@ private func checkDrawing() {
   let glyph = MacGlyphTextView(frame: frame)
   let wire = glyphWire(host.font)
   for v in [a, b, live, glyph] { host.addSubview(v) }
-  func configure(_ v: SceneVectorView, _ color: UInt32) {
+  func configure(_ v: SceneVectorView, _ color: UInt32?, dark: UInt32 = 0xfedc_baff) {
     v.configure(
       site: v === b ? 2 : 1, store: store, currentLight: 0, currentDark: 0,
       hasCurrent: v !== live, label: "Circle"
-    ) { _, _ in (color, 0xfedc_baff) }
+    ) { _, _ in color.map { ($0, dark) } }
   }
   func apply(_ v: MacGlyphTextView) {
     v.apply(wire: wire, lightInk: 0x1122_33ff, darkInk: 0xeeee_eeff, hasInk: true, host: host)
@@ -123,6 +123,13 @@ private func checkDrawing() {
       configure(live, 0xabcd_efff)
       precondition(pixels(live, scale: scale) == pixels(b, scale: scale))
       precondition((shared === image(b)) == (name == .darkAqua))
+      configure(live, 0, dark: 0)
+      let clear = pixels(live, scale: scale)
+      configure(live, nil)
+      let shape = live.layer!.sublayers!.first!.sublayers!.first as! CAShapeLayer
+      precondition(
+        shape.fillColor == macLabelInk(host.appearance!), "an inherited row uses label ink")
+      precondition(pixels(live, scale: scale) != clear, "transparent paint stays clear")
       apply(glyph)
       let text = pixels(glyph, scale: scale)
       glyph.displayIfNeeded()

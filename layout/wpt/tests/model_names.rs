@@ -74,7 +74,7 @@ pub fn heading(name: &str) -> Option<(f32, f32)> {
 /// The style adapter's declarations, written as the browser parses them.
 /// Every element states every property the converter models, so no user-agent
 /// default or author sheet supplies a value the converter did not use.
-pub fn browser_css(css: &str, inherits_size: bool) -> String {
+pub fn browser_css(css: &str, inherits_size: bool, display: Display) -> String {
     let mut out = String::new();
     for declaration in css.split(';').filter(|d| !d.is_empty()) {
         let (name, value) = declaration.split_once(':').expect("adapter declaration");
@@ -89,6 +89,7 @@ pub fn browser_css(css: &str, inherits_size: bool) -> String {
             continue;
         }
         let value = match (name.as_str(), value) {
+            ("display", _) => display_name(display).to_owned(),
             ("font-size", _) if inherits_size => "inherit".into(),
             ("font-size", size) => format!("{size}px"),
             ("max-width" | "max-height", "auto") => "none".into(),

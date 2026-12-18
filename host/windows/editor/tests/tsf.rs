@@ -153,6 +153,38 @@ fn seeded_value_replacement_preserves_a_refused_selection() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn seeded_same_value_separates_backspaces() -> Result<()> {
+    let mut doc = field().projection("a🦊bc").unwrap();
+    doc.select(3..3).unwrap();
+    let store = Store::new(HWND::default(), doc);
+    store.enable_history();
+    let b = store.track(Some(3..4))?;
+    store.delete(false)?;
+    assert_eq!(store.value()?, "abc");
+    assert_eq!(store.selection(), 1..1);
+    store.set_value("abc")?;
+    assert_eq!(store.selection(), 3..3);
+    assert_eq!(store.take_edits().len(), 1);
+
+    store.delete(false)?;
+    assert_eq!(store.value()?, "ab");
+    assert!(store.undo()?);
+    assert_eq!(b.range(), 1..2);
+    assert_eq!(store.value()?, "abc");
+    assert_eq!(store.selection(), 3..3);
+    assert!(store.undo()?);
+    assert_eq!(b.range(), 3..4);
+    assert_eq!(store.value()?, "a🦊bc");
+    assert_eq!(store.selection(), 3..3);
+    assert!(store.redo()?);
+    assert_eq!(store.selection(), 1..1);
+    assert!(store.redo()?);
+    assert_eq!(store.value()?, "ab");
+    assert_eq!(store.selection(), 2..2);
+    Ok(())
+}
+
 fn check(cond: bool) -> Result<()> {
     if !cond {
         return Err(E_UNEXPECTED.into());
@@ -1046,6 +1078,48 @@ fn windows_text_services_edit_and_read_the_same_store() -> Result<()> {
         }
         DestroyWindow(hwnd)?;
         CoUninitialize();
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_text_search_checks_each_start_once_in_bounded_blocks() -> Result<()> {
+    let text = "e\u{301}🦊ab\n".repeat(8192);
+    let units: Vec<_> = text.encode_utf16().collect();
+    let store = Store::multiline(HWND::default(), field().projection(&text).unwrap());
+    let at = 4..units.len() - 1;
+    assert!(store
+        .span_find(at.clone(), 0, false, |_| unreachable!())
+        .is_err());
+    for width in [1, 7, 4096, 5000, at.len(), at.len() + 1] {
+        for backward in [false, true] {
+            let mut left = at.start..(at.end + 1 - width);
+            let found = store.span_find(at.clone(), width, backward, |block| {
+                let count = block.len() + 1 - width;
+                assert!((1..=4096.max(width)).contains(&count));
+                let start = if backward {
+                    left.end -= count;
+                    left.end
+                } else {
+                    left.start += count;
+                    left.start - count
+                };
+                assert_eq!(block, &units[start..start + block.len()]);
+                None
+            })?;
+            assert_eq!(found, None);
+            assert_eq!(left.start, left.end);
+        }
+    }
+    for backward in [false, true] {
+        let mut calls = 0;
+        let found = store.span_find(at.clone(), 3, backward, |block| {
+            calls += 1;
+            Some(if backward { block.len() - 3 } else { 0 })
+        })?;
+        let start = if backward { at.end - 3 } else { at.start };
+        assert_eq!(found, Some(start..start + 3));
+        assert_eq!(calls, 1);
     }
     Ok(())
 }

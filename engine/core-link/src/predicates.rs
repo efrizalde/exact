@@ -1,6 +1,7 @@
 //! Plan-level capability predicates shared across build tools and `exact-core-link` (`P9`).
 
-use exact_plan::{BindingsRow, Plan, Value};
+use exact_kernel_style::StyleId;
+use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, Value};
 
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
 pub fn plan_uses_images(p: &Plan) -> bool {
@@ -16,8 +17,7 @@ pub fn plan_uses_images(p: &Plan) -> bool {
 /// Conservative for dynamic roles/sources and repeated `for`-generated tab templates so a
 /// build never omits `TabBarHost.swift` when the engine projects `Table::TabBar`.
 pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
-    use exact_kernel_style::generated::{NodeType, PropId, StyleId};
-    use exact_plan::BindingKind;
+    use exact_kernel_style::generated::{NodeType, PropId};
     if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
         return false;
     }
@@ -92,30 +92,39 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
     })
 }
 
+fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
+    p.code(b.expr) == [Opcode::None as u8, Opcode::Return as u8]
+}
+
+pub(crate) fn active_text(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty()
+        && !t.eq_ignore_ascii_case("none")
+        && !t.eq_ignore_ascii_case("unset")
+        && !t.eq_ignore_ascii_case("initial")
+}
+
+pub(crate) const TRANSLATIONS: &[StyleId] = &[
+    StyleId::Translate,
+    StyleId::TranslatePercent,
+    StyleId::TranslateZ,
+];
+
+pub(crate) fn has_style_value(p: &Plan, b: &BindingsRow, styles: &[StyleId]) -> bool {
+    b.kind == BindingKind::Style
+        && styles.iter().any(|&id| b.id == id as u16)
+        && !literal_none(p, b)
+}
+
 /// Whether `p` declares any active `backgroundMaterial`, `glassGroup`, `glassInteractive`,
 /// `-exact-glass-tint`, or `buttonStyle` binding (`LLP 1053.000`, `LLP 1069.011`).
 pub fn plan_uses_material(p: &Plan) -> bool {
-    use exact_kernel_style::generated::{PropId, StyleId};
-    use exact_plan::BindingKind;
+    use exact_kernel_style::generated::PropId;
     let is_active_material = |name: &str| exact_kernel_style::generated::material(name).is_some();
     let is_active_button_style =
         |name: &str| exact_kernel_style::generated::button_style(name).is_some();
-    let is_active_glass_tint = |text: &str| {
-        let t = text.trim();
-        !t.is_empty()
-            && !t.eq_ignore_ascii_case("none")
-            && !t.eq_ignore_ascii_case("unset")
-            && !t.eq_ignore_ascii_case("initial")
-    };
-    let is_literal_none = |b: &exact_plan::BindingsRow| {
-        p.code(b.expr)
-            == [
-                exact_plan::Opcode::None as u8,
-                exact_plan::Opcode::Return as u8,
-            ]
-    };
     let word_binding_active = |b: &exact_plan::BindingsRow, pred: fn(&str) -> bool| -> bool {
-        if is_literal_none(b) {
+        if literal_none(p, b) {
             return false;
         }
         if let Some(val) = exact_core_plan::literal_value(p, b) {
@@ -129,7 +138,7 @@ pub fn plan_uses_material(p: &Plan) -> bool {
         BindingKind::Prop => match PropId::from_wire(b.id) {
             Some(PropId::BackgroundMaterial) => word_binding_active(&b, is_active_material),
             Some(PropId::GlassGroup) => {
-                if is_literal_none(&b) {
+                if literal_none(p, &b) {
                     false
                 } else {
                     match exact_core_plan::literal_value(p, &b) {
@@ -140,7 +149,7 @@ pub fn plan_uses_material(p: &Plan) -> bool {
                 }
             }
             Some(PropId::GlassInteractive) => {
-                if is_literal_none(&b) {
+                if literal_none(p, &b) {
                     false
                 } else {
                     match exact_core_plan::literal_value(p, &b) {
@@ -155,8 +164,7 @@ pub fn plan_uses_material(p: &Plan) -> bool {
         },
         BindingKind::Style => {
             b.id == StyleId::ControlSize as u16
-                || b.id == StyleId::GlassTint as u16
-                    && word_binding_active(&b, is_active_glass_tint)
+                || b.id == StyleId::GlassTint as u16 && word_binding_active(&b, active_text)
         }
     })
 }
@@ -168,9 +176,13 @@ pub fn plan_uses_element_scroll(p: &Plan) -> bool {
     })
 }
 
+fn field_command(name: &str, _: u64) -> bool {
+    matches!(name, "focus" | "blur" | "selectText" | "setRangeText")
+}
+
 /// UIKit can install field commands independently of app appearance.
 pub fn plan_uses_field_commands(p: &Plan) -> bool {
-    exact_core_plan::any_command(p, |name, _| matches!(name, "focus" | "blur"))
+    exact_core_plan::any_command(p, field_command)
 }
 
 fn window_command(name: &str, argc: u64) -> bool {
@@ -185,7 +197,7 @@ pub fn plan_uses_window_commands(p: &Plan) -> bool {
 /// Host commands share one ordered drain (LLP 1258.001 D3).
 pub fn plan_uses_host_commands(p: &Plan) -> bool {
     exact_core_plan::any_command(p, |name, argc| {
-        matches!(name, "setScheme" | "focus" | "blur" | "selectText") || window_command(name, argc)
+        name == "setScheme" || field_command(name, argc) || window_command(name, argc)
     })
 }
 
@@ -276,8 +288,6 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
     use exact_core::style_ir::StyleValue;
     use exact_core_plan::paint::{PaintField, PaintValue};
     use exact_core_plan::Declaration;
-    use exact_kernel_style::StyleId;
-    use exact_plan::BindingKind;
 
     if plan_uses_accent_color(p) {
         return true;
@@ -615,7 +625,6 @@ pub fn plan_uses_hrefs(p: &Plan) -> bool {
 /// The only member of a constant gesture dataset. Conditional values and
 /// additional properties require a host that can rebind the whole program.
 pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&'a str> {
-    use exact_plan::Opcode;
     let mut ops = exact_plan::bytecode::instructions(p.read_code(p.code(b.expr)).0);
     let key = ops.next()?.ok()?;
     let value = ops.next()?.ok()?;
@@ -639,15 +648,7 @@ pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&
 ///
 /// Mirrors `core-engine` `publication.rs`: gesture-owned nodes do not project into `Table::Transform`.
 pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
-    use exact_kernel_style::StyleId;
-    let tx = StyleId::Translate as u16;
-    let tx_pct = StyleId::TranslatePercent as u16;
-    let tx_z = StyleId::TranslateZ as u16;
     let dataset = exact_kernel_style::generated::PropId::Dataset as u16;
-    let none_code = [
-        exact_plan::Opcode::None as u8,
-        exact_plan::Opcode::Return as u8,
-    ];
     p.nodes.iter().any(|node| {
         let has_gesture = node
             .bindings
@@ -661,28 +662,9 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
         }
         node.bindings.iter().any(|bid| {
             let b = p.binding(bid);
-            if b.kind != exact_plan::BindingKind::Style
-                || (b.id != tx && b.id != tx_pct && b.id != tx_z)
-            {
-                return false;
-            }
-            if p.code(b.expr) == none_code {
-                return false;
-            }
-            if let Some(val) = exact_core_plan::literal_value(p, &b) {
-                if matches!(val, exact_plan::Value::Option(None)) {
-                    return false;
-                }
-                if let Some(text) = val.as_str() {
-                    let t = text.trim();
-                    return !t.is_empty()
-                        && !t.eq_ignore_ascii_case("none")
-                        && !t.eq_ignore_ascii_case("unset")
-                        && !t.eq_ignore_ascii_case("initial");
-                }
-                return true;
-            }
-            true
+            // Standalone translations also accept numeric literals.
+            has_style_value(p, &b, TRANSLATIONS)
+                && crate::literal_value(p, &b).is_none_or(|v| v.as_str().is_none_or(active_text))
         })
     })
 }
@@ -698,7 +680,7 @@ pub fn plan_uses_android_transforms(plan: &Plan) -> bool {
 
 /// Whether `p` declares any active `-exact-scroll-edge-effect` binding (`LLP 1172.002` E7, `P9` opt-in).
 pub fn plan_uses_scroll_edge(p: &Plan) -> bool {
-    use exact_kernel_style::generated::{SafeAreaEdges, ScrollEdgeEffect, StyleId};
+    use exact_kernel_style::generated::{SafeAreaEdges, ScrollEdgeEffect};
     p.bindings.iter().any(|b| {
         let hidden = b.id == StyleId::ScrollEdgeEffectHidden as u16;
         if b.kind != exact_plan::BindingKind::Style

@@ -19,7 +19,17 @@ The source snapshot for this inventory is exact2
 `3ff4608c9ec9538a639d0df5b39ff49fbf5367ad`. Native hosts switched to content
 roots in `1131a8318a`. The safe-area smoke suite arrived in `89fa14b886`.
 The design reference is LLP 1123 at `c7d8e9962a28d2ca92757d7063f445793e6cd57b`
-in its design repository. The local LLP 1123 is a stub. The [commit index](20261212-duo-commit-index.md) lists the focused checks and the remaining work. Full screen comparisons are pending.
+in its design repository. The local LLP 1123 is a stub. The
+[commit index](closed/20261212-duo-commit-index.md) lists the focused checks
+and the remaining work. Full screen comparisons are pending.
+
+## Coverage in the shipping app
+
+At `8a1732bd2c`, Duo Lab declares seven tabs. Of the 40 screen URLs below,
+only `/safe-areas/scroll-policies` is in its route table. On the closed
+iOS 27.1 Duo simulator, opening `/safe-areas/status-bar` keeps that URL
+but shows “Page not found”. The two Contract driver checks pass with
+those routes missing. The adapted C3 test below uses a separate app.
 
 ## Measurements on 2026-12-12
 
@@ -162,6 +172,28 @@ widths were 653 and 669. Every sampled edge differed by less than 0.01
 point. These comparisons use settled positions between posture changes.
 They cover the adapted route, leaving the full lab's native chain readouts
 and physical device checks open.
+
+## Scroll Policies on 2026-12-18 (C40)
+
+Run `cargo test -p exact-apple-tool --test navigation_phase duo_scroll -- --include-ignored`.
+The release app opens `/safe-areas/scroll-policies`. Check the initial
+verdict, select Never, then add 20 points per edge. Switch between fixed
+and automatic indicators and try all four content adjustment modes.
+Remove the margin. At each of the 11 stops, compare the mounted list
+with the controller’s safe area layout guide to within half a point.
+
+| Simulator, keyboard hidden | List size | Adjusted top and bottom | With 20 points added |
+|---|---|---|---|
+| iPhone 17 Pro, iOS 26.5 | 402 × 874 | 168 and 83 | 188 and 103 |
+| iPhone 18 Pro, iOS 27.0 | 402 × 874 | 168 and 83 | 188 and 103 |
+| Closed Duo, iOS 27.1 | 466 × 678 | 82 and 34 | 102 and 54 |
+
+The vertical offset stayed at the negative adjusted top. The explicit
+vertical indicator insets stayed zero. All three restored the initial
+pair. On the iPhone 17 Pro, forcing automatic indicators in the app
+left the verdict at “as expected”. The native comparison rejected the
+first toggle. The open display, folds and paired reference runs remain
+pending.
 
 ## S3 acceptance case
 

@@ -58,6 +58,8 @@ pub(super) struct Control {
     pub name: String,
     pub meta: exact_core_engine::TerminalNodeMeta,
     pub menu: Option<Box<layers::Command>>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub link: Option<std::sync::Arc<origin::links::Link>>,
     pub handle: Option<Box<height::Handle>>,
     pub role: Role,
     pub state: u32,
@@ -112,6 +114,8 @@ pub(super) enum Background {
 
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(feature = "origin")]
+    pub refusal: Option<Box<origin::startup::Prompt>>,
     #[cfg(feature = "signed-live")]
     pub step: Step,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -217,6 +221,8 @@ fn project<const MOTION: bool>(
     let active = visits.active;
     let scene = host.view.snapshot;
     let companion = host.view.companion;
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    let addresses = std::cell::OnceCell::new();
     for meta in companion.nodes.values() {
         if let Some(data) = &meta.dataset {
             api::check_dataset_for::<MOTION>(data, meta.has_gesture)?;
@@ -609,6 +615,17 @@ fn project<const MOTION: bool>(
         // A draggable link can lift even without a router.
         #[cfg(feature = "transfers")]
         let routed = routed || transfer.as_ref().is_some_and(|s| s.source.is_some());
+        #[cfg(all(feature = "commands", feature = "origin"))]
+        let link = host
+            .collection_modal
+            .and_then(|_| origin::links::Link::read(&meta, scene.header.revision));
+        #[cfg(all(feature = "commands", feature = "origin"))]
+        let resolved = resolved
+            && link
+                .as_ref()
+                .is_none_or(|l| l.enabled(host.engine.plan(), &addresses));
+        #[cfg(all(feature = "commands", feature = "origin"))]
+        let routed = routed || link.is_some();
         controls.push(Control {
             palette,
             #[cfg(all(feature = "providers", not(exact_native)))]
@@ -623,6 +640,8 @@ fn project<const MOTION: bool>(
                 None
             },
             menu,
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            link,
             #[cfg(feature = "commands")]
             picker,
             #[cfg(feature = "commands")]
@@ -879,7 +898,6 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     hold = None;
                     live = LiveRegions::default();
                     let blank = Frame {
-                        background: Some(Background::Pixels(vec![255; 4])),
                         size: (1, 1),
                         screen: account::Screen::Waiting,
                         ..Default::default()
@@ -952,6 +970,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 surface.nav.visit,
                 surface.nav.panels.clone(),
                 surface.view.companion.open_modals.last().cloned(),
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                surface.collection_modal,
             );
             if previous.as_ref() != Some(&scope) {
                 let new_page = previous
@@ -1073,6 +1093,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 *serial = receipt.id;
                 receipt.hold = hold.take();
                 let frame = Frame {
+                    #[cfg(feature = "origin")]
+                    refusal: None,
                     #[cfg(feature = "signed-live")]
                     step,
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -1370,36 +1392,17 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     if matches!(shown(*t), Some(Kind::Button | Kind::Pressable))
                         && layers::Command::read(&surface, t.node).as_ref() == Some(binding) => {}
                 Action::Back(v) if active == *v => {}
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                Action::Link(t, _)
+                    if surface.collection_modal.is_some()
+                        && matches!(shown(*t), Some(Kind::Button | Kind::Pressable)) =>
+                {
+                    host.input(action)?;
+                    activated = true;
+                    continue;
+                }
                 Action::Press(t) if matches!(shown(*t), Some(Kind::Button | Kind::Pressable)) => {
-                    let meta = surface.view.companion.nodes.get(&t.node);
-                    if meta.is_some_and(|m| m.popover.is_some()) {
-                        continue;
-                    }
-                    let link = meta
-                        .filter(|meta| !meta.has_press)
-                        .and_then(|meta| meta.href.as_deref())
-                        .filter(|url| api::web_link(url));
-                    if let Some(url) = link {
-                        #[cfg(feature = "reader-trial")]
-                        if host.provider().documents().is_some() {
-                            continue;
-                        }
-                        #[cfg(feature = "showcase")]
-                        if host.provider().regions().is_some() {
-                            continue;
-                        }
-                        let url = url.to_owned();
-                        glib::idle_add_once(move || {
-                            gtk4::UriLauncher::new(&url).launch(
-                                None::<&Window>,
-                                None::<&gtk4::gio::Cancellable>,
-                                |result| {
-                                    if let Err(error) = result {
-                                        eprintln!("Could not open link: {error}");
-                                    }
-                                },
-                            );
-                        });
+                    if input::intercept_press(&surface, *t, host) {
                         continue;
                     }
                 }
