@@ -3,7 +3,12 @@
 use super::*;
 
 impl swift_hooks::SwiftHooks {
-    pub(super) fn emit_scroll_positions(&self, out: &mut String) {
+    pub(super) fn emit_scroll_links(&self, out: &mut String) {
+        out.push_str(if self.typography {
+            "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self || type == PlainTypographyLabel.self }\n"
+        } else {
+            "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self }\n"
+        });
         if self.scroll && self.native_hints {
             out.push_str(include_str!("../../../swift/ScrollPosition.swift"));
             out.push_str(

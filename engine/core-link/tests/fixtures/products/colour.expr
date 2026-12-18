@@ -63,7 +63,7 @@ exact_core_plan::Links {
     routes: None,
     regions: None,
     clips: None,
-    styles: Some(&exact_core_plan::StyleUnit { block: None, display_scope: None, borders: Some(exact_core_plan::read_border), named: None, parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {
+    styles: Some(&exact_core_plan::StyleUnit { block: None, display_scope: None, borders: Some(exact_core_plan::read_border), line_height: None, named: None, parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {
         43 if b.written == true && matches!(v, exact_plan::Value::Number(n) if n.to_bits() == 0) => Some(Set(Factor(0))),
         43 if b.written == true && matches!(v, exact_plan::Value::Number(n) if n.to_bits() == 4612811918334230528) => Some(Set(Factor(1075838976))),
         52 if b.written == true && matches!(v, exact_plan::Value::Number(n) if n.to_bits() == 4616189618054758400) => Some(Paint(exact_core_plan::paint::PaintOp::points(3, 1082130432))),

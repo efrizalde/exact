@@ -1,5 +1,7 @@
 use crate::dynamic;
-use exact_core_plan::{tabs, Links, SourceLinks, StyleColumn, FULL_THEME, IMAGES, SOURCES, TABS};
+use exact_core_plan::{
+    tabs, Links, SourceLinks, StyleColumn, FULL_THEME, IMAGES, IMAGE_ERRORS, SOURCES, TABS,
+};
 use exact_plan::Plan;
 
 pub(super) const DATA: SourceLinks = SOURCES
@@ -39,7 +41,7 @@ pub fn development(plan: &Plan, column: StyleColumn, accounts: bool) -> Links {
             base.data
         },
         theme: Some(dynamic_theme(FULL_THEME)),
-        property_mask: (base.property_mask & !TABS) | tabs(plan) | IMAGES,
+        property_mask: (base.property_mask & !TABS) | tabs(plan) | IMAGES | IMAGE_ERRORS,
         ..base
     }
 }

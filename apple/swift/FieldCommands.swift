@@ -4,6 +4,7 @@ extension SessionView {
   // Concrete overloads are linked only for the commands the plan uses.
   @inline(__always) private func applyEditorCommand<T>(_: T, _: UInt32) {}
   @inline(__always) private func applyWindowScheme<T>(_ argument: T) {}
+  @inline(__always) private func replaceTextCommand<T>(_ batch: T) -> Bool { false }
   @inline(__always) private func openURLCommand<T>(_ batch: T) {}
   @inline(__always) private func revealElement<T>(_ batch: T) {}
 
@@ -37,7 +38,9 @@ extension SessionView {
         applyEditorCommand(kind, argument)
       case 16...47, 56, Float.leastNormalMagnitude.bitPattern...:
         revealElement(commands[start...index])
-      case 48...52, 54, 55, 57, 58:
+      case 65:
+        if replaceTextCommand(commands[start...index]) { explicit = true }
+      case 48...52, 54, 55, 57, 58, 61...64:
         continue
       case 59:
         openURLCommand(commands[start...index])

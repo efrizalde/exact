@@ -316,61 +316,51 @@ pub fn expand_selective_sites(
 ) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
     let (called, called_errors) = calls::expand_file(file);
     let mut called = called.into_owned();
+    let (body_instances, body_errors) =
+        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, capture_callers);
     let records = record_constructors(&called);
-    let prop_tys: BTreeMap<String, Vec<(String, Option<TypeExpr>)>> = called
+    let declarations: BTreeMap<_, _> = file
         .components
         .iter()
         .skip(1)
         .filter(|c| compiled.contains(&c.name))
-        .map(|c| {
-            (
-                c.name.clone(),
-                c.props
-                    .iter()
-                    .map(|p| (p.name.clone(), p.ty.clone()))
-                    .collect(),
-            )
-        })
+        .map(|c| (c.name.as_str(), c))
         .collect();
-    let (body_instances, body_errors) = vnext::inline_non_compiled_body_uses(
-        &mut called,
-        compiled,
-        sites,
-        &prop_tys,
-        &records,
-        capture_callers,
-    );
+    for c in called.components.iter_mut().skip(1) {
+        if compiled.contains(&c.name) {
+            calls::hygiene(&mut c.actions, &records);
+            ascribe_use_args(&mut c.view, file, &declarations);
+        }
+    }
     let (mut expanded, mut errors) =
         expand_prepared(&called, capture_callers, false, Some(compiled), sites);
     expanded.body_instances = body_instances;
-    ascribe_use_args(&mut expanded.root.view, &prop_tys);
-    hygiene(&mut expanded, &called);
+    ascribe_use_args(&mut expanded.root.view, file, &declarations);
+    calls::hygiene(&mut expanded.root.actions, &records);
     let mut all = called_errors;
     all.extend(body_errors);
     all.append(&mut errors);
     (expanded, called.components, all)
 }
 
-fn ascribe_use_args(
-    nodes: &mut [Node],
-    prop_tys: &BTreeMap<String, Vec<(String, Option<TypeExpr>)>>,
-) {
+fn ascribe_use_args(nodes: &mut [Node], file: &File, declarations: &BTreeMap<&str, &Component>) {
     let mut stack: Vec<&mut Node> = nodes.iter_mut().collect();
     while let Some(node) = stack.pop() {
         if let Node::Use { name, args, .. } = node {
-            if let Some(props) = prop_tys.get(name) {
-                for arg in args.iter_mut() {
-                    if let Some(Some(ty)) =
-                        props.iter().find(|(p, _)| p == &arg.name).map(|(_, t)| t)
+            if let Some(c) = declarations.get(name.as_str()) {
+                use_node::fill_prop_defaults(file, c, args);
+                for arg in args {
+                    let prop = c.props.iter().find(|p| p.name == arg.name);
+                    let Some(ty) = prop.and_then(|p| p.ty.as_ref()) else {
+                        continue;
+                    };
+                    if !is_action(ty)
+                        && !matches!(arg.value, Expr::Typed(..))
+                        && (untyped_leaf(&arg.value) || ty.contains_enum())
                     {
-                        if !is_action(ty)
-                            && !matches!(arg.value, Expr::Typed(..))
-                            && (untyped_leaf(&arg.value) || ty.contains_enum())
-                        {
-                            let span = arg.value.span();
-                            let v = std::mem::replace(&mut arg.value, Expr::None(span));
-                            arg.value = Expr::Typed(Box::new(v), ty.clone(), span);
-                        }
+                        let span = arg.value.span();
+                        let v = std::mem::replace(&mut arg.value, Expr::None(span));
+                        arg.value = Expr::Typed(Box::new(v), ty.clone(), span);
                     }
                 }
             }
@@ -536,6 +526,8 @@ fn expand_prepared(
         arms: Vec::new(),
         gates: Vec::new(),
         binders: Vec::new(),
+        first_root: true,
+        declared_router: routes::declared_router(file).map(|r| r.slot.as_str()),
         tabs: false,
         next_tag: 1,
         region_instances: BTreeMap::new(),
@@ -667,6 +659,9 @@ struct Ctx<'a> {
     gates: Vec<Option<Expr>>,
     /// The names the enclosing view `match` arms bind.
     binders: Vec<String>,
+    /// The first emitted element or region consumes the app's root position.
+    first_root: bool,
+    declared_router: Option<&'a str>,
     /// Whether the current site lies between a navigation root and its
     /// routes, where a `tabpanel` is a tab built when first selected.
     tabs: bool,
@@ -740,6 +735,7 @@ struct Fill {
 impl Ctx<'_> {
     /// A fresh region tag.
     fn tag(&mut self) -> u32 {
+        self.first_root = false;
         let tag = self.next_tag;
         self.region_instances.insert(tag, self.instance);
         self.next_tag += 1;
@@ -873,12 +869,21 @@ fn inline_each(
     out: &mut Vec<Node>,
 ) -> Result<(), SyntaxError> {
     let tag = ctx.tag();
+    let list = subst_expr(list, subst);
+    let tabs = ctx.tabs;
+    if ctx
+        .declared_router
+        .is_some_and(|slot| routes::is_stack_list(&list, slot))
+    {
+        ctx.tabs = false;
+    }
     let body = ctx.in_arm(tag, 0, None, |ctx| inline_nodes(body, subst, ctx));
+    ctx.tabs = tabs;
     out.push(Node::Each {
         tag,
         var: var.to_string(),
         index: index.cloned(),
-        list: subst_expr(list, subst),
+        list,
         key: subst_expr(key, subst),
         body: body?,
         span,

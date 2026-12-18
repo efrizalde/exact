@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Web emitter
 
 See the [website guide](AUTHORING.md) to build an app with the installed `exact` tool. Run the examples below through Cargo when working on this checkout. [Web emitter internals](INTERNALS.md) records how the emitter is built and checked.
@@ -468,6 +470,12 @@ A read of `prefersReducedMotion: bool` follows the browser’s
 `(prefers-reduced-motion: reduce)` media query. Contract’s
 `when env.reducedMotion` reads the same preference. Changing it updates
 mounted consumers. A page with no read installs no preference listener.
+
+Declare `prefersContrast: string` to read the browser’s `prefers-contrast`
+media feature. It reports `"more"`, `"less"`, `"custom"` or `"no-preference"`
+and updates when the preference changes. The snapshot and browsers without
+support use `"no-preference"`. Under `"custom"`, Badge uses the system
+highlight and text colours for role tints and keeps literal fills.
 
 The baked posture and segment counts are `continuous`, 1 and 1. Browsers
 without posture or segment primitives report those same undivided viewport facts.

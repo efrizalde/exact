@@ -179,24 +179,30 @@ pub(super) fn inline_use(
     Ok(body)
 }
 
-#[cold]
-#[inline(never)]
-fn refuse_missing_props(c: &Component, args: &[Attr], span: crate::Span, ctx: &mut Ctx<'_>) {
-    let effective: Vec<Attr> = args
-        .iter()
-        .cloned()
-        .chain(c.props.iter().filter_map(|p| {
-            if args.iter().any(|a| a.name == p.name) {
-                return None;
-            }
-            ctx.file.prop_default(&c.name, &p.name).map(|def| Attr {
+pub(super) fn fill_prop_defaults(file: &File, c: &Component, args: &mut Vec<Attr>) {
+    if file.vnext().is_none_or(|v| v.prop_defaults.is_empty()) {
+        return;
+    }
+    for p in &c.props {
+        if args.iter().any(|a| a.name == p.name) {
+            continue;
+        }
+        if let Some(def) = file.prop_default(&c.name, &p.name) {
+            args.push(Attr {
                 name: p.name.clone(),
                 value: def.clone(),
                 span: p.span,
                 written: false,
-            })
-        }))
-        .collect();
+            });
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn refuse_missing_props(c: &Component, args: &[Attr], span: crate::Span, ctx: &mut Ctx<'_>) {
+    let mut effective = args.to_vec();
+    fill_prop_defaults(ctx.file, c, &mut effective);
     ctx.refuse(
         "syntax-missing-prop",
         c.missing_props_message(&effective),
@@ -723,15 +729,18 @@ fn prepare_use<'a>(
             } else {
                 subst_stmts(&a.body, &mut shared, &names)
             };
-            // Derives and sibling bodies are already expanded. Only a real
-            // read can introduce a hidden name, even when a parameter hides
-            // a prop or a function has the same name.
+            // Derives and sibling calls are expanded. Marking prop calls
+            // exposes their curried arguments to the same scan.
             let body = call_marked(body, &called);
+            let mut reads = BTreeSet::new();
+            if !captures.is_empty() {
+                derives::stmt_reads(&body, &mut reads);
+            }
             let mut params = Vec::new();
             let mut args = Vec::new();
             let mut bindings = Vec::new();
             for (p, value, _) in &captures {
-                if body.iter().any(|s| subst::stmt_occurs(s, &p.name)) {
+                if reads.contains(p.name.as_str()) {
                     params.push(p.clone());
                     args.push(value.clone());
                     bindings.push(p);
@@ -774,9 +783,10 @@ fn prepare_use<'a>(
         child_subst.insert(derive.name.clone(), expr);
     }
     if !owned.is_empty() {
-        (ctx.requests).extend(owned.values().map(|r| (r.clone(), (owner, instance))));
         let thens =
-            super::owned::lift(c, n, &owned, &child_subst, &value_names, *span, routed, ctx);
+            super::owned::lift(c, n, &owned, &child_subst, &value_names, *span, routed, ctx)?;
+        ctx.requests
+            .extend(owned.values().map(|r| (r.clone(), (owner, instance))));
         ctx.extra_actions
             .extend(thens.into_iter().map(|a| (a, instance)));
     }

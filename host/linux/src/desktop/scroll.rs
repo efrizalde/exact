@@ -381,19 +381,22 @@ impl Drop for Candidate {
     }
 }
 
+pub(super) fn input_context(field: &Widget) -> Option<gtk4::IMContext> {
+    field
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|c| c.downcast::<gtk4::EventControllerKey>().ok())
+        .find_map(|k| k.im_context())
+}
+
 impl Candidate {
     fn follow(field: &Widget) -> Option<Self> {
         if !field.has_focus() {
             return None;
         }
         let clock = field.frame_clock()?;
-        let context = field
-            .observe_controllers()
-            .iter::<glib::Object>()
-            .flatten()
-            .filter_map(|c| c.downcast::<gtk4::EventControllerKey>().ok())
-            .find_map(|k| k.im_context())?
-            .downgrade();
+        let context = input_context(field)?.downgrade();
         let weak = field.downgrade();
         let input = context.clone();
         let last = Cell::new(None);
@@ -587,8 +590,19 @@ fn stop_kinetic(port: &Viewport) {
 }
 
 pub(super) fn reveal(widget: &Widget, focus: bool) {
-    if focus {
-        widget.grab_focus();
+    // Asking an already focused entry for focus selects its entire value.
+    if focus
+        && !widget
+            .downcast_ref::<gtk4::Entry>()
+            .and_then(|entry| entry.delegate())
+            .is_some_and(|text| text.is_focus())
+    {
+        // A text area's scroll container can take focus from its editor.
+        if let Some(view) = native::editor(widget) {
+            view.grab_focus();
+        } else {
+            widget.grab_focus();
+        }
     }
     let mut child = widget.clone();
     let mut next = child.parent();

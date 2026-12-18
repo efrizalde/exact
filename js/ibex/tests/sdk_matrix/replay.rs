@@ -137,6 +137,7 @@ pub fn compile(
             ("@fixture/bell", bell),
         ],
     )
+    .map(|module| module.with_grants(exact_js_api::StatelessGrants::BOTH))
 }
 
 /// The hardened profile: intrinsics locked down, `eval` and `Function` refused, the clock at

@@ -496,7 +496,10 @@ component DuoLab:
                         border-radius=10
                         font-size=16
                         line-height="22px"
-      row role="tablist" testId="tab-bar" display=(current.name == "note" ? "none" : "flex") padding-left=(twoAcross ? "env(viewport-segment-left 1 0)" : "0px"):
+      row role="tablist" testId="tab-bar"
+        tab-bar-minimize=(current.name == "scroll-policies" ? "on-scroll-down" : "automatic")
+        display=(current.name == "note" ? "none" : "flex")
+        padding-left=(twoAcross ? "env(viewport-segment-left 1 0)" : "0px")
         button role="tab" aria-controls="panel-fold" aria-selected=(nav.tab == "fold") press=selectTab("fold") testId="tab-fold" flex=1:
           image "symbol:book"
           text "Fold"

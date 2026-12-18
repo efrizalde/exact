@@ -117,7 +117,7 @@ pub use swift_hooks::{
 pub mod resident;
 pub mod seed_patches;
 mod vectors;
-mod wakelock;
+pub mod wakelock;
 const SWIFT_OPTIMIZATION: &str = "-Osize";
 const SWIFT_FRAMEWORKS: &[&str] = &[
     "-framework",
@@ -848,6 +848,7 @@ fn build_at(
                 &mut registry,
             );
         }
+        own.emit_wall_clock(session_archive, worker_engine, &mut header, &mut registry);
         own.emit_image_sizes(
             images,
             selected_inputs,
@@ -991,6 +992,7 @@ fn build_at(
             sharing::Commands {
                 field_drain: field && field_commands,
                 select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
+                replace_text: (reloadable && captured) || sharing::uses_replace_text(&plan),
                 share,
                 reveal: owner.element_scroll,
                 open_url,
@@ -1326,6 +1328,7 @@ fn build_at(
             root().join("apple/swift/ApplierTake.swift"),
             root().join("apple/swift/ApplierApply.swift"),
             root().join("apple/swift/Snapshot.swift"),
+            root().join("apple/scene/SceneReads.swift"),
         ]);
         if transport {
             let carrier_prefix = if worker_engine {

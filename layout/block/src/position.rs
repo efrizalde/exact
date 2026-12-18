@@ -51,11 +51,7 @@ impl MeasuredBlockFrame {
             }
             let b = style.padding_edge_inset();
             let cl = style.absolute_clearance;
-            let physical = logical::final_physical_size(
-                style.writing,
-                self.metrics.used(0, self.width),
-                self.height,
-            );
+            let physical = self.border_box_size(style.writing);
             let cb = PositioningContainer {
                 padding_box: LayoutRect {
                     x: b.left + cl.left,
@@ -99,14 +95,15 @@ impl MeasuredBlockFrame {
 
     pub(super) fn publish(&mut self, ctx: &StepContext<'_>, budget: &mut Budget) -> FrameStep {
         if self.intrinsic() {
-            return FrameStep::Finish(FrameAnswer::Intrinsic(
-                self.metrics.inline_contribution_for(
-                    ctx.tree.style(ctx.node),
-                    &self.space,
-                    ctx.tree.calc_table(),
-                    self.intrinsics,
-                ),
-            ));
+            return match self.metrics.inline_contribution_for(
+                ctx.tree.style(ctx.node),
+                &self.space,
+                ctx.tree.calc_table(),
+                self.intrinsics,
+            ) {
+                Ok(sizes) => FrameStep::Finish(FrameAnswer::Intrinsic(sizes)),
+                Err(error) => error.into(),
+            };
         }
         // Insertion retains the shared list a chunk at a time. Account for
         // those references even when this turn skipped all child questions.
@@ -119,11 +116,7 @@ impl MeasuredBlockFrame {
             }
         }
         let style = ctx.tree.style(ctx.node);
-        let size = logical::final_physical_size(
-            style.writing,
-            self.metrics.used(0, self.width),
-            self.height,
-        );
+        let size = self.border_box_size(style.writing);
         let lines = if let Some(output) = &mut self.lines {
             let Some(id) = output.publish(ctx.arena, budget) else {
                 return FrameStep::Continue;

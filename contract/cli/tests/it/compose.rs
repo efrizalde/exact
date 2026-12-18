@@ -400,7 +400,7 @@ fn a_view_when_and_a_state_as_name_the_contract_form() {
         (error.id.as_str(), error.message.as_str()),
         (
             "syntax-view-keyword",
-            "a view chooses with `if`: write `if <condition>`, and `else if` for `else when`"
+            "a view chooses with `if`: write `if <condition>:`, and `elif` for `else when`"
         )
     );
     let state_as =

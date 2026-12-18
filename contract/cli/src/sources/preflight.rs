@@ -288,6 +288,20 @@ impl Loader<'_, '_> {
                 ),
             );
         }
+        if let (Some("ios"), Some(parts)) = (target, manifest.json["launch"].as_array()) {
+            for (index, part) in parts.iter().enumerate() {
+                let Some(name) = part.as_str() else { continue };
+                issues.named(
+                    "contract-module-target-unsupported",
+                    format!("/launch/{index}"),
+                    name,
+                    format!(
+                        "iOS cannot run the `{name}` launch module or read `moduleConfig.{name}`. \
+                         Remove `{name}` from `launch` in app.json for iOS."
+                    ),
+                );
+            }
+        }
         self.declaration_files.boundary = Some(self.app_root.to_path_buf());
         let app = app_root.join("app.contract");
         let watch = check_watch

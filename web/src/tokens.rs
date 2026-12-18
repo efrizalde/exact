@@ -16,7 +16,7 @@ pub(crate) fn retained(flat: bool) -> String {
     )
 }
 
-type StoredScripts = BTreeMap<String, ([String; 5], Option<bool>)>;
+type StoredScripts = BTreeMap<String, ([String; 5], Option<crate::tab_keys::Script>)>;
 
 #[derive(Clone)]
 pub(crate) enum EditScripts {
@@ -35,7 +35,12 @@ impl Default for EditScripts {
 }
 
 impl EditScripts {
-    pub fn route(&mut self, file: &str, parts: [&str; 5], tab_keys: Option<bool>) {
+    pub fn route(
+        &mut self,
+        file: &str,
+        parts: [&str; 5],
+        tab_keys: Option<crate::tab_keys::Script>,
+    ) {
         match self {
             Self::Store(scripts) => {
                 Arc::make_mut(scripts).insert(file.into(), (parts.map(str::to_owned), tab_keys));

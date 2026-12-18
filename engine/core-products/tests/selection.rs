@@ -13,6 +13,12 @@ use exact_scene::Snapshot;
 mod indexed;
 #[path = "support/line_clamp.rs"]
 mod line_clamp;
+#[path = "support/line_height.rs"]
+mod line_height;
+#[path = "support/live_font.rs"]
+mod live_font;
+#[path = "support/width.rs"]
+mod width;
 
 const VIEWPORT: Viewport = Viewport {
     width: 390.,
@@ -645,13 +651,7 @@ fn a_calculated_line_height_inherits_and_tracks_the_root_and_viewport() {
         report.missing
     );
 
-    struct Leading;
-    impl exact_scene::text::StyledPlatform for Leading {
-        fn measure(&self, request: &exact_scene::text::Measurement<'_>) -> Metrics {
-            let run = &request.runs[0];
-            Metrics::new(24., run.style.line_height.unwrap_or(0.), 9.)
-        }
-    }
+    use line_height::host;
     fn check(mut engine: impl EnvViewport) {
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
@@ -691,10 +691,6 @@ fn a_calculated_line_height_inherits_and_tracks_the_root_and_viewport() {
             assert_eq!(scene.item(bound).unwrap().node.height, expected);
         }
     }
-    let host = || HostInputs {
-        platform: Box::new(Leading),
-        ..measured()
-    };
     check(CoreEngine::new(&plan, 7, host()).unwrap());
     check(
         CoreEngine::<
@@ -1210,8 +1206,8 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     }
     pair!("columns", CARRIED, "prop.disabled");
     pair!("schedule", SCHEDULED, "send.schedule-unlinked");
-    pair!("state", STATEFUL, "evaluator.unlinked");
-    pair!("styles", STYLED, "style.unlinked");
+    pair!("state", STATEFUL, "evaluator.unlinked", "layout.text-root");
+    pair!("styles", STYLED, "style.unlinked", "layout.text-root");
     pair!("binding", BOUND_STYLE, "style-binding.computed");
     pair!("root-font", ROOT_FONT, "command.setRootFontSize");
     pair!("paint", MOUNTED_STYLE, "paint.unlinked");

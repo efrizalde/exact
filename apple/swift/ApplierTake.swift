@@ -205,7 +205,8 @@ extension SessionView {
     renewNearbyImagesHook(self)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
-    // It also waits for UIKit's bar chrome, which can still move after a pop's didShow.
+    // A push can receive data and field commands while its bar moves. Back waits for the
+    // outgoing bar items to disappear, which can happen after didShow.
     acknowledgement = CFRunLoopObserverCreateWithHandler(
       nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000
     ) { [weak self] observer, _ in
@@ -219,8 +220,8 @@ extension SessionView {
         if self.dialogues.moving { return }
       #endif
       #if NAVIGATION
+        if self.barsMoving(ignoringPushes: true) { return }
         let takePushLayout = self.isPushing(self.pendingPushOwner)
-        if !takePushLayout && self.barsMoving() { return }
         self.pendingPushOwner = nil
       #else
         let takePushLayout = false

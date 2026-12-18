@@ -39,6 +39,7 @@ pub struct Node {
     pub parent: u32,
     pub frame: [f32; 4],
     pub inert: bool,
+    pub autofocus: bool,
     pub reports_scroll_x: bool,
     pub requested_scroll: [Option<f32>; 2],
     pub ax_value: u32,
@@ -59,6 +60,7 @@ pub struct Node {
     pub test_id: String,
     pub placeholder: String,
     pub picker: Option<(u8, i32, i32)>,
+    pub field_insets: [f32; 4],
     pub field_hints: Option<exact_android::fields::DecodedFieldHints>,
 }
 
@@ -203,6 +205,7 @@ impl Mirror {
                 node.frame = [r.f32(), r.f32(), r.f32(), r.f32()];
                 let geometry = r.u8();
                 node.inert = geometry & 1 != 0;
+                node.autofocus = geometry & 16 != 0;
                 node.reports_scroll_x = geometry & 2 != 0;
                 node.requested_scroll = [4, 8].map(|bit| (geometry & bit != 0).then(|| r.f32()));
                 if node.flags & exact_android::FLAG_AX_VALUED != 0 {
@@ -256,11 +259,15 @@ impl Mirror {
                 node.placeholder = r.string();
                 let has_hints = r.u8();
                 node.picker = None;
+                node.field_insets = [0.; 4];
                 node.field_hints = match has_hints {
                     0 => None,
-                    1 => {
+                    1 | 3 => {
                         let packed = r.u32();
                         let color = r.u32();
+                        if has_hints == 3 {
+                            node.field_insets = std::array::from_fn(|_| r.f32());
+                        }
                         Some(exact_android::fields::unpack_traits(packed, color))
                     }
                     2 => {

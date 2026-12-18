@@ -3,6 +3,7 @@ import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {fixtureReady} from './support/browser.mjs';
 const root=resolve(import.meta.dir,'../..');
 let browser,server,temp,data,html,requests=0,sourcePage=true;
 function replaceOnce(source,from,to){
@@ -17,9 +18,11 @@ beforeAll(async()=>{
   data=JSON.parse(readFileSync(out,'utf8'));
   expect(data.accepted_kinds).toBe(12);
   expect(data.awaited_kinds).toEqual(['navigate','submit']);
+  const pages = new Map([['/toggle', data.toggle_html], ['/wheel', data.wheel_html]]);
   server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
-    if(new URL(req.url).pathname==='/wheel')return new Response(data.wheel_html,{headers:{'content-type':'text/html'}});
-    if(new URL(req.url).pathname==='/rows'){requests++;return Response.json([]);}
+    const {pathname} = new URL(req.url);
+    if (pages.has(pathname)) return new Response(pages.get(pathname), {headers:{'content-type':'text/html'}});
+    if(pathname==='/rows'){requests++;return Response.json([]);}
     return new Response(sourcePage?(expect(html).toContain('https://events.example'),html.replaceAll('https://events.example',server.url.origin)):html,{headers:{'content-type':'text/html'}});
   }});
   browser=await cdpBrowser();
@@ -102,6 +105,24 @@ test('queued frame drops after its mount is detached',async()=>{
   await expect(compare(s=>replaceOnce(s,'r.isConnected&&',''),false,true)).rejects.toThrow();
   console.info('events seed refused: detached mount delivers a queued frame');
 },30000);
+
+test('a plain toggle button exposes each pressed state to Chrome', async () => {
+  expect(data.toggle_html).toContain('aria-pressed="false"');
+  const {call, evaluate, close} = await openPage();
+  try {
+    await call('Page.navigate', {url:new URL('/toggle', server.url).href});
+    await fixtureReady({evaluate}, 'toggle button', "document.readyState === 'complete' && !!document.querySelector('button')");
+    for (const [presses, expected] of ['false', 'true', 'false'].entries()) {
+      if (presses) await evaluate("document.querySelector('button').click()");
+      expect(await evaluate("document.querySelector('button').ariaPressed")).toBe(expected);
+      const {nodes} = await call('Accessibility.getFullAXTree');
+      const button = nodes.find(n => n.role?.value === 'button' && n.name?.value === 'Mute');
+      expect(button?.properties.find(p => p.name === 'pressed')?.value.value).toBe(expected);
+    }
+  } finally {
+    await close();
+  }
+}, 30000);
 
 test('wheel actions preserve units and cancel only handled zooms', async () => {
   const {call, evaluate, close} = await openPage();

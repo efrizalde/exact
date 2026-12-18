@@ -212,6 +212,7 @@ type Report = exact_partition_writer::Report<CollectionCapability>;
 pub(super) struct PreparedCollection {
     compiled: contract::CompiledCollection,
     authored: bool,
+    pub(super) offline_images: bool,
     app_id: String,
     path: PathBuf,
     default_path: bool,
@@ -294,6 +295,7 @@ impl PreparedCollection {
         Ok(Self {
             compiled,
             authored: false,
+            offline_images: false,
             app_id,
             path,
             default_path,
@@ -549,6 +551,7 @@ pub(crate) fn launch_prepared<D: Door>(
     let PreparedCollection {
         compiled,
         authored,
+        offline_images,
         app_id,
         path,
         default_path,
@@ -585,7 +588,15 @@ pub(crate) fn launch_prepared<D: Door>(
             epoch: launched.epoch,
             draws: Draws::Live(Box::new(draw)),
         };
-        compiled_with_application(&compiled, identity, origin, selection, authored).map(Opened)
+        compiled_with_application(
+            &compiled,
+            identity,
+            origin,
+            selection,
+            authored,
+            offline_images,
+        )
+        .map(Opened)
     };
     let refused = |why| rendered(app, &app_id, why);
     let directory = collection_directory(&app_id, &name);
@@ -779,6 +790,12 @@ fn writes(op: &Op) -> bool {
 }
 
 impl<D: Door> Collected<D> {
+    fn dispatch<T>(&mut self, input: impl FnOnce(&mut Collecting) -> T) -> T {
+        let answer = input(&mut self.engine);
+        self.post_released();
+        answer
+    }
+
     /// The session's end, once: the started collection's, waiting up to the door's wait,
     /// as the close's answer.
     fn close(&mut self) -> api::Ended {
@@ -847,23 +864,17 @@ impl<D: Door> Engine for Collected<D> {
         self.engine.post(event)
     }
     fn run(&mut self) -> Verdict {
-        let verdict = self.engine.run();
-        self.post_released();
-        verdict
+        self.dispatch(Engine::run)
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        let answered = self.engine.sync(question);
-        self.post_released();
-        answered
+        self.dispatch(|engine| engine.sync(question))
     }
     fn deliver(
         &mut self,
         capability: &Self::Capability,
         reply: exact_engine_api::Reply,
     ) -> Verdict {
-        let verdict = self.engine.deliver(capability, reply);
-        self.post_released();
-        verdict
+        self.dispatch(|engine| engine.deliver(capability, reply))
     }
     fn take_work(&mut self) -> Vec<Work<Self::Capability>> {
         self.engine.take_work()
@@ -872,9 +883,7 @@ impl<D: Door> Engine for Collected<D> {
         self.engine.take_cancelled()
     }
     fn resize(&mut self, viewport: Viewport) -> Verdict {
-        let verdict = self.engine.resize(viewport);
-        self.post_released();
-        verdict
+        self.dispatch(|engine| engine.resize(viewport))
     }
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
         self.engine.acknowledge(shown)
@@ -886,9 +895,7 @@ impl<D: Door> Engine for Collected<D> {
         self.engine.take_revision()
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
-        let opened = self.engine.open(url);
-        self.post_released();
-        opened
+        self.dispatch(|engine| engine.open(url))
     }
     fn url(&self) -> String {
         self.engine.url()
@@ -907,13 +914,22 @@ impl<D: Door> Engine for Collected<D> {
 /// Journal replay rebuilds an engine, which an origin session refuses ([`NO_REMAKE`]): its
 /// replay entries are reached only past that refusal, and refuse.
 impl<D: Door> Carries for Collected<D> {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        self.dispatch(|engine| engine.test_clock(step))
+    }
+
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        self.dispatch(|engine| engine.test_preference(name, value))
+    }
+
+    fn test_viewport(&mut self, size: Viewport, edges: SafeAreaInsets) -> Verdict {
+        self.dispatch(|engine| engine.resize_with_insets(size, edges))
+    }
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         self.engine.take_calls()
     }
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
-        let typed = self.engine.type_from_host(test_id, text);
-        self.post_released();
-        typed
+        self.dispatch(|engine| engine.type_from_host(test_id, text))
     }
     fn replay_event(&mut self, _: Event, _: Option<Arrival>, _: bool) -> Verdict {
         Verdict::AppRefused
@@ -932,9 +948,7 @@ impl<D: Door> Carries for Collected<D> {
         reply: exact_engine_api::Reply,
         admitted: impl FnOnce(&exact_engine_api::Reply),
     ) -> Result<Verdict, Verdict> {
-        let delivered = self.engine.deliver_recorded(capability, reply, admitted);
-        self.post_released();
-        delivered
+        self.dispatch(|engine| engine.deliver_recorded(capability, reply, admitted))
     }
     fn collected(&mut self) {
         self.pump();
@@ -953,133 +967,21 @@ impl<D: Door> Carries for Collected<D> {
 }
 
 impl<D: Door> Resolved for Collected<D> {
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        self.engine.engine().state(paths)
-    }
-    fn state_schema(&self) -> Result<String, String> {
-        self.engine.engine().state_schema()
-    }
-    fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
-        self.engine.engine().test_value(path)
-    }
-    fn test_matches(&self, path: &str, comparison: &api::TestComparison) -> Result<(), String> {
-        self.engine.engine().test_matches(path, comparison)
-    }
-    fn test_failure(&self, work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
-        self.engine.engine().test_failure(work)
-    }
-    fn screen(&self) -> Result<Vec<String>, String> {
-        self.engine.engine().screen()
-    }
-    fn test_focus(&self) -> Result<Option<u32>, String> {
-        Ok(self.engine.engine().authored_focus())
-    }
-    fn drag_offer(&self, node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
-        self.engine.engine().offered(node)
-    }
-    fn named(&self, name: &str) -> Result<Vec<u32>, String> {
-        self.engine.engine().named_controls(name)
-    }
-    fn resolved(&self) -> Result<Option<Tables>, String> {
-        self.engine.engine().walk()
-    }
-    fn scroll_offsets(&self) -> Vec<(u32, [f64; 2])> {
-        self.engine.engine().scroll_offsets()
+    fn read_engine(&self) -> &CoreEngine {
+        self.engine.engine()
     }
     fn style_trace(
         &mut self,
         node: u32,
         property: &str,
     ) -> Result<exact_style_api::StyleTrace, String> {
-        let trace = application_style_trace(&mut self.engine, node, property);
-        self.post_released();
-        trace
+        self.dispatch(|engine| application_style_trace(engine, node, property))
     }
 }
 
 impl<D: Door> Provenance for Collected<D> {
-    fn detail(&self, turn: u64) -> Option<exact_core_engine::Detail> {
-        self.engine.engine().detail(turn).cloned()
-    }
-    fn declared(&self, kind: exact_core_engine::Declaration, name: &str) -> Option<String> {
-        self.engine
-            .engine()
-            .declared(kind, name)
-            .map(|p| p.to_string())
-    }
-    fn place(&self, source: exact_engine_api::Source) -> Option<String> {
-        self.engine
-            .engine()
-            .source_place(source)
-            .map(|p| p.to_string())
-    }
-    fn mounted(&self, sites: &[u64]) -> Vec<exact_engine_api::Mounted> {
-        self.engine.engine().mounted(sites)
-    }
-    fn mounted_at(
-        &self,
-        at: &exact_session_host::SourcePosition,
-    ) -> Option<exact_session_host::Located> {
-        crate::provenance::mounted_at(self.engine.engine(), at)
-    }
-    fn enclosing_callers(&self, use_id: u32) -> Option<Vec<exact_session_host::selection::Place>> {
-        crate::provenance::enclosing_callers(self.engine.engine(), use_id)
-    }
-    fn development_locations(&self) -> Option<crate::DevelopmentLocations<'_>> {
-        self.engine.engine().development_locations()
-    }
-    fn plain_mounts(&self) -> Option<Vec<(u64, Vec<String>)>> {
-        self.engine.engine().plain_mounts()
-    }
-    fn scene(&self) -> Vec<exact_engine_api::Mounted> {
-        self.engine.engine().scene()
-    }
-    fn selection_scene(&self) -> Vec<exact_core_engine::SelectionMount> {
-        self.engine.engine().selection_scene()
-    }
     fn located(&mut self, kind: u8, id: u64) -> Option<String> {
-        let place = self.engine.located(kind, id);
-        self.post_released();
-        place.map(|p| p.to_string())
-    }
-    fn excluded(&self, test_id: &str) -> Option<Vec<exact_core_engine::Exclusion>> {
-        self.engine.engine().excluded(test_id)
-    }
-}
-
-#[cfg(test)]
-mod account_launch_tests {
-    use super::*;
-
-    #[test]
-    fn launch_admits_flat_and_projected_account_envelopes_before_refusing_the_directory() {
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../contract/tests/fixtures/account");
-        let source = std::fs::read_to_string(fixture.join("app.contract")).unwrap();
-        let manifest = std::fs::read(fixture.join("app.json")).unwrap();
-        assert_eq!(source.matches("order (id)").count(), 1);
-        for (order, projected) in [("order (id)", false), ("order (title desc)", true)] {
-            let temp = tempfile::tempdir().unwrap();
-            let app = temp.path().canonicalize().unwrap();
-            let entry = app.join("app.contract");
-            std::fs::write(&entry, source.replace("order (id)", order)).unwrap();
-            std::fs::write(app.join("app.json"), &manifest).unwrap();
-            let compiled = contract::compile_path_collection_mapped(&entry).unwrap();
-            assert_eq!(
-                compiled.plan.declaration().projected_order().is_some(),
-                projected
-            );
-            for (data, parent) in [
-                (Some(app.join("stores/notes")), app.join("stores")),
-                (None, app.join(".exact/data")),
-            ] {
-                let (send, receive) = mpsc::channel();
-                let reason = launch(&receive, send, &app, data, || Ok(()), |writer| writer)
-                    .err()
-                    .expect("an installation directory must refuse the account");
-                assert!(reason.contains("account-capable directory"), "{reason}");
-                assert!(!parent.exists());
-            }
-        }
+        self.dispatch(|engine| engine.located(kind, id))
+            .map(|p| p.to_string())
     }
 }

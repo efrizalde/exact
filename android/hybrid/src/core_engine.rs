@@ -144,6 +144,7 @@ fn from_plan(
     };
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
+    engine.set_drawn_bars(true);
     engine.set_back_to_first_tab(cfg!(feature = "back-to-first-tab"));
     if exact_core_plan::back_guards_required(plan) {
         engine.select_back_guards()?;

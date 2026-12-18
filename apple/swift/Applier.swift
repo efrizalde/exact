@@ -106,6 +106,35 @@ final class SessionView: UIView {
     var layers: [UInt32: CALayer] = [:]
     let groupedLines = GroupedLines()
     var paintCache: [ObjectIdentifier: LayerPaint] = [:]
+
+    func refreshAppearance() {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      defer { CATransaction.commit() }
+      refreshStyles()
+      updateViewportGround()
+    }
+
+    func updateViewportGround() {
+      guard let host = superview, let screen = host.next as? ScreenController,
+        screen.soleSession === self, host.layer.backgroundColor?.alpha == 1
+      else { return }
+      var root = mountedRoots.first
+      #if VIEWPORT
+        if viewportCover { root = nil }
+      #endif
+      var ground = UIColor.systemBackground
+      if let root, let paint = layers[root] ?? views[root]?.layer,
+        paint.superlayer === layer, !paint.isHidden, paint.opacity == 1,
+        paint.mask == nil, paint.cornerRadius == 0, paint.frame.contains(bounds),
+        let fill = paint.backgroundColor, fill.alpha == 1,
+        snapshot?.row(root, .paint) as ExactScenePaint? != nil
+      {
+        if host.layer.backgroundColor == fill { return }
+        ground = UIColor(cgColor: fill)
+      }
+      if host.backgroundColor != ground { host.backgroundColor = ground }
+    }
     var objectIDs: Set<UInt32> { Set(views.keys).union(layers.keys) }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
       sceneHit(self, point, event)
@@ -573,7 +602,12 @@ final class SessionView: UIView {
   }
   func resize(_ frame: CGRect) -> Bool {
     let changed = frame != self.frame
-    if changed { self.frame = frame }
+    if changed {
+      self.frame = frame
+      #if APPEARANCE
+        updateViewportGround()
+      #endif
+    }
     #if NAVIGATION
       #if ROUTED_PAINT
         if changed { navigationAncestors.removeAll() }

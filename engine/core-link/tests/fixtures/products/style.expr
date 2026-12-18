@@ -20,7 +20,7 @@ exact_core_plan::Links {
     routes: None,
     regions: None,
     clips: None,
-    styles: Some(&exact_core_plan::StyleUnit { block: None, display_scope: None, borders: None, named: None, parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {
+    styles: Some(&exact_core_plan::StyleUnit { block: None, display_scope: None, borders: None, line_height: None, named: None, parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {
         0 if b.written == true && v.as_str() == Some("0.875em") => Some(Set(Em(1063256064))),
         47 if b.written == true && v.as_str() == Some("Canvas") => Some(Paint(exact_core_plan::paint::PaintOp::role(exact_core_plan::paint::PaintField::Background, 1))),
         47 if b.written == true && v.as_str() == Some("light-dark(#123456, #abcdef)") => Some(Paint(exact_core_plan::paint::PaintOp::background([305420031, 2882400255]))),

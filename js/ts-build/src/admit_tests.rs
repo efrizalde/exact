@@ -78,3 +78,6 @@ fn local_browser_names_are_not_host_access() {
     assert!(admit(&mixed).unwrap_err().message.contains("parent"));
     assert!(admit("function part(parent) { return parent;").is_err());
 }
+
+#[path = "sdk_refusals_tests.rs"]
+mod sdk;

@@ -79,6 +79,7 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
    - Keeps `apple/swift/` completely untouched (`apple/ratchets.toml` `applier_lines = 8500` / `swift_lines = 13500`, `apple/tests/source_contract.rs` `<= 568` `#if`s, `<= 53` flags, `240` `seed_patches.json` anchors, and iOS `apps/hello` `apple/ledger.toml` all remain at `+0 B`).
    - Adding `"host/macos"` to root `Cargo.toml` and updating `scene/build.rs` triggers a one-time iOS resident cache-key roll (because `apple/tool/src/build/prebuilt.rs:465-468,639` hashes root `Cargo.toml`, `Cargo.lock`, and dependency roots); every subsequent edit inside `host/macos/` leaves the iOS resident and prebuilt catalogue keys completely untouched.
 2. **One shared Core-product archive selector (`P11`):**
+   - The scene generator supplies native property names, style groups and typography fields with the native headers. The Apple build tool uses these lists and the generated kernel identifiers and layout mask to select links independently for each plan.
    - Expose the pure plan-to-archive selection logic from `apple/tool/src/build/{core_product,scene_headers,swift_hooks}.rs` (or a small shared crate/module `exact-apple-tool::core_recipe` used by both `apple/tool` and `host/macos/`, avoiding any second copy of catalogue/cfg/header/piece mapping):
      - Given `(plan, target_triple, development, options)`, returns:
        - **One** primary archive piece (`session`, `shown`, `inputs`, or `transport` — **strictly one `.a` per binary**, because `transport`, `shown`, and `inputs` each embed `exact-apple-session` and linking two causes duplicate `_exact_snapshot_*`/runtime symbols),
@@ -274,21 +275,27 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      allocations across 32-row openings and 40-row scrolls, and tracks
      1,000 retired boxes through teardown with weak references.
    - **Accessibility updates.** A new box reports an enabled group with
-     no label, subrole or identifier. Answer the role and enabled queries
-     from the box and use AppKit’s empty defaults for the other attributes.
-     Mounting an ordinary box calls no accessibility setters. An empty
-     identifier also needs no initial write on a text or image view.
-     Use the subrole to distinguish
-     landmarks that share the group role. Only a named region gets the
-     region landmark subrole. Role selection reads the accessible name only
-     for a region. For other roles, a second lookup can walk a button’s
-     caption subtree again. Read a link’s name once and use its text when
-     the name is empty. Write only the properties that change.
-     Read the native subrole when changing a role because the default
-     can depend on that role. Until the next role change compare against
-     the last assignment, including direct writes to the native view.
-     When recycling, restore the native group role and clear the subrole,
-     name and identifier. Restore the enabled state and reset hidden state.
+     no label, subrole or identifier. Store the role, subrole, label and
+     enabled state on the box. Scene updates write these fields without
+     calling accessibility setters so AppKit need not allocate attribute
+     storage. Accessibility getters and explicit setter calls use the same
+     fields. Track the identifier on the box and call its AppKit setter
+     once whenever the identifier’s UTF-8 bytes change.
+     An empty identifier needs no initial write on a box, text or image view.
+     Use the subrole to distinguish landmarks that share the group role.
+     Only a named region gets the region landmark subrole. Role selection
+     reads the accessible name only for a region. For other roles, a
+     second lookup can walk a button’s caption subtree again. Read a
+     link’s name once and use its text when the name is empty.
+     When recycling, restore the group role and clear the subrole,
+     label and identifier. Restore the enabled state and reset hidden state.
+     A default row needs no accessibility setter calls on mount or reuse.
+     Preserve the exact UTF-8 bytes of box and image labels. Two
+     canonically equivalent spellings can have different glyphs.
+     The scroll window counts getter and setter calls, checks each landmark
+     subrole and compares label and identifier bytes across updates. It
+     checks that recycling clears explicit assignments too. The image test
+     changes the spelling of a symbol label and checks it after reuse.
      Every button remembers native selection assignments and clears
      selection on reuse. Draw the bezel and restore focus when a strip
      wraps using that selection. In plans with choices, remember native
@@ -313,12 +320,6 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      keeps the same control, focus and selection. Check assignment and
      removal in Product Tabs, selection in Fieldbook and hiding and showing
      the focused Period strip in the keyboard window.
-     A default row can then reuse those values without another write.
-     Compare identifiers and box and image labels by their exact UTF-8.
-     Two canonically equivalent spellings can have different glyphs.
-     The scroll window counts native reads and writes through reuse
-     and checks the reset before the next row arrives. The image test
-     changes the spelling of a symbol label and checks it after reuse.
      Native buttons follow LLP 1258.003 D1 for the accessible name.
    - **Inherited accessibility.** A change to `aria-hidden` updates the
      mounted descendants of that node, even through layout-only parents.
@@ -704,8 +705,11 @@ its bound values. Follow action properties through component uses and
 count the arguments bound at each use. Only the selected mouse binding
 names the native activation event. A plain button can therefore compile
 without the native event type. On release, send the viewport
-position in points and the Shift, Control, Option and Command bits on
-the shown activation. Ordinary buttons, dialog controls and presses
+position in points, the Shift, Control, Option and Command bits and
+the release event’s `clickCount` on the shown activation. An Origin
+session posts the activation directly because it already carries the
+displayed target. Space and the accessibility press action supply zero
+for `MouseEvent.detail`. Ordinary buttons, dialog controls and presses
 after pointer capture use the same release sample. A cancelled drag
 never creates a press. A worker preserves the activation for module
 calls made by the handler. The pointer exercises cover direct and
@@ -918,8 +922,33 @@ Exercise these cases at 900, 912, 914 and 916 in
 `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`.
 On scrollbar release, resolve a pending end once, without first
 restoring the thumb.
-A bounds jump during mouse-up is part of the release. Dragging away
-before mouse-up cancels the pending end.
+AppKit can deliver the last drag on mouse-up. Accept that movement
+when the scroller still reports its knob and the pointer moved along
+the held axis since the last displayed position. Dragging away cancels
+the pending end. A bounds jump with a stationary pointer, movement
+across the track or movement after the knob was released cannot do so.
+
+Keep the scrollbar that AppKit identifies as held for the drag.
+If neither scroller reports its knob, use the first movement of the
+clip outside layout. Apply the one-point end tolerance only along
+that axis. The listener selects the reported offset and maximum.
+Changing it cannot move the other scrollbar. During layout keep
+the displayed origin and preserve a held end until release.
+
+In the same AppKit check, give a 220 by 40 document 80 points of
+horizontal travel and 20 of vertical travel through safe insets.
+Switch listeners before mouse-up at (80, 6) and (28, 20). Repeat
+one point from the other end. Keep both coordinates and deliver one
+completion on the new axis. Also add the vertical insets during a
+horizontal drag. Extending the right inset by 14 points moves a held
+end from 80 to 94 at release. Dragging back to 45 takes precedence.
+
+Compare the native scrollers of an ordinary AppKit scroll view and
+the scene in a 400 by 300 pane. Use a 396 by 290 document with travel
+only from safe insets. Queue the drag and release together. On each
+axis, drag both ways within the track and past each end. Match the
+native clip position on both axes and deliver one completion at the
+final offset.
 
 For a list with `scrollFollowEnd=true`, carry the index’s end tolerance
 with the count and keyed displacement in the displayed frame. Zero

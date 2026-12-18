@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "test:browser": "bun run build && BUN=bun bun test --timeout 20000 ./tests/browser.test.mjs",
-    "test:worker": "bun test ./tests/worker.test.ts ./tests/versions.test.ts ./tests/navigation-sync.test.ts",
+    "test:worker": "bun test ./tests/worker.test.ts ./tests/versions.test.ts ./tests/navigation-sync.test.ts ./tests/packages.test.ts ./tests/public-hygiene.test.ts",
     "test:pages": "bun run build:pages && bun test --timeout 20000 ./tests/pages.test.ts ./tests/descriptions.test.ts",
     "snapshot-version": "bun tools/snapshot-version.ts",
     "gen": "bun tools/gen.ts",

@@ -839,11 +839,12 @@ pub fn emit_fold_hooks(appearance: bool) -> String {
     let mut out = String::from("import UIKit\n");
     let hooks = super::SwiftHooks {
         fold_env: true,
+        typography: true,
         appearance,
         ..Default::default()
     };
     hooks.emit_fold_hooks_body(&mut out);
-    hooks.emit_scroll_positions(&mut out);
+    hooks.emit_scroll_links(&mut out);
     out
 }
 

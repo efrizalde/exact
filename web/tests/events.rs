@@ -89,9 +89,24 @@ fn event_payloads_and_attachments_follow_the_runner() {
     );
 }
 
+const TOGGLE_BUTTON: &str = r#"component App:
+  state muted = false
+  action toggle:
+    muted = !muted
+  view:
+    button "Mute" press=toggle aria-pressed=muted
+"#;
+
+#[test]
+fn plain_toggle_button_passes_web_admission() {
+    let entry = root().join("apps/web-fixture/events/app.contract");
+    let findings = exact_static_web::check_source(&entry, TOGGLE_BUTTON);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
 #[test]
 fn wheel_observer_publishes_without_commands_or_resources() {
-    let (site, result) = build_source(
+    let html = published_html(
         r#"component App:
   state distance = 0
   action move(e: WheelEvent):
@@ -101,8 +116,6 @@ fn wheel_observer_publishes_without_commands_or_resources() {
       text distance.toString()
 "#,
     );
-    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let html = std::fs::read_to_string(site.path().join("site/index.html")).unwrap();
     assert!(!html.contains("browserCommands"));
 }
 
@@ -194,6 +207,13 @@ fn build_source(source: &str) -> (tempfile::TempDir, exact_op::Envelope) {
     });
     (temp, result)
 }
+
+fn published_html(source: &str) -> String {
+    let (site, result) = build_source(source);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    std::fs::read_to_string(site.path().join("site/index.html")).unwrap()
+}
+
 const PAGE_BLESS: &str = "EXACT_BLESS=1 cargo test -p exact-static-web --test events events_unchanged_pages_keep_all_main_artifacts";
 type PageHashes = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
 fn page_failures(expected: &PageHashes, actual: &PageHashes) -> Vec<String> {
@@ -575,9 +595,7 @@ fn cases() -> serde_json::Value {
             .map(|h| format!("{:?}", h.event)),
     );
     let wheel = include_str!("fixtures/wheel.contract");
-    let (wheel_site, wheel_result) = build_source(wheel);
-    assert_eq!(wheel_result.exit_code, 0, "{:?}", wheel_result.findings);
-    let wheel_html = std::fs::read_to_string(wheel_site.path().join("site/index.html")).unwrap();
+    let wheel_html = published_html(wheel);
     actual.extend(
         contract::compile(wheel)
             .unwrap()
@@ -712,9 +730,7 @@ fn cases() -> serde_json::Value {
         states.push(runner_state(&r));
     }
     assert_eq!(states.len(), 12);
-    let (temp, result) = build_source(source);
-    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    let html = published_html(source);
     for from in ["if(pending)return;", "const p0=e.key;write(4,p0);"] {
         assert_eq!(html.matches(from).count(), 1, "seed hook {from}");
     }
@@ -731,11 +747,12 @@ fn cases() -> serde_json::Value {
         "",
     )
     .unwrap();
-    let (active_temp, active_result) = build_source(&active_source);
-    assert_eq!(active_result.exit_code, 0, "{:?}", active_result.findings);
-    let active_html = std::fs::read_to_string(active_temp.path().join("site/index.html")).unwrap();
-    let data = serde_json::json!({"html":html,"wheel_html":wheel_html,"states":states,"active_html":active_html,"active_states":active_states,"accepted_kinds":12,"awaited_kinds":["navigate","submit"]});
-    data
+    serde_json::json!({
+        "html": html, "states": states,
+        "active_html": published_html(&active_source), "active_states": active_states,
+        "wheel_html": wheel_html, "toggle_html": published_html(TOGGLE_BUTTON),
+        "accepted_kinds": 12, "awaited_kinds": ["navigate", "submit"]
+    })
 }
 #[test]
 fn events_browser_cases() {

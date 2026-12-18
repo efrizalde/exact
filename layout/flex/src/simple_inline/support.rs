@@ -11,7 +11,7 @@ use exact_layout::*;
 
 pub(super) const MAX_INLINE_ITEMS: usize = 16;
 pub(super) const MAX_VEC_INLINE_ITEMS: usize = 16_384;
-pub(super) const MAX_NESTED_CHECK_ITEMS: usize = 64;
+pub(super) const MAX_NESTED_CHECK_ITEMS: usize = 256;
 pub(super) const MAX_INLINE_DEPTH: u8 = 32;
 pub(super) const SIMPLE_FLEX_SLOT: u8 = 3;
 const MAX_CACHED_FLEX_HEIGHT: u8 = 28;
@@ -71,16 +71,24 @@ impl OptU {
     }
 }
 
-const FLAG_STRETCH: u8 = 1 << 0;
-const FLAG_BASIS_DEFINITE: u8 = 1 << 1;
-const FLAG_IS_LEAF: u8 = 1 << 2;
-const FLAG_IS_CONTAINER: u8 = 1 << 3;
-const FLAG_MEASURED_UNCONSTRAINED: u8 = 1 << 4;
-const FLAG_MEASURED_CONSTRAINED: u8 = 1 << 5;
-const FLAG_HAS_RATIO: u8 = 1 << 6;
-const FLAG_NEEDS_AUTO_MIN: u8 = 1 << 7;
-const OBS_CONTENT_MAIN: u8 = 1 << 0;
-const OBS_REUSED_PREV: u8 = 1 << 1;
+macro_rules! item_flag {
+    ($field:ident, $bit:literal, $get:ident, $set:ident) => {
+        #[inline(always)]
+        pub(super) fn $get(&self) -> bool {
+            self.$field & (1 << $bit) != 0
+        }
+
+        #[inline(always)]
+        pub(super) fn $set(&mut self, on: bool) {
+            let mask = 1 << $bit;
+            if on {
+                self.$field |= mask;
+            } else {
+                self.$field &= !mask;
+            }
+        }
+    };
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct SimpleItem {
@@ -181,103 +189,17 @@ impl SimpleItem {
         baseline: None,
     };
 
-    #[inline(always)]
-    pub(super) fn set_flag(&mut self, bit: u8, on: bool) {
-        if on {
-            self.flags |= bit;
-        } else {
-            self.flags &= !bit;
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn stretch(&self) -> bool {
-        (self.flags & FLAG_STRETCH) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_stretch(&mut self, on: bool) {
-        self.set_flag(FLAG_STRETCH, on);
-    }
-    #[inline(always)]
-    pub(super) fn basis_definite(&self) -> bool {
-        (self.flags & FLAG_BASIS_DEFINITE) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_basis_definite(&mut self, on: bool) {
-        self.set_flag(FLAG_BASIS_DEFINITE, on);
-    }
-    #[inline(always)]
-    pub(super) fn is_leaf(&self) -> bool {
-        (self.flags & FLAG_IS_LEAF) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_is_leaf(&mut self, on: bool) {
-        self.set_flag(FLAG_IS_LEAF, on);
-    }
-    #[inline(always)]
-    pub(super) fn is_container(&self) -> bool {
-        (self.flags & FLAG_IS_CONTAINER) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_is_container(&mut self, on: bool) {
-        self.set_flag(FLAG_IS_CONTAINER, on);
-    }
-    #[inline(always)]
-    pub(super) fn measured_unconstrained(&self) -> bool {
-        (self.flags & FLAG_MEASURED_UNCONSTRAINED) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_measured_unconstrained(&mut self, on: bool) {
-        self.set_flag(FLAG_MEASURED_UNCONSTRAINED, on);
-    }
-    #[inline(always)]
-    pub(super) fn measured_constrained(&self) -> bool {
-        (self.flags & FLAG_MEASURED_CONSTRAINED) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_measured_constrained(&mut self, on: bool) {
-        self.set_flag(FLAG_MEASURED_CONSTRAINED, on);
-    }
-    #[inline(always)]
-    pub(super) fn has_ratio(&self) -> bool {
-        (self.flags & FLAG_HAS_RATIO) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_has_ratio(&mut self, on: bool) {
-        self.set_flag(FLAG_HAS_RATIO, on);
-    }
-    #[inline(always)]
-    pub(super) fn needs_auto_min(&self) -> bool {
-        (self.flags & FLAG_NEEDS_AUTO_MIN) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_needs_auto_min(&mut self, on: bool) {
-        self.set_flag(FLAG_NEEDS_AUTO_MIN, on);
-    }
-    #[inline(always)]
-    pub(super) fn obs_content_main(&self) -> bool {
-        (self.obs_flags & OBS_CONTENT_MAIN) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_obs_content_main(&mut self, on: bool) {
-        if on {
-            self.obs_flags |= OBS_CONTENT_MAIN;
-        } else {
-            self.obs_flags &= !OBS_CONTENT_MAIN;
-        }
-    }
-    #[inline(always)]
-    pub(super) fn obs_reused_prev(&self) -> bool {
-        (self.obs_flags & OBS_REUSED_PREV) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_obs_reused_prev(&mut self, on: bool) {
-        if on {
-            self.obs_flags |= OBS_REUSED_PREV;
-        } else {
-            self.obs_flags &= !OBS_REUSED_PREV;
-        }
-    }
+    item_flag!(flags, 0, stretch, set_stretch);
+    item_flag!(flags, 1, basis_definite, set_basis_definite);
+    item_flag!(flags, 2, is_leaf, set_is_leaf);
+    item_flag!(flags, 3, is_container, set_is_container);
+    item_flag!(flags, 4, measured_unconstrained, set_measured_unconstrained);
+    item_flag!(flags, 5, measured_constrained, set_measured_constrained);
+    item_flag!(flags, 6, has_ratio, set_has_ratio);
+    item_flag!(flags, 7, needs_auto_min, set_needs_auto_min);
+    item_flag!(obs_flags, 0, obs_content_main, set_obs_content_main);
+    item_flag!(obs_flags, 1, obs_reused_prev, set_obs_reused_prev);
+    item_flag!(obs_flags, 2, has_rel_inset, set_has_rel_inset);
 
     #[inline(always)]
     pub(super) fn clamp(&self, axis: usize, border: U) -> U {
@@ -558,30 +480,22 @@ pub(super) fn prebuilt_info(
 }
 
 #[inline]
-pub(super) fn non_scrolling_overflow(s: &BoxStyle) -> bool {
-    matches!(
-        s.overflow[0],
-        Overflow::Visible | Overflow::Clip | Overflow::Hidden
-    ) && matches!(
-        s.overflow[1],
-        Overflow::Visible | Overflow::Clip | Overflow::Hidden
-    ) && s.gutter_extent(0) == ZERO
-        && s.gutter_extent(1) == ZERO
+pub(super) fn container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
+    root_container_is_simple(tree, node, s)
+        && (s.aspect_ratio.is_none() || block_has_only_abs_children(tree, tree.children(node)))
 }
 
 #[inline]
-pub(super) fn container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
-    s.display == Display::Flex
-        && s.writing == Writing::default()
-        && matches!(s.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
-        && matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
-        && (s.aspect_ratio.is_none() || block_has_only_abs_children(tree, tree.children(node)))
-        && non_scrolling_overflow(s)
-        && s.columns.is_none()
-        && !s.size[0].is_intrinsic_keyword()
-        && !s.min_size[0].is_intrinsic_keyword()
-        && !s.max_size[0].is_intrinsic_keyword()
-        && tree.text(node).is_empty()
+pub(super) fn needs_general_sizing(s: &BoxStyle) -> bool {
+    // An intrinsic block limit can depend on the distributed main size.
+    s.has_stretch_size() || s.has_intrinsic_bounds(1)
+}
+
+#[inline]
+pub(super) fn zero_gutter_overflow(s: &BoxStyle) -> bool {
+    s.gutter_extent(0) == ZERO
+        && s.gutter_extent(1) == ZERO
+        && !(s.is_scroll_container() && s.align_items == AlignItems::Baseline)
 }
 
 #[inline]
@@ -590,11 +504,10 @@ pub(super) fn root_container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: 
         && s.writing == Writing::default()
         && matches!(s.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
         && matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
-        && non_scrolling_overflow(s)
+        && zero_gutter_overflow(s)
         && s.columns.is_none()
-        && !s.size[0].is_intrinsic_keyword()
-        && !s.min_size[0].is_intrinsic_keyword()
-        && !s.max_size[0].is_intrinsic_keyword()
+        && !s.uses_intrinsic_keyword(0)
+        && !needs_general_sizing(s)
         && tree.text(node).is_empty()
 }
 
@@ -617,8 +530,7 @@ fn nested_child_unsolvable(
     cs.flex_grow > 0.
         && cs.size[a] == LengthValue::Auto
         && cs.flex_basis == LengthValue::Auto
-        && cs.min_size[a] == LengthValue::Auto
-        && matches!(cs.overflow[a], Overflow::Visible | Overflow::Clip)
+        && cs.automatic_content_minimum(a)
         && !(cs.display == Display::Block && block_has_only_abs_children(tree, kids))
 }
 
@@ -664,6 +576,7 @@ pub(super) fn child_is_simple_inner(
         || cs.writing != Writing::default()
         || cs.columns.is_some()
         || crate::item::has_item_keywords(cs)
+        || needs_general_sizing(cs)
         || cinfo.has_text
         || cinfo.deps.nan_lengths != 0
         || matches!(
@@ -685,7 +598,11 @@ pub(super) fn child_is_simple_inner(
         if nested_child_unsolvable(tree, a, cs, cinfo.children)
             || cinfo.has_leaf
             || (cs.aspect_ratio.is_some() && !abs_ratio_ok)
-            || !non_scrolling_overflow(cs)
+            || !(if cs.display == Display::Flex {
+                zero_gutter_overflow(cs)
+            } else {
+                non_scrolling_overflow(cs)
+            })
             || (cs.flex_basis == LengthValue::Auto
                 && cs.size[a] == LengthValue::Auto
                 && cs.flex_grow == 0.
@@ -727,7 +644,9 @@ pub(super) fn child_is_simple_inner(
                     || cs.flex_basis != LengthValue::Auto
                     || (cs.flex_grow >= 1. && cs.flex_shrink >= 1. && known_min)
                     || (cs.display == Display::Block
-                        && block_has_only_abs_children(tree, cinfo.children))
+                        && ((cs.flex_grow == 0.
+                            && crate::item::natural_width_item(tree, arena, ch, cs))
+                            || block_has_only_abs_children(tree, cinfo.children)))
                 {
                     SubtreeCheck::Yes(1)
                 } else {
@@ -812,7 +731,7 @@ pub(super) fn can_simple_flex_subtree(
             continue;
         }
         if cs.position == Position::Absolute {
-            if s.position == Position::Static {
+            if s.position == Position::Static || s.is_scroll_container() {
                 if let Some(g) = gen {
                     arena.set_natural_flag(node, g, SIMPLE_FLEX_SLOT, false);
                 }
@@ -866,8 +785,8 @@ pub(super) fn resolve_border_axis(
     edge: U,
     calc: &CalcTable,
 ) -> Option<Option<U>> {
-    if value == LengthValue::Auto {
-        return Some(None);
+    if matches!(value, LengthValue::Keyword(_)) {
+        return None;
     }
     let resolved = resolve_length(value, basis, calc).ok()?;
     Some(resolved.map(|n| box_sizing.border_size(n, edge).max(edge)))
@@ -1001,7 +920,7 @@ pub(super) fn validate_flex_children(
             continue;
         }
         if cs.position == Position::Absolute {
-            if s.position == Position::Static {
+            if s.position == Position::Static || s.is_scroll_container() {
                 if cache_root {
                     if let Some(g) = nat_gen {
                         arena.set_natural_flag(node, g, SIMPLE_FLEX_SLOT, false);
@@ -1026,7 +945,8 @@ pub(super) fn validate_flex_children(
             abs_count += 1;
             continue;
         }
-        if s.aspect_ratio.is_some() {
+        // A clean previous child can skip recursive validation above us.
+        if s.aspect_ratio.is_some() || validated && needs_general_sizing(cs) {
             return None;
         }
         let inflow_idx = visible_kids;
@@ -1066,31 +986,71 @@ pub(super) fn baseline_unclamped(baseline: Option<U>, cap: OptU, req: Option<U>)
 }
 
 #[inline]
-#[allow(clippy::too_many_arguments)]
+pub(super) fn leaf_layout_space(
+    ctx: &StepContext<'_>,
+    space: &ConstraintSpace,
+    m: &ContainerMetrics,
+    single_line: bool,
+    it: &SimpleItem,
+    style: &BoxStyle,
+    cross: U,
+) -> ConstraintSpace {
+    let (a, b) = (m.a, m.b);
+    // Match the question the general solver keeps. A fixed size in place
+    // of the natural measurement would hide a later change in content.
+    let stretch = it.stretch()
+        && !(a == 0
+            && (!single_line || m.c_inner[b].is_none())
+            && cross == it.cross_used
+            && (it.has_ratio() || natural_height_item(ctx.tree, ctx.arena, it.node, style)));
+    let natural = !it.basis_definite()
+        && it.target == it.base
+        && (it.grow == 0. || m.c_inner[a].is_none())
+        && (!stretch || it.cross_known.get() == Some(cross))
+        && if a == 0 {
+            space.available[0] != Available::MinContent
+                && crate::item::natural_width_item(ctx.tree, ctx.arena, it.node, style)
+        } else {
+            single_line
+                && it.stretch()
+                && m.c_definite[0]
+                && !it.size[0].is_some()
+                && natural_height_item(ctx.tree, ctx.arena, it.node, style)
+        };
+    let fitted = a == 1 && !it.stretch() && !it.has_ratio() && m.c_inner[0].is_some();
+    child_layout_space(
+        space.env,
+        m,
+        it,
+        !natural,
+        (stretch || fitted).then_some(cross),
+    )
+}
+
+#[inline]
 pub(super) fn child_layout_space(
     env: EnvRevision,
-    item_basis: [Option<U>; 2],
-    c_inner: [Option<U>; 2],
-    c_definite: [bool; 2],
-    a: usize,
-    b: usize,
+    m: &ContainerMetrics,
     it: &SimpleItem,
-    main_border: U,
+    fix_main: bool,
     stretched_cross: Option<U>,
 ) -> ConstraintSpace {
+    let (a, b) = (m.a, m.b);
     let mut child_space = ConstraintSpace {
-        writing: Writing::default(),
         env,
         new_formatting_context: true,
-        percent_basis: item_basis,
+        percent_basis: m.item_basis,
         ..Default::default()
     };
-    child_space.fixed[a] = Some((main_border, Definite(c_definite[a] || it.basis_definite())));
-    child_space.available[a] = Available::Definite(main_border);
+    if fix_main {
+        let main = it.target + it.edges[a];
+        child_space.fixed[a] = Some((main, Definite(m.c_definite[a] || it.basis_definite())));
+        child_space.available[a] = Available::Definite(main);
+    }
     if let Some(cb) = stretched_cross.or_else(|| it.cross_known.get()) {
         child_space.fixed[b] = Some((cb, Definite(true)));
         child_space.available[b] = Available::Definite(cb);
-    } else if let Some(v) = c_inner[b] {
+    } else if let Some(v) = m.c_inner[b] {
         child_space.ignore_own_size[b] = b == 0;
         child_space.available[b] = Available::Definite(unit(i64::from(v.raw()) - it.margin_sum(b)));
     } else if b == 0 {
@@ -1231,3 +1191,7 @@ pub(super) fn measure_leaf_cross(
     }
     Some(())
 }
+
+#[cfg(test)]
+#[path = "support_tests.rs"]
+mod tests;

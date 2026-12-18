@@ -409,7 +409,11 @@ test("sitemap.md gives each page its section's type and names what to read first
   const startSite = latestPages.find(page => page.path === '/docs/start-site')!;
   expect(entry('/docs/examples/notes')).toContain(' | Type: Example | ');
   expect(entry('/docs/updates')).toContain(' | Type: How-to | ');
-  for (const path of ['/docs/learn/data', '/docs/learn/interactions']) {
+  expect(entry('/docs/platforms')).toContain(' | Type: Guide | ');
+  for (const platform of ['ios', 'android', 'macos', 'linux', 'windows', 'terminal']) {
+    expect(entry(`/docs/platforms/${platform}`)).toContain(`](${siteConfig.origin}/docs/platforms.md)`);
+  }
+  for (const path of ['/docs/learn/data', '/docs/learn/interactions', '/docs/platforms']) {
     expect(entry(path)).toContain(` | Prerequisites: [${start.title}](${siteConfig.origin}/docs/start.md)`);
   }
   for (const path of ['/docs/learn/data-on-the-web', '/docs/learn/browser-interactions', '/docs/reference/elements', '/docs/reference/web']) {

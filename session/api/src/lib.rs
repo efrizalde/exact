@@ -9,7 +9,7 @@ pub use handles::*;
 mod record;
 use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Event, Question, Reply as Completion, Revision,
-    Ticket, Turn, Verdict, Viewport, Work,
+    TestClock, Ticket, Turn, Verdict, Viewport, Work,
 };
 pub use record::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -92,6 +92,14 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    TestPreference {
+        name: String,
+        value: String,
+    },
+    /// Read the next deadline without advancing the authored test's clock.
+    TestDeadline,
+    /// Advance through the next release or the end of the authored interval.
+    TestClock(TestClock),
     /// Match one committed value without exporting its contents.
     TestMatches {
         path: String,
@@ -122,6 +130,9 @@ pub enum Op {
     TakeCancelled,
     TakeRevision,
     Resize(Viewport),
+    /// Set the authored size and optional top, right, bottom and left insets.
+    /// The host preference supplies the font size.
+    TestViewport(Viewport, Option<[f32; 4]>),
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),
@@ -137,12 +148,7 @@ pub enum Op {
     /// Walk the session's app from launch with no host (LLP 1172.025 A8), to `depth` inputs
     /// after each open and `states` states (the walk's own bound where none), on a worker of
     /// its own: a handle at once, whose verdict is the receipt.
-    StartVerify {
-        depth: Option<u32>,
-        states: Option<u64>,
-        #[serde(default)]
-        merge: Option<String>,
-    },
+    StartVerify(VerifyRequest),
     Url,
     Turns(u64),
     /// Post one input and run it, before the session takes another request: the posted
@@ -285,6 +291,8 @@ pub enum Answer {
     PublishedSite(Result<(String, exact_engine_api::Site, String), String>),
     State(Result<Vec<String>, String>),
     TestValue(Result<TestValue, String>),
+    TestDeadline(Result<Option<exact_engine_api::Deadline>, String>),
+    TestClock(Result<Option<TestClock>, String>),
     TestMatches(Result<(), String>),
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),

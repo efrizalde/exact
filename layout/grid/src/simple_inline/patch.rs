@@ -7,14 +7,14 @@
 //! - Single-row patch (Sparse): when a single row's height changes by `dy`,
 //!   re-solves only the `<= ncols` cells on that row and shifts subsequent rows
 //!   via `ChildList::shift_y_from`.
-use super::patch_env::{rect_fits_in_box, ItemCell, PatchEnv};
+use super::patch_env::{recover_extent, rect_fits_in_box, ItemCell, PatchEnv};
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::simple_inline::support::{
-    all_zero_edges, exact_intrinsic_inline, item_min_inline_upper, parse_simple_placement,
-    ColPlace, MAX_MIN_PROBE_DEPTH,
+    exact_intrinsic_inline, item_min_inline_upper, parse_simple_placement, ColPlace,
+    MAX_MIN_PROBE_DEPTH,
 };
 use crate::simple_inline::{MAX_SIMPLE_COLS, MAX_SIMPLE_ITEMS};
 use crate::sizing::finalize_simple_tracks;
@@ -195,45 +195,7 @@ fn verify_columns(
 ) -> Option<()> {
     let recover_clean_col_w = |si: usize| -> Option<LayoutUnit> {
         let sp = arena.space(arena.with(list.get(si)?.fragment, |f| f.key.0));
-        if let Some(w) = sp.percent_basis[0] {
-            return Some(w);
-        }
-        let cs = tree.style(kids[si]);
-        if cs.margin[3] == LengthValue::Auto
-            || cs.margin[1] == LengthValue::Auto
-            || cs.margin[3].reads_basis(calc)
-            || cs.margin[1].reads_basis(calc)
-        {
-            return None;
-        }
-        let ml = resolve_length(cs.margin[3], None, calc)
-            .ok()?
-            .unwrap_or_default();
-        let mr = resolve_length(cs.margin[1], None, calc)
-            .ok()?
-            .unwrap_or_default();
-        if let Available::Definite(aw) = sp.available[0] {
-            if aw > LayoutUnit::ZERO || (ml == LayoutUnit::ZERO && mr == LayoutUnit::ZERO) {
-                return Some(aw + ml + mr);
-            }
-        }
-        if let Some((fw, _)) = sp.fixed[0] {
-            let align_x = item_alignment(s, cs, 0).0;
-            let stretched = (align_x == AlignSelf::Stretch
-                || (align_x == AlignSelf::Normal && cs.aspect_ratio.is_none()))
-                && !cs.leaf_sizing.is_replaced()
-                && cs.size[0] == LengthValue::Auto
-                && (cs.min_size[0] == LengthValue::Auto || cs.min_size[0].is_zero_px())
-                && cs.max_size[0] == LengthValue::Auto
-                && !cs.padding.iter().any(|p| p.reads_basis(calc));
-            if stretched {
-                let edges_x = box_edges(cs, None, calc).ok()?[0];
-                if fw > edges_x {
-                    return Some(fw + ml + mr);
-                }
-            }
-        }
-        None
+        recover_extent(tree, s, calc, kids[si], &sp, 0, None)
     };
 
     let ncols = cols.len();
@@ -459,14 +421,7 @@ fn try_patch_prev_grid_inner(
     if is_dense && any_auto_col {
         return None;
     }
-    let col_gap = resolve_length(s.gap[0], Some(basis_x), calc)
-        .ok()?
-        .unwrap_or(LayoutUnit::ZERO)
-        .max(LayoutUnit::ZERO);
-    let row_gap = resolve_length(s.gap[1], geom.basis[1], calc)
-        .ok()?
-        .unwrap_or(LayoutUnit::ZERO)
-        .max(LayoutUnit::ZERO);
+    let [col_gap, row_gap] = geom.simple_gaps(s, calc)?;
 
     let norm = sp.normalize_for(info.deps, info.hints);
     let (prev_ok, old_size, old_bl, old_proof, list) = ctx.arena.with(pf, |f| {
@@ -588,9 +543,7 @@ fn try_patch_prev_grid_inner(
         cols,
         calc,
         pf,
-        allow_block: cold.has_builtin(Solver::Block),
-        allow_flex: cold.has_builtin(Solver::Flex),
-        allow_leaf: cold.has_builtin_leaf(),
+        solvers: super::ItemSolvers::new(cold),
         rec_obs,
     };
 
@@ -676,20 +629,7 @@ fn try_patch_prev_grid_inner(
         }
     }
 
-    let row_track_for = |r: usize| -> Option<Track> {
-        let (tr, cyclic) = Track::new(
-            r as i64,
-            (s.grid.rows.len(), s.grid.rows.get(r)),
-            &s.grid_container.auto_tracks[1],
-            geom.basis[1],
-            calc,
-        )
-        .ok()?;
-        (!cyclic
-            && matches!(tr.min, Breadth::Fixed(_) | Breadth::Auto)
-            && matches!(tr.max, Breadth::Fixed(_) | Breadth::Auto))
-        .then_some(tr)
-    };
+    let row_track_for = |r| geom.simple_row(s, r, calc);
 
     let single_sparse_row = (!is_dense
         && cells[dirty[0]].row_end == cells[dirty[0]].row_start + 1

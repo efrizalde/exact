@@ -15,6 +15,7 @@ use analysis::{
     is_provably_numeric_bracket, is_safe_math_member, static_member_after, ConstStrEval,
 };
 use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
+use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleOrigin {
@@ -72,26 +73,91 @@ impl AdmissionReport {
     }
 }
 
+/// Origin boundaries in an emitted module can separate a binding from its uses.
+pub struct Bundle<'a> {
+    src: &'a str,
+    locals: OnceCell<locals::Locals>,
+}
+
+impl<'a> Bundle<'a> {
+    pub fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            locals: OnceCell::new(),
+        }
+    }
+
+    fn locals(&self) -> &locals::Locals {
+        self.locals
+            .get_or_init(|| locals::analyze(self.src, locals::Scope::Module))
+    }
+
+    /// Findings and trap offsets are relative to the segment.
+    pub fn admit_segment(
+        &self,
+        range: Range<usize>,
+        origin: ModuleOrigin,
+        grants: GrantedCapabilities,
+    ) -> Result<(Cow<'a, str>, AdmissionReport), AdmissionReport> {
+        let report = inspect(self, range.clone(), origin, grants);
+        if !report.passed_after_trap_rewrite() {
+            return Err(report);
+        }
+        Ok((rewrite(&self.src[range], &report), report))
+    }
+}
+
 /// Inspects JS/TS source under the total `(origin × position × guard)` table.
 pub fn admit_source(
     src: &str,
     origin: ModuleOrigin,
     grants: GrantedCapabilities,
 ) -> AdmissionReport {
-    let locals = std::cell::LazyCell::new(|| locals::analyze(src));
+    inspect(&Bundle::new(src), 0..src.len(), origin, grants)
+}
+
+fn inspect(
+    bundle: &Bundle<'_>,
+    range: Range<usize>,
+    origin: ModuleOrigin,
+    grants: GrantedCapabilities,
+) -> AdmissionReport {
+    let base = range.start;
+    let src = &bundle.src[range];
+    let segment = OnceCell::new();
+    let locals = || {
+        if src.len() == bundle.src.len() {
+            bundle.locals()
+        } else {
+            segment.get_or_init(|| locals::analyze(src, locals::Scope::Segment))
+        }
+    };
     let mut report = AdmissionReport {
         findings: Vec::new(),
         admitted_traps: Vec::new(),
         bridged_e14: Vec::new(),
         guarded_probes: Vec::new(),
     };
-    let tokens = match tokenize(src) {
+    let mut tokens = match tokenize(src) {
         Ok(t) => t,
         Err(err) => {
             report.findings.push(err);
             return report;
         }
     };
+
+    if src.len() == bundle.src.len() && src.contains(':') {
+        let annotations = &locals().annotations;
+        if !annotations.is_empty() {
+            let mut end = 0;
+            tokens.retain(|tok| {
+                if let Some(&next) = annotations.get(&tok.start) {
+                    end = end.max(next);
+                }
+                tok.start >= end
+            });
+        }
+    }
 
     let mut brace_is_fn: Vec<bool> = Vec::new();
     let mut brace_is_async: Vec<bool> = Vec::new();
@@ -288,7 +354,7 @@ pub fn admit_source(
                             last_rbrace_was_expr,
                         ) || is_computed_prop_key)
                             && !is_provably_numeric_bracket(&tokens, i, close)
-                            && !locals.numeric_members.contains(&tokens[close].end)
+                            && !locals().numeric_members.contains(&tokens[close].end)
                         {
                             report.findings.push(Finding {
                                 symbol: "[<dynamic>]".into(),
@@ -672,7 +738,12 @@ pub fn admit_source(
             let static_mem = static_member_after(&tokens, i);
             let bare_assign_lhs = is_assignment_target(&tokens, i, i + 1);
 
-            if name == "crypto" {
+            if name == "crypto"
+                && !bundle
+                    .locals()
+                    .names
+                    .contains(&(base + tok.start, base + tok.end))
+            {
                 let digest = static_mem
                     .as_ref()
                     .filter(|(m, _, _)| m == "subtle")
@@ -856,7 +927,7 @@ pub fn admit_source(
                 continue;
             }
 
-            if (is_foreign_global(name) && !locals.browser_names.contains(&(tok.start, tok.end)))
+            if (is_foreign_global(name) && !locals().names.contains(&(tok.start, tok.end)))
                 || is_nondeterministic_global(name)
             {
                 record_ungranted(
@@ -887,12 +958,14 @@ pub fn admit_and_rewrite_traps(
     origin: ModuleOrigin,
     grants: GrantedCapabilities,
 ) -> Result<(String, AdmissionReport), AdmissionReport> {
-    let report = admit_source(src, origin, grants);
-    if !report.passed_after_trap_rewrite() {
-        return Err(report);
-    }
+    Bundle::new(src)
+        .admit_segment(0..src.len(), origin, grants)
+        .map(|(text, report)| (text.into_owned(), report))
+}
+
+fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
     if report.admitted_traps.is_empty() {
-        return Ok((src.to_string(), report));
+        return Cow::Borrowed(src);
     }
     let mut rewritten = src.to_string();
     let mut traps = report.admitted_traps.clone();
@@ -908,7 +981,7 @@ pub fn admit_and_rewrite_traps(
         };
         rewritten.replace_range(trap.byte_start..trap.byte_end, &replacement);
     }
-    Ok((rewritten, report))
+    Cow::Owned(rewritten)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -949,4 +1022,98 @@ fn record_ungranted(
             });
         }
     }
+}
+
+const STATELESS_TIMER_ERROR: &str = "The `timers` grant is unavailable in stateless app calls. \
+    Remove `timers` and replace `setTimeout` with `after(ms, action)` in a Contract task.";
+
+/// Check grants for a stateless app entry. Keep the grant record available
+/// to app code while removing it from the named source exports.
+pub fn entry_source(
+    path: &std::path::Path,
+    text: &str,
+    mut grants: GrantedCapabilities,
+) -> Result<(String, GrantedCapabilities), &'static str> {
+    if grants.timers {
+        return Err(STATELESS_TIMER_ERROR);
+    }
+    let export = grant_export(path, text, &mut grants).map_err(|e| e.message)?;
+    let mut source = text.to_owned();
+    if let Some(start) = export {
+        source.replace_range(start..start + "export".len(), "      ");
+    }
+    Ok((source, grants))
+}
+
+#[derive(Debug)]
+pub struct GrantError {
+    pub range: Range<usize>,
+    pub message: &'static str,
+}
+
+/// Check the same declaration without rewriting the entry or invoking the TypeScript tools.
+pub fn check_app_grants(text: &str) -> Result<(), GrantError> {
+    grant_export("app.ts".as_ref(), text, &mut GrantedCapabilities::default()).map(|_| ())
+}
+
+fn grant_export(
+    path: &std::path::Path,
+    text: &str,
+    grants: &mut GrantedCapabilities,
+) -> Result<Option<usize>, GrantError> {
+    use oxc_allocator::Allocator;
+    use oxc_ast::ast::{Declaration, Expression, Statement};
+    use oxc_parser::Parser;
+    use oxc_span::SourceType;
+
+    let arena = Allocator::default();
+    let ty = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    let parsed = Parser::new(&arena, text, ty).parse();
+    for stmt in &parsed.program.body {
+        let Statement::ExportDeclaration(export) = stmt else {
+            continue;
+        };
+        let Declaration::VariableDeclaration(var) = &export.declaration else {
+            continue;
+        };
+        if !var
+            .declarations
+            .iter()
+            .any(|d| d.id.get_identifier_name().is_some_and(|id| id == "grants"))
+        {
+            continue;
+        }
+        let error = |message| GrantError {
+            range: export.span.start as usize..export.span.end as usize,
+            message,
+        };
+        let literal = match var.declarations.as_slice() {
+            [d] if var.kind.is_const() => match &d.init {
+                Some(Expression::StringLiteral(s)) => s.value.as_str(),
+                Some(Expression::TemplateLiteral(t)) if t.expressions.is_empty() => t
+                    .quasis
+                    .first()
+                    .and_then(|q| q.value.cooked.as_ref())
+                    .and_then(|s| s.as_str()),
+                _ => None,
+            },
+            _ => None,
+        }
+        .ok_or_else(|| error("declare grants as a standalone export const grants = '…'"))?;
+        for line in literal.lines().map(str::trim) {
+            match line {
+                "clock" => grants.clock = true,
+                "timers" => return Err(error(STATELESS_TIMER_ERROR)),
+                "crypto.random" => grants.crypto_random = true,
+                _ if line.split_whitespace().next() == Some("sqlite.open") => {
+                    return Err(error(
+                        "Named TypeScript sources receive only their Contract arguments and have no SQLite provider. Remove `sqlite.open` from `grants`.",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        return Ok(Some(export.span.start as usize));
+    }
+    Ok(None)
 }

@@ -118,6 +118,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     {
         host.activities = activities;
     }
+    host.take_native_aim();
     // GTK may have replaced its requested size while the session opened.
     // Stop at the first other input and never wait for another allocation.
     let mut size = host.size();
@@ -153,7 +154,6 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     }
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
     host.lend_clock(Box::new(clock))?;
-    host.take_native_aim();
     let notify = channels.input.clone();
     host.wake_with(Box::new(move || {
         let _ = notify.send(Action::Wake);

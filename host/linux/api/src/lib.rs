@@ -171,8 +171,9 @@ fn command_control(name: &str) -> bool {
 fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     use PropId::*;
     let mut motion = false;
-    let mut collection_commands = false;
-    let mut other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
+    let commands = presenter::commands(plan);
+    let mut collection_commands = commands.editor;
+    let other_commands = commands.open_window || reads_page(plan);
     for b in plan.bindings.iter().filter(|b| b.kind == BindingKind::Prop) {
         match PropId::from_wire(b.id) {
             Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
@@ -190,7 +191,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
             _ => {}
         }
     }
-    other_commands |= plan.nodes.iter().any(|n| {
+    collection_commands |= plan.nodes.iter().any(|n| {
         NodeType::from_wire(n.node_type) == Some(NodeType::TextInput)
             && n.bindings
                 .iter()
@@ -204,7 +205,8 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     }
 }
 
-pub use presenter::{DataWindow, MotionWindow};
+use presenter::package_protocol;
+pub use presenter::{field_groups, DataWindow, MotionWindow};
 mod presenter;
 
 #[derive(Deserialize)]
@@ -1350,6 +1352,8 @@ impl Binding {
 struct Header<A = App> {
     schema: Option<String>,
     protocol: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    field_groups: bool,
     app: A,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<(String, usize)>,
@@ -1358,21 +1362,13 @@ struct Header<A = App> {
     photos: Vec<(String, usize)>,
 }
 
-fn package_protocol(app: &App, plan: &Plan) -> String {
-    let provider = app.provider(plan);
-    let mut protocol = provider.protocol();
-    if provider.collection() && origin::field_actions(plan) {
-        protocol.push_str("-fields");
-    }
-    protocol
-}
-
 pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
     let mut body = vec![0; 32];
     serde_json::to_writer(
         &mut body,
         &Header {
             protocol: package_protocol(app, plan),
+            field_groups: field_groups(plan),
             schema: app
                 .regions
                 .map(|p| p.digest().to_string())
@@ -1486,6 +1482,7 @@ fn validate_header<const MOTION: bool, const DATA: bool>(
     p: &Plan,
 ) -> Result<App, String> {
     if header.protocol != package_protocol(&header.app, p)
+        || header.field_groups != field_groups(p)
         || header.schema != header.app.binding.as_ref().map(Binding::fingerprint)
     {
         return Err("incompatible Linux application".into());

@@ -203,6 +203,8 @@ pub(crate) struct BatchShaper {
     pub preparation: Option<Rc<PreparationReply>>,
     ready: BTreeMap<ShapeInput, Option<ShapeResult>>,
     pub services: Option<Box<dyn Shaper>>,
+    pub vertical: bool,
+    pub undefined_metrics: bool,
     pub releases: Option<FragmentArena>,
     em: HashMap<FontId, f32>,
     metrics: HashMap<FontId, FontMetrics>,
@@ -420,11 +422,25 @@ impl Shaper for BatchShaper {
         if let Some(&metrics) = self.metrics.get(&font) {
             return metrics;
         }
-        let metrics = if let Some(host) = &mut self.services {
+        let mut metrics = if let Some(host) = &mut self.services {
             host.metrics(font)
         } else {
             self.deterministic(font).metrics(font)
         };
+        if metrics.ascent.is_nan() || metrics.descent.is_nan() {
+            // The synchronous metrics callback cannot return a refusal.
+            self.undefined_metrics = true;
+        } else if self.vertical {
+            // Chrome rounds each face metric down at half pixels before
+            // computing the central baseline (CSS Writing Modes 4 §4.2).
+            let pixels = |n: f32| {
+                let whole = n as u32;
+                whole.saturating_add(u32::from(n - whole as f32 > 0.5))
+            };
+            let height = pixels(metrics.ascent).saturating_add(pixels(metrics.descent));
+            metrics.ascent = height.div_ceil(2) as f32;
+            metrics.descent = (height / 2) as f32;
+        }
         self.metrics.insert(font, metrics);
         metrics
     }

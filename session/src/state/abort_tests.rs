@@ -1,6 +1,6 @@
 use super::*;
 use exact_core_engine::{Compiled, CoreEngine};
-use exact_engine_api::{Call, Cause, Engine, Event, Reply, Turn, Verdict, Viewport};
+use exact_engine_api::{Call, Cause, Engine, Event, Reply, TestClock, Turn, Verdict, Viewport};
 
 /// Thin test wrapper around [`CoreEngine`] that records an extra aborted `Cause::Deliver`
 /// turn immediately ahead of a live delivery, verifying [`State`] pairs the admitted reply
@@ -80,6 +80,21 @@ impl Engine for AbortingSibling {
 }
 
 impl crate::Carries for AbortingSibling {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        self.inner.test_clock(step)
+    }
+
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        self.inner.test_preference(name, value)
+    }
+
+    fn test_viewport(
+        &mut self,
+        size: exact_engine_api::Viewport,
+        edges: exact_engine_api::SafeAreaInsets,
+    ) -> Verdict {
+        self.inner.test_viewport(size, edges)
+    }
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         self.inner.take_calls()
     }
@@ -125,17 +140,8 @@ impl crate::Carries for AbortingSibling {
 }
 
 impl crate::Resolved for AbortingSibling {
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        self.inner.state(paths)
-    }
-    fn state_schema(&self) -> Result<String, String> {
-        self.inner.state_schema()
-    }
-    fn screen(&self) -> Result<Vec<String>, String> {
-        self.inner.screen()
-    }
-    fn resolved(&self) -> Result<Option<exact_scene::Tables>, String> {
-        self.inner.resolved()
+    fn read_engine(&self) -> &CoreEngine {
+        &self.inner
     }
     fn style_trace(
         &mut self,
@@ -151,41 +157,8 @@ impl crate::Provenance for AbortingSibling {
         self.detail_reads.set(self.detail_reads.get() + 1);
         self.inner.detail(turn).cloned()
     }
-    fn declared(&self, kind: exact_core_engine::Declaration, name: &str) -> Option<String> {
-        crate::Provenance::declared(&self.inner, kind, name)
-    }
-    fn place(&self, source: exact_engine_api::Source) -> Option<String> {
-        crate::Provenance::place(&self.inner, source)
-    }
-    fn mounted(&self, sites: &[u64]) -> Vec<exact_engine_api::Mounted> {
-        self.inner.mounted(sites)
-    }
-    fn mounted_at(
-        &self,
-        at: &exact_session_host::SourcePosition,
-    ) -> Option<exact_session_host::Located> {
-        crate::Provenance::mounted_at(&self.inner, at)
-    }
-    fn enclosing_callers(&self, use_id: u32) -> Option<Vec<exact_session_host::selection::Place>> {
-        crate::Provenance::enclosing_callers(&self.inner, use_id)
-    }
-    fn development_locations(&self) -> Option<crate::DevelopmentLocations<'_>> {
-        self.inner.development_locations()
-    }
-    fn plain_mounts(&self) -> Option<Vec<(u64, Vec<String>)>> {
-        self.inner.plain_mounts()
-    }
-    fn scene(&self) -> Vec<exact_engine_api::Mounted> {
-        self.inner.scene()
-    }
-    fn selection_scene(&self) -> Vec<exact_core_engine::SelectionMount> {
-        self.inner.selection_scene()
-    }
     fn located(&mut self, kind: u8, id: u64) -> Option<String> {
         crate::Provenance::located(&mut self.inner, kind, id)
-    }
-    fn excluded(&self, test_id: &str) -> Option<Vec<exact_core_engine::Exclusion>> {
-        self.inner.excluded(test_id)
     }
 }
 

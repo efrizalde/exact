@@ -303,7 +303,7 @@ test('tools/gen.ts builds Latest and archived versions with version-scoped links
     for (const file of [
       '../constants/site.ts', '../markdown-fences.ts', '../tools/markdown-headings.ts', '../tools/markdown-check.ts',
       '../tools/gen.ts', '../tools/descriptions.ts', '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
-      '../tools/snapshot-version.ts', '../tools/render-blocks.ts', '../app.ts', '../constants/search.ts',
+      '../tools/public-hygiene.ts', '../tools/snapshot-version.ts', '../tools/render-blocks.ts', '../app.ts', '../constants/search.ts',
       '../constants/exact-contract.tmLanguage.json',
     ]) {
       const dest = resolve(dir, 'tests', file);
@@ -326,6 +326,7 @@ export const sections = [
 ];
 `);
     write('pages/home.md', '# Exact Docs\n\nHome landing page for Exact.\n');
+    write('../../contract/README.md', '# Contract\n');
     write('../start-here.md', '# Start here\n\nRead [the guide](guide.md) and [the CLI](../contract/README.md) next.\n\n{{START_PROMPT}}\n');
     write('../guide.md', '# Guide\n\nBack to [start](start-here.md).\n');
     write('prompts/guide.md', '```prompt Latest guide prompt\nUse Exact 3 docs/{{SOURCE}}.\n```\n');
@@ -473,7 +474,7 @@ test('tools/gen.ts fails loudly on root package.json version mismatch and snapsh
     for (const file of [
       '../constants/site.ts', '../markdown-fences.ts', '../tools/markdown-headings.ts', '../tools/markdown-check.ts',
       '../tools/gen.ts', '../tools/descriptions.ts', '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
-      '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
+      '../tools/public-hygiene.ts', '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
       '../constants/exact-contract.tmLanguage.json',
     ]) {
       const dest = resolve(dir, 'tests', file);
@@ -497,6 +498,7 @@ export const sections = [
 ];
 `);
     write('docs/site/pages/home.md', '# Exact Docs\n\nHome landing page for Exact.\n');
+    write('contract/README.md', '# Contract\n');
     write('docs/start-here.md', '# Start here\n\nExact 2 initial draft.\n');
     write('docs/recipes/website.md', '# Recipe: a website\n\nExact 2 website recipe.\n');
     write('docs/site/prompts/recipes/website.md', '```prompt Exact 2 Website\nUse Exact 2 docs/recipes/website.md.\n```\n');
@@ -759,7 +761,7 @@ test('Exact 3 to Exact 4 cutover with --from-git --next archives @main/ and site
     for (const file of [
       '../constants/site.ts', '../markdown-fences.ts', '../tools/markdown-headings.ts', '../tools/markdown-check.ts',
       '../tools/gen.ts', '../tools/descriptions.ts', '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
-      '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
+      '../tools/public-hygiene.ts', '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
       '../constants/exact-contract.tmLanguage.json',
     ]) {
       const dest = resolve(dir, 'tests', file);
@@ -809,7 +811,9 @@ export const sections = [
     write('docs/site/pages/hero.svg', svg);
     write('docs/site/pages/contract.md', '# Your first Contract component\n\nExact 3 frozen contract guide.\n');
     write('docs/site/pages/agents.md', '# Agent resources\n\nExact 3 agent setup.\n');
-    write('web/AUTHORING.md', '# Author a website\n\nExact 3 frozen web authoring guide.\n\n![Flow](flow.svg)\n\nRead [web data](DATA.md) and inspect [the implementation](src/lib.rs#L10).\n');
+    write('web/AUTHORING.md', '# Author a website\n\nExact 3 frozen web authoring guide.\n\n![Flow](flow.svg)\n\nRead [web data](DATA.md) and inspect [the implementation](src/lib.rs#L10) or [legacy](src/legacy.rs#L1).\n');
+    write('web/src/lib.rs', 'pub fn f() {}\n'.repeat(10));
+    write('web/src/legacy.rs', 'pub fn old() {}\n');
     write('web/flow.svg', svg);
     write('web/DATA.md', '# Data on the web\n\nExact 3 frozen data guide.\n');
     write('cli/REFERENCE.md', '# CLI reference\n\nExact 3 frozen CLI reference.\n\n<a id="build-id"></a>\n## build\n\nBuild an Exact 3 app.\n');
@@ -835,6 +839,7 @@ export const nonPageRules = [];
     write('web/AUTHORING.md', '# Author a website\n\nExact 4 brand new web authoring guide.\n\n![Exact 4 flow](exact4-flow.svg)\n\nInspect [the implementation](src/lib.rs#L10).\n');
     write('web/exact4-flow.svg', svg);
     rmSync(join(root, 'web/DATA.md'));
+    rmSync(join(root, 'web/src/legacy.rs'));
     rmSync(join(root, 'cli/REFERENCE.md'));
     rmSync(join(root, 'web/flow.svg'));
     rmSync(join(root, 'docs/site/pages/hero.svg'));
@@ -924,6 +929,7 @@ export const sections = [
     expect(exact3Authoring).not.toContain('Exact 4 brand new web authoring guide.');
     expect(exact3Authoring).toContain('"href":"/docs/exact3/learn/data"');
     expect(exact3Authoring).toContain(`"href":"${BLOB}/${lastExact3Sha}/web/src/lib.rs#L10"`);
+    expect(exact3Authoring).toContain(`"href":"${BLOB}/${lastExact3Sha}/web/src/legacy.rs#L1"`);
     expect(exact3Authoring).not.toContain(exact4Head);
     expect(exact3Authoring).toContain('"href":"/assets/images/docs/versions/exact3/@main/web/flow.svg"');
     expect(exact3AuthoringMd).toContain('https://exact.expo.dev/docs/exact3/learn/data.md');

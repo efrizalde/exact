@@ -849,7 +849,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let Some(row) = self.core.repeated_row(slot) else {
             return Vec::new();
         };
-        let Some(exact_core::keyed::Scalar::Utf8(address)) = row.fields().first() else {
+        let Some(exact_core::keyed::Scalar::Utf8(address)) = row.key(0) else {
             return Vec::new();
         };
         let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();

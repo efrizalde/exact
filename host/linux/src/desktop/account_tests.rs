@@ -4,6 +4,36 @@ use exact_secrets::OAuthMemoryStore;
 use origin::tests::{page, target, wait_for, Pages};
 use std::sync::Mutex;
 
+#[test]
+fn seeded_account_open_observes_close_and_latest_size() {
+    let (send, events) = mpsc::channel();
+    send.send(Action::End).unwrap();
+    assert!(open_at_size::<()>(&events, || panic!("opened after close"))
+        .unwrap()
+        .is_none());
+
+    send.send(Action::Size(540, 480)).unwrap();
+    let result = open_at_size(&events, || {
+        send.send(Action::End).unwrap();
+        Ok(())
+    });
+    assert!(result.unwrap().is_none());
+
+    send.send(Action::Wake).unwrap();
+    send.send(Action::Size(540, 480)).unwrap();
+    let result = open_at_size(&events, || {
+        send.send(Action::Size(620, 440)).unwrap();
+        Ok(())
+    });
+    assert_eq!(result.unwrap(), Some(((), (620, 440))));
+
+    send.send(Action::Size(540, 480)).unwrap();
+    assert_eq!(
+        open_at_size::<()>(&events, || Err("unavailable".into())),
+        Err("unavailable".into())
+    );
+}
+
 fn signed_in(
     source: &str,
     check: impl FnOnce(&Sender<Action>, &mut Pages, Frame, u64, &SharedStore<OAuthMemoryStore>),
@@ -56,9 +86,11 @@ fn signed_in(
             round: true,
             description: "Sans 12".into(),
         };
-        run(config, &worker_store, authorize, font, channels)
+        let (store, size) = open_at_size(&channels.events, || Ok(worker_store))?.unwrap();
+        run(config, &store, authorize, font, channels, size)
     });
     let send = |action| input.send(action).unwrap();
+    send(Action::Wake);
     send(Action::Size(540, 480));
     let initial = page(&mut pages);
     let sign_in = target(&initial, "Sign in").unwrap();
@@ -75,6 +107,7 @@ fn signed_in(
     let blank = page(&mut pages);
     assert!(matches!(blank.screen, Screen::Waiting));
     assert!(blank.controls.is_empty());
+    assert!(blank.background.is_none());
     assert!(held.screen.expired());
     let next = page(&mut pages);
     let field = target(&next, "New note").expect("first account screen has its rows");
@@ -458,5 +491,157 @@ fn seeded_collection_dialogs_back_reaches_the_account_guard_and_retires_on_lock(
         send(Action::Size(510, 460));
         let next = wait_for(input, pages, |f| f.size == (510, 460));
         assert!(target(&next, "Sign in").is_some());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_links_retire_pending_browser_approval_on_lock() {
+    use origin::tests::{approval, click};
+    let source = fixture::NOTES.replace(
+        "          if !pending(saved):",
+        r#"          link href="https://example.com/help" aria-label="Help":
+            text "Help"
+          if !pending(saved):"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        send(Action::Presented(editor.receipt.id));
+        let grant = approval(input, &editor);
+        let (queued, mut reply) = click(&editor, "Help");
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        assert!(matches!(page(pages).screen, Screen::Waiting));
+        let locked = page(pages);
+        assert!(editor.screen.expired());
+        grant.submit(|_| panic!("Retired account opened a browser"));
+        send(Action::Presented(locked.receipt.id));
+        send(queued);
+        send(Action::Size(510, 460));
+        let next = wait_for(input, pages, |f| f.size == (510, 460));
+        assert!(target(&next, "Sign in").is_some());
+        assert!(reply.try_recv().is_err());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_markdown_retires_the_editor_before_a_late_edit() {
+    let source = fixture::NOTES.replace(
+        "input value=title",
+        r#"textarea markup="markdown" value=title"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        let body = editor.controls.iter().find(|c| c.name == "Title").unwrap();
+        assert!(body.multiline && body.meta.markup_markdown);
+        send(Action::Presented(editor.receipt.id));
+        send(Action::Edit(body.target, 1, "**draft**".into()));
+        let draft = wait_for(input, pages, |f| {
+            f.controls.iter().any(|c| c.title == "**draft**")
+        });
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        let blank = page(pages);
+        assert!(matches!(blank.screen, Screen::Waiting));
+        assert!(draft.screen.expired());
+        send(Action::Edit(body.target, 2, "late".into()));
+        send(Action::Press(target(&draft, "Save").unwrap()));
+        send(Action::Size(511, 470));
+        let locked = wait_for(input, pages, |f| f.size == (511, 470));
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(target(&locked, "Title").is_none());
+        assert!(note_ids(&locked).is_empty());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_hover_stays_with_its_account() {
+    let source = fixture::NOTES
+        .replace("  state draftText", "  state trace = \"\"\n  state draftText")
+        .replace("  action typeDraft", "  action over(inside: bool):\n    trace = trace + (inside ? \"+\" : \"-\")\n  action typeDraft")
+        .replace("    column gap=8:", "    column gap=8:\n      text `Trace ${trace}`")
+        .replace("input value=draft ", "input hover=over value=draft ");
+    signed_in(&source, |input, pages, list, retired, _| {
+        let field = target(&list, "New note").unwrap();
+        let stale = Target {
+            visit: retired,
+            ..field
+        };
+        for (t, entered) in [(stale, true), (field, true), (stale, false), (field, false)] {
+            input.send(Action::Hover(t, entered)).unwrap();
+        }
+        input.send(Action::Size(520, 460)).unwrap();
+        let frame = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(target(&frame, "Trace +-").is_some());
+    });
+}
+
+#[test]
+fn seeded_field_group_only_sees_the_live_account_visit() {
+    let source = fixture::NOTES
+        .replace("  state draftText", "  state trace = \"\"\n  state draftText")
+        .replace("  action typeDraft", "  action visit(tag: string, e: FocusEvent):\n    trace = trace + tag + e.target\n  action typeDraft")
+        .replace("    column gap=8:", "    column gap=8 focusin=visit(\"+\") focusout=visit(\"-\"):\n      text `Trace ${trace}`")
+        .replace("input value=draft ", "input id=\"draft\" value=draft ");
+    signed_in(&source, |input, pages, next, retired, _| {
+        let field = target(&next, "New note").unwrap();
+        let stale = Target {
+            visit: retired,
+            ..field
+        };
+        for (target, serial, entered) in [
+            (stale, 1, true),
+            (field, 2, true),
+            (stale, 2, false),
+            (field, 1, false),
+            (field, 2, false),
+        ] {
+            input.send(Action::Editor(target, serial, entered)).unwrap();
+        }
+        input.send(Action::Size(520, 460)).unwrap();
+        let log = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(target(&log, "Trace +draft-draft").is_some());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_text_commands_ignore_a_retired_account() {
+    let source = fixture::NOTES
+        .replace(
+            "  action typeDraft",
+            "  action choose:\n    setRangeText(\"note\", \"Oak\")\n  action typeDraft",
+        )
+        .replace("input value=draft ", "input id=\"note\" value=draft ")
+        .replace(
+            "    column gap=8:",
+            "    column gap=8:\n      button \"Choose\" press=choose",
+        );
+    signed_in(&source, |input, pages, list, retired, _| {
+        let press = target(&list, "Choose").unwrap();
+        let field = target(&list, "New note").unwrap();
+        input
+            .send(Action::Press(Target {
+                visit: retired,
+                ..press
+            }))
+            .unwrap();
+        input.send(Action::Size(520, 460)).unwrap();
+        let resized = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(resized.aim.is_empty());
+        input.send(Action::Presented(resized.receipt.id)).unwrap();
+        input.send(Action::Press(press)).unwrap();
+        let command = page(pages);
+        use crate::host::Aimed;
+        use exact_core_engine::EditorCommand;
+        let [(node, Aimed::Edit(EditorCommand::Replace(edit)))] = command.aim.as_slice() else {
+            panic!("expected one replacement");
+        };
+        assert_eq!(*node, field.node);
+        assert_eq!(edit.text, "Oak");
     });
 }

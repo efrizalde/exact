@@ -493,6 +493,7 @@ impl List {
                 .parent
                 .ok_or(Trap::Malformed { pc: 0 })?,
             crate::AdmissionHost::CURRENT,
+            crate::lists::Follow::Mount(program.bodies),
         )
         .map_err(|_| Trap::Malformed { pc: 0 })?;
         let index = SizeIndex::new(options.estimate).map_err(corrupt)?;

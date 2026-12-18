@@ -7,6 +7,8 @@ paths = [
     "apple/src",
     "apple/tool/src",
     "apps/hello",
+    "color/src/legacy.rs",
+    "color/src/named.rs",
     "engine/api",
     "engine/core",
     "engine/core-data",

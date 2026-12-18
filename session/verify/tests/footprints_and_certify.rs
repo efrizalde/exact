@@ -92,25 +92,26 @@ component Probe
         other => panic!("hidden write must report Unknown with call chain, got {other:?}"),
     }
 
-    // Also verify real `apps/caltrain` footprints discharge `writes none` and `only writes nowMs`.
+    // The clock includes both the ticker and the tasks that retire activity receipts.
+    use contract_syntax::PropertyKind::{After, Clock};
     let caltrain_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/caltrain/app.contract");
     let caltrain_src = std::fs::read_to_string(&caltrain_path).expect("read caltrain");
-    let caltrain_file = contract_syntax::parse(&caltrain_src).expect("parse caltrain");
-    let caltrain_expanded = contract_syntax::expand(&caltrain_file).expect("expand caltrain");
-    let caltrain_fp = compute_footprints(&caltrain_file, &caltrain_expanded);
-    assert!(matches!(
-        check_only_writes(
-            &caltrain_fp,
-            &contract_syntax::PropertyKind::After("chooseScheme".into()),
-            &[]
-        ),
-        FrameVerdict::Checked { .. }
-    ));
-    assert!(matches!(
-        check_only_writes(&caltrain_fp, &contract_syntax::PropertyKind::Clock, &["nowMs".into()]),
-        FrameVerdict::Checked { .. }
-    ));
+    let (file, expanded) = parse_and_expand(&caltrain_src);
+    let fp = compute_footprints(&file, &expanded);
+    for (kind, slots) in [
+        (After("chooseScheme".into()), vec![]),
+        (After("tick".into()), vec!["nowMs"]),
+        (After("retireReceipts".into()), vec!["alertStarted", "following"]),
+        (Clock, vec!["alertStarted", "following", "nowMs"]),
+    ] {
+        let expected: Vec<_> = slots.into_iter().map(String::from).collect();
+        let verdict = check_only_writes(&fp, &kind, &expected);
+        let FrameVerdict::Checked { writes, .. } = verdict else {
+            panic!("Caltrain {kind:?}: {verdict:?}");
+        };
+        assert_eq!(writes, expected.into_iter().collect(), "Caltrain {kind:?}");
+    }
 }
 
 #[test]
@@ -270,32 +271,32 @@ fn q7_measurement_over_23_properties_on_in_tree_apps_triggers_certifier() {
     // 23 genuine app properties across the 4 apps.
     let population: Vec<(&str, &str, bool)> = vec![
         // apps/hello (1)
-        ("hello", "always \"hello boots\"\n  expect true\n", true),
+        ("hello", "always \"hello boots\":\n  expect true\n", true),
         // apps/notes (5)
-        ("notes", "always \"draft valid\"\n  expect isOpen or not isOpen\n", true),
-        ("notes", "always \"openId requires note\"\n  expect (not isOpen) or top(nav).name == \"note\"\n", true),
-        ("notes", "after \"edit\" \"edit writes only draft\"\n  only writes draft\n", false),
-        ("notes", "after \"home\" \"home writes only nav\"\n  only writes nav\n", false),
-        ("notes", "after \"edit\" \"edit preserves isOpen\"\n  expect isOpen == old(isOpen)\n", false),
+        ("notes", "always \"draft valid\":\n  expect isOpen || !isOpen\n", true),
+        ("notes", "always \"openId requires note\":\n  expect !isOpen || top(nav).name == \"note\"\n", true),
+        ("notes", "after \"edit\" \"edit writes only draft\":\n  only writes draft\n", false),
+        ("notes", "after \"home\" \"home writes only nav\":\n  only writes nav\n", false),
+        ("notes", "after \"edit\" \"edit preserves isOpen\":\n  expect isOpen == old(isOpen)\n", false),
         // apps/caltrain (10)
-        ("caltrain", "after \"chooseScheme\" \"chooseScheme writes none\"\n  writes none\n", false),
-        ("caltrain", "after clock \"clock writes only nowMs\"\n  only writes nowMs\n", false),
-        ("caltrain", "always \"trainDelay non-negative\"\n  expect trainDelay >= 0\n", false),
-        ("caltrain", "always \"deckLoads non-negative\"\n  expect deckLoads >= 0\n", false),
-        ("caltrain", "always \"nowMs at least seededEpoch\"\n  expect nowMs >= seededEpoch\n", false),
-        ("caltrain", "after \"toggleDeck\" \"toggleDeck flips deck\"\n  expect deck == not old(deck)\n", false),
-        ("caltrain", "after \"focusSearch\" \"focusSearch sets true\"\n  expect searchFocused == true\n", false),
-        ("caltrain", "after \"blurSearch\" \"blurSearch sets false\"\n  expect searchFocused == false\n", false),
-        ("caltrain", "after \"endTracking\" \"endTracking clears delay\"\n  expect trainDelay == 0 or trackedId == \"\"\n", false),
-        ("caltrain", "always \"canFollow implies empty trackedId\"\n  expect (not canFollow) or trackedId == \"\"\n", false),
+        ("caltrain", "after \"chooseScheme\" \"chooseScheme writes none\":\n  writes none\n", false),
+        ("caltrain", "after clock \"clock writes only alertStarted following nowMs\":\n  only writes alertStarted following nowMs\n", false),
+        ("caltrain", "always \"trainDelay non-negative\":\n  expect trainDelay >= 0\n", false),
+        ("caltrain", "always \"deckLoads non-negative\":\n  expect deckLoads >= 0\n", false),
+        ("caltrain", "always \"nowMs at least seededEpoch\":\n  expect nowMs >= seededEpoch\n", false),
+        ("caltrain", "after \"toggleDeck\" \"toggleDeck flips deck\":\n  expect deck == !old(deck)\n", false),
+        ("caltrain", "after \"focusSearch\" \"focusSearch sets true\":\n  expect searchFocused == true\n", false),
+        ("caltrain", "after \"blurSearch\" \"blurSearch sets false\":\n  expect searchFocused == false\n", false),
+        ("caltrain", "after \"endTracking\" \"endTracking clears delay\":\n  expect trainDelay == 0 || trackedId == \"\"\n", false),
+        ("caltrain", "always \"canFollow implies empty trackedId\":\n  expect !canFollow || trackedId == \"\"\n", false),
         // apps/navigation-forms (7)
-        ("navigation-forms", "after \"toggle\" \"toggle writes only preference\"\n  only writes preference\n", false),
-        ("navigation-forms", "after \"toggle\" \"toggle flips preference\"\n  expect preference == not old(preference)\n", false),
-        ("navigation-forms", "always \"saveOf non-negative\"\n  expect saveOf >= 0\n", false),
-        ("navigation-forms", "after \"resetItems\" \"resetItems zeroes saveOf\"\n  expect saveOf == 0\n", false),
-        ("navigation-forms", "after \"editTitle\" \"editTitle preserves saveOf\"\n  expect saveOf == old(saveOf)\n", false),
-        ("navigation-forms", "after \"editQuantity\" \"editQuantity preserves preference\"\n  expect preference == old(preference)\n", false),
-        ("navigation-forms", "always \"canSave implies valid amount\"\n  expect (not canSave) or amount >= 0\n", false),
+        ("navigation-forms", "after \"toggle\" \"toggle writes only preference\":\n  only writes preference\n", false),
+        ("navigation-forms", "after \"toggle\" \"toggle flips preference\":\n  expect preference == !old(preference)\n", false),
+        ("navigation-forms", "always \"saveOf non-negative\":\n  expect saveOf >= 0\n", false),
+        ("navigation-forms", "after \"resetItems\" \"resetItems zeroes saveOf\":\n  expect saveOf == 0\n", false),
+        ("navigation-forms", "after \"editTitle\" \"editTitle preserves saveOf\":\n  expect saveOf == old(saveOf)\n", false),
+        ("navigation-forms", "after \"editQuantity\" \"editQuantity preserves preference\":\n  expect preference == old(preference)\n", false),
+        ("navigation-forms", "always \"canSave implies valid amount\":\n  expect !canSave || amount >= 0\n", false),
     ];
     assert!(population.len() >= 20, "Q7 requires >= 20 properties");
 

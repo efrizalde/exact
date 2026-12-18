@@ -365,6 +365,18 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     assert!(hdr.contains("exact_clock_shown_scroll_quiet"));
     assert!(links_int.contains("let exact_session_press = exact_clock_shown_press"));
 
+    // An empty dictionary can still introduce Swift type metadata in a text-only app.
+    let motion = "doc.setBoundsOrigin(";
+    assert!(!include_str!("../swift/Applier.swift").contains(motion));
+    assert!(!links_hello.contains(motion));
+    assert!(links_int.contains(motion));
+    for pinned in [true, false] {
+        let mut plan = sel_int.clone();
+        plan.pinned_headers = pinned;
+        plan.transform = !pinned;
+        assert!(!emit_links(&plan).1.contains(motion));
+    }
+
     // Tier-2 plan auto-promotes `tier2`, keeps Tier-1 (`apps/hello`) free of `MacGlyphTextView`.
     let tier2 = contract::compile(
         "component App:\n  view:\n    text \"Balanced headline\" text-wrap=\"balance\"\n",
@@ -821,7 +833,10 @@ component Detail:
     assert!(!video.contains("natural.width / scale"));
     assert!(scroll.contains("pendingBeganDecision"));
     assert!(scroll.contains("momentumChained"));
-    assert!(scroll.contains("m.across"));
+    assert!(scroll.contains("horizontalScroller?.hitPart == .knob"));
+    assert!(scroll.contains("verticalScroller?.hitPart == .knob"));
+    assert!(scroll.contains("axis == .horizontal && range.width > 0"));
+    assert!(scroll.contains("axis == .vertical && range.height > 0"));
     assert!(links_full.contains("th.sync(items: [], showBack: false)"));
     assert!(links_full.contains("win.toolbar === th.toolbar"));
     assert!(!links_full.contains("snapshot.all"));
@@ -1092,7 +1107,7 @@ fn macos_wave5_dogfood_regressions_hold() {
     let origin = read("swift/OriginStartup.swift");
     let scroll = read("swift/Scroll.swift");
     let session = read("swift/SessionView.swift");
-    let snapshot = read("swift/Snapshot.swift");
+    let snapshot = include_str!("../../../apple/scene/SceneReads.swift");
     let video = read("swift/VideoView.swift");
     let build_rs = read("src/build.rs");
 

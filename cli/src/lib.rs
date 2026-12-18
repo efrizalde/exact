@@ -9,7 +9,6 @@
 pub mod build_why;
 pub mod help;
 pub mod parse;
-pub mod reference;
 pub mod render;
 pub mod schema;
 pub mod spec;
@@ -34,6 +33,19 @@ use exact_op::{Envelope, Outcome, Receipt};
 use serde_json::Value;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(unix)]
+pub const APP_BUILDER: exact_session::cli::AppBuilder = |app, declarations, expected| {
+    use exact_js_ts_build::{app_bytecode, BuildMode};
+    app_bytecode(
+        app,
+        declarations,
+        expected,
+        BuildMode::Development {
+            skip_typecheck: false,
+        },
+    )
+};
 
 pub fn grammar() -> parse::Grammar {
     parse::Grammar {

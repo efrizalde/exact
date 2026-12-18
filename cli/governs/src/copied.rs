@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use exact_piece_table::under;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -126,9 +127,7 @@ pub enum Owner {
     Malformed(Malformed),
 }
 
-/// Reads `owners.toml` for `path`. Its shape belongs to the map: any table,
-/// at any depth, with a `path` string or a `paths` array is an entry, and a
-/// path ending in `/` covers everything under it.
+/// Reads the entry with the longest matching path prefix in `owners.toml`.
 pub fn owner(root: &Path, path: &str) -> Owner {
     let text = match read_text(root, "owners.toml", "the ownership map") {
         Ok(Some(text)) => text,
@@ -144,8 +143,12 @@ pub fn owner(root: &Path, path: &str) -> Owner {
             })
         }
     };
+    Owner::Entry(owner_entry(&value, path).map(|t| serde_json::to_value(t).expect("TOML is JSON")))
+}
+
+fn owner_entry<'a>(map: &'a toml::Value, path: &str) -> Option<&'a toml::Table> {
     let mut best: Option<(usize, &toml::Table)> = None;
-    let mut stack = vec![&value];
+    let mut stack = vec![map];
     while let Some(v) = stack.pop() {
         match v {
             toml::Value::Table(t) => {
@@ -160,11 +163,7 @@ pub fn owner(root: &Path, path: &str) -> Owner {
                     )
                     .filter_map(|p| p.as_str());
                 for p in paths {
-                    let covers = match p.strip_suffix('/') {
-                        Some(dir) => path == dir || path.starts_with(p),
-                        None => path == p,
-                    };
-                    if covers && best.is_none_or(|(len, _)| p.len() > len) {
+                    if under(path, p) && best.is_none_or(|(len, _)| p.len() > len) {
                         best = Some((p.len(), t));
                     }
                 }
@@ -174,7 +173,7 @@ pub fn owner(root: &Path, path: &str) -> Owner {
             _ => {}
         }
     }
-    Owner::Entry(best.map(|(_, t)| serde_json::to_value(t).expect("TOML is JSON")))
+    best.map(|(_, t)| t)
 }
 
 #[cfg(test)]
@@ -186,6 +185,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_longest_whole_path_prefix_owns_the_path() {
+        let map = toml::Value::Table(toml::toml! {
+            [[owner]]
+            path = "cli"
+            owner = "cli"
+            [[owner]]
+            path = "cli/governs"
+            owner = "record"
+        });
+        let lookup = |path| owner_entry(&map, path).map(|row| row["owner"].as_str().unwrap());
+        assert_eq!(lookup("cli/tables"), Some("cli"));
+        assert_eq!(lookup("cli"), Some("cli"));
+        assert_eq!(lookup("cli/governs/src"), Some("record"));
+        assert_eq!(lookup("client"), None);
     }
 
     #[test]

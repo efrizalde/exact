@@ -821,8 +821,8 @@
         "answers-moving-bar"
       ],
       "infrastructure": false,
-      "find": "      self.layoutIfNeeded()\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        if !takePushLayout && self.barsMoving() { return }\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n",
-      "replace": "      self.layoutIfNeeded()\n      #if DIALOG_COMMANDS && DEVELOPMENT\n        if holdDialogAck != 0 && CACurrentMediaTime() < holdDialogAck { return }\n      #endif\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        if !takePushLayout && self.barsMoving() && !self.seeded(\"answers-moving-bar\") { return }\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n"
+      "find": "      self.layoutIfNeeded()\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        if self.barsMoving(ignoringPushes: true) { return }\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n",
+      "replace": "      self.layoutIfNeeded()\n      #if DIALOG_COMMANDS && DEVELOPMENT\n        if holdDialogAck != 0 && CACurrentMediaTime() < holdDialogAck { return }\n      #endif\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        if self.barsMoving(ignoringPushes: true) && !self.seeded(\"answers-moving-bar\") { return }\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n"
     },
     {
       "file": "ApplierTake.swift",

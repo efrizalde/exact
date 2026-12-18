@@ -442,6 +442,33 @@ fn a_fn_t_in_scope_is_called_as_the_checker_calls_it() {
 }
 
 #[test]
+fn default_catalog_lowers_fixed_messages_as_literals() {
+    let dir = Dir::new("fixed-messages");
+    dir.write(
+        "strings/en.json",
+        r#"{"purpose.camera":"Camera","braces":"\\{name\\}","greeting":"Hi {name}"}"#,
+    );
+    let root = dir.0.join("app.contract");
+    let compile = |expr: &str| {
+        let source = format!("component App:\n  view:\n    text {expr}\n");
+        contract::compile_path_source(&root, &source).unwrap()
+    };
+    let camera = r#"t("purpose.camera")"#;
+    for (call, literal) in [(camera, r#""Camera""#), (r#"t("braces")"#, r#""{name}""#)] {
+        assert_eq!(compile(call).encode(), compile(literal).encode(), "{call}");
+    }
+
+    let filled = compile(r#"t("greeting", name="Sam")"#);
+    assert_eq!(filled.localized("en", "greeting"), Some("Hi {name}"));
+    dir.write("strings/fr.json", r#"{"purpose.camera":"Appareil photo"}"#);
+    let translated = compile(camera);
+    assert_eq!(
+        translated.localized("fr", "purpose.camera"),
+        Some("Appareil photo")
+    );
+}
+
+#[test]
 fn default_catalog_depends_on_locale_consumers() {
     let dir = Dir::new("locale-consumers");
     let root = dir.write(

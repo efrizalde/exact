@@ -74,18 +74,32 @@ pub(crate) fn wire_cold_patch(
     let plain_preamble = "function patch(parent,rows){const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));let cursor=parent.firstElementChild;";
     let is_graph = out.contains(graph_preamble);
     let keyed = "node=old.get(row.key);fresh=!node;old.delete(row.key);";
-    let (direct, lookup, remaining) = if is_graph && routed_buttons && fixed_buttons == Some(true) {
+    let (direct, lookup, remaining, ordered) = if is_graph
+        && routed_buttons
+        && fixed_buttons == Some(true)
+    {
+        // Snapshot all matches before changing a button. A handler can
+        // move the next sibling, and a mismatch needs ordinary retirement.
+        out.insert_str(
+            0,
+            "function buttonOrder(node,rows){const press=rows[0].press;if(!press)return;\
+             const nodes=[];for(const row of rows){\
+             if(!node||node._k!==row.key||row.press!==press)return;\
+             nodes.push(node);node=node.nextElementSibling;}if(!node)return nodes;}",
+        );
         (
-            "&&!(rows.length===1&&!(cursor=parent.firstElementChild).nextElementSibling&&cursor._k===rows[0].key)",
-            "node=old?old.get(row.key):cursor;fresh=!node;old?.delete(row.key);if(!old)node._k=row.key;",
+            "&&!(rows.length===1&&!(cursor=parent.firstElementChild).nextElementSibling&&cursor._k===rows[0].key\
+             ||rows.length>1&&(ordered=buttonOrder(cursor=parent.firstElementChild,rows)))",
+            "node=old?old.get(row.key):ordered?ordered[coldIdx++]:cursor;fresh=!node;old?.delete(row.key);if(!old)node._k=row.key;",
             "old",
+            ",ordered",
         )
     } else {
-        ("", keyed, "!empty")
+        ("", keyed, "!empty", "")
     };
     if is_graph {
         let preamble_to = format!(
-            "let coldPatch=false;function patch(parent,rows){{if(parent._rows===rows)return;parent._rows=rows;let coldKids=null,coldHeads=null,coldIdx=0;if(coldPatch){{const k=parent===r?Array.from(parent.children).filter(n=>n.localName!=='script'):{children};{head_filter}if(k.length===live.length){{coldKids=k;rows=live;}}}}let old,cursor,empty=false;if(!coldKids){{empty=!parent.firstElementChild;if(!empty{direct}){{old=new Map();for(const n of parent.children){{const k=n._k??n.dataset.k;old.set(old.has(k)?Symbol():k,n);}}{dead_before_place}}}}}"
+            "let coldPatch=false;function patch(parent,rows){{if(parent._rows===rows)return;parent._rows=rows;let coldKids=null,coldHeads=null,coldIdx=0;if(coldPatch){{const k=parent===r?Array.from(parent.children).filter(n=>n.localName!=='script'):{children};{head_filter}if(k.length===live.length){{coldKids=k;rows=live;}}}}let old,cursor{ordered},empty=false;if(!coldKids){{empty=!parent.firstElementChild;if(!empty{direct}){{old=new Map();for(const n of parent.children){{const k=n._k??n.dataset.k;old.set(old.has(k)?Symbol():k,n);}}{dead_before_place}}}}}"
         );
         out = events::replace_once(&out, graph_preamble, &preamble_to)?;
     } else {

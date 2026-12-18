@@ -67,6 +67,18 @@ impl Pending {
     }
 }
 
+// Converting even an empty option through a closure can keep the renderer's
+// vtable alive. Mount and replay both select the hook before the cast.
+pub(in crate::state) fn row_hook<'a, const SELECT: u32>(
+    sites: Option<&'a RefCell<Sites<'_>>>,
+) -> Option<&'a dyn rows::WindowHook> {
+    if const { SELECT & crate::WINDOWS != 0 } {
+        sites.map(|s| s as &dyn rows::WindowHook)
+    } else {
+        None
+    }
+}
+
 impl Sole for Sites<'_> {
     fn keeps(&self, _: &Plan, region: u32, _: bool) -> bool {
         self.keeps_window(region)

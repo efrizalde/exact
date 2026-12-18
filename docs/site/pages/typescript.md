@@ -109,6 +109,20 @@ test "empty title":
   expect text "save-code" == "Not saved: E_EMPTY"
 ```
 
+## Show a write while it is pending
+
+To update a total on the same tap that sends a write, derive the displayed value in Contract. Suppose each mark adds one to the total and the app sends one mark at a time.
+
+```contract
+  resource total = loadTotal() as shape number else empty()
+  mutation marked as shape bool refreshes total
+  derive shownTotal = pending(marked) ? total + 1 : total
+```
+
+Display `shownTotal` and set `disabled=pending(marked)` on the button that sends `marked`. When the write succeeds or fails, the view goes back to reading `total`. It can show the previous answer until `loadTotal()` answers the refresh.
+
+Named TypeScript sources receive only the arguments in their Contract calls. There is no automatic `overlay` hook. For a calculation in TypeScript, use a second resource that calls `projectTotal(total, pending(marked))`. The view gets the result when that call answers. If several writes can be outstanding, track the proposed changes in state and pass them explicitly. `pending(marked)` only tells you whether any write is pending.
+
 ## Match the types
 
 Contract checks each answer against the type that the resource or mutation names. The function's TypeScript types follow from the Contract types:
@@ -173,31 +187,19 @@ export const grants = `clock
 crypto.random`;
 ```
 
+Named sources receive no `Storage` object. Native builds and the hostless runner refuse `sqlite.open` in `grants`. For [data kept on the device](data.md), check which hosts support `persist` and `collection`. If your iOS app needs SQLite, keep the connection in an [app-owned module](../../@main/modules/AUTHORING.md) and expose each transaction as one async operation. Each call to a named source starts with fresh module state in ibex.
+
 The web also refuses state outside a function: a top-level `let` or `var`, a top-level statement, and a top-level `const` whose value can change, unless it is wrapped in `Object.freeze`. Write functions that use only their arguments and constants, so they behave the same on every host.
 
 ibex stops a call that runs longer than 2 seconds, gives each runtime 64 MiB of memory and 1 MiB of stack, and refuses `eval` and `Function`.
 
 ## Check your code
 
-`exact check web`, `exact check macos` and `exact check linux` compile `app.ts` and refuse what this page lists. `exact check ios` and `exact check android` do not check `app.ts` yet, so check an app for iOS or Android with `exact check macos` or `exact test` too.
+`exact check web`, `exact check macos` and `exact check linux` compile `app.ts`. For named sources, `exact check ios`, `exact check android` and `exact check --strict` check the form of the `grants` export and flag `sqlite.open` without compiling TypeScript. Run the target build to check the full module.
 
-If you set `EXACT_TS_TOOLS_DIR`, Exact looks only there for esbuild and TypeScript. Otherwise it looks for `exact/ts-tools/esbuild-0.28.2-tsc-7.0.2` under `$XDG_CACHE_HOME` and then `$HOME/.cache`.
+[Install the TypeScript tools](start.md#typescript-tools) in the cache. Exact looks for `exact/ts-tools/esbuild-0.28.2-tsc-7.0.2` under `$XDG_CACHE_HOME` and then `$HOME/.cache`. If you set `EXACT_TS_TOOLS_DIR`, Exact looks only there for esbuild and TypeScript. Android then needs `bin/exact-ts-build` in the same directory.
 
-If you don't have the tools, install them once from the checkout after building the CLI. On macOS or Linux, use a new directory under `target`. Run the `export` line again in each new shell from the checkout.
-
-```sh
-export EXACT_TS_TOOLS_DIR="$PWD/target/ts-tools"
-(
-  set -e
-  mkdir "$EXACT_TS_TOOLS_DIR"
-  cd "$EXACT_TS_TOOLS_DIR"
-  echo '{}' > package.json
-  bun add --exact esbuild@0.28.2 typescript@7.0.2
-  ln -s node_modules/.bin bin
-)
-```
-
-Without the tools, the web still builds the app and reports `web.ts-check-skipped`. Both `exact check macos` and `exact check linux` fail with `contract-ts-tools-missing` for any `app.ts`. The `exact test` command runs a single-file `app.ts` inline but reports the same error when it imports other files.
+Without the tools, the web still builds the Words example and reports `web.ts-check-skipped`. Both `exact check macos` and `exact check linux` fail with `contract-ts-tools-missing` for any `app.ts`. The `exact test` command runs a single-file `app.ts` inline but reports the same error when it imports other files.
 
 ## Choose where logic goes
 

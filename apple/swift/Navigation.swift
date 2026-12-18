@@ -548,7 +548,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         registered ?? makeSystemBarStack(self, item.outlet)
         ?? self.makeNavigationController(outlet: item.outlet)
       nav.delegate = self
-      if let coordinator = nav.transitionCoordinator, isInteractiveTransition(coordinator) {
+      if let coordinator = nav.transitionCoordinator, self.isInteractiveTransition(coordinator) {
         self.recordInteractiveDeferral(
           nav: nav, desiredStack: stack, key: item.group, modal: true,
           modalTopmost: index == desired.count - 1, coordinator: coordinator)
@@ -1239,9 +1239,17 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return snapshot.parent(id)
     }
   #endif
+  private func isInteractiveTransition(_ coordinator: UIViewControllerTransitionCoordinator?)
+    -> Bool
+  {
+    guard let coordinator else { return false }
+    return coordinator.isInteractive || coordinator.initiallyInteractive
+  }
+
   func isPushing(_ owner: UIViewController?) -> Bool {
     guard let owner, let nav = owner.navigationController, let change = nav.transitionCoordinator,
-      !change.initiallyInteractive, change.viewController(forKey: .to) === owner,
+      !isInteractiveTransition(change), nav.topViewController === owner,
+      change.viewController(forKey: .to) === owner,
       let from = change.viewController(forKey: .from)
     else { return false }
     // A pop has already removed its source from the stack.
@@ -1249,7 +1257,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
 
   // A detached sidebar can keep its last presentation layer until it returns.
-  func barsMoving() -> Bool {
+  func barsMoving(ignoringPushes: Bool = false) -> Bool {
     func moving(_ l: CALayer) -> Bool {
       if let v = l.delegate as? UIView,
         isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true
@@ -1275,6 +1283,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
     func blocks(_ nav: UINavigationController) -> Bool {
       nav.navigationBar.window != nil && moving(nav.navigationBar.layer)
+        && !(ignoringPushes && isPushing(nav.topViewController))
     }
     return navigation.values.contains(where: blocks) || splitColumnNavs().contains(where: blocks)
   }
@@ -1386,11 +1395,6 @@ private func restoreExitOrderHook<T: UIView>(_: T) {}
 private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
 @inline(__always)
 private func applyModalBackGuardsHook<T: UIView, G>(_: T, _: G) {}
-private func isInteractiveTransition(_ coordinator: UIViewControllerTransitionCoordinator?) -> Bool
-{
-  guard let coordinator else { return false }
-  return coordinator.isInteractive || coordinator.initiallyInteractive
-}
 @MainActor @inline(__always)
 func deferPendingNavigationBarHidden(_ view: SessionView, outlet: UInt32, hidden: Bool) -> Bool {
   view.deferBarHidden(hidden, key: outlet, modal: false)

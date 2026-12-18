@@ -30,7 +30,7 @@ const BETA_SLUGS: &[&str] = &[
 pub(crate) struct Modules {
     /// Extension short name -> asset path within the publication.
     pub(crate) loaders: BTreeMap<String, String>,
-    /// Extension short name -> web config JSON object from `app.json` `"packages"`.
+    /// Extension short name -> admitted settings for the web adapter.
     pub(crate) configs: BTreeMap<String, Value>,
     /// Normalized newline-joined grant lines from `app.json` `"grants"`.
     pub(crate) grants: String,
@@ -199,12 +199,8 @@ impl Modules {
                     "Package {pkg} ({ext}) has no web implementation available"
                 ));
             }
-            if let Some(cfg) = manifest
-                .get("packages")
-                .and_then(|p| p.get(pkg))
-                .and_then(|p| p.get("web"))
-            {
-                configs.insert(ext.to_owned(), cfg.clone());
+            if let Some(cfg) = map.web_module_config(plan, pkg)? {
+                configs.insert(ext.to_owned(), cfg);
             }
         }
 
@@ -258,6 +254,11 @@ impl Modules {
         let local = loaders.keys().any(|id| id.starts_with("local/"));
         let mut runtime =
             crate::routes::select_template(include_str!("modules.js"), "local", local);
+        runtime = crate::routes::select_template(
+            &runtime,
+            "files",
+            assets.contains_key("exact-pkg/media/audio.mjs"),
+        );
         if local {
             runtime.insert_str(0, &format!("{}\n", crate::sanitize::href_runtime_js(&[])));
         }

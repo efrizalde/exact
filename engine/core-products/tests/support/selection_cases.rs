@@ -17,6 +17,27 @@ pub const CASES: &[(&str, &str, &str, &str)] = &[
         "amount",
     ),
     (
+        "card-width",
+        r#"component App:
+  state shown = false
+  state cards = [1, 2]
+  action show:
+    shown = true
+  action shrink:
+    cards = [1]
+  view:
+    column:
+      button "Show" press=show testId="show"
+      button "Keep one" press=shrink testId="shrink"
+      column testId="cards":
+        if shown:
+          for n in cards key=n:
+            row width=(cards.length > 1 ? "calc(100vw - 96px)" : "calc(100vw - 48px)") height=32
+"#,
+        "cards.length > 1",
+        "n > 0",
+    ),
+    (
         "fractional-percent",
         r#"component App:
   state amount = 100
@@ -127,6 +148,268 @@ component App:
 "#,
         "${pull}",
         "0",
+    ),
+    (
+        "mounted-leading",
+        r#"component App:
+  state diameter = 36
+  action change:
+    diameter = diameter + (diameter == 36 ? 4 : 0.5)
+  view:
+    column:
+      button "Go" press=change testId="go"
+      if diameter > 36:
+        text "A" testId="letter" font-size=(diameter * 0.5) line-height=`${diameter}px`
+"#,
+        " line-height=`${diameter}px`",
+        " width=`${diameter}px`",
+    ),
+    (
+        "factor-leading",
+        r#"component App:
+  state diameter = 36
+  action change:
+    diameter = diameter + 4
+  view:
+    column line-height=1:
+      button "Go" press=change testId="go"
+      if diameter > 36:
+        text "A" testId="letter" font-size=20 line-height=`${diameter}px`
+"#,
+        "line-height=`${diameter}px`",
+        "width=`${diameter}px`",
+    ),
+    (
+        "literal-leading",
+        r#"component App:
+  view:
+    column font-size=20:
+      text "A" testId="letter" line-height="1.5rem"
+"#,
+        "1.5rem",
+        "40px",
+    ),
+    (
+        "unit-leading",
+        r#"component App:
+  state size = 1.5
+  action change:
+    size = size + 0.5
+  view:
+    column font-size=20:
+      button "Go" press=change testId="go"
+      text "A" testId="direct" line-height=`${size}rem`
+      if size > 0:
+        text "B" testId="mounted" line-height=`${size}rem`
+"#,
+        "`${size}rem`",
+        "`${size}px`",
+    ),
+    (
+        "template-leading",
+        r#"fn leading(n: number) -> string = `calc(2rem + ${n}px)`
+component App:
+  state visible = false
+  action show:
+    visible = true
+  view:
+    column:
+      button "Go" press=show testId="go"
+      if visible:
+        text "A" testId="letter" font-size=20 line-height=leading(4)
+"#,
+        "calc(2rem",
+        "calc(3rem",
+    ),
+    (
+        "mixed-leading",
+        r#"fn leading(n: number) -> string = `calc(2rem + ${n}px)`
+component App:
+  state size = 40
+  action change:
+    size = size + 0.5
+  view:
+    column font-size=20:
+      button "Go" press=change testId="go"
+      if size > 0:
+        text "A" testId="fixed" line-height=leading(4)
+        text "B" testId="live" line-height=`${size}px`
+      text "C" testId="choice" line-height=(size == 40 ? "1.5rem" : "2rem")
+"#,
+        "line-height=`${size}px`",
+        "width=`${size}px`",
+    ),
+    (
+        "metric-leading",
+        r#"component App:
+  state h = "26px"
+  action change:
+    h = h == "26px" ? " calc(sample.live + space.md) " : h == " calc(sample.live + space.md) " ? "space.md" : "26px"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Static" testId="fixed" line-height="calc(sample.live + space.md)"
+      text "Spaced" testId="spaced" line-height=" space.md "
+      text "Direct" testId="direct" line-height=h
+      if h != "hidden":
+        text "Mounted" testId="mounted" line-height=h
+"#,
+        "line-height=h",
+        "line-height=h",
+    ),
+    (
+        "theme-calculation-leading",
+        r#"fn leading(n: number) -> string = `calc(sample.live + ${n}px)`
+component App:
+  state h = "26px"
+  action change:
+    h = "sample.live"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Direct" testId="direct" line-height=leading(4)
+      if h != "hidden":
+        text "Mounted" testId="mounted" line-height=leading(4)
+      text "Live" testId="live" line-height=h
+      text "Static" line-height="sample.live"
+"#,
+        "line-height=leading(4)",
+        "line-height=leading(4)",
+    ),
+    (
+        "number-choices",
+        r#"fn named(s: string) -> string = `sample.${s}`
+component App:
+  state tall = true
+  action change:
+    tall = !tall
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      if true:
+        text "Choice" testId="choice" line-height=(tall ? "normal" : "20px")
+        text "Fixed" testId="fixed" line-height=named("factor")
+"#,
+        "named(\"factor\")",
+        "named(\"factor\")",
+    ),
+    (
+        "number-leading",
+        r#"component App:
+  state h = "26px"
+  action change:
+    h = h == "26px" ? "normal" : (h == "normal" ? " sample.factor " : "26px")
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Direct" testId="direct" line-height=h
+      if h != "hidden":
+        text "Mounted" testId="mounted" line-height=h
+"#,
+        "line-height=h",
+        "line-height=h",
+    ),
+    (
+        "linked-leading",
+        r#"fn leading(n: number) -> string = `calc(${n}rem + 4px)`
+component App:
+  state h = " calc(2rem + 4px) "
+  action change:
+    h = h == " calc(2rem + 4px) " ? " sample.heading " : (h == " sample.heading " ? " sample.smallHeight " : (h == " sample.smallHeight " ? "40px" : "calc(3rem + 4px)"))
+  action broken:
+    h = "40.px"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Fixed" line-height=leading(2)
+      button "Invalid" testId="broken" press=broken
+      text "Token" line-height="sample.heading"
+      text "Relative" line-height="sample.smallHeight"
+      text "Direct" testId="direct" line-height=h
+      if h != "hidden":
+        text "Mounted" testId="mounted" line-height=h
+"#,
+        "line-height=leading(2)",
+        "line-height=leading(5)",
+    ),
+    (
+        "token-leading",
+        r#"component App:
+  state h = "small"
+  action change:
+    h = h == "small" ? "large" : "small"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Direct" testId="direct" line-height=`sample.${h}Height`
+      if h != "hidden":
+        text "Mounted" testId="mounted" line-height=`sample.${h}Height`
+"#,
+        "line-height=`sample.${h}Height`",
+        "line-height=`${h}px`",
+    ),
+    (
+        "prefix-leading",
+        r#"component App:
+  state pad = ""
+  action change:
+    pad = pad == "" ? " " : ""
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Direct" testId="direct" line-height=`${pad} sample.smallHeight `
+      if pad != "hidden":
+        text "Mounted" testId="mounted" line-height=`${pad} sample.smallHeight `
+"#,
+        "line-height=`${pad} sample.smallHeight `",
+        "line-height=`${pad}px`",
+    ),
+    (
+        "cleared-leading",
+        r#"component App:
+  state height = "40px"
+  action change:
+    height = height == "40px" ? "" : (height == "" ? "40.5px" : (height == "40.5px" ? "NoRMaL" : (height == "NoRMaL" ? "INHERIT" : (height == "INHERIT" ? "18px" : "UnSET"))))
+  view:
+    column line-height="13px":
+      button "Go" press=change testId="go"
+      text "A" testId="letter" font-size=20 line-height=height
+      if height != "hidden":
+        text "B" testId="mounted" font-size=20 line-height=height
+"#,
+        " line-height=height",
+        "",
+    ),
+    (
+        "keyed-leading",
+        r#"component App:
+  state height = 1.5
+  action change:
+    height = height + 0.5
+  view:
+    column:
+      button "Go" press=change testId="go"
+      for i in range(1) key=i:
+        text "A" testId="letter" font-size=20 line-height=height
+"#,
+        " line-height=height",
+        "",
+    ),
+    (
+        "relative-leading",
+        r#"component App:
+  state height = "40px"
+  action change:
+    height = height == "40px" ? "1.5REM" : "2rem"
+  view:
+    column font-size=20:
+      button "Go" press=change testId="go"
+      text "A" testId="direct" line-height=height
+      if height != "":
+        text "B" testId="mounted" line-height=height
+"#,
+        "line-height=height",
+        "line-height=`40px`",
     ),
     (
         "responsive-leading",
@@ -554,3 +837,40 @@ component Cards
     ("named", "component App\n  view\n    text \"A\" font-size=\"-exact-title1\"\n", "\"-exact-title1\"", "27"),
     ("fixed-paint", "component App\n  view\n    view width=\"0.875em\" background-color=\"red\"\n", " background-color=\"red\"", ""),
 ];
+
+pub fn compile(
+    output: &std::path::Path,
+    name: &str,
+    variant: &str,
+    source: &str,
+) -> exact_plan::Plan {
+    use std::fs;
+    let forma = match (name, variant) {
+        ("theme", "with") => Some("forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n"),
+        ("metric-leading", "with") => Some("forma sample\n\ntheme\n  sample.live: length = 32px\n"),
+        ("metric-leading", _) => Some("forma sample\n\ntheme\n  sample.live: length = 31px\n"),
+        ("theme-calculation-leading", "with") => Some("forma sample\n\ntheme\n  sample.live: length = 1.5rem\n"),
+        ("theme-calculation-leading", _) => Some("forma sample\n\ntheme\n  sample.live: length = 31px\n"),
+        ("number-leading" | "number-choices", "with") => Some(
+            "forma sample\n\ntheme\n  normal: number = 1.5\n  sample.factor: number = 1.25\n",
+        ),
+        ("number-choices", _) => Some(
+            "forma sample\n\ntheme\n  normal = #123456 scheme=fixed\n  sample.factor: number = 1.25\n",
+        ),
+        ("number-leading", _) => Some("forma sample\n\ntheme\n  normal = #123456 scheme=fixed\n"),
+        ("linked-leading" | "token-leading" | "prefix-leading", _) => Some(
+            "forma sample\n\ntheme\n  sample.heading: length = 26px\n  sample.smallHeight: length = 1.5rem\n  sample.largeHeight: length = 2rem\n",
+        ),
+        _ => None,
+    };
+    if let Some(forma) = forma {
+        let folder = output.join(format!("selection-{name}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("app.contract"), source).unwrap();
+        fs::write(folder.join("app.forma"), forma).unwrap();
+        contract::compile_path(&folder.join("app.contract"))
+    } else {
+        contract::compile(source)
+    }
+    .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+}

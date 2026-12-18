@@ -194,6 +194,7 @@ fn compile_to_ibc_emits_verified_ibex_bytecode_for_admitted_bundle() {
         },
     };
     let built = BuiltBundle {
+        grants: Default::default(),
         bundle_mjs,
         manifest,
         manifest_json: "{}".into(),

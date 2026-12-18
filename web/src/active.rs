@@ -1,8 +1,9 @@
-//! Only live text dependencies and admitted action bodies enter the activation closure.
+//! Only live bindings and admitted action bodies enter the activation closure.
 #[path = "events.rs"]
 pub(crate) mod events;
 use crate::lowering::{lower, parameters, Expr, Stage};
 use crate::plan::Plan;
+use crate::projection::props::{disposition, Disposition};
 use exact_kernel_style::{NodeType, PropId};
 use exact_plan::{
     bytecode::Instruction, BindingKind, Code, EventKind, HandlersId, NodesId, Opcode, Operand,
@@ -280,13 +281,15 @@ impl Active {
             | PropId::Value
             | PropId::ImageSource
             | PropId::Src
-            | PropId::AccessibilityInvalid),
+            | PropId::AccessibilityInvalid
+            | PropId::AccessibilityPressed),
         ) = (binding.kind == BindingKind::Prop)
             .then(|| PropId::from_wire(binding.id))
             .flatten()
         else {
             return Err(
-                "active binding beyond text, input value, image or preview source, or aria-invalid"
+                "active binding beyond text, input value, image or preview source, \
+                 aria-invalid, or aria-pressed"
                     .into(),
             );
         };
@@ -496,9 +499,14 @@ impl Active {
         if single.is_none() {
             js.push_str(&cold.activation());
         }
+        let compact_form = form(plan);
         let control_hooks = (!self.controls.is_empty()).then(|| {
             let mut hooks =
                 crate::control::Hooks::for_plan(plan, plan, false, census.fragment.is_some());
+            // A standalone form dispatches submit and button presses outside the input writer.
+            if compact_form {
+                hooks.general_events = false;
+            }
             hooks.presses = cold.ordered();
             hooks.cold_ime = cold.reader;
             if hooks.input_text() && self.controls.len() == 1 {
@@ -527,7 +535,6 @@ impl Active {
                 js.push_str(&format!("n{id}.append(document.createTextNode(''));"));
             }
         }
-        let compact_form = form(plan);
         // The control writer delivers a managed text input's own input and change.
         let written_control = |node: &u32, event: EventKind| {
             self.controls.contains_key(node)
@@ -540,6 +547,8 @@ impl Active {
         }) {
             js.push_str(&events::runtime(plan, false));
         }
+        let mut attribute_writer = "";
+        let mut text_writer = "";
         for ((node, id), handler) in &self.handlers {
             let input = handler.input();
             let writes = &handler.writes;
@@ -716,7 +725,7 @@ impl Active {
             let settling_text = control_node
                 && control_hooks
                     .as_ref()
-                    .is_some_and(crate::control::Hooks::input_text);
+                    .is_some_and(|hooks| hooks.input_text() || hooks.ordinary_inputs_only());
             let delivery_node = node;
             let updates: BTreeMap<_, _> = writes
                 .iter()
@@ -737,21 +746,14 @@ impl Active {
                             "if(n{node}.getAttribute('src')!=={})n{node}.setAttribute('src',$image({}));",
                             value.js(),value.js()
                         ));
-                } else if matches!(prop, PropId::Src | PropId::AccessibilityInvalid) {
-                    let crate::projection::props::Disposition::Attribute(name, _, _) =
-                        crate::projection::props::disposition(*prop)
-                    else {
-                        unreachable!("src and aria-invalid are attributes");
-                    };
-                    let text = format!("String({})", value.js());
-                    js.push_str(&format!(
-                            "{{const value={text};if(n{node}.getAttribute('{name}')!==value)n{node}.setAttribute('{name}',value);}}"
-                        ));
+                } else if let Disposition::Attribute(name, _, _) = disposition(*prop) {
+                    // The plan already converts Boolean ARIA states to their string tokens.
+                    attribute_writer =
+                        "function attr(n,k,v){if(n.getAttribute(k)!==v)n.setAttribute(k,v)}";
+                    js.push_str(&format!("attr(n{node},'{name}',{});", value.js()));
                 } else if compact_form {
-                    js.push_str(&format!(
-                            "{{const text={};if(n{node}.firstChild.data!==text)n{node}.firstChild.data=text;}}",
-                            value.js()
-                        ));
+                    text_writer = "function text(n,v){if(n.data!==v)n.data=v}";
+                    js.push_str(&format!("text(n{node}.firstChild,{});", value.js()));
                 } else {
                     if input {
                         js.push_str(&format!("if(n{node}.firstChild.data!=={})", value.js()));
@@ -779,6 +781,8 @@ impl Active {
             }
             census.record(key, "script");
         }
+        js.push_str(attribute_writer);
+        js.push_str(text_writer);
         if let Some(hooks) = &control_hooks {
             let early = hooks.activates_early();
             for (node, literal) in &self.controls {
@@ -1036,15 +1040,33 @@ pub(crate) fn depends(plan: &Plan, code: Code) -> bool {
     !access(plan, code, Opcode::LoadSlot).is_disjoint(writable(plan))
 }
 pub(crate) fn changing_regions(plan: &Plan) -> bool {
-    plan.regions.iter().any(|region| {
-        plan.baked_path(region.parent, region.arm)
-            && [region.subject, region.key].into_iter().any(|code| {
-                access(plan, code, Opcode::LoadSlot).into_iter().any(|id| {
-                    plan.router != Some(exact_plan::SlotsId(id))
-                        && !crate::bindings::fixed_slot(plan, id)
-                })
-            })
-    })
+    // The resource runtime already observes its gates and arguments. Only local
+    // reads in the region itself or a derive require the transaction runtime.
+    let mut pending: Vec<_> = plan
+        .regions
+        .iter()
+        .filter(|r| plan.baked_path(r.parent, r.arm))
+        .flat_map(|r| [r.subject, r.key])
+        .collect();
+    let mut seen = BTreeSet::new();
+    while let Some(code) = pending.pop() {
+        for op in exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap) {
+            let id = op.args[0] as u32;
+            match op.op {
+                Opcode::LoadDerive if seen.insert(id) => {
+                    pending.push(plan.derives[id as usize].body)
+                }
+                Opcode::LoadSlot
+                    if plan.router != Some(exact_plan::SlotsId(id))
+                        && !crate::bindings::fixed_slot(plan, id) =>
+                {
+                    return true
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 pub(crate) fn reads_state(plan: &Plan, code: Code) -> bool {
     access(plan, code, Opcode::LoadSlot)

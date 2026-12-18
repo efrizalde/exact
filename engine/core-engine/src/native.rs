@@ -58,6 +58,7 @@ pub(super) struct Navigation {
     names: BTreeMap<String, BTreeSet<u32>>,
     pub(super) last_pushed: BTreeSet<u64>,
     pub(super) watched_names: BTreeSet<String>,
+    drawn_bars: bool,
 }
 
 struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
@@ -78,8 +79,9 @@ impl Tree for RouteTree<'_> {
 }
 
 impl Navigation {
-    pub fn new(plan: &exact_plan::Plan) -> Self {
+    pub fn new(plan: &exact_plan::Plan, drawn_bars: bool) -> Self {
         Self {
+            drawn_bars,
             column_routes: plan
                 .route_splits
                 .iter()
@@ -91,12 +93,13 @@ impl Navigation {
     }
 
     pub fn extract(
-        host: &HostRow,
+        node: u32,
+        row: &exact_core::scene_delta::TextNode,
         site: Site,
         plan: &exact_plan::Plan,
         children: Option<Vec<u32>>,
     ) -> Result<NavUpdate, String> {
-        let props_read = &host.row.properties;
+        let props_read = &row.properties;
         let owned = |key| props_read.owned(key).map_err(|e| format!("{e:?}"));
         let role = owned(StringProperty::RoleTokens)?;
         let semantic_tag = owned(StringProperty::SemanticTag)?;
@@ -129,8 +132,8 @@ impl Navigation {
             has_popover,
             id: None,
             navigation_bar: bar.as_deref(),
-            display_none: host.row.layout.is_some_and(|l| l.display == Display::None),
-            authored_appearance_none: host.row.layout.is_some_and(|l| l.appearance & 0x0b == 10),
+            display_none: row.layout.is_some_and(|l| l.display == Display::None),
+            authored_appearance_none: row.layout.is_some_and(|l| l.appearance & 0x0b == 10),
             disabled,
             press: site.press,
             opens,
@@ -150,7 +153,7 @@ impl Navigation {
             )?;
             let back = owned(StringProperty::NavigationBack)?;
             Some(NavRoute {
-                node: host.node,
+                node,
                 key: key.and_then(|s| s.parse().ok()),
                 back,
                 mode,
@@ -184,7 +187,13 @@ impl Navigation {
         site: Site,
         plan: &exact_plan::Plan,
     ) -> Result<(), String> {
-        let update = Self::extract(host, site, plan, Some(host.children.clone()))?;
+        let update = Self::extract(
+            host.node,
+            &host.row,
+            site,
+            plan,
+            Some(host.children.clone()),
+        )?;
         self.apply(host.node, update);
         Ok(())
     }
@@ -342,7 +351,9 @@ impl Navigation {
                 .filter(|collapsed| !collapsed.is_empty())
                 .map_or_else(String::new, |collapsed| collapsed.into_owned());
             if header != 0 && bar != Bar::Hidden as u32 {
-                side(sides, exact_scene::Covered::new(header, 1));
+                if !self.drawn_bars {
+                    side(sides, exact_scene::Covered::new(header, 1));
+                }
                 if let Some(shape) = &shape {
                     // A field keeps its own value, traits and input target. The bar row
                     // identifies the one header whose cover the native editor can cross.
@@ -791,6 +802,20 @@ impl Dialogs {
         }
     }
 
+    pub fn has_dialog_binding(&self, node: u32) -> bool {
+        self.roots.contains_key(&node)
+            || self.ids.contains_key(&node)
+            || self
+                .parts
+                .get(&node)
+                .is_some_and(|(p, _)| has_dialog_prop(p))
+    }
+
+    pub fn in_dialog(&self, scene: &exact_scene::Snapshot, node: u32) -> bool {
+        core::iter::successors(Some(node), |&x| scene.parent(x))
+            .any(|x| self.roots.contains_key(&x))
+    }
+
     pub fn remove(&mut self, node: u32) {
         self.roots.remove(&node);
         self.parts.remove(&node);
@@ -836,8 +861,7 @@ impl Dialogs {
         }
         if self.ids.get(&node) != next.and_then(|e| e.id.as_ref())
             || next.is_some_and(|e| e.root.is_some())
-            || std::iter::successors(Some(node), |&n| scene.parent(n))
-                .any(|n| self.roots.contains_key(&n))
+            || self.in_dialog(scene, node)
         {
             return false;
         }
@@ -1103,6 +1127,21 @@ impl Dialogs {
 #[cfg(test)]
 #[path = "native_dialog_tests.rs"]
 mod dialog_tests;
+
+pub(super) fn has_dialog_prop(props: &Properties) -> bool {
+    let Some(c) = props.carried() else {
+        return false;
+    };
+    [
+        PropId::Popover,
+        PropId::Popovertarget,
+        PropId::Commandfor,
+        PropId::Command,
+        PropId::ContextPopover,
+    ]
+    .into_iter()
+    .any(|p| c.get(p as u16).is_some())
+}
 
 fn command_of(props: &Properties) -> Option<(Option<Text>, Text)> {
     let columns = props.carried()?;

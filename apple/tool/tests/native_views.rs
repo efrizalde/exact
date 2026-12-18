@@ -240,6 +240,7 @@ final class DemoMapInstance: ExactNativeInstance {
         .arg(&bridge_h)
         .arg(&scene_swift)
         .arg(&snapshot_swift)
+        .arg(repo_root().join("apple/scene/SceneReads.swift"))
         .arg(&native_input_swift)
         .arg(&stub)
         .arg(&links)

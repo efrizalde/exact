@@ -538,6 +538,12 @@ impl Session {
             for row in &rev.fields {
                 add_mask(row.node, MASK_META_STR);
             }
+            #[cfg(exact_native)]
+            for row in &rev.field_insets {
+                if crate::fields::is_textarea(snapshot, row.node) {
+                    add_mask(row.node, MASK_META_STR);
+                }
+            }
             #[cfg(exact_canvas_images)]
             for row in &rev.imagery {
                 add_mask(row.node, MASK_TEXT_STYLE);
@@ -569,6 +575,12 @@ impl Session {
                     t if t == Table::Label as u32 => MASK_META_STR,
                     #[cfg(exact_native)]
                     t if t == Table::FieldHints as u32 => MASK_META_STR,
+                    #[cfg(exact_native)]
+                    t if t == Table::FieldInsets as u32
+                        && crate::fields::is_textarea(snapshot, id) =>
+                    {
+                        MASK_META_STR
+                    }
                     #[cfg(all(exact_native, exact_date_input))]
                     t if t == Table::FormControl as u32 => MASK_META_STR,
                     #[cfg(exact_canvas_images)]
@@ -833,7 +845,10 @@ impl Session {
                 let authored_inert = self.sent_inert.contains(&id);
                 debug_assert_eq!(authored_inert, self.snapshot.authored_inert(id));
                 let across = feedback.is_some_and(|(_, _, across)| across);
-                let geometry = u8::from(covered || authored_inert) | (u8::from(across) << 1);
+                // Scene bit 21 means checked in Android's accessibility flags.
+                let geometry = u8::from(covered || authored_inert)
+                    | (u8::from(across) << 1)
+                    | (u8::from(n.flags & flag::AUTOFOCUS != 0) << 4);
                 // Only requested coordinates follow the geometry byte, left before top.
                 #[cfg(not(exact_native))]
                 buf.push(geometry);

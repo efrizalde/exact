@@ -8,6 +8,20 @@ pub struct ComponentScope {
     pub slot_arm: Option<exact_plan::ArmsId>,
 }
 
+impl ComponentScope {
+    // The low bit marks a captured frame. Zero in the upper bits means no fill.
+    pub(super) fn pack(self) -> u32 {
+        self.slot_arm.map_or(0, |a| (a.0 + 1) << 1) | u32::from(self.captured)
+    }
+
+    fn unpack(bits: u32) -> Self {
+        Self {
+            captured: bits & 1 != 0,
+            slot_arm: (bits >> 1).checked_sub(1).map(exact_plan::ArmsId),
+        }
+    }
+}
+
 /// Classify all calls in plan order without searching both frame tables per call.
 pub fn component_scopes(p: &Plan) -> Vec<ComponentScope> {
     let mut scopes = use_frames(p);
@@ -109,55 +123,16 @@ pub fn component_fills(
         .filter_map(|(frame, caller)| Some((caller, frame.slot_arm?)))
 }
 
-struct Arguments {
-    programs: Programs,
-    ids: Box<[ProgramId]>,
-}
-
-#[derive(Clone)]
+/// Lowered once per visited call site and shared by the frames a window keeps.
 pub struct Call {
     scope: ComponentScope,
     start: u32,
-    span: core::ops::Range<u32>,
-    shared: Rc<Arguments>,
-}
-
-pub(super) fn lower_calls(
-    p: &Plan,
-    scopes: &[ComponentScope],
-    args: Vec<ProgramId>,
-    programs: &Programs,
-) -> Result<Vec<Call>, String> {
-    let shared = Rc::new(Arguments {
-        programs: programs.clone(),
-        ids: args.into_boxed_slice(),
-    });
-    let mut end = 0u32;
-    p.component_uses
-        .iter()
-        .zip(scopes)
-        .map(|(u, &scope)| {
-            let start = end;
-            end = start
-                .checked_add(u.args.len)
-                .ok_or("regions.arm-bindings")?;
-            Ok(Call {
-                scope,
-                start: p.component_def(u.def).props.start,
-                span: start..end,
-                shared: shared.clone(),
-            })
-        })
-        .collect()
+    args: Rc<[ExecBody]>,
 }
 
 impl Call {
-    fn args(&self) -> &[ProgramId] {
-        &self.shared.ids[self.span.start as usize..self.span.end as usize]
-    }
-
     pub(super) fn frame<'a>(
-        &'a self,
+        &self,
         region: u32,
         context: &Context<Value>,
         outer: &'a mut dyn Scope,
@@ -170,9 +145,8 @@ impl Call {
             props: match captured {
                 Some(values) => crate::Props::Captured(values),
                 None => crate::Props::Lazy {
-                    args: self.args(),
-                    programs: &self.shared.programs,
-                    cache: vec![None; self.args().len()],
+                    args: self.args.clone(),
+                    cache: vec![None; self.args.len()],
                 },
             },
             context: context.clone(),
@@ -184,8 +158,28 @@ impl Call {
 }
 
 impl Forest {
+    pub(super) fn ensure_call(&self, p: &Plan, id: u32) -> Result<Rc<Call>, Trap> {
+        self.calls
+            .borrow_mut()
+            .get_or_try_insert(id, || {
+                let u = p.component_use(exact_plan::ComponentUsesId(id));
+                let mut bodies = self.bodies.borrow_mut();
+                let args = u
+                    .args
+                    .iter()
+                    .map(|arg| bodies.program(p, p.arg(arg).expr))
+                    .collect::<Result<_, _>>()?;
+                Ok(Rc::new(Call {
+                    scope: ComponentScope::unpack(self.scopes[id as usize]),
+                    start: p.component_def(u.def).props.start,
+                    args,
+                }))
+            })
+            .cloned()
+    }
+
     pub(super) fn enter_component<'a>(
-        &'a self,
+        &self,
         p: &Plan,
         (id, path, slots): (u32, &str, ScopePath<'a>),
         caller: CallerScope<'a>,
@@ -197,15 +191,15 @@ impl Forest {
         let u = p.component_use(use_id);
         let def = p.component_def(u.def);
         let path = address(path, &format!("u{id}"));
-        let call = &self.calls[id as usize];
-        let scope = &call.scope;
+        let call = self.ensure_call(p, id)?;
+        let scope = call.scope;
         // Handlers and fills retain the props captured before slot initialization.
         let captured = scope
             .captured
             .then(|| {
-                call.args()
+                call.args
                     .iter()
-                    .map(|body| run(&self.programs.steps(*body, p)?, p, caller.base))
+                    .map(|body| body.run(p, caller.base))
                     .collect::<Result<Rc<[Value]>, _>>()
             })
             .transpose()?;
@@ -227,15 +221,15 @@ impl Forest {
                 def.props.start,
                 props,
                 || {
-                    for (slot, body) in self.initializers(def.arm.0) {
-                        let value = self.initial(slot, body, p, &mut frame)?;
+                    for &(_, slot) in self.arm_slots(def.arm.0) {
+                        let value = self.initial_slot(slot, p, &mut frame)?;
                         frame.initializing.insert(slot.0, value);
                     }
                     Ok(core::mem::take(&mut frame.initializing))
                 },
             )?;
         }
-        let lazy = !scope.captured && !call.span.is_empty();
+        let lazy = !scope.captured && !call.args.is_empty();
         let link = ComponentLink {
             frame: Link {
                 frame: Enclosing {

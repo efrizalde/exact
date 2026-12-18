@@ -4,7 +4,7 @@
 //! cannot move the session's checkpoint. Each false claim is a `verify.false` finding.
 use crate::{verify, Options, Refusal, BUDGET, DEPTH};
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Id};
-use exact_session::api::OpenVerdict;
+use exact_session::api::{OpenVerdict, VerifyRequest};
 use serde_json::Value;
 use std::path::Path;
 
@@ -17,19 +17,26 @@ fn explained(id: Id, message: impl Into<String>) -> Diagnostic {
 /// The [`exact_session::Verifier`] `exact-session` links.
 /// Where a panic ends the process (a release build), the walk runs in a child
 /// `exact-session`, so that a panic in it is a false claim and this session answers on.
-pub fn served(
+pub fn served(app: &Path, request: VerifyRequest) -> OpenVerdict {
+    serve(app, request, None)
+}
+
+pub fn with_builder(build: exact_session::cli::AppBuilder) -> exact_session::Verifier {
+    std::sync::Arc::new(move |app, request| serve(app, request, Some(build)))
+}
+
+fn serve(
     app: &Path,
-    depth: Option<u32>,
-    states: Option<u64>,
-    merge: Option<String>,
+    request: VerifyRequest,
+    build: Option<exact_session::cli::AppBuilder>,
 ) -> OpenVerdict {
     if cfg!(panic = "abort") && std::env::var_os(crate::child::JOURNAL).is_none() {
-        return match crate::child::served(app, depth, states, merge) {
+        return match crate::child::served(app, request) {
             Ok(verdict) => verdict,
             Err(why) => receipt(Err(Refusal::Failed(why))),
         };
     }
-    let merge = match merge.as_deref() {
+    let merge = match request.merge.as_deref() {
         None | Some("key") => crate::api::Merge::Key,
         Some("exact-state") => crate::api::Merge::ExactState,
         Some("path") => crate::api::Merge::Path,
@@ -42,10 +49,12 @@ pub fn served(
     let strict_lowering = std::env::var("EXACT_VERIFY_STRICT_LOWERING")
         .is_ok_and(|v| matches!(v.as_str(), "1" | "true"));
     let options = Options {
-        depth: depth.unwrap_or(DEPTH),
-        budget: states.unwrap_or(BUDGET),
+        depth: request.depth.unwrap_or(DEPTH),
+        budget: request.states.unwrap_or(BUDGET),
+        offline_images: request.offline_images,
         merge,
         strict_lowering,
+        build,
         seed: seeded(),
         ..Options::default()
     };

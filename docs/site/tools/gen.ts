@@ -10,9 +10,10 @@ import { redirects } from '../constants/redirects.ts';
 import { site } from '../constants/site.ts';
 import { archivedVersions, CURRENT_DOCS_VERSION, LATEST_LABEL, LATEST_VERSION, slugFromPath, versionOfPath, versionPrefix } from '../constants/versions.ts';
 import { decode, descriptionOf, plain, repeatedDescriptionProblems, sectionDescriptionProblems } from './descriptions.ts';
-import { resolveAnchor, routeName, routeNamer, slugger, splitDocHeadings, type AnchorTarget, type DocSection } from './headings.ts';
+import { repoLinkResolves, repoLinkUrl, resolveAnchor, routeName, routeNamer, slugger, splitDocHeadings, type AnchorTarget, type DocSection } from './headings.ts';
 import { markdownHeadings, pageMarkdown } from './markdown-headings.ts';
 import { siteOverview } from './page-lists.ts';
+import { stripPublishedBanner } from './public-hygiene.ts';
 import { renderBlocksHtml, type Block } from './render-blocks.ts';
 import { promptOf } from './prompts.ts';
 import { defaultVersionLabel, imageSource, localImagePath, repoPath, versionIdProblems } from './snapshot-version.ts';
@@ -26,6 +27,7 @@ const REPO = resolve(DOCS, '..');
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8' });
 const mainPath = (path: string) => path.startsWith('@main/') ? path.slice(6) : undefined;
+const repoAnchors = new Map<string, Set<string>>();
 const rootPkgPath = join(REPO, 'package.json');
 if (existsSync(rootPkgPath)) {
   const repoVersion = (JSON.parse(readFileSync(rootPkgPath, 'utf8')) as { name?: unknown }).name;
@@ -299,7 +301,7 @@ for (const declared of versionInputs) {
   const read = (nav: NavPage): Doc => {
     const sourceRaw = readFileSync(join(REPO, repoPath(input.sourcePrefix + nav.source)), 'utf8');
     // The CLI reference links to explicit diagnostic IDs. Publish those headings with the site's slugs.
-    const raw = mainPath(nav.source) ? sourceRaw.replace(/^<a id="[^"]+"><\/a>\n/gm, '') : sourceRaw;
+    const raw = stripPublishedBanner(mainPath(nav.source) ? sourceRaw.replace(/^<a id="[^"]+"><\/a>\n/gm, '') : sourceRaw);
     const text = rewriteGithubDocsUrls(raw)
       .replaceAll('{{START_PROMPT}}', versionStartPrompt);
     const tokens = marked.lexer(text, { gfm: true });
@@ -336,10 +338,19 @@ for (const declared of versionInputs) {
       if (!input.archived) return href;
       return href.replace(/^(https:\/\/github\.com\/expo\/exact\/(?:blob|tree)\/)main\//, `$1${input.commit}/`);
     }
-    const [path, anchor = ''] = href.split('#');
+    const hash = href.indexOf('#');
+    const path = hash < 0 ? href : href.slice(0, hash);
+    const anchor = hash < 0 ? '' : href.slice(hash + 1);
     const source = path ? posix.join(posix.dirname(from), path) : from;
     const doc = bySource.get(source);
-    if (!doc) return `${repoUrl}/${repoPath(source)}${anchor ? `#${anchor}` : ''}`;
+    if (!doc) {
+      const rel = repoPath(source);
+      if (input.archived) return `${repoUrl}/${rel}${anchor ? `#${anchor}` : ''}`;
+      const escapedMain = from.startsWith('@main/') && !source.startsWith('@main/');
+      const ok = !escapedMain && repoLinkResolves(REPO, rel, anchor, plain, repoAnchors);
+      if (record) links.push({ from: input.sourcePrefix + from, to: `${source}#${anchor}`, anchor, ok });
+      return repoLinkUrl(REPO, rel, anchor, SHA);
+    }
     const id = mainPath(source) && anchor ? slugger()(anchor) : anchor;
     const resolved = resolveAnchor(doc.nav.path, !!doc.nav.split, doc.anchors, id, SKIPPED_SECTIONS);
     if (record) links.push({ from: input.sourcePrefix + from, to: `${source}#${anchor}`, anchor, ok: resolved.ok });
@@ -743,7 +754,7 @@ for (const built of builtVersions) {
       t3Url: `https://t3.chat/new?q=${promptQuery(markdownUrl)}`,
       grokUrl: `https://grok.com/?q=${promptQuery(markdownUrl)}`,
       metaUrl: `https://www.meta.ai/?q=${promptQuery(markdownUrl)}`,
-      blocks: page.route === 'docs' ? blocks.filter(b => b.lang === 'prompt') : [],
+      blocks: page.path === '/' || page.route === 'docs' ? blocks.filter(b => b.lang === 'prompt') : [],
       toc,
     };
     allPageData.push(data);
@@ -821,23 +832,25 @@ const allPages = builtVersions.flatMap(built => built.pages);
 const allListed = builtVersions.flatMap(built => built.listed);
 const allDocs = builtVersions.flatMap(built => built.docs);
 
-// A new guide can take over the path while the old guide keeps its section links.
-const movedSections = new Map<string, { path: string; hashes: string[] }>();
+// Bookmarks use the original document's heading IDs. Headings still on that page take precedence.
+const movedHeadings = new Map<string, [string, AnchorTarget][]>();
 for (const doc of latestBuilt.docs) {
-  const from = doc.nav.movedSectionsFrom;
+  const { path, source, split, movedSectionsFrom: from } = doc.nav;
+  if (split && mainPath(source)) {
+    movedHeadings.set(path, [...doc.anchors].filter(([, target]) => target.fragment && target.path !== path));
+  }
   if (!from) continue;
   const current = latestBuilt.docs.find(d => d.nav.path === from);
-  if (!current || current === doc || doc.nav.split || current.nav.split || movedSections.has(from)) {
-    throw new Error(`Cannot forward sections from ${from} to ${doc.nav.path}. Use two distinct, unsplit guides and one destination per path.`);
+  if (!current || current === doc || split || current.nav.split || movedHeadings.has(from)) {
+    throw new Error(`Cannot forward sections from ${from} to ${path}. Use two distinct, unsplit guides and one destination per path.`);
   }
-  const hashes = [...doc.anchors.keys()].filter(id => !current.anchors.has(id)).map(id => '#' + id);
-  movedSections.set(from, { path: doc.nav.path, hashes });
+  movedHeadings.set(from, [...doc.anchors].filter(([id]) => !current.anchors.has(id)));
 }
 
 const toListedEntry = (built: BuiltVersion) => (p: SitePage) => ({
   version: p.version,
   path: p.path,
-  movedSections: movedSections.get(p.path),
+  movedHeadings: movedHeadings.get(p.path),
   route: p.route,
   title: p.title,
   headTitle: built.headTitleOf(p),

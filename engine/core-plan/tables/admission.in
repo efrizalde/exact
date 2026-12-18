@@ -406,6 +406,7 @@ admission! {
         (Display, First),
         (Display, At),
         (Display, Length),
+        (Width, Length),
         (TextColor, First),
         (TextColor, Includes),
         (TextColor, Top),
@@ -424,6 +425,10 @@ admission! {
         (BorderColorRight, First),
         (BorderColorBottom, First),
         (BorderColorLeft, First),
+        (BorderColorTop, Includes),
+        (BorderColorRight, Includes),
+        (BorderColorBottom, Includes),
+        (BorderColorLeft, Includes),
     }
     lists {
         ("node.List", Node(LayoutKind::Scroll)),

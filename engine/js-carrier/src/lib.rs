@@ -6,7 +6,6 @@ use exact_engine_api::{CallFailure, CallFailureKind, Reply};
 use exact_engine_carrier::{Answered, Asked, Heard};
 use exact_js_api::EngineConfig;
 use exact_js_ibex::IbexAppCarrier;
-use exact_js_ibex_compile::{compile_bundle, BundleInput};
 use exact_js_ts_build::{build_with_output, BuildMode, BuildRequest, Tools};
 use exact_plan::Plan;
 use exact_session::{AppCarriers, Hosts, Started};
@@ -69,6 +68,8 @@ impl Options {
 pub struct Counts {
     #[cfg(debug_assertions)]
     work: Arc<std::sync::Mutex<Work>>,
+    #[cfg(debug_assertions)]
+    on_invoke: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[cfg(debug_assertions)]
@@ -87,6 +88,14 @@ pub struct Work {
 
 #[cfg(debug_assertions)]
 impl Counts {
+    /// Observe the worker after it accepts a call and before it invokes the export.
+    pub fn on_invoke(observe: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            on_invoke: Some(Arc::new(observe)),
+            ..Self::default()
+        }
+    }
+
     pub fn read(&self) -> Work {
         *self.work.lock().unwrap()
     }
@@ -324,18 +333,11 @@ impl Compiled {
             &output,
         )
         .map_err(|why| why.to_string())?;
-        let export = bundle
-            .bundle_mjs
-            .export()
-            .ok_or("app.ts has no verified exports. Export the app's sources.")?;
-        let input = BundleInput::admit(&bundle.bundle_mjs, export.range.clone(), &export.bindings)
-            .map_err(|why| why.to_string())?;
-        let bytecode = compile_bundle("app.bundle.mjs", &input, bundle.manifest.export_range)
-            .map_err(|why| why.to_string())?;
-        Ok(Self {
-            plan,
-            bytecode: bytecode.bytes,
-        })
+        if bundle.bundle_mjs.export().is_none() {
+            return Err("app.ts has no verified exports. Export the app's sources.".into());
+        }
+        let bytecode = exact_js_ts_build::compile_to_ibc(&bundle).map_err(|why| why.to_string())?;
+        Ok(Self { plan, bytecode })
     }
 }
 
@@ -450,6 +452,10 @@ impl Execution {
             }
         };
         let before = self.carrier.retire_replacements();
+        #[cfg(debug_assertions)]
+        if let Some(observe) = &options.counts.on_invoke {
+            observe();
+        }
         let res = self
             .carrier
             .invoke_bytes(&decoded_req.export_name, &decoded_req.args_bytes);

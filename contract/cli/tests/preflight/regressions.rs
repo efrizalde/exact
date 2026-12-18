@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn ios_refuses_launch_modules_before_selecting_a_host() {
+    let app = App::new();
+    app.write(
+        "app.contract",
+        "component App:\n  view:\n    text \"Hello\"\n",
+    );
+    let mut manifest = json!({
+        "app": {"id": "example.launch", "name": "Launch"},
+        "launch": ["catalog", "observe"],
+        "moduleConfig": {"observe": {
+            "projectId": "11111111-1111-4111-8111-111111111111",
+            "endpoint": "http://127.0.0.1:58963", "dispatchInDebug": true,
+            "sampleRate": 1, "redact": true
+        }}
+    });
+    app.manifest(&manifest);
+    let errors = contract::preflight(&app.0, Some("ios")).unwrap_err();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (index, name) in ["catalog", "observe"].into_iter().enumerate() {
+        let error = &errors[index];
+        assert_eq!(error.code, "contract-module-target-unsupported");
+        assert_eq!(error.file, app.0.join("app.json"));
+        assert_eq!(error.pointer, format!("/launch/{index}"));
+        assert_eq!(error.name.as_deref(), Some(name));
+        assert!(error
+            .remedy
+            .contains(&format!("Remove `{name}` from `launch`")));
+        assert!(!error.remedy.contains("127.0.0.1"));
+    }
+    contract::preflight(&app.0, Some("macos")).unwrap();
+
+    let path = app.0.join("app.contract");
+    manifest["launch"] = json!(["observe"]);
+    app.manifest(&manifest);
+    let errors = contract::compile_path_ported_for_target(&path, "ios")
+        .err()
+        .unwrap();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].message.contains("/launch/0") && errors[0].message.contains("observe"));
+
+    manifest["launch"] = json!([]);
+    app.manifest(&manifest);
+    contract::compile_path_ported_for_target(&path, "ios").unwrap();
+}
+
+#[test]
 fn manifest_patterns_accept_activity_labels_and_filter_protocol_urls() {
     let root = contract::root::sdk_root();
     let caltrain = contract::Manifest::read_diagnostics(&root.join("apps/caltrain")).unwrap();

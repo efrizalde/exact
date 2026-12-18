@@ -6,8 +6,8 @@ pub mod walk;
 
 use exact_core_engine::CoreEngine;
 use exact_engine_api::{
-    Answered, CapabilityInfo, Engine, Event, Question, Refusal, Reply, Revision, Ticket, Turn,
-    Verdict, Work,
+    Answered, CapabilityInfo, Engine, Event, Question, Refusal, Reply, Revision, TestClock, Ticket,
+    Turn, Verdict, Work,
 };
 use exact_session::api::{Answer, Op};
 use exact_session::client::Client;
@@ -115,6 +115,8 @@ pub enum Seed {
     KeepsAnswered,
     /// A wait that missed reports its condition held.
     WaitsFalsely,
+    /// A second client waits for the walk to finish before the first gets its handle.
+    FinishVerifyBeforeReply,
     /// Back's turn reports no cancelled request.
     DropsCancelled,
     /// An open, once a request has been listed, reports that request released again.
@@ -380,6 +382,14 @@ fn relay(
         let Some(mut reply) = carry(&request) else {
             return;
         };
+        if seed == Seed::FinishVerifyBeforeReply && op.get("start_verify").is_some() {
+            let handle = reply["result"]["Ok"]["handle"]["handle"].as_str().unwrap();
+            let done = inject(Op::WaitHandle {
+                handle: handle.into(),
+                within_ms: 60_000,
+            });
+            assert!(matches!(done, Some(Answer::OpenDone(_))));
+        }
         if seed == Seed::ClockOutOfOrder && op["input"].get("Clock").is_some() {
             for id in ["late", "early"] {
                 if let Some(node) = target(id) {
@@ -749,6 +759,21 @@ pub fn revision() -> Revision {
 }
 
 impl exact_session::Carries for Stub {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        self.0.test_clock(step)
+    }
+
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        self.0.test_preference(name, value)
+    }
+
+    fn test_viewport(
+        &mut self,
+        size: exact_engine_api::Viewport,
+        edges: exact_engine_api::SafeAreaInsets,
+    ) -> Verdict {
+        self.0.test_viewport(size, edges)
+    }
     fn dispatch_type(
         &mut self,
         _: &str,
@@ -790,6 +815,9 @@ impl exact_session::Carries for Stub {
 }
 
 impl exact_session::Resolved for Stub {
+    fn read_engine(&self) -> &CoreEngine {
+        &self.0
+    }
     fn style_trace(
         &mut self,
         node: u32,
@@ -797,60 +825,17 @@ impl exact_session::Resolved for Stub {
     ) -> Result<exact_style_api::StyleTrace, String> {
         exact_session::Resolved::style_trace(&mut self.0, node, property)
     }
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        self.0.state(paths)
-    }
-    fn state_schema(&self) -> Result<String, String> {
-        self.0.state_schema()
-    }
-    fn screen(&self) -> Result<Vec<String>, String> {
-        self.0.screen()
-    }
-
-    fn resolved(&self) -> Result<Option<exact_scene::Tables>, String> {
-        self.0.walk()
-    }
 }
 
 impl exact_session::Provenance for Stub {
-    fn detail(&self, turn: u64) -> Option<exact_core_engine::Detail> {
-        self.0.detail(turn).cloned()
-    }
-    fn declared(&self, kind: exact_core_engine::Declaration, name: &str) -> Option<String> {
-        exact_session::Provenance::declared(&self.0, kind, name)
-    }
-    fn place(&self, source: exact_engine_api::Source) -> Option<String> {
-        exact_session::Provenance::place(&self.0, source)
-    }
-    fn mounted(&self, sites: &[u64]) -> Vec<exact_engine_api::Mounted> {
-        self.0.mounted(sites)
-    }
-    fn mounted_at(
-        &self,
-        at: &exact_session_host::SourcePosition,
-    ) -> Option<exact_session_host::Located> {
-        exact_session::Provenance::mounted_at(&self.0, at)
-    }
-    fn enclosing_callers(&self, use_id: u32) -> Option<Vec<exact_session_host::selection::Place>> {
-        exact_session::Provenance::enclosing_callers(&self.0, use_id)
-    }
     fn development_locations(&self) -> Option<exact_session::DevelopmentLocations<'_>> {
         None
     }
     fn plain_mounts(&self) -> Option<Vec<(u64, Vec<String>)>> {
         None
     }
-    fn scene(&self) -> Vec<exact_engine_api::Mounted> {
-        self.0.scene()
-    }
-    fn selection_scene(&self) -> Vec<exact_core_engine::SelectionMount> {
-        self.0.selection_scene()
-    }
     fn located(&mut self, kind: u8, id: u64) -> Option<String> {
         self.0.located(kind, id).map(|p| p.to_string())
-    }
-    fn excluded(&self, test_id: &str) -> Option<Vec<exact_core_engine::Exclusion>> {
-        self.0.excluded(test_id)
     }
 }
 

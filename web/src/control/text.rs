@@ -33,6 +33,13 @@ impl Reader {
 }
 
 impl Hooks {
+    pub(super) fn text_writer_script(&self) -> String {
+        pick(self.text_writer, include_str!("textarea.js"))
+            .lines()
+            .map(str::trim_start)
+            .collect()
+    }
+
     pub(super) fn single_line(&self) -> bool {
         !self.ordinary && self.text_rows && !self.other_rows && !self.managed_textarea
     }
@@ -87,10 +94,7 @@ impl Hooks {
         let live = pick(self.removable, "if(!n._retired)");
         let closed = self.closed();
         let open = closed.map_or_else(String::new, |closed| format!("!n.matches('{closed}')"));
-        let mut runtime = String::new();
-        if self.text_writer {
-            runtime.push_str(include_str!("textarea.js"));
-        }
+        let mut runtime = self.text_writer_script();
         runtime.push_str(&compact_parts(
             include_str!("text.js"),
             &[

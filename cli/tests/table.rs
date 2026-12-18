@@ -8,6 +8,8 @@ mod authored;
 mod macos;
 #[path = "support/mobile.rs"]
 mod mobile;
+#[path = "table/reference.rs"]
+mod reference;
 mod support;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "table/updates.rs"]
@@ -148,6 +150,29 @@ fn finding_sites<'a>(out: &'a Envelope, key: &str) -> Vec<(&'a str, usize)> {
         .chain(finding.related.iter().map(|loc| &loc.range))
         .map(|r| (r.file.as_str(), r.line))
         .collect::<Vec<_>>()
+}
+
+#[test]
+fn named_source_checks_locate_the_unsupported_sqlite_grant() {
+    let contract = b"component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n";
+    let entry = br#"import type { Storage } from './app.contract';
+export const grants = "sqlite.open app:/data/probe.db";
+export function probe() { return "ready"; }"#;
+    let files: Files = &[("app.contract", contract), ("app.ts", entry)];
+    for command in [
+        "exact check ios",
+        "exact check android",
+        "exact check --strict",
+    ] {
+        let (out, _) = run(command, files);
+        assert_eq!(out.exit_code, 1, "{command}: {:?}", out.findings);
+        assert_eq!(finding_sites(&out, "contract-ts-grants"), [("app.ts", 2)]);
+        let error = finding(&out, "contract-ts-grants").unwrap();
+        assert!(error.message.contains("sqlite.open"));
+    }
+    let static_view = b"component App:\n  view:\n    text \"Ready\"\n";
+    let plain: Files = &[("app.contract", static_view), files[1]];
+    assert_eq!(run("exact check ios", plain).0.exit_code, 0);
 }
 
 #[test]
@@ -352,11 +377,57 @@ fn verbs_and_help_bytes_are_within_their_budget() {
 }
 
 #[test]
+fn every_verb_is_in_one_section() {
+    use exact_diag::catalog::reference_anchor;
+    let mut anchors = std::collections::BTreeSet::from(
+        ["exact", "Build for the web", "Verbs by section"].map(reference_anchor),
+    );
+    for (title, verbs) in exact_cli::table::SECTIONS {
+        assert!(
+            !title.trim().is_empty(),
+            "a `[[section]]` of cli/tables/operations.toml has an empty title"
+        );
+        let anchor = reference_anchor(title);
+        assert!(
+            !anchor.is_empty() && anchors.insert(anchor),
+            "section `{title}` of cli/tables/operations.toml needs a unique heading anchor"
+        );
+        assert!(
+            !verbs.is_empty(),
+            "section `{title}` of cli/tables/operations.toml names no verb"
+        );
+    }
+    let listed: Vec<&str> = exact_cli::table::SECTIONS
+        .iter()
+        .flat_map(|(_, verbs)| verbs.iter().copied())
+        .collect();
+    for op in OPERATIONS {
+        assert!(
+            anchors.insert(reference_anchor(op.verb)),
+            "verb `{}` shares an anchor with another heading in cli/REFERENCE.md",
+            op.verb
+        );
+        let sections = listed.iter().filter(|verb| **verb == op.verb).count();
+        assert_eq!(
+            sections, 1,
+            "`{}` is in {sections} `[[section]]`s of cli/tables/operations.toml; list it in exactly one",
+            op.verb
+        );
+    }
+    assert_eq!(
+        listed.len(),
+        OPERATIONS.len(),
+        "a `[[section]]` of cli/tables/operations.toml lists a verb that is no operation"
+    );
+}
+
+#[test]
 fn the_reference_page_is_current() {
+    every_verb_is_in_one_section();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("REFERENCE.md");
     generated(
         &path,
-        &exact_cli::reference::page(),
+        &reference::page(),
         "cargo test -p exact-cli --test table",
     );
 }

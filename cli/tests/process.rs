@@ -413,6 +413,97 @@ fn tool_table_refusals_locate_the_tool_names_even_when_they_share_an_action() {
 }
 
 #[test]
+fn offline_images_report_each_mounted_source_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"component App:
+  state count = 0
+  state last = ""
+  state url = "https://unserved.invalid/icon.jpg"
+  state shown = true
+  state fallback = false
+  action fail(message: string):
+    count = count + 1
+    last = message
+  action useFallback(message: string):
+    fallback = true
+  action replace:
+    url = "http://unserved.invalid/next.jpg"
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      if shown:
+        image url width=20 height=20 error=fail
+      image "https://unserved.invalid/icon.jpg" width=20 height=20 error=fail
+      if last == "":
+        image "https://unserved.invalid/retired.jpg" error=fail
+      else:
+        image "https://unserved.invalid/backup.jpg" error=useFallback
+      image "symbol:star" width=20 height=20 error=fail
+      image "assets/icon.png" width=20 height=20 error=fail
+      button "Replace" press=replace testId="replace"
+      button "Toggle" press=toggle testId="toggle"
+"#;
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let cases = [false, true].map(|offline| {
+        let (first, next, remounted, message) = if offline {
+            (2, 3, 4, "error")
+        } else {
+            (0, 0, 0, "")
+        };
+        let test = format!(
+            r#"test "unavailable image":
+  clock settle
+  expect state count == {first}
+  expect state last == "{message}"
+  expect state fallback == {offline}
+  tap "replace"
+  expect state count == {next}
+  tap "replace"
+  tap "toggle"
+  expect state count == {next}
+  tap "toggle"
+  expect state count == {remounted}
+  expect no requests
+  expect no failures
+"#
+        );
+        std::fs::write(dir.path().join("app.test.contract"), test).unwrap();
+        let outputs = ["test", "verify"].map(|verb| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_exact"));
+            cmd.env_remove("EXACT_TEST_OFFLINE_IMAGES");
+            if offline {
+                cmd.env("EXACT_TEST_OFFLINE_IMAGES", "1");
+            }
+            cmd.current_dir(dir.path())
+                .args([verb, "--json"])
+                .output()
+                .unwrap()
+        });
+        (offline, outputs)
+    });
+    let closed = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .current_dir(dir.path())
+        .arg("close")
+        .output()
+        .unwrap();
+    for (offline, outputs) in cases {
+        let [tested, verified] = outputs.map(|out| {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(out.status.success(), "offline={offline}: {report}");
+            report
+        });
+        let test = &tested["result"]["tests"][0];
+        let claim = &verified["result"]["properties"][0];
+        assert_eq!(test["carrier_asks"], 0);
+        assert_eq!(claim["fact"], "unavailable image");
+        assert_eq!(claim["verdict"], "held");
+        assert_eq!(claim["evidence"]["walk"]["fixed"], test["inputs"]);
+    }
+    assert!(closed.status.success());
+}
+
+#[test]
 fn a_disabled_press_cue_needs_no_presenter() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"component App:

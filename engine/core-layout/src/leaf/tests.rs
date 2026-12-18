@@ -534,3 +534,50 @@ fn webview_leaf_accepts_intrinsic_size_and_updates_auto_height() {
     assert_eq!(resized.rect.width, 600 * 64);
     assert_eq!(resized.rect.height, 420 * 64);
 }
+
+#[test]
+fn text_replacements_save_only_the_old_label_until_another_property_changes() {
+    let mut registry = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+    registry.register_measured_leaves();
+    let mut driver = crate::CoreLayoutDriver::new(registry, None);
+    let id = SlotId::initial(0);
+    driver.begin();
+    assert!(driver
+        .mount(
+            id,
+            None,
+            LayoutKind::Text,
+            &ComputedStyle::default(),
+            "before",
+            Some(Constraints::new(6400, 6400)),
+        )
+        .unwrap());
+    while !driver.commit() {}
+    // Start with a fixed label waiting for its next measurement.
+    let key = crate::slot_key(id);
+    driver.nodes.find_mut(&key).unwrap().leaf_stale = true;
+    let before = driver.state_text();
+    driver.begin();
+    for text in ["first", "", "last"] {
+        assert!(driver.set_text(id, text).unwrap());
+    }
+    assert!(
+        driver.meta_saved.is_empty(),
+        "a text edit cloned the whole box"
+    );
+    assert_eq!(driver.undo.len(), 1);
+    assert!(!driver.nodes.find(&key).unwrap().leaf_stale);
+    driver.set_kind(id, LayoutKind::AbsentText).unwrap();
+    assert!(driver.set_text(id, "after kind change").unwrap());
+    assert_eq!(driver.undo.len(), 2);
+    while driver.rollback().is_none() {}
+    assert_eq!(driver.state_text(), before);
+    assert!(driver.nodes.find(&key).unwrap().leaf_stale);
+
+    driver.begin();
+    driver.set_kind(id, LayoutKind::AbsentText).unwrap();
+    assert!(driver.set_text(id, "covered by the box").unwrap());
+    assert_eq!(driver.undo.len(), 1);
+    while driver.rollback().is_none() {}
+    assert_eq!(driver.state_text(), before);
+}

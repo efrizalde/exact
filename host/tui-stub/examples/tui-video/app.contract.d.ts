@@ -9,7 +9,7 @@
 //   export setMode: (string) => Ack
 //   export togglePanel: () => Ack
 //   export togglePause: () => Ack
-// The shapes. None is exported: name one by its source, `type Ack = Result<'cycleFit'>`.
+// Named record shapes are exported directly below (and via `type Ack = Result<'cycleFit'>`).
 //   PlayerState = { sourceLabel: string; modeLabel: string; modeKey: string; fitLabel: string; paused: boolean; showPanel: boolean; fps: number; flushMs: number; dropped: number; paneSize: string; capsInfo: string; pairUrl: string; phoneStatus: string; notice: string }
 //   Ack = { ok: boolean }
 
@@ -251,6 +251,9 @@ type T3 = { "sourceLabel": T0; "modeLabel": T0; "modeKey": T0; "fitLabel": T0; "
 type T4 = { "ok": T1; };
 type T5 = T4 | null;
 
+export type PlayerState = T3;
+export type Ack = T4;
+
 /** Sources called by compiled mutation sends. */
 export type MutationSource = "cycleFit" | "quitApp" | "setMode" | "togglePanel" | "togglePause";
 
@@ -270,8 +273,7 @@ export type Source = keyof SourceMap;
 export type Args<S extends Source> = SourceMap[S]['args'];
 /** A generated backend operation's arguments (distinct from this app's source tuple). */
 export type ArgsOf<O> = O extends { readonly __args?: infer A } ? A : never;
-/** A source's answer. A shape has no exported name: name one by its source,
-* `type Recipe = Result<'recipe'>` (a list's element: `Result<'recipes'>[number]`). */
+/** A source's answer (named Contract record types are also exported directly). */
 export type Result<S extends Source> = SourceMap[S]['result'];
 export interface Store {
 /** The value kept under `name`; throws `InvalidAccessError` for a locked presence secret, read with `unlock` (LLP 1133.010). */
@@ -315,18 +317,14 @@ function exactListen<T>(address: string, options: { exactStream: (event: ListenE
 }
 export interface StreamEvent { readonly type: string; readonly data: string | ArrayBuffer; readonly lastEventId: string; readonly coalesced: number; readonly protocol?: string; readonly kind?: string; readonly message?: string; readonly status?: number; readonly code?: number; readonly reason?: string; readonly wasClean?: boolean; /** An upload's `progress`: the body's bytes sent so far, of `total`. */ readonly loaded?: number; readonly total?: number; readonly lengthComputable?: boolean }
 declare global {
-interface RequestInit { /** Checked on every host; the request is made as written. No host holds its reply yet. */ exactPrefetch?: boolean; /** Take this preload when method and URL agree; a name matching ^[a-z][a-z0-9-]*$. Accepted and ignored on the web. */ exactPreload?: string; exactProtocols?: string[]; cache?: "default" | "no-store" | "reload" | "no-cache" | "force-cache" | "only-if-cached"; exactStream?: (event: StreamEvent, socket?: StreamSocket) => unknown; exactIndependentHttp?: { maxResponseBytes: number }; /** A deadline for the whole exchange, 1 to 3600000 ms: the request is cancelled and the fetch rejects with a FetchError whose `kind` is "Timeout". Not with `exactStream`, but for an upload (`exactUploadProgress`). */ exactTimeout?: number; /** With `exactStream` on a `ws:` or `wss:` URL: the socket ends when nothing has arrived for this long, 1 to 3600000 ms of real time, its opening and each message counting; the mapper gets one `error` event whose `kind` is "Timeout". Reopening is the app's: refresh the resource. */ exactIdleTimeout?: number; /** The body is this app file (`app:/…`), read by the host when it sends the request, under `fs.read`, at most 64 MiB; its bytes never enter JavaScript. Not with `body`, nor on a GET or HEAD; no Content-Type is added. */ exactBodyFrom?: string; /** A 2xx reply's body is written to this app file (`app:/…`) by the host as it arrives, under `fs.write`, at most `exactIndependentHttp.maxResponseBytes` or 1 GiB; its bytes never enter JavaScript. The file appears whole or not at all, and the response's `exactBodyTo` names the bytes written. A reply that is not 2xx leaves the file untouched and is read as usual. Not with `exactStream`, nor on a HEAD. */ exactBodyTo?: string; /** The server may hold the reply until something changes (a long poll): no clock waits on it (a jump, `clock settle`, `clock data`), and each reply that leaves it out names it. Its answer must be safe to supersede. Not with `exactStream`. */ exactHeld?: boolean; /** With `exactStream`, an upload: as its body (`body` or `exactBodyFrom`) goes out the mapper gets `progress` events (`loaded` of `total` bytes sent), then `load` with the reply's `status` and `data`, whatever the status, which ends it. It is in flight until that reply, for `pending` and every clock. Not on a GET or HEAD, a WebSocket or a long poll; it follows its redirects. */ exactUploadProgress?: boolean; /** With `exactStream`, a long poll: the host asks again and again, one GET at a time, each JSON reply an event whose `lastEventId` is its cursor (the reply's field `from`, `a` or `a.b`), asked with next in the query parameter `cursor`; a heartbeat (204, 304, an empty body, or by default the same cursor) is asked again with no event; the network, 408, 429, 502, 503 or 504 after `Retry-After` or a backoff of 1 s doubling to 30 s. */ exactLongPoll?: { cursor: string; from: string; sameCursor?: "heartbeat" | "event" } }
+interface RequestInit { /** Checked on every host; the request is made as written. No host holds its reply yet. */ exactPrefetch?: boolean; /** Take this preload when method and URL agree; a name matching ^[a-z][a-z0-9-]*$. Accepted and ignored on the web. */ exactPreload?: string; exactProtocols?: string[]; cache?: "default" | "no-store" | "reload" | "no-cache" | "force-cache" | "only-if-cached"; exactStream?: (event: StreamEvent, socket?: StreamSocket) => unknown; exactIndependentHttp?: { maxResponseBytes: number }; /** A deadline for the whole exchange, 1 to 3600000 ms: the request is cancelled and the fetch rejects with a FetchError whose `kind` is "Timeout". Not with `exactStream`, but for an upload (`exactUploadProgress`). */ exactTimeout?: number; /** With `exactStream` on a `ws:` or `wss:` URL: the socket ends when nothing has arrived for this long, 1 to 3600000 ms of real time, its opening and each message counting; the mapper gets one `error` event whose `kind` is "Timeout". Reopening is the app's: refresh the resource. */ exactIdleTimeout?: number; /** The body is this app file (`app:/…`), read by the host when it sends the request, under `fs.read`, at most 64 MiB; its bytes never enter JavaScript. Not with `body`, nor on a GET or HEAD; no Content-Type is added. */ exactBodyFrom?: string; /** A 2xx reply's body is written to this app file (`app:/…`) by the host as it arrives, under `fs.write`, at most `exactIndependentHttp.maxResponseBytes` or 1 GiB; its bytes never enter JavaScript. The file appears whole or not at all, and the response's `exactBodyTo` names the bytes written. A reply that is not 2xx leaves the file untouched and is read as usual. Not with `exactStream`, nor on a HEAD. */ exactBodyTo?: string; /** The server may hold the reply until something changes (a long poll): no clock waits on it (a jump, `clock settle`, `clock data`), and each reply that leaves it out names it. Its answer must be safe to supersede. Not with `exactStream`. */ exactHeld?: boolean; /** With `exactStream`, an upload: as its body (`body` or `exactBodyFrom`) goes out the mapper gets `progress` events (`loaded` of `total` bytes sent), then `load` with the reply's `status` and `data`, whatever the status, which ends it. It is in flight until that reply, for `pending` and every clock. Not on a GET or HEAD, a WebSocket or a long poll; it follows its redirects. */ exactUploadProgress?: false; /** With `exactStream`, a long poll: the host asks again and again, one GET at a time, each JSON reply an event whose `lastEventId` is its cursor (the reply's field `from`, `a` or `a.b`), asked with next in the query parameter `cursor`; a heartbeat (204, 304, an empty body, or by default the same cursor) is asked again with no event; the network, 408, 429, 502, 503 or 504 after `Retry-After` or a backoff of 1 s doubling to 30 s. */ exactLongPoll?: { cursor: string; from: string; sameCursor?: "heartbeat" | "event" } }
 /** `{path, bytes}` when `exactBodyTo` wrote the body to its file (its `text()` and `arrayBuffer()` are then empty); absent or `null` otherwise. */
 interface Response { readonly exactBodyTo?: { readonly path: string; readonly bytes: number } | null }
 /** An answer that keeps coming: `exactStream` maps each event, and the end, to the answer. */
-function fetch<T>(input: string | URL, init: RequestInit & { exactStream: (event: StreamEvent, socket?: StreamSocket) => T }): Promise<T>;
+function fetch<T>(input: RequestInfo | URL, init: Omit<RequestInit, "exactUploadProgress"> & { exactUploadProgress?: boolean; exactStream: (event: StreamEvent, socket?: StreamSocket) => T }): Promise<T>;
 }
 export type Sources = { [S in Source]: (...args: Args<S>) => Result<S> | Promise<Result<S>> };
 export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;
-/** A send shown over a resource it `refreshes`, in send order: `reply` once its reply has landed. `answered`: it landed and this answer was asked after it, so the answer should include it; call `keep()` to go on showing it when the answer does not include it yet. */
-export type Write = { [S in Source]: { readonly id: number; readonly mutation: string; readonly source: S; readonly args: Args<S>; readonly reply?: Result<S>; readonly answered: boolean; keep(): void } }[Source];
-/** What a resource shows while writes affect it: its answer with them laid over it. Synchronous, with no effects; `undefined` shows the answer and stops showing every answered write. */
-export type Overlay = <S extends Source>(source: S, args: Args<S>, answer: Result<S>, writes: readonly Write[]) => Result<S> | undefined;
 
 /** Sources this build delegates to TypeScript (LLP 1027 D8). */
 export type TypeScriptSource = Source;
@@ -423,6 +421,7 @@ onResize(cb: (geom: SurfaceGeometry) => void): () => void;
 onFramePresented(cb: (ack: PresentAck) => void): () => void;
 }
 export type ReloadPhase = "idle" | "compiling" | "staged" | "waiting_for_match" | "applying" | "error";
+export type OverlayMode = "auto" | "errors-only" | "off";
 export interface ReloadDiagnostic {
 file?: string;
 line?: number;
@@ -435,6 +434,7 @@ export interface ReloadStatus {
 enabled: boolean;
 generation: number;
 autoReload: boolean;
+overlay: OverlayMode;
 phase: ReloadPhase;
 pendingContract: boolean;
 pendingTs: boolean;
@@ -451,6 +451,13 @@ routeReset: boolean;
 durationMs: number;
 diagnostics: ReloadDiagnostic[];
 }
+export interface KernelOverrideStatus {
+name: string;
+mode: "aot" | "vm";
+generation: number;
+lastMs: number;
+lastError: string | null;
+}
 export interface HotReloadApi {
 readonly enabled: boolean;
 readonly generation: number;
@@ -460,8 +467,11 @@ dispose(cb: () => void): void;
 status(): ReloadStatus;
 onStatus(cb: (s: ReloadStatus) => void): () => void;
 setAutoReload(enabled: boolean): void;
+setOverlay(mode: OverlayMode): void;
 apply(): Promise<ReloadResult>;
 rollback(): Promise<ReloadResult>;
+kernels(): KernelOverrideStatus[];
+resetKernel(name: string): Promise<ReloadResult>;
 }
 export interface TuiServeOptions {
 hostname?: string;
