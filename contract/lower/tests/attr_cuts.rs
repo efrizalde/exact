@@ -27,6 +27,22 @@ fn compile_with_sites(
     contract_lower::lower_all(&checked, &analysis, None, mapped, Profile::Web, None)
 }
 
+#[test]
+fn omitted_style_prop_costs_no_plan_bytes() {
+    let plan = |props: &str, styles: &str| {
+        let source = format!(
+            "component App:\n  view:\n    Label()\ncomponent Label({props}):\n  view:\n    text \"Ready\" {styles}\n"
+        );
+        compile(&source, false).unwrap().encode()
+    };
+    let fixed = plan("", r#"color="-exact-label" color-scheme="dark""#);
+    let optional = plan(
+        "ink: string? = none",
+        r#"color=(ink ?? "-exact-label") color-scheme=(match ink { case some(_) => none, case none => "dark" })"#,
+    );
+    assert!(fixed == optional, "an omitted ink changed the plan");
+}
+
 const SVG: &str = "svg width=32 height=32\n      ";
 const FILTER: &str = "svg width=32 height=32\n      defs\n        filter id=\"effect\"\n          ";
 const SVG_WORDS: &[(&str, &str, &str, &str)] = &[

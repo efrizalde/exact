@@ -222,6 +222,8 @@ pub enum FieldAction {
     Choose(Box<FieldChoice>),
     Files(Box<FileSelection>),
     Dialog(Box<DialogInput>),
+    /// A pointer crossing on a shown control, including a non-pressable group.
+    Hover(bool),
 }
 
 /// A displayed command button, or a dismissal request addressed to the

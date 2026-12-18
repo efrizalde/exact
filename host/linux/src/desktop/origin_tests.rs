@@ -445,6 +445,54 @@ fn saved_by_controls(
 
 #[cfg(feature = "commands")]
 #[test]
+fn seeded_collection_hover_writes_only_from_live_pointer_targets() {
+    let saved = saved_by_controls(
+        r#"  state trace = ""
+  state locked = false
+  action mark(tag: string, inside: bool):
+    trace = trace + tag + (inside ? "+" : "-")
+  action lock(inside: bool):
+    locked = true
+    trace = trace + (inside ? "L" : "!")
+  action keep(inside: bool):
+    write notes.add(Note(title=trace + (inside ? "in" : "out"), updatedAt=1))"#,
+        r#"column testId="group" hover=mark("G"):
+          button "Lock" hover=lock disabled=locked
+        column pointer-events="none":
+          button "Blocked" hover=mark("B")
+          button "Keep" pointer-events="auto" hover=keep"#,
+        |list, input| {
+            let group = list
+                .controls
+                .iter()
+                .find(|c| c.meta.test_id.as_deref() == Some("group"))
+                .unwrap();
+            assert!(group.group && !group.meta.has_press);
+            let lock = target(list, "Lock").unwrap();
+            let keep = target(list, "Keep").unwrap();
+            let stale = Target {
+                generation: keep.generation + 1,
+                ..keep
+            };
+            for (t, inside) in [
+                (stale, true),
+                (group.target, true),
+                (lock, true),
+                (lock, false),
+                (group.target, false),
+                (target(list, "Blocked").unwrap(), true),
+                (keep, true),
+                (keep, false),
+            ] {
+                input.send(Action::Hover(t, inside)).unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["G+LG-in", "G+LG-out"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
 fn seeded_collection_range_saves_one_normalized_commit_before_close() {
     use exact_core_engine::forms::ControlEdit::Adjust;
     let saved = saved_by_controls(

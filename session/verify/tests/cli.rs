@@ -37,6 +37,16 @@ fn run(dir: &Path, words: &[&str]) -> Value {
 }
 
 fn run_seeded(dir: &Path, words: &[&str], seed: Option<&str>) -> Value {
+    let (envelope, _) = checked(dir, words, seed);
+    if words[0] == "verify" && !words.contains(&"--handle") {
+        if let Some(handle) = envelope["result"]["handle"]["handle"].as_str() {
+            return run(dir, &["wait", handle, "--within", "60000"]);
+        }
+    }
+    envelope
+}
+
+fn checked(dir: &Path, words: &[&str], seed: Option<&str>) -> (Value, Value) {
     let mut command = Command::new(exact());
     if let Some(seed) = seed {
         command.env(exact_session_verify::SEED, seed);
@@ -44,29 +54,11 @@ fn run_seeded(dir: &Path, words: &[&str], seed: Option<&str>) -> Value {
     let out = command.args(words).arg("--json").current_dir(dir).output().unwrap();
     let envelope: Value = serde_json::from_slice(&out.stdout).expect("an envelope");
     assert_eq!(out.status.code(), envelope["exit_code"].as_i64().map(|c| c as i32));
-    let ops = Command::new(exact()).args(["ops", "verify", "--json"]).output().unwrap();
-    let ops: Value = serde_json::from_slice(&ops.stdout).unwrap();
-    let schema = &ops["result"]["operations"][0]["output_schema"];
-    let mut broken = vec![];
-    if words[0] == "wait" {
-        // Wait has its own envelope. Its handle returns verify's result.
-        schema::check(
-            schema,
-            &schema["properties"]["result"],
-            &envelope["result"],
-            "$.result",
-            &mut broken,
-        );
-    } else {
-        broken = schema::validate(schema, &envelope);
-    }
+    let mut ops = run_any(dir, &["ops", words[0]]);
+    let schema = ops["result"]["operations"][0]["output_schema"].take();
+    let broken = schema::validate(&schema, &envelope);
     assert!(broken.is_empty(), "{broken:?}\n{envelope:#}");
-    if words[0] == "verify" && !words.contains(&"--handle") {
-        if let Some(handle) = envelope["result"]["handle"]["handle"].as_str() {
-            return run(dir, &["wait", handle, "--within", "60000"]);
-        }
-    }
-    envelope
+    (envelope, schema)
 }
 
 fn listed(dir: &Path) -> Vec<PathBuf> {
@@ -131,9 +123,15 @@ fn the_routed_fixture_has_its_receipt_and_its_session_does_not_move() {
 fn a_handle_answers_at_once_and_wait_takes_the_receipt() {
     let app = Copy::of("../../apps/hello", "handle");
     let envelope = run(&app.0, &["verify", "--handle"]);
-    let handle = envelope["result"]["handle"]["handle"].as_str().unwrap().to_string();
-    let waited = run(&app.0, &["wait", &handle, "--within", "60000"]);
+    let handle = envelope["result"]["handle"]["handle"].as_str().unwrap();
+    let (mut waited, schema) = checked(&app.0, &["wait", handle, "--within", "60000"], None);
+    assert_eq!(waited["exit_code"], 0);
     assert_eq!(waited["result"]["verdict"], "verified (hostless): 7 held, 0 false, 0 unknown");
+
+    waited["result"]["claims"][0]["verdict"] = "pending".into();
+    assert!(!schema::validate(&schema, &waited).is_empty(), "accepted an invalid claim");
+    waited["result"] = envelope["result"].clone();
+    assert!(!schema::validate(&schema, &waited).is_empty(), "accepted an unfinished handle");
 }
 
 fn run_any(dir: &Path, words: &[&str]) -> Value {

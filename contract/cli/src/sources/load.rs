@@ -6,6 +6,35 @@ use crate::CompileError;
 use contract_syntax::Span;
 use std::path::Path;
 
+pub(super) fn read_units<'a, 'b>(
+    cx: &'a mut CompileCx<'b>,
+    path: &Path,
+    src: &str,
+    app_root: &'a Path,
+) -> Loader<'a, 'b> {
+    let root_key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mut loader = Loader::new(cx, app_root, path, path.to_path_buf(), src, &root_key);
+    loader.keep_going = true;
+    let _ = loader.load_source(&root_key, src, 0);
+    loader
+}
+
+/// Keep declaration names and follow the imports that resolve even when
+/// another import still needs a manual migration.
+pub(crate) fn migration_components(
+    cx: &mut CompileCx<'_>,
+    entry: &Path,
+    root: &Path,
+) -> Option<(impl Iterator<Item = contract_syntax::Component>, Sources)> {
+    let source = super::read_entry_source(cx, root, entry).ok()?;
+    let mut loader = read_units(cx, entry, &source.text, root);
+    if loader.prepare_members().is_ok() {
+        loader.splice_members();
+    }
+    let components = loader.units.into_iter().flat_map(|u| u.file.components);
+    Some((components, loader.sources))
+}
+
 /// Continue past syntax refusals to check what parsed. The returned
 /// program is for checking only. `refused` records the missing parts.
 pub(crate) fn load_partial_in(

@@ -960,6 +960,17 @@ when running over SSH.
 cargo test --release -p exact-windows --test multiline seeded_dense_paragraph -- --ignored --nocapture
 ```
 
+To compare [the edited field](tests/multiline/reflow/dense.rs)
+with a fresh layout, run this test in a signed-in session. It types
+one letter at a time, selects the paragraph and scrolls up twenty
+rows and back at four scales. It checks the pixels, caret, text
+service hits, selection bounds and the ranges used by UI Automation.
+It runs on its own desktop.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite,quads --test multiline seeded_edit_and_scroll_across_a_wrapped_word -- --ignored
+```
+
 On an idle desktop, check wrapped lines, CRLF, range geometry after
 scrolling, changes of scale and selection across short lines. Compare
 arrow movement during layout against the painted DirectWrite field.

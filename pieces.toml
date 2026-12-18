@@ -1458,6 +1458,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
   [61, "Share mounted focus listeners across native responders, shown fields and companion actions (LLP 1231.000 D27)."],
   [119, "Sequence displayed dialog commands and preserve accepted writes through cancellation and close (LLP 1231.000 D23)."],
   [29, "Check the shown file declaration and decode its Picked list in the collection turn (LLP 1231.000 D22)."],
@@ -3723,6 +3724,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [10, "Post crossings on listening collection controls through the ordered writer (LLP 1231.000 D10)."],
   [7, "Verify a desktop package with the selected presenter without opening a display (LLP 1231.000 D27)."],
   [129, "Open the account provider on the worker and withhold paint receipts while GTK shows the opening status (LLP 1231.000 D23 and D24)."],
   [9, "Write inset borders straight to GTK CSS to keep the desktop within its size budget (LLP 1231.000 D3)."],
@@ -3937,6 +3939,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [1, "Select the collection command presenter for hover handlers (LLP 1231.000 D10)."],
   [16, "Mark packages with field group listeners and admit them in collections (LLP 1231.000 D10)."],
   [8, "Select the collection command editor for Markdown textareas and reject markup on single-line inputs (LLP 1231.000 D10, D15)."],
   [32, "Check collection link destinations and select the link presenter (LLP 1231.000 D10, D15)."],

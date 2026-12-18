@@ -54,7 +54,6 @@ pub(super) fn intern(dim: Dimension) -> u32 {
     table.len() as u32
 }
 
-#[allow(dead_code)]
 pub fn dimension(id: u32) -> Option<Dimension> {
     let table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
     table.get(id.checked_sub(1)? as usize).cloned()
@@ -142,18 +141,6 @@ fn resolve_at(
     exact_core_layout::math::eval_ops(&ops, root, env, signed, intern_calc)
 }
 
-#[allow(dead_code)]
-pub fn driver_all() -> Box<dyn LayoutDriver> {
-    attach(exact_core_layout::driver_all_without_inline())
-        .expect("CoreLayoutDriver accepts math resolver")
-}
-
-#[allow(dead_code)]
-pub fn driver_terminal() -> Box<dyn LayoutDriver> {
-    attach(exact_core_layout::driver_terminal()).expect("CoreLayoutDriver accepts math resolver")
-}
-
-#[allow(dead_code)]
 fn lower_viewport_unit(
     u: exact_kernel_style::style::ViewportUnit,
 ) -> exact_core_layout::math::ViewportAxis {
@@ -173,7 +160,6 @@ fn push(ops: &mut Vec<MathOp>, op: MathOp) -> Option<u16> {
     Some(idx)
 }
 
-#[allow(dead_code)]
 fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
     use exact_core_layout::math::MathOp as Op;
     match node {
@@ -270,7 +256,6 @@ fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
 /// Copy a child subtree rooted at `sub_root` in `sub_ops` into `ops`, returning the
 /// relocated root `MathOp` (without pushing the root itself so callers can place
 /// sibling roots contiguously).
-#[allow(dead_code)]
 fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Option<MathOp> {
     use exact_core_layout::math::MathOp as Op;
     let op = *sub_ops.get(usize::from(sub_root))?;
@@ -334,7 +319,6 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
 }
 
 /// Lower a `Dimension` into `ops`, returning its root index, or `None` when not representable.
-#[allow(dead_code)]
 pub fn lower_dimension(dim: &Dimension, ops: &mut Vec<MathOp>) -> Option<u16> {
     use exact_core_layout::math::MathOp as Op;
     match dim {
@@ -367,7 +351,6 @@ pub fn lower_dimension(dim: &Dimension, ops: &mut Vec<MathOp>) -> Option<u16> {
 }
 
 /// Whether a change to the layout environment can invalidate this expression.
-#[allow(dead_code)]
 pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
     ops.iter().any(|op| {
         matches!(
@@ -388,7 +371,6 @@ pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
 }
 
 /// Format one `MathOp` as a valid Rust expression assuming `exact_core_layout::math::{MathOp as Op, ViewportAxis as Axis}` are in scope.
-#[allow(dead_code)]
 pub(crate) fn format_op(op: MathOp) -> String {
     use exact_core_layout::math::{MathOp as Op, ViewportAxis as A};
     let axis = |a: A| match a {
@@ -439,7 +421,6 @@ pub(crate) fn format_op(op: MathOp) -> String {
 
 /// Build an immutable `#![no_std]` `MathTable` representation for a sequence of
 /// interned `StyleValue::Math(id)` values, returning `(roots, ops)`.
-#[allow(dead_code)]
 pub fn build_table(ids: &[u32]) -> Option<(Vec<u16>, Vec<MathOp>)> {
     let mut roots = Vec::with_capacity(ids.len());
     let mut ops = Vec::new();

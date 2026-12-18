@@ -471,6 +471,12 @@ A read of `prefersReducedMotion: bool` follows the browser’s
 `when env.reducedMotion` reads the same preference. Changing it updates
 mounted consumers. A page with no read installs no preference listener.
 
+Declare `prefersContrast: string` to read the browser’s `prefers-contrast`
+media feature. It reports `"more"`, `"less"`, `"custom"` or `"no-preference"`
+and updates when the preference changes. The snapshot and browsers without
+support use `"no-preference"`. Under `"custom"`, Badge uses the system
+highlight and text colours for role tints and keeps literal fills.
+
 The baked posture and segment counts are `continuous`, 1 and 1. Browsers
 without posture or segment primitives report those same undivided viewport facts.
 Posture follows the Device Posture API or the `device-posture` media feature.

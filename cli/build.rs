@@ -3,11 +3,12 @@
 //! A refusal id or handler that does not exist fails the build where the
 //! generated code names it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +18,7 @@ struct Table {
     budget: Budget,
     flag: Vec<Flag>,
     section: Vec<Section>,
+    output_defs: BTreeMap<String, String>,
     operation: Vec<Row>,
 }
 
@@ -86,6 +88,7 @@ struct Row {
     cancellation: String,
     refusals: Vec<String>,
     output: String,
+    output_defs: Option<String>,
     refused: Option<String>,
 }
 
@@ -162,7 +165,7 @@ fn main() {
             variant(&row.progress),
             variant(&row.cancellation),
             ids(&row.refusals),
-            row.output.trim(),
+            output_schema(row, &table.output_defs),
             row.refused.as_deref().map(str::trim),
         );
     }
@@ -292,16 +295,29 @@ fn check_row(
     if !["instant", "per-file"].contains(&row.cancellation.as_str()) {
         fail(&format!("{at}: cancellation must be instant or per-file"));
     }
-    for (name, schema) in [
-        ("output", Some(&row.output)),
-        ("refused", row.refused.as_ref()),
-    ] {
-        match schema.map(|s| serde_json::from_str::<serde_json::Value>(s)) {
-            None | Some(Ok(serde_json::Value::Object(_))) => {}
-            Some(Ok(_)) => fail(&format!("{at}: {name} must be a JSON schema object")),
-            Some(Err(e)) => fail(&format!("{at}: {name} is not JSON: {e}")),
-        }
+}
+
+fn output_schema(row: &Row, shared: &BTreeMap<String, String>) -> String {
+    let at = format!("operation `{}`", row.verb);
+    let parse = |name: &str, text: &str| match serde_json::from_str(text) {
+        Ok(object @ Value::Object(_)) => object,
+        Ok(_) => fail(&format!("{at}: {name} must be a JSON schema object")),
+        Err(e) => fail(&format!("{at}: {name} is not JSON: {e}")),
+    };
+    if let Some(refused) = &row.refused {
+        parse("refused", refused);
     }
+    let mut output = parse("output", &row.output);
+    if let Some(name) = &row.output_defs {
+        let defs = shared
+            .get(name)
+            .unwrap_or_else(|| fail(&format!("{at}: unknown output_defs `{name}`")));
+        if output.get("$defs").is_some() {
+            fail(&format!("{at}: output defines $defs twice"));
+        }
+        output["$defs"] = parse(name, defs);
+    }
+    output.to_string()
 }
 
 fn check_word(word: &str, what: &str) {

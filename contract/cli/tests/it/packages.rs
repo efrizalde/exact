@@ -1059,6 +1059,7 @@ component App
     assert_eq!(r.slot("n"), Some(&crate::exact_runner::Value::Number(11.0)));
     // Untold: a neutral fill, a target over 44 points; the selected one
     // carries the accent's outline and says so.
+    layout(&mut r);
     let k = r.kernel();
     let lima = k.node(at(k, "Lima")).unwrap();
     assert_eq!(
@@ -1121,13 +1122,22 @@ component App
 
 #[test]
 fn exact_content_draws_a_status_badge() {
+    use crate::exact_runner::{Kernel, NodeRef, Offer};
     use exact_kernel_style::style::roles::role;
-    use crate::exact_runner::Offer;
-    use exact_kernel_style::{ColorValue, NodeType, PropId};
+    use exact_kernel_style::{Color, ColorValue, NodeType, PropId};
     let dir = Dir::new("content-badge");
+    dir.write(
+        "app.forma",
+        "forma brand
+
+theme
+  low.fill = light-dark(#fdf1d8, #442900)
+  low.ink = light-dark(#8a5800, #ffdfa0)
+",
+    );
     let root = dir.write(
         "app.contract",
-        r#"use Badge from "exact:content"
+        r##"use Badge from "exact:content"
 component App
   view
     column testId="root" width=400 height=400
@@ -1138,28 +1148,32 @@ component App
         Badge(label="Full", tint=some("-exact-system-orange"))
         Badge(label="New", tint=some("AccentColor"))
         Badge(label="Indigo", tint=some("-exact-system-indigo"))
-        Badge(label="Closed", tint=some("-exact-system-red"))
-"#,
+        Badge(label="Closed", tint=some("-exact-system-red"), ink=none)
+      row testId="pairs"
+        Badge(label="Requested", tint=some("low.fill"), ink=some("low.ink"))
+        Badge(label="Open", tint=some("-exact-system-green"), ink=some("#123456"))
+        Badge(label="Due", tint=some("AccentColor"), ink=some("#123456"))
+        Badge(label="Idle", tint=none, ink=some("#123456"))
+"##,
     );
     let plan = contract::bake(contract::compile_path(&root).unwrap(), NoData).unwrap();
     let mut r = crate::exact_runner::Runner::boot(
         plan,
         NoData,
-        crate::exact_runner::Kernel::with_monospace(),
+        Kernel::with_monospace(),
         Default::default(),
         "/",
     )
     .unwrap();
     let k = r.kernel_mut();
-    let at = |k: &crate::exact_runner::Kernel, t: &str| k.node_by_key(k.find_by_test_id(t)[0]).unwrap().id;
-    let top = at(k, "root");
+    let top = k.find_by_test_id("root")[0];
     k.compute_layout(top, Offer::definite(400.0, 400.0))
         .unwrap();
     let k = r.kernel();
     let named = |n: &str| ColorValue::Role(role(n).unwrap());
     // Each capsule (the node right over a text) and its text.
-    let capsules = |t: &str| -> Vec<(crate::exact_runner::NodeRef<'_>, crate::exact_runner::NodeRef<'_>)> {
-        under(k, at(k, t))
+    fn capsules<'a>(k: &'a Kernel, id: &str) -> Vec<(NodeRef<'a>, NodeRef<'a>)> {
+        under(k, k.find_by_test_id(id)[0])
             .into_iter()
             .filter_map(|c| {
                 // A capsule holds its text, and the accent's tint a layer under it.
@@ -1169,8 +1183,8 @@ component App
                     .then_some((c, text))
             })
             .collect()
-    };
-    let col = capsules("col");
+    }
+    let col = capsules(k, "col");
     let (locked, label) = &col[0];
     assert_eq!(label.props.str(PropId::Text), Some("Locked"));
     assert!(
@@ -1188,7 +1202,7 @@ component App
         "the grey follows the scheme"
     );
     assert_eq!(label.style.text_color, named("-exact-label"));
-    let row = capsules("row");
+    let row = capsules(k, "row");
     let words: Vec<&str> = row
         .iter()
         .map(|(_, t)| t.props.str(PropId::Text).unwrap())
@@ -1235,6 +1249,32 @@ component App
             .is_none_or(|c| c.resolve(false).a() == 0),
         "the capsule paints nothing of its own: the layer is the tint"
     );
+
+    let brand_fill = Some(ColorValue::LightDark(Color(0xfdf1d8ff), Color(0x442900ff)));
+    let brand_ink = ColorValue::LightDark(Color(0x8a5800ff), Color(0xffdfa0ff));
+    let pairs = capsules(k, "pairs");
+    assert_eq!(pairs.len(), 4);
+    assert_eq!(pairs[0].0.style.background_color, brand_fill);
+    assert_eq!(pairs[0].1.style.text_color, brand_ink);
+    for (capsule, label) in &pairs {
+        assert_eq!(capsule.color_scheme_dark(), None);
+        assert_eq!(label.color_scheme_dark(), None);
+    }
+    for (_, label) in &pairs[1..] {
+        assert_eq!(label.style.text_color, ColorValue::Fixed(Color(0x123456ff)));
+    }
+
+    let mut preferences = r.viewport().preferences;
+    preferences.contrast = crate::exact_runner::Contrast::Custom;
+    r.set_preferences(preferences).unwrap();
+    let pairs = capsules(r.kernel(), "pairs");
+    assert_eq!(pairs.len(), 4);
+    assert_eq!(pairs[0].0.style.background_color, brand_fill);
+    assert_eq!(pairs[0].1.style.text_color, brand_ink);
+    for (capsule, label) in &pairs[1..] {
+        assert_eq!(capsule.style.background_color, Some(named("Highlight")));
+        assert_eq!(label.style.text_color, named("HighlightText"));
+    }
 }
 
 /// LLP 1116.007 D3.10: `SummaryCard` cannot know its page, and the secondary background

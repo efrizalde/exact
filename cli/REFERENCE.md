@@ -2283,7 +2283,8 @@ exact wait: Wait for a condition or handle.
 
 Usage: exact wait [host] [test-id] [--state <string>] [--shows <string>] [--settled <integer>] --within <integer> [--presented]
 
-Check after turns; a miss names the last value. A handle miss names its stage and elapsed time and leaves it running. Completed handles return the open answer.
+Check after each turn. A miss gives the last value or the running stage
+and elapsed time. Handles return open results or verify receipts.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, optional. Handle, test id, or revision.
@@ -2297,7 +2298,7 @@ Flags:
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.wait-missed, session.refused, and the parser's.
+Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.wait-missed, session.refused, verify.false, verify.incomplete, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -2305,42 +2306,250 @@ Its result, when it passes:
 
 ```json
 {
-  "additionalProperties": false,
+  "$defs": {
+    "claim": {
+      "additionalProperties": false,
+      "properties": {
+        "assumes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "counterexample": {
+          "$ref": "#/$defs/counterexample"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fact": {
+          "enum": [
+            "no-runtime-error",
+            "termination",
+            "urls",
+            "reachability",
+            "controls",
+            "requests",
+            "single-results"
+          ]
+        },
+        "obligation": {
+          "description": "What would decide an unknown fact.",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "held",
+            "false",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "fact",
+        "verdict",
+        "detail",
+        "assumes"
+      ],
+      "type": "object"
+    },
+    "counterexample": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "type": "string"
+        },
+        "inputs": {
+          "description": "From launch, as the session's record names them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "test_contract": {
+          "description": "A failing Contract test replayed by the session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "inputs",
+        "checkpoint"
+      ],
+      "type": "object"
+    },
+    "evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "proved",
+            "checked",
+            "exhaustive",
+            "tested"
+          ]
+        },
+        "walk": {
+          "description": "The bound and what the walk reached and held fixed.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "walk"
+      ],
+      "type": "object"
+    },
+    "property": {
+      "additionalProperties": false,
+      "properties": {
+        "assumes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "counterexample": {
+          "$ref": "#/$defs/counterexample"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fact": {
+          "description": "The authored test name.",
+          "type": "string"
+        },
+        "obligation": {
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "held",
+            "false",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "fact",
+        "verdict",
+        "detail",
+        "assumes"
+      ],
+      "type": "object"
+    },
+    "verification_receipt": {
+      "additionalProperties": false,
+      "description": "One claim per fact, with its verdict and evidence.",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/claim"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "description": "Whether every in-scope claim has evidence.",
+          "enum": [
+            "complete",
+            "incomplete"
+          ]
+        },
+        "execution": {
+          "description": "Whether any claim was falsified.",
+          "enum": [
+            "zero-defects",
+            "failed"
+          ]
+        },
+        "properties": {
+          "items": {
+            "$ref": "#/$defs/property"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "enum": [
+            "hostless"
+          ]
+        },
+        "verdict": {
+          "description": "The verdict is `verified (hostless)` only when execution is zero-defects and coverage is complete. Otherwise it is `incomplete` or `not verified`, with the counts.",
+          "type": "string"
+        },
+        "world": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "app",
+        "scope",
+        "execution",
+        "coverage",
+        "verdict",
+        "world",
+        "claims"
+      ],
+      "type": "object"
+    }
+  },
   "anyOf": [
     {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "type": "string"
+        },
+        "held": {
+          "description": "What satisfied the condition.",
+          "type": "string"
+        }
+      },
       "required": [
         "checkpoint",
         "held"
-      ]
+      ],
+      "type": "object"
     },
     {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "type": "array"
+        },
+        "checkpoint": {
+          "type": "string"
+        },
+        "released": {
+          "type": "array"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
       "required": [
         "checkpoint",
         "url",
         "released",
         "cancelled"
-      ]
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/verification_receipt"
     }
-  ],
-  "description": "The condition answer, or the completed open answer unchanged.",
-  "properties": {
-    "cancelled": {
-      "type": "array"
-    },
-    "checkpoint": {
-      "type": "string"
-    },
-    "held": {
-      "type": "string"
-    },
-    "released": {
-      "type": "array"
-    },
-    "url": {
-      "type": "string"
-    }
-  },
-  "type": "object"
+  ]
 }
 ```
 
@@ -4462,11 +4671,56 @@ Its result, when it passes:
         "assumes"
       ],
       "type": "object"
-    }
-  },
-  "additionalProperties": false,
-  "anyOf": [
-    {
+    },
+    "verification_receipt": {
+      "additionalProperties": false,
+      "description": "One claim per fact, with its verdict and evidence.",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/claim"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "description": "Whether every in-scope claim has evidence.",
+          "enum": [
+            "complete",
+            "incomplete"
+          ]
+        },
+        "execution": {
+          "description": "Whether any claim was falsified.",
+          "enum": [
+            "zero-defects",
+            "failed"
+          ]
+        },
+        "properties": {
+          "items": {
+            "$ref": "#/$defs/property"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "enum": [
+            "hostless"
+          ]
+        },
+        "verdict": {
+          "description": "The verdict is `verified (hostless)` only when execution is zero-defects and coverage is complete. Otherwise it is `incomplete` or `not verified`, with the counts.",
+          "type": "string"
+        },
+        "world": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "required": [
         "app",
         "scope",
@@ -4475,70 +4729,32 @@ Its result, when it passes:
         "verdict",
         "world",
         "claims"
-      ]
+      ],
+      "type": "object"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/verification_receipt"
     },
     {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "description": "The walk leaves the session at this checkpoint.",
+          "type": "string"
+        },
+        "handle": {
+          "type": "object"
+        }
+      },
       "required": [
         "checkpoint",
         "handle"
-      ]
-    }
-  ],
-  "description": "One claim per fact, each with its verdict and the evidence it rests on; or the walk's handle.",
-  "properties": {
-    "app": {
-      "type": "string"
-    },
-    "checkpoint": {
-      "description": "Where the session stands; the walk does not move it.",
-      "type": "string"
-    },
-    "claims": {
-      "items": {
-        "$ref": "#/$defs/claim"
-      },
-      "type": "array"
-    },
-    "coverage": {
-      "description": "Whether every in-scope claim has evidence.",
-      "enum": [
-        "complete",
-        "incomplete"
-      ]
-    },
-    "execution": {
-      "description": "Whether any claim was falsified.",
-      "enum": [
-        "zero-defects",
-        "failed"
-      ]
-    },
-    "handle": {
+      ],
       "type": "object"
-    },
-    "properties": {
-      "items": {
-        "$ref": "#/$defs/property"
-      },
-      "type": "array"
-    },
-    "scope": {
-      "enum": [
-        "hostless"
-      ]
-    },
-    "verdict": {
-      "description": "`verified (hostless)` only when execution is zero-defects and coverage is complete; otherwise `incomplete` or `not verified`, with the counts.",
-      "type": "string"
-    },
-    "world": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
     }
-  },
-  "type": "object"
+  ]
 }
 ```
 

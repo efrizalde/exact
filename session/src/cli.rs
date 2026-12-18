@@ -1335,18 +1335,16 @@ const VERIFY_WAIT_MS: u64 = 5_000;
 /// asked with `--handle`, answers with its handle, and `exact wait` takes the receipt.
 pub fn verify(request: &Request) -> Outcome {
     acted(app(request).and_then(|app| start(&app)), |client| {
-        let depth = request.integer("depth").map(|d| d as u32);
-        let states = request.integer("states").map(|n| n as u64);
-        let merge = request.string("merge").map(String::from);
         let op = Op::StartVerify {
-            depth,
-            states,
-            merge,
+            depth: request.integer("depth").map(|d| d as u32),
+            states: request.integer("states").map(|n| n as u64),
+            merge: request.string("merge").map(String::from),
         };
         let info = ask(client, op, pick!(Answer::Handle, h => h))?;
-        let at_once = request.flags.get("handle").copied().unwrap_or(false);
-        let within_ms = if at_once { 0 } else { VERIFY_WAIT_MS };
-        match wait_handle(client, info.handle.clone(), within_ms) {
+        if request.flag("handle") {
+            return Ok(handle_outcome(info, client.checkpoint()));
+        }
+        match wait_handle(client, info.handle.clone(), VERIFY_WAIT_MS) {
             Err(d) if d.id == ids::SESSION_WAIT_MISSED.name => {
                 let handles = ask(client, Op::Handles, pick!(Answer::Handles, h => h))?;
                 let now = handles.into_iter().find(|h| h.handle == info.handle);

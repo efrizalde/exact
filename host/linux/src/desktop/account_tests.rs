@@ -617,6 +617,29 @@ fn seeded_collection_markdown_retires_the_editor_before_a_late_edit() {
     });
 }
 
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_hover_stays_with_its_account() {
+    let source = fixture::NOTES
+        .replace("  state draftText", "  state trace = \"\"\n  state draftText")
+        .replace("  action typeDraft", "  action over(inside: bool):\n    trace = trace + (inside ? \"+\" : \"-\")\n  action typeDraft")
+        .replace("    column gap=8:", "    column gap=8:\n      text `Trace ${trace}`")
+        .replace("input value=draft ", "input hover=over value=draft ");
+    signed_in(&source, |input, pages, list, retired, _| {
+        let field = target(&list, "New note").unwrap();
+        let stale = Target {
+            visit: retired,
+            ..field
+        };
+        for (t, entered) in [(stale, true), (field, true), (stale, false), (field, false)] {
+            input.send(Action::Hover(t, entered)).unwrap();
+        }
+        input.send(Action::Size(520, 460)).unwrap();
+        let frame = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(target(&frame, "Trace +-").is_some());
+    });
+}
+
 #[test]
 fn seeded_field_group_only_sees_the_live_account_visit() {
     let source = fixture::NOTES
