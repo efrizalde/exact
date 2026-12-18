@@ -181,9 +181,18 @@ fn a_clock_step_applies_each_timers_request_as_its_turn_ends() {
     assert_eq!(travelled(&mut engine, "across"), [50., 0.]);
     // One step fires both timers, each in a turn of its own. The first request moves the
     // port, so the second, which repeats the opening request, moves it back.
-    let turns = engine.turns(0).len();
+    let first = engine.next_turn_index();
+    engine.forget_turns(first);
     run(&mut engine, Event::Clock { by_ms: Some(300.) });
-    assert!(engine.turns(0).len() >= turns + 2);
+    let turns = engine.turns(first);
+    assert!(turns.len() >= 2);
+    for (turn, (handler, old, line)) in turns.iter().zip([("near", "200", 4), ("back", "40", 6)]) {
+        let detail = engine.detail(turn.index).unwrap();
+        assert_eq!(detail.handler.as_deref(), Some(handler));
+        assert_eq!(detail.old[0].as_deref(), Some(old));
+        let source = turn.writes[0].source.unwrap();
+        assert_eq!(engine.source_place(source).unwrap().line, line);
+    }
     assert_eq!(travelled(&mut engine, "across"), [200., 0.]);
 }
 

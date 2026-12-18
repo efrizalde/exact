@@ -718,13 +718,22 @@ caption across the page boundary preserves the verdict and costs at most
 four bytes of extra allocation per added binding on average.
 
 A region forest validates each distinct bytecode body once, including bodies
-in closed arms. Fields, subjects, keys, local initializers and component
-arguments share the steps selected on first use. String literals share an
-instruction pair and supply their own pool index. That index identifies the
-whole literal body, so admission needs only one temporary bit per pool entry
-to remember which literals it checked. A field descriptor, binding id and
-program id occupy 12 bytes. Child sites, fields and argument ids use
-flat tables. Ordinary and panel renders walk the same sites. Both initialize
+in closed arms. One temporary bit per string pool entry records which
+string literals it checked. A literal string, number, Boolean, unit or
+empty option followed by a return supplies its value directly. Other
+expressions share the steps selected on first use across fields, region
+subjects and keys, local initializers and component arguments.
+
+Build the child index in two passes. Each four-byte site identifies the
+declaration table and row. Equal sibling orders keep table and row order.
+On first render or style projection, store the node's fields together.
+Each field, binding id and program id occupies 12 bytes in total. Chunks
+start at 32 entries and double up to 4,096. A larger node gets a whole
+chunk. A paged index finds the same fields on remount. The 12 tabs and
+1,932 regions in `forest_storage` retain less than 120,000 bytes in fewer
+than 20 allocations before rendering, excluding the plan.
+
+Ordinary and panel renders walk the same sites. Both initialize
 an arm in slot order so each initializer can read the slots before it, even
 when other arms own intervening slots. A held panel defers that work until
 selection. The 1,024-arm fixture in `forest_storage` retains at most eight

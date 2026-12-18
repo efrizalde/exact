@@ -1195,18 +1195,20 @@ pub(super) fn target_prop(properties: &Properties) -> Option<String> {
     }
 }
 
-pub(super) fn control_type_of<const DATA: bool, const SELECT: u32>(
-    plan: &exact_plan::Plan,
-    sites: &crate::publication::Sites<SELECT>,
-    session: &exact_core_plan::Session<DATA, SELECT>,
-    id: exact_core::SlotId,
-) -> Option<String> {
-    let row = session.reader().get(id)?;
-    owned_text(&row.properties, PropId::Type).or_else(|| {
-        sites
-            .site(session.core(), id)
-            .and_then(|(_, site)| site.control(plan).map(str::to_owned))
-    })
+pub(super) fn control_is(
+    properties: Option<&exact_core::scene_delta::Properties>,
+    fallback: Option<&str>,
+    kind: &str,
+) -> bool {
+    use exact_core::scene_delta::columns::Value;
+    let set = properties.and_then(|p| p.carried());
+    match set
+        .as_ref()
+        .and_then(|s| s.get(exact_core_plan::vocab::PropId::Type as u16))
+    {
+        Some(Value::Str(s)) => s.with_str(|value| value.eq_ignore_ascii_case(kind)),
+        _ => fallback.is_some_and(|value| value.eq_ignore_ascii_case(kind)),
+    }
 }
 
 #[cfg(not(exact_core_no_std))]

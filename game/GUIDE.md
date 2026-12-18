@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Write a game
 
 Every Rust block below is the exact text between a named marker in `game/guide/src/lib.rs`. Read the blocks in order as one small game. The guide crate compiles them together, runs their scenario and direct checks, and rejects any block that differs from its source marker while naming its section.

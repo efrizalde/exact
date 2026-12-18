@@ -910,12 +910,6 @@ where
     ) {
         let effects = self.work_events();
         let index = self.recorded();
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let write_count = writes.len();
         journal::record_with_arrival(
             &mut self.log.turns,
             index,
@@ -931,7 +925,7 @@ where
             not(exact_core_no_std),
             not(exact_core_product)
         ))]
-        self.record_dev_detail(index, None, None, write_count);
+        self.record_dev_detail(self.log.turns.len() - 1);
         #[cfg(not(exact_core_no_std))]
         if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
             self.timing.arm.commit_arrival(arrival);
@@ -1090,12 +1084,6 @@ where
         let arrival = queued.arrival;
         #[cfg(exact_core_no_std)]
         let arrival = None;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let turn_index = self.recorded();
         self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
         #[cfg(all(
             feature = "development",
@@ -1107,7 +1095,7 @@ where
             let dev_secure = secure;
             #[cfg(not(exact_native))]
             let dev_secure = false;
-            self.patch_dev_detail(turn_index, target, handler, old, dev_secure);
+            self.patch_dev_detail(self.log.turns.len() - 1, target, handler, old, dev_secure);
         }
         if due_verdict != Verdict::Accepted {
             due_verdict

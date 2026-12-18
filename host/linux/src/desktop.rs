@@ -120,6 +120,8 @@ type Shape = (i32, i32, u16, u32);
 
 #[derive(Default)]
 struct GroundData {
+    #[cfg(feature = "account")]
+    opening: std::cell::OnceCell<account::Opening>,
     shapes: RefCell<HashMap<Shape, gdk::MemoryTexture>>,
     node: RefCell<Option<gsk::RenderNode>>,
     drawn: Cell<bool>,
@@ -314,19 +316,11 @@ impl WindowState {
     }
 
     fn present(&mut self, frame: Frame) -> Result<(), String> {
-        let ground = self.ground.imp();
         #[cfg(feature = "account")]
-        {
-            if frame.screen.expired() {
-                return Ok(());
-            }
-            if matches!(frame.screen, account::Screen::Waiting) {
-                ground.aim.take();
-                ground.pending.take();
-                self.return_to = None;
-                gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&Widget>);
-            }
+        if !self.mount_account(&frame.screen) {
+            return Ok(());
         }
+        let ground = self.ground.imp();
         self.receipt.set(frame.receipt);
         let title = frame.title.as_deref().unwrap_or(&self.name);
         if self.window.title().as_deref() != Some(title) {
@@ -651,7 +645,10 @@ impl WindowState {
         }
         self.ground.set_size_request(extent.0, extent.1);
         ground.drawn.set(false);
-        ground.pending.replace(Some(frame.receipt.id));
+        let receipt = Some(frame.receipt.id);
+        #[cfg(feature = "account")]
+        let receipt = receipt.filter(|_| ground.can_present());
+        ground.pending.set(receipt);
         self.ground.queue_draw();
         if frame.activation {
             native::draw_input(self.window.upcast_ref());
@@ -1057,10 +1054,6 @@ async fn session(
     };
     #[cfg(not(feature = "commands"))]
     let window = new_window(&name);
-    #[cfg(feature = "account")]
-    if let Some(target) = account_window {
-        target.set(Some(&window));
-    }
     #[cfg(feature = "reader-trial")]
     reader::traversal(&window);
     let ground: Ground = glib::Object::new();
@@ -1081,6 +1074,8 @@ async fn session(
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
     let root = gtk4::Overlay::new();
     root.set_child(Some(&scroll));
+    #[cfg(feature = "account")]
+    ground.imp().start_account(account_window, &window, &root);
     let card = Rc::new(native::DialogSlot::new(&root));
     #[cfg(feature = "showcase")]
     if let Some(signal) = sample_failure {
@@ -1301,6 +1296,11 @@ async fn session(
         };
         let clock = ground.imp();
         if clock.drawn.replace(false) {
+            #[cfg(feature = "account")]
+            if !clock.can_present() {
+                clock.pending.take();
+                return;
+            }
             // Scroll only once GTK has allocated the target in this revision.
             for (widget, focus) in clock.aim.take() {
                 scroll::reveal(&widget, focus);
@@ -1402,6 +1402,10 @@ async fn session(
         task.abort();
     }
     state.receipt.set(Receipt::default());
+    #[cfg(feature = "account")]
+    if let Some(opening) = state.ground.imp().opening.get() {
+        opening.stop();
+    }
     let _ = state.input.send(Action::End);
     state.ground.imp().pending.take();
     gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&Widget>);

@@ -34,6 +34,105 @@ impl Screen {
     }
 }
 
+pub(super) struct Opening {
+    status: gtk4::Box,
+    screen: RefCell<Screen>,
+    delay: Cell<Option<glib::JoinHandle<()>>>,
+}
+
+impl Opening {
+    const MESSAGE: &'static str = "Opening account…";
+
+    fn new(root: &gtk4::Overlay) -> Self {
+        let status = gtk4::Box::builder()
+            .accessible_role(gtk4::AccessibleRole::Status)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .can_target(false)
+            .visible(false)
+            .build();
+        // A label with the status role loses its accessible name on GTK 4.14.
+        status.append(&Label::new(Some(Self::MESSAGE)));
+        root.add_overlay(&status);
+        let opening = Self {
+            status,
+            screen: RefCell::default(),
+            delay: Cell::default(),
+        };
+        opening.mount(&Screen::Waiting);
+        opening
+    }
+
+    fn mount(&self, screen: &Screen) -> bool {
+        if screen.expired() {
+            return false;
+        }
+        let previous = self.screen.replace(screen.clone());
+        if matches!(screen, Screen::Waiting) {
+            if !matches!(previous, Screen::Waiting) {
+                let status = self.status.clone();
+                self.delay.set(Some(glib::spawn_future_local(async move {
+                    glib::timeout_future(Duration::from_millis(200)).await;
+                    status.set_visible(true);
+                    status.announce(Self::MESSAGE, gtk4::AccessibleAnnouncementPriority::Medium);
+                })));
+            }
+        } else {
+            self.stop();
+        }
+        true
+    }
+
+    pub(super) fn stop(&self) {
+        if let Some(delay) = self.delay.take() {
+            delay.abort();
+            self.status.set_visible(false);
+        }
+    }
+}
+
+impl GroundData {
+    pub(super) fn start_account(
+        &self,
+        target: Option<Rc<glib::WeakRef<Window>>>,
+        window: &Window,
+        root: &gtk4::Overlay,
+    ) {
+        if let Some(target) = target {
+            target.set(Some(window));
+            self.opening.get_or_init(|| Opening::new(root));
+        }
+    }
+
+    // An account can retire after projection but before the frame clock fires.
+    pub(super) fn can_present(&self) -> bool {
+        self.opening.get().is_none_or(|opening| {
+            let screen = opening.screen.borrow();
+            !matches!(*screen, Screen::Waiting) && !screen.expired()
+        })
+    }
+}
+
+impl WindowState {
+    pub(super) fn mount_account(&mut self, screen: &Screen) -> bool {
+        let ground = self.ground.imp();
+        if let Some(opening) = ground.opening.get() {
+            if !opening.mount(screen) {
+                return false;
+            }
+        }
+        if matches!(screen, Screen::Waiting) {
+            ground.aim.take();
+            ground.pending.take();
+            ground.node.take();
+            ground.shapes.borrow_mut().clear();
+            self.return_to = None;
+            gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&Widget>);
+        }
+        true
+    }
+}
+
 pub(super) fn wait(events: &Receiver<Action>, deadline: Option<f64>, now: f64) -> Action {
     let Some(at) = deadline else {
         return events.recv().unwrap_or(Action::End);
@@ -263,7 +362,7 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
 
 fn present(
     config: DoorConfig,
-    store: SharedStore<exact_secrets::LinuxStore>,
+    open: impl FnOnce() -> Result<SharedStore<exact_secrets::LinuxStore>, String> + Send + 'static,
     browser: Browser,
     name: String,
     options: Options,
@@ -282,6 +381,9 @@ fn present(
             ..options
         },
         move |font, channels| {
+            let Some((store, size)) = open_at_size(&channels.events, open)? else {
+                return Ok(());
+            };
             let input = channels.input.clone();
             let _changes = store
                 .backend()
@@ -289,11 +391,35 @@ fn present(
                     let _ = input.send(Action::Wake);
                 })
                 .map_err(|e| e.to_string())?;
-            run(config, &store, authorize, font, channels)
+            run(config, &store, authorize, font, channels, size)
         },
     );
     dialogs.abort();
     result
+}
+
+// No controls are mounted yet. A wake can precede the first viewport, and
+// opening the provider can outlast a resize or a request to close.
+fn open_at_size<T>(
+    events: &Receiver<Action>,
+    open: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<(T, (u32, u32))>, String> {
+    let mut size = loop {
+        match events.recv() {
+            Ok(Action::Size(w, h)) => break worker::dimensions(w, h)?,
+            Ok(Action::End) | Err(_) => return Ok(None),
+            _ => {}
+        }
+    };
+    let store = open()?;
+    loop {
+        match events.try_recv() {
+            Ok(Action::Size(w, h)) => size = worker::dimensions(w, h)?,
+            Ok(Action::End) | Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+            Err(mpsc::TryRecvError::Empty) => return Ok(Some((store, size))),
+            _ => {}
+        }
+    }
 }
 
 fn run<B: LeasedBackend + 'static>(
@@ -302,12 +428,9 @@ fn run<B: LeasedBackend + 'static>(
     authorize: Authorize,
     font: text::Font,
     channels: worker::Channels,
+    size: (u32, u32),
 ) -> Result<(), String> {
     let endpoint = format!("{}/api/me", config.auth.issuer);
-    let Ok(Action::Size(w, h)) = channels.events.recv() else {
-        return Ok(());
-    };
-    let size = worker::dimensions(w, h)?;
     let zero = Instant::now();
     let row = font.row;
     let opener: exact_auth_door::Opener = Rc::new(move |selection, launch| {

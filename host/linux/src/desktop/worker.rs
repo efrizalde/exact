@@ -898,7 +898,6 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     hold = None;
                     live = LiveRegions::default();
                     let blank = Frame {
-                        background: Some(Background::Pixels(vec![255; 4])),
                         size: (1, 1),
                         screen: account::Screen::Waiting,
                         ..Default::default()

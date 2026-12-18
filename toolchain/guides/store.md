@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Export a mobile package
 
 Use a trusted worker to compile the app. Use `exact release` in the app

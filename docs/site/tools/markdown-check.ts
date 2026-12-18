@@ -92,6 +92,7 @@ for (const p of pages) {
   lines.forEach(line => {
     const html = line.match(LEAKED_HTML);
     if (html) fail(where, `raw HTML in the prose: ${html[0]}`);
+    if (/<!--\s*Published on exact\.expo\.dev\b/.test(line)) fail(where, 'unstripped Published on exact.expo.dev banner comment');
     const css = line.match(LEAKED_CSS);
     if (css) fail(where, `a CSS class or style in the prose: ${css[0]}`);
     if (/\S\. \.(\s|$)/.test(line)) fail(where, `a doubled period: ${line.trim().slice(0, 80)}`);

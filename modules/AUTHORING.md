@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Build an app-owned module
 
 Check the [standard packages](PACKAGES.md) and the [built-in

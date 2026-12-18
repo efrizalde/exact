@@ -380,6 +380,7 @@ impl Lowerer<'_> {
         children: &[Node],
         span: Span,
         scope: &Scope,
+        grouped: bool,
     ) -> Result<(), LowerError> {
         // Reorder is a collection's (LLP 1010 §6, LLP 1043.000): every host drags only a
         // virtualized list's measured rows, so anywhere else `reorderdrop` would never fire,
@@ -407,10 +408,23 @@ impl Lowerer<'_> {
             self.check_kept_keys(keep, children, scope)?;
         }
         let reorder = literal(attrs, "reorderdrop");
-        if let Some(reorder) = reorder {
-            if !virtualized {
-                return err("lower-reorder-collection", format!("`reorderdrop` reorders a virtualized list's rows, and every host drags only those: write `list virtualized=true` with one `for`, and give each row a handle with `reorderFor` naming the list's `id`; on {} it would never fire", if tag == "list" { "a list that is not virtualized".to_string() } else { format!("`{tag}`") }), reorder.span);
-            }
+        if let Some(reorder) = reorder.filter(|_| !virtualized) {
+            let message = if grouped {
+                "Grouped lists cannot be virtualized. To keep sections, remove `reorderdrop` and `reorderFor` \
+                 (and `reorderGroup` if set). \
+                 To reorder rows, use a flat `list virtualized=true` without `listStyle` or `section`. \
+                 Give it a height and one direct `for` keyed by a string. \
+                 Set each row handle's `reorderFor` to the list's `id`."
+                    .into()
+            } else {
+                let target = if tag == "list" {
+                    "a list that is not virtualized".to_string()
+                } else {
+                    format!("`{tag}`")
+                };
+                format!("`reorderdrop` reorders a virtualized list's rows, and every host drags only those: write `list virtualized=true` with one `for`, and give each row a handle with `reorderFor` naming the list's `id`; on {target} it would never fire")
+            };
+            return err("lower-reorder-collection", message, reorder.span);
         }
         self.check_group(virtualized, attrs, children, scope)?;
         if virtualized && reorder.is_some() {

@@ -1467,3 +1467,4 @@
 {"command":"cargo test -p exact-apple-tool --lib build::seed_patches::tests::","seconds":0.484,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"env RUSTFLAGS='--cfg exact_android_canvas --cfg exact_native --cfg exact_native_views --cfg exact_local_calls --cfg exact_scene_admission --cfg exact_typography --cfg exact_canvas_images --cfg exact_vectors --cfg exact_vector_images --cfg exact_video --cfg exact_transforms --cfg exact_hrefs --cfg exact_dynamic_colours --cfg exact_dialogs --cfg exact_date_input' cargo test -p exact-android --features ibex-carrier,inline-text,app-modules","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test docs/site/tests/packages.test.ts","seconds":0.073,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"bun test ./docs/site/tests/public-hygiene.test.ts","seconds":0.02,"build_seconds":0.0,"evidence":"apportioned"}

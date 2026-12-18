@@ -16,6 +16,7 @@ use std::rc::Rc;
 mod authored_scroll;
 mod menus;
 mod named;
+mod offline_images;
 
 /// One turn's detail, beside the turn of the same index.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -190,6 +191,7 @@ pub(super) struct DevState {
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
+    offline_images: Option<Box<offline_images::Images>>,
     #[cfg(debug_assertions)]
     visits: core::cell::Cell<usize>,
 }
@@ -208,18 +210,26 @@ impl DevState {
             details: BTreeMap::new(),
             viewport,
             scroll_requests: None,
+            offline_images: None,
             #[cfg(debug_assertions)]
             visits: Default::default(),
         }
     }
 
-    fn at_node(&mut self, declaration: u32) -> Option<Source> {
-        let site = self.locations.table.get(0, u64::from(declaration))?;
+    fn source(&mut self, kind: u8, key: u64) -> Option<Source> {
+        let site = self.locations.table.get(kind, key)?;
         Some(intern_location(
             Path::new(&site.path),
             site.range,
             &mut self.files,
         ))
+    }
+}
+
+impl InspectionState {
+    pub(super) fn locate_write(&mut self, mut write: Write, pc: Option<u64>) -> Write {
+        write.source = pc.and_then(|key| self.dev.as_mut()?.source(1, key));
+        write
     }
 }
 
@@ -394,6 +404,9 @@ impl CoreEngine {
         let mut dev = app.dev.clone();
         dev.authored = test;
         dev.scroll_requests = (test && authored_scroll::bound(&app.plan)).then(BTreeMap::new);
+        if test {
+            dev.offline_images = offline_images::configured(&app.plan);
+        }
         engine.inspect.dev = Some(Box::new(dev));
         Ok(engine)
     }
@@ -463,7 +476,7 @@ where
             .map(|snap| snap.node_tokens(node))
             .unwrap_or_default();
         let dev = self.inspect.dev.as_mut()?;
-        let source = dev.at_node(declaration)?;
+        let source = dev.source(0, u64::from(declaration))?;
         let instance = use_id.and_then(|u| {
             let (path, range) = dev.locations.uses.as_ref()?.get(ComponentUsesId(u))?;
             let path = path.to_path_buf();
@@ -491,29 +504,53 @@ where
         })
     }
 
-    /// Authored tests can address the root link receiver and focus an editor.
-    /// Direct handlers keep their normal precedence.
+    pub(super) fn authored_text(
+        &mut self,
+        id: exact_core::SlotId,
+        kind: EventKind,
+        props: &exact_core::scene_delta::Properties,
+        data: &str,
+        paste: bool,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        use exact_core_plan::vocab::PropId;
+        use exact_plan::Value;
+        if props.flag(PropId::Editable as u16) == Some(false) || self.visible_mount(id).is_none() {
+            return Verdict::Dropped;
+        }
+        let (text, input_type) = if paste {
+            let Ok(current) = props.owned(StringProperty::Value) else {
+                return Verdict::CommitRefused;
+            };
+            let mut text = current.unwrap_or_default();
+            text.push_str(data);
+            (std::borrow::Cow::Owned(text), "insertFromPaste")
+        } else {
+            (std::borrow::Cow::Borrowed(data), "insertText")
+        };
+        let caret = text.encode_utf16().count();
+        let value = Value::str(&text);
+        let record =
+            crate::input::controls::input_record(&value, false, caret, input_type, Some(data));
+        self.deliver_control_event(id, kind, value, record, writes)
+    }
+
+    /// Prefer the direct handler. Resolve the same fallback for dispatch and its record.
     pub(super) fn authored_kind(&self, id: exact_core::SlotId, kind: EventKind) -> EventKind {
         use EventKind::{Focus, Input, Navigate, Press};
-        let Some(session) = &self.session else {
-            return kind;
-        };
-        if !self.inspect.dev.as_ref().is_some_and(|dev| dev.authored)
-            || session.handler(id, kind).is_some()
-        {
+        let session = self.session.as_ref().expect("mounted target");
+        let listens = |event| session.handler(id, event).is_some();
+        if listens(kind) {
             return kind;
         }
+        let authored = self.inspect.dev.as_ref().is_some_and(|dev| dev.authored);
         let root = self.view.sites.roots.first() == Some(&id);
-        match kind {
-            Input if root && session.handler(id, Navigate).is_some() => Navigate,
-            Press
-                if matches!(
-                    self.view.sites.site(session.core(), id),
-                    Some((Kind::Field, _))
-                ) =>
-            {
-                Focus
-            }
+        let control = self.view.sites.site(session.core(), id).map(|(k, _)| k);
+        match (kind, control) {
+            (Input, _) if authored && root && listens(Navigate) => Navigate,
+            (Press, Some(Kind::Field)) if authored => Focus,
+            #[cfg(not(exact_native))]
+            (Press, Some(Kind::Checkbox | Kind::Switch)) => self.edit_kind(id).unwrap_or(kind),
             _ => kind,
         }
     }
@@ -590,163 +627,104 @@ where
             Event::Field { node, action } => (*node, crate::input::field_kind(action)),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
-            Event::Text { node, .. } => (*node, EventKind::Input),
+            Event::Text { node, .. } | Event::Paste { node, .. } => (*node, EventKind::Input),
             #[cfg(exact_native)]
             Event::Submit { target } => (target.node, EventKind::Submit),
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
             _ => (0, EventKind::Press),
         };
-        let (target, handler) = if node != 0 {
-            let reader = session.reader();
-            if let Some(id) = self.view.numbers.resolve(&reader, node) {
+        let reader = session.reader();
+        let (target, handler) = match self.view.numbers.resolve(&reader, node) {
+            Some(id) if node != 0 => {
                 let target = reader
                     .get(id)
                     .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
                 let kind = match event {
-                    Event::Text { .. }
-                        if session.handler(id, kind).is_none()
-                            && session.handler(id, EventKind::Change).is_some() =>
-                    {
-                        EventKind::Change
-                    }
-                    #[cfg(not(exact_native))]
-                    Event::Press { .. }
-                        if session.handler(id, kind).is_none()
-                            && matches!(
-                                self.view.sites.site(session.core(), id),
-                                Some((Kind::Checkbox | Kind::Switch, _))
-                            ) =>
-                    {
-                        [EventKind::Input, EventKind::Change]
-                            .into_iter()
-                            .find(|&fallback| session.handler(id, fallback).is_some())
-                            .unwrap_or(kind)
-                    }
-                    Event::Text { .. } | Event::Press { .. } => self.authored_kind(id, kind),
+                    Event::Text { .. } => self
+                        .edit_kind(id)
+                        .unwrap_or_else(|| self.authored_kind(id, kind)),
+                    Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
+                    Event::Press { .. } => self.authored_kind(id, kind),
                     _ => kind,
                 };
                 let handler = session
                     .handler(id, kind)
                     .map(|action| self.plan.str(self.plan.action(action).name).to_string());
                 (target, handler)
-            } else {
-                (None, None)
             }
-        } else {
-            (None, None)
+            _ => (None, None),
         };
-        let old = self.dev_snapshot_slots().unwrap_or_default();
-        Some((target, handler, old))
+        Some((target, handler, Self::snapshot_slots(&self.plan, session)))
     }
 
     pub(super) fn dev_snapshot_slots(&self) -> Option<Vec<(String, String)>> {
         self.inspect.dev.as_ref()?;
-        let session = self.session.as_ref()?;
-        Some(
-            self.plan
-                .slots
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.owner.is_none())
-                .filter_map(|(i, s)| {
-                    let val = session.slot(SlotsId(i as u32))?;
-                    let mut text = String::new();
-                    exact_core_plan::untyped(val, &mut text);
-                    Some((self.plan.str(s.name).to_string(), text))
-                })
-                .collect(),
-        )
+        Some(Self::snapshot_slots(&self.plan, self.session.as_ref()?))
     }
 
-    pub(super) fn record_dev_detail(
-        &mut self,
-        index: u64,
-        target: Option<String>,
-        handler: Option<String>,
-        write_count: usize,
-    ) {
-        if self.inspect.dev.is_none() {
-            return;
+    pub(super) fn snapshot_slots(
+        plan: &Plan,
+        session: &Session<DATA, SELECT>,
+    ) -> Vec<(String, String)> {
+        (0..plan.slots.len())
+            .filter_map(|i| {
+                let slot = SlotsId(i as u32);
+                let write = journal::write(plan, slot, session.slot(slot)?);
+                Some((write.slot, write.value))
+            })
+            .collect()
+    }
+
+    pub(super) fn record_dev_detail(&mut self, pos: usize) {
+        // Only the last turn of a clock batch owns the final projection.
+        if pos + 1 == self.log.turns.len() && self.log.turns[pos].verdict == Verdict::Accepted {
+            self.settle_offline_images();
         }
-        let refusal = self.log.reason(index).map(|reason| match reason {
+        let Some(dev) = &mut self.inspect.dev else {
+            return;
+        };
+        let turn = &self.log.turns[pos];
+        let refusal = self.log.reason(turn.index).map(|reason| match reason {
             refusal::Reason::Named(key) => (*key).to_string(),
             refusal::Reason::Message(msg) => msg.clone(),
             refusal::Reason::Action(action) => action.message(&self.plan),
         });
-        if let Some(dev) = &mut self.inspect.dev {
-            dev.details.insert(
-                index,
-                Detail {
-                    target,
-                    handler,
-                    old: vec![None; write_count],
-                    refusal,
-                },
-            );
-        }
-        self.apply_authored_offsets();
-    }
-
-    pub(super) fn attach_write_sources(&mut self, writes: &mut [Write], pcs: &[Option<u64>]) {
-        let Some(dev) = self.inspect.dev.as_mut() else {
-            return;
+        let detail = Detail {
+            old: vec![None; turn.writes.len()],
+            refusal,
+            ..Detail::default()
         };
-        for (write, pc) in writes.iter_mut().zip(pcs.iter()) {
-            let Some(raw) = *pc else {
-                continue;
-            };
-            let action = (raw >> 32) as u32;
-            let offset = raw & 0xffff_ffff;
-            let key = (u64::from(action) << 32) | offset;
-            if let Some(site) = dev.locations.table.get(1, key) {
-                write.source = Some(intern_location(
-                    Path::new(&site.path),
-                    site.range,
-                    &mut dev.files,
-                ));
-            }
-        }
+        dev.details.insert(turn.index, detail);
+        self.apply_authored_offsets();
     }
 
     pub(super) fn patch_dev_detail(
         &mut self,
-        index: u64,
+        pos: usize,
         target: Option<String>,
         handler: Option<String>,
         old_slots: Vec<(String, String)>,
         secure: bool,
     ) {
-        let writes: Vec<String> = self
-            .log
-            .turns
-            .iter()
-            .rev()
-            .find(|t| t.index == index)
-            .map(|t| t.writes.iter().map(|w| w.slot.clone()).collect())
-            .unwrap_or_default();
+        let turn = &self.log.turns[pos];
         let Some(dev) = &mut self.inspect.dev else {
             return;
         };
-        let Some(detail) = dev.details.get_mut(&index) else {
+        let Some(detail) = dev.details.get_mut(&turn.index) else {
             return;
         };
         detail.target = target;
         detail.handler = handler;
         let mask = cfg!(exact_native) && secure;
-        detail.old = writes
-            .iter()
-            .map(|name| {
-                let before = old_slots
-                    .iter()
-                    .find(|(slot, _)| slot == name)
-                    .map(|(_, val)| val.clone());
-                if mask && before.is_some() {
-                    Some("\"•••\"".into())
+        for (old, write) in detail.old.iter_mut().zip(&turn.writes) {
+            if let Some((_, value)) = old_slots.iter().find(|(slot, _)| *slot == write.slot) {
+                *old = Some(if mask {
+                    "\"•••\"".into()
                 } else {
-                    before
-                }
-            })
-            .collect();
+                    value.clone()
+                });
+            }
+        }
         if mask && detail.refusal.is_some() {
             detail.refusal = Some("secure input was refused".into());
         }
