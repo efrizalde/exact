@@ -35,14 +35,8 @@ impl<'a> Input<'a> {
     }
 
     fn name(&mut self) -> Option<&'a str> {
-        // Keep the document, checker and completion callbacks unshadowed.
-        const RESERVED: &str = "arguments await break case catch class const continue debugger \
-            default delete do else enum eval export extends false finally for function if import \
-            implements in instanceof interface let new null package private protected public \
-            return static super switch this throw true try typeof var void while with yield \
-            document window checkLayout done setup __proto__";
         let name = self.word()?;
-        (!RESERVED.split_ascii_whitespace().any(|word| word == name)).then_some(name)
+        super::binding_name(name).then_some(name)
     }
 
     fn literal(&mut self) -> Option<&'a str> {
@@ -369,7 +363,10 @@ pub(super) fn parse(source: &str, entry: Option<&str>) -> Option<ParsedScript> {
             }
             break word;
         }
-        let name = input.name()?;
+        let name = input.word()?;
+        if !super::global_function_name(name) {
+            return None;
+        }
         if Some(name) == entry {
             input.expect("()")?;
             input.expect("{")?;
@@ -402,5 +399,6 @@ pub(super) fn parse(source: &str, entry: Option<&str>) -> Option<ParsedScript> {
     Some(ParsedScript {
         actions,
         has_done_call: true,
+        guard: None,
     })
 }

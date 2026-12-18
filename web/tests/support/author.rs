@@ -265,7 +265,7 @@ fn author_examples_publish() {
         serde_json::from_str(world_config).unwrap();
     world_manifest.as_object_mut().unwrap().extend(world_config);
     let world_manifest = world_manifest.to_string();
-    let [welcome, pages, game, messages, routes] = blocks(&markdown, "contract")
+    let [welcome, pages, routes, game, messages] = blocks(&markdown, "contract")
         .try_into()
         .expect("five runnable Contract examples");
     let examples = [

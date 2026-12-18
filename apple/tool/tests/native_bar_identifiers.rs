@@ -270,6 +270,7 @@ struct ExactSceneTabBar {
   var accessory: UInt32
   var hidden: UInt32
   var selected_index: UInt32
+  var minimize: UInt32 = 0
   var count: UInt32
 }
 
@@ -537,6 +538,18 @@ enum Main {
     // Verify TabBarHost exposed home-tab on UITab / UITabBarItem.
     let initialTbc = rootVC.children.compactMap { $0 as? UITabBarController }.first
     check(initialTbc != nil, "UITabBarController must be attached")
+    if #available(iOS 26.0, *), let tabs = initialTbc {
+      check(tabs.tabBarMinimizeBehavior == .automatic, "omitted policy uses UIKit default")
+      let policies: [UITabBarController.MinimizeBehavior] = [.automatic, .never, .onScrollDown, .onScrollUp]
+      for index in [1, 2, 3, 0] {
+        snap.tabBars[40]?.minimize = UInt32(index)
+        session.syncTabBarHost()
+        check(tabs.tabBarMinimizeBehavior == policies[index], "tab minimization must follow state")
+      }
+      tabs.tabBarMinimizeBehavior = .never
+      session.syncTabBarHost()
+      check(tabs.tabBarMinimizeBehavior == .never, "unchanged policy must preserve native override")
+    }
     // UIKit may put Back and tabs in a shared strip outside the selected page.
     let container = initialTbc!.view!
     let strip = UIToolbar()

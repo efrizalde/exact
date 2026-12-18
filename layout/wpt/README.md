@@ -140,6 +140,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Only the named logical box properties map to physical properties. The root
   must have zero margin and retain normal placement in the initial containing
   block. [CSS Values 4 §10](https://www.w3.org/TR/css-values-4/#calc-notation)
+- **Empty controls.** A default text `input`, `textarea` or `button` can be
+  measured alone in a fixed-size, top-aligned inline block directly inside
+  an unstyled body. Both sizes and their limits must use pixels or `stretch`,
+  with explicit padding and borders. Checks can measure only border-box
+  sizes below the body. Before the first check, the harness replaces the
+  contents of `#log` or appends a new log to the body. Reserve `id="log"`
+  for the harness and exclude styles that depend on later siblings.
+  The only permitted edits change `box-sizing`.
+  The browser uses the native control and font in both the original page
+  and the converter's reading. The solver uses the button's default border
+  box and the text controls' content boxes.
 - **Named grid lines.** Track lists retain line names and `repeat()` in the
   browser reading. For placement, the grid solver numbers lines before
   `auto-fit` collapses empty tracks. Adjacent copies share an edge and each
@@ -160,7 +171,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   sequence can run at the end of the body, from the body's load event, or inside a
   `document.fonts.ready` callback at either site. Inline `window.onload`
   assignments and `window.addEventListener("load", …)` accept a parameterless
-  function or arrow block containing the same checks. The optional
+  function or arrow block containing the same checks. Named handlers cannot
+  reuse the implicit `event` or `arguments` bindings. Global functions must
+  leave the checker, harness and browser observer bindings intact. This
+  includes built-ins such as `Array` and `Reflect`, the harness callbacks
+  and the observer's `add_completion_callback` registration. The optional
   `setup({explicit_done:true})` must be inline after `testharness.js` and before checks.
   No line terminator may stand between an arrow function's parameters and its
   arrow. Exactly the last call in a static sequence completes the harness.
@@ -190,13 +205,27 @@ refuse lost matches by name, and the ordinary replay names new matches.
   attribute and inline priorities on edited elements exclude this form.
   [CSS Flexbox §9.9](https://www.w3.org/TR/css-flexbox-1/#intrinsic-sizes) ·
   [DOM §4.2.6](https://dom.spec.whatwg.org/#dom-parentnode-queryselectorall)
-- **Box sizing.** A synchronous named body load handler can check one class, set
-  `style.boxSizing` to a literal `border-box` or `content-box` on every member
-  with `for…of`, then check that class again. The pinned harness registers
-  both checks before its deferred load completion. The two checks and all
-  writes together must fit in 256 actions. The query must match at least
-  one element. Selectors that read `style` and important declarations on the
-  target property exclude this replay.
+- **Box sizing.** A synchronous named body load handler can check the elements
+  of one class, set `style.boxSizing` to a literal `border-box` or `content-box`
+  in a `for…of` loop, then check the edited elements. A guard of the form
+  `if (!box.hasAttribute("keep-size"))` can leave marked divs unchanged when
+  the second selector ends in `:not([keep-size])`. The marker must be an empty,
+  hyphenated attribute on a loop target. Each check selects by the loop class,
+  `[data-expected-width]` or `[data-expected-height]`, with the guard exclusion
+  on the second check if present. These selectors stay stable when the harness
+  appends its log or the reading adds styles and classes for generated boxes.
+  The loop class cannot start with `exact-before-`. Match the authored selectors
+  in DOM order and require the first to select every loop target and the second to
+  select every edited element, with no extra matches. Both sets must be
+  nonempty. The two checks and each loop iteration count toward the 256-action
+  limit. The pinned harness registers both checks before load completion.
+  Reserve `id="log"` for the harness, which replaces the contents of an
+  existing log with progress text. A new log can increase the body height,
+  so require an unstyled root and body and check only border-box sizes below
+  the body. Exclude stylesheet selectors that read the style attribute
+  or depend on later siblings. Appending the log can
+  change which boxes match a rule such as `:last-child`. Important
+  declarations on the edited property also exclude this replay.
 - **Viewport sizes.** A viewport check may assign the selected element's expected width or
   height from `window.innerWidth` or `window.innerHeight` immediately before
   one final checker call. It may subtract one or two copies of a single
@@ -382,6 +411,15 @@ containing block and the body's own offset is zero. For the body as offset
 parent, the reader uses the browser's canvas origin when it is static and its
 border-box origin when it is positioned.
 [Chromium's body offset handling](https://chromium.googlesource.com/chromium/src/+/9e85c2dcfd5346dc545992315b13e8cac5ce3155/third_party/blink/renderer/core/layout/layout_box_model_object.cc#1054)
+
+For absolute and fixed boxes, the converter keeps the display before
+blockification for the static position (CSS 2.2 §10.3.7). The browser
+reading uses that display too. A check of `data-expected-display` still
+observes the computed display. Anonymous text shares the line’s bidi
+context and introduces no inline box edge around words. Either an extra
+isolate or a box edge can change which line holds the static position
+and how much space remains for `stretch` (CSS Writing Modes 4 §2.2 and
+CSS Text 3 §5.1).
 
 For `position: sticky`, each check uses the current layout's sticky constraints
 at zero scroll. The checker adds the box's shift before rounding its offset.

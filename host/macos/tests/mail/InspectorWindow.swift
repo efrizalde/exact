@@ -40,20 +40,30 @@ extension ExactMacAppDelegate {
     let native = NSSplitViewItem(inspectorWithViewController: NSViewController())
     precondition(abs(pane.bounds.width - native.minimumThickness) < 1)
     pane.additionalSafeAreaInsets = NSEdgeInsets(top: 13, left: 7, bottom: 17, right: 11)
-    window.layoutIfNeeded()
-    until("inspector used document edges") {
-      let expected = pane.safeAreaLayoutGuide.frame
-      return abs(panel.frame.minX - expected.minX) < 1 && abs(panel.frame.minY - expected.minY) < 1
-        && abs(panel.bounds.width - expected.width) < 1
-        && abs(panel.frame.maxY - pane.bounds.maxY) < 1
-    }
-    if checksChain {
-      until("native chain disagreed with inspector safe area") {
-        let values = [pane.safeAreaInsets.top, window.contentView!.safeAreaInsets.top]
-        return host.snapshot?.text(find("reported")!)
-          == values.map { String(Int($0.rounded())) }.joined(separator: ",")
+    func checkPane() {
+      window.layoutIfNeeded()
+      until("inspector used document edges") {
+        let expected = pane.safeAreaLayoutGuide.frame
+        return abs(pane.bounds.height - window.contentLayoutRect.height) < 1
+          && abs(panel.frame.minX - expected.minX) < 1
+          && abs(panel.frame.minY - expected.minY) < 1
+          && abs(panel.bounds.width - expected.width) < 1
+          && abs(panel.frame.maxY - pane.bounds.maxY) < 1
+      }
+      if checksChain {
+        until("native chain disagreed with inspector safe area") {
+          let values = [pane.safeAreaInsets.top, window.contentView!.safeAreaInsets.top]
+          return host.snapshot?.text(find("reported")!)
+            == values.map { String(Int($0.rounded())) }.joined(separator: ",")
+        }
       }
     }
+    checkPane()
+    let toolbar = window.toolbar
+    window.toolbar = NSToolbar(identifier: "Inspector")
+    checkPane()
+    window.toolbar = toolbar
+    checkPane()
     let choice = view("choose")!
     let point = choice.convert(
       CGPoint(x: choice.bounds.midX, y: choice.bounds.midY), to: host.superview)
@@ -243,6 +253,23 @@ extension ExactMacAppDelegate {
       compact()
       until("expected \(restored) after the inspector fit") { abs(distance() - restored) < 1 }
     }
+    // A reveal can move the clip without starting a live scroll.
+    move(69)
+    resize(1024, 636)
+    until("expected a clamped reader") {
+      attached() && list.contentView.scrollRange.height == 0 && list.bounds.width < 300
+    }
+    let owner = panel.superview!
+    let spare = list.contentView.bounds.height - list.flippedDoc.frame.height
+    changeBottom(owner, depth: 34, initial: -spare)
+    until("expected partial recovery") { abs(distance() - (34 - spare)) < 1 }
+    list.revealPosition(.zero)
+    precondition(abs(distance()) < 1 && !list.isLiveScrolling)
+    changeBottom(owner, depth: 0, initial: -spare)
+    changeBottom(owner, depth: 34, initial: -spare)
+    precondition(abs(distance()) < 1, "restored over a reveal in the column")
+    compact()
+    until("replayed a stale position after revealing the top") { abs(distance()) < 1 }
     press("append")
     until("expected overflow in both presentations") { list.contentView.scrollRange.height > 350 }
     precondition(scriptAppScroll(host, find("reader")!, 320))

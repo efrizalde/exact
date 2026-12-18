@@ -506,3 +506,62 @@ fn measured_block_frame_recycle_preserves_export_all_oof() {
         );
     }
 }
+
+#[test]
+fn a_replaced_grid_item_recomputes_its_contribution_after_a_row_edit() {
+    use LengthValue::{Auto, Keyword, Px};
+    let layout = |budget, warm| {
+        let mut tree = SimpleTree::default();
+        let grid = |row| BoxStyle {
+            display: Display::Grid,
+            grid: GridStyle {
+                columns: vec![GridTrackSize::MaxContent, GridTrackSize::Length(Px(10.))],
+                rows: vec![row],
+            },
+            ..sized(180., 100.)
+        };
+        let root = tree.insert(None, grid(GridTrackSize::Length(Px(100.))));
+        let leaf = tree.insert(
+            Some(root),
+            BoxStyle {
+                size: [Keyword(SizeKeyword::MaxContent), Auto],
+                min_size: [Auto, Keyword(SizeKeyword::Stretch)],
+                leaf_sizing: LeafSizing::Replaced {
+                    ratio_from_host: true,
+                },
+                ..block()
+            },
+        );
+        let mut metrics = LeafMetrics::fixed([px(60), px(40)]);
+        metrics.ratio = Some(1.5);
+        tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
+            .unwrap();
+        let next = tree.insert(Some(root), sized(10., 10.));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, leaf_registry());
+        let read = |job: &mut LayoutJob, width, column| {
+            job.start(root, space(180), Solver::Grid).unwrap();
+            let id = finish(job, budget).root;
+            assert_eq!(child_of(job, id, leaf).1.width, px(width));
+            assert_eq!(child_of(job, id, next).0.x, px(column));
+            canonicalize_fragment_tree(job.arena(), id)
+        };
+        if warm {
+            read(&mut job, 150, 150);
+        }
+        assert_eq!(
+            job.write(move |tree| tree.set_style(root, grid(GridTrackSize::Length(Px(40.))))),
+            WriteDisposition::Applied
+        );
+        if warm {
+            read(&mut job, 60, 60);
+        }
+        assert_eq!(
+            job.write(move |tree| tree.set_style(root, grid(GridTrackSize::Auto))),
+            WriteDisposition::Applied
+        );
+        read(&mut job, 150, 60)
+    };
+    let fresh = layout(1, false);
+    assert_eq!(layout(1, true), fresh);
+    assert_eq!(layout(u32::MAX, true), fresh);
+}

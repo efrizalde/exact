@@ -1,34 +1,10 @@
 import AppKit
 
-// One decoder per acknowledged batch. Never join a partial range to a later turn.
-struct FieldRangeCommands {
-  private var target: UInt32?
-  private var start: Int?
-
-  @MainActor mutating func consume(_ host: SessionView, _ kind: UInt32, _ word: UInt32) -> Bool {
-    if kind == 66 {
-      target = word
-      start = nil
-      return true
-    }
-    if kind == 67, target != nil, start == nil {
-      start = Int(word)
-      return true
-    }
-    defer {
-      target = nil
-      start = nil
-    }
-    if kind == 68, let target, let start {
-      let end = Int(word)
-      host.applyEditorRange(target, min(start, end)..<end)
-    }
-    return kind == 67 || kind == 68
-  }
-}
-
 extension SessionView {
-  func applyEditorRange(_ id: UInt32, _ range: Range<Int>) {
+  // All three words must be adjacent in this acknowledged batch.
+  func applyEditorRange(_ words: [(UInt32, UInt32)], at i: Int) {
+    guard i >= 2, words[i - 2].0 == 66, words[i - 1].0 == 67, words[i].0 == 68 else { return }
+    let id = words[i - 2].1
     guard !retired, let scene = snapshot, let node = scene.node(id),
       acceptsMacEditor(node, scene),
       let field = appSearchField(self, id) ?? views[id], macFieldNodeId(field) == id,
@@ -38,7 +14,8 @@ extension SessionView {
         || (field as? NSTextField)?.currentEditor() === editor,
       !editor.hasMarkedText()
     else { return }
-    var selection = NSRange(location: range.lowerBound, length: range.count)
+    let end = Int(words[i].1)
+    var selection = NSRange(min(Int(words[i - 1].1), end)..<end)
     if let area = editor as? SceneTextAreaView {
       guard let visible = area.editorRange(forSourceRange: selection) else { return }
       selection = visible

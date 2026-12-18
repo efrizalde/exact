@@ -73,24 +73,47 @@
     applyTheme(localStorage.getItem(`${STATE_PREFIX}theme`) ?? 'system');
   } catch {}
 
+  const landingTheme = document.getElementById('landing-theme');
+  if (landingTheme) {
+    const systemDark = matchMedia('(prefers-color-scheme: dark)');
+    const dark = () => (document.documentElement.dataset.theme ?? (systemDark.matches ? 'dark' : 'light')) === 'dark';
+    const updateSwitch = () => landingTheme.setAttribute('aria-checked', String(dark()));
+    updateSwitch();
+    systemDark.addEventListener('change', updateSwitch);
+    landingTheme.addEventListener('click', () => {
+      applyTheme(dark() ? 'light' : 'dark');
+      updateSwitch();
+    });
+  }
+
   let copySeq = 0;
 
   const copyText = async text => {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return;
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {
+        // Some browsers restrict the Clipboard API but allow a user-initiated copy.
+      }
     }
     const ta = document.createElement('textarea');
     ta.value = text;
     ta.style.position = 'fixed';
     ta.style.opacity = '0';
     document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
+    const before = document.activeElement;
+    try {
+      ta.select();
+      if (!document.execCommand('copy')) throw new Error('Copy unavailable');
+    } finally {
+      ta.remove();
+      before?.focus({ preventScroll: true });
+    }
   };
 
   const flashButton = (btn, labelText) => {
+    if (btn.dataset.copied === 'true') return;
     const prevAria = btn.getAttribute('aria-label');
     const prevTitle = btn.getAttribute('title');
     btn.setAttribute('aria-label', 'Copied');
@@ -460,9 +483,18 @@
     if (promptCopyBtn) {
       copySeq++;
       const box = promptCopyBtn.closest('[data-testid="agent-prompt"]');
-      const src = box?.querySelector('[data-testid="agent-prompt-text"]')?.textContent ?? '';
-      await copyText(src).catch(() => {});
-      flashButton(promptCopyBtn, 'Copied');
+      const source = box?.querySelector('[data-testid="agent-prompt-text"]');
+      if (!source) return;
+      try {
+        await copyText(source.textContent);
+        flashButton(promptCopyBtn, 'Copied');
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(source);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
       return;
     }
 

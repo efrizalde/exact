@@ -35,8 +35,8 @@ mod code;
 pub use code::bubbling_keys;
 pub use code::{
     active_press_cue, binding_closed_values, binding_literal_value, closed_string_words,
-    closed_values, closed_words, display_toggles, has_press_action, literal_numbers,
-    optional_displays,
+    closed_values, closed_words, display_toggles, fixed_template, has_press_action,
+    literal_numbers, optional_displays,
 };
 mod computed;
 pub mod paint;
@@ -44,8 +44,9 @@ mod paint_field;
 pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
     bind_selected_style, bind_style, display_forms, flex_columns, forms, guard_calls,
-    guarded_forms, literal_value, math_px, open_style_supported, parse_scalar_open, solvers,
-    BoundStyle, Declaration, GridLink, StyleLink, StyleUnit, SCALAR_STYLES,
+    guarded_forms, literal_value, math_px, may_return_unit, open_line_height, open_style_supported,
+    parse_scalar_open, parse_scalar_open_with, solvers, themed_line_height, BoundStyle,
+    Declaration, GridLink, LineHeights, StyleLink, StyleUnit, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{
@@ -140,9 +141,20 @@ pub use links::{
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
-pub use theme::{family as theme_family, fixed_literal as theme_fixed_literal, FULL_THEME};
+pub use theme::{
+    family as theme_family, fixed_literal as theme_fixed_literal,
+    fixed_scalar as theme_fixed_scalar, FULL_THEME,
+};
 mod theme;
 use columns::rule_of;
+
+/// Keep admission and execution together when a host replaces an evaluator.
+/// Dynamic readers admit by opcode and call in the census instead.
+#[derive(Clone, Copy)]
+pub struct Bodies {
+    pub admits: Option<fn(&[u8]) -> bool>,
+    pub lower: BodyLink,
+}
 
 #[derive(Clone, Copy)]
 pub struct Links {
@@ -157,7 +169,7 @@ pub struct Links {
     /// native bar, or declares a tab. The bits are [`PROPERTY_WORDS`], [`LISTS`], [`WINDOWS`],
     /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
     pub property_mask: u32,
-    pub body: BodyLink,
+    pub body: Bodies,
     /// The opcode names admission accepts: the evaluator's own table where admission is
     /// dynamic. A product passes every name and links no table: its bodies are selected
     /// from its own plan's instructions, and an instruction of another plan is in a body

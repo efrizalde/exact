@@ -51,6 +51,18 @@ keywords! {
     UnicodeBidi { Normal, Embed, Isolate, BidiOverride, IsolateOverride, Plaintext }
 }
 impl Display {
+    /// Route a child after its parent has checked eligibility for the layout path.
+    #[inline]
+    pub fn child_solver(self) -> crate::Solver {
+        use crate::Solver;
+        match self {
+            Self::Flex | Self::InlineFlex => Solver::Flex,
+            d if d.is_grid_like() => Solver::Grid,
+            Self::Table => Solver::Table,
+            _ => Solver::Block,
+        }
+    }
+
     /// True for CSS Grid Level 3 Grid Lanes (`display: grid-lanes` / `inline-grid-lanes`).
     #[inline]
     pub fn is_grid_lanes(self) -> bool {

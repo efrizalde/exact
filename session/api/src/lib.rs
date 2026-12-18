@@ -92,6 +92,8 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    /// Read the next deadline without advancing the authored test's clock.
+    TestDeadline,
     /// Match one committed value without exporting its contents.
     TestMatches {
         path: String,
@@ -285,6 +287,7 @@ pub enum Answer {
     PublishedSite(Result<(String, exact_engine_api::Site, String), String>),
     State(Result<Vec<String>, String>),
     TestValue(Result<TestValue, String>),
+    TestDeadline(Result<Option<exact_engine_api::Deadline>, String>),
     TestMatches(Result<(), String>),
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),

@@ -10,6 +10,80 @@ use std::fmt::Write;
 #[cfg(feature = "glass-trial")]
 mod glass;
 
+pub(super) struct DialogSlot {
+    root: gtk4::Overlay,
+    widgets: std::cell::OnceCell<DialogWidgets>,
+}
+
+pub(super) struct DialogWidgets {
+    pub card: gtk4::Frame,
+    pub content: gtk4::Overlay,
+    popup: Fixed,
+}
+
+impl DialogSlot {
+    pub(super) fn new(root: &gtk4::Overlay) -> Self {
+        Self {
+            root: root.clone(),
+            widgets: Default::default(),
+        }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.widgets.get().is_some_and(|d| d.card.get_visible())
+    }
+
+    pub(super) fn popup(&self) -> &Fixed {
+        &self.widgets.get().expect("modal frame").popup
+    }
+
+    pub(super) fn display(&self, page: &ScrolledWindow, visible: bool) -> Option<&DialogWidgets> {
+        let dialog = if visible {
+            self.widgets.get_or_init(|| {
+                let popup = Fixed::new();
+                let content = dialog_content(&popup);
+                let card = gtk4::Frame::builder()
+                    .accessible_role(Ar::Dialog)
+                    .child(&content)
+                    .visible(false)
+                    .halign(gtk4::Align::Center)
+                    .valign(gtk4::Align::Center)
+                    .build();
+                card.add_css_class("background");
+                self.root.add_overlay(&card);
+                // Menus and notices can already be above the page.
+                card.insert_after(&self.root, Some(page));
+                DialogWidgets {
+                    card,
+                    content,
+                    popup,
+                }
+            })
+        } else {
+            self.widgets.get()?
+        };
+        // A hidden parent must not prevent dismissal.
+        if dialog.card.get_visible() != visible {
+            dialog.card.set_visible(visible);
+            page.set_sensitive(!visible);
+            page.update_state(&[State::Hidden(visible)]);
+        }
+        visible.then_some(dialog)
+    }
+}
+
+// GtkFixed measures wrapped labels at their minimum width. The worker
+// already sized the dialog using the line breaks at the displayed width.
+pub(super) fn dialog_content(popup: &Fixed) -> gtk4::Overlay {
+    let content = gtk4::Overlay::new();
+    content.add_overlay(popup);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content
+}
+
 pub(super) fn wheel_step(
     shift: i32,
     mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
@@ -233,6 +307,8 @@ pub(super) struct Native {
     drawing: raster::Drawing,
     pub pose: Option<Rc<Cell<photo::Pose>>>,
     pub menu: Option<Box<layers::Command>>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub link: Option<std::sync::Arc<origin::links::Link>>,
     handle: Option<Box<height::Mount>>,
     dataset: Option<String>,
     kind: Kind,
@@ -768,6 +844,10 @@ impl Native {
     }
 
     pub fn reusable(&self, c: &Control) -> bool {
+        #[cfg(all(feature = "commands", feature = "origin"))]
+        if self.link != c.link {
+            return false;
+        }
         #[cfg(feature = "providers")]
         if let Some(child) = &self.child {
             return self.parent == c.parent
@@ -985,7 +1065,13 @@ impl Native {
                     selection_keys(&button);
                 }
                 let menu = c.menu.clone();
-                button.connect_clicked(move |_| {
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                let link = c.link.clone();
+                button.connect_clicked(move |_button| {
+                    #[cfg(all(feature = "commands", feature = "origin"))]
+                    if let Some(link) = &link {
+                        return link.activate(_button, target, &tx);
+                    }
                     let action = match &menu {
                         Some(cmd) => Action::Menu(target, cmd.clone()),
                         None => Action::Press(target),
@@ -1041,6 +1127,8 @@ impl Native {
                 .cloned(),
             kind: c.kind,
             menu: c.menu.clone(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            link: c.link.clone(),
             role: c.role,
             pressed_state: false,
             expanded_state: false,

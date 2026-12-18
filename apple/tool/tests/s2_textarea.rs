@@ -1089,10 +1089,7 @@ fn selection_range_in_focused_apple_editors() {
     let decoder = root.join("host/macos/swift/FieldRangeAppKit.swift");
     let source = fs::read_to_string(&decoder).unwrap();
     let seed = tmp.path().join("MissingSelection.swift");
-    let missing = source.replace(
-        "host.applyEditorRange(target, min(start, end)..<end)",
-        "return true",
-    );
+    let missing = source.replace("words[i].0 == 68", "words[i].0 == 69");
     assert_ne!(source, missing);
     fs::write(&seed, missing).unwrap();
     let command = root.join("apple/swift/FieldCommands.swift");

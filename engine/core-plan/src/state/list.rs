@@ -41,6 +41,10 @@ enum Child {
 struct Mounted {
     child: Child,
     slot: Option<SlotId>,
+    facts: RowFacts,
+}
+#[derive(Clone)]
+struct RowFacts {
     reads: BTreeSet<usize>,
     style: Option<(usize, Rc<RowStyle>)>,
     bytes: usize,
@@ -77,7 +81,7 @@ pub(crate) struct List {
     measured_reads: MeasuredReads,
     bytes: usize,
     zeroes: Rc<RefCell<Zeroes>>,
-    mounted: Vec<Mounted>,
+    mounted: Rc<Vec<Mounted>>,
     /// The port's height and width and the session's body at the last report: what the
     /// measured heights were measured under.
     port: Option<(f64, f64, exact_core::style_ir::BodyFont)>,
@@ -96,7 +100,7 @@ pub(crate) struct List {
     /// A mounted row was rendered again since its height was last measured: the extent
     /// the list holds may be stale until a report measures it.
     remeasure: bool,
-    mounts: generations::Mounts,
+    mounts: Rc<generations::Mounts>,
     /// Pending native reorder drop for scroll-anchor preservation (`LLP 1215.004`).
     pending_reorder_drop: Option<(String, Option<String>)>,
     /// An opening edge can cover consecutive clip movements before any velocity is known.
@@ -253,7 +257,7 @@ struct Patch {
 }
 struct RenderedChild {
     node: Node<Value>,
-    mount: Mounted,
+    facts: RowFacts,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -276,8 +280,8 @@ impl Realized {
         self.children
             .iter()
             .filter_map(|(_, prior, fresh)| match fresh {
-                Some(row) => row.mount.panels.as_deref(),
-                None => old.mounted[(*prior)?].panels.as_deref(),
+                Some(row) => row.facts.panels.as_deref(),
+                None => old.mounted[(*prior)?].facts.panels.as_deref(),
             })
             .collect()
     }
@@ -299,7 +303,7 @@ impl List {
     pub(crate) fn panel_facts(&self) -> Vec<&crate::tabs::Facts> {
         self.mounted
             .iter()
-            .filter_map(|m| m.panels.as_deref())
+            .filter_map(|m| m.facts.panels.as_deref())
             .collect()
     }
 
@@ -465,9 +469,10 @@ impl List {
     fn prime(&mut self, turn: &Turn<'_>, parent: SlotId) {
         self.placed(turn, parent);
         let mut walk = generations::Walk::default();
-        for m in &self.mounted {
+        let mounts = Rc::make_mut(&mut self.mounts);
+        for m in self.mounted.iter() {
             for id in walk.subtree(turn, m.slot.unwrap()) {
-                self.mounts.live.insert(id, 1);
+                mounts.live.insert(id, 1);
             }
         }
     }
@@ -515,7 +520,7 @@ impl List {
             measured_reads: Default::default(),
             bytes: 0,
             zeroes: Default::default(),
-            mounted: vec![],
+            mounted: Default::default(),
             port: None,
             offset: 0.,
             observed_offset: 0.,
@@ -537,9 +542,11 @@ impl List {
         list.read_follow(p, scope)?;
         list.replace(program, p, scope, false)?;
         list.fold();
-        let mut nodes = Vec::new();
-        for child in list.children()? {
-            let row = list.render(
+        let window = list.children()?;
+        let mut nodes = Vec::with_capacity(window.len());
+        let mut mounted = Vec::with_capacity(window.len());
+        for child in window {
+            let rendered = list.render(
                 child,
                 program,
                 p,
@@ -549,11 +556,16 @@ impl List {
                 live,
                 limit.saturating_sub(list.bytes),
             )?;
-            list.body_reads.extend(&row.mount.reads);
-            list.bytes = list.charge_row(list.bytes, row.mount.bytes, limit)?;
-            nodes.push(row.node);
-            list.mounted.push(row.mount);
+            list.body_reads.extend(&rendered.facts.reads);
+            list.bytes = list.charge_row(list.bytes, rendered.facts.bytes, limit)?;
+            nodes.push(rendered.node);
+            mounted.push(Mounted {
+                child,
+                slot: None,
+                facts: rendered.facts,
+            });
         }
+        list.mounted = Rc::new(mounted);
         Ok((nodes, list))
     }
 
@@ -673,6 +685,7 @@ impl List {
         within(&frames, scope, |scope| {
             let prepared = self.prepare(site, program, p, scope, changed, writes)?;
             let realized = prepared.next.realize(
+                prepared.next.children()?,
                 self,
                 program,
                 p,
@@ -1054,17 +1067,27 @@ impl List {
         index.invalidate_all()
     }
     fn children(&self) -> Result<Vec<Child>, Trap> {
+        self.window_children().map(|(children, _)| children)
+    }
+    fn window_children(&self) -> Result<(Vec<Child>, Range<usize>), Trap> {
         let index = self.index.borrow();
         if index.total_height() * 64. > f64::from(i32::MAX) {
             return Err(
                 Trap::Constraint(crate::lists::EXTENT).at(ReadSite::Region(self.site.region))
             );
         }
-        let ranges = match self.port {
-            None => vec![0..self.options.initial.min(index.len())],
-            Some((port, ..)) => self.row_window(&index, port).map_err(corrupt)?.segments,
+        let (ranges, overscan) = match self.port {
+            None => {
+                let initial = 0..self.options.initial.min(index.len());
+                (vec![initial.clone()], initial)
+            }
+            Some((port, ..)) => {
+                let window = self.row_window(&index, port).map_err(corrupt)?;
+                (window.segments, window.overscan)
+            }
         };
-        let mut children = vec![];
+        let rows = ranges.iter().map(Range::len).sum::<usize>();
+        let mut children = Vec::with_capacity(rows + ranges.len() + 1);
         let mut cursor = 0;
         let mut space = 0;
         for Range { start, end } in ranges
@@ -1079,11 +1102,11 @@ impl List {
             children.extend((start..end).map(Child::Row));
             cursor = end;
         }
-        Ok(children)
+        Ok((children, overscan))
     }
     fn placed(&mut self, turn: &Turn<'_>, parent: SlotId) {
         let slots = turn.collection(parent).expect("list collection").iter();
-        for (m, slot) in self.mounted.iter_mut().zip(slots) {
+        for (m, slot) in Rc::make_mut(&mut self.mounted).iter_mut().zip(slots) {
             m.slot = Some(slot);
         }
     }
@@ -1156,6 +1179,7 @@ impl List {
 
     fn realize(
         &self,
+        window: Vec<Child>,
         old: &List,
         program: &rows::Program<'_>,
         p: &Plan,
@@ -1172,7 +1196,6 @@ impl List {
         let replaced_order = !Rc::ptr_eq(&self.items, &old.items);
         #[cfg(debug_assertions)]
         let mut item_comparisons = 0;
-        let window = self.children()?;
         let mut children = Vec::with_capacity(window.len());
         for child in window {
             let prior = prior_mount(child);
@@ -1201,7 +1224,8 @@ impl List {
                         })
                         || enclosing_changed
                         || self.row_written(b, writes)
-                        || held.is_some_and(|m| m.changed(self, b, program, p, scope, changed))
+                        || held
+                            .is_some_and(|m| m.facts.changed(self, b, program, p, scope, changed))
                 }
                 (a, b) => a != Some(b),
             };
@@ -1213,7 +1237,7 @@ impl List {
             };
             let row = rendered
                 .as_ref()
-                .map_or_else(|| held.unwrap().bytes, |r| r.mount.bytes);
+                .map_or_else(|| held.unwrap().facts.bytes, |r| r.facts.bytes);
             bytes = self.charge_row(bytes, row, limit)?;
             children.push((child, prior, rendered));
         }
@@ -1279,8 +1303,7 @@ impl List {
                 removed.push(address(&self.site.path, key));
             }
         }
-        self.mounted.clear();
-        self.mounted.reserve_exact(children.len());
+        let mut mounted = Vec::with_capacity(children.len());
         self.body_reads.clear();
         // Newly inserted rows affect the edit destination, but never the order of survivors.
         let mut rank = 0;
@@ -1295,7 +1318,7 @@ impl List {
                 }
                 rank += 1;
             }
-            let mounted = if let Some(RenderedChild { node, mount }) = fresh {
+            let facts = if let Some(RenderedChild { node, facts }) = fresh {
                 if let (Some(id), Child::Row(i)) = (slot, child) {
                     removed.push(address(&self.site.path, &self.row(i).identity));
                     updated.push((id, walk.subtree(turn, id).collect::<Vec<_>>()));
@@ -1311,7 +1334,7 @@ impl List {
                 });
                 turn.table_work()
                     .count(|c| c.rows_rendered += u64::from(matches!(child, Child::Row(_))));
-                Mounted { slot, ..mount }
+                facts
             } else {
                 if let (Some(Child::Row(a)), Child::Row(b)) = (held.map(|m| m.child), child) {
                     if a != b || self.len() != old.len() {
@@ -1326,13 +1349,10 @@ impl List {
                         )?;
                     }
                 }
-                Mounted {
-                    child,
-                    ..held.unwrap().clone()
-                }
+                held.unwrap().facts.clone()
             };
-            self.body_reads.extend(&mounted.reads);
-            self.mounted.push(mounted);
+            self.body_reads.extend(&facts.reads);
+            mounted.push(Mounted { child, slot, facts });
         }
         tree::place(
             turn,
@@ -1344,17 +1364,20 @@ impl List {
             crate::held,
             program.publish,
         )?;
+        self.mounted = Rc::new(mounted);
         self.placed(turn, parent);
-        for (root, before) in updated {
-            let mut after = BTreeSet::new();
-            for id in walk.subtree(turn, root) {
-                after.insert(id);
-                self.mounts.keep_or_take(id);
+        if rank != self.mounted.len() || !dropped.is_empty() || !updated.is_empty() {
+            let mounts = Rc::make_mut(&mut self.mounts);
+            for (root, before) in updated {
+                let mut after = BTreeSet::new();
+                for id in walk.subtree(turn, root) {
+                    after.insert(id);
+                    mounts.keep_or_take(id);
+                }
+                dropped.extend(before.into_iter().filter(|id| !after.contains(id)));
             }
-            dropped.extend(before.into_iter().filter(|id| !after.contains(id)));
+            mounts.exchange(&self.mounted, &dropped, &mut walk, turn);
         }
-        self.mounts
-            .exchange(&self.mounted, &dropped, &mut walk, turn);
         Ok(Patch {
             index_turn: None,
             #[cfg(test)]

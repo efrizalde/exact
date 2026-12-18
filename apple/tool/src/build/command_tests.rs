@@ -1,6 +1,14 @@
-use super::{command_refusal, emit, Commands};
+use super::{command_refusal, emit, emit_drain, uses_share, CapturedInputs, Commands};
 use exact_core_plan::AdmissionHost;
 use exact_plan::Plan;
+use std::path::PathBuf;
+
+fn assert_sources(sources: &[PathBuf], expected: &[&str]) {
+    assert_eq!(sources.len(), expected.len(), "{sources:?}");
+    for name in expected {
+        assert!(sources.iter().any(|p| p.ends_with(name)), "{sources:?}");
+    }
+}
 
 fn check_editor(plan: &Plan, key: &str, files: &[&str]) {
     exact_core_link::admit_ios(plan, false).unwrap();
@@ -38,11 +46,7 @@ fn check_editor(plan: &Plan, key: &str, files: &[&str]) {
             &mut String::new(),
             &mut String::new(),
         );
-        let expected = if field_drain { files } else { &[] };
-        assert_eq!(sources.len(), expected.len(), "{sources:?}");
-        for file in expected {
-            assert!(sources.iter().any(|p| p.ends_with(file)), "{sources:?}");
-        }
+        assert_sources(&sources, if field_drain { files } else { &[] });
     }
 }
 
@@ -124,4 +128,76 @@ fn apple_editors_admit_the_undirected_range_only() {
         "command.setSelectionRange",
         &["FieldRangeUIKit.swift"],
     );
+}
+
+#[test]
+fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
+    let plan = contract::compile(
+        r#"component App:
+  action send:
+    share(text="Hello")
+  task ready mount:
+    after(100, send)
+  view:
+    text "Share"
+"#,
+    )
+    .unwrap();
+    assert!(uses_share(&plan));
+    let inputs = CapturedInputs::for_plan(&plan, true, false, false, false).unwrap();
+    assert!(inputs.shown);
+    for field_drain in [true, false] {
+        let (mut header, mut registry, mut sources) = (String::new(), String::new(), Vec::new());
+        if field_drain {
+            emit_drain(Some(inputs), &mut sources, &mut header, &mut registry);
+        }
+        emit(
+            Some(inputs),
+            Commands {
+                field_drain,
+                share: true,
+                reveal: true,
+                scheme: true,
+                open_url: true,
+                ..Default::default()
+            },
+            &mut sources,
+            &mut header,
+            &mut registry,
+        );
+        assert_sources(
+            &sources,
+            &[
+                "FieldCommands.swift",
+                "ShareRequest.swift",
+                "Share.swift",
+                "Reveal.swift",
+                "OpenURL.swift",
+            ],
+        );
+        for name in ["take_host_commands", "acknowledge_host_commands"] {
+            assert_eq!(header.matches(name).count(), 1);
+            assert_eq!(registry.matches(name).count(), 1);
+        }
+        assert_eq!(registry.matches("func applyWindowScheme(").count(), 1);
+    }
+}
+
+#[test]
+fn a_reveal_without_fields_or_sharing_selects_the_session_drain() {
+    let (mut header, mut registry, mut sources) = (String::new(), String::new(), Vec::new());
+    emit(
+        None,
+        Commands {
+            reveal: true,
+            ..Default::default()
+        },
+        &mut sources,
+        &mut header,
+        &mut registry,
+    );
+    assert!(!registry.contains("applyWindowScheme"));
+    assert_sources(&sources, &["Reveal.swift", "FieldCommands.swift"]);
+    assert!(header.contains("exact_session_take_host_commands"));
+    assert!(registry.contains("exact_session_acknowledge_host_commands"));
 }

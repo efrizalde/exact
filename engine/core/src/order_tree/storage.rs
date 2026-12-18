@@ -1,8 +1,9 @@
 //! The order and its locators share a sparse binary directory. A snapshot retains
 //! one index. Writing a shared path copies its nodes into fallibly reserved slots.
 use super::{Block, CoreFault};
-use alloc::{rc::Rc, vec::Vec};
-use core::cell::{Cell, Ref, RefCell, RefMut};
+use crate::shared::{Handle, Pool};
+use alloc::vec::Vec;
+use core::cell::{Cell, Ref, RefMut};
 use core::ops::{Index, IndexMut};
 
 const LOCATION: u64 = 1 << 63;
@@ -432,31 +433,36 @@ impl Link {
 }
 
 pub(super) struct Storage {
-    arena: Rc<RefCell<Arena>>,
+    arena: Handle<Arena>,
     root: usize,
 }
 
-impl Default for Storage {
-    fn default() -> Self {
+/// A session shares the pool, while each promoted order owns its arena.
+/// Reserving the first arena during an edit can fail like any later page.
+#[derive(Clone, Default)]
+pub(crate) struct OrderPool(Pool<Arena>);
+
+impl OrderPool {
+    pub(super) fn allocate(&self) -> Result<Storage, CoreFault> {
         let root = Slot {
             owners: Cell::new(1),
             node: Node::Block(0, Block::default()),
         };
-        Self {
-            arena: Rc::new(RefCell::new(Arena {
+        Ok(Storage {
+            arena: self.0.put(Arena {
                 #[cfg(debug_assertions)]
                 copied: (0, 0),
                 first: root,
                 pages: Pages::Empty,
                 levels: 0,
-            })),
+            })?,
             root: 0,
-        }
+        })
     }
 }
 impl Clone for Storage {
     fn clone(&self) -> Self {
-        self.arena.borrow().retain(self.root);
+        self.arena.get().retain(self.root);
         Self {
             arena: self.arena.clone(),
             root: self.root,
@@ -486,14 +492,19 @@ impl Storage {
     }
     #[cfg(debug_assertions)]
     pub(super) fn copied(&self) -> (u64, u64) {
-        self.arena.borrow().copied
+        self.arena.get().copied
+    }
+
+    #[cfg(test)]
+    pub(super) fn pages_bytes(&self) -> usize {
+        self.arena.get().pages.bytes()
     }
 
     pub(super) fn index(&self, key: u64) -> usize {
-        self.arena.borrow().leaf(self.root, key)
+        self.arena.get().leaf(self.root, key)
     }
     pub(super) fn block(&self, index: usize) -> Ref<'_, Block> {
-        Ref::map(self.arena.borrow(), |arena| {
+        Ref::map(self.arena.get(), |arena| {
             let Node::Block(_, b) = &arena[index].node else {
                 unreachable!()
             };
@@ -514,7 +525,7 @@ impl Storage {
     }
 
     pub(super) fn location(&self, slot: u32) -> Option<u64> {
-        let arena = self.arena.borrow();
+        let arena = self.arena.get();
         if let Node::Block(key, block) = &arena[self.root].node {
             return block
                 .entries
@@ -544,7 +555,7 @@ impl Storage {
     /// Whether the whole order is one block, whose rows need no locators.
     #[inline]
     pub(super) fn single(&self) -> bool {
-        matches!(self.arena.borrow()[self.root].node, Node::Block(..))
+        matches!(self.arena.get()[self.root].node, Node::Block(..))
     }
     fn put(&mut self, node: Node) -> Result<(), CoreFault> {
         self.place(node, true).map(drop)
@@ -651,7 +662,7 @@ mod tests {
             for slot in 0..n {
                 kept.insert_in_turn(slot, SlotId::initial(slot), 1).unwrap();
             }
-            let reserved = || kept.storage.arena.borrow().pages.bytes();
+            let reserved = || kept.arena_pages_bytes();
             let before = reserved();
             {
                 let mut prepared = kept.clone();
@@ -676,7 +687,7 @@ mod tests {
         for slot in 0..500 {
             tree.insert_in_turn(slot, SlotId::initial(slot), 1).unwrap();
         }
-        let reserved = tree.storage.arena.borrow().pages.bytes();
+        let reserved = tree.arena_pages_bytes();
         let again = SlotId {
             slot: 7,
             generation: 9,
@@ -689,7 +700,7 @@ mod tests {
         let beyond = tree.insert_in_turn(900, SlotId::initial(5_000), 1);
         assert_eq!(beyond, Err(CoreFault::OutOfBounds));
         assert_eq!(tree.len(), 500);
-        assert_eq!(tree.storage.arena.borrow().pages.bytes(), reserved);
+        assert_eq!(tree.arena_pages_bytes(), reserved);
         for slot in [0, 7, 250, 499] {
             assert_eq!(tree.rank_logical(SlotId::initial(slot)), Ok(slot));
             assert_eq!(tree.select_logical(slot), Ok(SlotId::initial(slot)));

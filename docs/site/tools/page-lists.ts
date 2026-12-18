@@ -32,6 +32,7 @@ export const SITEMAP_SECTION_TYPES: Record<string, string> = {
   Home: 'Overview',
   'Get started': 'Tutorial',
   Learn: 'Guide',
+  Platforms: 'Guide',
   Core: 'Guide',
   Modules: 'Guide',
   Games: 'Guide',

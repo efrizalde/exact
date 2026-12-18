@@ -20,7 +20,7 @@ pub(crate) enum ObservedEntry {
     Intrinsic(Solver, alloc::rc::Rc<IntrinsicAnswer>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct IntrinsicAnswer {
     pub(super) input: CompactIntrinsicKey,
     pub(super) sizes: MinMaxSizes,
@@ -373,10 +373,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                                             CacheInput::Intrinsic(input),
                                             FrameAnswer::Intrinsic(sizes),
                                             ObservedEntry::Intrinsic(_, ia),
-                                        ) => {
-                                            ia.input == CompactIntrinsicKey::pack(solver, input)
-                                                && ia.sizes == sizes
-                                        }
+                                        ) => ia.input.matches(solver, input) && ia.sizes == sizes,
                                         _ => false,
                                     }
                             };

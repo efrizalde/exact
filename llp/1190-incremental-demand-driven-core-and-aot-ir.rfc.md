@@ -103,6 +103,8 @@ The hourly acceptance commands are `cargo test -p exact-core`, `cargo test -p ex
 
 When a conditional returns fixed colours, the product generator includes every reachable colour even if only one branch calls a helper. A jump over an inlined helper skips that helper’s local cleanup. The plan reader strips only cleanup shared by both branches. A branch that returns a runtime value keeps the set open (`a_paint_choice_can_call_a_helper_in_just_its_last_arm`).
 
+Only an open border, background, pressed background or text colour links the sRGB parser (`only_open_colours_link_the_srgb_parser`). It shares the literal reader’s hex, named, RGB, HSL and HWB rules and reads both colours of a `light-dark()` pair. A malformed colour refuses the whole turn, including any text change from the same press (`live_border_and_label_commit_together_on_press`).
+
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
 When `top(nav)` chooses a font size, the generator checks both alternatives for named text styles. It links the reader for those styles even if only the second tab uses one. Two fixed sizes need no reader (`route_font_size_checks_closed_alternatives_for_named_text_styles`). For `min(-exact-body, 19px)`, the scene follows the host body size up to 19 px across tab changes and resizes (`route_font_size_tracks_the_selected_tab_and_the_host_body`).
@@ -158,9 +160,21 @@ Both page sizes address all 65,536 slots. If growth fails, the next slot
 and every live handle remain unchanged. Releasing the last owner returns
 the slot to the pool before dropping its value outside the pool borrow.
 
-The Rows product holds 148,656 bytes through the first revision at one
-row and 80,178,012 bytes at 10,000 rows on arm64 macOS, including the
-applied scene (`cargo test --release -p exact-core-cost --test phases`).
+The reader stores membership in a non-root child order as one bit per
+slot. Each page covers 4,096 slots. A snapshot shares the directory.
+The first edit copies the shared directory and the affected page.
+Further edits to a private page use it in place. Orders with one or
+two children fit in the reader entry.
+
+When a bulk revision releases its pending records, trim each empty
+scratch list to at most 8 KiB and release bulk mark and staged text
+pages. A single edit at a high slot keeps its scratch pages for reuse.
+
+In a release build on arm64 macOS, the Rows product holds 148,177 bytes
+at one row and 62,171,876 bytes at 10,000 rows through the first presented
+revision, including the applied scene. The difference must be at most 6,600
+bytes per additional row (`the_first_revision_holds_what_its_rows_use`
+in `cargo test --release -p exact-core-cost --test phases`).
 
 Lookup checks bounds, membership and generation. Removal clears membership in place. No column addressed by the journal or a reader snapshot uses swap-remove. Turn-local dense scratch may use swap-remove when no persistent reference addresses its indices. There are no per-mounted-node boxes or hot-path string-keyed lookups for mounted identity. A turn's candidate reader and pending delta write a directory page they alone hold, under pages they alone hold, where it is; the first write below a page the held reader shares copies it, so a held reader's pages never change. A removal is decided before a page is asked for: under no page it removes nothing, and the only row under a page takes the page with it, so removing the last node of a scene whose every page slot is in use needs no free page and commits. The pending delta's pools of records and pages give back, in the take that releases a revision's records, what a bulk revision grew them to, and keep what an ordinary turn uses; only a product whose plan mounts rows after boot links the request, and acknowledging stays constant work. Layout rows styled alike hold one computed style between them, the last few styled being kept and searched from the one last found, since the boxes of a list are styled alike in runs. A style is an entry of the seam's pool in an allocation of its own, and the list of those kept has its room before its first, so a turn that has to allocate a style can be refused it: the turn's verdict is `AllocationRefused` and the previous frame stands (C5). The journal keeps what a new style replaced among those kept, and a refused turn puts it back, so the next turn shares the styles the committed turns left. The journal keeps a layout preimage only for a row that stood before the turn.
 
@@ -204,6 +218,11 @@ When the last live reader leaves a derive, retire its reverse subscriptions and 
 
 The keyed collection link unit maintains a **fixed-fanout counted order tree**, with fanout 32, over stable occurrence slots. Each internal entry carries logical occurrence count and rendered-child count. Leaves include zero-width filtered or conditional occurrences and the rendered widths of contributions that produce multiple children. Each rendered parent accounts for all its child contributions, including static and conditional siblings. A slot resolves to a leaf and its path by bounded-width parent references. Splitting or merging a node repairs at most one fixed-width block per level. The turn journal retains the committed orders once. Each shared directory node and block is copied on its first write. Further edits to that path use its private storage. A refusal restores the journaled collection and mixed child order together. A standalone order edit retains its own root until all reservations succeed. A single leaf finds a slot among its at most 32 entries. The first split installs locators and gives each half its own entry buffer. The first directory node lives in the order’s shared arena. Further nodes use pages of one, two, four and up to 64 slots. A radix directory allocates only the branches that lead to those pages. Releasing the last node returns the page and its empty directory branches. Discarding a prepared extension restores the directory’s prior allocation even when the original order already spans several pages. An insertion descends once, recording each block and the widths before the row: while no block splits, each block above the leaf counts the row under the child it holds, and the row's rank is the width the descent read. A slot that has a locator is refused where its locator would be placed, with nothing changed, so an insertion into an order of several blocks reads the slot's place once. A whole reconcile whose wanted rows repeat the parent's keys in order compares each row with the one at its place and indexes no key, and an empty parent takes every row as an insertion. That comparison is one pass, which reads each held row once through the collection's counted accessor and charges each comparison where it is made, the pairs before a mismatch included: 1,000 rows whose last key alone changed count 2,999 comparisons to the mismatch and 3,000 for the matching by key that follows, and each row read twice. The parent of a declared tree keeps no index of its keys, which a receipt's matcher asks only of a source's rows. A turn's insertions that each begin where the one before ends are coalesced as one span of the parent's order.
 
+A new order keeps up to six occurrences and their rendered widths in
+one slice. The seventh insertion reserves an arena from the session
+pool and builds the first block before replacing the slice. A refused
+reservation leaves the slice and both counts intact.
+
 The order cursor carries its path and remaining logical count. The
 root can be small. Each lower block has at least 16 entries, so nine
 levels suffice for a 32-bit count. Iteration allocates nothing, including
@@ -230,6 +249,11 @@ rank in each order. Every collection row contributes one child, so its
 rendered rank also gives its logical position. A mixed child order can
 contain zero-width markers. Within a single leaf, insert at the logical
 index and subtract the trailing widths from the old rendered count.
+
+A declared row shares its label with the scene when the source text
+matches. An independent label edit must leave the source fields intact.
+Key lookup reads the stored key directly. Only a request for the entire
+receipt expands the row into its seven scalar fields.
 
 Reserve the five text fields and, for a declared row, its declaration
 and kind in one allocation. During insertion or update, borrow a plain
@@ -568,6 +592,8 @@ The panel and its direct children stay in normal flow. They may omit `position` 
 
 The format-6 style link lowers each proved alternative through the current binding bridge and its kernel style parser before mount. The generated link supplies the typed answers for that plan. The session retains paint and parsed constants together only when its plan needs them. Products without a vector catalogue omit the shape metrics from admission, scalar parsing, paint inputs and companion rows (LLP 1177.019). A mounting or settlement turn borrows the constants while it publishes its fields. A computed binding selects its evaluator at link time and its declaration on each edit. An invalid alternative clears the row and records its diagnostic in the successful turn. Admission refuses an open domain or a parsed operand the scene cannot represent.
 
+To prove that a press cue is silent, admission can use only guard calls that the product links and the host enables (`a_silent_press_cue_needs_only_the_calls_in_its_condition`). Transition declarations have no rows in the guard call table. They use the ordinary closed-value check. Neither check brings the table into Hello (`the_guards_block_is_held_only_where_it_is_selected`).
+
 Two keyed loops can set the same property with different expressions. A scalar value needs no lookup in the keyed row. When a computed value needs its binding, look it up by node declaration, property and written flag. A later literal on that declaration removes the earlier computed binding. A design change replays each non-keyed style through its own prepared binding and publishes any diagnostics when the turn commits.
 
 A `display` guard can convert a value to a string when building a lookup key. For example, a card ID and a numeric visit ID together identify the lifted copy of a card. The conversion belongs to the condition. It cannot supply a display keyword (`display_membership_keeps_the_same_card_on_another_visit`).
@@ -578,7 +604,7 @@ An `animation` or `-exact-exit-animation` guard may use `includes` to test membe
 
 A direct `display` binding can read a root string slot that an action toggles between literal keywords. The action compares that slot with a string and assigns one of two strings to the same slot. Admission checks both jump targets, the initial value and every writer. A product selects this check only for a binding that needs it. In `display_slot_toggle_selects_the_conditional_store_proof`, the button below a 24-point panel moves from 24 to 0 and back to 24 points over two presses. Removing the selection bit refuses the plan.
 
-A `display` guard may call `first(items)` on a list. It returns `none` for an empty list and `some(value)` for the first member. A retained tab can compare the first entry’s name with the selected tab using `first(t.stack)?.name == some(nav.tab)`. Admission checks both display keywords before mount. The product must link the guard and the `first` evaluator.
+A `display` guard can read the first item with `first(items)` or a position with `items.at(index)`. Both return `some(value)` if the item exists and `none` otherwise. Indexes start at zero. Negative indexes count from the end, so `items.at(-1)` reads the last item. A retained tab can compare its last entry’s name with the selected tab using `t.stack.at(-1)?.name == some(nav.tab)`. Admission checks both display keywords before mount. A call in the guard needs the guard table and its evaluator. If the condition compares a separately derived item, the lookup needs only its evaluator. Changing the index or the list can switch the visible panel (`display_at_reflows_when_the_index_or_the_list_changes`).
 
 A native button that inherits a direction can have one direct text leaf with an authored, literal `text-align="center"`. This declaration fixes the caption’s alignment in either direction. A product selects the check only when its plan relies on it. The scene reports centre alignment and the inherited direction before and after a press changes the caption. The button’s frame matches one with the same alignment written on the button as well (`centered_caption_matches_a_centered_button_in_both_directions`).
 
@@ -665,6 +691,15 @@ allocations on average, with the row count and last cell checked after
 each load.
 
 A native button can own a conditional caption, including the only region on a page. The button keeps its identity and press target as the branch changes. A symbol occupies its declared position beside the title and has no independent layout box. Removing it drops its size. A late measurement from an earlier mount cannot resize a replacement. Contract still checks the possible captions and refuses repeated children. Check `cargo test -p exact-core-engine --test layout_env_1245 a_native_button_owns_its_only_conditional_region`.
+
+Admission keeps four bytes per box for checks that read other nodes.
+Binding facts occupy pages of up to 4,096 slots. Each slot holds a two-byte
+index into the page's checked results. A property can reuse a result only
+when all its facts match. Each wire binding keeps its own counts and sites.
+An overflow binding reports a missing link at its first use, even when
+another binding shares its result. In the repeated caption test, moving a
+caption across the page boundary preserves the verdict and costs at most
+four bytes of extra allocation per added binding on average.
 
 A region forest validates each distinct bytecode body once, including bodies
 in closed arms. Fields, subjects, keys, local initializers and component
@@ -1132,7 +1167,13 @@ Measure the old AppKit list window and restore the anchor before choosing its ne
 
 A clip can enter the padding while still showing rows. Compute the available lead from the same row bounds used for mounting. A port in leading padding starts at row zero. A port in trailing padding ends at the last row. Keep the physical scroll position for the host. In a 728-point viewport with 36-point rows and four and eight points of padding, `mac_padded_list_keeps_loaded_rows_for_a_turn_at_either_edge` checks that four 300-point steps back from either edge stay covered without mounting another row at the turn.
 
-On a second AppKit or Windows measurement at the same position, port and body font, compare the ordered row indices and the positions and sizes of all spacers with those already mounted. If they match and measurement subscriptions neither reset nor change membership, keep the keyed instances. Commit the measurements and edge feedback in the usual Core turn so a refusal rolls back the index. A different window still runs placement. `matching_measurements_leave_mounted_keys_alone` bounds the confirming report at 32 KiB and permits at most 512 extra allocated bytes when key prefixes grow from 8 to 1,024 bytes. It also checks refusal and retry. `mac_changed_row_heights_still_refill_a_nested_window_at_rest` halves the row height without moving the clip and checks the new rows and extent.
+A scroll can leave the same rows and spacers in place. When the port and body font match, compare the ordered row indices and the positions and sizes of all spacers. Keep the keyed instances if the window matches and measurement subscriptions neither reset nor change membership. Otherwise place the window just computed. If a local edit drops the last read of a cell, retire that subscription even when the rows match. A later write to the cell visits no list.
+
+Share mounted rows and slot generations with the staged list until placement changes them. An offscreen append that only resizes a spacer keeps the generation map. When the list grows into view, each new row gets a generation and each retained row keeps its own.
+
+Commit the offset, measurements and edge feedback in the same Core turn so a refusal rolls back the index. Check measurement coverage over the window's overscan. Compute the reach margin only to deliver an event or rearm a consumed edge. Preparation can rearm an edge but cannot consume it. `a_small_step_can_cross_a_reach_margin_without_changing_rows` checks both cases.
+
+In a 288-point port with 24-point rows, `scrolling_one_row_does_not_copy_the_retained_window_keys` bounds a single-row refill with short keys at 100 KiB. In a 96-point port with 200 five-point rows, `matching_measurements_leave_mounted_keys_alone` bounds a confirming report and a quarter-point step at 8 KiB each. The step visits at most 512 index entries. The test checks refusal and retry and allows at most 512 extra bytes on confirmation when key prefixes grow from 8 to 1,024 bytes. `changed_row_heights_still_refill_a_nested_window_at_rest` halves the row height without moving the clip and checks the new rows and extent.
 
 At the first AppKit viewport report, a list at either document edge can spend one eighth of the clipped viewport on the other side. Count a clip in the leading or trailing padding at the corresponding row edge for both mounting and the quiet interval. Keep its reported offset in document coordinates. The first movement can then exceed one viewport before the worker replies. Require the extra space to fit at least one estimated row. Keep the declared initial item count until the port is known. Lists that follow the end or handle either reach event keep the usual buffer. When the reported position is at either edge, exclude up to one eighth of a viewport of excess lead from the quiet interval. Count only lead beyond the usual viewport. This keeps the reserve from delaying a refill on gradual acceleration. `first_clip_step_has_a_bounded_reserve_at_either_mac_list_edge` checks both directions, the initial count, the exclusions and the refill threshold. With four points of leading padding and eight of trailing padding, `mac_opening_reserve_counts_the_padding_at_both_edges` checks an 819-point first movement of a 728-point viewport with 36-point rows. It mounts 43 rows without a scroll handler and 54 with one.
 

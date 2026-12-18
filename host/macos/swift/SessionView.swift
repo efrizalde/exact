@@ -490,15 +490,19 @@ final class SessionView: NSView {
     refreshAllAppearances()
   }
 
+  @inline(__always) private func applyEditorRange<T>(_: T, at _: Int) {}
+
   /// Apply host commands in action order after their scene is accepted (LLP 1258.001 D3).
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
     var url = MacURLCommand()
     var replacement = MacTextReplacement()
-    var ranges = FieldRangeCommands()
-    for (kind, arg) in commands {
+    for (index, command) in commands.enumerated() {
+      let (kind, arg) = command
       if replacement.consume(self, kind, arg) { continue }
-      if !ranges.consume(self, kind, arg) && !url.consume(self, kind, arg) {
+      if (66...68).contains(kind) {
+        if kind == 68 { applyEditorRange(commands, at: index) }
+      } else if !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }
     }

@@ -24,6 +24,7 @@ component App:
   state badge = 2
   state miniVisible = true
   derive current = top(nav)
+  derive minimize = miniVisible ? (badge == 2 ? "on-scroll-down" : "on-scroll-up") : "never"
   action pick(name: string):
     nav = select(nav, name)
   action openDetail:
@@ -53,7 +54,7 @@ component App:
           text "Active Workout 12:34"
           button press=toggleMini testId="mini-close":
             text "StopMini"
-      row role="tablist" testId="tabs" display=(current.name == "detail" ? "none" : "flex") height=56:
+      row role="tablist" tab-bar-minimize=minimize testId="tabs" display=(current.name == "detail" ? "none" : "flex") height=56:
         button role="tab" aria-controls="panel-workout" aria-selected=(nav.tab == "workout") press=pick("workout") testId="tab-workout" flex=1:
           image "symbol:home" width=22 height=22
           text "Workout"
@@ -112,6 +113,17 @@ component App:
     }
 
     #[test]
+    fn unknown_tab_bar_minimize_behavior_is_rejected() {
+        let source = NATIVE_TABS_APP.replace(
+            "tab-bar-minimize=minimize",
+            r#"tab-bar-minimize="sometimes""#,
+        );
+        let error = contract::compile(&source).err().expect("invalid behavior");
+        assert_eq!(error.id, "lower-attr-value", "{error}");
+        assert!(error.message.contains("tab-bar-minimize"), "{error}");
+    }
+
+    #[test]
     fn root_symbol_tablist_projects_tab_bar_items_badge_search_hidden_and_dynamic_accessory() {
         let plan = contract::compile(NATIVE_TABS_APP).expect("compile native tabs app");
         assert!(exact_core_link::plan_uses_native_tab_bar(&plan));
@@ -128,6 +140,7 @@ component App:
 
         let bar =
             portable_tab_bar(&session).expect("root symbol tablist must publish Table::TabBar");
+        assert_eq!(bar.minimize, 2);
         assert_eq!(bar.item_count, 3);
         assert_eq!(bar.selected_index, 0);
         assert_eq!(bar.hidden, 0);
@@ -180,7 +193,9 @@ component App:
         let (bump_id, bump_gen) = find_by_text(&session, "BumpBadge");
         assert!(session.press(session.snapshot().header.revision, bump_id, bump_gen, 20));
         let _ = session.take_and_acknowledge_delta().unwrap();
-        assert_eq!(portable_tab_bar(&session).unwrap().selected_index, 1);
+        let bar = portable_tab_bar(&session).unwrap();
+        assert_eq!(bar.selected_index, 1);
+        assert_eq!(bar.minimize, 3);
         let (_, spec_after) = session
             .snapshot()
             .row::<exact_scene::TabBarItem>(tab2_node)
@@ -197,6 +212,7 @@ component App:
         ));
         let _ = session.take_and_acknowledge_delta().unwrap();
         let bar3 = portable_tab_bar(&session).expect("tab bar after accessory unmount");
+        assert_eq!(bar3.minimize, 1);
         assert_eq!(
             bar3.accessory, 0,
             "unmounted navigationTabAccessory must clear TabBar.accessory"
@@ -346,7 +362,7 @@ component App:
             for e in t.stack key=e.id:
               column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0:
                 text e.name
-      row role="tablist" appearance="none" height=50:
+      row role="tablist" appearance="none" tab-bar-minimize="on-scroll-down" height=50:
         button role="tab" aria-controls="panel-first" aria-selected=(nav.tab == "first") press=pick("first"):
           image "symbol:home"
           text "First"
@@ -410,6 +426,7 @@ component App:
         .unwrap();
         let _ = session.take_and_acknowledge_delta().unwrap();
         let bar = portable_tab_bar(&session).expect("tab bar projects");
+        assert_eq!(bar.minimize, 0);
         assert_eq!(bar.hidden, 1, "display: none ancestor marks tab bar hidden");
         assert_eq!(
             bar.accessory, 0,

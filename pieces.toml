@@ -378,6 +378,7 @@ grow = [
   [19, "Scope local edge reads and requested region aliases to positioned route sheets (LLP 1263.000 D2)."],
   [10, "Observe the CSS bottom band for selected viewport reads without a window resize (LLP 1263.000 D2)."],
   [34, "Share one observer across selected document edges and preserve fractional CSS insets (LLP 1263.000 D2)."],
+  [99, "Clip covered route panes and restore focus and pointer input on traversal (LLP 1172.007.000 D6)."],
 ]
 
 [[piece]]
@@ -1444,6 +1445,8 @@ grow = [
   [138, "Report refused turns and unexpected request failures across authored reloads (LLP 1172.025.000)."],
   [64, "Resolve the authored epoch and time zone once for ordinary and collection tests, including reloads (LLP 1172.025.000 §1.1)."],
   [119, "Compare lists and options in one committed read and report the first differing item in authored tests (LLP 1172.025.000 §1.3)."],
+  [36, "Share host requirements between authored replay and verification and report unavailable pointer input separately from a failed assertion."],
+  [3, "Retain host-dependent declarations without request assertions in the verification receipt."],
 ]
 
 [[piece]]
@@ -1453,6 +1456,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [119, "Sequence displayed dialog commands and preserve accepted writes through cancellation and close (LLP 1231.000 D23)."],
   [29, "Check the shown file declaration and decode its Picked list in the collection turn (LLP 1231.000 D22)."],
   [159, "Record shown form edits and recheck the live choice before change in the same turn (LLP 1231.000 D22)."],
   [69, "Deliver captured field actions as recorded turns with a displayed target and a collection verdict (LLP 1231.000 D10)."],
@@ -3598,6 +3602,7 @@ grow = [
   [20, "Admit editable Markdown source in the private Windows form and draw it on the software target (LLP 1197 D2)."],
   [1, "Use the Windows editor for UI Automation line moves (LLP 1197 D2)."],
   [-24, "Remove the Windows form loop over individual text range steps (LLP 1197 D2)."],
+  [-2, "Let the Windows editor bound text search and return the matching range (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3673,6 +3678,7 @@ grow = [
   [4, "Use Windows edit history for a wrapped emoji paragraph that fits below the worker threshold (LLP 1197 D2)."],
   [1, "Check Windows run and glyph limits together for text and strikethroughs (LLP 1197 D2)."],
   [-1, "Share caret placement across Windows edits and explicit selections (LLP 1197 D2)."],
+  [33, "Search live Windows text ranges in overlapping UTF-16 blocks (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3713,6 +3719,9 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [185, "Route displayed collection links through Core and retire pending browser launches (LLP 1231.000 D10, D23)."],
+  [73, "Size dialog content, bind collection input to the displayed dialog and retire a reopened visit (LLP 1231.000 D3, D23)."],
+  [12, "Release installed PNG bytes once fixed image nodes have their checked pixels (LLP 1231.000 D3)."],
   [87, "Publish accepted file selections through the collection writer and revoke the session copies and previews on retirement (LLP 1231.000 D22 and D23)."],
   [106, "Prepare a fixed reduction while waiting for allocation, then validate the paint and keep the original for resizing (LLP 1231.000 D3)."],
   [3, "Take checked pixels once for a first frame and release unused buffers (LLP 1231.000 D3)."],
@@ -3906,6 +3915,8 @@ grow = [
   [23, "Keep one copy of identical installed raster files and preserve each node’s source (LLP 1231.000 D3)."],
   [28, "Use the default GTK title bar for fixed plans without routes or dialogs and keep Back for other windows (LLP 1231.000 D3)."],
   [52, "Reuse a bounded reduction of a shared raster for identical allocations at unit scale (LLP 1231.000 D3)."],
+  [-2, "Reuse the native handoff for both checked and on-demand images (LLP 1231.000 D3)."],
+  [43, "Build GTK dialog widgets on first use and share their open state with window input (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
@@ -3915,6 +3926,8 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [32, "Check collection link destinations and select the link presenter (LLP 1231.000 D10, D15)."],
+  [14, "Select the collection command presenter for dialog buttons and handlers (LLP 1231.000 D15)."],
   [-4, "Select collection presenters for file controls through the existing control rule (LLP 1231.000 D15)."],
   [17, "Offer checked pixels for an exact proportional reduction at most one quarter of each side (LLP 1231.000 D3)."],
   [49, "Keep checked large PNGs for fixed first-frame sources and verify the file digest before reuse (LLP 1231.000 D3)."],
@@ -3972,6 +3985,7 @@ grow = [
   [4, "Return the verified account plan to check the requested launch URL (LLP 1231.000 D1)."],
   [10, "Validate each distinct PNG once and charge each path against both bundle limits (LLP 1231.000 D3)."],
   [11, "Expand PNG rows into the final pixel buffer while preserving interlace order (LLP 1231.000 D3)."],
+  [50, "Expand checked opaque PNGs into native pixels and preserve RGBA for catalogue callers (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

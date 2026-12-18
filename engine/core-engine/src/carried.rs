@@ -1274,12 +1274,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .or_else(|| session.reader().resolve(node))?;
         let core = session.core();
         let (_, site) = self.view.sites.site(core, id)?;
-        let key = core
-            .repeated_row(id)
-            .and_then(|row| match row.fields().first() {
-                Some(exact_core::keyed::Scalar::Utf8(key)) => Some(key.clone()),
-                _ => None,
-            });
+        let key = core.repeated_row(id).and_then(|row| match row.key(0) {
+            Some(exact_core::keyed::Scalar::Utf8(key)) => Some(key.clone()),
+            _ => None,
+        });
         Some((site.declaration, key))
     }
 
@@ -1302,7 +1300,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 let parent = reader.get(id)?.layout?.parent?;
                 let list = self.view.numbers.held(parent)?;
-                let key = match core.repeated_row(id)?.fields().first()? {
+                let key = match core.repeated_row(id)?.key(0)? {
                     exact_core::keyed::Scalar::Utf8(key) => key,
                     _ => return None,
                 };

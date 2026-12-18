@@ -66,24 +66,6 @@ impl GridFrame {
             self.out_of_flow.push(position.static_entry());
             return Ok(None);
         }
-        if position.needs_intrinsic(style) {
-            let sp = &position.space;
-            let step = Self::child_question(
-                ctx,
-                node,
-                QuestionKind::Intrinsic(IntrinsicInput {
-                    writing: sp.writing,
-                    epoch: ctx.tree.epoch(node),
-                    env: sp.env,
-                    percent_basis: sp.percent_basis,
-                    definite_block: sp.fixed[1].map(|(size, _)| size),
-                    ignore_preferred_inline_size: false,
-                    ignore_inline_bounds: false,
-                }),
-            );
-            self.pending = Some(Pending::PositionedIntrinsic(position));
-            return Ok(Some(step));
-        }
         Ok(Some(self.ask_positioned(ctx, position)))
     }
 
@@ -94,13 +76,12 @@ impl GridFrame {
         ctx: &StepContext<'_>,
         position: Positioned,
     ) -> FrameStep {
-        let kind = if matches!(self.kind, QuestionKind::Measure(_)) {
-            QuestionKind::Measure(position.space.clone())
-        } else {
-            QuestionKind::Layout(position.space.clone())
-        };
+        let kind = position.fit.question(
+            ctx.tree.epoch(position.node),
+            matches!(self.kind, QuestionKind::Measure(_)),
+        );
         let step = Self::child_question(ctx, position.node, kind);
-        self.pending = Some(Pending::PositionedLayout(position));
+        self.pending = Some(Pending::Positioned(position));
         step
     }
 
@@ -187,7 +168,7 @@ impl GridFrame {
             scroll.include_flow(
                 flow,
                 f_size,
-                sides(margin),
+                physical_sides(margin),
                 self.geometry.as_ref().unwrap().padding,
                 writing.reversed_physical_axes(),
             );

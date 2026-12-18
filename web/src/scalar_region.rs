@@ -213,7 +213,7 @@ pub(super) fn script(
     if let [(i, _)] = locals.as_slice() {
         if scope.turns || resource::transactional(plan) {
             js.push_str(&format!(
-                "let next;const write=(_,v)=>{{next=v;}};function turn(body){{const saved=s{i};next=saved;try{{body();if(next!==saved){{s{i}=next;render();}}return 'Accepted';}}catch(error){{s{i}=saved;turn.error=error;return 'CommitRefused';}}}}"
+                "let nextSlot;const write=(_,v)=>{{nextSlot=v;}};function turn(body){{const saved=s{i};nextSlot=saved;try{{body();if(nextSlot!==saved){{s{i}=nextSlot;render();}}return 'Accepted';}}catch(error){{s{i}=saved;turn.error=error;return 'CommitRefused';}}}}"
             ));
         } else {
             js.push_str(&format!(

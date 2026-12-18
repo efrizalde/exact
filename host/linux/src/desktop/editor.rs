@@ -111,7 +111,7 @@ impl Inbox {
     async fn show(
         &mut self,
         parent: &Window,
-        card: &gtk4::Frame,
+        card: &super::native::DialogSlot,
         request: &Presentation,
     ) -> Result<Json, String> {
         let factory = self
@@ -119,7 +119,7 @@ impl Inbox {
             .get(request.package.as_str())
             .ok_or("missing GTK editor")?;
         let eligible =
-            || request.live() && parent.is_mapped() && parent.is_active() && !card.is_visible();
+            || request.live() && parent.is_mapped() && parent.is_active() && !card.is_open();
         if !eligible() {
             return Err("presentation requires the active window".into());
         }
@@ -134,7 +134,7 @@ impl Inbox {
             (LinuxAccess::Camera, Action::Camera(reply)) => {
                 let device = self.cameras.get(&request.package).ok_or("no camera view")?;
                 // A system prompt can temporarily take keyboard focus from the parent.
-                let live = || request.live() && parent.is_mapped() && !card.is_visible();
+                let live = || request.live() && parent.is_mapped() && !card.is_open();
                 let access = Box::pin(device.authorize(eligible, live));
                 return match select(access, Self::interruption(&mut self.requests)).await {
                     Either::Left((granted, _)) if live() => guarded(request, || reply(granted)),
@@ -184,7 +184,11 @@ fn guarded<T>(request: &Presentation, run: impl FnOnce() -> T) -> Result<T, Stri
     })
 }
 
-pub(super) async fn serve(inbox: Option<Inbox>, parent: &Window, card: gtk4::Frame) {
+pub(super) async fn serve(
+    inbox: Option<Inbox>,
+    parent: &Window,
+    card: Rc<super::native::DialogSlot>,
+) {
     let Some(mut inbox) = inbox else {
         return std::future::pending().await;
     };
@@ -203,7 +207,7 @@ pub(super) async fn serve(inbox: Option<Inbox>, parent: &Window, card: gtk4::Fra
                 let active = owner.upgrade().is_some()
                     && parent.is_mapped()
                     && parent.is_active()
-                    && !card.is_visible();
+                    && !card.is_open();
                 if let Some(request) = inbox.writer.begin(&text, active) {
                     let written = write_text(parent, &text).unwrap_or(false);
                     inbox.writer.finish(request, written);

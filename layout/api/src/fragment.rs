@@ -61,8 +61,12 @@ pub struct IntrinsicInput {
     pub epoch: Epoch,
     pub env: EnvRevision,
     pub percent_basis: [Option<LayoutUnit>; 2],
+    /// Insets and margins can change the count of automatic repeats
+    /// without changing the containing block for percentage padding.
+    pub stretch_fit: [Option<LayoutUnit>; 2],
     pub definite_block: Option<LayoutUnit>,
     /// Ask for inline content with the box's preferred inline size ignored.
+    /// A positioned caller transfers the preferred ratio after this measurement.
     pub ignore_preferred_inline_size: bool,
     /// Measure the inline content before applying the box's inline min/max.
     pub ignore_inline_bounds: bool,
@@ -96,10 +100,12 @@ impl IntrinsicInput {
         }
         if !has_leaf
             && style.leaf_sizing == crate::LeafSizing::Intrinsic
-            && (matches!(solver, crate::Solver::Flex | crate::Solver::Grid)
-                || (solver == crate::Solver::Block
-                    && style.size[0] == crate::LengthValue::Auto
-                    && style.aspect_ratio.is_none()))
+            && matches!(
+                solver,
+                crate::Solver::Block | crate::Solver::Flex | crate::Solver::Grid
+            )
+            && style.size[0] == crate::LengthValue::Auto
+            && style.aspect_ratio.is_none()
         {
             key.ignore_preferred_inline_size = false;
         }

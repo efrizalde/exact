@@ -566,6 +566,17 @@ object AndroidHybridRegressionTest {
         val painted = buildString { scene.textRuns(paragraph, accessible = false) { append(it.text) } }
         requireHybridEquals("Joined 📚", painted, "paint nested runs in order")
         requireHybridEquals("Joined", scene.paragraphText(paragraph), "no synthetic spaces or hidden text")
+
+        val blue = 0xff0000ff.toInt()
+        val run = scene.nodes.getValue(4)
+        paragraph.textFlags = 16
+        paragraph.textColor = blue
+        requireHybridEquals(blue, run.paragraphInk(paragraph.paragraphInk(0)), "absent run ink inherits blue")
+        run.textFlags = 16
+        requireHybridEquals(0, run.paragraphInk(blue), "explicit transparent run keeps zero")
+        paragraph.textColor = 0
+        run.textFlags = 0
+        requireHybridEquals(0, run.paragraphInk(paragraph.paragraphInk(blue)), "absent run ink inherits transparent")
     }
 
     private fun testTranslationHitTargets() {

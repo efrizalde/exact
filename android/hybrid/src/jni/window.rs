@@ -6,7 +6,7 @@ use super::{
     call_void_method_a, clear_exception, delete_global_ref, delete_local_ref, env_fn,
     get_method_id, get_object_class, new_global_ref, new_string_array, read_jstring,
     try_read_jstring, JBoolean, JByteArray, JClass, JFloat, JInt, JLong, JMethodId, JNIEnv,
-    JObject, JObjectArray, JString, JavaVM, JniMeasure, ScopedEnv, FN_GET_JAVA_VM, JNI_OK,
+    JObject, JObjectArray, JString, JavaVM, ScopedEnv, FN_GET_JAVA_VM, JNI_OK,
 };
 use crate::Session;
 use exact_engine_api::{SafeAreaInsets, Viewport};
@@ -246,7 +246,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_createInApp(
     kept_bytes: JByteArray,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
+    font: super::JWindowFont,
     inset_top: JFloat,
     inset_right: JFloat,
     inset_bottom: JFloat,
@@ -269,10 +269,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_createInApp(
         width,
         height,
         font,
-        inset_top,
-        inset_right,
-        inset_bottom,
-        inset_left,
+        super::safe_area(inset_top, inset_right, inset_bottom, inset_left),
         measurer,
         wake_obj,
     )
@@ -294,7 +291,7 @@ pub unsafe extern "C" fn Java_exact_android_IbexNative_createInAppWithIbc(
     ibc_bytes: JByteArray,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
+    font: super::JWindowFont,
     inset_top: JFloat,
     inset_right: JFloat,
     inset_bottom: JFloat,
@@ -317,10 +314,7 @@ pub unsafe extern "C" fn Java_exact_android_IbexNative_createInAppWithIbc(
         width,
         height,
         font,
-        inset_top,
-        inset_right,
-        inset_bottom,
-        inset_left,
+        super::safe_area(inset_top, inset_right, inset_bottom, inset_left),
         measurer,
         wake_obj,
     )
@@ -340,11 +334,8 @@ pub(super) unsafe fn create_in_app_with_kept_and_ibc_inner(
     #[cfg(exact_wall_clock)] wall_clock: Option<crate::WallClockSample>,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
-    inset_top: JFloat,
-    inset_right: JFloat,
-    inset_bottom: JFloat,
-    inset_left: JFloat,
+    font: super::JWindowFont,
+    insets: SafeAreaInsets,
     measurer: JObject,
     wake_obj: JObject,
 ) -> JLong {
@@ -369,34 +360,20 @@ pub(super) unsafe fn create_in_app_with_kept_and_ibc_inner(
     let Some(kept) = read_byte_array(env, kept_bytes) else {
         return 0;
     };
-    let Some(ibc) = read_byte_array(env, ibc_bytes.unwrap_or(ptr::null_mut())) else {
+    let Some((inputs, font, measure)) = super::boot_inputs(env, &kept, ibc_bytes, font, measurer)
+    else {
         return 0;
     };
-    if ibc_bytes.is_some() && ibc.is_empty() {
-        throw_refusal(env, "empty app.ibc bytecode");
-        return 0;
-    }
+    #[cfg(exact_wall_clock)]
     let inputs = crate::BootInputs {
-        kept: (!kept.is_empty()).then_some(kept.as_slice()),
-        ibc: ibc_bytes.map(|_| ibc),
-        #[cfg(exact_wall_clock)]
         wall_clock,
-        ..Default::default()
-    };
-    let Some(measure) = JniMeasure::new(env, measurer) else {
-        return 0;
+        ..inputs
     };
     let wake_box = JniCallback::new(env, wake_obj, b"onAuthFenceWake\0", b"()V\0");
     let viewport = Viewport {
         width,
         height,
         font,
-    };
-    let insets = SafeAreaInsets {
-        top: inset_top,
-        right: inset_right,
-        bottom: inset_bottom,
-        left: inset_left,
     };
     let wake_fn = move || {
         if let Some(ref w) = wake_box {

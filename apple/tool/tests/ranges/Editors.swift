@@ -70,8 +70,7 @@ final class Snapshot {
       node.flags == 0 && !scene.inert
     }
     func send(_ words: [(UInt32, UInt32)]) {
-      var decoder = FieldRangeCommands()
-      for (kind, arg) in words { _ = decoder.consume(self, kind, arg) }
+      for i in words.indices where words[i].0 == 68 { applyEditorRange(words, at: i) }
     }
   }
   @MainActor func appSearchField(_ host: SessionView, _ id: UInt32) -> NSTextField? { nil }
@@ -152,6 +151,7 @@ enum EditorTest {
       host.send([(66, id), (67, 0)])
       host.send([(68, 3)])
       host.send([(66, id), (67, 0), (66, id), (68, 3)])
+      host.send([(66, id), (67, 0), (61, 0), (68, 3)])
       host.send([(66, 3 - id), (67, 0), (68, 3)])
       precondition(current() == caret, "partial or unfocused selection")
       host.snapshot?.inert = true

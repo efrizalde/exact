@@ -86,7 +86,7 @@ function windowTakePool(pool,state,i){
   slot.setAttribute('aria-posinset',i+1);
   const size=String(state.next.length);
   if(slot.getAttribute('aria-setsize')!==size)slot.setAttribute('aria-setsize',size);
-  slot.style.top=state.offsetAt(i)+'px';
+  windowSlotStyle(state.offsetAt(i),slot);
   if(reuse){
     windowReuse(child,item);
     slot._windowItem=item;

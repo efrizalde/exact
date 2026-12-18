@@ -718,6 +718,9 @@ mod captures;
 #[path = "support/questions.rs"]
 mod questions;
 
+#[path = "support/stretch.rs"]
+mod stretch;
+
 #[test]
 fn a_border_box_basis_inside_its_padding_has_a_zero_content_base() {
     // CSS Box Sizing 3 §3.1 floors the content box at zero, so the padded

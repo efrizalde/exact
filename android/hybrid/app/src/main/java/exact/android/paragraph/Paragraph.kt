@@ -82,14 +82,16 @@ internal fun SceneState.paragraphText(node: SceneNode): String =
     if (node.children.isEmpty()) node.text
     else buildString { textRuns(node, accessible = true) { append(it.text) } }
 
+internal fun SceneNode.paragraphInk(inherited: Int): Int = if (hasTextColor) textColor else inherited
+
 internal fun CanvasPrimitives.drawParagraph(canvas: Canvas, scene: SceneState, node: SceneNode, width: Float, ink: Int) {
-    val color = if (node.textColor != 0) node.textColor else ink
+    val color = node.paragraphInk(ink)
     obtainLayout(node, width, color) {
         val text = SpannableStringBuilder()
         scene.textRuns(node, accessible = false) { run ->
             val paint = measurer.drawPaintFor(
                 run.fontSize, run.fontWeight, run.fontFamily, run.italic, run.tabularNums,
-                if (run.textColor != 0) run.textColor else color,
+                run.paragraphInk(color),
             )
             text.append(node.layoutText(run.text), InlineStyle(paint, (run.textFlags shr 2) and 3), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }

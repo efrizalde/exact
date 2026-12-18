@@ -4,11 +4,12 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-transforms --has-layout-motion --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-transforms --has-layout-motion --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs"
         );
         process::exit(2);
     }
-    if args[1].starts_with("--has-") || args[1] == "--tier2-text" {
+    if args[1].starts_with("--has-") || matches!(args[1].as_str(), "--tier2-text" | "--material-sp")
+    {
         let plan = read_plan(args.last().unwrap());
         let mut answers = Vec::new();
         for query in &args[1..args.len() - 1] {
@@ -33,6 +34,10 @@ fn main() {
                 "--has-vectors" => exact_core_link::plan_uses_vectors(&plan),
                 "--has-fonts" => exact_core_link::plan_uses_custom_fonts(&plan),
                 "--has-font-typography" => exact_core_link::plan_uses_android_typography(&plan),
+                "--material-sp" => {
+                    answers.push(material_sp(&plan));
+                    continue;
+                }
                 "--has-color-scheme" => exact_core_link::plan_uses_color_scheme(&plan),
                 "--has-accent-color" => exact_core_link::plan_uses_accent_color(&plan),
                 "--has-colour-roles" => exact_core_link::plan_uses_colour_roles(&plan),
@@ -55,7 +60,7 @@ fn main() {
                     process::exit(2);
                 }
             };
-            answers.push(if flag { "1" } else { "0" });
+            answers.push(if flag { "1" } else { "0" }.to_owned());
         }
         println!("{}", answers.join(" "));
         return;
@@ -100,4 +105,42 @@ fn write(path: &str, bytes: impl AsRef<[u8]>) {
 fn read_plan(input: &str) -> exact_plan::Plan {
     let bytes = fs::read(input).unwrap_or_else(|e| fail(format_args!("read {input}: {e}")));
     exact_plan::Plan::decode(&bytes).unwrap_or_else(|e| fail(format_args!("decode {input}: {e}")))
+}
+
+fn material_sp(plan: &exact_plan::Plan) -> String {
+    let links = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web);
+    if plan
+        .bindings
+        .iter()
+        .any(|b| exact_core_plan::names_text_style(plan, &b, links))
+    {
+        exact_core::style_ir::named::MATERIAL_SP
+            .map(|n| n.to_string())
+            .join(",")
+    } else {
+        "0".into()
+    }
+}
+
+#[test]
+fn only_named_text_selects_material_samples() {
+    let samples = |node| {
+        let source = format!("component App:\n  state flag = true\n  view:\n    {node}\n");
+        material_sp(&contract::compile(&source).unwrap())
+    };
+    for node in [
+        r#"text "a""#,
+        r#"text "a" font-size=16"#,
+        r#"text "a" font-size="1rem""#,
+    ] {
+        assert_eq!(samples(node), "0", "{node}");
+    }
+    for node in [
+        r#"h1 "a""#,
+        r#"text "a" font="-exact-title1""#,
+        r#"text "a" font-size="min(-exact-title1, 32px)""#,
+        r#"text "a" font-size=(flag ? "-exact-caption2" : "12px")"#,
+    ] {
+        assert_eq!(samples(node), "11,12,14,16,20,22,24,28,32,36,44", "{node}");
+    }
 }

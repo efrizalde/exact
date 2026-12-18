@@ -218,20 +218,81 @@ fn indexed_repeated_bindings_keep_exact_counts_sites_and_fail_closed_verdicts() 
         buttons: true,
         bound_edges: &[],
     };
+    fn admit_without_load_slot(code: &[u8]) -> bool {
+        code.first() != Some(&(Opcode::LoadSlot as u8))
+    }
     fn reject_load_slot(code: &[u8]) -> Result<Vec<exact_core_eval::Step>, String> {
-        if code.first() == Some(&(Opcode::LoadSlot as u8)) {
-            Err("unlinked".into())
-        } else {
+        if admit_without_load_slot(code) {
             exact_core_eval::lower(code)
+        } else {
+            Err("unlinked".into())
         }
     }
     let unlinked_product = Links {
         product: Some(&PROD),
-        body: reject_load_slot,
+        body: Bodies {
+            admits: Some(admit_without_load_slot),
+            lower: reject_load_slot,
+        },
         ..DYNAMIC
     };
     let a = unlinked_product.admit(&stateful).unwrap();
     assert_eq!(a.missing.get("evaluator.body-unlinked"), Some(&10));
+}
+
+#[test]
+fn a_product_checks_each_nonempty_range_once_and_counts_every_reference() {
+    use exact_plan::ArgsRow;
+    thread_local! {
+        static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let mut plan = contract::compile(include_str!(
+        "../../core-link/tests/fixtures/state.contract"
+    ))
+    .unwrap();
+    let offset = plan.code.len() as u32;
+    plan.code.to_mut().extend([Opcode::Return as u8; 2]);
+    let short = Code { offset, len: 1 };
+    let long = Code { offset, len: 2 };
+    let other = Code {
+        offset: offset + 1,
+        len: 1,
+    };
+    plan.args = [short, long, other, short, long]
+        .map(|expr| ArgsRow { expr })
+        .to_vec();
+    let mut ranges = BTreeSet::new();
+    plan.each_code(&mut |c| {
+        if c.len != 0 {
+            ranges.insert((c.offset, c.len));
+        }
+    });
+    let product = Links {
+        body: Bodies {
+            admits: Some(|wire| {
+                assert!(!wire.is_empty());
+                CHECKS.set(CHECKS.get() + 1);
+                wire != [Opcode::Return as u8; 2]
+            }),
+            lower: |_| panic!("inspection must not lower steps"),
+        },
+        product: Some(&Product {
+            flex: false,
+            grid: false,
+            buttons: false,
+            bound_edges: &[],
+        }),
+        ..DYNAMIC
+    };
+    let dynamic = DYNAMIC.admit(&plan).unwrap();
+    CHECKS.set(0);
+    let report = product.admit(&plan).unwrap();
+    assert_eq!(CHECKS.get(), ranges.len());
+    assert_eq!(report.used["opcode.Return"], dynamic.used["opcode.Return"]);
+    assert_eq!(
+        report.missing,
+        Counts::from([("evaluator.body-unlinked".into(), 2)])
+    );
 }
 
 #[test]

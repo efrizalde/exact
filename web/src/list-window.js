@@ -74,10 +74,16 @@ function windowRemoveSlot(state,i,slot){
   for(let i=end-1;i>=Math.max(first,keepEnd);i--)visit(i);
   for(let i=Math.min(end,keepFirst)-1;i>=first;i--)visit(i);
 }
+// The patcher compares style text. CSSOM writes reformat the whole attribute.
+function windowSlotStyle(top,slot){
+  const style='position:absolute;inset-inline:0;top:'+top+'px';
+  if(slot&&slot.getAttribute('style')!==style)slot.setAttribute('style',style);
+  return style;
+}
 function windowSlot(state,i){
   const row=state.next[i];
   return {tag:'div',key:'w:'+row.key,attrs:{role:'listitem','aria-posinset':i+1,'aria-setsize':state.next.length,
-    style:'position:absolute;inset-inline:0;top:'+state.offsetAt(i)+'px'},/*control.slot-item*/};
+    style:windowSlotStyle(state.offsetAt(i))},/*control.slot-item*/};
 }
 function windowBand(node,state/*control.fragment-argument*//*control.placement-argument*/){
   const {rail,port,slots,next:rows,rowAt,offsetAt}=state;

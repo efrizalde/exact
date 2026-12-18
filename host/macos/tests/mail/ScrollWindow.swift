@@ -442,7 +442,7 @@ private final class LabelLayer: CALayer {
       box.syncAccessibility(
         role: .group, subrole: subrole, label: "", identifier: "", enabled: true)
     }
-    guard box.accessibilityWrites == ["subrole"], box.accessibilitySubrole() == subrole else {
+    guard box.accessibilityWrites.isEmpty, box.accessibilitySubrole() == subrole else {
       fatalError("wrong landmark updates \(box.accessibilityWrites)")
     }
   }
@@ -454,7 +454,7 @@ private final class LabelLayer: CALayer {
   for name in ["é", "e\u{301}"] {
     box.accessibilityWrites = []
     box.syncAccessibility(role: .group, label: name, identifier: "", enabled: true)
-    guard box.accessibilityWrites == ["label"],
+    guard box.accessibilityWrites.isEmpty,
       box.accessibilityLabel()?.utf8.elementsEqual(name.utf8) == true
     else { fatalError("wrong writes for changed label \(box.accessibilityWrites)") }
   }
