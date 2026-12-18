@@ -5,6 +5,8 @@ pub mod captured;
 use captured::ArchiveRegistry;
 pub mod entries;
 #[cfg(all(test, not(feature = "shown-archive"), not(exact_core_product)))]
+mod ibex_clock_tests;
+#[cfg(all(test, not(feature = "shown-archive"), not(exact_core_product)))]
 mod tests;
 #[path = "../transport/carrier.rs"]
 pub mod transport;

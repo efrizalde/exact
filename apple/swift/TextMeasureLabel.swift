@@ -1,16 +1,16 @@
 import UIKit
 
-func resolveMeasurementFont(_ base: UIFont, _ slant: UInt32, _: UInt32, _ points: CGFloat) -> UIFont
-{
+func typographyFont(_ base: UIFont, _ slant: UInt32, _: UInt32) -> UIFont {
   if slant == SceneKernelFontStyle.italic.rawValue,
     let descriptor = base.fontDescriptor.withSymbolicTraits(.traitItalic)
   {
-    return UIFont(descriptor: descriptor, size: points)
+    return UIFont(descriptor: descriptor, size: base.pointSize)
   }
   return base
 }
 
 final class TextMeasurementResources {
+  var breaks: CFStringTokenizer?
   private var label: UILabel?
   private var paragraphs = [NSParagraphStyle?](repeating: nil, count: 10)
 
@@ -51,7 +51,7 @@ final class TextMeasurementResources {
     label = sizing
     sizing.numberOfLines = Int(paragraph.clamp)
     sizing.attributedText = content
-    let width = fittingWidth(width, content, paragraph.wrap)
+    let width = fittingWidth(width, content, paragraph.wrap, self)
     let measured = sizing.sizeThatFits(
       CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
     sizing.attributedText = nil

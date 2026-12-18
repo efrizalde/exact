@@ -61,13 +61,14 @@ fn single_line_labels_select_android_typography_without_a_font_or_line_height() 
 
 #[cfg(exact_typography)]
 #[test]
-fn single_line_labels_send_one_row_beside_a_wrapping_label() {
+fn line_limits_set_the_frame_and_keep_the_full_label() {
     let source = r#"component App:
   view:
     column:
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" text-overflow="ellipsis" overflow="hidden" testId="nowrap"
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" testId="normal"
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=1 testId="clamp"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=2 text-overflow="ellipsis" testId="two"
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" overflow="hidden" testId="clip"
 "#;
     let viewport = Viewport {
@@ -85,15 +86,17 @@ fn single_line_labels_send_one_row_beside_a_wrapping_label() {
     .unwrap();
     let mut mirror = wire::Mirror::default();
     mirror.apply(&session.take_and_acknowledge_delta().unwrap());
-    for (id, height, flags) in [
-        ("nowrap", 24.0, 0xc0),
-        ("normal", 72.0, 0),
-        ("clamp", 24.0, 0xc0),
-        ("clip", 24.0, 0x40),
+    for (id, height, flags, lines) in [
+        ("nowrap", 24.0, 0xc0, 1),
+        ("normal", 72.0, 0, 0),
+        ("clamp", 24.0, 0xc0, 1),
+        ("two", 48.0, 0x80, 2),
+        ("clip", 24.0, 0x40, 1),
     ] {
         let node = &mirror.nodes[&mirror.by_test_id(id).unwrap()];
         assert_eq!(&node.frame[2..], &[160.0, height], "{id}");
         assert_eq!(node.text_flags & 0xc0, flags, "{id}");
+        assert_eq!(node.max_lines, lines, "{id}");
         assert_eq!(
             node.text,
             "A line with enough words to wrap over several rows."

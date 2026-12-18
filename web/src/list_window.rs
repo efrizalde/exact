@@ -14,6 +14,7 @@ pub(crate) struct Window {
     pub port: Option<f64>,
     pub document: bool,
     pub measured: bool,
+    padded: bool,
     pub pins: bool,
     keep: Option<exact_plan::Code>,
     estimate: Option<exact_plan::Code>,
@@ -54,6 +55,7 @@ impl Window {
         }
         let mixed = |fact: fn(&Window) -> bool| windows(plan).values().any(|w| !fact(w));
         for (selected, property) in [
+            (self.padded, ",windowPadded:true"),
             (
                 self.document && mixed(|w| w.document),
                 ",windowDocument:true",
@@ -215,6 +217,8 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
     let flex_port = (style(node, FlexGrow).and_then(positive).is_some() || capped)
         && matches!(style(node, MinHeight), Some(Value::Number(0.0)));
     let document = port.is_none() && !flex_port;
+    // Document ports already account for padding via the rail bounding rect.
+    let padded = !document && has_style(node, PaddingTop);
     if document {
         if style(node, Display).as_ref().and_then(Value::as_str) != Some("block")
             || style(node, MaxHeight)?.as_str()? != "none"
@@ -331,6 +335,7 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         port,
         document,
         measured: fixed.is_none(),
+        padded,
         keep,
         estimate,
         pins: keep.is_some()
@@ -647,6 +652,7 @@ pub(crate) struct Selection {
     estimated: bool,
     measured_document: bool,
     measured_element: bool,
+    padded: bool,
     pins: bool,
     keep: bool,
     resize_pitch: bool,
@@ -678,6 +684,7 @@ impl Selection {
         self.estimated |= other.estimated;
         self.measured_document |= other.measured_document;
         self.measured_element |= other.measured_element;
+        self.padded |= other.padded;
         self.pins |= other.pins;
         self.keep |= other.keep;
         self.resize_pitch |= other.resize_pitch;
@@ -710,6 +717,7 @@ impl Selection {
         self.estimated |= window.measured;
         self.measured_document |= window.measured && window.document;
         self.measured_element |= window.measured && !window.document;
+        self.padded |= window.padded;
         self.pins |= window.pins;
         self.keep |= window.keep.is_some();
         self.resize_pitch |= window.estimate.is_some();
@@ -771,13 +779,8 @@ pub(crate) fn runtime(
     (scoped, qualified_keys, scoped_ids): (bool, bool, bool),
 ) -> Result<String, String> {
     let counter = |body| if development { body } else { "" };
-    let pins = |body| {
-        if selection.pins || selection.edge_margin {
-            body
-        } else {
-            ""
-        }
-    };
+    let optional = |enabled, body| if enabled { body } else { "" };
+    let pins = |body| optional(selection.pins || selection.edge_margin, body);
     let focus = |body| if selection.pins { body } else { "" };
     let margin = |body| if selection.edge_margin { body } else { "" };
     let measured = |body| if selection.estimated { body } else { "" };
@@ -789,11 +792,10 @@ pub(crate) fn runtime(
     let cold = |body| if baked { body } else { "" };
     let save_height = selection.reach || selection.measured_element;
     let fragments = |body| if selection.fragments { body } else { "" };
-    let fragment_count = if selection.fragment_children {
-        "node.windowRowWork.fragmentNodes=0;"
-    } else {
-        ""
-    };
+    let fragment_count = optional(
+        selection.fragment_children,
+        "node.windowRowWork.fragmentNodes=0;",
+    );
     let either_port = selection.document && selection.element;
     let mixed_extent = selection.proven && selection.estimated;
     let mixed_pins = selection.pins && selection.unpinned;
@@ -824,14 +826,10 @@ pub(crate) fn runtime(
     } else {
         remove_items.to_owned()
     };
-    let port_part = |element, document, both| {
-        if either_port {
-            both
-        } else if selection.document {
-            document
-        } else {
-            element
-        }
+    let port_part = |element, document, both| match (selection.element, selection.document) {
+        (true, true) => both,
+        (false, true) => document,
+        _ => element,
     };
     let kept_port =
         |element, document, both| match (selection.measured_element, selection.measured_document) {
@@ -863,21 +861,22 @@ pub(crate) fn runtime(
         "-rail.getBoundingClientRect().top",
         "(port===node?y:-rail.getBoundingClientRect().top)",
     );
+    // Window offsets are relative to the first row. Only DOM reads and writes
+    // include the gap between the top of the scrollport and the rail.
+    let inset = optional(selection.padded, "-(state.inset??0)");
+    let padding = optional(selection.padded, "+(state.inset??0)");
     let samples = counter("node.windowRowWork.endMoves++;");
-    let end_work = if selection.measured_end {
-        "endMoves:0,"
-    } else {
-        ""
-    };
+    let end_work = approach("endMoves:0,");
     let snapshot = if selection.measured_end {
         format!(
             concat!(
                 "const s=state,y=port.scrollTop,d=y-(s.y||0);s.y=y;",
                 "if(d&&s.total&&node._edgeQueue){{{samples}",
-                "let a=s.scrolling&&s.a;if(!a){{const x={live_offset}-d;a=s.a={{n:s.total,o:x,x,h:port.clientHeight}};}}",
+                "let a=s.scrolling&&s.a;if(!a){{const x={live_offset}{inset}-d;a=s.a={{n:s.total,o:x,x,h:port.clientHeight}};}}",
                 "a.o=Math.min(a.o,a.x+=d);}}"
             ),
             live_offset = live_offset,
+            inset = inset,
             samples = samples
         )
     } else {
@@ -894,21 +893,24 @@ pub(crate) fn runtime(
     } else {
         measured("state.scrolling=true;").to_owned()
     };
-    let scroll_report = if selection.scroll {
-        "if(row.windowScroll)state.scrollPending=true;"
-    } else {
-        ""
+    let scroll_report = optional(
+        selection.scroll,
+        "if(row.windowScroll)state.scrollPending=true;",
+    );
+    let relative = |expr: &str| match selection.padded {
+        true => format!("({expr}){inset}"),
+        false => expr.to_owned(),
     };
-    let read_offset = port_part(
+    let read_offset = relative(port_part(
         "port.scrollTop",
         "-rail.getBoundingClientRect().top",
         "port===node?port.scrollTop:-rail.getBoundingClientRect().top",
-    );
-    let scroll_owner = port_part(
-        "node.scrollTo({top:offset,behavior:'instant'});",
-        "window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});",
-        "{if(port===node)node.scrollTo({top:offset,behavior:'instant'});else window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});}",
-    );
+    ));
+    let raw = format!("offset{padding}");
+    let element = format!("node.scrollTo({{top:{raw},behavior:'instant'}});");
+    let document = "window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});";
+    let both = format!("{{if(port===node){element}else {document}}}");
+    let scroll_owner = port_part(&element, document, &both);
     let correct = if mixed_extent {
         format!("{{if(state.move)state.move(offset);else {scroll_owner}}}")
     } else if selection.estimated {
@@ -960,16 +962,19 @@ pub(crate) fn runtime(
                 let guard = if mixed_extent { "if(state.heights)" } else { "" };
                 let document = kept_port("", ",scrollY+offset-actual", ",port===node?undefined:scrollY+offset-actual");
                 let scrolled = kept_port("", "&&scrollY>0", "&&(port===node||scrollY>0)");
-                format!("// The last band records the row before route placement can clamp the port.\n  {guard}state.leading=offset>0{scrolled}&&rows[start]?[rows[start].key,offset-offsetAt(start),offset{document}]:null;\n  ")
+                format!("// The last band records the row before route placement can clamp the port.\n  {guard}state.leading=offset>0{scrolled}&&rows[start]?[rows[start].key,offset-offsetAt(start),{raw}{document}]:null;\n  ")
             } else { String::new() }),
             ("cold-rail", cold("node.firstElementChild||")),
             ("cold-style", cold("if(!rail.style.position)")),
             ("port", port_part("node", "document.scrollingElement", "row.windowDocument?document.scrollingElement:node")),
             ("scroll-target", port_part("node", "document", "port===node?node:document")),
+            ("queue-inset", inset),
             ("make-extent", if selection.proven {
                 "offsetAt:i=>i*pitch,rowAt:y=>Math.max(0,Math.floor(y/pitch)),"
             } else { "" }),
             ("item-selection", if mixed_items { "patchItems:row.windowPatch," } else { "" }),
+            ("padding-selection", optional(selection.padded, "padded:row.windowPadded,")),
+            ("read-padding", optional(selection.padded, "state.inset=state.padded?parseFloat(getComputedStyle(node).paddingTop)||0:0;")),
             ("recycle-selection", lazy_parts.recycle_selection),
             ("close-scopes", &lazy_parts.close_scopes),
             ("discover-open", lazy_parts.discover_open),
@@ -1068,8 +1073,8 @@ pub(crate) fn runtime(
                 format!("if({frame}&&state.a){{{count}if(state.a.h!==height)state.a=null;}}")
             } else { String::new() }),
             ("edge-height", if save_height { "state.height=" } else { "" }),
-            ("read-offset", port_part("port.scrollTop", "-rect.top", "rect?-rect.top:port.scrollTop")),
-            ("read-clamped", read_offset),
+            ("read-offset", &relative(port_part("port.scrollTop", "-rect.top", "rect?-rect.top:port.scrollTop"))),
+            ("read-clamped", &read_offset),
             // CSS Scroll Anchoring suppresses adjustments at a scroller's zero offset.
             // https://drafts.csswg.org/css-scroll-anchoring/#suppression-triggers
             ("anchor-active", anchor_active),
@@ -1208,16 +1213,15 @@ pub(crate) fn runtime(
             "window-kept",
             kept,
         );
+        let next = format!("next{padding}");
+        let mixed = format!("y+({next}-a[3])");
         let parts: &[(&str, &str)] = if kept {
             &[
                 ("recorded-offset", kept_port("a[3]", "a[4]", "(a[4]??a[3])")),
-                (
-                    "restored-offset",
-                    kept_port("next", "y+(next-a[3])", "y+(next-a[3])"),
-                ),
+                ("restored-offset", kept_port(&next, "y+(next-a[3])", &mixed)),
             ]
         } else {
-            &[("offset-read", read_offset)]
+            &[("offset-read", &read_offset)]
         };
         source.push_str(&crate::control_emission::parts(&anchor, parts)?);
     }

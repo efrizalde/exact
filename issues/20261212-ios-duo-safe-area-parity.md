@@ -19,7 +19,17 @@ The source snapshot for this inventory is exact2
 `3ff4608c9ec9538a639d0df5b39ff49fbf5367ad`. Native hosts switched to content
 roots in `1131a8318a`. The safe-area smoke suite arrived in `89fa14b886`.
 The design reference is LLP 1123 at `c7d8e9962a28d2ca92757d7063f445793e6cd57b`
-in its design repository. The local LLP 1123 is a stub. The [commit index](20261212-duo-commit-index.md) lists the focused checks and the remaining work. Full screen comparisons are pending.
+in its design repository. The local LLP 1123 is a stub. The
+[commit index](closed/20261212-duo-commit-index.md) lists the focused checks
+and the remaining work. Full screen comparisons are pending.
+
+## Coverage in the shipping app
+
+At `8a1732bd2c`, Duo Lab declares seven tabs. Of the 40 screen URLs below,
+only `/safe-areas/scroll-policies` is in its route table. On the closed
+iOS 27.1 Duo simulator, opening `/safe-areas/status-bar` keeps that URL
+but shows “Page not found”. The two Contract driver checks pass with
+those routes missing. The adapted C3 test below uses a separate app.
 
 ## Measurements on 2026-12-12
 
@@ -126,7 +136,7 @@ native screen parity.
 | Additional inset | Removing the addition leaves both boxes at 874 and both readings at 34. | Pending the removal and both readings. |
 | Attribute lowering | Keep keyboard-bottom/top alignment distinct from both regions/center. Expand the addition to 0 above and 20 below and padding to auto above and 0 left. | Pending the alignment and shorthand comparisons. |
 | Keyboard variables | Lower docked, undocked and fallback forms. Refuse an unknown nested variable. | Core checks fallback substitution in `owners::keyboard_remains_live_after_environment_fallback_substitution`. The undocked and invalid forms remain pending. |
-| Outside overlay | Reads 62 above, then 62 on each side after rotation, with no bottom overlap. | Pending the overlay rotation outside the route. |
+| Outside overlay | Reads 62 above, then 62 on each side after rotation, with no bottom overlap. | Core compares the bar and page in `local_regions::outside_overlay_reads_only_the_session_edges_it_overlaps`. The bar follows the top and side insets through rotation and a strip change. Only the page reads the bottom inset. |
 | Owner segments, partial | Endpoints 7/7 → 455.5/495.5 → 7/7 at fixed size. Document folds work. Local owner segments remain open. | Document segments run in `duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen`. The two local fallback probes remain pending. |
 | Moving edge | Both start at 168. Collapsing the title moves the live edge to 116 and keeps the held one at 168. | Pending the held edge comparison during collapse. |
 
@@ -162,6 +172,28 @@ widths were 653 and 669. Every sampled edge differed by less than 0.01
 point. These comparisons use settled positions between posture changes.
 They cover the adapted route, leaving the full lab's native chain readouts
 and physical device checks open.
+
+## Scroll Policies on 2026-12-18 (C40)
+
+Run `cargo test -p exact-apple-tool --test navigation_phase duo_scroll -- --include-ignored`.
+The release app opens `/safe-areas/scroll-policies`. Check the initial
+verdict, select Never, then add 20 points per edge. Switch between fixed
+and automatic indicators and try all four content adjustment modes.
+Remove the margin. At each of the 11 stops, compare the mounted list
+with the controller’s safe area layout guide to within half a point.
+
+| Simulator, keyboard hidden | List size | Adjusted top and bottom | With 20 points added |
+|---|---|---|---|
+| iPhone 17 Pro, iOS 26.5 | 402 × 874 | 168 and 83 | 188 and 103 |
+| iPhone 18 Pro, iOS 27.0 | 402 × 874 | 168 and 83 | 188 and 103 |
+| Closed Duo, iOS 27.1 | 466 × 678 | 82 and 34 | 102 and 54 |
+
+The vertical offset stayed at the negative adjusted top. The explicit
+vertical indicator insets stayed zero. All three restored the initial
+pair. On the iPhone 17 Pro, forcing automatic indicators in the app
+left the verdict at “as expected”. The native comparison rejected the
+first toggle. The open display, folds and paired reference runs remain
+pending.
 
 ## S3 acceptance case
 

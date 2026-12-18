@@ -170,17 +170,7 @@ where
         quads: &mut Vec<crate::paint::Quad>,
         effect: impl Fn(u32) -> Effect,
     ) -> Painted {
-        paint_with::<HARDWARE>(
-            &self.view(),
-            &self.navigation,
-            Default::default(),
-            None,
-            pixels,
-            &mut |_, _, _| false,
-            Some(quads),
-            &effect,
-            None,
-        )
+        self.stage_native_layers::<HARDWARE>(pixels, &mut |_, _, _| false, Some(quads), effect)
     }
 
     /// Hold the applied snapshot while a display owns the staged frame.

@@ -31,14 +31,6 @@ pub(crate) fn physical_size(a: [U; 2], writing: Writing) -> LayoutSize {
     }
 }
 
-pub(crate) fn axis_sides(axis: usize, w: Writing) -> [usize; 2] {
-    if physical(axis, w) == 0 {
-        [3, 1]
-    } else {
-        [0, 2]
-    }
-}
-
 pub(crate) fn side_array(s: LayoutSides) -> [U; 4] {
     [s.top, s.right, s.bottom, s.left]
 }
@@ -115,7 +107,7 @@ impl BoxMetrics {
         } else {
             let border = side_array(padding_edge);
             [0, 1].map(|axis| {
-                let [a, b] = axis_sides(axis, s.writing);
+                let [a, b] = s.writing.axis_sides(axis);
                 padding[a] + padding[b] + border[a] + border[b]
             })
         };
@@ -344,7 +336,7 @@ impl Container {
         [self.inner[0], self.inner[1].filter(|_| self.definite[1])]
     }
     pub fn sides(&self, axis: usize) -> [usize; 2] {
-        let mut sides = axis_sides(axis, self.writing);
+        let mut sides = self.writing.axis_sides(axis);
         if self.reverse[axis] {
             sides.swap(0, 1);
         }
@@ -354,7 +346,7 @@ impl Container {
         let p = side_array(self.metrics.padding);
         let b = side_array(self.metrics.border);
         let coords = [0, 1].map(|a| {
-            let start = axis_sides(a, self.writing)[0];
+            let start = self.writing.axis_sides(a)[0];
             let v = if self.reverse[a] {
                 i64::from(inner[a].raw()) - pos[a] - i64::from(child[a].raw())
             } else {
@@ -370,35 +362,6 @@ impl Container {
     pub fn physical_reverse(&self) -> [bool; 2] {
         [0, 1].map(|axis| self.reverse[physical(axis, self.writing)])
     }
-}
-
-pub(crate) fn align(s: &BoxStyle, item: &BoxStyle) -> AlignItems {
-    match item.align_self {
-        AlignSelf::Auto => s.align_items,
-        AlignSelf::Normal => AlignItems::Normal,
-        AlignSelf::Stretch => AlignItems::Stretch,
-        AlignSelf::Start => AlignItems::Start,
-        AlignSelf::End => AlignItems::End,
-        AlignSelf::FlexStart => AlignItems::FlexStart,
-        AlignSelf::FlexEnd => AlignItems::FlexEnd,
-        AlignSelf::Center => AlignItems::Center,
-        AlignSelf::Baseline => AlignItems::Baseline,
-        AlignSelf::LastBaseline => AlignItems::LastBaseline,
-    }
-}
-
-/// Resolve cross-axis alignment, including whether the line stretches the
-/// item. An automatic cross margin takes precedence over stretching.
-pub fn cross_alignment(parent: &BoxStyle, item: &BoxStyle, cross: usize) -> (AlignItems, bool) {
-    let alignment = align(parent, item);
-    let stretches = matches!(alignment, AlignItems::Stretch | AlignItems::Normal)
-        && item.size[cross] == LengthValue::Auto
-        && item.flex_item_keywords.preferred(cross).is_none()
-        && axis_sides(cross, item.writing)
-            .iter()
-            .all(|&i| item.margin[i] != LengthValue::Auto);
-    // Explicit stretch fills the flex line regardless of self-alignment.
-    (alignment, stretches || item.size[cross].is_stretch())
 }
 
 pub(crate) fn solver(s: &BoxStyle) -> Solver {

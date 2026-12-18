@@ -2,10 +2,14 @@ use super::*;
 use exact_plan::{Code, Opcode, Stdlib, Value};
 use std::{collections::BTreeSet, path::Path};
 
+#[path = "admission_tests.rs"]
+mod admission_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
 mod grid;
+#[path = "paint_tests.rs"]
+mod paint_tests;
 
 #[test]
 fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
@@ -85,6 +89,41 @@ pub(crate) fn admit(plan: &Plan) -> Result<Admission, String> {
 
 pub(crate) fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<Session, String> {
     boot_selected(plan, session_id, space, "/", 0.0, DYNAMIC)
+}
+
+#[test]
+fn mounted_handlers_keep_distinct_programs_across_slot_pages() {
+    use exact_plan::{EventKind, SlotsId};
+    let mut source = String::from(
+        r#"component App
+  state total = 0
+  action set(n: number)
+    total = n
+  action add(n: number)
+    total = total + n
+  view
+    column
+      button "Set" press=set(5) testId="set"
+"#,
+    );
+    for _ in 0..exact_core::slot::PAGE_SIZE {
+        source.push_str("      text \"gap\"\n");
+    }
+    source.push_str("      button \"Add\" press=add(total + 2) testId=\"add\"\n");
+    let plan = contract::compile(&source).unwrap();
+    let mut session = boot(&plan, 1, Constraints::new(20480, 40960)).unwrap();
+    let set = session.target("set").unwrap();
+    let add = session.target("add").unwrap();
+    assert!(add.slot - set.slot >= exact_core::slot::PAGE_SIZE as u32);
+    let stale = exact_core::SlotId {
+        generation: add.generation + 1,
+        ..add
+    };
+    assert_eq!(session.node_site(stale), None);
+    for (site, want) in [(set, 5.), (add, 12.), (add, 26.), (set, 5.)] {
+        session.dispatch(site, EventKind::Press, None).unwrap();
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(want)));
+    }
 }
 
 fn hello() -> Plan {
@@ -670,13 +709,13 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             "{} probes for {n} bindings",
             probes.get()
         );
-        let within_admission = |scan: &code::Scan| scan.instructions <= 4 * n;
+        let within_admission = |scan: &code::Scan| scan.instructions <= 2 + 2 * n;
         assert!(within_admission(&scan));
-        assert_eq!(scan.instructions, 4 * n);
+        assert_eq!(scan.instructions, 2 + 2 * n);
         p.each_code(&mut |c| scan.walk(p.code(c), |_| {}));
         assert!(
             !within_admission(&scan),
-            "a second census of every body exceeds I+B"
+            "a second census of every body exceeds distinct code + B"
         );
         let mut scan = code::Scan::default();
         translate::with_support(
@@ -687,7 +726,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             DYNAMIC,
         )
         .unwrap();
-        assert_eq!(scan.instructions, 6 * n);
+        assert_eq!(scan.instructions, 2 + 4 * n);
     }
 }
 
@@ -1053,92 +1092,6 @@ fn spellcheck_selects_the_native_field_reader() {
     assert_eq!(readers(r#"spellcheck="true""#), field);
 }
 
-#[test]
-fn only_uikit_dialog_sheets_admit_closed_heights_and_grabbers() {
-    let compile = |node: &str, attrs: &str| {
-        contract::compile(&format!(
-            "component App\n  view\n    column\n      {node} {attrs}\n        text \"Contents\"\n"
-        ))
-        .unwrap()
-    };
-    let inspect = |plan: &Plan, host| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap().missing;
-    let dialog = r#"dialog id="sheet""#;
-    let uikit = AdmissionHost::UIKit;
-    let mask = |attrs| native_tables::selection_for_native(&compile(dialog, attrs), false);
-    let reader = mask(r#"closedby="none""#);
-    assert_ne!(mask(""), reader);
-    assert_eq!(mask(r#"navigationGrabber="visible""#), reader);
-    assert_eq!(mask(r#"navigationDetent="large""#), reader);
-    for heights in [
-        "",
-        "medium large",
-        "  medium   large  ",
-        "fit-content",
-        "fit-content large",
-        "20% medium 100%",
-        "128.5 300 large",
-    ] {
-        let plan = compile(
-            dialog,
-            &format!(r#"navigationDetent="{heights}" navigationGrabber="auto""#),
-        );
-        let gaps = inspect(&plan, uikit);
-        assert!(gaps.is_empty(), "{heights}: {gaps:?}");
-    }
-    let attrs = r#"navigationDetent="medium large" navigationGrabber="hidden""#;
-    for (node, host) in [
-        ("column", uikit),
-        (r#"column navigationKey="route""#, uikit),
-        (dialog, AdmissionHost::AppKit),
-        (dialog, AdmissionHost::AndroidCanvas),
-    ] {
-        let gaps = inspect(&compile(node, attrs), host);
-        for key in ["prop.navigationDetent", "prop.navigationGrabber"] {
-            assert_eq!(gaps.get(key), Some(&1), "{node}: {gaps:?}");
-        }
-    }
-    let mut branch = contract::compile(
-        r#"component App
-  state compact = false
-  action toggle
-    compact = !compact
-  view
-    column
-      button "Toggle" press=toggle
-      dialog id="sheet" navigationDetent=(compact ? "240" : "medium large")
-        text "Contents"
-"#,
-    )
-    .unwrap();
-    let index = branch.strings.iter().position(|s| s == "240").unwrap();
-    branch.strings.set(index, "-1");
-    assert_eq!(
-        inspect(&branch, uikit).get("value.prop.navigationDetent"),
-        Some(&1)
-    );
-    // Seed malformed plan literals after lowering, which also checks authored literals.
-    let plan = compile(dialog, attrs);
-    let reject = |word: &str, bad: &str, key: &str| {
-        let mut seeded = plan.clone();
-        let index = plan.strings.iter().position(|s| s == word).unwrap();
-        seeded.strings.set(index, bad);
-        let gaps = inspect(&seeded, uikit);
-        assert_eq!(gaps.get(key), Some(&1), "{bad}: {gaps:?}");
-    };
-    for bad in [
-        "medium, large",
-        "300px",
-        "300pt",
-        "large medium",
-        "0%",
-        "101%",
-        "fit-content medium",
-    ] {
-        reject("medium large", bad, "value.prop.navigationDetent");
-    }
-    reject("hidden", "shown", "value.prop.navigationGrabber");
-}
-
 /// LLP 1172.008.001, Delivery 1: `wakelock` is admitted only where a consumer of the wake
 /// result is linked and the target delivers it.
 #[test]
@@ -1202,4 +1155,257 @@ fn clip_rule_needs_a_literal_on_a_vector_node() {
             "{missing:?}"
         );
     }
+}
+
+#[test]
+fn bundled_actions_borrow_the_validated_pool_through_dispatch() {
+    use exact_plan::{ActionsId, SlotsId};
+    const TABLES: u128 = DYNAMIC.inspection_tables::<{ u32::MAX }>();
+    let mut plan = contract::compile(
+        r#"component App
+  state n = 0
+  action add
+    n = n + 1
+  action reset
+    n = 0
+  view
+    text "Ready"
+"#,
+    )
+    .unwrap();
+    plan.data.to_mut().extend(Value::Number(7.).to_bytes());
+    let bytes: &'static [u8] = plan.encode().leak();
+    let input = PlanInput::decode_mapped::<TABLES>(bytes).unwrap();
+    let admitted = Admitted::<true, { u32::MAX }>::new(input, DYNAMIC).unwrap();
+    let decoded = admitted.plan();
+    assert!(bytes.as_ptr_range().contains(&decoded.code.as_ptr()));
+    assert!(bytes.as_ptr_range().contains(&decoded.data.as_ptr()));
+    assert!(decoded.strings.is_lent());
+    assert!(decoded
+        .strings
+        .iter()
+        .all(|s| bytes.as_ptr_range().contains(&s.as_ptr())));
+    assert!(!decoded.nodes.is_lent() && !decoded.bindings.is_lent());
+    assert_eq!(decoded.encode(), bytes);
+    plan.each_code(&mut |range| {
+        assert_eq!(decoded.code(range), plan.code(range));
+    });
+    let mut session = admitted
+        .boot(1, Constraints::new(20480, 40960), "/", 0.)
+        .unwrap();
+    drop(admitted);
+    for (id, expected) in [(0, 1.), (0, 2.), (1, 0.), (0, 1.)] {
+        session.action(ActionsId(id), &[]).unwrap();
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(expected)));
+    }
+
+    let pc = plan.actions[1].body.offset as usize;
+    plan.code.to_mut()[pc] = u8::MAX;
+    for offset in [pc as u32, plan.code.len() as u32, u32::MAX] {
+        plan.actions[1].body.offset = offset;
+        let bad: &'static [u8] = plan.encode().leak();
+        let expected = PlanInput::decode::<TABLES>(bad).err().unwrap();
+        assert_eq!(
+            PlanInput::decode_mapped::<TABLES>(bad).err(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn decoded_input_rechecks_the_selected_mask_and_any_detached_plan() {
+    use exact_plan::table_id::ALL_MASK;
+    type Product = Admitted<true, { u32::MAX }>;
+    const TABLES: u128 = DYNAMIC.inspection_tables::<{ u32::MAX }>();
+    let bytes = hello().encode();
+    let input = PlanInput::decode::<TABLES>(&bytes).unwrap();
+    let mut copy = input.plan().clone();
+    PlanRef::make_mut(&mut copy).bindings.to_mut()[0].expr.len = u32::MAX;
+    let refused = Product::new(copy, DYNAMIC).err().unwrap();
+    assert!(refused.contains("invalid format-7 plan"), "{refused}");
+    let admitted = Product::new(input, DYNAMIC).unwrap();
+    assert_eq!(admitted.used(), &DYNAMIC.admit(&hello()).unwrap().used);
+    let mut extracted = PlanInput::decode::<TABLES>(&bytes).unwrap().into_plan();
+    PlanRef::make_mut(&mut extracted).nodes.to_mut()[0].parent =
+        Some(exact_plan::NodesId(u32::MAX));
+    assert!(Product::new(extracted, DYNAMIC).is_err());
+
+    let mut bad = hello();
+    bad.kernel_schema_digest ^= 1;
+    let wrong_schema = PlanInput::decode::<TABLES>(&bad.encode()).unwrap();
+    assert!(Product::new(wrong_schema, DYNAMIC)
+        .err()
+        .unwrap()
+        .contains("schema digest"));
+    let pc = bad.binding(exact_plan::BindingsId(0)).expr.offset as usize;
+    bad.code.to_mut()[pc] = u8::MAX;
+    assert!(matches!(
+        PlanInput::decode::<TABLES>(&bad.encode()),
+        Err(exact_plan::PlanError::BadCode { .. })
+    ));
+
+    let pages = contract::compile(
+        r#"type Page = { token: string? }
+source feed(c: string?) -> Page:
+  url "https://requests.example/feed"
+component App:
+  resource rows = feed(c) pages c: string next p => p.token limit 2
+  view:
+    text "Feed"
+"#,
+    )
+    .unwrap()
+    .encode();
+    assert!(PlanInput::decode::<TABLES>(&pages).is_err());
+    let wide = PlanInput::decode::<ALL_MASK>(&pages).unwrap();
+    let expected = DYNAMIC.admit(wide.plan()).err().unwrap();
+    assert!(expected.contains("resource_pages"), "{expected}");
+    assert_eq!(Product::new(wide, DYNAMIC).err(), Some(expected));
+}
+
+fn framed_calls() -> Plan {
+    let source = include_str!("../tests/fixtures/display-length-fill.contract");
+    let p = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    Plan::decode(&p.encode()).unwrap()
+}
+
+#[test]
+fn component_indexes_keep_fill_regions_and_first_definition_and_call_order() {
+    let mut p = framed_calls();
+    let def = p.component_defs[0].clone();
+    let root = p
+        .nodes
+        .iter()
+        .find(|n| n.arm == Some(def.arm) && n.parent.is_none())
+        .unwrap();
+    let expected = p
+        .region(p.arm(p.component_uses[0].arm.unwrap()).region)
+        .parent;
+    assert!(expected.is_some());
+    p.component_uses[1].arm = None;
+    p.component_uses[1].parent = None;
+    p.validate().unwrap();
+    assert_eq!(p.layout_parents()(&root), expected);
+    let check = |p: &Plan| {
+        let marks = p.component_regions();
+        assert!(marks.iter().filter(|&&x| x).count() >= 3);
+        for (i, &mark) in marks.iter().enumerate() {
+            assert_eq!(mark, p.is_component_region(exact_plan::RegionsId(i as u32)));
+        }
+        let parent = p.layout_parents();
+        for node in p.nodes.iter() {
+            assert_eq!(
+                parent(&node),
+                exact_core_regions::template::layout_parent(p, &node)
+            );
+        }
+    };
+    check(&p);
+    p.component_defs.push(def);
+    for site in &mut p.component_uses {
+        site.def = exact_plan::ComponentDefsId(1);
+    }
+    p.validate().unwrap();
+    assert_eq!(p.layout_parents()(&root), None);
+    check(&p);
+}
+
+#[test]
+fn display_sources_follow_a_single_fill_but_refuse_ambiguous_callers() {
+    let mut p = framed_calls();
+    let fill = p.component_use_frames[0].slot_arm;
+    let arm = p.component_uses[0].arm.unwrap();
+    let source = |p: &Plan, arm| display_scope::guard_source(p, arm, 0, Opcode::LoadItem).cloned();
+    let expected = Some(p.region(p.arm(arm).region).clone());
+    assert_eq!(source(&p, Some(arm)), expected);
+    assert_eq!(source(&p, fill), expected);
+    assert!(display_scope::guard_source(&p, fill, 1, Opcode::LoadItem).is_none());
+    p.component_use_frames[1].slot_arm = fill;
+    p.validate().unwrap();
+    assert_eq!(source(&p, fill), None);
+    assert_eq!(source(&p, Some(arm)), expected);
+}
+
+#[test]
+fn component_frame_arity_uses_the_first_definition_frame() {
+    let mut p = framed_calls();
+    let empty = exact_plan::ComponentDefFramesRow {
+        def: p.component_uses[0].def,
+        slots: Default::default(),
+        action_props: Default::default(),
+    };
+    let mut one = empty.clone();
+    one.action_props.len = 1;
+    p.component_def_frames = vec![empty, one];
+    p.validate().unwrap();
+    p.component_def_frames.reverse();
+    assert!(matches!(
+        p.validate(),
+        Err(exact_plan::PlanError::BadReference {
+            table: "component_use_frames",
+            field: "action_args",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn regional_paint_keeps_key_ranges_and_exact_spellings() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, RegionKind};
+    use vocab::StyleId;
+    let mut b = PlanBuilder::new(1, 1);
+    let flag = b.primitive(exact_plan::TypeKind::Bool);
+    let yes = b.constant(&Value::Bool(true));
+    let slot = b.slot("enabled", flag, yes);
+    let unit = b.constant(&Value::Unit);
+    b.region(RegionKind::When, None, None, 0, yes, unit, 2);
+    b.theme_entry("ink", "", "#001122");
+    b.theme_entry("accent", "", "#334455");
+    let field = StyleId::BackgroundColor as u16;
+    for (i, pair) in [["ink", "#001122"], ["accent", "é"], ["", "ink"]]
+        .iter()
+        .enumerate()
+    {
+        let mut asm = Asm::new();
+        let no = asm.label();
+        let end = asm.label();
+        asm.load_slot(slot)
+            .jump_if_false(no)
+            .str(b.str(pair[0]))
+            .jump(end)
+            .place(no)
+            .str(b.str(pair[1]))
+            .place(end);
+        let binding = BindingsRow {
+            kind: BindingKind::Style,
+            id: field,
+            expr: b.code(asm),
+            written: true,
+        };
+        b.node(0, None, None, i as u32 + 1, &[binding], &[], None);
+    }
+    let p = b.finish().unwrap();
+    let rows = (paint::BOUND.prepare)(
+        &p,
+        |_, _, v| {
+            let color = match v.as_str()? {
+                "ink" => 1,
+                "accent" | "é" => 2,
+                _ => 3,
+            };
+            Some(Declaration::Paint(paint::PaintOp::background([color; 2])))
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let find = |node, s: &str| rows.choice_index(&p, node, field, &Value::str(s));
+    assert_eq!(find(0, "#001122"), Some(0));
+    assert_eq!(find(0, "ink"), Some(1));
+    assert_eq!(find(1, "#334455"), Some(0));
+    assert_eq!(find(1, "é"), Some(0));
+    assert_eq!(find(1, "ink"), None);
+    assert_eq!(find(2, ""), Some(0));
+    assert_eq!(find(2, "#001122"), Some(1));
+    assert_eq!(find(3, "ink"), None);
 }

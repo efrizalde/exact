@@ -8,7 +8,7 @@ use exact_core_data::{
 use exact_core_eval::ResourcePart::{self, Current, Failed, Pending};
 
 pub(super) fn root_reads<'a>(
-    graph: &'a Bindings<Value, Vec<Step>, Destination>,
+    graph: &'a Bindings<Value, (), Destination>,
     candidate: Option<&'a Candidate<Value>>,
     index: usize,
 ) -> Option<exact_core_data::RootReads<'a>> {
@@ -211,7 +211,7 @@ pub(super) fn boot_question<const SELECT: u32>(
         .bind(resource, state.graph.bindings.len());
     state.graph.subscribe(Binding {
         target: Destination::Resource(resource),
-        body: Vec::new(),
+        body: (),
         reads,
     });
     Ok(())

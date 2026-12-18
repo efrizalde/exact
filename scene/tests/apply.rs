@@ -201,43 +201,13 @@ fn refresh_is_append_only_preserving_base_table_ids_across_all_catalogues() {
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../tables/scene.json")).expect("parse scene.json");
     let tables = schema["tables"].as_array().expect("tables array");
-    let pos = |name: &str| {
-        tables
-            .iter()
-            .position(|row| row["name"].as_str() == Some(name))
-            .unwrap_or_else(|| panic!("missing table {name}"))
-    };
-    assert_eq!(pos("DocumentTitle"), 42);
-    assert_eq!(pos("ColourScope"), 43);
-    assert_eq!(pos("VectorPaint"), 44);
-    assert_eq!(pos("ScrollExtent"), 45);
-    assert_eq!(pos("GlyphLines"), 46);
-    assert_eq!(pos("PointerTarget"), 50);
-    assert_eq!(pos("DragOffer"), 51);
-    assert_eq!(pos("DropTarget"), 52);
-    assert_eq!(pos("PressCue"), 53);
-    assert_eq!(pos("ForegroundBlur"), 54);
-    assert_eq!(pos("ScrollEdge"), 55);
-    assert_eq!(pos("Refresh"), 56);
-    assert_eq!(pos("PressFeedback"), 57);
-    assert_eq!(pos("KeyframeAnim"), 58);
-    assert_eq!(pos("LinearGradient"), 59);
-    assert_eq!(pos("TextSelection"), 60);
-    assert_eq!(pos("KeyboardHints"), 61);
-    assert_eq!(pos("ScrollPlacement"), 62);
-    assert_eq!(pos("BorderPattern"), 63);
-    assert_eq!(pos("SystemBars"), 64);
-    assert_eq!(pos("ScrollPolicy"), 65);
-    assert_eq!(pos("ViewMargins"), 66);
-    assert_eq!(pos("ControllerMargins"), 67);
-    assert_eq!(pos("ParagraphLinks"), 68);
-    assert_eq!(pos("ColourRoles"), 69);
-
+    // The schema test pins the table IDs. Here we check each feature subset.
+    let refresh = tables.iter().position(|row| row["name"] == "Refresh").expect("Refresh table");
     let first_sparse = tables
         .iter()
         .position(|row| row["sparse_extension"] == true)
         .expect("sparse extension table");
-    assert!(pos("Refresh") < first_sparse, "Refresh must precede sparse_extension tables");
+    assert!(refresh < first_sparse, "Refresh must precede sparse_extension tables");
 
     // Every generated catalogue subset keeps exact base discriminants for tables prior to Refresh.
     for images in [false, true] {
@@ -264,19 +234,8 @@ fn refresh_is_append_only_preserving_base_table_ids_across_all_catalogues() {
                             .filter(|row| keep(row) && row["name"] != "Refresh")
                             .map(|row| row["name"].as_str().unwrap())
                             .collect();
-                        for name in [
-                            "DocumentTitle",
-                            "ColourScope",
-                            "VectorPaint",
-                            "GlyphLines",
-                            "ScrollExtent",
-                            "PointerTarget",
-                            "DragOffer",
-                            "DropTarget",
-                            "PressCue",
-                            "ForegroundBlur",
-                            "ScrollEdge",
-                        ] {
+                        for row in &tables[..refresh] {
+                            let name = row["name"].as_str().unwrap();
                             assert_eq!(
                                 with_refresh.iter().position(|&n| n == name),
                                 without_refresh.iter().position(|&n| n == name),

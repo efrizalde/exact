@@ -248,6 +248,23 @@ impl Command {
     }
 }
 
+/// A Metal-only app can use the same entry as a development window.
+/// An explicit bundle takes precedence over the app's own resource.
+#[cfg(all(target_os = "macos", not(feature = "wgpu")))]
+pub fn run<G: Game<Args: Send>>(mut options: Options<G>) -> ExitCode {
+    if options.start.bundle().is_none() {
+        let bundle = std::env::current_exe()
+            .and_then(|exe| std::fs::read(exe.with_file_name("../Resources/game.shaders")));
+        match bundle {
+            Ok(bytes) => options.start = options.start.shaders(bytes),
+            Err(e) => return ended(Err(format!(
+                "cannot load Metal shaders ({e}); fix: supply Start::shaders or package Contents/Resources/game.shaders"
+            ))),
+        }
+    }
+    metal::run(options)
+}
+
 /// Runs a game in a window, offscreen, or held. On macOS and Linux a game
 /// that gives its shader bundle draws on the native device if it admits the
 /// game and accepts its target (LLP 1187 D1). Otherwise the game runs on wgpu.

@@ -65,11 +65,11 @@ pub struct Admitted<const DATA: bool, const SELECT: u32> {
 impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
     /// Admit `p` under `links`, refusing a construct the links do not support.
     pub fn new(p: impl crate::IntoPlan, links: crate::Links) -> Result<Self, String> {
-        let plan = p.into_plan();
-        let admission = links.admit_linked::<DATA, SELECT>(&plan)?;
+        let input = p.into_input();
+        let admission = links.inspect_input::<DATA, SELECT>(input.view())?;
         crate::require_supported::<SELECT>(&admission)?;
         Ok(Self {
-            plan,
+            plan: crate::IntoPlan::into_plan(input),
             links,
             used: admission.used,
             #[cfg(not(exact_core_no_std))]

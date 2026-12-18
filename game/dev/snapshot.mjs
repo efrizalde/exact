@@ -15,7 +15,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { ownManifest } from './new.mjs';
+import { ownManifest, seedLock } from './new.mjs';
+import { assertLock, checkCargo, readGame, sourced } from './line.mjs';
 
 const SKIP_DIRS = new Set(['target', 'dist', 'dist-kept', 'node_modules', '.git', 'engine']);
 const SKIP_FILES = new Set(['.DS_Store']);
@@ -85,12 +86,12 @@ function ensureSymlink(linkPath, target) {
 
 /**
  * Captures a consistent snapshot of `game.dir` into the fixed-path `snapshotDir` strictly
- * outside `game/`. Unchanged files retain their mtime so Cargo's incremental cache stays warm;
+ * outside `game/`. Unchanged source files retain their mtime so Cargo's incremental cache stays warm;
  * deleted files are removed; `engine` is kept as a symlink; and workspace-member games
  * (`!game.own`) have their standalone `Cargo.toml`, `rust-toolchain.toml`, and `Cargo.lock`
- * synthesized via `ownManifest()` so member and standalone games share one build path.
+ * prepared as for a new game so both forms share one locked build path.
  */
-export function captureSnapshot(game, snapshotDir, { engineCommit } = {}) {
+export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env } = {}) {
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
   const dstDir = resolve(snapshotDir);
@@ -115,33 +116,49 @@ export function captureSnapshot(game, snapshotDir, { engineCommit } = {}) {
     if (existsSync(toolchainPath)) {
       files.set('rust-toolchain.toml', readFileSync(toolchainPath));
     }
-    const engineLockPath = join(engineRoot, 'game/Cargo.lock');
-    if (existsSync(engineLockPath) && !files.has('Cargo.lock')) {
-      files.set('Cargo.lock', readFileSync(engineLockPath));
-    }
+    files.delete('Cargo.lock');
   }
 
   ensureSymlink(join(dstDir, 'engine'), engineRoot);
 
-  const hash = createHash('sha256');
   let filesChanged = 0;
   let filesDeleted = 0;
 
   for (const [rel, bytes] of files) {
-    hash.update(rel);
-    hash.update('\0');
-    hash.update(bytes);
-    hash.update('\0');
     if (writeIfChanged(join(dstDir, rel), bytes)) filesChanged += 1;
   }
 
   for (const prev of existingFiles(dstDir)) {
-    if (!files.has(prev)) {
+    if (!files.has(prev) && (game.own || prev !== 'Cargo.lock')) {
       rmSync(join(dstDir, prev), { force: true });
       filesDeleted += 1;
     }
   }
 
+  if (!game.own) {
+    // A path dependency can move without changing the workspace lock. Ask
+    // Cargo which packages this standalone manifest reaches on each capture.
+    const path = join(dstDir, 'Cargo.lock');
+    const before = existsSync(path) ? readFileSync(path) : null;
+    const frozen = readGame(dstDir);
+    checkCargo(frozen.dir, env);
+    const packages = seedLock(frozen.dir, engineRoot, env);
+    const lock = readFileSync(path);
+    const engineLock = readFileSync(join(engineRoot, 'game/Cargo.lock'), 'utf8');
+    assertLock(Bun.TOML.parse(lock.toString()).package, Bun.TOML.parse(engineLock).package);
+    // The member itself is the one engine package deliberately copied outside the checkout.
+    sourced(frozen, packages.filter(p => p.manifest !== frozen.file));
+    files.set('Cargo.lock', lock);
+    if (!before?.equals(lock)) filesChanged++;
+  }
+
+  const hash = createHash('sha256');
+  for (const [rel, bytes] of files) {
+    hash.update(rel);
+    hash.update('\0');
+    hash.update(bytes);
+    hash.update('\0');
+  }
   return {
     snapshotDir: dstDir,
     manifestPath: join(dstDir, 'Cargo.toml'),

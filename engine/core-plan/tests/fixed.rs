@@ -159,6 +159,14 @@ fn an_invalid_computed_colour_clears_and_commits_the_runners_note() {
         "{:?}",
         core.journal()
     );
+    core.replace_design_plan(
+        exact_core_plan::PlanRef::new(p),
+        exact_core_link::dynamic(exact_core_plan::StyleColumn::Web),
+        &[first.node_at(0).unwrap().id],
+    )
+    .unwrap();
+    assert_eq!(core.journal().len(), 2);
+    assert_eq!(core.journal()[1], core.journal()[0]);
 }
 
 #[path = "fixtures/style_forms.rs"]

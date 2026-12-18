@@ -257,7 +257,8 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     let chords: [MacKeyChord]
   }
 
-  var commands = MacProjectionIndex<Command>()
+  // Apply already includes every descendant affected by inertness or a cover.
+  var commands = MacProjectionIndex<Command>(inheritedChangesIncluded: true)
   var statusStorage: AnyObject?
   private(set) var shortcutIndex: [MacKeyChord: [UInt32]] = [:]
   private(set) var projectedItems: [MacProjectedMenuItem] = []
@@ -524,8 +525,6 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     setProjectedMenuItems(items)
   }
 
-  /// O(1) root `performKeyEquivalent` lookup. Returns `false` if no active command owns the chord
-  /// so standard AppKit Edit / Window menu equivalents run unimpeded.
   func dispatchKeyEquivalent(_ event: NSEvent) -> Bool {
     guard let host, host.isWindowKey, event.window == nil || event.window === host.window,
       let chord = MacKeyChord.from(event)

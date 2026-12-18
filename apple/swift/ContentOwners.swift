@@ -9,6 +9,22 @@ private final class OwnerReport {
   weak var host: SessionView?
   var pending: (node: UInt32, generation: UInt32, visit: UInt64, route: UInt32)?
 
+  func deliver(_ content: SceneContent) {
+    guard let mount = pending else { return }
+    // Applying a new scene can itself cause the next layout.
+    pending = nil
+    guard let host, content.host === host,
+      let session = host.session, content.window != nil, content.tag == Int(mount.node),
+      host.controllers[mount.visit]?.viewIfLoaded === content,
+      let current = host.entryByNode[mount.node], current.visit == mount.visit,
+      current.route == mount.route, acceptsOwner(host, current.route),
+      host.snapshot?.node(mount.node)?.generation == mount.generation
+    else { return }
+    host.reportContentOwner(
+      content, rect: host.entryContent(current), node: mount.node, generation: mount.generation,
+      session: session)
+  }
+
   static func forContent(_ content: SceneContent) -> OwnerReport {
     if let report = objc_getAssociatedObject(content, key) as? OwnerReport { return report }
     let report = OwnerReport()
@@ -16,6 +32,22 @@ private final class OwnerReport {
     objc_setAssociatedObject(content, key, report, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return report
   }
+}
+
+// UIKit supplies the animation and the destination size together. A plain
+// layout pass still waits for safe-area callbacks to settle.
+@MainActor func resizingWindowOwner(_ host: SessionView) -> Bool {
+  host.rotatingFrom != nil && host.bounds.size != host.viewport
+    && UIView.inheritedAnimationDuration > 0
+}
+
+@MainActor func flushWindowOwner(_ host: SessionView) {
+  guard resizingWindowOwner(host), host.navigation.count == 1,
+    let nav = host.navigation.values.first, nav.viewIfLoaded?.superview === host,
+    let content = nav.topViewController?.viewIfLoaded as? SceneContent,
+    content.bounds.size == host.bounds.size, content.host === host
+  else { return }
+  OwnerReport.forContent(content).deliver(content)
 }
 
 extension SessionView {
@@ -28,7 +60,7 @@ extension SessionView {
   }
 
   // UIKit may call both layout and safe-area callbacks during apply. Resolve the
-  // mount again on the next main-loop turn, after the snapshot is acknowledged.
+  // mount again after layout, either inside the resize animation or on the next turn.
   func scheduleOwnerReport(_ content: SceneContent) {
     guard content.host === self, let node = UInt32(exactly: content.tag),
       let entry = entryByNode[node],
@@ -40,19 +72,7 @@ extension SessionView {
     report.pending = (node, generation, entry.visit, entry.route)
     guard idle else { return }
     DispatchQueue.main.async { [weak content] in
-      guard let mount = report.pending else { return }
-      // Applying a new scene can itself cause the next layout.
-      report.pending = nil
-      guard let host = report.host, let content, content.host === host,
-        let session = host.session, content.window != nil, content.tag == Int(mount.node),
-        host.controllers[mount.visit]?.viewIfLoaded === content,
-        let current = host.entryByNode[mount.node], current.visit == mount.visit,
-        current.route == mount.route, acceptsOwner(host, current.route),
-        host.snapshot?.node(mount.node)?.generation == mount.generation
-      else { return }
-      host.reportContentOwner(
-        content, rect: host.entryContent(current), node: mount.node, generation: mount.generation,
-        session: session)
+      if let content { report.deliver(content) }
     }
   }
 
@@ -69,9 +89,9 @@ extension SessionView {
     let sheet =
       nav?.presentingViewController?.presentedViewController === nav
       && nav?.presentationController is UISheetPresentationController
-    let useControllerInsets = self.viewportCover || rect == bounds
+    let cover = self.viewportCover
     let safe =
-      useControllerInsets
+      cover || rect == bounds
       ? content.safeAreaInsets
       : UIEdgeInsets(
         top: max(0, rect.minY - bounds.minY), left: max(0, rect.minX - bounds.minX),
@@ -84,7 +104,7 @@ extension SessionView {
       width: Float(bounds.width), height: Float(bounds.height),
       safe_area: ExactSafeAreaInsets(
         top: Float(safe.top), right: Float(safe.right), bottom: Float(safe.bottom),
-        left: Float(safe.left)), cover: useControllerInsets && !sheet ? 1 : 0)
+        left: Float(safe.left)), cover: cover && !sheet ? 1 : 0)
     // The root view’s layout margins already include safe-area clearance.
     let minimum =
       controller.viewRespectsSystemMinimumLayoutMargins
@@ -110,6 +130,9 @@ extension SessionView {
     if result < 0 { self.refuse(self.sessionError()) }
     if result >= 0 {
       let measured = sampleViewGeometry(self)
+      if result > 0, acknowledgement != nil, isPushing(controller) {
+        pendingPushOwner = controller
+      }
       if result > 0 || measured { self.take() }
     }
     // Cover can change only the inset terms, with no new scene to take.

@@ -11,21 +11,26 @@ pub(super) fn alias(p: &Plan, index: usize) -> Option<SlotsId> {
     Some(SlotsId(u32::try_from(cell).ok()?))
 }
 
-pub(super) fn lengths(p: &Plan, bytes: &[u8], steps: &mut [Step], deriving: u32) {
+pub(super) fn lengths(p: &Plan, bytes: &[u8], steps: &mut [Step], deriving: u32) -> bool {
     if p.resource_pages.is_empty() {
-        return;
+        return false;
     }
+    let mut patched = false;
     let mut code = exact_plan::bytecode::instructions(bytes).peekable();
     let mut ends = BTreeSet::new();
     for step in steps {
-        let Some(Ok(load)) = code.next() else { return };
+        let Some(Ok(load)) = code.next() else {
+            return patched;
+        };
         if matches!(load.op, Opcode::Map | Opcode::Filter) {
             ends.insert(load.args[0] as usize);
         }
         if !matches!(load.op, Opcode::LoadDerive | Opcode::LoadResource) {
             continue;
         }
-        let Some(Ok(call)) = code.peek() else { return };
+        let Some(Ok(call)) = code.peek() else {
+            return patched;
+        };
         // In `xs.map(x => rows).length`, the call consumes the map result.
         if call.op != Opcode::Call
             || call.args[0] != exact_plan::Stdlib::Length as u64
@@ -50,8 +55,10 @@ pub(super) fn lengths(p: &Plan, bytes: &[u8], steps: &mut [Step], deriving: u32)
         let cell = exact_core_data::cell(p, resource, ResourcePart::Value);
         if let Ok(cell) = u32::try_from(cell) {
             step.projected_length(SlotsId(cell), projection::length_index(field) as u32);
+            patched = true;
         }
     }
+    patched
 }
 
 pub(super) fn committed<'a>(p: &Plan, state: &'a State, id: DerivesId) -> Option<&'a Value> {

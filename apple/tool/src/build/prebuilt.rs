@@ -189,7 +189,7 @@ impl Recipe {
         let selected = if self.kind.draws() {
             ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas'"
         } else {
-            ",'--cfg','exact_vectors','--cfg','exact_vector_images','--cfg','exact_select_control'"
+            ",'--cfg','exact_vectors','--cfg','exact_vector_images','--cfg','exact_select_control','--cfg','exact_key_routes'"
         };
         let calls = if self.kind.calls() {
             ",'--cfg','exact_app_calls'"

@@ -96,7 +96,17 @@ fn action_hook_observes_commits_and_origin_writes_preserve_fallback_facts() {
         markers: vec![0],
         observed: 0,
     }));
+    let revision = engine.take_revision().unwrap().unwrap();
+    engine.sync_geometry_frames();
+    assert!(engine.view.frame_epoch.is_none());
     engine.set_action_hook(Some(hook.clone()));
+    engine.sync_geometry_frames();
+    assert!(engine.view.frame_epoch.is_some());
+    let h = revision.header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
     let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
         test_id: "bump".into(),
     }) else {
@@ -235,4 +245,143 @@ fn type_from_host_and_clock_to_work_on_core_engine() {
     assert_eq!(engine.clock_to(12.), Verdict::Accepted);
     assert_eq!(engine.slot_by_name("ticks"), Some(&Value::Number(2.)));
     assert_eq!(engine.now_ms(), 12.);
+}
+
+#[test]
+fn timers_read_published_frames_and_live_scroll_offsets() {
+    use crate::failure_tests::{Host, Op};
+    let plan = compile(
+        r#"component App
+  state tall = false
+  state top = 0
+  state width = 0
+  action grow
+    tall = true
+  action read
+    let item = frame("item")
+    let size = measure("item")
+    top = item.y
+    width = size.width
+  task pulse mount
+    every(5, read)
+  view
+    scroll height=80 testId="port"
+      column height=(tall ? 50 : 20)
+      column id="item" height=200
+"#,
+    );
+    let mut h = Host::new(&plan);
+    h.engine.open("/").unwrap();
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    let read = |e: &mut CoreEngine, top, width| {
+        assert_eq!(e.clock_to(e.now_ms() + 5.), Verdict::Accepted);
+        assert_eq!(e.slot_by_name("top"), Some(&Value::Number(top)));
+        assert_eq!(e.slot_by_name("width"), Some(&Value::Number(width)));
+    };
+    #[cfg(debug_assertions)]
+    let reads = |e: &CoreEngine| {
+        let core = e.session.as_ref().unwrap().core();
+        core.counters().reader_row_reads
+    };
+    #[cfg(debug_assertions)]
+    let before = reads(&h.engine);
+    assert_eq!(
+        h.engine.drive_due_with_live(1., None, None),
+        (Verdict::Accepted, false)
+    );
+    #[cfg(debug_assertions)]
+    assert_eq!(reads(&h.engine), before, "no firing");
+    read(&mut h.engine, 20., 320.);
+    #[cfg(debug_assertions)]
+    let before = reads(&h.engine);
+    read(&mut h.engine, 20., 320.);
+    #[cfg(debug_assertions)]
+    assert_eq!(reads(&h.engine), before, "unchanged frames");
+
+    let node = h.node("port");
+    assert_eq!(
+        h.engine.post(Event::Scroll {
+            node,
+            motion: ScrollMotion::By(12.),
+            position: None,
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(h.engine.run(), Verdict::Accepted);
+    read(&mut h.engine, 8., 320.);
+    h.engine.act_by_name("grow", &[]).unwrap();
+    // Until publication, even the new reader sees the previous layout.
+    read(&mut h.engine, 8., 320.);
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    read(&mut h.engine, 38., 320.);
+    assert_eq!(h.apply(&Op::Resize(400.)), "Accepted");
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    read(&mut h.engine, 38., 400.);
+}
+
+#[test]
+fn routed_input_only_rechecks_a_changed_scene_or_route() {
+    use crate::failure_tests::{Host, Op};
+    let plan = compile(
+        r#"routes nav
+  home "/"
+  next "/next"
+source remote() -> number
+  url "https://api.example/value"
+component App
+  resource value = remote() as shape number else empty()
+  state count = 0
+  state locked = false
+  action tick
+    count = count + 1
+  action lock
+    locked = true
+  action follow
+    nav = go(nav, "/next")
+  task pulse mount
+    every(5, tick)
+  view
+    button "Lock" press=lock testId="lock" disabled=locked
+"#,
+    );
+    let mut h = Host::new(&plan);
+    h.engine.open("/").unwrap();
+    assert!(h.apply(&Op::Take).starts_with("taken"));
+    let node = h.node("lock");
+    let target = Target::new(
+        h.scene.header.revision,
+        node,
+        h.scene.item(node).unwrap().node.generation,
+    );
+    let check = |e: &CoreEngine| {
+        let checks = std::cell::Cell::new(0);
+        let id = e.displayed(target, |scene, target| {
+            checks.set(checks.get() + 1);
+            scene.accepts_target(target)
+        });
+        (id.is_some(), checks.get())
+    };
+    assert_eq!(h.engine.clock_to(5.), Verdict::Accepted);
+    assert_eq!(check(&h.engine), (true, 1));
+    assert_eq!(
+        h.engine.acknowledge(h.last.take().unwrap()),
+        Verdict::Accepted
+    );
+    let work = h.engine.take_work().pop().unwrap();
+    let reply = Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: b"3".to_vec(),
+    };
+    assert_eq!(h.engine.deliver(&work.capability, reply), Verdict::Accepted);
+    assert_eq!(check(&h.engine), (true, 1));
+    let epoch = h.engine.session.as_ref().unwrap().reader().epoch();
+    h.engine.act_by_name("follow", &[]).unwrap();
+    assert_eq!(h.engine.session.as_ref().unwrap().reader().epoch(), epoch);
+    assert_eq!(check(&h.engine), (true, 2));
+    h.apply(&Op::Present);
+    assert_eq!(check(&h.engine), (true, 1));
+
+    h.engine.act_by_name("lock", &[]).unwrap();
+    assert_eq!(check(&h.engine), (false, 2));
 }

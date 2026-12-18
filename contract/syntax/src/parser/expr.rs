@@ -37,6 +37,49 @@ impl Parser<'_> {
         }
     }
 
+    pub(super) fn state_literal(&mut self) -> R<Expr> {
+        let start = self.pos;
+        let span = self.peek().span;
+        self.nest()?;
+        let mut value = match self.peek_kind() {
+            TokenKind::Number(_) | TokenKind::Punct("-") => {
+                Expr::Number(self.step_number("a literal number")?, span)
+            }
+            TokenKind::Ident(word) if word == "some" => {
+                self.next();
+                self.expect_punct("(")?;
+                let inner = self.state_literal()?;
+                self.expect_punct(")")?;
+                Expr::Some(Box::new(inner), span)
+            }
+            TokenKind::Punct("[") => {
+                self.next();
+                let mut items = Vec::new();
+                while !self.at_punct("]") {
+                    items.push(self.state_literal()?);
+                    if !self.eat_punct(",") {
+                        break;
+                    }
+                }
+                self.expect_punct("]")?;
+                Expr::List(items, span)
+            }
+            TokenKind::Str(_) => self.primary()?,
+            TokenKind::Ident(word) if matches!(word.as_str(), "true" | "false" | "none") => {
+                self.primary()?
+            }
+            _ => {
+                return self.err(
+                    "syntax-expected-step",
+                    "expected a number, string, bool, none, some(literal) or list of literals",
+                )
+            }
+        };
+        self.depth -= 1;
+        self.record_expression(start, &mut value);
+        Ok(value)
+    }
+
     pub(super) fn expr(&mut self) -> R<Expr> {
         self.nest()?;
         let e = self.ternary();

@@ -800,3 +800,186 @@ fn seeded_retained_text_never_hides_an_edit() -> Result<()> {
     }
     Ok(())
 }
+
+fn shifted_wraps(hwnd: HWND) -> Result<()> {
+    use exact_windows_editor::tsf::SpanUnit::Line as Row;
+    let doc = Document::new(FIELD, 1, "a\nWWWWWWWWWWWWWWWW\r\nz").unwrap();
+    let store = Store::multiline(hwnd, doc);
+    let binding = Binding::focus(&store)?;
+    let line = Line::new()?;
+    let area = RECT {
+        right: 166,
+        ..RECTANGLE
+    };
+    let check = |first: usize, next: usize| -> Result<usize> {
+        let cut = store.span_step(first, Row, true)?;
+        assert!((first + 1..first + 16).contains(&cut));
+        let above = query(&binding, cut as i32 - 1)?.0;
+        let below = query(&binding, cut as i32)?.0;
+        assert_eq!(below.top - above.top, 22);
+        assert_eq!(store.span_step(cut, Row, false)?, first);
+        assert_eq!(store.span_step(cut + 1, Row, false)?, cut);
+        assert_eq!(store.span_step(cut, Row, true)?, next);
+        assert_eq!(store.span_step(next, Row, false)?, cut);
+        for (i, at) in [0, first, cut, next, next + 1].into_iter().enumerate() {
+            for (j, dest) in [0, first, cut, next, next + 1].into_iter().enumerate() {
+                let count = j as i32 - i as i32;
+                assert_eq!(store.span_lines(at, count, false)?, (dest, count));
+            }
+        }
+        assert_eq!(store.span_lines(cut + 1, -2, false)?, (first, -2));
+        assert_eq!(store.span_lines(cut - 1, 2, false)?, (next, 2));
+        assert_eq!(store.span_lines(cut, i32::MAX, true)?, (next, 1));
+        assert_eq!(store.span_lines(next, i32::MAX, true)?, (next, 0));
+        assert_eq!(store.span_lines(next + 1, i32::MIN, false)?, (0, -4));
+        Ok(cut)
+    };
+    line.paint(&store, area, 96)?;
+    let cut = check(2, 20)?;
+    store.insert("🦊")?;
+    assert_eq!(store.span_step(4, Row, true)?, 22);
+    assert_eq!(store.span_lines(0, i32::MAX, false)?, (23, 3));
+    assert!(store.span_lines(1, 1, false).is_err());
+    assert_eq!(line.draw(&store, area, 96, 0)?, 1);
+    assert_eq!(check(4, 22)?, cut + 2);
+    store.select_span(20..21)?;
+    store.insert("")?;
+    assert_eq!(line.draw(&store, area, 96, 0)?, 0);
+    assert_eq!(check(4, 21)?, cut + 2);
+    line.paint(&store, RECTANGLE, 96)?;
+    assert_eq!(store.span_step(4, Row, true)?, 21);
+    assert_eq!(store.span_step(21, Row, false)?, 4);
+    // A trailing separator can leave a zero-length DirectWrite row.
+    store.select_span(0..22)?;
+    store.insert("a\u{2028}b\u{2028}")?;
+    line.paint(&store, RECTANGLE, 96)?;
+    assert_eq!(store.span_lines(0, i32::MAX, false)?, (4, 2));
+    assert_eq!(store.span_lines(4, i32::MIN, false)?, (0, -2));
+    assert_eq!(store.span_lines(0, i32::MAX, true)?, (2, 1));
+    Ok(())
+}
+
+#[test]
+#[ignore = "compare range movement on an isolated Windows desktop"]
+fn seeded_line_ranges_follow_the_painted_wraps() -> Result<()> {
+    use exact_windows_editor::tsf::SpanUnit;
+
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    shifted_wraps(hwnd)?;
+    let source = "Latin עברית كتب ".repeat(4096);
+    let end = source.encode_utf16().count();
+    let store = Store::multiline(hwnd, Document::new(FIELD, 1, &source).unwrap());
+    let _binding = Binding::focus(&store)?;
+    let line = Line::new()?;
+    let narrow = RECT {
+        right: RECTANGLE.left + 144,
+        ..RECTANGLE
+    };
+    line.paint(&store, narrow, 96)?;
+    let walk = |kind| -> Result<_> {
+        let mut at = 0;
+        let mut count = 0;
+        while at < end {
+            let next = store.span_step(at, kind, true)?;
+            assert!(next > at && next <= end);
+            at = next;
+            count += 1;
+        }
+        for _ in 0..count {
+            at = store.span_step(at, kind, false)?;
+        }
+        assert_eq!(at, 0);
+        Ok(count)
+    };
+    let rows = walk(SpanUnit::Line)?;
+    assert!(rows > 512);
+    let mut times = Vec::new();
+    let mut batches = Vec::new();
+    let mut controls = Vec::new();
+    for _ in 0..5 {
+        let start = Instant::now();
+        assert_eq!(walk(SpanUnit::Line)?, rows);
+        times.push(start.elapsed());
+        let start = Instant::now();
+        let (last, forward) = store.span_lines(0, i32::MAX, false)?;
+        let (first, back) = store.span_lines(last, i32::MIN, false)?;
+        batches.push(start.elapsed());
+        assert_eq!((last, forward, first, back), (end, rows, 0, -rows));
+        let start = Instant::now();
+        for _ in 0..rows {
+            walk(SpanUnit::Paragraph)?;
+        }
+        controls.push(start.elapsed());
+    }
+    times.sort_unstable();
+    batches.sort_unstable();
+    controls.sort_unstable();
+    println!("{rows} rows both ways, line {times:?}, bulk {batches:?}, paragraph {controls:?}");
+    assert!(times[2] < controls[2] * 8);
+    assert!(batches[2] * 4 < times[2]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "compare long jumps across painted rows on a Windows desktop"]
+fn seeded_paragraph_ranges_cross_the_view() -> Result<()> {
+    use exact_windows_editor::tsf::SpanUnit;
+
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let prefix = "🦊\r\n\n".repeat(4096);
+    let first = prefix.encode_utf16().count();
+    let source = prefix + "WWWWWWWWWWWWWWWW\r\n" + &"b\n\n".repeat(4096);
+    let end = source.encode_utf16().count();
+    let mut doc = Document::new(FIELD, 1, &source).unwrap();
+    doc.select(first..first).unwrap();
+    let store = Store::multiline(hwnd, doc);
+    let _binding = Binding::focus(&store)?;
+    let jump = |rows: i32| -> Result<()> {
+        assert_eq!(store.span_lines(0, i32::MAX, false)?, (end, rows));
+        assert_eq!(store.span_lines(end, i32::MIN, false)?, (0, -rows));
+        Ok(())
+    };
+    jump(16385)?;
+    let line = Line::new()?;
+    line.paint(
+        &store,
+        RECT {
+            right: 166,
+            ..RECTANGLE
+        },
+        96,
+    )?;
+    let cut = store.span_step(first, SpanUnit::Line, true)?;
+    assert!((first + 1..first + 16).contains(&cut));
+    assert_eq!(store.span_lines(0, 8193, false)?, (cut, 8193));
+    assert_eq!(store.span_lines(end, -8193, false)?, (cut, -8193));
+    assert_eq!(store.span_lines(3, i32::MAX, true)?, (end - 1, 16385));
+    assert_eq!(store.span_lines(end - 1, 1, true)?, (end - 1, 0));
+    jump(16386)?;
+
+    let mut single = Vec::new();
+    let mut bulk = Vec::new();
+    for _ in 0..5 {
+        let start = Instant::now();
+        jump(16386)?;
+        bulk.push(start.elapsed());
+        let start = Instant::now();
+        let mut at = 0;
+        for _ in 0..16386 {
+            at = store.span_step(at, SpanUnit::Line, true)?;
+        }
+        assert_eq!(at, end);
+        single.push(start.elapsed());
+    }
+    single.sort_unstable();
+    bulk.sort_unstable();
+    println!("16385 paragraphs with one wrap, single forward {single:?}, bulk both ways {bulk:?}");
+    assert!(bulk[2] * 4 < single[2]);
+    Ok(())
+}

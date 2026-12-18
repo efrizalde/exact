@@ -284,8 +284,8 @@ impl CoreLayoutDriver {
         })
     }
 
-    pub(super) fn placed_box_offset(&self, slot: SlotId) -> LayoutPoint {
-        let mut pos = self.dom_offset(slot);
+    pub(super) fn placed_box_offset(&self, slot: SlotId, meta: &NodeMeta) -> LayoutPoint {
+        let mut pos = self.dom_offset(meta);
         if let Some(e) = self
             .observations
             .as_ref()
@@ -308,7 +308,7 @@ impl CoreLayoutDriver {
             if id != slot && matches!(meta.interior.as_deref(), Some(LayoutInterior::Scroll(_))) {
                 return None;
             }
-            let offset = self.placed_box_offset(id);
+            let offset = self.placed_box_offset(id, meta);
             x += i64::from(offset.x.raw());
             y += i64::from(offset.y.raw());
             if let Some(owner) = observations.owners.get(&id) {
@@ -551,8 +551,7 @@ impl CoreLayoutDriver {
                         FlexDirection::Column | FlexDirection::ColumnReverse
                     ));
                     result.main = Some(main);
-                    result.stretch =
-                        exact_layout_flex::cross_alignment(parent, tree.style(key), 1 - main).1;
+                    result.stretch = tree.style(key).cross_alignment(parent, 1 - main).1;
                 }
             }
         }

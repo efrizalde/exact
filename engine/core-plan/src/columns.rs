@@ -5,7 +5,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use crate::{binding_name, catalog, panels, support, support::Lower, Admission};
+use crate::{catalog, panels, support, support::Lower, Admission};
 use exact_core::scene_delta::columns::{link, Kind, Link, Value};
 use exact_plan::{BindingKind, BindingsRow, Plan};
 
@@ -288,10 +288,10 @@ pub(crate) fn column(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> O
 /// A binding's lowering: its row in the admission table, else its column.
 #[inline(always)]
 pub(crate) fn rule_of(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> Option<Lower> {
-    let key = binding_name(b);
-    support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))
-        .or_else(|| column(b, columns))
+    support::binding(b.kind, b.id).or_else(|| match b.kind {
+        BindingKind::Style => crate::terminal_style(&crate::binding_name(b)),
+        BindingKind::Prop => column(b, columns),
+    })
 }
 
 fn admit(p: &Plan, a: &mut Admission) {

@@ -113,6 +113,9 @@ pub trait Resolved {
     fn test_value(&self, _path: &str) -> Result<api::TestValue, String> {
         Err("the engine cannot read authored test values".into())
     }
+    fn test_matches(&self, _path: &str, _comparison: &api::TestComparison) -> Result<(), String> {
+        Err("the engine cannot compare authored test values".into())
+    }
     fn test_failure(&self, _work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
         Err("the engine cannot read authored test failures".into())
     }
@@ -291,6 +294,9 @@ impl Resolved for CoreEngine {
     }
     fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
         test_value::read(self, path)
+    }
+    fn test_matches(&self, path: &str, comparison: &api::TestComparison) -> Result<(), String> {
+        test_value::compare(self, path, comparison)
     }
     fn test_failure(&self, work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
         Ok(test_value::failure(self, work))

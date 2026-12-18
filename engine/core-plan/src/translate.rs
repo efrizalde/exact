@@ -277,13 +277,10 @@ pub fn linked_declaration(
     if b.kind != exact_plan::BindingKind::Style {
         return None;
     }
-    let key = binding_name(b);
-    let rule @ Lower::Style(_) =
-        crate::support::lookup(&key).or_else(|| crate::terminal_style(&key))?
-    else {
+    let rule @ Lower::Style(_) = crate::rule_of(b, None)? else {
         return None;
     };
-    let v = code::Scan::default().literal(p.code(b.expr)).ok()?;
+    let v = code::Scan::scalar(p.code(b.expr))?;
     match binding::<{ crate::STYLED }>(p, b, rule, v, links)? {
         Binding::Linked(_, v) => Some(crate::Declaration::Set(v)),
         Binding::Clear(_) => Some(crate::Declaration::Clear),
@@ -320,7 +317,7 @@ fn measures_text(b: &exact_plan::BindingsRow) -> bool {
     use StylePropId as P;
     b.kind == exact_plan::BindingKind::Style
         && matches!(
-            crate::support::lookup(&binding_name(b)).and_then(|rule| rule.style()),
+            crate::support::binding(b.kind, b.id).and_then(|rule| rule.style()),
             Some(
                 P::LETTER_SPACING
                     | P::LINE_CLAMP
@@ -451,8 +448,8 @@ pub(super) fn scene<const SELECT: u32>(
             progress
         } else if let Some(control) = crate::sites::form_control(p, &n) {
             control
-        } else if let Some(part) = crate::sites::table_part(p, &n) {
-            part
+        } else if let Some(view) = crate::sites::view_kind(p, &n) {
+            view
         } else {
             match kind {
                 LayoutKind::Text
@@ -464,8 +461,6 @@ pub(super) fn scene<const SELECT: u32>(
                 LayoutKind::Text if text.is_none() => LayoutKind::AbsentText,
                 _ if crate::sites::button(p, &n) => LayoutKind::Button,
                 _ if crate::sites::button_box(p, &n) => LayoutKind::ButtonBox,
-                _ if crate::sites::dialog_block(p, &n) => LayoutKind::Dialog,
-                _ if crate::sites::popover_block(p, &n) => LayoutKind::Popover,
                 _ => kind,
             }
         };

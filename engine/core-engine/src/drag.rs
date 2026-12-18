@@ -1,8 +1,12 @@
 //! In-process link transfers (LLP 1263.003 and LLP 1231.000 D21).
+pub use super::transfer::LiftStyle;
 use super::{transfer, CoreEngine};
 use exact_core::SlotId;
+pub use exact_core_plan::native_tables::LiftBackground;
+use exact_engine_api::Engine;
 use exact_plan::EventKind;
 use exact_scene::Target;
+use exact_schema::PropId;
 
 // The desktop session number is window-local. Its first value can
 // repeat in another window or after reloading the project.
@@ -104,10 +108,24 @@ impl DropReceiver {
     }
 }
 
+/// The exact internal link shown during a hover.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SpringLink {
+    mount: Mount,
+    path: String,
+}
+
+impl SpringLink {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
 /// A drag can deliver at most once. Ending it consumes the worker's handle.
 pub struct LocalDrag {
     source: DragSource,
     released: bool,
+    destination: Option<u64>,
     previews: Vec<(Mount, [f64; 4])>,
 }
 
@@ -123,6 +141,103 @@ impl CoreEngine {
             generation,
             slot,
         })
+    }
+
+    pub fn spring_link(&self, node: u32) -> Option<SpringLink> {
+        let mount = self.drag_mount(node)?;
+        let session = self.session.as_ref()?;
+        let reader = session.reader();
+        let props = &reader.get(mount.slot)?.properties;
+        if props.flag(PropId::Springload as u16) != Some(true)
+            || session.handler(mount.slot, EventKind::Press).is_some()
+            || session.core().computed_style(mount.slot)?.interactive() == Some(false)
+            || props.carried().is_some_and(|fields| {
+                fields.get(PropId::Popovertarget as u16).is_some()
+                    || fields.get(PropId::Popover as u16).is_some()
+            })
+        {
+            return None;
+        }
+        let path = props
+            .owned(exact_core::scene_delta::StringProperty::Href)
+            .ok()??;
+        (path.starts_with('/') && !path.starts_with("//")).then_some(SpringLink { mount, path })
+    }
+
+    fn drag_visit(&self) -> Option<(u64, String)> {
+        let (routes, value) = self.session.as_ref()?.route()?;
+        let router = routes.router(value)?;
+        Some((exact_route::top(&router)?.id, router.tab))
+    }
+
+    fn active_drag(&self, drag: &LocalDrag) -> bool {
+        let source = &drag.source.mount;
+        !drag.released
+            && match drag.destination {
+                Some(visit) => {
+                    self.drag_owner.as_ref() == Some(&source.session)
+                        && self.session.as_ref().and_then(|session| {
+                            let (routes, value) = session.route()?;
+                            routes.top_visit(value)
+                        }) == Some(visit)
+                }
+                None => self.drag_mount(source.node).as_ref() == Some(source),
+            }
+    }
+
+    /// Only this opening can carry the original drag into another visit.
+    /// A public drag may navigate without gaining a local item.
+    pub fn open_spring(
+        &mut self,
+        link: &SpringLink,
+        mut local: Option<&mut LocalDrag>,
+        claim: impl FnOnce() -> bool,
+    ) -> Result<Option<u64>, String> {
+        let Some((previous, tab)) = self.drag_visit() else {
+            return Ok(None);
+        };
+        if self.spring_link(link.mount.node).as_ref() != Some(link) {
+            return Ok(None);
+        }
+        let Ok(expected) = exact_core_route::canonical_url(&self.plan, Some(&link.path)) else {
+            return Ok(None);
+        };
+        if let Some(drag) = local.as_deref_mut() {
+            if !self.active_drag(drag) {
+                return Ok(None);
+            }
+            self.preview_drag(drag, &[])?;
+            if !self.active_drag(drag)
+                || self.spring_link(link.mount.node).as_ref() != Some(link)
+                || self.drag_visit().is_none_or(|(id, _)| id != previous)
+            {
+                return Ok(None);
+            }
+        }
+        if !claim() || self.open(&link.path).is_err() {
+            return Ok(None);
+        }
+        let Some((visit, current)) = self.drag_visit() else {
+            return Ok(None);
+        };
+        if previous == visit || current != tab || self.url != expected {
+            return Ok(None);
+        }
+        if let Some(drag) = local {
+            if self.drag_owner.as_ref() != Some(&drag.source.mount.session) {
+                return Ok(None);
+            }
+            drag.destination = Some(visit);
+        }
+        Ok(Some(visit))
+    }
+
+    /// Read the current appearance without rebuilding the offered data.
+    /// An appearance change alone does not publish a scene revision.
+    pub fn lift_style(&self, node: u32) -> Option<LiftStyle> {
+        let mount = self.drag_mount(node)?;
+        let reader = self.session.as_ref()?.reader();
+        transfer::lift(&reader.get(mount.slot)?.properties)
     }
 
     pub fn drag_source(&self, node: u32) -> Option<DragSource> {
@@ -185,6 +300,7 @@ impl CoreEngine {
         Ok(Some(LocalDrag {
             source: source.clone(),
             released: false,
+            destination: None,
             previews: Vec::new(),
         }))
     }
@@ -207,14 +323,13 @@ impl CoreEngine {
         point: [f64; 4],
         claim: impl FnOnce() -> bool,
     ) -> Result<bool, String> {
-        if std::mem::replace(&mut drag.released, true) || !receiver.accepts(&drag.source) {
+        let active = self.active_drag(drag);
+        drag.released = true;
+        if !active || !receiver.accepts(&drag.source) {
             return Ok(false);
         }
-        let source = &drag.source.mount;
         let mount = &receiver.mount;
-        if self.drag_mount(source.node).as_ref() != Some(source)
-            || self.drag_mount(mount.node).as_ref() != Some(mount)
-        {
+        if self.drag_mount(mount.node).as_ref() != Some(mount) {
             return Ok(false);
         }
         let Some(session) = self.session.as_ref() else {
@@ -284,8 +399,7 @@ impl CoreEngine {
         path: &[(DropReceiver, [f64; 4])],
     ) -> Result<(), String> {
         let source = &drag.source;
-        let eligible = !drag.released
-            && self.drag_mount(source.mount.node).as_ref() == Some(&source.mount)
+        let eligible = self.active_drag(drag)
             && path
                 .iter()
                 .find(|(r, _)| r.declared())

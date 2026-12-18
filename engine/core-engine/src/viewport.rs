@@ -76,6 +76,7 @@ pub(super) fn to_core_env(sample: &ViewportSample) -> exact_core::layout_seam::L
         keyboard_gap: 0.,
         window_content: None,
         screen: None,
+        titlebar_area: None,
     }
 }
 
@@ -424,6 +425,15 @@ where
             Some(at) => Some(at.ms()),
             None => self.read_live_now(),
         };
+        let width_changed = ROUTES
+            && (routing::width_class(next) != routing::width_class(self.window.viewport)
+                || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
+        // An inspector uses the column rectangle even within one width class.
+        #[cfg(exact_host_appkit)]
+        let width_changed = width_changed
+            || (ROUTES
+                && next.width != self.window.viewport.width
+                && self.inspector_column().is_some());
         if let Some(session) = &mut self.session {
             #[cfg(not(exact_core_no_std))]
             if let Some(now) = live_now {
@@ -471,9 +481,6 @@ where
             }
             published = epoch != session.reader().epoch()
                 || (insets.is_some() && session.reads_safe_geometry());
-            let width_changed = ROUTES
-                && (routing::width_class(next) != routing::width_class(self.window.viewport)
-                    || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
             if width_changed {
                 routing::reproject::<DATA, ROUTES, SELECT>(
                     &self.plan,
@@ -817,9 +824,7 @@ where
         &self,
     ) -> Vec<(u32, exact_engine_api::NavigationClearance)> {
         let snapshot = self.view.scene.snapshot();
-        if snapshot.rows::<exact_scene::ViewportFit>().is_empty() {
-            return Vec::new();
-        }
+        // A named scroll also needs its local clearance with the default window fit.
         snapshot
             .rows::<exact_scene::Chrome>()
             .values()
@@ -836,26 +841,18 @@ where
             .collect()
     }
 
-    /// Whether the plan declares `viewport-fit="cover"`.
+    /// The document root owns the window fit, even when a nested route declares its own.
     #[cfg(exact_native)]
     pub fn viewport_cover(&self) -> bool {
-        if self.view.scene.snapshot().header.revision > 0 {
-            let snapshot = self.view.scene.snapshot();
-            let fits = snapshot.rows::<exact_scene::ViewportFit>();
-            if fits.len() <= 1 {
-                return fits.values().next().is_some_and(|(row, _)| row.cover != 0);
-            }
-            for node in snapshot.all_reading_order() {
-                if let Some((row, _)) = snapshot.row::<exact_scene::ViewportFit>(node) {
-                    return row.cover != 0;
-                }
-            }
-            return false;
+        let snapshot = self.view.scene.snapshot();
+        if snapshot.header.revision == 0 {
+            return exact_core_plan::native_tables::opening_viewport_cover(&self.plan);
         }
-        self.plan
-            .bindings
-            .iter()
-            .any(|b| exact_core_plan::native_tables::literal_viewport_cover(&self.plan, &b))
+        snapshot
+            .roots()
+            .first()
+            .and_then(|&root| snapshot.row::<exact_scene::ViewportFit>(root))
+            .is_some_and(|(row, _)| row.cover != 0)
     }
 
     /// Monotonic layout pass stamp for host diagnostics.

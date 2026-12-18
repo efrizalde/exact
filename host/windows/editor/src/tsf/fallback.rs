@@ -1,4 +1,4 @@
-use exact_text_tables::{script, Script};
+use exact_text_tables::{bidi_class, script, BidiClass, Script};
 use std::{
     collections::HashMap,
     sync::{
@@ -16,9 +16,15 @@ struct Options {
     direction: DWRITE_READING_DIRECTION,
     collection: Option<IDWriteFontCollection>,
     family: Option<Box<[u16]>>,
-    weight: DWRITE_FONT_WEIGHT,
-    style: DWRITE_FONT_STYLE,
     stretch: DWRITE_FONT_STRETCH,
+}
+
+// A Markdown span can change either value before the next font lookup.
+#[derive(Eq, Hash, PartialEq)]
+struct Lookup {
+    text: Box<[u16]>,
+    weight: i32,
+    style: i32,
 }
 
 #[derive(Clone)]
@@ -34,9 +40,10 @@ struct Table {
     reuse: bool,
     dense: bool,
     options: OnceLock<Options>,
-    by_text: Mutex<HashMap<Box<[u16]>, Mapping>>,
+    by_text: Mutex<HashMap<Lookup, Mapping>>,
 }
 
+const MIN_LOCAL_LOOKUP: usize = 512;
 pub(super) const DENSE_PARAGRAPH: usize = 1024;
 
 pub(super) fn bmp_picture(c: u16) -> bool {
@@ -52,12 +59,20 @@ fn ascii_letter(c: u16) -> bool {
     matches!(c, 0x41..=0x5a | 0x61..=0x7a)
 }
 
-// Frequent font changes can stall input even when every label is different.
-// Count switches during the density scan without changing which searches shorten.
+// Nko and Mandaic can stall input even in a single run. Count their
+// units independently of font changes and eligibility for shorter searches.
 pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> bool {
+    const SCRIPT_THRESHOLD: usize = 256;
+    let nko_or_mandaic = |c: u16| matches!(c, 0x07c0..=0x07ff | 0x0840..=0x085f);
+    if units < DENSE_PARAGRAPH {
+        return units >= SCRIPT_THRESHOLD
+            && text.filter(|&c| nko_or_mandaic(c)).count() >= SCRIPT_THRESHOLD;
+    }
     let mut after_ascii = false;
     let mut switches = 0;
+    let mut script_units = 0;
     let counted = text.inspect(|&c| {
+        script_units += usize::from(nko_or_mandaic(c));
         if ascii_letter(c) || matches!(c, 0x30..=0x39) {
             after_ascii = true;
         } else if after_ascii && han_or_hangul(c) {
@@ -65,11 +80,11 @@ pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> boo
             after_ascii = false;
         }
     });
-    dense_fallback(units, counted) || (units >= DENSE_PARAGRAPH && switches * 32 >= units)
+    dense_fallback(units, counted) || switches * 32 >= units || script_units >= SCRIPT_THRESHOLD
 }
 
 fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
-    if units < DENSE_PARAGRAPH {
+    if units < MIN_LOCAL_LOOKUP {
         return false;
     }
     // Count both units of U+1F000..=U+1FBFF at the leading surrogate.
@@ -80,16 +95,15 @@ fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
         match c {
             0xd83c..=0xd83e => pictures += 2,
             0xfe0f => pictures += 1,
-            c if han(c) => ideographs += 1,
-            c if syllable_or_punctuation(c) => others += 1,
+            c if units >= DENSE_PARAGRAPH && han(c) => ideographs += 1,
+            c if han(c) || syllable_or_punctuation(c) => others += 1,
             c if bmp_picture(c) => pictures += 1,
             _ => (),
         }
     }
-    let score = pictures + ideographs;
-    // Count at most one syllable or punctuation mark per picture unit so
-    // typing beside alternating text and emoji keeps layout off the UI thread.
-    (score + others.min(pictures)) * 3 >= units * 2
+    // Below the worker threshold, count Han only alongside pictures.
+    // Count at most one other qualifying unit per picture unit.
+    (pictures + ideographs + others.min(pictures)) * 3 >= units * 2
 }
 
 impl Table {
@@ -195,7 +209,7 @@ unsafe fn request(
     weight: DWRITE_FONT_WEIGHT,
     style: DWRITE_FONT_STYLE,
     stretch: DWRITE_FONT_STRETCH,
-) -> Option<(Box<[u16]>, Options)> {
+) -> Option<(Lookup, Options)> {
     if !(1..=16).contains(&count) {
         return None;
     }
@@ -230,15 +244,17 @@ unsafe fn request(
         return None;
     }
     Some((
-        text,
+        Lookup {
+            text,
+            weight: weight.0,
+            style: style.0,
+        },
         Options {
             locale,
             numbers,
             direction: source.GetParagraphReadingDirection(),
             collection: collection.cloned(),
             family,
-            weight,
-            style,
             stretch,
         },
     ))
@@ -299,19 +315,19 @@ impl IDWriteFontFallback_Impl for Local_Impl {
                 .as_ref()
                 .filter(|t| t.reuse && start == 0)
                 .and_then(|table| {
-                    let (text, options) =
+                    let (lookup, options) =
                         request(source, count, collection, *family, weight, style, stretch)?;
                     if table.options.get_or_init(|| options.clone()) != &options {
                         return None;
                     }
-                    Some(text)
+                    Some(lookup)
                 });
-            if let (Some(table), Some(text)) = (&table, &key) {
+            if let (Some(table), Some(key)) = (&table, &key) {
                 let hit = table
                     .by_text
                     .try_lock()
                     .ok()
-                    .and_then(|t| t.get(text).cloned());
+                    .and_then(|t| t.get(key).cloned());
                 if let Some(hit) = hit {
                     *length = hit.length;
                     *scale = hit.scale;
@@ -348,10 +364,10 @@ impl IDWriteFontFallback_Impl for Local_Impl {
                 Some(reply) => reply,
                 None => map(count)?,
             };
-            if let (Some(table), Some(text)) = (table, key) {
+            if let (Some(table), Some(key)) = (table, key) {
                 if let Ok(mut entries) = table.by_text.try_lock() {
                     if entries.len() < 1024 {
-                        entries.insert(text, reply.clone());
+                        entries.insert(key, reply.clone());
                     }
                 }
             }
@@ -408,7 +424,7 @@ fn han_or_hangul(c: u16) -> bool {
 fn label_unit(c: u16) -> bool {
     han_or_hangul(c)
         || matches!(c, 0x0900..=0x0eff | 0x1000..=0x109f | 0xff66..=0xffdc)
-        || (c >= 0x1200
+        || (c >= 0x0700
             && char::from_u32(u32::from(c)).is_some_and(|ch| {
                 matches!(
                     script(ch),
@@ -418,6 +434,11 @@ fn label_unit(c: u16) -> bool {
                         | Script::Cherokee
                         | Script::Ethiopic
                         | Script::Han
+                        | Script::Mandaic
+                        | Script::Nko
+                        | Script::Samaritan
+                        | Script::Syriac
+                        | Script::Thaana
                         | Script::Vai
                         | Script::Yi
                 )
@@ -425,7 +446,7 @@ fn label_unit(c: u16) -> bool {
 }
 
 fn frequent(text: &[u16]) -> bool {
-    if text.len() < 512 {
+    if text.len() < MIN_LOCAL_LOOKUP {
         return false;
     }
     // Transitions into and out of kana or Khmer often produce many
@@ -468,13 +489,17 @@ fn recurring_labels(text: &[u16], sample: Sample) -> bool {
         Sample::Pairs => |c| matches!(c, 0x0590..=0x06ff),
     };
     let paired = matches!(sample, Sample::Pairs);
-    let separates = |c| {
+    let separates = |run: &[u16]| {
         if paired {
-            ascii_letter(c)
-        } else {
+            return run.len() <= 16
+                && char::decode_utf16(run.iter().copied()).any(|c| {
+                    c.is_ok_and(|ch| ch.is_alphabetic() && bidi_class(ch) == BidiClass::L)
+                });
+        }
+        run.iter().any(|&c| {
             matches!(c, 0x09 | 0x200b | 0x2028 | 0x2029)
                 || char::from_u32(u32::from(c)).is_some_and(char::is_alphabetic)
-        }
+        })
     };
     let mut saved = [(&[][..], &[][..]); 16];
     let mut next = 0;
@@ -482,9 +507,9 @@ fn recurring_labels(text: &[u16], sample: Sample) -> bool {
     let mut preceding = None;
     for run in text.chunk_by(|a, b| label(*a) == label(*b)) {
         if !label(run[0]) {
-            preceding = run.iter().copied().any(separates).then_some(run);
+            preceding = separates(run).then_some(run);
         } else if let Some(prefix) = preceding {
-            if run.len() > 16 || (paired && prefix.len() > 16) {
+            if run.len() > 16 {
                 continue;
             }
             if matches!(sample, Sample::Supplementary)

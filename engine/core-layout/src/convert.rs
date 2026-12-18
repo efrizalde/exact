@@ -201,37 +201,21 @@ impl CoreLayoutDriver {
             },
             _ => LeafSizing::Intrinsic,
         };
-        let mut flex_item_keywords = FlexItemKeywords::default();
-        let intrinsic_kw = |v: StyleValue| match v {
-            StyleValue::Keyword(0) => Some(IntrinsicSizeKeyword::MinContent),
-            StyleValue::Keyword(1) => Some(IntrinsicSizeKeyword::MaxContent),
-            StyleValue::Keyword(2) => Some(IntrinsicSizeKeyword::FitContent),
-            _ => None,
+        // A block or grid parent also reads preferred sizes. Only the basis
+        // belongs to the flex item and requires a flex parent.
+        let mut preferred = |value| match value {
+            StyleValue::Keyword(k) => Ok(LengthValue::Keyword(pick(&INTRINSIC, k)?.0)),
+            _ => self.box_length(value, false, LengthValue::Auto),
         };
-        let width_kw = intrinsic_kw(style.width);
-        let height_kw = intrinsic_kw(style.height);
-        let basis_kw = intrinsic_kw(style.flex_basis);
-        if width_kw.is_some() {
-            flex_item_keywords.set_preferred(0, width_kw);
-        }
-        if height_kw.is_some() {
-            flex_item_keywords.set_preferred(1, height_kw);
-        }
-        if basis_kw.is_some() {
-            flex_item_keywords.set_basis(basis_kw);
-        }
-        let mut size = [
-            if width_kw.is_some() {
+        let mut size = [preferred(style.width)?, preferred(style.height)?];
+        let mut flex_item_keywords = FlexItemKeywords::default();
+        let flex_basis = match style.flex_basis {
+            StyleValue::Keyword(k) => {
+                flex_item_keywords.set_basis(Some(pick(&INTRINSIC, k)?.1));
                 LengthValue::Auto
-            } else {
-                self.box_length(style.width, false, LengthValue::Auto)?
-            },
-            if height_kw.is_some() {
-                LengthValue::Auto
-            } else {
-                self.box_length(style.height, false, LengthValue::Auto)?
-            },
-        ];
+            }
+            value => self.box_length(value, false, LengthValue::Auto)?,
+        };
         if kind == LayoutKind::Canvas {
             let auto_w = matches!(size[0], LengthValue::Auto);
             let auto_h = matches!(size[1], LengthValue::Auto);
@@ -294,11 +278,7 @@ impl CoreLayoutDriver {
             },
             flex_grow: style.grow(),
             flex_shrink: style.shrink(),
-            flex_basis: if basis_kw.is_some() {
-                LengthValue::Auto
-            } else {
-                self.box_length(style.flex_basis, false, LengthValue::Auto)?
-            },
+            flex_basis,
             flex_item_keywords,
             gap: [
                 self.box_length(style.gap[1], false, LengthValue::Px(0.))?,
@@ -412,6 +392,12 @@ fn pick<T: Copy>(table: &[T], index: u16) -> Result<T, CoreFault> {
         .copied()
         .ok_or(CoreFault::MalformedStyle)
 }
+
+const INTRINSIC: [(SizeKeyword, IntrinsicSizeKeyword); 3] = [
+    (SizeKeyword::MinContent, IntrinsicSizeKeyword::MinContent),
+    (SizeKeyword::MaxContent, IntrinsicSizeKeyword::MaxContent),
+    (SizeKeyword::FitContent, IntrinsicSizeKeyword::FitContent),
+];
 
 const SELF_ALIGNMENT: [AlignSelf; 9] = [
     AlignSelf::Auto,

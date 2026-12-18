@@ -282,6 +282,48 @@ fn a_dialog_only_extends_the_scroll_view_when_mounted_inline() {
 }
 
 #[test]
+fn inferred_scroll_extent_stops_at_clipped_content() {
+    use exact_scene::{flag, ClipRect, Item, Kind, Node, Producer, Tables};
+
+    let mut tables = Tables {
+        roots: vec![1],
+        ..Default::default()
+    };
+    let item = |node, flags, x, y, width, height, children| Item {
+        node: Node {
+            node,
+            generation: 1,
+            kind: Kind::Box as u32,
+            flags,
+            x,
+            y,
+            width,
+            height,
+            ..Default::default()
+        },
+        children,
+    };
+    tables.items = vec![
+        item(1, flag::SCROLLS, 0., 0., 302.5, 100., vec![2, 4]),
+        item(2, 0, 0., 10., 302.5, 140., vec![3]),
+        item(3, 0, 0.17, -50., 302.5, 300., vec![]),
+        item(4, 0, -15., 160., 30., 20., vec![]),
+    ];
+    let extent = |scene| {
+        let revision = Producer::new(1, 1).unwrap().walked(scene).unwrap().unwrap();
+        measure_scroll_extent(&revision)
+    };
+    let (width, height) = extent(tables.clone());
+    assert!((width - 317.67).abs() < 0.001);
+    assert_eq!(height, 300.);
+    tables
+        .sides
+        .clips
+        .insert(2, (ClipRect::new(2, 0., 0., 302.5, 140.), String::new()));
+    assert_eq!(extent(tables), (317.5, 180.));
+}
+
+#[test]
 fn scroll_extent_accounts_for_negative_and_rtl_origins() {
     use exact_scene::{flag, Item, Kind, Node, Producer, Tables};
     let build = |rtl: bool, children: Vec<Node>| {

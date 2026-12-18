@@ -79,6 +79,10 @@ fn snapshots_refuse_wrong_order_session_and_generation() {
         Snapshot { header, ..Snapshot::default() }.apply(r).is_ok()
     };
     let change = Revision { header, ..Revision::default() };
+    for schema in [223, 224, 227, 228, 229, 230, 231, 232] {
+        let old = Revision { header: Header { schema, ..header }, ..Revision::default() };
+        assert!(!follows(&old, (4, 2, 7)), "accepted obsolete native schema {schema}");
+    }
     assert!(follows(&change, (4, 2, 7)), "a change need not be its base plus one");
     assert!(!follows(&change, (5, 2, 7)));
     assert!(!follows(&change, (4, 1, 7)));
@@ -361,6 +365,28 @@ fn projected_change(producer: &mut Producer, base: &mut Box<Tables>, value: &str
         )
         .unwrap()
         .unwrap()
+}
+
+#[test]
+fn an_unchanged_overlay_keeps_the_displayed_base_when_the_projection_changes() {
+    use alloc::borrow::Cow;
+    let mut producer = Producer::new(1, 1).unwrap();
+    let shown = text("shown");
+    let edited = text("edited");
+    let mut consumer = Snapshot::default();
+    let first = producer.walk_projection(None, Cow::Borrowed(&shown)).unwrap().unwrap();
+    consumer.apply(&first).unwrap();
+    producer.acknowledge(&ack(1)).unwrap();
+    assert!(producer.acknowledged_tables().is_none());
+
+    // Composition hides the edit. The caller now holds the edited projection.
+    assert!(producer.walk_projection(Some(&shown), Cow::Owned(shown.clone())).unwrap().is_none());
+    let change = producer.walk_projection(Some(&edited), Cow::Borrowed(&edited)).unwrap().unwrap();
+    assert_eq!(change.header.base, 1);
+    consumer.apply(&change).unwrap();
+    assert_eq!(consumer.tables(), edited);
+    producer.acknowledge(&ack(2)).unwrap();
+    assert!(producer.acknowledged_tables().is_none());
 }
 
 #[test]
@@ -712,8 +738,10 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert_eq!(pos("ScrollPolicy"), 65);
     assert_eq!(pos("ViewMargins"), 66);
     assert_eq!(pos("ControllerMargins"), 67);
-    assert_eq!(pos("ParagraphLinks"), 68);
-    assert_eq!(pos("ColourRoles"), 69);
+    assert_eq!(pos("ScrollPosition"), 68);
+    assert_eq!(pos("MarkdownRuns"), 69);
+    assert_eq!(pos("ParagraphLinks"), 70);
+    assert_eq!(pos("ColourRoles"), 71);
     assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
 
     // The runtime catalogue includes the selected tables. The vectors header always

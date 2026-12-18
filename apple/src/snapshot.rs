@@ -307,7 +307,10 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent(
                 min_y = min_y.min(y);
                 max_y = max_y.max(y + h);
             }
-            if item.node.flags & exact_scene::flag::SCROLLS == 0 && !item.children.is_empty() {
+            if !item.children.is_empty()
+                && item.node.flags & exact_scene::flag::SCROLLS == 0
+                && scene.row::<exact_scene::ClipRect>(id).is_none()
+            {
                 let (ix0, iy0, ix1, iy1) = walk(scene, &item.children, x, y);
                 min_x = min_x.min(ix0);
                 min_y = min_y.min(iy0);
@@ -515,66 +518,50 @@ pub unsafe extern "C" fn exact_snapshot_node_table_mask(raw: *const c_void, node
 pub unsafe extern "C" fn exact_snapshot_side_text(
     raw: *const c_void,
     table: u32,
-    key: u64,
+    node: u64,
     count: *mut usize,
 ) -> *const u8 {
-    fn value<R: Side + 'static>(scene: &Snapshot, node: u32) -> Option<&str> {
-        scene.row::<R>(node).map(|(_, s)| s.as_str())
+    fn read<'a, R: Side + 'a>(scene: &'a Snapshot, node: u64) -> Option<&'a str> {
+        scene.row::<R>(node as u32).map(|(_, text)| text.as_str())
     }
     let scene = &(*raw.cast::<Held>()).scene;
-    let node = key as u32;
     let text = match Table::of(table) {
         #[cfg(exact_vectors)]
-        Some(Table::VectorPaint) => value::<exact_scene::VectorPaint>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::DragOffer) => value::<exact_scene::DragOffer>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::DropTarget) => value::<exact_scene::DropTarget>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::Entry) => scene
-            .rows::<exact_scene::Entry>()
-            .get(&key)
-            .map(|(_, s)| s.as_str()),
-        #[cfg(exact_native)]
-        Some(Table::Href) => value::<exact_scene::Href>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::ParagraphLinks) => value::<exact_scene::ParagraphLinks>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::Gesture) => value::<exact_scene::Gesture>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::Reorder) => value::<exact_scene::Reorder>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::Chrome) => value::<exact_scene::Chrome>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::ChromeItem) => value::<exact_scene::ChromeItem>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::PointerTarget) => value::<exact_scene::PointerTarget>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::AdvisoryTitle) => value::<exact_scene::AdvisoryTitle>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::MenuCommand) => value::<exact_scene::MenuCommand>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::Dialog) => value::<exact_scene::Dialog>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::FieldHints) => value::<exact_scene::FieldHints>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::WebViewSource) => value::<exact_scene::WebViewSource>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::VideoMedia) => value::<exact_scene::VideoMedia>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::NativeViewData) => value::<exact_scene::NativeViewData>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::TabBarItem) => value::<exact_scene::TabBarItem>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::BoxShadow) => value::<exact_scene::BoxShadow>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::KeyframeAnim) => value::<exact_scene::KeyframeAnim>(scene, node),
-        #[cfg(exact_native)]
-        Some(Table::Shortcut) => value::<exact_scene::Shortcut>(scene, node),
+        Some(Table::VectorPaint) => read::<exact_scene::VectorPaint>(scene, node),
         #[cfg(exact_canvas_images)]
-        Some(Table::ImageSource) => value::<exact_scene::ImageSource>(scene, node),
+        Some(Table::ImageSource) => read::<exact_scene::ImageSource>(scene, node),
         #[cfg(exact_tier2_text)]
-        Some(Table::GlyphLines) => value::<exact_scene::GlyphLines>(scene, node),
+        Some(Table::GlyphLines) => read::<exact_scene::GlyphLines>(scene, node),
+        #[cfg(exact_native)]
+        Some(table) => match table {
+            #[cfg(exact_host_appkit)]
+            Table::MarkdownRuns => read::<exact_scene::MarkdownRuns>(scene, node),
+            Table::DragOffer => read::<exact_scene::DragOffer>(scene, node),
+            Table::DropTarget => read::<exact_scene::DropTarget>(scene, node),
+            Table::Entry => scene
+                .rows::<exact_scene::Entry>()
+                .get(&node)
+                .map(|(_, s)| s.as_str()),
+            Table::Href => read::<exact_scene::Href>(scene, node),
+            Table::ParagraphLinks => read::<exact_scene::ParagraphLinks>(scene, node),
+            Table::Gesture => read::<exact_scene::Gesture>(scene, node),
+            Table::Reorder => read::<exact_scene::Reorder>(scene, node),
+            Table::Chrome => read::<exact_scene::Chrome>(scene, node),
+            Table::ChromeItem => read::<exact_scene::ChromeItem>(scene, node),
+            Table::PointerTarget => read::<exact_scene::PointerTarget>(scene, node),
+            Table::AdvisoryTitle => read::<exact_scene::AdvisoryTitle>(scene, node),
+            Table::MenuCommand => read::<exact_scene::MenuCommand>(scene, node),
+            Table::Dialog => read::<exact_scene::Dialog>(scene, node),
+            Table::FieldHints => read::<exact_scene::FieldHints>(scene, node),
+            Table::WebViewSource => read::<exact_scene::WebViewSource>(scene, node),
+            Table::VideoMedia => read::<exact_scene::VideoMedia>(scene, node),
+            Table::NativeViewData => read::<exact_scene::NativeViewData>(scene, node),
+            Table::TabBarItem => read::<exact_scene::TabBarItem>(scene, node),
+            Table::BoxShadow => read::<exact_scene::BoxShadow>(scene, node),
+            Table::KeyframeAnim => read::<exact_scene::KeyframeAnim>(scene, node),
+            Table::Shortcut => read::<exact_scene::Shortcut>(scene, node),
+            _ => None,
+        },
         _ => None,
     }
     .unwrap_or("");

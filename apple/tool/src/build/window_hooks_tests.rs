@@ -1,5 +1,143 @@
 use super::*;
 
+#[test]
+fn select_chrome_extras_links_readouts_only_for_status_or_reloadable_chrome_plans() {
+    use super::super::SwiftHooks;
+
+    let plain_src = r#"
+routes nav:
+  home "/"
+component App:
+  view:
+    main width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationBar="auto":
+            header:
+              h1 "Home"
+            text "Body"
+"#;
+    let status_src = plain_src.replace(
+        "              h1 \"Home\"",
+        "              h1 \"Home\"\n              text \"Live\" role=\"status\"",
+    );
+    let dynamic_no_literal_src = r#"
+routes nav:
+  home "/"
+component App:
+  state kind = "none"
+  view:
+    main width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationBar="auto":
+            header:
+              h1 "Home"
+              text "Live" role=kind
+            text "Body"
+"#;
+    let plain = contract::compile(plain_src).unwrap();
+    let status = contract::compile(&status_src).unwrap();
+    let dynamic = contract::compile(dynamic_no_literal_src).unwrap();
+    let app_nav =
+        contract::compile_path(&crate::root().join("apps/apple-navigation/app.contract")).unwrap();
+
+    let count = |chrome: bool, plan: &exact_plan::Plan, reloadable: bool| -> (bool, usize) {
+        let mut hooks = SwiftHooks::default();
+        let mut sources = Vec::new();
+        hooks.select_chrome_extras(chrome, plan, reloadable, &mut sources);
+        let n = sources
+            .iter()
+            .filter(|p| p.ends_with("ChromeReadout.swift"))
+            .count();
+        (hooks.chrome_readouts, n)
+    };
+
+    assert_eq!(count(true, &plain, false), (false, 0));
+    assert_eq!(count(true, &status, false), (true, 1));
+    assert_eq!(count(true, &dynamic, false), (true, 1));
+    assert_eq!(count(true, &app_nav, false), (true, 1));
+    assert_eq!(count(true, &plain, true), (true, 1));
+    assert_eq!(count(false, &status, false), (false, 0));
+}
+
+#[test]
+fn fold_env_hooks_are_absent_by_default_and_emitted_when_selected_1245() {
+    use super::super::SwiftHooks;
+
+    let mut plain = String::new();
+    SwiftHooks::default().emit(&mut plain);
+    assert!(
+        !plain.contains("FoldHost"),
+        "P9: default Links.swift must not mention FoldHost"
+    );
+    for hook in [
+        "sendViewportSample",
+        "prepareFoldHost",
+        "closeFoldHost",
+        "applyFoldLayout",
+        "captureFoldPaint",
+        "settleFoldDisplay",
+        "foldInstantFrame",
+        "foldFrameView",
+        "cancelFoldAnimations",
+        "cancelFoldViewAnimations",
+        "cancelFoldPaintTree",
+        "syncFoldGestureDrag",
+        "cancelFoldGestureHeight",
+        "clearFoldGestureDrag",
+        "syncFoldHeightDrag",
+    ] {
+        assert!(!plain.contains(hook), "non-fold Links.swift leaked {hook}");
+    }
+
+    let mut wired = String::new();
+    SwiftHooks {
+        viewport: true,
+        fold_env: true,
+        gestures: true,
+        ..SwiftHooks::default()
+    }
+    .emit(&mut wired);
+    assert!(
+        wired.contains("func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }")
+    );
+    assert!(wired.contains("insets: insets, changed: changed)"));
+    assert!(wired.contains("func sendViewportSample(_ view: SessionView"));
+    assert!(wired.contains("func engineSplitColumnFrames(_ view: SessionView"));
+    assert!(wired.contains("func settleFoldDisplay(_ view: SessionView)"));
+    assert!(wired.contains("func applyFoldLayout(_ view: SessionView"));
+    assert!(wired.contains("func foldInstantFrame(_ view: SessionView"));
+    assert!(wired.contains("func foldFrameView(_ view: SessionView"));
+    assert!(wired.contains("func cancelFoldAnimations(_ host: SessionView"));
+    assert!(wired.contains("func cancelFoldViewAnimations(_ host: SessionView"));
+    assert!(wired.contains("func cancelFoldPaintTree(_ host: SessionView"));
+    assert!(wired.contains("func syncFoldGestureDrag(_ session: GestureSessionHost"));
+    assert!(wired.contains("func cancelFoldGestureHeight(_ session: GestureSessionHost"));
+    assert!(wired.contains("func clearFoldGestureDrag(_ session: GestureSessionHost"));
+    assert!(wired.contains("func syncFoldHeightDrag(_ recognizer: ExactHeightDrag"));
+    assert!(wired.contains("func captureFoldPaint(_ view: SessionView, enabled: Bool)"));
+    assert!(
+        wired.contains("func closeFoldHost(_ view: SessionView) { FoldHost.detach(from: view) }")
+    );
+
+    assert!(!wired.contains("heightPolicy:"));
+
+    let mut styled = String::new();
+    SwiftHooks {
+        viewport: true,
+        fold_env: true,
+        appearance: true,
+        transform: true,
+        ..SwiftHooks::default()
+    }
+    .emit(&mut styled);
+    assert!(styled.contains("func captureFoldPaint(_ view: SessionView, enabled: Bool)"));
+    assert!(styled.contains("view.layers[id]"));
+    assert!(styled.contains("heightPolicy:"));
+    assert!(styled.contains("($0.transitions & 16) == 0 && ($0.transitions & 8) != 0"));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn routed_haptic_update_selects_one_release_for_every_window() {
@@ -128,6 +266,164 @@ component Huge
             "{plain}"
         );
     }
+
+    // Provably comparable detent lists sort into ascending UIKit order while preserving the first
+    // declared detent via routeInitialDetent; incomparable cross-kind pairs keep relative order
+    // while still placing large last (P9/P18).
+    let descending = vec![
+        (1, vec!["large".into(), "medium".into()]),
+        (2, vec!["80%".into(), "40%".into()]),
+        (3, vec!["500".into(), "240".into()]),
+        (4, vec!["large".into(), "fit-content".into()]),
+        (5, vec!["large".into(), "medium".into(), "240".into()]),
+        (6, vec!["240".into(), "large".into(), "medium".into()]),
+        (7, vec!["medium".into(), "large".into()]),
+        (8, vec!["medium".into(), "600".into()]),
+        (9, vec!["20%".into(), "500".into()]),
+        (10, vec!["240".into(), "fit-content".into()]),
+    ];
+    let mut sorted_out = String::new();
+    emit_session_hooks(
+        &mut sorted_out,
+        true,
+        false,
+        false,
+        false,
+        false,
+        &[],
+        &descending,
+    );
+    assert!(
+        sorted_out.contains("case 1: return [.medium(), .large()]"),
+        "{sorted_out}"
+    );
+    let pct_line = sorted_out
+        .lines()
+        .find(|l| l.contains("case 2:"))
+        .expect("route 2 detents");
+    assert!(
+        pct_line.find("exact.route.2.pct.1").unwrap()
+            < pct_line.find("exact.route.2.pct.0").unwrap(),
+        "{pct_line}"
+    );
+    let pt_line = sorted_out
+        .lines()
+        .find(|l| l.contains("case 3:"))
+        .expect("route 3 detents");
+    assert!(
+        pt_line.find("exact.route.3.pt.1").unwrap() < pt_line.find("exact.route.3.pt.0").unwrap(),
+        "{pt_line}"
+    );
+    let fit_line = sorted_out
+        .lines()
+        .find(|l| l.contains("case 4:"))
+        .expect("route 4 detents");
+    assert!(
+        fit_line.find("exact.route.4.fit.1").unwrap() < fit_line.find(".large()").unwrap(),
+        "{fit_line}"
+    );
+    let tri_line = sorted_out
+        .lines()
+        .find(|l| l.contains("case 5:"))
+        .expect("route 5 detents");
+    assert!(
+        tri_line.find(".medium()").unwrap() < tri_line.find("exact.route.5.pt.2").unwrap()
+            && tri_line.find("exact.route.5.pt.2").unwrap() < tri_line.find(".large()").unwrap(),
+        "{tri_line}"
+    );
+    let med_pt = sorted_out
+        .lines()
+        .find(|l| l.contains("case 8:"))
+        .expect("route 8 detents");
+    assert!(
+        med_pt.find(".medium()").unwrap() < med_pt.find("exact.route.8.pt.1").unwrap(),
+        "incomparable medium,600 must keep authored order: {med_pt}"
+    );
+    let pct_pt = sorted_out
+        .lines()
+        .find(|l| l.contains("case 9:"))
+        .expect("route 9 detents");
+    assert!(
+        pct_pt.find("exact.route.9.pct.0").unwrap() < pct_pt.find("exact.route.9.pt.1").unwrap(),
+        "incomparable 20%,500 must keep authored order: {pct_pt}"
+    );
+    let pt_fit = sorted_out
+        .lines()
+        .find(|l| l.contains("case 10:"))
+        .expect("route 10 detents");
+    assert!(
+        pt_fit.find("exact.route.10.pt.0").unwrap() < pt_fit.find("exact.route.10.fit.1").unwrap(),
+        "incomparable 240,fit-content must keep authored order: {pt_fit}"
+    );
+
+    let mut init_out = String::new();
+    emit_initial_detent_hook(&mut init_out, true, &descending);
+    assert!(
+        init_out.contains("case 1: return .large")
+            && init_out.contains("case 2: return .init(\"exact.route.2.pct.0\")")
+            && init_out.contains("case 3: return .init(\"exact.route.3.pt.0\")")
+            && init_out.contains("case 4: return .large")
+            && init_out.contains("case 5: return .large"),
+        "{init_out}"
+    );
+    // Routes whose first declared detent stayed at index 0 omit initial selection overrides.
+    for untouched in ["case 6:", "case 7:", "case 8:", "case 9:", "case 10:"] {
+        assert!(!init_out.contains(untouched), "{untouched} in {init_out}");
+    }
+
+    // P9: when all routes are already ascending, emit_initial_detent_hook emits nothing.
+    let mut ascending_only = String::new();
+    emit_initial_detent_hook(
+        &mut ascending_only,
+        true,
+        &[(7, vec!["medium".into(), "large".into()])],
+    );
+    assert!(ascending_only.is_empty(), "{ascending_only}");
+
+    // End-to-end SwiftHooks::configure_window_hosts + emit wires both sorted detents and
+    // routeInitialDetent (including `100%,240` preserving its custom percentage identifier).
+    let desc_src = r#"
+routes nav
+  home "/" Home
+    full "/full" modal Full detents="large,medium"
+    pct "/pct" modal Pct detents="100%,240"
+component App
+  view
+    column
+      outlet
+component Home
+  view
+    text "Home"
+component Full
+  view
+    text "Full"
+component Pct
+  view
+    text "Pct"
+"#;
+    let desc_plan = contract::compile(desc_src).unwrap();
+    let navigation = false;
+    let mut no_nav = super::super::SwiftHooks::default();
+    no_nav.configure_window_hosts(&desc_plan, navigation, false, false, false, false);
+    let mut omitted = String::new();
+    no_nav.emit(&mut omitted);
+    assert!(
+        !omitted.contains("exact.route.3.pt.1") && !omitted.contains("func routeInitialDetent("),
+        "builds without navigation must omit detent hooks:\n{omitted}"
+    );
+    let navigation = true;
+    let mut hooks = super::super::SwiftHooks::default();
+    hooks.configure_window_hosts(&desc_plan, navigation, false, false, false, false);
+    let mut emitted = String::new();
+    hooks.emit(&mut emitted);
+    assert!(
+        emitted.contains("case 2: return [.medium(), .large()]")
+            && emitted.contains("case 2: return .large")
+            && emitted
+                .contains("case 3: return [.custom(identifier: .init(\"exact.route.3.pt.1\"))")
+            && emitted.contains("case 3: return .init(\"exact.route.3.pct.0\")"),
+        "full SwiftHooks emit must wire both sorted detents and routeInitialDetent:\n{emitted}"
+    );
 }
 
 #[test]

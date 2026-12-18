@@ -84,20 +84,27 @@ struct MacProjectionIndex<Value: Equatable> {
   private var roots: [UInt32] = []
   private var parents: [UInt32: Int64] = [:]
   private var branches: Set<UInt32> = []
+  private var forks: Set<UInt32> = []
+  private let inheritedChangesIncluded: Bool
+
+  init(inheritedChangesIncluded: Bool = false) {
+    self.inheritedChangesIncluded = inheritedChangesIncluded
+  }
 
   var values: [Value] { order.compactMap { records[$0] } }
 
-  mutating func update(
+  mutating func update<Roots: RandomAccessCollection>(
     whole: Bool, candidates: Set<UInt32>, changed: Set<UInt32>, removed: [UInt32],
-    reordered: Bool, refreshAll: Bool, roots: [UInt32], inherits: Bool = true,
+    reordered: Bool, refreshAll: Bool, roots: Roots, inherits: Bool = true,
     parent: (UInt32) -> Int64, children: (UInt32) -> [UInt32], read: (UInt32) -> Value?
-  ) -> Bool {
-    let ancestorChanged = !changed.isDisjoint(with: branches)
-    let moved = changed.contains { id in
-      guard let cached = parents[id] else { return false }
-      return parent(id) != cached
-    }
-    var structural = whole || self.roots != roots || moved || (reordered && ancestorChanged)
+  ) -> Bool where Roots.Element == UInt32 {
+    let moved =
+      !self.roots.elementsEqual(roots)
+      || (parents.count <= changed.count
+        ? parents.contains { changed.contains($0.key) && parent($0.key) != $0.value }
+        : changed.contains { id in parents[id].map { parent(id) != $0 } ?? false })
+    var structural =
+      whole || moved || (reordered && !forks.isEmpty && !changed.isDisjoint(with: forks))
     var dirty = candidates
     var updated = false
     if whole {
@@ -108,8 +115,13 @@ struct MacProjectionIndex<Value: Equatable> {
         structural = true
         updated = true
       }
-      if refreshAll || (inherits && (ancestorChanged || moved)) {
+      if refreshAll
+        || (inherits
+          && (moved || (!inheritedChangesIncluded && !changed.isDisjoint(with: branches))))
+      {
         dirty.formUnion(records.keys)
+      } else if records.count <= changed.count {
+        for id in records.keys where changed.contains(id) { dirty.insert(id) }
       } else {
         for id in changed where records[id] != nil { dirty.insert(id) }
       }
@@ -123,7 +135,7 @@ struct MacProjectionIndex<Value: Equatable> {
       updated = true
     }
     guard structural else { return updated }
-    self.roots = roots
+    self.roots = Array(roots)
     parents.removeAll(keepingCapacity: true)
     var paths: [UInt32: Set<UInt32>] = [:]
     for owner in records.keys {
@@ -137,6 +149,7 @@ struct MacProjectionIndex<Value: Equatable> {
       }
     }
     branches = Set(paths.keys)
+    forks = Set(paths.compactMap { $0.value.count > 1 ? $0.key : nil })
     var next: [UInt32] = []
     var stack = Array(roots.reversed())
     while let id = stack.popLast() {
@@ -148,10 +161,8 @@ struct MacProjectionIndex<Value: Equatable> {
         for child in children(id).reversed() where below.contains(child) { stack.append(child) }
       }
     }
-    if order != next {
-      order = next
-      updated = true
-    }
-    return updated
+    guard order != next else { return updated }
+    order = next
+    return true
   }
 }

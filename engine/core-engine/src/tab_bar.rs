@@ -33,6 +33,79 @@ impl<const SELECT: u32> Sites<SELECT> {
     }
 }
 
+impl crate::native::Navigation {
+    /// True when a structural delta cannot alter `chrome`, `chrome_items`, `covered`,
+    /// `tab_bars`, or navigation coverage, allowing direct delta publication without cloning
+    /// the whole projection.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn unchanged(
+        &self,
+        removed: &[(usize, u32, u64)],
+        rebuilt: &[u32],
+        nav_updates: &[(u32, crate::native::NavUpdate)],
+        pushed: &BTreeSet<u64>,
+        has_tab_routes: bool,
+        sides: &exact_scene::Sides,
+        scene: &exact_scene::Snapshot,
+    ) -> bool {
+        let watched = |name: Option<&str>| name.is_some_and(|n| self.watched_names.contains(n));
+        if self.last_pushed != *pushed
+            || removed.iter().any(|&(_, node, _)| {
+                self.routes.contains_key(&node)
+                    || watched(self.nodes.get(&node).and_then(|n| n.props.name.as_deref()))
+            })
+            || nav_updates.iter().any(|(node, update)| {
+                update.route.is_some()
+                    || self.routes.contains_key(node)
+                    || self.nodes.get(node).map_or_else(
+                        || watched(update.props.name.as_deref()),
+                        |old| old.props != update.props,
+                    )
+            })
+        {
+            return false;
+        }
+        let hits_rebuilt = |mut cur: u32| loop {
+            if rebuilt.contains(&cur) {
+                return true;
+            }
+            let Some(p) = scene.parent(cur) else {
+                return false;
+            };
+            cur = p;
+        };
+        if self.routes.keys().any(|&r| hits_rebuilt(r))
+            || sides
+                .chrome
+                .values()
+                .any(|(c, _)| c.back != 0 && hits_rebuilt(c.back))
+        {
+            return false;
+        }
+        rebuilt.iter().all(|&node| {
+            let (mut cur, mut in_entry) = (node, false);
+            loop {
+                if self
+                    .nodes
+                    .get(&cur)
+                    .is_some_and(|n| n.props.facts & exact_schema::bars::fact::HEADER != 0)
+                    || sides.covered.contains_key(&u64::from(cur))
+                    || sides.chrome_items.contains_key(&u64::from(cur))
+                {
+                    return false;
+                }
+                if has_tab_routes && cur != node {
+                    in_entry |= sides.entries.values().any(|(e, _)| e.node == cur);
+                }
+                let Some(p) = scene.parent(cur) else {
+                    return !has_tab_routes || in_entry;
+                };
+                cur = p;
+            }
+        })
+    }
+}
+
 /// Publish `Table::TabBar`, `Table::TabBarItem`, `Table::TabBarAccessory`, and `Table::Covered`
 /// for a qualifying horizontal root `role="tablist"` in a tabbed router plan.
 fn publish(

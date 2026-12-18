@@ -7,6 +7,10 @@ use std::fmt::Write;
 const FONT: &str = "fonts/born2bsportyv2-16.bdf";
 
 fn main() {
+    #[cfg(feature = "desktop")]
+    if std::env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu") {
+        println!("cargo:rustc-link-arg-bins=-Wl,-z,pack-relative-relocs");
+    }
     println!("cargo:rerun-if-changed={FONT}");
     let text = std::fs::read_to_string(FONT).expect("read the BDF font");
     let (mut ascent, mut descent) = (0i32, 0i32);
@@ -58,12 +62,8 @@ fn main() {
     }
     glyphs.sort_by_key(|g| g.0);
     let first = glyphs.first().expect("the font has a glyph").0;
-    for (index, glyph) in glyphs.iter().enumerate() {
-        assert_eq!(
-            glyph.0,
-            first + index as u32,
-            "{FONT}: the glyphs are one unbroken range"
-        );
+    for (expected, (code, _, _)) in (first..).zip(&glyphs) {
+        assert_eq!(*code, expected, "{FONT}: a glyph is out of sequence");
     }
     let line = ascent + descent;
     let mut out = String::new();

@@ -69,7 +69,7 @@ pub(super) fn inspect(
     links: Links,
 ) -> Result<Admission, String> {
     inspect_selected::<true, { u32::MAX }>(
-        p,
+        p.into(),
         lookup,
         links.admission_host(),
         scan,

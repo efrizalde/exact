@@ -50,7 +50,13 @@ pub(super) type Interim = exact_core_engine::CoreEngine<
 pub(super) type Interim = exact_core_engine::CoreEngine;
 
 /// Keep per-app and stamped products on the same style metrics.
-pub(super) const COLUMN: Column = if cfg!(all(exact_button_metrics, not(exact_core_product))) {
+pub(super) const COLUMN: Column = if cfg!(all(
+    not(exact_core_product),
+    any(
+        exact_button_metrics,
+        all(exact_key_routes, not(target_os = "ios"))
+    )
+)) {
     // The portable worker harness requests the same UIKit admission as a device.
     Column::Ios
 } else {
@@ -66,15 +72,24 @@ fn product(
     if cfg!(target_os = "ios") {
         host.column = Column::Ios;
     }
-    let plan = plan.into_plan();
+    let plan = plan.into_input();
     #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
-    let settings = !cfg!(exact_core_dynamic) || plan.root_settings_required();
+    let settings = !cfg!(exact_core_dynamic) || plan.plan().root_settings_required();
+    #[cfg(any(
+        all(exact_core_product, not(exact_apple_world)),
+        all(feature = "tier2-text", exact_tier2_text)
+    ))]
+    let shared = plan.plan().clone();
     let mut engine = Interim::product(plan, id, host, links)?;
     prepare_apple(&mut engine);
     #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
     if settings {
         crate::settings::install(&mut engine);
     }
+    #[cfg(all(exact_core_product, not(exact_apple_world)))]
+    maybe_enable_row_pairs(&mut engine, &shared);
+    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
+    crate::tier2_text::install(&mut engine, &shared);
     Ok(engine)
 }
 
@@ -115,7 +130,17 @@ fn maybe_enable_row_pairs(engine: &mut Interim, plan: &exact_plan::Plan) {
     }
 }
 
-/// The core for the plan bytes the session was lent: it owns the plan it decodes.
+pub(super) fn decode<const TABLES: u128>(
+    bytes: &[u8],
+) -> Result<exact_core_plan::PlanInput, String> {
+    use exact_core_plan::PlanInput;
+    match crate::bundled_plan(bytes) {
+        Some(bundle) => PlanInput::decode_mapped::<TABLES>(bundle),
+        None => PlanInput::decode::<TABLES>(bytes),
+    }
+    .map_err(|e| e.to_string())
+}
+
 pub(super) fn engine(
     bytes: &[u8],
     id: u64,
@@ -124,23 +149,16 @@ pub(super) fn engine(
     column: Column,
 ) -> Result<Interim, String> {
     #[cfg(not(exact_core_dynamic))]
-    let plan = exact_plan::Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(bytes)
-        .map_err(|e| e.to_string())?;
+    const TABLES: u128 = LINKS.admitted_tables_mask();
     #[cfg(exact_core_dynamic)]
-    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
-    // The session shares this reference; the post-construction reads below need no copy.
-    let plan = exact_core_plan::PlanRef::new(plan);
+    const TABLES: u128 = LINKS.inspection_tables::<{ LINKS.selection() }>();
+    let input = decode::<TABLES>(bytes)?;
     let host = HostInputs {
         viewport,
         platform: Box::new(Plain(measure)),
         column,
     };
-    let mut engine = product(&plan, id, host)?;
-    #[cfg(all(exact_core_product, not(exact_apple_world)))]
-    maybe_enable_row_pairs(&mut engine, &plan);
-    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    crate::tier2_text::install(&mut engine, &plan);
-    Ok(engine)
+    product(input, id, host)
 }
 
 /// Share `app.plan()` across multiple windows in one process (`LLP 1212.000` D1).
@@ -157,12 +175,7 @@ pub(super) fn engine_in_app(
         platform: Box::new(Plain(measure)),
         column,
     };
-    let mut engine = product(app.plan().clone(), id, host)?;
-    #[cfg(not(exact_apple_world))]
-    maybe_enable_row_pairs(&mut engine, app.plan());
-    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    crate::tier2_text::install(&mut engine, app.plan());
-    Ok(engine)
+    product(app.plan(), id, host)
 }
 
 /// Share `app.plan()` across styled multi-window sessions (`LLP 1212.000` D1).
@@ -182,12 +195,7 @@ pub(super) fn engine_styled_in_app(
         platform,
         column,
     };
-    let mut engine = product(app.plan().clone(), id, host)?;
-    #[cfg(not(exact_apple_world))]
-    maybe_enable_row_pairs(&mut engine, app.plan());
-    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    crate::tier2_text::install(&mut engine, app.plan());
-    Ok(engine)
+    product(app.plan(), id, host)
 }
 
 /// The core for a styled session: passes the platform's styled measurer directly.
@@ -199,22 +207,16 @@ pub(super) fn engine_styled(
     viewport: Viewport,
     column: Column,
 ) -> Result<Interim, String> {
-    let plan =
-        exact_core_plan::PlanRef::new(exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?);
+    let input = decode::<{ LINKS.inspection_tables::<{ LINKS.selection() }>() }>(bytes)?;
     let host = HostInputs {
         viewport,
         #[cfg(exact_host_appkit)]
-        platform: mac_text::for_plan(platform, &plan),
+        platform: mac_text::for_plan(platform, input.plan()),
         #[cfg(not(exact_host_appkit))]
         platform,
         column,
     };
-    let mut engine = product(&plan, id, host)?;
-    #[cfg(all(exact_core_product, not(exact_apple_world)))]
-    maybe_enable_row_pairs(&mut engine, &plan);
-    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    crate::tier2_text::install(&mut engine, &plan);
-    Ok(engine)
+    product(input, id, host)
 }
 
 #[cfg(exact_host_appkit)]

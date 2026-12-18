@@ -117,6 +117,7 @@ private final class BarBadge {
 
 @MainActor
 func projectChromeBadge(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) {
+  guard item.customView == nil else { return }
   let old = objc_getAssociatedObject(item, BarBadge.key()) as? BarBadge
   let face = BarFace(host, id)
   if #available(iOS 26, *) {

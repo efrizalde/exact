@@ -1,16 +1,31 @@
 # Safe areas and Duo in the two exact2 histories
 
-**Open audit · 2026-12-12 · LLP 1245.000 S1, S3 and S4**
+**Status** Closed · 2026-12-18 · LLP 1245.000 S1, S3 and S4
 
-Use this index to recover the reason for a change and its test. Start with
-the [screen inventory](20261212-ios-duo-safe-area-parity.md) for the app
-cases. This index also covers behavior outside those screens, such as
-folding during search, list reuse, keyboard dismissal and scrolling during
-a transition.
+**Resolution** The index accounts for 679 main-history revisions and 51
+branch experiments. Commit `aad2854135` fixed the three regressions below.
+On `8a1732bd2c`, the iOS 27.1 Duo simulator probe kept a single viewport
+for a supplied inactive division. Removing the activity check split it.
+Restoring the old styles in Core moved the reading column from 20 to 52
+points and grew a 669-point scroll view to 4,529 points.
+
+The keyboard case also exposed a defect in the authored Panes layout.
+In the 669 × 951 laptop pose, a 328-point keyboard left only 127.5 points
+below the hinge. Activity still occupied 455.5 points. Each scroll view
+now fits the part of its segment inside the route. The Core test
+`local_regions::duo_panes_keep_the_hinge_fixed_as_the_keyboard_covers_each_segment`
+checks partial and full coverage, then dismissal, on `/panes`.
+
+Run `cargo test --locked -p exact-core-engine --test layout_env_1245` and
+`cargo test --locked -p exact-apple-tool --test s1_fold_host -- --nocapture`.
+The [screen inventory](../20261212-ios-duo-safe-area-parity.md) remains
+open for native comparisons, including fold timing, focus and real touches.
+Use this index to find tests for those screens and related behavior such
+as folding during search, list reuse and scrolling during a transition.
 
 ## What transfers
 
-Three regressions reproduced on exact3 `95002b6e25` with the probes in this change.
+Three regressions reproduced on exact3 `95002b6e25` with these probes.
 
 | Reference | Failing observation | Exact3 test and limit |
 |---|---|---|
@@ -26,10 +41,10 @@ keyboard focus and menus still need device checks in the full app.
 The Fold tab in `duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen`
 also checks the two equal halves in the open 951-point viewport. With two
 fixture items the selected title stays 16 points inside the detail after
-a fold and through close and reopen. The [measurement record](20261212-ios-duo-safe-area-parity.md)
+a fold and through close and reopen. The [measurement record](../20261212-ios-duo-safe-area-parity.md)
 separates the Core cases from simulator sampling and native host tests.
 
-The [reference checks](20261212-ios-duo-safe-area-parity.md#the-15-reference-checks)
+The [reference checks](../20261212-ios-duo-safe-area-parity.md#the-15-reference-checks)
 map the safe-area observations to current Core tests. In particular, the
 geometry screen changes the route width while leaving the window fixed.
 Check both the route and the viewport values before assigning a mismatch

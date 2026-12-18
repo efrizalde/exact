@@ -25,7 +25,7 @@ fn publish(attrs: &str, stateful: bool) -> Result<String, String> {
         ),
     )
     .unwrap();
-    let result = crate::build(&crate::Build {
+    let result = crate::build_unmeasured(&crate::Build {
         app: dir.path().into(),
         out: dir.path().join("site"),
         development: false,
@@ -128,7 +128,7 @@ fn seeded_eager_hero_emitted_lazy_and_unsaid_priority_are_refused() {
             "routes nav\n  home \"/\" render=build\ncomponent LiveHero\n  state show: bool = true\n  action toggle\n    show = !show\n  view\n    column\n      if show\n        image \"/hero.png\" fetchpriority=\"high\"\n      button press=toggle\n        text \"Toggle\"\n",
         )
         .unwrap();
-        let res = crate::build(&crate::Build {
+        let res = crate::build_unmeasured(&crate::Build {
             app: dir.path().into(),
             out: dir.path().join("site"),
             development: false,

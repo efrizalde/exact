@@ -1,6 +1,21 @@
 import { expect, test } from 'bun:test';
 
 export function registerFragmentLinkTests({ visit, withPage, headingInView }) {
+  test('bookmarks follow moved web sections and keep new Learn sections on their own page', () => withPage({}, async page => {
+    for (const [from, section, to] of [
+      ['data', 'offline-data-on-the-web', 'data-on-the-web'],
+      ['interactions', 'declare-editor-shortcuts', 'browser-interactions'],
+      ['data', 'save-a-small-value', 'data'],
+      ['interactions', 'keyboard', 'interactions'],
+    ]) {
+      const suffix = `?via=bookmark#${section}`;
+      await visit(page, `/docs/learn/${from}${suffix}`);
+      const url = new URL(page.url());
+      expect(url.pathname + url.search + url.hash).toBe(`/docs/learn/${to}${suffix}`);
+      await headingInView(page, `h-${section}`);
+    }
+  }));
+
   test('a table-of-contents link scrolls the article to its heading and Back returns to the top', () => withPage({}, async page => {
     await visit(page, '/docs/start-site');
     const before = await page.getByTestId('h-routes-with-parameters').boundingBox();

@@ -3,7 +3,9 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use crate::sides::{decode, Pass};
+#[cfg(test)]
+use crate::sides::decode;
+use crate::sides::{decode_for_apply, Pass};
 #[path = "pixel_grid.rs"]
 pub mod pixel_grid;
 use crate::*;
@@ -128,7 +130,7 @@ impl Snapshot {
             self.header = *h;
             return Ok(());
         }
-        let (roots, items, rows) = decode(r)?;
+        let (roots, items, entries) = decode_for_apply(r)?;
         let gone = self.removed(&r.removals)?;
         self.generations(&items, &gone, whole)?;
         // A whole snapshot is checked and installed against an empty scene; a refusal puts the
@@ -141,7 +143,7 @@ impl Snapshot {
         }
         let result = self.change(
             r,
-            (roots, items, rows),
+            (roots, items, entries),
             &gone,
             removal_mask,
             #[cfg(test)]
@@ -158,7 +160,7 @@ impl Snapshot {
     fn change(
         &mut self,
         r: &Revision,
-        (roots, items, mut rows): crate::sides::Decoded,
+        (roots, items, entries): (Vec<u32>, Vec<Item>, Rows<Entry>),
         gone: &Ids,
         removal_mask: u64,
         #[cfg(test)] seed: ApplySeed,
@@ -192,16 +194,13 @@ impl Snapshot {
         let _copied = (seed == ApplySeed::CopySides).then(|| self.sides.clone());
         #[cfg(test)]
         let _texts = (seed == ApplySeed::CopyTexts).then(|| self.sides.texts.clone());
-        #[cfg(test)]
-        rows.track_work(&self.work);
         let pass =
             |held: &mut Sides,
-             rows: &mut Sides,
              commit: bool,
              #[cfg(any(test, exact_canvas_measure))] touched: &mut usize| {
                 let mut pass = Pass {
                     held,
-                    rows,
+                    revision: r,
                     removals: &r.removals,
                     removal_mask,
                     gone,
@@ -218,13 +217,12 @@ impl Snapshot {
             };
         pass(
             &mut self.sides,
-            &mut rows,
             false,
             #[cfg(any(test, exact_canvas_measure))]
             &mut touched,
         )?;
         if let Some(visit) = self.unbound_entry(
-            &rows.entries,
+            &entries,
             &r.removals,
             removal_mask,
             gone,
@@ -237,7 +235,7 @@ impl Snapshot {
         ) {
             return Err(format!("entry {visit} names a node with no record; publish it"));
         }
-        let entry_changes = self.navigation_changes(&rows.entries, &r.removals, removal_mask);
+        let entry_changes = self.navigation_changes(&entries, &r.removals, removal_mask);
         #[cfg(test)]
         let entry_changes =
             NavigationChanges { keep_empty_top: seed == ApplySeed::KeepEmptyTop, ..entry_changes };
@@ -248,7 +246,6 @@ impl Snapshot {
         }
         pass(
             &mut self.sides,
-            &mut rows,
             true,
             #[cfg(any(test, exact_canvas_measure))]
             &mut touched,

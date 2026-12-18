@@ -870,3 +870,76 @@ component Feed(keyName: string, step: number):
     assert!(matches!(&action.body[0], crate::Stmt::More { target, .. } if *target == r.name));
     assert!(matches!(&action.body[1], crate::Stmt::Retry { target, .. } if *target == r.name));
 }
+
+/// A lifted action that took every capture of its component would still
+/// work, but each use would carry props its handlers never read.
+#[test]
+fn a_lifted_action_takes_only_the_captures_it_reads() {
+    let file = crate::parse(
+        r#"component App:
+  state n = 3
+  state m = 4
+  view:
+    Pair(first=n, second=m)
+component Pair:
+  props:
+    first: number
+    second: number
+  state last = 0
+  derive next = first + 1
+  action keep:
+    last = next
+  action save:
+    keep()
+  action clear:
+    last = 0
+  action set(second: number):
+    last = second
+  action both:
+    keep()
+    set(second)
+  view:
+    column:
+      text `${second}`
+      button press=save():
+        text "save"
+      button press=clear():
+        text "clear"
+"#,
+    )
+    .unwrap();
+    let expanded = super::expand(&file).unwrap();
+    let action = |name: &str| {
+        expanded
+            .root
+            .actions
+            .iter()
+            .find(|a| a.name == name)
+            .unwrap()
+    };
+    let params = |name: &str| action(name).params.len();
+    assert_eq!(params("keep#1"), 1, "`keep` reads `first` through `next`");
+    assert_eq!(params("save#1"), 1, "`save` calls `keep`");
+    assert_eq!(params("clear#1"), 0, "`clear` reads no prop");
+    assert_eq!(params("set#1"), 1, "the parameter hides the prop");
+    let both = action("both#1");
+    assert_eq!(both.params.len(), 2);
+    assert!(matches!(&both.body[..], [
+        crate::Stmt::Call { args: keep, .. }, crate::Stmt::Call { args: set, .. }
+    ] if matches!(keep.as_slice(), [Expr::Ident(n, _)] if *n == both.params[0].name)
+        && matches!(set.as_slice(), [Expr::Ident(n, _)] if *n == both.params[1].name)));
+    let presses: Vec<&Expr> = crate::Node::walk(&expanded.root.view)
+        .filter_map(|node| match node {
+            crate::Node::Element { tag, attrs, .. } if tag == "button" => {
+                attrs.iter().find(|a| a.name == "press").map(|a| &a.value)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(presses[..], [Expr::Call(save, ref held, _), Expr::Call(clear, ref none, _)]
+            if save == "save#1" && matches!(held[..], [Expr::Ident(ref n, _)] if n == "n")
+                && clear == "clear#1" && none.is_empty()),
+        "{presses:?}"
+    );
+}

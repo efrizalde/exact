@@ -1,4 +1,4 @@
-//! Deterministic regression tests for LLP 1184 Engine / Scene / Session P2 and P3 fixes.
+//! Engine regressions across input, session state and scene publication (LLP 1190).
 use exact_core_engine::{CoreEngine, HostInputs, Lifecycle};
 use exact_engine_api::*;
 use exact_scene::Snapshot;
@@ -1280,6 +1280,145 @@ fn native_hit_slop_expands_controls_without_changing_layout() {
     }
 }
 
+#[test]
+fn fractional_percent_meter_beside_conditional_width_loop_updates_on_tap() {
+    let source = r##"component App:
+  state done = 0
+  action setDone(n: number):
+    done = n
+  view:
+    column width=300 padding=48 gap=12:
+      button "Half" press=setDone(3) testId="half"
+      button "Two thirds" press=setDone(4) testId="thirds"
+      button "Five sixths" press=setDone(5) testId="five"
+      button "Negative" press=setDone(-1) testId="neg"
+      button "Overflow" press=setDone(1000000000) testId="overflow"
+      button "NaN" press=setDone(0 / 0) testId="nan"
+      button "Inf" press=setDone(1 / 0) testId="inf"
+      text `Done: ${done} of 6` testId="status"
+      for k in [1, 2] key=k:
+        row width=(k == 1 ? 2 : 1) height=4
+      for id in [1] key=id:
+        Meter(done=done)
+component Meter:
+  props:
+    done: number
+  view:
+    row width=300 background-color="#CCCCCC":
+      row width=`${done / 6 * 100}%` height=12 background-color="#0000FF" testId="bar"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut engine = CoreEngine::new(&plan, 7, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let rev = engine.take_revision().unwrap().unwrap();
+    scene.apply(&rev).unwrap();
+    ack(&mut engine, &rev);
+
+    for (button, expected_status, expected_width) in [
+        ("half", "Done: 3 of 6", 150.),
+        ("thirds", "Done: 4 of 6", 200.01),
+        ("five", "Done: 5 of 6", 249.99),
+    ] {
+        let node = find_node(&mut engine, button);
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{button}");
+        let rev = engine.take_revision().unwrap().unwrap();
+        scene.apply(&rev).unwrap();
+        ack(&mut engine, &rev);
+        let status = find_node(&mut engine, "status");
+        assert_eq!(
+            engine.sync(Question::Text { node: status }).unwrap(),
+            Answered::Texts(vec![expected_status.into()])
+        );
+        let bar = find_node(&mut engine, "bar");
+        let width = scene.item(bar).unwrap().node.width;
+        assert!(
+            (width - expected_width).abs() <= 1. / 64.,
+            "{button}: {width}"
+        );
+    }
+
+    for invalid in ["neg", "overflow", "nan", "inf"] {
+        let node = find_node(&mut engine, invalid);
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::CommitRefused, "{invalid}");
+        assert!(engine.take_revision().unwrap().is_none(), "{invalid}");
+        assert_eq!(
+            engine.slot_by_name("done"),
+            Some(&exact_plan::Value::Number(5.))
+        );
+    }
+}
+
+#[cfg(feature = "development")]
+#[test]
+fn live_design_replacement_keeps_non_keyed_and_keyed_dynamic_widths() {
+    let source = r##"component App:
+  state raw = "50%"
+  state flag = true
+  action setRaw(s: string):
+    raw = s
+  view:
+    column width=300:
+      text "Label" color="#112233"
+      button "Two thirds" press=setRaw("66.6666667%") testId="thirds"
+      button "Unset" press=setRaw("UnSeT") testId="unset"
+      button "Three quarters" press=setRaw("75%") testId="three-quarters"
+      row width=raw height=12 testId="static-bar"
+      for k in [1, 2] key=k:
+        row width=(flag ? 2 : 1) height=4
+      for id in [1] key=id:
+        row width=raw height=12 testId="keyed-bar"
+"##;
+    let mut base = contract::compile(source).unwrap();
+    let word = base.strings.iter().position(|s| s == "#112233").unwrap();
+    base.strings.set(word, "accent");
+    let with_accent = |colour: &str| {
+        let mut builder = exact_plan::builder::PlanBuilder::from_plan(base.clone());
+        builder.theme_entry("accent", "", colour);
+        builder.finish().unwrap()
+    };
+    let initial = with_accent("#112233");
+    let mut engine = CoreEngine::new(&initial, 7, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let rev = engine.take_revision().unwrap().unwrap();
+    scene.apply(&rev).unwrap();
+    ack(&mut engine, &rev);
+
+    for (button, accent, expected) in [
+        ("thirds", "#445566", Some(200.01)),
+        ("unset", "#778899", None),
+        ("three-quarters", "#aabbcc", Some(225.)),
+    ] {
+        let node = find_node(&mut engine, button);
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{button}");
+        let rev = engine.take_revision().unwrap().unwrap();
+        scene.apply(&rev).unwrap();
+        ack(&mut engine, &rev);
+
+        let edited = with_accent(accent).encode();
+        engine
+            .replace_design_plan(&edited)
+            .unwrap_or_else(|err| panic!("design replacement failed on {button}: {err}"));
+        if let Some(rev) = engine.take_revision().unwrap() {
+            scene.apply(&rev).unwrap();
+            ack(&mut engine, &rev);
+        }
+        if let Some(expected_px) = expected {
+            for id in ["static-bar", "keyed-bar"] {
+                let width = scene.item(find_node(&mut engine, id)).unwrap().node.width;
+                assert!(
+                    (width - expected_px).abs() <= 1. / 64.,
+                    "{button} {id}: {width}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(exact_native)]
 #[test]
 fn markdown_links_follow_the_displayed_words_and_the_current_destination() {
@@ -1326,6 +1465,8 @@ fn markdown_links_follow_the_displayed_words_and_the_current_destination() {
         let text = snap.row::<exact_scene::Text>(guide).unwrap();
         assert_eq!(text.0.selectable, 1);
         assert_eq!(text.1, "🌎 map and key");
+        #[cfg(exact_mac_markdown)]
+        assert!(snap.row::<exact_scene::MarkdownRuns>(guide).is_some());
         assert_eq!(
             links(guide).unwrap(),
             format!("3:3:https://example.org/{page}\n11:3:http://example.org/\n")

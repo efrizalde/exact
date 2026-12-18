@@ -7,7 +7,7 @@ fn build_app(
     let out = dir.path().join("out");
     std::fs::write(dir.path().join("app.json"), manifest).unwrap();
     std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    let res = crate::build(&crate::Build {
+    let res = crate::build_unmeasured(&crate::Build {
         app: dir.path().into(),
         out,
         development,
@@ -382,7 +382,7 @@ component App:
     )
     .unwrap();
     std::fs::write(dir.path().join("app.contract"), src).unwrap();
-    let built = crate::build(&crate::Build {
+    let built = crate::build_unmeasured(&crate::Build {
         app: dir.path().into(),
         out: out.clone(),
         development: false,
@@ -500,7 +500,7 @@ component App:
     )
     .unwrap();
     std::fs::write(dir.path().join("app.contract"), src).unwrap();
-    let built = crate::build(&crate::Build {
+    let built = crate::build_unmeasured(&crate::Build {
         app: dir.path().into(),
         out: out.clone(),
         development: false,
@@ -622,16 +622,75 @@ component Detail(line: Entry, previous: Entry?):
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let (_, js) = doc_script(dir.path(), "index.html");
     assert!(js.contains("function _c0(k,$p)"));
-    assert!(
-        js.contains("equal(v1[0],$p[0][0])"),
-        "the guard must read the named option frame"
-    );
-    assert!(
-        js.contains("const v1=env.at(-1);"),
-        "the text binding must retain the same option frame"
-    );
+    assert!(js.contains("equal(v1[0],$p[0][0])"));
+    assert!(js.contains("const $p=env.at(-2);const v1=env.at(-1);"));
+    // Only the inner item and index are read. Keep their offsets in the full frame.
+    assert!(js.contains("{const v2=env.at(-2);const x2=env.at(-1);"));
     assert!(
         js.contains("String((x2+1))") || js.contains("String((x2 + 1))"),
         "the keyed child must read its named index frame"
     );
+}
+
+#[test]
+fn seeded_large_range_shares_the_parent_binding_cache() {
+    let manifest = r#"{"name":"Rows","app":{"id":"test.rows","name":"Rows"}}"#;
+    let base = include_str!("../tests/workloads/routes.contract");
+    for (count, development, live) in [
+        (48, false, false),
+        (47, false, false),
+        (48, true, false),
+        (48, false, true),
+        (47, false, true),
+        (48, true, true),
+    ] {
+        let source = base.replace(
+            "      button press=open testId=\"open\"\n        text \"Open\"",
+            &format!(
+                "      scroll testId=\"master\" height=120\n        for i in range({count}) key=i\n          button press=open testId=`open-${{i}}`\n            text `Item ${{i}}`"
+            ),
+        );
+        let source = if live {
+            source.replace("Item ${i}", "Item ${i}, count ${count}")
+        } else {
+            source
+        };
+        let (dir, result) = build_app(manifest, &source, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let (html, script) = doc_script(dir.path(), "index.html");
+        assert!(html.contains("open-46"));
+        assert!(script.contains("kept('n3'"), "the outer list owns its rows");
+        let fixed = !development && count >= 48;
+        assert_eq!(script.contains("kept('n4'"), !fixed);
+        assert!(script.contains("key:'n4'+k,attrs:{"));
+        assert_eq!(
+            script.matches("Object.freeze({})").count(),
+            usize::from(fixed)
+        );
+        for step in [
+            "parent.localName==='button'&&parent.childElementCount===1?[parent.firstElementChild]:parent.children",
+            "if(row.key.includes('['))node.setAttribute('data-k',row.key);",
+            "node._k=row.key;node.setAttribute('data-k',row.key);",
+            "node._door=pressDoor.bind(node);",
+            "function pressDoor(e){return r.contains(this)&&this._press?this._press(e):'Dropped'}",
+            "key:'n5'+k,attrs:j",
+        ] {
+            assert_eq!(
+                script.contains(step),
+                fixed,
+                "{count} rows, development={development}, {step}"
+            );
+        }
+        for step in [
+            "rows.length===1&&!(cursor=parent.firstElementChild).nextElementSibling&&cursor._k===rows[0].key",
+            "node=old?old.get(row.key):cursor;fresh=!node;old?.delete(row.key);",
+            "if(!old)node._k=row.key;",
+        ] {
+            assert_eq!(
+                script.contains(step),
+                fixed && live,
+                "{count} rows, development={development}, live={live}, {step}"
+            );
+        }
+    }
 }

@@ -32,9 +32,9 @@ if (existsSync(rootPkgPath)) {
   const repoVersion = (JSON.parse(readFileSync(rootPkgPath, 'utf8')) as { name?: unknown }).name;
   if (typeof repoVersion === 'string' && repoVersion && repoVersion !== CURRENT_DOCS_VERSION) {
     const fix = archivedVersions.some(v => v.id === CURRENT_DOCS_VERSION)
-      ? `"${CURRENT_DOCS_VERSION}" is archived. Once top-level docs/ holds the "${repoVersion}" docs, set CURRENT_DOCS_VERSION = "${repoVersion}" there.`
-      : `Snapshot "${CURRENT_DOCS_VERSION}" before building "${repoVersion}" docs:\n  bun --cwd docs/site run snapshot-version ${CURRENT_DOCS_VERSION} --from-git --next ${repoVersion}`;
-    console.error(`Root package.json "name" is "${repoVersion}", but docs/site/constants/versions.ts has CURRENT_DOCS_VERSION = "${CURRENT_DOCS_VERSION}".\n${fix}`);
+      ? `"${CURRENT_DOCS_VERSION}" is archived. Once Latest covers "${repoVersion}", set CURRENT_DOCS_VERSION = "${repoVersion}" in docs/site/constants/versions.ts.`
+      : `Snapshot "${CURRENT_DOCS_VERSION}" before building "${repoVersion}" docs:\n  bun run --cwd docs/site snapshot-version ${CURRENT_DOCS_VERSION} --from-git --next ${repoVersion}`;
+    console.error(`Root package.json "name" is "${repoVersion}", but docs/site/constants/versions.ts has CURRENT_DOCS_VERSION = "${CURRENT_DOCS_VERSION}".\nFollow docs/site/CUTOVER.md before changing versions.\n${fix}`);
     process.exit(1);
   }
 }
@@ -809,9 +809,23 @@ const allPages = builtVersions.flatMap(built => built.pages);
 const allListed = builtVersions.flatMap(built => built.listed);
 const allDocs = builtVersions.flatMap(built => built.docs);
 
+// A new guide can take over the path while the old guide keeps its section links.
+const movedSections = new Map<string, { path: string; hashes: string[] }>();
+for (const doc of latestBuilt.docs) {
+  const from = doc.nav.movedSectionsFrom;
+  if (!from) continue;
+  const current = latestBuilt.docs.find(d => d.nav.path === from);
+  if (!current || current === doc || doc.nav.split || current.nav.split || movedSections.has(from)) {
+    throw new Error(`Cannot forward sections from ${from} to ${doc.nav.path}. Use two distinct, unsplit guides and one destination per path.`);
+  }
+  const hashes = [...doc.anchors.keys()].filter(id => !current.anchors.has(id)).map(id => '#' + id);
+  movedSections.set(from, { path: doc.nav.path, hashes });
+}
+
 const toListedEntry = (built: BuiltVersion) => (p: SitePage) => ({
   version: p.version,
   path: p.path,
+  movedSections: movedSections.get(p.path),
   route: p.route,
   title: p.title,
   headTitle: built.headTitleOf(p),
@@ -869,6 +883,12 @@ const badRedirects = Object.entries(redirects).flatMap(([from, to]) => [
   ...(paths.has(from) ? [`redirect from ${from}: a page lives there`] : []),
   ...(paths.has(to) ? [] : [`redirect ${from} -> ${to}: no page lives at ${to}`]),
 ]);
+const archivedWithoutRedirect = allPages
+  .filter(p => p.version !== LATEST_VERSION)
+  .map(p => ({ archived: p.path, old: `${versionPrefix(LATEST_VERSION)}${slugFromPath(p.path, p.version)}` }))
+  .filter(({ old }) => !paths.has(old) && !Object.hasOwn(redirects, old))
+  .map(({ archived, old }) => `archived page ${archived}: no page lives at its Latest path ${old}, and constants/redirects.ts has no redirect for it. Add one to the Latest page that covers it, or to ${archived}.`);
+badRedirects.push(...archivedWithoutRedirect);
 for (const e of badRedirects) console.error(e);
 const movedPayload = { origin: ORIGIN, redirects, pages: allListed.map(p => ({ path: p.path, title: p.title, route: p.route })) };
 writeFileSync(join(OUT, 'redirects.ts'), `const moved: { origin: string; redirects: Record<string, string>; pages: { path: string; title: string; route: string }[] } = ${JSON.stringify(movedPayload)};\nexport default moved;\n`);

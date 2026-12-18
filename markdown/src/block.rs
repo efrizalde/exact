@@ -144,6 +144,44 @@ fn rule(s: &str) -> bool {
         && t.chars().filter(|&c| c == first).count() >= 3
 }
 
+/// Whether a single source line starts a list item outside tables
+/// and fenced code. Pass the line without its line ending.
+pub fn starts_list_item(line: &str) -> bool {
+    let (_, _, offset) = quote_prefix(line);
+    let rest = &line[offset..];
+    !rule(rest) && list_marker(rest).is_some()
+}
+
+#[test]
+fn seeded_list_starts_agree_with_block_parsing() {
+    for prefix in ["", "  ", "\t", "> ", " > > "] {
+        for body in [
+            "- ",
+            "+ [ ] todo",
+            "* [X] done",
+            "* * *",
+            "- - -",
+            "-\tno",
+            "1. item",
+            "123456789) a",
+            "1234567890) b",
+            "1.b",
+            "## title",
+            "[^note]: text",
+            "plain",
+        ] {
+            let line = format!("{prefix}{body}");
+            let list = scan(&line).first().is_some_and(|b| {
+                matches!(
+                    b.kind,
+                    BlockKind::Bullet | BlockKind::Ordered | BlockKind::Task(_)
+                )
+            });
+            assert_eq!(starts_list_item(&line), list, "{line:?}");
+        }
+    }
+}
+
 pub(crate) fn list_marker(s: &str) -> Option<ListMarker> {
     let b = s.as_bytes();
     let (mut i, mut columns) = (0, 0);

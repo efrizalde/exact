@@ -4,6 +4,19 @@ use super::*;
 use crate::no_std_prelude::*;
 use exact_plan::Value;
 
+#[cfg(not(exact_core_no_std))]
+pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
+    use exact_engine_api::FieldAction::*;
+    use exact_plan::EventKind;
+    match action {
+        Focus => EventKind::Focus,
+        Control(exact_engine_api::ControlEdit::Adjust { commit: false, .. }) => EventKind::Input,
+        Change(_) | Control(_) | Choose(_) | Files(_) => EventKind::Change,
+        Blur => EventKind::Blur,
+        Submit => EventKind::Submit,
+    }
+}
+
 /// What a secure field's typed value is recorded as.
 const MASKED: &str = "•••";
 
@@ -43,6 +56,7 @@ where
 {
     pub(super) fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {
         match event {
+            Event::Field { .. } => Some(Verdict::AppRefused),
             Event::Shown { input, .. } => self.refused_at_posting(input),
             #[cfg(exact_native)]
             Event::Native {
@@ -202,46 +216,69 @@ where
     ) -> Option<exact_core::SlotId> {
         use exact_scene::NativeEvent as E;
         // Finishing an existing drag needs the original mount, even under a modal.
-        if matches!(kind, E::DragEnd | E::LocalLeave) {
-            let id = self.displayed(target, |scene, t| {
-                t.revision != 0
-                    && t.revision <= scene.header.revision
-                    && scene
-                        .item(t.node)
-                        .is_some_and(|i| i.node.generation == t.generation)
-            })?;
-            self.session.as_ref()?.handler(
-                id,
-                if kind == E::DragEnd {
-                    exact_plan::EventKind::Dragend
-                } else {
-                    exact_plan::EventKind::Dragleave
-                },
-            )?;
-            return Some(id);
+        let finish = match kind {
+            E::DragEnd => Some(exact_plan::EventKind::Dragend),
+            E::LocalLeave => Some(exact_plan::EventKind::Dragleave),
+            _ => None,
+        };
+        let id = self.displayed(target, |scene, t| {
+            let Some(item) = scene.item(t.node) else {
+                return false;
+            };
+            let node = &item.node;
+            let current = (1..=scene.header.revision).contains(&t.revision);
+            if !current || node.generation != t.generation {
+                return false;
+            }
+            if finish.is_some() {
+                return true;
+            }
+            let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
+                || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
+                    && node.kind == Kind::Field as u32;
+            let refused = &self.receiver.refused;
+            node.flags & exact_scene::flag::DISABLED == 0
+                && (node.kind != Kind::NativeView as u32
+                    || refused.binary_search(&target.revision).is_err())
+                && (!scene.inert(t.node) || chrome && scene.accepts_target(t))
+        })?;
+        if let Some(handler) = finish {
+            self.session.as_ref()?.handler(id, handler)?;
         }
-        self.displayed(target, |scene, t| {
-            let held = scene.header.revision;
-            t.revision != 0
-                && t.revision <= held
-                && scene.item(t.node).is_some_and(|i| {
-                    i.node.generation == t.generation
-                        && i.node.flags & exact_scene::flag::DISABLED == 0
-                        && (i.node.kind != Kind::NativeView as u32
-                            || self
-                                .receiver
-                                .refused
-                                .binary_search(&target.revision)
-                                .is_err())
+        Some(id)
+    }
+
+    pub(super) fn accepts_shown(&self, target: Target, input: &Event) -> bool {
+        #[cfg(all(
+            feature = "form-controls",
+            not(any(exact_core_no_std, exact_native, exact_core_product))
+        ))]
+        if matches!(
+            input,
+            Event::Field {
+                action: exact_engine_api::FieldAction::Control(
+                    exact_engine_api::ControlEdit::Adjust { .. }
+                ),
+                ..
+            }
+        ) {
+            // A slider takes adjustments without becoming a press target.
+            return self
+                .displayed(target, |scene, t| {
+                    t.revision <= scene.header.revision
+                        && scene.item(t.node).is_some_and(|item| {
+                            let node = &item.node;
+                            node.generation == t.generation
+                                && Kind::of(node.kind) == Some(Kind::Range)
+                                && node.flags & exact_scene::flag::DISABLED == 0
+                                && !scene.inert(t.node)
+                        })
                 })
-                && (!scene.inert(t.node)
-                    || ((kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some())
-                        || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                            && scene.item(t.node).is_some_and(|item| {
-                                item.node.kind == exact_scene::Kind::Field as u32
-                            }))
-                        && scene.accepts_target(t))
-        })
+                .is_some();
+        }
+        let _ = input;
+        self.displayed(target, exact_scene::Snapshot::accepts_target)
+            .is_some()
     }
 
     pub(super) fn displayed(
@@ -254,7 +291,24 @@ where
         if self.view.status.recovering() || !accepts(&self.view.scene.snapshot(), &target) {
             return None;
         }
+        if self.view.last.is_some() && self.view.status.offset_only(s.core()) {
+            return Some(id);
+        }
         if self.view.status.dirty() && self.plan.router.is_some() {
+            // A design replacement discards the base and requires a fresh walk.
+            if self.view.last.is_some() {
+                let base = s.core().scene_base();
+                if !self.view.status.routed()
+                    && base.head == base.frozen.unwrap_or(base.acknowledged)
+                {
+                    return Some(id);
+                }
+                #[cfg(exact_native)]
+                return self.with_input_scene(|scene| {
+                    target.revision = scene.header.revision;
+                    accepts(scene, &target).then_some(id)
+                })?;
+            }
             let tables = self.view.sites.project::<EDITS>(
                 &s.style_reader(),
                 &self.view.entries,
@@ -289,6 +343,10 @@ where
             };
         };
         match event {
+            #[cfg(any(exact_core_no_std, exact_native, exact_core_product))]
+            Event::Field { .. } => Verdict::AppRefused,
+            #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
+            Event::Field { node, action } => self.dispatch_field(*node, action, writes),
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {
@@ -749,7 +807,7 @@ where
                     return Verdict::AppRefused;
                 };
                 value.clear();
-                #[cfg(exact_host_appkit)]
+                #[cfg(any(exact_host_appkit, exact_key_routes))]
                 if self.view.sites.key_capture || !self.view.sites.bubbling_keys.is_empty() {
                     return self.dispatch_routed_key(*target, id, event, writes);
                 }
@@ -987,6 +1045,9 @@ where
                 return Verdict::CommitRefused;
             }
         };
+        let offset_only = kind == exact_plan::EventKind::Scroll
+            && changed.is_empty()
+            && session.commands().is_empty();
         let mut did_route_change = false;
         #[cfg(all(
             feature = "development",
@@ -1026,8 +1087,12 @@ where
             }
         }
         let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        self.view.status.changed(false);
+            Self::collect_window_commit(session, &mut self.view, &self.window);
+        if offset_only {
+            self.view.status.scrolled(session.core());
+        } else {
+            self.view.status.changed(false);
+        }
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
         #[cfg(all(
@@ -1157,7 +1222,8 @@ where
     /// Collect and deliver any host commands on action turns.
     pub(super) fn collect_window_commit(
         session: &mut exact_core_plan::Session<DATA, SELECT>,
-        webpage_origin: Option<&str>,
+        view: &mut PublicationState<SELECT>,
+        window: &WindowState,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
         if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS } {
             for (_, args) in
@@ -1165,6 +1231,7 @@ where
             {
                 if let [id, key, _, _, _, _, _] = args.as_slice() {
                     let Some(list_id) = id.as_str() else { continue };
+                    view.forget_frames();
                     let _ = session.seek_window_by_id(list_id, key);
                 }
             }
@@ -1182,7 +1249,7 @@ where
                     .route()
                     .map(|(routes, _)| {
                         let key = routes
-                            .entity_key(url, reuse_override, webpage_origin)
+                            .entity_key(url, reuse_override, window.webpage_origin.as_deref())
                             .ok()
                             .flatten();
                         let reuse = reuse_override.unwrap_or_else(|| key.is_some());

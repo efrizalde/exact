@@ -259,3 +259,22 @@ func suppressLayerActions(_ layer: CALayer) {}
         );
     }
 }
+
+#[test]
+fn scroll_position_reads_require_scroll_and_native_hints() {
+    for scroll in [false, true] {
+        for native_hints in [false, true] {
+            let mut links = String::new();
+            SwiftHooks {
+                scroll,
+                native_hints,
+                ..SwiftHooks::default()
+            }
+            .emit(&mut links);
+            let selected = scroll && native_hints;
+            assert_eq!(links.contains("revision.scroll_positions"), selected);
+            assert_eq!(links.matches("struct ScrollPositionWrites").count(), 1);
+            assert_eq!(links.contains("ExactSceneScrollPosition"), selected);
+        }
+    }
+}

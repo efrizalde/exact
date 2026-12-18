@@ -271,13 +271,18 @@ Authorize the same capability in the app's `grants`. A declaration and a
 platform prompt serve different purposes. The person using the device
 can still deny access.
 
-For camera capture, supply a localized, nonempty purpose in
+For camera capture, supply a localized, nonblank purpose in
 `apple.permissions.NSCameraUsageDescription`. On Android, declare
 `android.permission.CAMERA` as a literal `uses-permission` in the package's
 `android/AndroidManifest.xml` and approve it in `android.permissions`.
 Ask for access from the foreground request. For example, call
 `try await self.context.request(.camera, for: call)` in Swift or
 `context.requestPermission("android.permission.CAMERA")` in Kotlin.
+
+On Apple, `media.microphone` needs a nonblank purpose in
+`apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
+needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
+Changing any of these purposes requires a new native release.
 
 On Apple, use `self.context.present(call)` to receive the presenter and
 a single-use reply. Use `withSDKResult` for a dedicated callback channel.

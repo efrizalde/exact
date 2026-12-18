@@ -26,6 +26,9 @@ fn main() {
 // This is executable composition; operation handlers retain their existing inputs.
 fn parts() -> exact_toolchain::Result<()> {
     use exact_toolchain::Use;
+    let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT") else {
+        return Ok(());
+    };
     let Ok(args) = std::env::args_os()
         .skip(1)
         .map(std::ffi::OsString::into_string)
@@ -49,9 +52,6 @@ fn parts() -> exact_toolchain::Result<()> {
                 && (r.verb != "build" || !r.flag("plan"))
                 && r.cwd.join("app.contract").is_file()
         });
-    let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT") else {
-        return Ok(());
-    };
     let root = std::path::Path::new(&root);
     let core = exact_toolchain::manifest(root).map_err(|error| {
         let path = root.join("manifest.json");

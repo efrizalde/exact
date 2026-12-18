@@ -5,66 +5,83 @@ use super::{
     *,
 };
 use crate::scene_delta::Field;
+#[path = "siblings.rs"]
+mod siblings;
+pub use siblings::{Siblings, Subscriptions};
 
-/// A node's bindings before and after its selected bodies have been lowered.
+/// The fields of one declaration before they enter the shared field table.
 pub struct Declaration<T> {
+    id: u32,
     kind: LayoutKind,
     fields: Vec<(Field, T)>,
+}
+struct FieldRun {
+    id: u32,
+    kind: LayoutKind,
+    start: usize,
     stored: usize,
 }
-pub struct Declarations<T>(alloc::collections::BTreeMap<u32, Declaration<T>>);
+pub struct Declarations<T> {
+    rows: Vec<FieldRun>,
+    fields: Vec<(Field, T)>,
+}
 impl<T> Declarations<T> {
     pub fn new<E>(
         sites: Vec<u32>,
         mut read: impl FnMut(u32) -> Result<(LayoutKind, Vec<(Field, T)>), E>,
     ) -> Result<Self, E> {
-        let mut nodes = alloc::collections::BTreeMap::new();
+        // Admission visits in tree order. Lowering visits each id once in plan order.
+        let mut pending = Vec::with_capacity(sites.len());
         for id in sites {
             let (kind, fields) = read(id)?;
-            let stored = fields
-                .iter()
-                .filter(|(field, _)| {
-                    !matches!(
-                        field,
-                        Field::Text | Field::String(crate::scene_delta::StringProperty::TestId)
-                    )
-                })
-                .count();
-            nodes.insert(
-                id,
-                Declaration {
-                    kind,
-                    fields,
-                    stored,
-                },
-            );
+            pending.push(Declaration { id, kind, fields });
         }
-        Ok(Self(nodes))
+        // A repeated id keeps the last declaration, as keyed insertion does.
+        pending.reverse();
+        pending.sort_by_key(|row| row.id);
+        pending.dedup_by_key(|row| row.id);
+        let mut rows = Vec::with_capacity(pending.len());
+        let mut fields = Vec::with_capacity(pending.iter().map(|row| row.fields.len()).sum());
+        for row in pending {
+            let stored = row
+                .fields
+                .iter()
+                .filter(|(field, _)| !field.unsets_on_refusal())
+                .count();
+            rows.push(FieldRun {
+                id: row.id,
+                kind: row.kind,
+                start: fields.len(),
+                stored,
+            });
+            fields.extend(row.fields);
+        }
+        Ok(Self { rows, fields })
     }
     pub fn compile<B, E>(
         self,
         mut lower: impl FnMut(T) -> Result<B, E>,
     ) -> Result<Declarations<B>, E> {
-        let mut nodes = alloc::collections::BTreeMap::new();
-        for (id, n) in self.0 {
-            let fields = n
-                .fields
-                .into_iter()
-                .map(|(f, arg)| Ok((f, lower(arg)?)))
-                .collect::<Result<_, E>>()?;
-            nodes.insert(
-                id,
-                Declaration {
-                    kind: n.kind,
-                    fields,
-                    stored: n.stored,
-                },
-            );
+        let mut fields = Vec::with_capacity(self.fields.len());
+        for (field, arg) in self.fields {
+            fields.push((field, lower(arg)?));
         }
-        Ok(Declarations(nodes))
+        Ok(Declarations {
+            rows: self.rows,
+            fields,
+        })
+    }
+    fn declaration(&self, id: u32) -> Option<(&FieldRun, &[(Field, T)])> {
+        let i = self.rows.binary_search_by_key(&id, |row| row.id).ok()?;
+        let row = &self.rows[i];
+        let end = self
+            .rows
+            .get(i + 1)
+            .map_or(self.fields.len(), |next| next.start);
+        Some((row, &self.fields[row.start..end]))
     }
     pub fn fields(&self, id: u32) -> Option<&[(Field, T)]> {
-        self.0.get(&id).map(|n| n.fields.as_slice())
+        self.declaration(id).map(|(_, fields)| fields)
     }
     pub fn evaluate<V, E>(
         &self,
@@ -72,14 +89,14 @@ impl<T> Declarations<T> {
         key: String,
         mut evaluate: impl FnMut(Field, &T) -> Result<Option<V>, E>,
     ) -> Result<Node<V>, E> {
-        let n = &self.0[&id];
+        let (n, bindings) = self.declaration(id).expect("declared node");
         let mut row = Row {
             key,
             text: None,
             test_id: None,
         };
         let mut fields = Vec::with_capacity(n.stored);
-        for (f, body) in &n.fields {
+        for (f, body) in bindings {
             let value = evaluate(*f, body)?;
             match f {
                 Field::Text => row.text = value,
@@ -246,19 +263,21 @@ pub fn place_with<V: Clone>(
     }
     let mut fresh = slots.iter();
     let mut pending = Vec::new();
+    let mut peer = None;
     for (id, _, fields, children) in rendered {
         let id = match id {
             Some(id) => id,
             None => *fresh.next().ok_or(CoreFault::InvalidPlan)?,
         };
-        publish_fields(turn, id, fields, previous, next, same, publish)?;
+        publish_from(turn, id, peer, fields, previous, next, same, publish)?;
+        peer = Some(id);
         if let Some(owned) = &mut owned {
             if owns(turn, parent, id, owned)? {
                 continue;
             }
         }
         if !children.is_empty() || turn.collection(id).is_some() {
-            pending.push((id, children));
+            pending.push((id, children, &[][..]));
         }
     }
     if !pending.is_empty() {
@@ -292,6 +311,9 @@ fn publish_from<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
+    if fields.is_empty() {
+        return Ok(());
+    }
     let old = Some(previous.fields(id)).filter(|f| !f.is_empty());
     let style = |field: Field| matches!(field, Field::Style(..) | Field::Border { .. });
     let mut start = 0;
@@ -321,9 +343,7 @@ fn publish_from<V: Clone>(
         }
         start += run.len();
     }
-    if !fields.is_empty() {
-        next.set_fields(id, fields);
-    }
+    next.set_fields(id, fields);
     Ok(())
 }
 
@@ -337,9 +357,25 @@ pub fn reconcile<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
+    reconcile_siblings(
+        None, turn, parent, nodes, previous, next, text, same, publish,
+    )
+}
+
+pub fn reconcile_siblings<V: Clone>(
+    siblings: Option<&Siblings>,
+    turn: &mut Turn<'_>,
+    parent: SlotId,
+    nodes: Vec<Node<V>>,
+    previous: &Instances<V>,
+    next: &mut Instances<V>,
+    text: fn(&V) -> &str,
+    same: Same<V>,
+    publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
+) -> Result<(), CoreFault> {
     descend(
         turn,
-        vec![(parent, nodes)],
+        vec![(parent, nodes, siblings.map_or(&[][..], Siblings::retained))],
         Some(parent),
         previous,
         next,
@@ -353,6 +389,7 @@ pub fn reconcile<V: Clone>(
 /// Reconcile the enclosing forest, leaving the children of independently
 /// managed occurrences to their owner. The owner sees the placed slot.
 pub fn reconcile_with<V: Clone>(
+    siblings: Option<&Siblings>,
     turn: &mut Turn<'_>,
     parent: SlotId,
     nodes: Vec<Node<V>>,
@@ -365,7 +402,7 @@ pub fn reconcile_with<V: Clone>(
 ) -> Result<(), CoreFault> {
     descend(
         turn,
-        vec![(parent, nodes)],
+        vec![(parent, nodes, siblings.map_or(&[][..], Siblings::retained))],
         Some(parent),
         previous,
         next,
@@ -402,7 +439,7 @@ fn matches_row<V>(held: &[Scalar], node: &Node<V>, text: fn(&V) -> &str) -> Opti
 /// as the region's rows.
 fn descend<V: Clone>(
     turn: &mut Turn<'_>,
-    mut pending: Vec<(SlotId, Vec<Node<V>>)>,
+    mut pending: Vec<(SlotId, Vec<Node<V>>, &[siblings::Part])>,
     region: Option<SlotId>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
@@ -412,32 +449,47 @@ fn descend<V: Clone>(
     mut owned: Option<impl FnMut(&str, SlotId) -> bool>,
 ) -> Result<(), CoreFault> {
     // One recent slot per bucket for this walk only. A collision costs a miss.
-    let mut peers = [None; 16];
+    let mut peers = [None; 32];
     let mut ids = Vec::new();
-    while let Some((parent, mut nodes)) = pending.pop() {
-        if Some(parent) == region {
+    let mut replaced = siblings::Replaced::default();
+    let partial = pending
+        .first()
+        .is_some_and(|(_, _, parts)| !parts.is_empty());
+    while let Some((parent, mut nodes, parts)) = pending.pop() {
+        if region == Some(parent) {
             turn.table_work()
                 .count(|c| c.rows_reconciled += nodes.len() as u64);
         }
-        if turn.collection(parent).is_none() {
+        replaced.record(parts);
+        let fresh = turn.collection(parent).is_none();
+        if fresh {
             if nodes.is_empty() {
                 continue;
             }
             attach(turn, parent)?;
         }
-        let compare = |held: &[Scalar], node: &Node<V>, _| matches_row(held, node, text);
-        let take = |node: &mut Node<V>| take_fields(node, text);
-        if !turn.update_matching(parent, &mut nodes, compare, take)? {
-            let rows = nodes.iter_mut().map(take).collect();
-            turn.replace_order(parent, rows)?;
+        if !parts.is_empty() {
+            ids = replaced.place(parts, turn, parent, &mut nodes, previous, text)?;
+        } else {
+            let compare = |held: &[Scalar], node: &Node<V>, _| matches_row(held, node, text);
+            let take = |node: &mut Node<V>| take_fields(node, text);
+            if fresh || !turn.update_matching(parent, &mut nodes, compare, take)? {
+                let rows = nodes.iter_mut().map(take).collect();
+                turn.replace_order(parent, rows)?;
+            }
+            ids.clear();
+            ids.extend(
+                turn.collection(parent)
+                    .ok_or(CoreFault::InvalidPlan)?
+                    .iter(),
+            );
         }
-        ids.clear();
-        ids.extend(
-            turn.collection(parent)
-                .ok_or(CoreFault::InvalidPlan)?
-                .iter(),
-        );
+        let mut below = parts
+            .iter()
+            .filter(|part| !part.reuse)
+            .flat_map(|part| core::iter::repeat_n(&*part.children, part.rows));
         for (&id, node) in ids.iter().zip(nodes) {
+            let nested = below.next().unwrap_or_default();
             let Node {
                 declaration,
                 fields,
@@ -452,8 +504,14 @@ fn descend<V: Clone>(
                     continue;
                 }
             }
-            pending.push((id, children));
+            // A leaf needs a visit only to retire a previously mounted collection.
+            if !nested.is_empty() || !children.is_empty() || turn.collection(id).is_some() {
+                pending.push((id, children, nested));
+            }
         }
+    }
+    if partial {
+        *next = previous.staged_sites(&replaced.paths, &replaced.fields, core::mem::take(next));
     }
     Ok(())
 }
