@@ -1,5 +1,8 @@
 check = "bun game/3d/tests/animation-mutations.mjs"
 
+builds = "The driver edits game sources in place and rebuilds the animation and socket tests."
+exclusive = ["build-directory", "checkout"]
+
 gate = false
 
 paths = ["game/3d", "game/render-core", "game/clips", "game/asset"]

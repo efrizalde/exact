@@ -3,6 +3,9 @@ measured_ms = 5504
 budget_ms = 11100
 readings_ms = [5233, 5259, 5275, 5504, 5317]
 
+builds = "Bun checks engine inputs and links in temporary games."
+exclusive = ["build-directory"]
+
 gate = true
 
 paths = ["game/dev", "game/starter", "game/Cargo.toml", "game/Cargo.lock", "game/web/pages.mjs", "rust-toolchain.toml"]

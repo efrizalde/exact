@@ -1,6 +1,6 @@
 check = "cargo test -p exact-terminal"
 measured_ms = 250
-budget_ms = 800
+budget_ms = 500
 readings_ms = [250, 250, 250, 250, 250]
 
 gate = true

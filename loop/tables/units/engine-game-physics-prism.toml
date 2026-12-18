@@ -1,5 +1,8 @@
 check = "cargo test --manifest-path game/physics/3d/Cargo.toml --test prism && cargo test --release --manifest-path game/physics/3d/Cargo.toml --test prism"
 
+builds = "The spatial physics crate builds the prism tests in development and release profiles."
+exclusive = ["build-directory"]
+
 gate = false
 
 paths = ["game/physics"]

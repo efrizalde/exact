@@ -1,5 +1,8 @@
 check = "RUSTFLAGS='--cfg physics_lanes_check' cargo test --release --manifest-path game/physics/3d/Cargo.toml --test benchmark diagonal_pile -- --ignored && RUSTFLAGS='--cfg physics_lanes_check' cargo test --release --manifest-path game/physics/2d/Cargo.toml --test benchmark benchmark -- --ignored"
 
+builds = "The pile benchmarks share a release build with lane checks enabled."
+exclusive = ["build-directory"]
+
 gate = false
 daily = true
 

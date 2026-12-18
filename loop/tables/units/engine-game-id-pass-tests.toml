@@ -1,6 +1,6 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-id-pass"
 measured_ms = 179
-budget_ms = 500
+budget_ms = 400
 readings_ms = [179, 175, 179, 179, 178]
 builds = "Cargo compiles exact-game-id-pass in the game workspace."
 exclusive = ["build-directory"]

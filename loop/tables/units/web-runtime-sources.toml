@@ -1,4 +1,7 @@
 check = "bun test web/tests/control-input-caret.test.mjs web/tests/fetch-policy.test.mjs web/tests/route-loading/non-precommit-protocol.test.mjs web/tests/search-param-query.test.mjs web/tests/wave3-fidelity-runtime.test.mjs web/tests/web-audit-teardown-alloc.test.mjs"
+builds = "Bun checks the runtime sources without launching a browser."
+exclusive = ["build-directory"]
+
 gate = false
 platform = "linux"
 requires = ["command -v bun"]

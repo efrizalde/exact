@@ -1222,9 +1222,13 @@ pub fn build_dev_generation_observing(
     };
     // The candidate is private until both validation and signing pass.
     // Discard it if the template needs replacement.
+    #[cfg(target_os = "macos")]
     let started = std::time::SystemTime::now();
+    #[cfg(target_os = "macos")]
     let snapshot =
         |key: &str| compatibility::snapshot(&work_dir, &template_exec, &current, key, started);
+    #[cfg(not(target_os = "macos"))]
+    let snapshot = |_: &str| None::<(String, serde_json::Value)>;
     let valid = fs::read_to_string(current.join(".validated")).ok();
     let (host_key, cached, provisional) = std::thread::scope(|scope| {
         let pending = valid
@@ -1247,7 +1251,7 @@ pub fn build_dev_generation_observing(
         let (archive, manifest) = std::thread::scope(|scope| {
             let native = scope.spawn(|| compatibility::manifest(&host_key, &report));
             #[cfg(target_os = "macos")]
-            compatibility::prepare_archive(&work_dir, &ws)?;
+            compatibility::prepare_archive(&work_dir, &current, &ws)?;
             let archive = build_target_dynamic_core_archive(
                 &work_dir,
                 macos_target_triple(),
@@ -1257,6 +1261,8 @@ pub fn build_dev_generation_observing(
             let mut manifest = native
                 .join()
                 .map_err(|_| "macOS toolchain check panicked")??;
+            let path = archive.strip_prefix(&work_dir).map_err(|e| e.to_string())?;
+            manifest["archive_path"] = serde_json::json!(path);
             manifest["archive"] = prebuilt::digest(&archive)?.into();
             Ok::<_, String>((archive, manifest))
         })?;

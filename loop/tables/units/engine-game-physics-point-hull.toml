@@ -1,5 +1,8 @@
 check = "cargo test --manifest-path game/physics/3d/Cargo.toml --test point_hull && cargo test --release --manifest-path game/physics/3d/Cargo.toml --test point_hull && cargo test --release --manifest-path game/physics/hulls/Cargo.toml --lib -- --include-ignored"
 
+builds = "The game workspace builds the point hull tests and the release hull library tests."
+exclusive = ["build-directory"]
+
 gate = false
 
 paths = ["game/physics"]

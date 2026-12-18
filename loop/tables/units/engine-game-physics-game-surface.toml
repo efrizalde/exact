@@ -1,5 +1,8 @@
 check = "cargo test --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test authoring --test kinematic --test queries --test play --test earlier_rows && cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test authoring --test kinematic --test queries --test play --test earlier_rows"
 
+builds = "Both physics crates build the game interface tests in development and release profiles."
+exclusive = ["build-directory"]
+
 gate = false
 
 paths = ["game/physics"]

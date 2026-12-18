@@ -12,6 +12,19 @@ import * as swarm from '../../apps/vector-swarm/web/build.mjs';
 const read = path => readFileSync(path, 'utf8');
 const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value));
 
+test('the declared CLI is the only source of the game publisher', () => {
+  const saved = process.env.EXACT_TEST_TOOLS;
+  try {
+    process.env.EXACT_TEST_TOOLS = JSON.stringify({ CARGO_BIN_EXE_exact: process.execPath });
+    expect(garden.resolveExactCommand()).toEqual([process.execPath]);
+    process.env.EXACT_TEST_TOOLS = '{}';
+    expect(() => swarm.resolveExactCommand()).toThrow('tool exact is not declared');
+  } finally {
+    if (saved === undefined) delete process.env.EXACT_TEST_TOOLS;
+    else process.env.EXACT_TEST_TOOLS = saved;
+  }
+});
+
 test('both app entry points select the checked Contract page and retain their CLI defaults', () => {
   for (const [entry, app, port] of [[garden, 'plant-life', 8088], [swarm, 'vector-swarm', 8089]]) {
     expect(entry.buildPlan(entry.parseBuildArgs([])).wasmCommand.slice(1))

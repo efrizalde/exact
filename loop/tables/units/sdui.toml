@@ -1,6 +1,6 @@
 check = "cargo test -p exact-sdui-wire -p exact-sdui-server -- --skip sdui_demo_runs_all_three_routes_live_in_chromium"
 measured_ms = 1676
-budget_ms = 2500
+budget_ms = 3400
 readings_ms = [1676, 1599, 1556, 1497, 1548]
 
 gate = true

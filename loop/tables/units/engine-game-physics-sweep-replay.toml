@@ -4,6 +4,9 @@ measured_ms = 18306
 budget_ms = 36700
 readings_ms = [18202, 18306, 17959, 17756, 17896]
 
+builds = "Preparation builds the physics tests and the reference solver in the game target directory."
+exclusive = ["build-directory"]
+
 gate = true
 
 paths = ["game/physics/core", "game/physics/2d", "game/physics/3d", "game/physics/heightfields"]

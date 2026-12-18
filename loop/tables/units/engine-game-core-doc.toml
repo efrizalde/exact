@@ -3,6 +3,9 @@ measured_ms = 5811
 budget_ms = 11700
 readings_ms = [5644, 5723, 5772, 5774, 5811]
 
+builds = "Rustdoc builds and runs the core examples in the game workspace."
+exclusive = ["build-directory"]
+
 gate = true
 
 paths = ["game/core", "game/README.md"]

@@ -3,6 +3,9 @@ measured_ms = 303
 budget_ms = 700
 readings_ms = [303, 275, 259, 269, 268]
 
+builds = "Bun checks the ring and worker source rewrites."
+exclusive = ["build-directory"]
+
 gate = true
 
 paths = ["game/trials/compare/browser", "game/web/worker.mjs", "gpu/ring"]

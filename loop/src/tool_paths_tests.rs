@@ -46,6 +46,16 @@ fn writes_fixture_paths(code: &str) -> bool {
     })
 }
 
+fn compares_command_text(line: &str) -> bool {
+    static ASSERTION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    ASSERTION
+        .get_or_init(|| {
+            regex::Regex::new(r"^expect\(\w+(?:\[\d+\])?\)\.(?:toBe|toContain)\('[^'\\]+'\);$")
+                .unwrap()
+        })
+        .is_match(line.trim())
+}
+
 fn fixed(source: &str, pattern: &regex::Regex) -> Vec<String> {
     let code = source
         .lines()
@@ -65,6 +75,7 @@ fn fixed(source: &str, pattern: &regex::Regex) -> Vec<String> {
             let line = &code[line_start..line_end];
             let bare = text.starts_with(['"', '\'', '`']);
             !text.ends_with(".html")
+                && !compares_command_text(line)
                 && (!bare || PATH_USES.iter().any(|u| line.contains(u)))
                 && !(line.trim_start().starts_with("for (const ")
                     && writes_fixture_paths(&code[line_start..]))
@@ -83,6 +94,20 @@ fn a_published_document_and_a_mode_label_are_no_build_products() {
     assert!(fixed(&label, &pattern).is_empty());
     let opened = format!("spawnSync('{}/tool');", "release");
     assert_eq!(fixed(&opened, &pattern).len(), 1);
+}
+
+#[test]
+fn comparing_copied_command_text_does_not_run_it() {
+    let path = format!("{}/debug/tool", "target");
+    let pattern = pattern();
+    for literal in [
+        format!("expect(lines[2]).toBe('{path} help');"),
+        format!("expect(copied).toContain('{path} help build');"),
+    ] {
+        assert!(fixed(&literal, &pattern).is_empty());
+    }
+    let run = format!("expect(spawnSync('{path}')).toBe('ok');");
+    assert_eq!(fixed(&run, &pattern), [path]);
 }
 
 #[test]

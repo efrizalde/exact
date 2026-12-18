@@ -25,30 +25,41 @@ fn step_site(units: &Units, step: &str, package: Option<&str>) -> Option<(String
             "--test" => test = rest.next().copied(),
             "--bin" => bin = rest.next().copied(),
             "--manifest-path" => manifest = rest.next().copied(),
-            "--config" | "--features" | "--target-dir" | "-j" | "--jobs" | "--profile" => {
+            "--exclude" | "--config" | "--features" | "--target-dir" | "-j" | "--jobs"
+            | "--profile" => {
                 rest.next();
             }
             flag if flag.starts_with('-') => {}
             positional => filter = filter.or(Some(positional)),
         }
     }
-    let name = match (named, manifest) {
-        (Some(name), _) => name.to_string(),
-        (None, Some(manifest)) => {
-            let directory = manifest.trim_end_matches("/Cargo.toml");
-            units.packages.iter().find(|(_, p)| p.directory == directory)?.0.clone()
+    let manifest = manifest.and_then(crate::hourly::artifacts::relative_manifest);
+    let game = manifest.as_deref().and_then(|file| units.game_seed_targets(file, &words));
+    let targets = if let Some(targets) = game {
+        // An exact filter cannot run the extra test the census appends.
+        if words.contains(&"--exact") {
+            return None;
         }
-        (None, None) => package?.to_string(),
+        targets
+    } else {
+        let package = match (named, manifest) {
+            (Some(name), _) => units.packages.get(name)?,
+            (None, Some(file)) => {
+                let dir = file.parent()?.to_str()?;
+                units.packages.values().find(|p| p.directory == dir)?
+            }
+            (None, None) => units.packages.get(package?)?,
+        };
+        package.targets.iter().collect()
     };
-    // A target with `test = false` compiles no harness, so nothing seeded there runs.
-    let targets: Vec<_> = units.packages.get(&name)?.targets.iter().filter(|t| t.test).collect();
+    let targets: Vec<_> = targets.into_iter().filter(|t| t.test).collect();
     let is_lib = |t: &&&units::Target| t.kind.iter().any(|k| k.ends_with("lib"));
-    let target = if let Some(test) = test {
+    let target = if lib {
+        targets.iter().find(is_lib)
+    } else if let Some(test) = test {
         targets.iter().find(|t| t.name == test && t.kind == ["test"])
     } else if let Some(bin) = bin {
         targets.iter().find(|t| t.name == bin && t.kind == ["bin"])
-    } else if lib {
-        targets.iter().find(is_lib)
     } else {
         targets
             .iter()

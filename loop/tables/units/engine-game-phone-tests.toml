@@ -3,6 +3,9 @@ measured_ms = 655
 budget_ms = 1400
 readings_ms = [596, 611, 643, 607, 655]
 
+builds = "Bun checks the phone driver without a device."
+exclusive = ["build-directory"]
+
 gate = true
 
 paths = ["game/trials/phone", "game/web"]

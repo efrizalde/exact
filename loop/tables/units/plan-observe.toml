@@ -1,6 +1,6 @@
 check = "cargo test -p exact-plan-observe --lib"
 measured_ms = 120
-budget_ms = 500
+budget_ms = 300
 gate = true
 package = "exact-plan-observe"
 paths = ["plan/observe"]

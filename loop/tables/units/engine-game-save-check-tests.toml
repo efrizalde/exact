@@ -1,6 +1,6 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-save-check"
 measured_ms = 456
-budget_ms = 914
+budget_ms = 1000
 readings_ms = [424, 456, 291, 257, 302]
 
 gate = true

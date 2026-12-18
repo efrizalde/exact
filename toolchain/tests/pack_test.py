@@ -868,7 +868,7 @@ class ExternalParts(unittest.TestCase):
                 helper, libraries = run()
                 verify.assert_called_once_with(str(root / "bootstrap"), "verify-payload", "managed-rust", target, str(compiler))
                 self.assertEqual(libraries, [plan, dep])
-                self.assertEqual(helper, root / "target" / target / ("release/exact-web-bake" + suffix))
+                self.assertEqual(helper, root / pack.BUILD_DIRECTORY / target / pack.BUILD_PROFILE / ("exact-web-bake" + suffix))
                 expected = {**env, "RUSTFLAGS": "-Ctarget-feature=+crt-static"} if suffix else env
                 self.assertEqual(native.call_args.kwargs["env"], expected)
                 self.assertNotIn("RUSTFLAGS", build.call_args.kwargs["env"])

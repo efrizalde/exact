@@ -1,5 +1,8 @@
 check = "cargo test --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --lib query_api:: -- --ignored && cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --lib query_api:: -- --ignored"
 
+builds = "Both physics crates build the query tests in development and release profiles."
+exclusive = ["build-directory"]
+
 gate = false
 
 paths = ["game/physics"]

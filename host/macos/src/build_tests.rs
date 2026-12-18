@@ -259,11 +259,14 @@ fn missing_native_features_prevent_reuse() {
 
 #[test]
 fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
-    use super::compatibility::{archive_path, prepare_archive, rust_inputs};
+    use super::compatibility::{prepare_archive, rust_inputs};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let file = root.join("lib.rs");
-    let archive = archive_path(root);
+    let path = "rust-core-dynamic/custom/host.a";
+    let archive = root.join(path);
+    let record = serde_json::json!({"manifest": {"archive_path": path}});
+    fs::write(root.join(".host-key"), record.to_string()).unwrap();
     fs::create_dir_all(archive.parent().unwrap()).unwrap();
     let deps = archive.with_extension("d");
     use sha2::Digest;
@@ -280,7 +283,7 @@ fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
     let second = read().unwrap();
     assert_ne!(first, second);
     fs::write(&archive, b"old").unwrap();
-    prepare_archive(root, root).unwrap();
+    prepare_archive(root, root, root).unwrap();
     assert!(archive.exists());
     let replacement = root.join("replacement");
     fs::write(&replacement, "two").unwrap();
@@ -295,8 +298,16 @@ fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
         .unwrap()
         .set_modified(stamp + std::time::Duration::from_secs(1))
         .unwrap();
-    prepare_archive(root, root).unwrap();
+    prepare_archive(root, root, root).unwrap();
     assert!(!archive.exists(), "Cargo can reuse an older replacement");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&archive, b"unknown").unwrap();
+    fs::write(root.join(".host-key"), "{}").unwrap();
+    prepare_archive(root, root, root).unwrap();
+    assert!(
+        !archive.exists(),
+        "a legacy record cannot identify the archive"
+    );
     fs::create_dir_all(archive.parent().unwrap()).unwrap();
     fs::write(&deps, format!("host.a: {}\n", file.display())).unwrap();
     fs::remove_file(file).unwrap();

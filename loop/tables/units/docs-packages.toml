@@ -3,6 +3,9 @@ measured_ms = 73
 budget_ms = 200
 readings_ms = [73, 70, 70, 71, 71]
 
+builds = "Bun checks the package declarations against the published guides."
+exclusive = ["build-directory"]
+
 gate = true
 
 paths = ["docs/site/tests/packages.test.ts", "docs/site/pages/migrate.md", "modules/PACKAGES.md", "modules/registry/declarations"]

@@ -8,6 +8,9 @@ bun install --frozen-lockfile --ignore-scripts
 '''
 check = 'SDK_MATRIX="$EXACT_HOURLY_PRODUCTS" cargo test --locked -p exact-js-ts-build --lib -- --ignored --exact admit::tests::sdk::release_refusals'
 
+builds = "Cargo builds the import checks with the SDK installed in the private product directory."
+exclusive = ["build-directory"]
+
 gate = false
 daily = true
 platform = "linux"

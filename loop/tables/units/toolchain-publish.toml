@@ -4,6 +4,9 @@ measured_ms = 559
 budget_ms = 1200
 readings_ms = [463, 469, 441, 480, 559]
 
+builds = "Preparation builds the CLI and toolchain binaries for the stream test."
+exclusive = ["build-directory"]
+
 gate = false
 paths = ["toolchain", "cli/src", "cli/tables", "cli/build.rs", "cli/Cargo.toml"]
 reason = "The built publisher, bootstrap and update verb run the ordinary stream once over a directory origin with both optional parts: publish, check, update, a launch from the warm cache with no origin, the refusal of that launch when the cache is under its directory origin, a second publish, a withdrawal and repair, with a refusal by signature, stale head, directory overlap and archive size. The attacks, durability and work counts are hourly."

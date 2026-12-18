@@ -1,6 +1,9 @@
 prepare = "cargo build -p exact-cli -p exact-toolchain --bins"
 check = "python3 toolchain/tests/publish_test.py target/debug"
 
+builds = "Preparation builds the CLI and toolchain binaries for the publisher tests."
+exclusive = ["build-directory"]
+
 gate = false
 
 quiet = true

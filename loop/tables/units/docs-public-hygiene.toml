@@ -1,6 +1,9 @@
 check = "bun test ./docs/site/tests/public-hygiene.test.ts"
 measured_ms = 27
-budget_ms = 200
+budget_ms = 100
+
+builds = "Bun reads the published guide sources."
+exclusive = ["build-directory"]
 
 gate = true
 

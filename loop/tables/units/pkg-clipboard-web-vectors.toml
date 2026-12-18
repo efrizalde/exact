@@ -3,6 +3,9 @@ measured_ms = 73
 budget_ms = 200
 readings_ms = [65, 65, 67, 73, 71]
 
+builds = "Bun checks the clipboard adapter against the shared vectors."
+exclusive = ["build-directory"]
+
 gate = true
 
 paths = ["modules/packages/clipboard/web", "modules/packages/clipboard/src/sanitize.rs", "modules/packages/clipboard/vectors"]

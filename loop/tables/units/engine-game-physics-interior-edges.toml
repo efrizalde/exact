@@ -1,5 +1,8 @@
 check = "cargo test --release --manifest-path game/physics/3d/Cargo.toml --test interior_edges --test mesh_sweeps -- --include-ignored && cargo test --manifest-path game/physics/3d/Cargo.toml --test mesh_saves"
 
+builds = "The spatial physics checks build release sweeps and development save tests."
+exclusive = ["build-directory"]
+
 gate = false
 daily = true
 

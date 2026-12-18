@@ -1,6 +1,6 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-store derive_metadata"
 measured_ms = 333
-budget_ms = 668
+budget_ms = 700
 readings_ms = [240, 204, 214, 239, 333]
 
 gate = true

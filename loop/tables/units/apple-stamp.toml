@@ -1,6 +1,6 @@
 check = "cargo test -p exact-apple-stamp"
 measured_ms = 600
-budget_ms = 1800
+budget_ms = 1200
 readings_ms = [600, 600, 600, 600, 600]
 
 gate = true

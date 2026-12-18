@@ -19,3 +19,23 @@ reason = "Rustdoc compiles its one compile-fail example rather than running a Ru
 file = "loop/tables/units/markdown-doc.toml"
 check = "cargo test -p exact-markdown --doc --no-fail-fast"
 reason = "Rustdoc compiles examples rather than a Rust test harness; explicit_doctest_rows_refuse_executable_and_compile_fail_mutations seeds both refusal paths through the gate."
+
+[[exemption]]
+file = "loop/tables/units/collection-host-wasm.toml"
+check = "cargo check -p exact-collection-host --target wasm32-unknown-unknown"
+reason = "Cargo checks the collection host for Wasm without running a test executable."
+
+[[exemption]]
+file = "loop/tables/units/engine-game-core-doc.toml"
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-core --doc -- --test-threads=4"
+reason = "Rustdoc compiles the core examples separately from the test harness."
+
+[[exemption]]
+file = "loop/tables/units/engine-game-core-registration.toml"
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-core --tests -- every_test_file_is_registered --exact"
+reason = "Only the exact core registration test runs. It checks that every test file is registered."
+
+[[exemption]]
+file = "loop/tables/units/engine-game-scene-registration.toml"
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene --tests -- every_test_file_is_registered --exact"
+reason = "Only the exact scene registration test runs. It checks that every test file is registered."

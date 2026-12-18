@@ -5,6 +5,7 @@ simulator_limit = 4
 browser_limit = 4
 
 [settings.hourly_builds]
+"bun test ./docs/site/tests/worker.test.ts" = "Bun exercises the documentation worker in process."
 "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --no-fail-fast" = "Cargo configuration retains shared-directory ownership."
 "bun install --frozen-lockfile" = "The shell and its fixture hooks retain Cargo build ownership."
 "bun test canvas/tests/recorder.test.mjs" = "The shell and its fixture hooks retain Cargo build ownership."

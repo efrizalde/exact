@@ -3,6 +3,9 @@ measured_ms = 919415
 budget_ms = 1838900
 readings_ms = [919415, 913071, 899707, 892561, 893082]
 
+builds = "The replay builds the physics tests and the reference solver in the game target directory."
+exclusive = ["build-directory"]
+
 gate = false
 
 requires = ["command -v python3", "command -v c++", "command -v cargo"]

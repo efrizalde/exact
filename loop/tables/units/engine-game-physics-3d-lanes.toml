@@ -1,5 +1,8 @@
 check = "RUSTFLAGS='--cfg physics_lanes_check' cargo test --release --manifest-path game/physics/3d/Cargo.toml --lib -- --include-ignored --skip support_tests --skip the_repinned_traces_differ_from_their_earlier_pins_by_publication_alone && RUSTFLAGS='--cfg physics_lanes_check' cargo test --release --manifest-path game/physics/3d/Cargo.toml --test stacks --test constraints --test sweep --test topology --test geometry --test cost_laws --test observe"
 
+builds = "The spatial physics suites share a release build with lane checks enabled."
+exclusive = ["build-directory"]
+
 gate = false
 daily = true
 

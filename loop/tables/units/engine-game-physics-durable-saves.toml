@@ -1,5 +1,8 @@
 check = "cargo test --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test save_layout --test durable_save && cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test save_layout --test durable_save"
 
+builds = "Both physics crates build the save suites in development and release profiles."
+exclusive = ["build-directory"]
+
 gate = false
 
 paths = ["game/physics"]

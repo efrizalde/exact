@@ -3,6 +3,9 @@ measured_ms = 4848
 budget_ms = 9700
 readings_ms = [4783, 4794, 4818, 4848, 4838]
 
+builds = "Bun creates temporary games and checks their manifests and locks."
+exclusive = ["build-directory"]
+
 gate = true
 
 paths = ["game/dev", "game/starter", "game/Cargo.toml", "game/Cargo.lock", "game/web/pages.mjs", "rust-toolchain.toml"]

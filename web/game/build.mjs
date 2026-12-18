@@ -8,6 +8,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { assertOutputDirectory, games, servedFile } from '../../game/web/build.mjs';
+import { tool } from '../../tools/browser/paths.mjs';
 import { mountAdapters } from './world-bridge.mjs';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -94,11 +95,9 @@ function parseBuildArgs(target, argv, { root = ROOT } = {}) {
 }
 
 export function resolveExactCommand(root = ROOT) {
-  for (const rel of ['target/release/exact', 'target/debug/exact']) {
-    const candidate = join(root, rel);
-    if (existsSync(candidate)) return [candidate];
-  }
-  return ['cargo', 'run', '--quiet', '-p', 'exact-cli', '--bin', 'exact', '--'];
+  const args = ['--locked', '-p', 'exact-cli', '--bin', 'exact'];
+  if (process.env.EXACT_TEST_TOOLS !== undefined) return [tool(root, 'exact', args)];
+  return ['cargo', 'run', '--quiet', ...args, '--'];
 }
 
 function buildPlan(target, config, {

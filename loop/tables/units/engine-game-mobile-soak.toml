@@ -1,6 +1,6 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-apple-world --test mobile_soak"
 measured_ms = 131
-budget_ms = 400
+budget_ms = 300
 readings_ms = [130, 131, 129, 130, 130]
 builds = "Cargo compiles the hostless 300-frame mobile lifecycle soak test in exact-apple-world."
 exclusive = ["build-directory"]

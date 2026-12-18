@@ -1,5 +1,8 @@
 check = "cargo test --manifest-path game/physics/hulls/Cargo.toml --test world_sources && cargo test --release --manifest-path game/physics/hulls/Cargo.toml --test world_sources"
 
+builds = "The hull crate builds the world source tests in development and release profiles."
+exclusive = ["build-directory"]
+
 gate = false
 
 paths = ["game/physics", "game/tiles", "game/collide"]

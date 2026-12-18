@@ -1,6 +1,6 @@
 check = "cargo test -p exact-origin-state"
 measured_ms = 205
-budget_ms = 600
+budget_ms = 500
 readings_ms = [190, 200, 195, 205, 198]
 
 gate = true

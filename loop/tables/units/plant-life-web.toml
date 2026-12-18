@@ -1,10 +1,11 @@
 prepare = "bun install --frozen-lockfile"
+tool_build = "cargo build --locked -p exact-cli --bin exact"
 check = "bun test web/game/build.test.mjs apps/plant-life/web/world-bridge.test.mjs"
 
 gate = false
 hourly_seconds = 5
 paths = [
-  "web/game", "game/web", "game/Cargo.toml", "package.json", "bun.lock",
+  "cli", "tools/browser/paths.mjs", "web/game", "game/web", "game/Cargo.toml", "package.json", "bun.lock",
   "game/fixtures/plant-life-contract-web/page.mjs", "game/fixtures/vector-swarm-contract-web/page.mjs",
   "apps/vector-swarm/web", "apps/vector-swarm/app.json",
   "apps/plant-life/web", "apps/plant-life/app.contract", "apps/plant-life/app.json", "apps/plant-life/app.forma", "apps/plant-life/assets/icons",
@@ -12,4 +13,5 @@ paths = [
 ]
 
 reason = "Checks both game entry points, stages a third Contract HUD and verifies publication, post order and mount lifetimes with the compiled Plant Life UI."
-builds = "Builds the apps/plant-life static-web publication in a temporary directory and runs Bun unit tests."
+builds = "The prepared CLI publishes Plant Life in a temporary directory."
+exclusive = ["build-directory", "bun-install"]

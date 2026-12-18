@@ -1,6 +1,6 @@
 check = "cargo test -p exact-plan-kernel-helpers --lib"
 measured_ms = 150
-budget_ms = 500
+budget_ms = 300
 gate = true
 package = "exact-plan-kernel-helpers"
 paths = ["plan/kernel-helpers"]

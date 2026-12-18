@@ -83,7 +83,7 @@ fn a_dependency_gaining_exact_json_chooses_again_and_its_build_output_does_not()
             "{stdout}"
         );
         if managed {
-            for output in ["target/debug/build/out.rlib", ".exact/web/app.js"] {
+            for output in ["target/build/out.rlib", ".exact/web/app.js"] {
                 assert!(
                     !reruns(&stdout, managed, &pkg.join(output)),
                     "the package's own {output} must not choose again: {stdout}"

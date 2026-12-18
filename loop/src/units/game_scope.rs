@@ -25,16 +25,16 @@ pub(super) fn selects(command: &str) -> bool {
 
 /// A workspace's manifest, each member's manifest and package name, and each member's
 /// directory and targets, every path relative to the checkout.
-struct Workspace {
-    manifest: PathBuf,
-    members: BTreeMap<PathBuf, String>,
-    targets: Vec<(String, Vec<super::Target>)>,
+pub(super) struct Workspace {
+    pub(super) manifest: PathBuf,
+    pub(super) members: BTreeMap<PathBuf, String>,
+    pub(super) targets: Vec<(String, Vec<super::Target>)>,
 }
 
 // A separate game/GPU gate will take over these workspace checks.
 pub(super) struct Scope {
     root: PathBuf,
-    workspaces: Vec<Workspace>,
+    pub(super) workspaces: Vec<Workspace>,
 }
 
 impl Scope {

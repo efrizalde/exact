@@ -3,6 +3,9 @@ measured_ms = 275
 budget_ms = 600
 readings_ms = [134, 108, 114, 275, 135]
 
+builds = "Bun checks the keyboard adapter."
+exclusive = ["build-directory"]
+
 gate = true
 
 paths = ["web/src/modules.js", "web/src/modules.rs", "modules/packages/keyboard/web/keyboard.mjs", "modules/packages/keyboard/web/keyboard-host.test.mjs"]
