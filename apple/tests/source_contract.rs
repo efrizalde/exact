@@ -473,6 +473,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "SessionChain.swift",
         "NativeChain.swift",
         "ViewGeometry.swift",
+        "Snap.swift",
     ] {
         assert!(
             host.join(reader).is_file(),
@@ -483,6 +484,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
     for presenter in [
         "Chrome.swift",
         "Style.swift",
+        "SnapAreas.swift",
         "DragLinks.swift",
         "TextArea.swift",
         "Field.swift",

@@ -13,6 +13,8 @@ const NON_APPLIER: &[&str] = &[
     "Accessibility.swift",
     "TestIdentifiers.swift",
     "Reports.swift",
+    // Snap handles drag callbacks. SnapAreas applies the revision.
+    "Snap.swift",
     "Wake.swift",
     "WallClock.swift",
     "GestureBridge.swift",
