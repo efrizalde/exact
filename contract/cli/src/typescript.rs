@@ -201,11 +201,7 @@ pub fn typescript_exporting(
            function fetch<T>(input: RequestInfo | URL, init: Omit<RequestInit, \"exactUploadProgress\"> & { exactUploadProgress?: boolean; exactStream: (event: StreamEvent, socket?: StreamSocket) => T }): Promise<T>;\n\
          }\n\
          export type Sources = { [S in Source]: (...args: Args<S>) => Result<S> | Promise<Result<S>> };\n\
-         export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n\
-         /** A send shown over a resource it `refreshes`, in send order: `reply` once its reply has landed. `answered`: it landed and this answer was asked after it, so the answer should include it; call `keep()` to go on showing it when the answer does not include it yet. */\n\
-         export type Write = { [S in Source]: { readonly id: number; readonly mutation: string; readonly source: S; readonly args: Args<S>; readonly reply?: Result<S>; readonly answered: boolean; keep(): void } }[Source];\n\
-         /** What a resource shows while writes affect it: its answer with them laid over it. Synchronous, with no effects; `undefined` shows the answer and stops showing every answered write. */\n\
-         export type Overlay = <S extends Source>(source: S, args: Args<S>, answer: Result<S>, writes: readonly Write[]) => Result<S> | undefined;\n",
+         export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n",
     );
     let rust: BTreeSet<_> = rust_sources.iter().map(|s| quoted(s)).collect();
     writeln!(
@@ -639,8 +635,6 @@ fn emit_named_record_exports(plan: &Plan, out: &mut String) {
         "ListenConnection",
         "ListenEvent",
         "StreamEvent",
-        "Write",
-        "Overlay",
         "TypeScriptSource",
         "TypeScriptSources",
         "TypeScriptAnswer",

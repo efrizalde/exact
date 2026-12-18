@@ -1,0 +1,11 @@
+component App:
+  state step = 0
+  action advance:
+    step = step + 1
+  view:
+    main(
+      width="100%", height=(step == 2 ? "80%" : "100%"),
+      background-color=(step == 1 ? "transparent" : "-exact-grouped-background"),
+      opacity=(step == 3 ? 0.5 : 1)
+    ):
+      button "Advance" press=advance

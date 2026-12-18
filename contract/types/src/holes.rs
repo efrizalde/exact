@@ -99,6 +99,8 @@ pub(crate) enum Expected {
     ListOf,
     /// Any option type (`match ?`).
     OptionOf,
+    /// The payload declared by a local view.
+    ViewEvent(Vec<String>),
     /// Event handler action for `event` (and optional element `control` tag).
     ActionFor {
         event: String,
@@ -116,6 +118,7 @@ impl Expected {
             Self::NumericOrString => "number | string".to_string(),
             Self::ListOf => "T[]".to_string(),
             Self::OptionOf => "option<T>".to_string(),
+            Self::ViewEvent(args) => format!("action({})", args.join(", ")),
             Self::ActionFor { event, control } => {
                 let params = payload::handler_parameters(event, control.as_deref());
                 if params.is_empty() {
@@ -744,6 +747,9 @@ impl<'a> HoleWalker<'a, '_> {
     }
 
     fn attr_expected(&self, tag: &str, attr: &str) -> Expected {
+        if let Some(args) = self.types.shapes.view_event(tag, attr) {
+            return Expected::ViewEvent(args.to_vec());
+        }
         if payload::HANDLERS.contains(&attr) && attr != "resize" {
             return Expected::ActionFor {
                 event: attr.to_string(),
@@ -1369,6 +1375,13 @@ fn collect_scope_and_candidates(
     for (name, r, ty) in &entries {
         let matches = match expected {
             Expected::ViewNode => false,
+            Expected::ViewEvent(args) => match (r, ty) {
+                (Ref::Action(_) | Ref::Prop(_), Ty::Action(Some(params))) => {
+                    crate::native_view::check_handler(params, args, true).is_ok()
+                }
+                (Ref::Action(_) | Ref::Prop(_), Ty::Action(None)) => true,
+                _ => false,
+            },
             Expected::ActionFor { event, .. } => match (r, ty) {
                 (Ref::Action(_) | Ref::Prop(_), Ty::Action(Some(params))) => {
                     payload::handler_accepts(event, 0, params)

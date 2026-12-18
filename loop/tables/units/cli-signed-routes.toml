@@ -1,0 +1,9 @@
+check = "cargo test --release -p exact-cli --test table -- --ignored --exact mobile::sets::fifteen_thousand_signed_routes --nocapture"
+
+gate = false
+daily = true
+platform = "linux"
+package = "exact-cli"
+paths = ["cli", "delivery", "trust"]
+
+reason = "Sign, publish and read back 15,000 routes from a local origin."

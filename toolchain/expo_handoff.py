@@ -150,7 +150,7 @@ def publisher(app, platform, root, approval, out, version, build, binding):
 
 
 def for_cli(app, platform, root, approval, output, version, build, policy, from_export):
-    binding = destination(policy, platform, release.identity(app)[0])
+    binding = destination(policy, platform, release.identity(app, platform)[0])
     if output:
         out = Path(output)
         check(not any(out.resolve().is_relative_to(p.resolve()) for p in (app, root)),

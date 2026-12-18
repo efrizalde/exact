@@ -63,17 +63,15 @@ impl Expr {
     }
 
     pub fn helpers(&self, into: &mut Helpers) {
-        self.visit(&mut |expr| {
-            match expr {
-                Self::Fits(_) => *into = into.with(expr::Helper::StringExtent),
-                Self::CheckedConcat(_) => *into = into.with(expr::Helper::CheckedConcat),
-                _ => {}
-            }
-            if let Self::Function(f, _) = expr {
+        self.visit(&mut |expr| match expr {
+            Self::Fits(_) => *into = into.with(expr::Helper::StringExtent),
+            Self::CheckedConcat(_) => *into = into.with(expr::Helper::CheckedConcat),
+            Self::Function(f, _) => {
                 if let Some(helper) = expr::function_helper(*f) {
                     *into = into.with(helper);
                 }
             }
+            _ => {}
         });
     }
 
@@ -347,16 +345,12 @@ fn scalar_slot(plan: &Plan, id: u32) -> bool {
 }
 
 fn callable(f: Stdlib) -> bool {
-    matches!(
+    use Stdlib::*;
+    let scalar = matches!(
         f,
-        Stdlib::ToString
-            | Stdlib::Trim
-            | Stdlib::EscapeHtml
-            | Stdlib::Length
-            | Stdlib::IndexOf
-            | Stdlib::Slice
-            | Stdlib::Includes
-    ) && matches!(expr::function(f), Disposition::Lowered(_))
+        ToString | Trim | EscapeHtml | Length | IndexOf | Slice | Includes
+    );
+    (scalar || f.localized()) && matches!(expr::function(f), Disposition::Lowered(_))
 }
 
 pub(crate) fn extended(plan: &Plan, code: Code) -> bool {
@@ -642,7 +636,13 @@ fn lower_at(
             }
             Opcode::Call => {
                 let f = Stdlib::from_wire(id as u8).ok_or("unknown standard function")?;
-                call(plan, f, operands(&mut frame.stack, f.arity())?)
+                let args = operands(&mut frame.stack, f.arity())?;
+                if f.localized()
+                    && !matches!(args.last().map(Rc::as_ref), Some(Expr::Text(s)) if s.is_empty())
+                {
+                    return Err(format!("Call lowering ({f:?}) in a format locale's table"));
+                }
+                call(plan, f, args)
             }
             Opcode::List => Expr::List(operands(&mut frame.stack, id as usize)?),
             Opcode::StoreSlot => {

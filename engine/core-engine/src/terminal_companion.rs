@@ -315,6 +315,42 @@ fn carried_bool(row: &TextNode, prop: PropId) -> bool {
     }
 }
 
+// List identity and accessibility ordinals belong to the scene. They do
+// not carry extra companion fields. Unknown columns take the full path.
+fn carried_metadata(row: &TextNode, meta: &mut TerminalNodeMeta) -> bool {
+    use PropId::{AccessibilityPosInSet, AccessibilitySetSize, ListItemKey};
+    if row.properties.carried().is_none_or(|set| {
+        set.rows().iter().all(|(id, _)| {
+            matches!(
+                PropId::from_wire(*id),
+                Some(AccessibilityPosInSet | AccessibilitySetSize | ListItemKey)
+            )
+        })
+    }) {
+        return false;
+    }
+    meta.controls = carried_str(row, PropId::AccessibilityControls);
+    meta.live = carried_str(row, PropId::AccessibilityLive);
+    meta.dataset = carried_str(row, PropId::Dataset);
+    meta.height_drag = carried_str(row, PropId::HeightDragFor).is_some();
+    meta.head_title = carried_str(row, PropId::HeadTitle);
+    meta.aria_keyshortcuts = carried_str(row, PropId::AccessibilityKeyShortcuts);
+    meta.negative_tab_index = negative_tab_index(row);
+    meta.retain_focus = carried_bool(row, PropId::RetainFocus);
+    meta.aria_busy = carried_bool(row, PropId::AccessibilityBusy);
+    meta.markup_markdown =
+        carried_str(row, PropId::Markup).is_some_and(|m| m.eq_ignore_ascii_case("markdown"));
+    meta.background_material = carried_str(row, PropId::BackgroundMaterial);
+    meta.dialog_command =
+        carried_str(row, PropId::Command).zip(carried_str(row, PropId::Commandfor));
+    meta.destructive = carried_bool(row, PropId::Destructive);
+    meta.toggle = row
+        .properties
+        .carried()
+        .is_some_and(|set| set.get(PropId::AccessibilityPressed as u16).is_some());
+    true
+}
+
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
@@ -546,6 +582,9 @@ where
                     crate::state::PendingHostCommand::Focus(id) => {
                         out.push(("focus".into(), alloc::vec![exact_plan::Value::str(&id)]));
                     }
+                    crate::state::PendingHostCommand::ReplaceText(..) => {
+                        unreachable!("range replacement is only drained on Apple hosts")
+                    }
                     crate::state::PendingHostCommand::SelectText(id) => {
                         out.push((
                             "selectText".into(),
@@ -688,12 +727,27 @@ where
         node: u32,
         action: &exact_engine_api::FieldAction,
     ) -> bool {
-        self.session.as_ref().is_some_and(|s| {
-            self.view
-                .numbers
-                .resolve(&s.reader(), node)
-                .is_some_and(|id| s.handler(id, crate::input::field_kind(action)).is_some())
-        })
+        use exact_engine_api::FieldAction::{Blur, Focus};
+        let Some(session) = self.session.as_ref() else {
+            return false;
+        };
+        let reader = session.reader();
+        let Some(id) = self.view.numbers.resolve(&reader, node) else {
+            return false;
+        };
+        if session
+            .handler(id, crate::input::field_kind(action))
+            .is_some()
+        {
+            return true;
+        }
+        if !self.view.sites.focus_bubbles || !matches!(action, Focus | Blur) {
+            return false;
+        }
+        let (_, bubble) = submit::focus_events(matches!(action, Focus));
+        reader
+            .ancestor(id, |slot| session.handler(slot, bubble).is_some())
+            .is_some()
     }
 
     pub fn terminal_submit(&mut self, node: u32) -> Result<(), String> {
@@ -854,8 +908,21 @@ where
     }
 
     pub fn terminal_focus(&mut self, node: u32, entered: bool) -> Result<(), String> {
-        use exact_plan::EventKind::{Blur, Focus};
-        self.companion_event(node, if entered { Focus } else { Blur }, None)
+        let Some(session) = self.session.as_ref() else {
+            return Ok(());
+        };
+        let Some(id) = self.view.numbers.resolve(&session.reader(), node) else {
+            return Ok(());
+        };
+        let route = self
+            .focus_route(id, entered)
+            .map_err(|e| format!("invalid focus target: {e:?}"))?;
+        for (slot, event, payload) in route {
+            if self.focus_listener_live(slot) {
+                self.companion_dispatch_at(slot, event, payload, &[])?;
+            }
+        }
+        Ok(())
     }
 
     pub fn terminal_hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
@@ -891,6 +958,16 @@ where
         if session.handler(slot, event).is_none() {
             return Ok(());
         }
+        self.companion_dispatch_at(slot, event, payload, args)
+    }
+
+    fn companion_dispatch_at(
+        &mut self,
+        slot: exact_core::SlotId,
+        event: exact_plan::EventKind,
+        payload: Option<exact_plan::Value>,
+        args: &[exact_plan::Value],
+    ) -> Result<(), String> {
         self.sync_geometry_frames();
         let session = self.session.as_mut().expect("mounted target");
         let changed = if args.is_empty() {
@@ -919,6 +996,27 @@ where
             );
         }
         self.view.status.changed(routed);
+    }
+
+    /// Drain only editor requests. Dialog effects still belong to the modal presenter.
+    pub fn take_editor_commands(&mut self) -> Vec<(String, crate::EditorCommand)> {
+        let Some(session) = self.session.as_mut() else {
+            return Vec::new();
+        };
+        session
+            .drain_matching_commands(|name| exact_core_plan::text_method(name).is_some())
+            .into_iter()
+            .filter_map(|(name, args)| crate::EditorCommand::read(&name, &args))
+            .collect()
+    }
+
+    /// Consume desktop modal effects after the presentation catches up.
+    /// A close and reopen can leave the stack and scene looking unchanged.
+    pub fn take_terminal_dialog_change(&mut self) -> bool {
+        self.session.as_mut().is_some_and(|s| {
+            !s.drain_matching_commands(|name| matches!(name, "showModal" | "close"))
+                .is_empty()
+        })
     }
 
     pub fn show_terminal_modal(&mut self, id: &str) {
@@ -979,21 +1077,11 @@ where
                     .and_then(|(_, name)| name.map(str::to_owned))
             });
             meta.href = href(&row);
-            meta.controls = carried_str(&row, PropId::AccessibilityControls);
-            meta.live = carried_str(&row, PropId::AccessibilityLive);
-            meta.dataset = carried_str(&row, PropId::Dataset);
-            meta.height_drag = carried_str(&row, PropId::HeightDragFor).is_some();
-            meta.head_title = carried_str(&row, PropId::HeadTitle);
+            let carried = carried_metadata(&row, &mut meta);
             meta.placeholder = string(&row, StringProperty::Placeholder);
             meta.value = string(&row, StringProperty::Value);
             meta.image_source = string(&row, StringProperty::ImageSource);
             meta.semantic_tag = string(&row, StringProperty::SemanticTag);
-            meta.aria_keyshortcuts = carried_str(&row, PropId::AccessibilityKeyShortcuts);
-            meta.negative_tab_index = negative_tab_index(&row);
-            meta.retain_focus = carried_bool(&row, PropId::RetainFocus);
-            meta.aria_busy = carried_bool(&row, PropId::AccessibilityBusy);
-            meta.markup_markdown = carried_str(&row, PropId::Markup)
-                .is_some_and(|m| m.eq_ignore_ascii_case("markdown"));
             let role_tokens = string(&row, StringProperty::RoleTokens);
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
                 || role_tokens
@@ -1056,17 +1144,12 @@ where
                 }
             }
             meta.object_fit = paint.as_ref().map_or(0, |p| p.object_fit);
-            meta.background_material = carried_str(&row, PropId::BackgroundMaterial);
             meta.glass_tint = paint.as_ref().and_then(|p| p.glass_tint);
             meta.tint = paint.as_ref().and_then(|p| tint(&row, p));
-            meta.preferences = preferences(&row, paint.as_ref().and_then(|p| p.placeholder));
-            meta.dialog_command =
-                carried_str(&row, PropId::Command).zip(carried_str(&row, PropId::Commandfor));
-            meta.destructive = carried_bool(&row, PropId::Destructive);
-            meta.toggle = row
-                .properties
-                .carried()
-                .is_some_and(|set| set.get(PropId::AccessibilityPressed as u16).is_some());
+            let colour = paint.as_ref().and_then(|p| p.placeholder);
+            if carried || colour.is_some() {
+                meta.preferences = preferences(&row, colour);
+            }
             if let Some(opacity) = paint.and_then(|p| p.opacity) {
                 meta.opacity = opacity;
             }
@@ -1110,6 +1193,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    mod carried;
     use super::*;
     use exact_engine_api::{Acknowledgement, Engine, Metrics, StyledPlatform, Verdict, Viewport};
 

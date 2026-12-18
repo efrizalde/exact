@@ -525,6 +525,7 @@ pub(crate) fn project_plan<'p>(
     if let Some(policy) = &plan.facts.shortcuts {
         crate::shortcuts::publish(policy, &mut page);
     }
+    crate::routes::requests::join_constant_launch(&mut page, context.census);
     page.html.push_str(&page.activation);
     page.control_needs = crate::control::needs(plan, map, context.app);
     page.animation_style = crate::keyframes::stylesheet(plan);
@@ -939,6 +940,7 @@ fn emit_checked(
         page.cold.mounted = true;
         page.cold.discrete |= kind == 1;
     }
+    let mut row_id = String::new();
     let mut attrs = if *live {
         if census.split_regions {
             page.region_site(site);
@@ -1052,24 +1054,12 @@ fn emit_checked(
                         .flatten();
                     let decl_info = key
                         .filter(|_| *split && !plan.route_splits.is_empty())
-                        .and_then(|k| split::cold_decl_split_info(plan, runner, k));
-                    let decl_list = decl_info.and_then(|(spec, _)| spec);
-                    if *split && split::pane(plan, site.0 as usize) {
-                        attrs.push_str(if covered {
-                            " data-route-top=\"false\""
-                        } else {
-                            " data-route-top=\"true\""
+                        .and_then(|k| {
+                            split::cold_decl_split_info(plan, runner, k, census.embed.is_some())
                         });
-                        if let Some((w, min_w)) = decl_list {
-                            attrs.push_str(&format!(
-                                " data-route-list=\"{w}\" data-route-min=\"{min_w}\""
-                            ));
-                        } else if let Some(width) = list {
-                            attrs.push_str(&format!(" data-route-list=\"{width}\""));
-                        }
-                        if let Some((_, col)) = decl_info {
-                            attrs.push_str(&format!(" data-route-col=\"{col}\""));
-                        }
+                    let decl_list = decl_info.and_then(|(spec, _, _)| spec);
+                    if *split && split::pane(plan, site.0 as usize) {
+                        split::append_cold_split_attrs(covered, decl_info, list, &mut attrs);
                     }
                     split::append_cold_modal_attrs(plan, site.0 as usize, &node, &mut attrs);
                     if covered {
@@ -1086,6 +1076,11 @@ fn emit_checked(
                                 attrs.push_str(" inert");
                             }
                         }
+                    } else if !*split
+                        && crate::routes::joined(plan)
+                        && crate::output::plan_has_tabpanel(plan)
+                    {
+                        attrs.push_str(" data-route-pane=\"0\"");
                     }
                 }
                 PropId::NavigationKey => {}
@@ -1223,7 +1218,9 @@ fn emit_checked(
                     if tag == "img" && id == PropId::ImageSource {
                         img_src_at = Some(attrs.len());
                     }
-                    if tag == "img" && id == PropId::Loading {
+                    if id == PropId::TestId && label.is_some_and(|l| l.fixed) {
+                        row_id = attr;
+                    } else if tag == "img" && id == PropId::Loading {
                         if let Some(pos) = img_src_at {
                             attrs.insert_str(pos, &attr);
                             img_src_at = Some(pos + attr.len());
@@ -1323,6 +1320,8 @@ fn emit_checked(
             page.html.push_str(&format!(" style=\"{css}\""));
         }
     }
+    // Group the attributes shared across rows before the item identifier.
+    page.html.push_str(&row_id);
     page.html.push('>');
     if let Some(href) = region_link.filter(|_| collect_links) {
         record_region_link(&mut page.region_links, &href);

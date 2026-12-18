@@ -13,7 +13,13 @@ fn resolving_a_reused_slot_leaves_the_text_pool_alone() {
     let current = session.reader();
     let new = current.number(next).unwrap();
     let scratch = session.texts.put(String::new()).unwrap();
+    let frame = current.get(next).unwrap().frame();
+    session.take_revision().unwrap();
     scratch.write(|_| {
+        assert_eq!(session.reader_frame(next), Some(frame));
+        assert_eq!(session.reader_frame(first), None);
+        assert!(session.scene.visible(next));
+        assert!(!session.scene.visible(first));
         assert_eq!(held.resolve(old), Some(first));
         assert_eq!(current.resolve(old), None);
         assert_eq!(current.resolve(new), Some(next));
@@ -225,4 +231,30 @@ fn scene_directories_refuse_slots_above_the_last_leaf() {
             assert_eq!(tree.get(slot), Some(slot));
         }
     }
+}
+
+#[test]
+fn a_bulk_revision_releases_scratch_and_a_sparse_edit_reuses_its_page() {
+    fn publish(session: &mut crate::CoreSession) {
+        let epoch = session.take_revision().unwrap().epoch;
+        session.release_records();
+        session.acknowledge(epoch).unwrap();
+    }
+    let mut session = crate::CoreSession::new(1);
+    let last = session
+        .turn(|turn| {
+            for _ in 0..2048 {
+                turn.create_text("row")?;
+            }
+            turn.create_text("last")
+        })
+        .unwrap();
+    assert!(session.staged_text.rows.get(last.slot).is_some());
+    publish(&mut session);
+    assert!(session.staged_text.rows.get(last.slot).is_none());
+    session.turn(|turn| turn.set_text(last, "edit")).unwrap();
+    publish(&mut session);
+    assert!(session.staged_text.rows.get(last.slot).is_some());
+    session.staged_text.rows.refuse_page = true;
+    session.turn(|turn| turn.set_text(last, "again")).unwrap();
 }

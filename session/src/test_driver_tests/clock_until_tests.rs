@@ -198,7 +198,7 @@ component App:
         (
             Hosts::default(),
             None,
-            Some(case),
+            Some((case, &[])),
             None,
             CompileMode::Authored,
         ),
@@ -209,7 +209,7 @@ component App:
         panic!("expected a fresh session")
     };
     let client = Client::connect(&socket.0).unwrap();
-    open(&client, "/").unwrap();
+    open(&client, "/", false).unwrap();
     let step = contract::tests(&format!("test \"wait\"\n  clock until state {condition}\n"))
         .unwrap()
         .remove(0)

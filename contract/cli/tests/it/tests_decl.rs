@@ -274,7 +274,7 @@ fn a_test_pinches_holds_a_key_and_indexes_state() {
     ));
     assert!(matches!(
         &t.steps[5],
-        Step::Drag { hold: Some(h), during, .. } if *h == 100.0 && during.as_slice() == ["clock +500"]
+        Step::Drag { hold: Some(h), during, .. } if *h == 100.0 && matches!(during.as_slice(), [contract_syntax::DuringOp::Read(s)] if s == "clock +500")
     ));
     assert!(matches!(
         &t.steps[6],
@@ -375,6 +375,9 @@ fn a_file_and_a_test_carry_their_launch_facts() {
     // Each leads its test's steps and is named once; the values are the
     // driver's: an ISO date or whole milliseconds, a whole seed.
     for (src, line) in [
+        ("test \"t\"\n  reload\n  stored draft \"old\"\n", 3),
+        ("test \"t\"\n  stored draft 1\n  stored draft 2\n", 3),
+        ("test \"t\"\n  stored draft edits\n", 2),
         ("test \"t\"\n  tap \"a\"\n  seed 7\n", 3),
         ("test \"t\"\n  locale \"fr\"\n  locale \"de\"\n", 3),
         ("seed 1\nseed 2\n", 2),
@@ -392,6 +395,26 @@ fn a_file_and_a_test_carry_their_launch_facts() {
     let e = contract::tests("test \"t\"\n  seed 4294967296\n").unwrap_err();
     assert!(e.message.contains("0 through 2^32 - 1"), "{e}");
     assert!(contract::tests("test \"t\"\n  seed 4294967295\n").is_ok());
+}
+
+#[test]
+fn stored_settings_inherit_and_override_by_name() {
+    let tests = contract::tests(
+        r#"stored tags ["old"]
+stored count 1
+test "replace count":
+  stored count 2
+"#,
+    )
+    .unwrap();
+    let steps: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
+    assert_eq!(
+        steps[0]["steps"],
+        serde_json::json!([
+            {"op":"stored","name":"tags","value":["old"],"line":1},
+            {"op":"stored","name":"count","value":2,"line":4}
+        ])
+    );
 }
 
 #[test]
@@ -732,6 +755,39 @@ test "read":
             "{line}"
         );
     }
+}
+
+#[test]
+fn fetch_assertions_take_a_count_or_a_header_name() {
+    let source = r#"test "requests":
+  expect fetch "/items" times == 0
+  expect fetch "/items" method PATCH times == 2
+  expect fetch "/items" method POST has header "Content-Type"
+"#;
+    let tests = contract::tests(source).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
+    assert_eq!(
+        json[0]["steps"],
+        serde_json::json!([
+            {"op":"expect-fetch", "prefix":"/items", "times":0, "line":2},
+            {"op":"expect-fetch", "prefix":"/items", "method":"PATCH", "times":2, "line":3},
+            {"op":"expect-fetch", "prefix":"/items", "method":"POST", "hasHeader":"Content-Type", "line":4}
+        ])
+    );
+    for bad in [
+        "times == -1",
+        "times == 0.5",
+        "times == 4294967296",
+        "times 1",
+        "method GTE times == 1",
+        r#"has header """#,
+        r#"has header "bad name""#,
+        r#"has header "Authorization" == "value""#,
+    ] {
+        let source = format!("test \"bad\":\n  expect fetch \"/items\" {bad}\n");
+        assert!(contract::tests(&source).is_err(), "{bad}");
+    }
+    assert!(contract::tests("test \"bad\":\n  expect fetch \"\" times == 0\n").is_err());
 }
 
 #[test]
@@ -1440,3 +1496,5 @@ fn state_literals_preserve_option_and_list_structure() {
         "syntax-expression-depth"
     );
 }
+
+mod pointer;

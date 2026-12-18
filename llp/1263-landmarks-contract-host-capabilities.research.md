@@ -67,7 +67,7 @@ Remove the earned badge from the first landmark in a copy of the data. Opening t
 
 Running the 31 original tests individually on the migrated app gives eighteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
 
-The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. All thirteen remaining tests name hosts. Five parse and require a host to run. Eight stop earlier at a transfer action or a state read during a drag. The complete file stops at the first `dragenter` action.
+The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. The complete file parses, including the eight transfer scenarios. A single hostless run passes eighteen cases and reports the required hosts for the other thirteen. R79 and R80 cover all eight cases that name iOS. R81 covers all seven that name macOS. Six also name iOS. Four web-only scenarios still lack a passing replay. A pass on one host leaves the other named hosts to check separately.
 
 ### R8. A visible label can outlive a wrong edit
 
@@ -491,6 +491,68 @@ On the open Duo, keeping the safe sides restored the 547-point link at x = 320. 
 On the Duo simulator, scroll the 658-point row to its end, fold the display, swipe to the end again, reopen, then fold and reopen once more. The visible width changes between 547 and 382 points. In the port the offset followed the end from 111 to 276 points and back on both cycles. The last card stayed 14 points from the trailing edge. The earlier app kept 111 points on the first fold, hiding 151 points of the last card. After the second swipe it returned to 27 points on reopening and zero on the next fold.
 
 Repeat from 58 points inside the row without another swipe. The port held 58 points throughout. The earlier app returned to 27 on reopening. Check both cases. Always aligning to the last card would break the second one.
+
+### R73. Height alone can change the inspector document
+
+Open Info at 390 by 430 and scroll the map list to 144 points. Widen to 1100 by 700, shorten to 1100 by 430, then return to 390 by 430. Repeat with the two wide sizes reversed. The 270-point column kept its width while the document changed from 517.47 to 534.80 points. Counting that difference as a row edit lost the reader. Keeping the distance through both axes restored the same sheet image at 69 and 144 points in both orders. A new scroll to 20 in the short column won on return (LLP 1263.001 D1).
+
+On a Mac without a display, sample the main thread if the probe stalls after opening Info. A place lookup waited inside text input initialization while the app worker was idle. Moving the request to an asynchronous helper still left the service call on the main thread. Using the template’s local coordinate annotations when there was no screen let six sheet runs and three column runs settle within the existing limit. These captures check the rows and their clearance. They cannot establish map tile rendering or place card behavior on a display.
+
+### R74. Tile height sets the last scroll position in Collections
+
+On a 390 by 844 phone simulator, the collapsed bar was 54 points high and the accessible list was 709 points high. The first card still stopped at y = 147⅔ instead of 144⅓. Each of the two grid rows used a 20⅓-point label for its name. Selecting `font="-exact-body"` for the name gave it the body style’s 22-point line. Leave the count in the callout style. This restores a 219-point tile and moves the card by 3⅓ points without changing either inset. On a 375 by 667 phone, the tile height changed from 210 to 211½ points and the card’s final y from 21½ to 18.
+
+Check launch, the end of the list, the return to the top and Back from a collection. At the next larger text size the tile heights are 223 and 215½ points. Compare both rows as well as the title and list. A fixed correction to the scroll offset would leave the second row in the wrong place.
+
+### R75. A safe frame can hide a clipped photo
+
+On the open 951 by 669 display, Favorites starts at x = 320 and its accessible width is 547 points. Both measurements hold even when the last visible photo stops at x = 867. Check the photo below the Add control in the remaining 84 points. Swipe to the end and check that the first card moves from x = 348 to 27 while the badge button stays at (790, 573). Open the badges and check the first earned badge too.
+
+In a contained window let the Collections route ignore the container’s left and right edges. Apply both local safe insets to the vertical list as border-box padding. This leaves UIKit room to draw the horizontal strip through the side bands (LLP 1245.000 S3). Give the separate badge overlay its own right padding and position the button inside the padded area. With the list padding alone the button follows the window edge into the side controls.
+
+### R76. An earned badge must fit its own glass
+
+In a short Collections window, a bottom-aligned column can put the first badge above the page. On an 844 by 390 display the page starts at y = 78 and the first badge started at −148. Keep the toggle 16 points above the bottom of the local safe area. Let just the badges scroll between a 16 point top margin and a 20 point gap above the toggle. Give each badge its own glass so the scroll view clips the effect with its contents.
+
+After rotation, check the first badge at y = 94. Scroll to the last at y = 212 while the toggle stays at y = 308. Rotate back and check that all five fit. On macOS check the native frame after window layout as well as the scene frame. A 76 by 76 scene box could end up 10 by 10 when AppKit fitted the effect (LLP 1253.000 D7).
+
+### R77. Two scroll views share one transparent bar
+
+In the gallery, open the badges and turn the phone sideways. The photo extends behind the transparent bar. Without top padding on the stationary overlay, the first badge starts at the bar’s lower edge and the glass scrolls underneath it. Reading the overlay’s local top inset preserves the 16 point margin above the list (LLP 1263.000 D1). The photo and its scroll view keep their frames.
+
+On both 844 by 390 and 667 by 375 displays the bar ends at y = 78 and the first badge starts at y = 94. Swipe to the last badge and back. The gap above the toggle stays 20 points. On the open 951 by 669 display all five still fit, with the first at y = 117. Check both scroll limits. A stationary toggle alone cannot show whether the list clears the bar.
+
+### R78. A screen distance is not a safe margin
+
+On the map the button ends 16 points above the local safe bottom. Its distance from the window bottom measured 50 points in portrait and 36 in landscape on a phone with a home indicator. On a phone without one it measured 16 in both orientations. A 36 point minimum rejects the second phone and lets a misplaced button pass on the first.
+
+Read the mounted map’s safe layout guide independently (LLP 1245.000 S3). With the window fixed, adding 31 points at the controller bottom moved the expected button bottom from y = 794 to 763 on a 390 by 844 phone. Substituting the window inset left it at 794. Check the right edge and restoration too.
+
+### R79. Replay the compact cases on a phone
+
+On a 390 by 844 point iOS 26.5 simulator, replay the parsed steps from the original file against the migrated app. Launch without a location for the compact case. Both `route-landmarks` and `featured` were present. Open `/collection/1002` and tap `edit-collection` by identifier. All ten layout checks passed, including both 20 point gaps in R16.
+
+Open `/map`. All four route edges matched the app. The badge button ended 50 points above the bottom, satisfying the original 36 point minimum. The local check in R78 passed on the same phone. The map container’s UIKit safe layout guide ran from y = 101 to 810 while the window’s ran from 47 to 810. The button ended at x = 361 and y = 794, leaving 29 points at the right and 16 at the bottom.
+
+Use accessibility frames for the route groups, which have no separate view. A second build with the same plan and bytecode checked the groups’ sizes against the scene and the controls’ frames against the mounted views. In copies of the test files, requesting a missing featured item, a 60 point screen clearance, a 26 point safe margin or a 30 point gap before the first tile failed the corresponding check. These replays cover settled geometry on one phone size. The hostless runner still reports all three cases as requiring a host.
+
+### R80. A preview and its committed card must agree
+
+Replay the five original iOS transfer cases on a 390 by 844 point simulator. Use the mounted target’s center in the window for each step. Supply the local item through UIKit’s destination callbacks and read committed state from the same session. A direct drop without a preceding hover must exercise the release path alone. The observed build used the same app plan, bytecode and assets as the standard build.
+
+At (195, 273), the gap opened before 1021. Its origin was (238, 203) and it measured 196 by 140 points. After release, card 1018 occupied that rectangle between 1001 and 1021. Moving to collection 1003 instead removed the gap without changing the order. Dropping 1012 directly moved it from fourth to second in the same rectangle.
+
+On both the phone and the 951 by 669 point open Duo simulator, collection 1003 highlighted on entry, cleared on drop and offered a JPEG after receiving 1016. A duplicate and plain text were refused and left membership unchanged. Dropping 1016 on the collection page mounted its tile. The three scenarios with a fixed size ran only on the phone. Changing one expectation in each of the five cases failed the corresponding step.
+
+Check gesture recognition separately on the standard build. Scroll Favorites to the end, drag 1012 onto collection 1003 twice and open it. The last card ended at x = 376 on the phone and 853 on the open Duo, 14 points inside the visible edge in both cases. The reference and port each showed one tile at (26, 275) on the phone and (346, 228) on the Duo. A tile count alone cannot establish a refusal.
+
+### R81. Keep Home reachable while search owns the editor
+
+Replay the seven original cases that name macOS in separate AppKit windows. At 390 by 844 points the compact launch mounted Landmarks and Featured. At 900 by 700 points enter `fuji` through the Home field editor. The centers of the three ordinary rows and the matching result all hit their controls. Press Map at its center. The map route appeared with the committed query and the field both still reading `fuji`.
+
+Use the five transfer schedules from R80. Read the committed collection order both immediately after inserting 1018 and after the data settles. The same 1001, 1018, 1021 prefix appeared both times. Leaving Favorites closed its gap. Moving 1012 put it between 1001 and 1021. Collection 1003 cleared its highlight after receiving 1016, offered a JPEG file promise and refused a duplicate. Dropping on its page mounted the tile.
+
+All seven cases passed and each rejected one changed expectation at the intended line. The diagnostic build used the same resources as the standard build. It supplied items to the destination callbacks and read committed state. With no pasteboard server, the two text refusals used a local `NSPasteboardItem` at the host insertion boundary. Neither changed state. These checks leave system pasteboard delivery, gesture recognition and map imagery unmeasured.
 
 ## Confidence and exit criteria
 

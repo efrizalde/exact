@@ -60,17 +60,19 @@ impl Token {
 pub fn mandatory(c: C) -> bool {
     matches!(c, BK | CR | LF | NL)
 }
+fn raw_class(ch: char) -> C {
+    ASCII_LINE_BREAK
+        .get(ch as usize)
+        .copied()
+        .unwrap_or_else(|| line_break_class(ch))
+}
 fn push_token(
     out_last: Option<&mut (usize, Token)>,
     offset: usize,
     mut ch: char,
     strict: &impl Fn(usize) -> bool,
 ) -> Option<(usize, Token)> {
-    let raw = if ch.is_ascii() {
-        ASCII_LINE_BREAK[ch as usize]
-    } else {
-        line_break_class(ch)
-    };
+    let raw = raw_class(ch);
     let class = match raw {
         AI | SG | XX => AL,
         SA if is_mn_or_mc(ch) => CM,

@@ -179,24 +179,30 @@ pub(super) fn inline_use(
     Ok(body)
 }
 
-#[cold]
-#[inline(never)]
-fn refuse_missing_props(c: &Component, args: &[Attr], span: crate::Span, ctx: &mut Ctx<'_>) {
-    let effective: Vec<Attr> = args
-        .iter()
-        .cloned()
-        .chain(c.props.iter().filter_map(|p| {
-            if args.iter().any(|a| a.name == p.name) {
-                return None;
-            }
-            ctx.file.prop_default(&c.name, &p.name).map(|def| Attr {
+pub(super) fn fill_prop_defaults(file: &File, c: &Component, args: &mut Vec<Attr>) {
+    if file.vnext().is_none_or(|v| v.prop_defaults.is_empty()) {
+        return;
+    }
+    for p in &c.props {
+        if args.iter().any(|a| a.name == p.name) {
+            continue;
+        }
+        if let Some(def) = file.prop_default(&c.name, &p.name) {
+            args.push(Attr {
                 name: p.name.clone(),
                 value: def.clone(),
                 span: p.span,
                 written: false,
-            })
-        }))
-        .collect();
+            });
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn refuse_missing_props(c: &Component, args: &[Attr], span: crate::Span, ctx: &mut Ctx<'_>) {
+    let mut effective = args.to_vec();
+    fill_prop_defaults(ctx.file, c, &mut effective);
     ctx.refuse(
         "syntax-missing-prop",
         c.missing_props_message(&effective),
@@ -465,16 +471,6 @@ fn prepare_use<'a>(
             (target, held, binding.map_or(value.span(), |a| a.span)),
         );
     }
-    for action in &c.actions {
-        child_subst.insert(
-            action.name.clone(),
-            Expr::Call(
-                names[&action.name].clone(),
-                captures.iter().map(|(_, value, _)| value.clone()).collect(),
-                *span,
-            ),
-        );
-    }
     // Resolve derives in the child's own scope before substituting
     // parent expressions for props. That distinction is what
     // keeps a parent `a` passed through a prop from being mistaken
@@ -574,16 +570,6 @@ fn prepare_use<'a>(
             ),
             String::new(),
         ));
-        for action in &c.actions {
-            child_subst.insert(
-                action.name.clone(),
-                Expr::Call(
-                    names[&action.name].clone(),
-                    captures.iter().map(|(_, value, _)| value.clone()).collect(),
-                    *span,
-                ),
-            );
-        }
         let local: BTreeSet<_> = c
             .states
             .iter()
@@ -696,42 +682,8 @@ fn prepare_use<'a>(
             .map(|(d, expr)| (*d, subst_expr(expr, &mut base)))
             .collect::<Vec<_>>()
     };
-    for (derive, expr) in resolve(&child_subst) {
-        ctx.thunks.push(Thunk {
-            name: lifted(&derive.name, n),
-            expr: expr.clone(),
-            owner,
-            instance,
-            span: derive.span,
-        });
-        child_subst.insert(derive.name.clone(), expr);
-    }
-    if !owned.is_empty() {
-        (ctx.requests).extend(owned.values().map(|r| (r.clone(), (owner, instance))));
-        let thens =
-            super::owned::lift(c, n, &owned, &child_subst, &value_names, *span, routed, ctx);
-        ctx.extra_actions
-            .extend(thens.into_iter().map(|a| (a, instance)));
-    }
-    let mut child = Subst::new(&child_subst, records)
-        .with_value_only(&value_names)
-        .with_resources(&lifted_resources);
-    for st in &c.states {
-        ctx.extra_states.push((
-            Binding {
-                name: names[&st.name].clone(),
-                expr: subst_expr(&st.expr, &mut child),
-                span: st.span,
-            },
-            owner,
-            instance,
-        ));
-    }
+    let mut actions = Vec::with_capacity(c.actions.len());
     if !c.actions.is_empty() {
-        let held: Vec<_> = captures
-            .iter()
-            .map(|(p, _, _)| (p.name.clone(), p.span))
-            .collect();
         let mut scope = BTreeMap::new();
         for (p, _, source) in &captures {
             if !source.is_empty() {
@@ -761,6 +713,7 @@ fn prepare_use<'a>(
             .with_value_only(&value_names)
             .with_resources(&lifted_resources)
             .into_calls(&scope);
+        let mut held = BTreeMap::new();
         for a in &c.actions {
             // A parameter hides a component name only in the caller.
             let body = if a.params.iter().any(|p| scope.contains_key(&p.name)) {
@@ -776,22 +729,83 @@ fn prepare_use<'a>(
             } else {
                 subst_stmts(&a.body, &mut shared, &names)
             };
-            ctx.extra_actions.push((
-                Action {
-                    name: names[&a.name].clone(),
-                    params: captures
-                        .iter()
-                        .map(|(param, _, _)| param.clone())
-                        .chain(a.params.iter().cloned())
-                        .collect(),
-                    requires: Vec::new(),
-                    body: call_marked(with_captures(body, &held), &called),
-                    span: a.span,
-                },
-                instance,
-            ));
+            // Derives and sibling calls are expanded. Marking prop calls
+            // exposes their curried arguments to the same scan.
+            let body = call_marked(body, &called);
+            let mut reads = BTreeSet::new();
+            if !captures.is_empty() {
+                derives::stmt_reads(&body, &mut reads);
+            }
+            let mut params = Vec::new();
+            let mut args = Vec::new();
+            let mut bindings = Vec::new();
+            for (p, value, _) in &captures {
+                if reads.contains(p.name.as_str()) {
+                    params.push(p.clone());
+                    args.push(value.clone());
+                    bindings.push(p);
+                } else if p.ty.is_none() {
+                    // A handler can still type a sibling's curried argument
+                    // in its scope without passing it at dispatch.
+                    ctx.sibling_captures
+                        .entry(p.name.clone())
+                        .or_insert_with(|| value.clone());
+                }
+            }
+            let name = &names[&a.name];
+            if !bindings.is_empty() {
+                held.insert(name.as_str(), bindings);
+            }
+            child_subst.insert(a.name.clone(), Expr::Call(name.clone(), args, *span));
+            params.extend(a.params.iter().cloned());
+            actions.push(Action {
+                name: name.clone(),
+                params,
+                requires: Vec::new(),
+                body,
+                span: a.span,
+            });
+        }
+        if !held.is_empty() {
+            for action in &mut actions {
+                bind_captures(&mut action.body, &held);
+            }
         }
     }
+    for (derive, expr) in resolve(&child_subst) {
+        ctx.thunks.push(Thunk {
+            name: lifted(&derive.name, n),
+            expr: expr.clone(),
+            owner,
+            instance,
+            span: derive.span,
+        });
+        child_subst.insert(derive.name.clone(), expr);
+    }
+    if !owned.is_empty() {
+        let thens =
+            super::owned::lift(c, n, &owned, &child_subst, &value_names, *span, routed, ctx)?;
+        ctx.requests
+            .extend(owned.values().map(|r| (r.clone(), (owner, instance))));
+        ctx.extra_actions
+            .extend(thens.into_iter().map(|a| (a, instance)));
+    }
+    let mut child = Subst::new(&child_subst, records)
+        .with_value_only(&value_names)
+        .with_resources(&lifted_resources);
+    for st in &c.states {
+        ctx.extra_states.push((
+            Binding {
+                name: names[&st.name].clone(),
+                expr: subst_expr(&st.expr, &mut child),
+                span: st.span,
+            },
+            owner,
+            instance,
+        ));
+    }
+    ctx.extra_actions
+        .extend(actions.into_iter().map(|a| (a, instance)));
     if !children.is_empty() && !c.slot {
         ctx.refuse(
             "syntax-no-slot",

@@ -6,7 +6,7 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::{Item, Own};
-use exact_core_eval::{instruction, run, ResourcePart};
+use exact_core_eval::{instruction, ResourcePart};
 use exact_plan::{bytes::Reader, Items, Stdlib};
 
 /// The resource a body reads whole, when it does nothing else.
@@ -178,12 +178,13 @@ impl Forest {
         let Ok(Value::List(items)) = scope.resource(resource, ResourcePart::Value, 0) else {
             return None;
         };
-        let key = self.regions[region as usize].key.as_ref()?;
+        let reg = self.region_exec(p, region).ok()?;
+        let key = reg.key.as_ref()?;
         match &landing[..] {
             [Value::List(reply), Value::List(places), _, _, Value::List(raw_runs)] => {
                 let row = &p.regions[region as usize];
                 let old_len = kept.unique_len(false)?;
-                if !Items::ptr_eq(&items, reply) || !own_item_only(p.code(row.key)) {
+                if !Items::ptr_eq(&items, reply) || !own_item_only(&p.code_at(row.key)) {
                     return None;
                 }
                 if raw_runs.len() % 3 != 0 {
@@ -212,9 +213,9 @@ impl Forest {
                         frame: Item::row(scope, Some(region), item, index),
                         beyond: Default::default(),
                     };
-                    let raw = run(key, p, &mut frame).ok()?;
+                    let raw = key.run(p, &mut frame).ok()?;
                     debug_assert!(!frame.beyond.get(), "a key read beyond its item");
-                    let identity = crate::typed(key, raw.clone()).ok()?;
+                    let identity = crate::typed(key.return_pc(), raw.clone()).ok()?;
                     let collides_survivor = kept.identity_index(&identity).is_some_and(|old_idx| {
                         runs.iter()
                             .any(|&(o, _, l)| old_idx >= o && old_idx < o + l)
@@ -258,7 +259,7 @@ impl Forest {
                         frame: Item::row(scope, Some(region), item, index),
                         beyond: Default::default(),
                     };
-                    let key = run(key, p, &mut frame).ok()?;
+                    let key = key.run(p, &mut frame).ok()?;
                     debug_assert!(!frame.beyond.get(), "a key read beyond its item");
                     let occurrence = Keyed {
                         identity: kept.identity(index, &key)?,
@@ -282,115 +283,4 @@ impl Forest {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use exact_plan::Operand;
-
-    /// `op` with each operand byte zero, or a `Call` of `call`, then `Return`.
-    fn body(op: Opcode, call: u8) -> Vec<u8> {
-        let mut body = vec![op as u8];
-        for operand in op.operands() {
-            body.resize(
-                body.len()
-                    + match operand {
-                        Operand::U8 | Operand::Enum(_) => 1,
-                        Operand::U16 => 2,
-                        Operand::U32 | Operand::Idx(_) | Operand::Str => 4,
-                        Operand::F64 => 8,
-                    },
-                0,
-            );
-        }
-        if op == Opcode::Call {
-            body[1] = call;
-        }
-        body.push(Opcode::Return as u8);
-        body
-    }
-
-    /// Each instruction that chooses what the next reads, runs another body, or reads or
-    /// writes anything but the item and its index is refused, by name.
-    #[test]
-    fn a_body_that_branches_or_reads_beyond_its_item_is_not_its_items_own() {
-        let refused: Vec<String> = (Opcode::ALL.iter())
-            .filter(|op| **op != Opcode::Call && !own(&body(**op, 0)))
-            .map(|op| format!("{op:?}"))
-            .collect();
-        assert_eq!(refused, REFUSED);
-        assert!(!own(&[Opcode::LoadItem as u8]), "a body cut short");
-        // The item and the index of an enclosing occurrence.
-        for op in [Opcode::LoadItem, Opcode::LoadIndex] {
-            let mut outer = body(op, 0);
-            outer[1] = 1;
-            assert!(!own(&outer), "{op:?} of an enclosing occurrence");
-        }
-    }
-    const REFUSED: [&str; 29] = [
-        "LoadSlot",
-        "LoadDerive",
-        "LoadResource",
-        "LoadParam",
-        "LoadBound",
-        "Jump",
-        "JumpIfFalse",
-        "JumpIfNone",
-        "StoreSlot",
-        "Command",
-        "Send",
-        "Refresh",
-        "PendingResource",
-        "PendingMutation",
-        "FailedResource",
-        "NativeProps",
-        "Map",
-        "Filter",
-        "FailureResource",
-        "FailedMutation",
-        "FailureMutation",
-        "CurrentResource",
-        "MoreResource",
-        "RetryResource",
-        "HasMoreResource",
-        "CappedResource",
-        "PendingMoreResource",
-        "FailedMoreResource",
-        "FailureMoreResource",
-    ];
-
-    /// Each library entry that answers from the router, the clock, the plan's words or the
-    /// mounted tree, or that runs another body, is refused, by name.
-    #[test]
-    fn a_call_that_answers_from_more_than_its_arguments_is_not_its_items_own() {
-        let refused: Vec<&str> = (Stdlib::ALL.iter().enumerate())
-            .filter(|(wire, _)| !own(&body(Opcode::Call, *wire as u8)))
-            .map(|(_, call)| call.name())
-            .collect();
-        assert_eq!(refused, CALLS);
-    }
-    const CALLS: [&str; 24] = [
-        "performanceNow",
-        "open",
-        "push",
-        "replace",
-        "back",
-        "select",
-        "go",
-        "reset",
-        "stack",
-        "top",
-        "depth",
-        "params",
-        "searchParam",
-        "t",
-        "map",
-        "filter",
-        "frame",
-        "measure",
-        "elementFromPoint",
-        "elementsFromPoint",
-        "querySelectorAll",
-        "rangeFrame",
-        "sharedFiles",
-        "fragment",
-    ];
-}
+mod tests;

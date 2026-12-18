@@ -4,6 +4,60 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) fn template_workspace(
+    workspace: &Path,
+    output: &Path,
+) -> Result<(PathBuf, PathBuf, fs::File), String> {
+    if let Some(root) = shared_root(workspace, output) {
+        if let Ok(shared) = locked_work(root.join("dynamic")) {
+            return Ok(shared);
+        }
+    }
+    locked_work(output.to_owned())
+}
+
+fn locked_work(root: PathBuf) -> Result<(PathBuf, PathBuf, fs::File), String> {
+    let work = super::compiler_work_dir(&root)?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(work.join(".mac-build.lock"))
+        .map_err(|e| format!("open build lock in {}: {e}", work.display()))?;
+    lock.lock().map_err(|e| e.to_string())?;
+    Ok((root, work, lock))
+}
+
+fn shared_root(workspace: &Path, output: &Path) -> Option<PathBuf> {
+    let dev = workspace.join("target/dev-macos");
+    // The CLI can serve an app in a different checkout. Keep its bundle
+    // there, but validate and lock the template beside the CLI's sources.
+    let checkout_app = output.ends_with("host")
+        && output.ancestors().any(|dir| {
+            dir.ends_with("target/dev-macos/apps")
+                && dir.ancestors().nth(3).is_some_and(|root| {
+                    root.join("loop/tables/units.toml").is_file()
+                        && root.join("cli/tables/operations.toml").is_file()
+                })
+        });
+    let source_app = (output.ends_with(".exact/dev-macos") || checkout_app)
+        && workspace.join("loop/tables/units.toml").is_file();
+    (output.starts_with(dev.join("apps")) || source_app).then_some(dev)
+}
+
+pub(super) fn native_workspace(
+    workspace: &Path,
+    output: &Path,
+    links: &str,
+) -> Option<(PathBuf, PathBuf, fs::File)> {
+    let work = super::compiler_work_dir(&shared_root(workspace, output)?.join("native")).ok()?;
+    let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or(4);
+    super::reuse::core_slot(&work, links, slots).ok()
+}
+
 pub(super) fn directory_bytes(path: &Path) -> std::io::Result<u64> {
     let mut total = 0;
     for entry in fs::read_dir(path)? {
@@ -67,15 +121,14 @@ fn install(from: &Path, to: &Path, existed: bool) -> std::io::Result<()> {
     }
 }
 
-/// All artifacts are siblings. On an error, reverse each completed rename
+/// Each pair names a staged artifact and its destination directory. On an error, reverse each completed rename
 /// while the previous generation is still available in the staging directory.
 pub(super) fn publish(
     stage: tempfile::TempDir,
-    dest: &Path,
-    artifacts: &[&Path],
+    artifacts: &[(&Path, &Path)],
 ) -> Result<(), String> {
     let mut paths: Vec<(PathBuf, PathBuf, bool)> = vec![];
-    for from in artifacts {
+    for &(from, dest) in artifacts {
         if from.parent() != Some(stage.path()) {
             return Err("release artifact is outside its staging directory".into());
         }
@@ -130,52 +183,5 @@ pub(super) fn publish(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seeded_directory_in_place_of_image_preserves_previous_app() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = tempfile::tempdir_in(dir.path()).unwrap();
-        let app = stage.path().join("Sample.app");
-        let image = stage.path().join("Sample.dmg");
-        fs::create_dir(&app).unwrap();
-        fs::write(app.join("version"), b"new").unwrap();
-        fs::write(&image, b"image").unwrap();
-        let old = dir.path().join("Sample.app");
-        fs::create_dir(&old).unwrap();
-        fs::write(old.join("version"), b"previous").unwrap();
-        fs::create_dir(dir.path().join("Sample.dmg")).unwrap();
-        assert!(publish(stage, dir.path(), &[&app, &image]).is_err());
-        assert_eq!(fs::read(old.join("version")).unwrap(), b"previous");
-    }
-
-    #[test]
-    fn seeded_unrelated_files_in_pack_directory_are_preserved() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = tempfile::tempdir_in(dir.path()).unwrap();
-        let old = dir.path().join(super::super::prebuilt::DIRECTORY);
-        let new = stage.path().join(super::super::prebuilt::DIRECTORY);
-        fs::create_dir(&old).unwrap();
-        fs::create_dir(&new).unwrap();
-        fs::write(old.join("notes"), b"original").unwrap();
-        assert!(publish(stage, dir.path(), &[&new]).is_err());
-        assert_eq!(fs::read(old.join("notes")).unwrap(), b"original");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn exchange_replaces_nonempty_previous_app() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = tempfile::tempdir_in(dir.path()).unwrap();
-        let old = dir.path().join("Sample.app");
-        let new = stage.path().join("Sample.app");
-        for (path, version) in [(&old, "previous"), (&new, "new")] {
-            fs::create_dir(path).unwrap();
-            fs::write(path.join("version"), version).unwrap();
-        }
-        publish(stage, dir.path(), &[&new]).unwrap();
-        assert_eq!(fs::read(old.join("version")).unwrap(), b"new");
-        assert!(!new.exists());
-    }
-}
+#[path = "publish_tests.rs"]
+mod tests;

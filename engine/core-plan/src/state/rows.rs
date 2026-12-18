@@ -13,6 +13,7 @@ pub(in crate::state) mod readers;
 use crate::vocab::no_std_prelude::*;
 use exact_core::keyed::tree::{place, Node, Placed};
 use exact_core_eval::equivalent;
+pub(super) use exact_core_eval::same as identical;
 use exact_core_regions::template::{
     Enclosing, Forest, Fresh, Keyed, Occurrences, Rendered, Sole, SoleSite,
 };
@@ -32,6 +33,7 @@ pub(crate) struct Kept {
     key: Value,
     item: Value,
     reads: BTreeSet<usize>,
+    first_else: bool,
     key_bytes: usize,
     /// The key read nothing but the item and its index.
     own: bool,
@@ -120,6 +122,7 @@ impl From<Trap> for Failure {
 pub(crate) struct Program<'a> {
     pub links: crate::KeptLinks,
     pub program: &'a dyn core::any::Any,
+    pub bodies: &'a Bodies,
     /// Staged member deliveries for direct, index-keyed subjects.
     pub member_questions: Option<(
         &'a dyn exact_core_data::Book,
@@ -150,7 +153,8 @@ impl<S: Sole> WindowHook for core::cell::RefCell<S> {
 pub(crate) fn reads_index(p: &Plan) -> bool {
     let mut found = false;
     p.each_code(&mut |c| {
-        let mut r = exact_plan::bytes::Reader::new(p.code(c));
+        let bytes = p.code_at(c);
+        let mut r = exact_plan::bytes::Reader::new(&bytes);
         while !r.is_empty() && !found {
             match exact_core_eval::instruction(&mut r) {
                 Ok((op, _)) => found = op == Opcode::LoadIndex,
@@ -403,7 +407,28 @@ fn reading_with<T>(
     Ok((value?, mine))
 }
 
-impl Program<'_> {
+impl<'a> Program<'a> {
+    pub(super) fn new(
+        state: &'a State,
+        links: crate::KeptLinks,
+        program: &'a dyn Any,
+        positions: bool,
+        publish: &'a crate::Repeated<'a>,
+    ) -> Self {
+        Self {
+            links,
+            program,
+            positions,
+            publish,
+            bodies: &state.bodies,
+            theme: state.theme,
+            member_questions: None,
+            page_append: None,
+            hook: None,
+            enclosing: &[],
+        }
+    }
+
     fn window_frames(&self, frames: &[Enclosing]) -> Vec<Enclosing> {
         self.hook.map_or_else(Vec::new, |_| {
             self.enclosing.iter().chain(frames).cloned().collect()
@@ -555,6 +580,7 @@ impl Program<'_> {
                 identity: keyed.identity,
                 key: keyed.key,
                 item: keyed.item,
+                first_else: r.first_else,
                 reads: r.reads,
                 key_bytes: keyed.bytes,
                 own: keyed.own,
@@ -575,20 +601,6 @@ impl Recurring<'_> {
     fn visit(&self) {
         #[cfg(debug_assertions)]
         self.1.set(self.1.get() + 1);
-    }
-}
-
-/// One allocation for a list, record, option or heap text; equal bits for a number.
-pub(super) fn identical(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::List(a), Value::List(b)) | (Value::Record(a), Value::Record(b)) => {
-            exact_plan::Items::ptr_eq(a, b)
-        }
-        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Unit, Value::Unit) | (Value::Option(None), Value::Option(None)) => true,
-        (Value::Option(Some(a)), Value::Option(Some(b))) => alloc::rc::Rc::ptr_eq(a, b),
-        _ => Value::same_str(a, b),
     }
 }
 
@@ -976,6 +988,13 @@ impl Rows {
             .collect();
         pending.sort_unstable_by_key(|((_, index), _)| *index);
         let group = if whole { self.kept.as_slice() } else { &[] };
+        let mut empty_guard = if whole && program.enclosing.is_empty() {
+            crate::links::forest(program.program)
+                .ok()
+                .and_then(|f| f.empty_guard(self.region, p))
+        } else {
+            None
+        };
         let ordered = group
             .iter()
             .enumerate()
@@ -989,8 +1008,18 @@ impl Rows {
         let mut moves = order_edits.into_iter().peekable();
         #[cfg(test)]
         let mut eager = self.bytes;
+        // Bound duplicate comparisons to the first changing leaf.
+        let mut check_fields = stationary;
         for ((keyed, index), nested_only) in ordered {
             let old = self.get_at(index, &keyed.identity);
+            if old.is_some_and(|kept| {
+                kept.first_else
+                    && empty_guard.as_mut().is_some_and(|probe| {
+                        probe.unchanged(p, scope, &kept.item, index, &kept.reads)
+                    })
+            }) {
+                continue;
+            }
             if nested_only {
                 if self.turn_nested(
                     program,
@@ -1050,7 +1079,7 @@ impl Rows {
             if let Some(old) = old {
                 let same = |(&id, node): (&SlotId, &Node<Value>)| {
                     matches!(
-                        turn.collection(parent).and_then(|c| c.row(id)).and_then(|r| r.fields().first()),
+                        turn.collection(parent).and_then(|c| c.row(id)).and_then(|r| r.key(0)),
                         Some(exact_core::keyed::Scalar::Utf8(key)) if *key == node.row.key
                     )
                 };
@@ -1068,12 +1097,16 @@ impl Rows {
             let retained = stationary
                 && nested.is_empty()
                 && old.is_some_and(|old| {
-                    old.nested.is_empty() && old.bytes == r.bytes && old.reads == r.reads
+                    old.nested.is_empty()
+                        && old.bytes == r.bytes
+                        && old.reads == r.reads
+                        && old.first_else == r.first_else
                 });
             let record = |slots| Kept {
                 identity: keyed.identity.clone(),
                 key: keyed.key,
                 item: keyed.item,
+                first_else: r.first_else,
                 reads: r.reads,
                 key_bytes: keyed.bytes,
                 own: keyed.own,
@@ -1084,7 +1117,19 @@ impl Rows {
             match old {
                 Some(old) => {
                     let before = patch.dropped.len();
-                    for (&id, node) in old.slots.iter().zip(r.nodes) {
+                    for (&id, mut node) in old.slots.iter().zip(r.nodes) {
+                        if check_fields
+                            && !node.fields.is_empty()
+                            && node.children.is_empty()
+                            && turn.collection(id).is_none()
+                        {
+                            check_fields = same_fields(previous.fields(id), &node.fields);
+                            if check_fields {
+                                node.fields.clear();
+                                updated.push(Placed::Update { id, node });
+                                continue;
+                            }
+                        }
                         subtree(turn, id, &mut patch.dropped);
                         updated.push(Placed::Update { id, node });
                     }
@@ -1362,7 +1407,7 @@ fn find(turn: &Turn<'_>, parent: SlotId, slots: &[SlotId], path: &str) -> Option
         let Some(exact_core::keyed::Scalar::Utf8(key)) = turn
             .collection(at)
             .and_then(|c| c.row(id))
-            .and_then(|r| r.fields().first())
+            .and_then(|r| r.key(0))
         else {
             continue;
         };
@@ -1384,6 +1429,18 @@ fn collect_dropped(patch: &Patch, out: &mut Vec<SlotId>) {
     for (_, _, nested) in &patch.nested {
         collect_dropped(nested, out);
     }
+}
+
+fn same_fields(old: &[(Field, Option<Value>)], new: &[(Field, Option<Value>)]) -> bool {
+    old.len() == new.len()
+        && old.iter().zip(new).all(|((a, v), (b, w))| {
+            a == b
+                && match (v, w) {
+                    (Some(v), Some(w)) => equivalent(v, w),
+                    (None, None) => true,
+                    _ => false,
+                }
+        })
 }
 
 /// Every slot at or under `id`, through the keyed collections mounted below it, added to

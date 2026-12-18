@@ -133,14 +133,12 @@ final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
   }
 
   override func updateLayer() {
-    guard let layer else { return }
+    guard layer != nil else { return }
     guard !isHiddenOrHasHiddenAncestor, !decodedLines.isEmpty, host?.session != nil,
       bounds.width > 0.5, bounds.height > 0.5
     else { return clearBitmap() }
     let drawing = macViewAppearance(self)
-    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-    let space = macOutputColorSpace(window)
-    if matchesBitmap(size: bounds.size, scale: scale, appearance: drawing, space: space) { return }
+    guard let (scale, space) = redrawTarget(drawing) else { return }
     var pw = max(1, Int(ceil(bounds.width * scale)))
     let ph = max(1, Int(ceil(bounds.height * scale)))
     if selectedRange == nil {
@@ -162,7 +160,7 @@ final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
     ctx.scaleBy(x: scale, y: -scale)
     renderGlyphs(in: ctx, drawing: drawing)
     guard let img = ctx.makeImage() else { return clearBitmap() }
-    storeBitmap(img, size: bounds.size, scale: scale, appearance: drawing)
+    storeBitmap(img, scale: scale, appearance: drawing)
   }
 
   override func draw(_ dirtyRect: NSRect) {

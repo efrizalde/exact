@@ -167,6 +167,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/NoInspectorReader.swift"),
             include_str!("../swift/SectionHeaders.swift"),
             include_str!("../swift/GroupedLines.swift"),
+            include_str!("../swift/DocumentMotion.swift"),
             include_str!("../swift/Applier.swift"),
             appearance,
             key_sync,

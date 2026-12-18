@@ -1,4 +1,13 @@
 import { expect, test } from 'bun:test';
+import { marked } from 'marked';
+
+function recordClipboardWrites() {
+  window.clipboardWrites = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async text => { window.clipboardWrites.push(text); } },
+  });
+}
 
 export function registerArticleLayoutTests({ visit, withPage }) {
   test('on a narrow screen the page actions sit as far below the title as above the summary', () => withPage({ viewport: { width: 390, height: 844 } }, async page => {
@@ -65,7 +74,7 @@ export function registerArticleLayoutTests({ visit, withPage }) {
     };
     const pair = await cards('/docs/start-site');
     expect(pair['page-next'].left > 0).toBe(pairSideBySide);
-    expect([await cards('/docs/learn/contract-for-humans'), await cards('/docs/agents')]).toEqual([{ 'page-next': pair['page-next'] }, { 'page-previous': pair['page-previous'] }]);
+    expect([await cards('/docs/learn/contract-for-humans'), await cards('/docs/agents/contract-card')]).toEqual([{ 'page-next': pair['page-next'] }, { 'page-previous': pair['page-previous'] }]);
   }));
 
   test('every highlighted code token reaches 4.5:1 against its code block', async () => {
@@ -98,14 +107,25 @@ export function registerArticleLayoutTests({ visit, withPage }) {
     });
   });
 
+  for (const [lang, path, file] of [
+    ['rust', '/docs/learn/two-finger-input', 'game/guide/TWO-FINGER.md'],
+    ['contract', '/docs/start-site', 'web/AUTHORING.md'],
+  ]) test(`Copy preserves the ${lang} source including blank lines`, () => withPage({}, async page => {
+    const markdown = await Bun.file(new URL(`../../../${file}`, import.meta.url)).text();
+    const source = marked.lexer(markdown).find(token => token.type === 'code' && token.lang === lang).text;
+    expect(source).toContain('\n\n');
+
+    await page.addInitScript(recordClipboardWrites);
+    await visit(page, path);
+    const block = page.getByTestId('code-block').filter({ has: page.getByText(lang, { exact: true }) }).first();
+    await block.getByTestId('copy').click();
+    await page.waitForFunction(() => window.clipboardWrites.length === 1);
+    const copied = await page.evaluate(() => window.clipboardWrites[0]);
+    expect(Buffer.from(copied)).toEqual(Buffer.from(source));
+  }));
+
   test('setup and article tabs preserve keyboard focus, wire tabpanel ARIA, and copy runnable commands', () => withPage({}, async page => {
-    await page.addInitScript(() => {
-      window.clipboardWrites = [];
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText: text => { window.clipboardWrites.push(text); return Promise.resolve(); } },
-      });
-    });
+    await page.addInitScript(recordClipboardWrites);
     await visit(page, '/docs');
     const cliTab = page.getByTestId('setup-tab-cli');
     await cliTab.focus();
@@ -213,6 +233,48 @@ export function registerArticleLayoutTests({ visit, withPage }) {
         return Math.round(((high + 0.05) / (low + 0.05)) * 100) / 100;
       });
       expect([colorScheme, ratio >= 4.5]).toEqual([colorScheme, true]);
+    });
+  });
+
+  test('long inline code wraps on mobile without collapsing table columns', async () => {
+    await withPage({ viewport: { width: 390, height: 844 } }, async page => {
+      for (const [path, wrappedNeedle] of [
+        ['/docs/reference/game-input', '{"type":"inputBlocked"'],
+        ['/docs/learn/games-3d', 'Shadows::new().quality(ShadowQuality::High)'],
+      ]) {
+        await visit(page, path);
+        const result = await page.evaluate(needle => {
+          const code = [...document.querySelectorAll('.ex-ic')].find(el => el.textContent.includes(needle));
+          return {
+            overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+            lines: code ? code.getClientRects().length : 0,
+          };
+        }, wrappedNeedle);
+        expect([path, result.overflow, result.lines > 1]).toEqual([path, 0, true]);
+      }
+
+      await visit(page, '/docs/modules');
+      const mobileTable = await page.evaluate(() => {
+        const code = [...document.querySelectorAll('table.ex-table .ex-ic')].find(el => el.textContent === 'ExactModuleContext');
+        return {
+          overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+          lines: code ? code.getClientRects().length : 0,
+          cellWidth: Math.round(code?.closest('td')?.getBoundingClientRect().width ?? 0),
+        };
+      });
+      expect([mobileTable.overflow, mobileTable.lines, mobileTable.cellWidth >= 180]).toEqual([0, 1, true]);
+    });
+
+    await withPage({ viewport: { width: 1440, height: 900 } }, async page => {
+      await visit(page, '/docs/exact2/reference/contract-grammar/events');
+      const desktopTable = await page.evaluate(() => {
+        const code = [...document.querySelectorAll('table.ex-table .ex-ic')].find(el => el.textContent === 'IntersectionObserverEntry');
+        return {
+          lines: code ? code.getClientRects().length : 0,
+          cellWidth: Math.round(code?.closest('td')?.getBoundingClientRect().width ?? 0),
+        };
+      });
+      expect([desktopTable.lines, desktopTable.cellWidth >= 200]).toEqual([1, true]);
     });
   });
 }

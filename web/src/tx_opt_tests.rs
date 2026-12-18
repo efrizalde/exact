@@ -623,6 +623,7 @@ component Detail(line: Entry, previous: Entry?):
     let (_, js) = doc_script(dir.path(), "index.html");
     assert!(js.contains("function _c0(k,$p)"));
     assert!(js.contains("equal(v1[0],$p[0][0])"));
+    assert_eq!(js.matches(crate::derive::equality()).count(), 1);
     assert!(js.contains("const $p=env.at(-2);const v1=env.at(-1);"));
     // Only the inner item and index are read. Keep their offsets in the full frame.
     assert!(js.contains("{const v2=env.at(-2);const x2=env.at(-1);"));
@@ -633,20 +634,70 @@ component Detail(line: Entry, previous: Entry?):
 }
 
 #[test]
+fn fixed_height_button_can_own_a_static_range_label() {
+    let base = include_str!("../tests/workloads/routes.contract");
+    let source = base.replace(
+        "      button press=open testId=\"open\"\n        text \"Open\"",
+        "      scroll height=120\n        for i in range(48) key=i\n          button press=open height=30 flex-shrink=0 testId=`row-${i}` aria-label=\"Open & read\"\n            text `Item ${i}`",
+    );
+    let label = "`Item ${i}`";
+    for (from, to, plain) in [
+        (label, label, true),
+        (label, "\"\"", false),
+        (label, "\"   \"", false),
+        (label, "`日本語 & café مرحبا 123 אבג ${i}`", false),
+        (label, "`Item ${i} (${count})`", false),
+        (label, "`Item ${i}` font-weight=700", false),
+        (label, "`Item ${i}` testId=`label-${i}`", false),
+        ("height=30", "", false),
+        ("height=30", "height=0", false),
+        ("height=30", "height=30 width=60", false),
+        ("height=30", "height=(i + 30)", false),
+    ] {
+        let page = crate::expr_tests::build(&source.replace(from, to)).unwrap();
+        let (html, script) = page.split_once("<script>").unwrap();
+        assert!(html.contains("aria-label=\"Open &amp; read\""));
+        assert!(html.contains("data-testid=\"row-47\""));
+        assert_eq!(html.contains("<button data-k=\"n4\" "), !plain);
+        assert_eq!(
+            html.contains("data-testid=\"row-47\">Item 47</button>"),
+            plain
+        );
+        assert_eq!(script.contains("key:'n5'+k"), !plain);
+    }
+}
+
+#[test]
 fn seeded_large_range_shares_the_parent_binding_cache() {
     let manifest = r#"{"name":"Rows","app":{"id":"test.rows","name":"Rows"}}"#;
     let base = include_str!("../tests/workloads/routes.contract");
-    for (count, development) in [(48, false), (47, false), (48, true)] {
+    for (count, development, live) in [
+        (48, false, false),
+        (47, false, false),
+        (48, true, false),
+        (48, false, true),
+        (47, false, true),
+        (48, true, true),
+    ] {
         let source = base.replace(
             "      button press=open testId=\"open\"\n        text \"Open\"",
             &format!(
                 "      scroll testId=\"master\" height=120\n        for i in range({count}) key=i\n          button press=open testId=`open-${{i}}`\n            text `Item ${{i}}`"
             ),
         );
+        let source = if live {
+            source.replace("Item ${i}", "Item ${i}, count ${count}")
+        } else {
+            source
+        };
         let (dir, result) = build_app(manifest, &source, development);
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
         let (html, script) = doc_script(dir.path(), "index.html");
         assert!(html.contains("open-46"));
+        // A route list without an outlet cannot cover a pane.
+        for step in ["[data-route-pane", "if(row.inert!==undefined)"] {
+            assert!(!script.contains(step), "unused pane code: {step}");
+        }
         assert!(script.contains("kept('n3'"), "the outer list owns its rows");
         let fixed = !development && count >= 48;
         assert_eq!(script.contains("kept('n4'"), !fixed);
@@ -660,6 +711,7 @@ fn seeded_large_range_shares_the_parent_binding_cache() {
             "if(row.key.includes('['))node.setAttribute('data-k',row.key);",
             "node._k=row.key;node.setAttribute('data-k',row.key);",
             "node._door=pressDoor.bind(node);",
+            "if(fresh)node.textContent=value;else{node._text??=node.firstChild;",
             "function pressDoor(e){return r.contains(this)&&this._press?this._press(e):'Dropped'}",
             "key:'n5'+k,attrs:j",
         ] {
@@ -667,6 +719,21 @@ fn seeded_large_range_shares_the_parent_binding_cache() {
                 script.contains(step),
                 fixed,
                 "{count} rows, development={development}, {step}"
+            );
+        }
+        for step in [
+            "rows.length===1&&!(cursor=parent.firstElementChild).nextElementSibling&&cursor._k===rows[0].key",
+            "const press=rows[0].press;if(!press)return;",
+            "if(!node||node._k!==row.key||row.press!==press)return;",
+            "nodes.push(node);node=node.nextElementSibling;}if(!node)return nodes;",
+            "rows.length>1&&(ordered=buttonOrder(cursor=parent.firstElementChild,rows))",
+            "node=old?old.get(row.key):ordered?ordered[coldIdx++]:cursor;fresh=!node;old?.delete(row.key);",
+            "if(!old)node._k=row.key;",
+        ] {
+            assert_eq!(
+                script.contains(step),
+                fixed && live,
+                "{count} rows, development={development}, live={live}, {step}"
             );
         }
     }

@@ -177,6 +177,10 @@ func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     removeAppMaterialFromBox(box, savingFor: host)
     return
   }
+  // Keep AppKit from fitting the scene box to the effect's intrinsic size.
+  if !box.translatesAutoresizingMaskIntoConstraints {
+    box.translatesAutoresizingMaskIntoConstraints = true
+  }
   if #available(macOS 26.0, *), row.group != 0 {
     let group: NSGlassEffectContainerView
     if let mounted = box.subviews.first as? NSGlassEffectContainerView {

@@ -142,15 +142,13 @@ struct MeasureKey<'a> {
 
 impl Hash for MeasureKey<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Hash the style and byte count together. Equality checks the complete key.
+        // The line limit fits 31 bits. Hash every text byte even when the length exceeds 31 bits.
         state.write_u64(u64::from(self.size_bits) << 32 | u64::from(self.width_bits));
         state.write_u64(
             u64::from(self.line_bits) << 32 | u64::from(self.family) << 16 | u64::from(self.weight),
         );
-        state.write_u64(
-            (self.text.len() as u64) << 2 | u64::from(self.italic) << 1 | u64::from(self.tabular),
-        );
-        state.write_u32(self.max_lines);
+        let counts = (self.text.len() as u64) << 33 | u64::from(self.max_lines) << 2;
+        state.write_u64(counts | u64::from(self.italic) << 1 | u64::from(self.tabular));
         state.write(self.text.as_bytes());
         #[cfg(any(feature = "inline-text", not(exact_native)))]
         self.runs.hash(state);

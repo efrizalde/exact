@@ -1,5 +1,4 @@
-//! A theme's fixed colour entries, read where a text colour names one. Selected as a link,
-//! so a product whose plan has no theme links none of it.
+//! Read theme entries for admission and mounting. A product without a theme omits the link.
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
@@ -41,18 +40,21 @@ pub fn family<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
     font_family_stack(p, value).map(|_| value)
 }
 
-/// A fixed length (`kind == 1`) or number (`kind == 2`) theme entry whose value is a concrete
-/// literal (`px`, `rem`, `em`, `%`, or plain number, never `calc(...)` or another token).
-pub fn fixed_scalar<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
+/// A number or length literal, including a single base name for the column reader.
+pub fn fixed_scalar<'p>(p: &'p Plan, name: &str) -> Option<(u8, &'p str)> {
     let row = p.theme.iter().find(|r| p.str(r.name) == name)?;
     match row.kind {
-        1 | 2 => fixed_style(p, row),
+        1 | 2 => Some((row.kind, fixed_style(p, row, true)?)),
         _ => None,
     }
 }
 
 /// Non-colour values shared by product admission and the baked choice table.
-pub(crate) fn fixed_style<'p>(p: &'p Plan, row: &exact_plan::ThemeRow) -> Option<&'p str> {
+pub(crate) fn fixed_style<'p>(
+    p: &'p Plan,
+    row: &exact_plan::ThemeRow,
+    allow_scale: bool,
+) -> Option<&'p str> {
     if row.slices.len != 0 || !p.str(row.role).is_empty() {
         return None;
     }
@@ -70,11 +72,9 @@ pub(crate) fn fixed_style<'p>(p: &'p Plan, row: &exact_plan::ThemeRow) -> Option
         3 if !value.is_empty() => return Some(value),
         _ => return None,
     };
-    number
-        .parse::<f32>()
-        .ok()
-        .filter(|n| n.is_finite())
-        .map(|_| value)
+    let literal = number.parse::<f32>().is_ok_and(f32::is_finite);
+    (literal || row.kind == 1 && allow_scale && crate::catalog::BASE_LENGTHS.contains(&value))
+        .then_some(value)
 }
 
 /// A fixed colour, length, number or box shadow.
@@ -83,49 +83,46 @@ pub fn fixed_literal<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
     if row.kind == 0 {
         fixed_colour(p, row)
     } else {
-        fixed_style(p, row)
+        fixed_style(p, row, true)
     }
 }
 
-/// A text colour, font family, scalar or shadow naming a fixed theme entry, as the entry's value.
-pub fn themed(p: &Plan, field: Field, v: Value) -> Value {
-    match field {
-        // Admission fixes this mode to a literal keyword, even when the
-        // document also has a colour named "content".
-        Field::Style(StylePropId::FIELD_SIZING, _) => v,
-        Field::Style(StylePropId::COLOR, _) => match v.as_str().and_then(|name| colour(p, name)) {
-            Some(value) => Value::str(value),
-            None => v,
-        },
+// A number token supplies a factor, while a string such as "1.5" is invalid CSS here.
+pub(crate) fn line_height(p: &Plan, value: &Value) -> Option<Value> {
+    match fixed_scalar(p, value.as_str()?.trim())? {
+        (1, raw) => Some(Value::str(raw)),
+        (2, raw) => Some(Value::Number(exact_num::parse_f64(raw).ok()?)),
+        _ => None,
+    }
+}
+
+/// Resolve a mounted field using the product's fixed tokens or the contextual theme.
+pub fn themed<const FULL: bool>(p: &Plan, field: Field, v: Value) -> Value {
+    let Some(name) = v.as_str() else { return v };
+    let resolved = match field {
+        // Field sizing takes a keyword. Line height matches the authored spelling
+        // before its reader can distinguish a number token from numeric text.
+        Field::Style(StylePropId::FIELD_SIZING | StylePropId::LINE_HEIGHT, _) => None,
+        Field::Style(..) | Field::HostStyle(..) if FULL => any_token(p, name),
+        Field::Style(StylePropId::COLOR, _) => colour(p, name),
         Field::Style(StylePropId::FONT_FAMILY, _) => {
-            match v
-                .as_str()
-                .and_then(|name| family(p, name))
+            return family(p, name)
                 .and_then(|raw| font_family_stack(p, raw))
-            {
-                Some(idx) => Value::Number(f64::from(idx)),
-                None => v,
-            }
+                .map(|idx| Value::Number(f64::from(idx)))
+                .unwrap_or(v);
         }
-        Field::Style(..) | Field::HostStyle(..) => {
-            match v.as_str().and_then(|name| fixed_literal(p, name)) {
-                Some(value) => Value::str(value),
-                None => v,
-            }
-        }
-        _ => v,
-    }
+        Field::Style(..) | Field::HostStyle(..) => fixed_literal(p, name),
+        _ => None,
+    };
+    resolved.map(Value::str).unwrap_or(v)
 }
 
-/// Every rendered row's text colour, resolved as [`themed`] resolves one binding.
-pub fn rows(p: &Plan, rows: &mut [exact_core::keyed::tree::Node<Value>]) {
+pub fn rows<const FULL: bool>(p: &Plan, rows: &mut [exact_core::keyed::tree::Node<Value>]) {
     for row in rows {
         for (field, value) in &mut row.fields {
-            if let Some(v) = value.take() {
-                *value = Some(themed(p, *field, v));
-            }
+            *value = value.take().map(|v| themed::<FULL>(p, *field, v));
         }
-        self::rows(p, &mut row.children);
+        self::rows::<FULL>(p, &mut row.children);
     }
 }
 
@@ -137,37 +134,12 @@ pub fn any_token<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
         .map(|r| p.str(r.value))
 }
 
-/// Resolve any style field whose value names a theme entry (for contextual/development hosts).
-pub fn themed_full(p: &Plan, field: Field, v: Value) -> Value {
-    if matches!(field, Field::Style(StylePropId::FIELD_SIZING, _)) {
-        return v;
-    }
-    if matches!(field, Field::Style(..) | Field::HostStyle(..)) {
-        if let Some(resolved) = v.as_str().and_then(|name| any_token(p, name)) {
-            return Value::str(resolved);
-        }
-    }
-    v
-}
-
-/// Resolve every rendered row's style fields against any theme entry.
-pub fn rows_full(p: &Plan, rows: &mut [exact_core::keyed::tree::Node<Value>]) {
-    for row in rows {
-        for (field, value) in &mut row.fields {
-            if let Some(v) = value.take() {
-                *value = Some(themed_full(p, *field, v));
-            }
-        }
-        self::rows_full(p, &mut row.children);
-    }
-}
-
 /// Full theme link admitting all token kinds and axes for development/origin hosts.
 pub const FULL_THEME: crate::ThemeLink = crate::ThemeLink {
     batch: None,
     colour: any_token,
-    rows: rows_full,
-    themed: themed_full,
+    rows: rows::<true>,
+    themed: themed::<true>,
     contextual: true,
 };
 
@@ -371,7 +343,7 @@ pub(crate) fn dynamic_control_field(
     b: &exact_plan::BindingsRow,
 ) -> Option<exact_core::scene_delta::Field> {
     crate::code::Scan::default()
-        .literal(p.code(b.expr))
+        .literal(&p.code_at(b.expr))
         .is_err()
         .then_some(exact_core::scene_delta::Field::Column(
             crate::vocab::PropId::Type as u16,
@@ -385,7 +357,7 @@ pub(crate) fn dynamic_text_input_type(p: &Plan, b: &exact_plan::BindingsRow) -> 
     b.kind == exact_plan::BindingKind::Prop
         && b.id == crate::vocab::PropId::Type as u16
         && crate::code::Scan::default()
-            .literal(p.code(b.expr))
+            .literal(&p.code_at(b.expr))
             .is_err()
         && p.nodes.iter().any(|n| {
             n.node_type == crate::vocab::NodeType::TextInput as u8

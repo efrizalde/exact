@@ -1,6 +1,30 @@
 use super::*;
 use exact_scene::Acknowledgement;
 
+#[test]
+fn a_parent_change_resends_the_unchanged_child_in_preorder() {
+    let root = item(1, 1, &[2, 3]);
+    let child = item(4, 1, &[]);
+    let old = Tables {
+        roots: vec![1],
+        items: vec![
+            root.clone(),
+            item(2, 1, &[]),
+            item(3, 1, &[4]),
+            child.clone(),
+        ],
+        ..Tables::default()
+    };
+    let new = Tables {
+        roots: vec![1],
+        items: vec![root, item(2, 1, &[4]), child, item(3, 1, &[])],
+        ..Tables::default()
+    };
+    let change = compare(&old, &new);
+    assert_eq!(change.items, new.items[1..].iter().collect::<Vec<_>>());
+    assert!(change.removals.is_empty());
+}
+
 fn item(node: u32, generation: u32, children: &[u32]) -> Item {
     let node = Node::new(node, generation, 0, 0, 0., 0., 10., 10.);
     Item {
@@ -50,7 +74,6 @@ impl Host {
                 .iter()
                 .map(|&(k, t)| Removal::new(k, t as u32))
                 .collect(),
-            replaces: Vec::new(),
         };
         self.0.change(&[1], change).unwrap().expect("a revision");
         self.acknowledge();

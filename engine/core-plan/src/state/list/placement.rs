@@ -19,8 +19,8 @@ pub(super) struct Placement {
     /// The request the last projection carried.
     published: Option<Request>,
     /// A reveal ran since the planner's last turn.
-    revealed: bool,
-    /// A reveal ran since the last host report.
+    pub(super) revealed: bool,
+    /// A reveal ran since the last host report. AppKit tracks only nearest alignment.
     directed: bool,
     /// The offset an acknowledgement observed: its echo starts nothing.
     echo: Option<f64>,
@@ -48,9 +48,45 @@ impl Placement {
         }
     }
 
-    pub(super) fn reveal(&mut self) {
+    pub(super) fn reveal(&mut self, nearest: bool) {
         self.revealed = true;
-        self.directed = true;
+        self.directed = !cfg!(exact_host_appkit) || nearest;
+    }
+
+    pub(super) fn take_mac_reveal(&mut self) -> bool {
+        cfg!(exact_host_appkit) && core::mem::take(&mut self.directed)
+    }
+}
+
+impl List {
+    /// Subscribe separately from the keys. A policy-only change must not walk
+    /// the membership, and an append must capture its anchor under the new policy.
+    pub(super) fn read_follow(&mut self, p: &Plan, scope: &mut dyn Scope) -> Result<(), Trap> {
+        let Some(reader) = &self.options.follow_reader else {
+            return Ok(());
+        };
+        let earlier = scope.reads().map(core::mem::take);
+        let value = window_inputs(&self.site.context, scope, &|_| {}, |scope| {
+            exact_core_eval::run(&reader.body, p, scope)
+        })?;
+        let follow = value.as_bool().ok_or(Trap::Malformed { pc: 0 })?;
+        if let (Some(earlier), Some(cells)) = (earlier, scope.reads()) {
+            let reads = core::mem::replace(cells, earlier);
+            self.options.follow_reader = Some(Rc::new(crate::lists::FollowReader {
+                body: reader.body.clone(),
+                reads,
+            }));
+        }
+        if follow != self.options.follow_end {
+            self.options.follow_end = follow;
+            if const { PLACES } {
+                let gap = self
+                    .port
+                    .map(|(h, ..)| self.index.borrow().max_offset(h) - self.offset);
+                self.placement.planner.set_follow_end(follow, gap);
+            }
+        }
+        Ok(())
     }
 }
 

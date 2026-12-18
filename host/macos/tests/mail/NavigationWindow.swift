@@ -393,10 +393,6 @@ extension ExactMacAppDelegate {
           && editor.bounds.size == size
       }
     }
-    func report(_ content: AppRoutePane?) {
-      host.routeOwners.update(host, owner, content: content)
-      host.take()
-    }
     for (local, parent) in [(CGFloat(22), CGFloat(0)), (22, 84), (0, 84), (35, 0)] {
       pane.additionalSafeAreaInsets = NSEdgeInsets(top: local, left: 0, bottom: 0, right: 0)
       paneWindow.layoutIfNeeded()
@@ -420,10 +416,28 @@ extension ExactMacAppDelegate {
       }
       precondition(editor.window === paneWindow && pane.safeAreaInsets.top == 35)
     }
-    report(nil)
+    // Drive the mounted report manually for one withdrawal. Otherwise a queued
+    // layout can supply a fresh measurement before the worker publishes the clear.
+    let automatic = pane.onLayout
+    pane.onLayout = nil
+    until("finish pending sheet measurements") { !host.routeSheets.probePending }
+    host.reportRoute(owner, content: nil)
     checkEdges(host.safeAreaInsets.top, host.bounds.size)
-    report(pane)
+    precondition(editor.superview === pane && editor.window === paneWindow)
+    pane.onLayout = automatic
+    pane.needsLayout = true
+    paneWindow.layoutIfNeeded()
     checkEdges(pane.safeAreaInsets.top, allocation.size)
+
+    // On release, detach before clearing so a deferred report loses its owner.
+    precondition(host.detachRoute(owner, from: pane))
+    host.reportRoute(owner, content: nil)
+    checkEdges(host.safeAreaInsets.top, host.bounds.size)
+    precondition(editor.window === window)
+    precondition(host.attachRoute(owner, to: pane))
+    host.reportRoute(owner, content: pane)
+    checkEdges(pane.safeAreaInsets.top, allocation.size)
+    precondition(editor.window === paneWindow)
     var stale = owner
     stale.generation &+= 1
     precondition(!host.detachRoute(stale, from: pane))

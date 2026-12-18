@@ -18,6 +18,33 @@ use std::fs;
 mod inline_observer;
 
 #[test]
+#[ignore = "drags a UIKit radio group and reads its buttons through XCTest"]
+fn radio_segments_follow_their_buttons_across_rotation_and_remount() -> Result<()> {
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "radio-access",
+        &root().join("apple/tool/tests/accessibility/radio.contract"),
+    )?;
+    let out = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut device =
+        Simulator::named_for_automation(&format!("radio-access-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        inline_observer::install(&device.id, &product.bundle)?;
+        let observe = include_str!("accessibility/RadioSnapshot.swift")
+            .replace("BUNDLE_ID", &product.identifier);
+        inline_observer::observe(&device.id, out.path(), &observe, "Radio")?;
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[test]
 #[ignore = "activates inline controls in UIKit and taps the displayed words through XCTest"]
 fn inline_controls_follow_their_words_across_reflow() -> Result<()> {
     let fixture = root().join("apple/tool/tests/accessibility/inline.contract");

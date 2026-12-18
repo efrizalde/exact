@@ -2,9 +2,15 @@
 use exact_core_engine::HostInputs;
 use exact_core_plan::StyleColumn;
 use exact_engine_api::{StyledPlatform, Viewport};
+use exact_plan::Plan;
 
 #[cfg(exact_core_product)]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
+
+#[cfg(all(exact_native, exact_core_product))]
+pub(crate) const SNAP: bool = matches!(LINKS.native, Some(tables) if tables.snap.is_some());
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) const SNAP: bool = true;
 
 #[cfg(exact_core_product)]
 pub(crate) type CoreEngine = exact_core_engine::CoreEngine<
@@ -21,7 +27,7 @@ pub(crate) type CoreEngine = exact_core_engine::CoreEngine;
 /// feature flags required by `plan`.
 #[cfg(not(exact_core_product))]
 pub fn check_colour_boot_admission(
-    plan: &exact_plan::Plan,
+    plan: &Plan,
     has_dynamic_colours: bool,
     has_colour_scopes: bool,
 ) -> Result<(), String> {
@@ -48,18 +54,18 @@ pub(crate) fn boot_with_plan(
     session_id: u64,
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
-) -> Result<(CoreEngine, exact_plan::Plan), String> {
+) -> Result<(CoreEngine, Plan), String> {
     #[cfg(exact_core_product)]
-    let plan = exact_plan::Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(bytes)
-        .map_err(|e| e.to_string())?;
+    let decode = Plan::decode_product::<{ LINKS.admitted_tables_mask() }, { LINKS.paged_code() }>;
     #[cfg(not(exact_core_product))]
-    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
+    let decode = Plan::decode;
+    let plan = decode(bytes).map_err(|e| e.to_string())?;
     let engine = from_plan(&plan, session_id, platform, viewport)?;
     Ok((engine, plan))
 }
 
 fn from_plan(
-    plan: &exact_plan::Plan,
+    plan: &Plan,
     session_id: u64,
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
@@ -144,6 +150,7 @@ fn from_plan(
     };
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
+    engine.set_drawn_bars(true);
     engine.set_back_to_first_tab(cfg!(feature = "back-to-first-tab"));
     if exact_core_plan::back_guards_required(plan) {
         engine.select_back_guards()?;

@@ -270,6 +270,7 @@ struct ExactSceneTabBar {
   var accessory: UInt32
   var hidden: UInt32
   var selected_index: UInt32
+  var minimize: UInt32 = 0
   var count: UInt32
 }
 
@@ -537,6 +538,18 @@ enum Main {
     // Verify TabBarHost exposed home-tab on UITab / UITabBarItem.
     let initialTbc = rootVC.children.compactMap { $0 as? UITabBarController }.first
     check(initialTbc != nil, "UITabBarController must be attached")
+    if #available(iOS 26.0, *), let tabs = initialTbc {
+      check(tabs.tabBarMinimizeBehavior == .automatic, "omitted policy uses UIKit default")
+      let policies: [UITabBarController.MinimizeBehavior] = [.automatic, .never, .onScrollDown, .onScrollUp]
+      for index in [1, 2, 3, 0] {
+        snap.tabBars[40]?.minimize = UInt32(index)
+        session.syncTabBarHost()
+        check(tabs.tabBarMinimizeBehavior == policies[index], "tab minimization must follow state")
+      }
+      tabs.tabBarMinimizeBehavior = .never
+      session.syncTabBarHost()
+      check(tabs.tabBarMinimizeBehavior == .never, "unchanged policy must preserve native override")
+    }
     // UIKit may put Back and tabs in a shared strip outside the selected page.
     let container = initialTbc!.view!
     let strip = UIToolbar()
@@ -979,7 +992,7 @@ fn link_menu_tracks_the_opening_and_live_submenu() {
 import UIKit
 
 enum SceneTable { case invocation, authored, dialogpart, contextmenu }
-enum SceneFlag { static let disabled: UInt32 = 1 }
+enum SceneFlag { static let disabled: UInt32 = 1, authoredInert: UInt32 = 2 }
 enum SceneState { static let displayNone: UInt32 = 1, checked: UInt32 = 2 }
 enum Event { case activate, contextmenu }
 struct ExactSceneAuthored { var state: UInt32 }
@@ -990,10 +1003,15 @@ struct ExactSceneInvocation {
 struct ExactSceneContextMenu { var target: UInt32 }
 struct ExactSceneDialogPart { var owner: UInt32, part: UInt32 = 4, style: UInt32 = 0 }
 struct ExactSceneNode { var node: UInt32, generation: UInt32 = 1, flags: UInt32 = 0 }
+struct ExactSceneEntry { var visit: UInt64 }
 
 final class Snapshot {
   var header = (session: 1, generation: 1, revision: 1)
-  var submenu: UInt32 = 4
+  var submenu: UInt32? = 4
+  var binding: UInt32 = 2
+  var covered = false
+  var menuInert = false
+  var generation: UInt32 = 1
   var menuParent: Int64 = 1
   var groupParent: Int64 = 2
   var destination = "/lake"
@@ -1001,7 +1019,9 @@ final class Snapshot {
   var checked = false
   func hrefValue(_ id: UInt32) -> String { destination }
   func node(_ id: UInt32) -> ExactSceneNode? {
-    ExactSceneNode(node: id, flags: id == 3 && !enabled ? 1 : 0)
+    let flags: UInt32 = id == 2 && menuInert ? SceneFlag.authoredInert : 0
+    return ExactSceneNode(node: id, generation: id == 3 ? generation : 1,
+      flags: id == 3 && !enabled ? SceneFlag.disabled : flags)
   }
   func children(_ id: UInt32) -> [UInt32] { id == 2 ? [3, 4] : [5] }
   func parent(_ id: UInt32) -> Int64 {
@@ -1010,11 +1030,17 @@ final class Snapshot {
     return id == 5 ? 4 : 2
   }
   func name(_ id: UInt32) -> String { id == 3 ? "Collections" : "Trip" }
-  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { generation == 1 }
+  func inert(_ id: UInt32) -> Bool { covered }
+  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool {
+    !inert(id) && node(id)?.generation == generation
+  }
   func nativeTarget(_ id: UInt32) -> UInt32? { id }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
-    case .invocation: return id == 3 ? ExactSceneInvocation(target: submenu) as? T : nil
+    case .invocation:
+      if id == 7 { return ExactSceneInvocation(target: binding) as? T }
+      if id == 3, let submenu { return ExactSceneInvocation(target: submenu) as? T }
+      return nil
     case .contextmenu: return ExactSceneContextMenu(target: 2) as? T
     case .dialogpart: return id == 4 ? nil : ExactSceneDialogPart(owner: id == 3 ? 2 : 4) as? T
     case .authored: return ExactSceneAuthored(state: checked ? 2 : 0) as? T
@@ -1034,22 +1060,114 @@ final class SessionView: UIView {
     return true
   }
   func runPosted(shown: Bool, completion: @escaping (Bool) -> Void) { completion(true) }
+  let item = UIBarButtonItem()
+  let nav = UINavigationController()
+  let controllers: [UInt64: UIViewController] = [10: UIViewController(), 20: UIViewController()]
+  var entries: [ExactSceneEntry] = []
+  func popStack(_ nav: UINavigationController) -> (UInt32, [ExactSceneEntry])? {
+    nav === self.nav ? (1, entries) : nil
+  }
   func sharingBarItem(_ id: UInt32, in window: UIWindow) -> (UIViewController, UIBarButtonItem)? {
-    nil
+    guard let home = controllers[10], nav.topViewController === home else { return nil }
+    return (home, item)
   }
 }
 
 @MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? { nil }
 
 @main enum Test {
+  @MainActor static func checkBarReturn(_ host: SessionView, _ scene: Snapshot) {
+    host.nav.setViewControllers([host.controllers[10]!, host.controllers[20]!], animated: false)
+    host.nav.popViewController(animated: false)
+    let home = ExactSceneEntry(visit: 10)
+    let detail = ExactSceneEntry(visit: 20)
+    func barChoice() -> UIAction {
+      let first = barMenuElements(host, 7, host.item).first!
+      return ((first as? UIMenu)?.children.first ?? first) as! UIAction
+    }
+    func choose(_ action: UIAction) {
+      UIButton(primaryAction: action).sendActions(for: .primaryActionTriggered)
+    }
+    func returningChoice() -> UIAction {
+      host.entries = [home, detail]
+      scene.covered = true
+      let action = barChoice()
+      precondition(!action.attributes.contains(.disabled), "first opening captured the departing page")
+      return action
+    }
+    func finishPop() {
+      host.entries = [home]
+      scene.covered = false
+      BarPop.settle(host, true)
+    }
+    scene.submenu = nil
+    scene.covered = true
+    host.entries = [home, detail, ExactSceneEntry(visit: 30)]
+    precondition(barChoice().attributes.contains(.disabled), "only the previous visit can return")
+    host.entries = [home, detail]
+    scene.enabled = false
+    precondition(barChoice().attributes.contains(.disabled), "explicitly disabled choice")
+    scene.enabled = true
+    scene.menuInert = true
+    precondition(barChoice().attributes.contains(.disabled), "authored inert menu")
+    scene.menuInert = false
+    choose(returningChoice())
+    BarPop.settle(host, true)
+    precondition(host.presses.isEmpty, "pressed through the cover")
+    finishPop()
+    BarPop.settle(host, true)
+    precondition(host.presses == [3], "expected one activation on return")
+    host.presses = []
+    let late = returningChoice()
+    finishPop()
+    choose(late)
+    precondition(host.presses == [3], "the first menu should stay usable after Back")
+    host.presses = []
+    let duringApply = returningChoice()
+    host.entries = [home]
+    scene.covered = false
+    host.acknowledgement = 1
+    choose(duringApply)
+    precondition(host.presses.isEmpty, "delivered before acknowledgement")
+    host.acknowledgement = nil
+    BarPop.settle(host, true)
+    precondition(host.presses == [3])
+    host.presses = []
+    func rejected(_ change: () -> Void) {
+      choose(returningChoice())
+      change()
+      finishPop()
+      precondition(host.presses.isEmpty, "stale or refused pop delivered a selection")
+    }
+    rejected { scene.enabled = false }
+    scene.enabled = true
+    rejected { scene.generation += 1 }
+    rejected { scene.binding = 8 }
+    scene.binding = 2
+    rejected { scene.header.generation += 1 }
+    rejected { host.item.isEnabled = false }
+    host.item.isEnabled = true
+    rejected { BarPop.settle(host, false) }
+    rejected {
+      host.entries = [home, ExactSceneEntry(visit: 30)]
+      BarPop.settle(host, true)
+    }
+    scene.submenu = 4
+    scene.groupParent = 1
+    choose(returningChoice())
+    finishPop()
+    precondition(host.presses == [5], "the submenu lost its early selection")
+    host.presses = []
+  }
+
   @MainActor static func main() {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 800))
     let host = SessionView(frame: window.bounds)
     let scene = Snapshot()
     host.snapshot = scene
     window.addSubview(host)
+    checkBarReturn(host, scene)
     // Bar groups are sibling popovers. A stale selection must not cross visits.
-    scene.groupParent = 1
     let groups = menuElements(host, scene, scene.node(2)!) { _ in true }
     precondition(groups.first is UIMenu, "a sibling popover must open a submenu")
     let group = groups.first as! UIMenu

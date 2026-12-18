@@ -722,8 +722,8 @@
         "keeps-tier"
       ],
       "infrastructure": false,
-      "find": "    #endif\n    let shownTier = textSelectionTier(self, id, tier)\n    switch shownTier {\n    case .nothing:\n      remove(id)\n",
-      "replace": "    #endif\n    #if DOCUMENT_HEAD\n      let shownTier =\n        n.kind == SceneKind.head.rawValue && seeded(\"head-mounts-view\") ? SceneTier.view : textSelectionTier(self, id, tier)\n    #else\n      let shownTier = textSelectionTier(self, id, tier)\n    #endif\n    switch shownTier {\n    case .nothing:\n      if seeded(\"keeps-tier\") { return }\n      remove(id)\n"
+      "find": "    #endif\n    switch tier {\n    case .nothing:\n      remove(id)\n",
+      "replace": "    #endif\n    #if DOCUMENT_HEAD\n      let shownTier =\n        n.kind == SceneKind.head.rawValue && seeded(\"head-mounts-view\") ? SceneTier.view : tier\n    #else\n      let shownTier = tier\n    #endif\n    switch shownTier {\n    case .nothing:\n      if seeded(\"keeps-tier\") { return }\n      remove(id)\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -821,8 +821,8 @@
         "answers-moving-bar"
       ],
       "infrastructure": false,
-      "find": "      self.layoutIfNeeded()\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        if !takePushLayout && self.barsMoving() { return }\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n",
-      "replace": "      self.layoutIfNeeded()\n      #if DIALOG_COMMANDS && DEVELOPMENT\n        if holdDialogAck != 0 && CACurrentMediaTime() < holdDialogAck { return }\n      #endif\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        if !takePushLayout && self.barsMoving() && !self.seeded(\"answers-moving-bar\") { return }\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n"
+      "find": "      self.layoutIfNeeded()\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        if self.barsMoving(ignoringPushes: true) { return }\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n",
+      "replace": "      self.layoutIfNeeded()\n      #if DIALOG_COMMANDS && DEVELOPMENT\n        if holdDialogAck != 0 && CACurrentMediaTime() < holdDialogAck { return }\n      #endif\n      self.notifyLateScrollFrame()\n      #if ALERTS\n        if self.dialogues.moving { return }\n      #endif\n      #if NAVIGATION\n        if self.barsMoving(ignoringPushes: true) && !self.seeded(\"answers-moving-bar\") { return }\n        let takePushLayout = self.isPushing(self.pendingPushOwner)\n        self.pendingPushOwner = nil\n      #else\n        let takePushLayout = false\n      #endif\n"
     },
     {
       "file": "ApplierTake.swift",
@@ -925,8 +925,8 @@
         "chrome-scroll"
       ],
       "infrastructure": false,
-      "find": "      if !arrangementOwnsBar(self, c) {\n        c.setContentScrollView(\n          scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded), for: .top)\n      }\n",
-      "replace": "      if !arrangementOwnsBar(self, c) {\n        c.setContentScrollView(\n          (column && seeded(\"chrome-scroll\"))\n            ? nil : (scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded)),\n          for: .top)\n      }\n"
+      "find": "        let reader = scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded)\n",
+      "replace": "        let reader = (column && seeded(\"chrome-scroll\")) ? nil : (scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded))\n"
     },
     {
       "file": "Chrome.swift",
@@ -1305,8 +1305,8 @@
         "field-forgets-pending-on-blur"
       ],
       "infrastructure": false,
-      "find": "    func textFieldDidEndEditing(_ field: UITextField) {\n      #if FIELD_KEYS\n",
-      "replace": "    func textFieldDidEndEditing(_ field: UITextField) {\n      if seeded(\"field-forgets-pending-on-blur\") { dirtyFields[UInt32(clamping: field.tag)] = nil }\n      #if FIELD_KEYS\n"
+      "find": "    func textFieldDidEndEditing(_ field: UITextField) {\n      endTextInputFocus(UInt32(clamping: field.tag), field)\n",
+      "replace": "    func textFieldDidEndEditing(_ field: UITextField) {\n      if seeded(\"field-forgets-pending-on-blur\") { dirtyFields[UInt32(clamping: field.tag)] = nil }\n      endTextInputFocus(UInt32(clamping: field.tag), field)\n"
     },
     {
       "file": "FieldEvents.swift",
@@ -1404,8 +1404,8 @@
         "field-placeholder-colour"
       ],
       "infrastructure": false,
-      "find": "        field.attributedPlaceholder = nil\n        field.placeholder = value\n        if r.coloured != 0 {\n          field.attributedPlaceholder = NSAttributedString(\n",
-      "replace": "        field.attributedPlaceholder = nil\n        field.placeholder = seeded(\"field-placeholder\") ? \"wrong\" : value\n        if r.coloured != 0 && !seeded(\"field-placeholder-colour\") {\n          field.attributedPlaceholder = NSAttributedString(\n"
+      "find": "    (attributedPlaceholder, placeholder) = (nil, value)\n    if let colour {\n",
+      "replace": "    (attributedPlaceholder, placeholder) = (nil, textInputHost?.seeded(\"field-placeholder\") == true ? \"wrong\" : value)\n    if let colour, textInputHost?.seeded(\"field-placeholder-colour\") != true {\n"
     },
     {
       "file": "Field.swift",
@@ -1417,8 +1417,8 @@
         "field-return"
       ],
       "infrastructure": false,
-      "find": "        traitsChanged = field.textInputApplyTraits(\n          field_capitalization(r.capitalization),\n          r.keyboard == 1 ? UIView(frame: .zero) : nil, keyboard,\n          field_returnkey(r.returnkey), fieldContent(r.content),\n          correction, r.spelling_off != 0 ? .no : .default,\n          r.secure != 0)\n",
-      "replace": "        traitsChanged = field.textInputApplyTraits(\n          seeded(\"field-capitalization\") ? .none : field_capitalization(r.capitalization),\n          r.keyboard == 1 ? UIView(frame: .zero) : nil,\n          seeded(\"field-keyboard\") ? .phonePad : keyboard,\n          seeded(\"field-return\") ? .go : field_returnkey(r.returnkey),\n          seeded(\"field-content\") ? .URL : fieldContent(r.content),\n          seeded(\"field-correction\") ? .default : correction,\n          r.spelling_off != 0 ? .no : .default, r.secure != 0)\n"
+      "find": "    let correction = secure ? (.none, .no, .no) : (cap, corr, spell)\n",
+      "replace": "    let cap: UITextAutocapitalizationType = textInputHost?.seeded(\"field-capitalization\") == true ? .none : cap\n    let kb: UIKeyboardType = textInputHost?.seeded(\"field-keyboard\") == true ? .phonePad : kb\n    let ret: UIReturnKeyType = textInputHost?.seeded(\"field-return\") == true ? .go : ret\n    let content: UITextContentType? = textInputHost?.seeded(\"field-content\") == true ? .URL : content\n    let corr: UITextAutocorrectionType = textInputHost?.seeded(\"field-correction\") == true ? .default : corr\n    let correction = secure ? (.none, .no, .no) : (cap, corr, spell)\n"
     },
     {
       "file": "Field.swift",
@@ -1426,8 +1426,8 @@
         "field-drops-marked"
       ],
       "infrastructure": false,
-      "find": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n  }\n",
-      "replace": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n    if seeded(\"field-drops-marked\") { field.unmarkText() }\n  }\n"
+      "find": "    applyTextInputDirection(id, input)\n  }\n",
+      "replace": "    applyTextInputDirection(id, input)\n    if seeded(\"field-drops-marked\"), let field { field.unmarkText() }\n  }\n"
     },
     {
       "file": "Field.swift",
@@ -1938,8 +1938,8 @@
         "skips-guarded-pop-animation"
       ],
       "infrastructure": false,
-      "find": "      guard let nav = navigation[outlet] else { continue }\n      nav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)\n      #if DEVELOPMENT\n",
-      "replace": "      guard let nav = navigation[outlet] else { continue }\n      nav.popViewController(\n        animated: !UIAccessibility.isReduceMotionEnabled && !seeded(\"skips-guarded-pop-animation\"))\n      #if DEVELOPMENT\n"
+      "find": "        nav.viewControllers.dropLast().last === destination\n      else { continue }\n      nav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)\n      #if DEVELOPMENT\n",
+      "replace": "        nav.viewControllers.dropLast().last === destination\n      else { continue }\n      nav.popViewController(\n        animated: !UIAccessibility.isReduceMotionEnabled && !seeded(\"skips-guarded-pop-animation\"))\n      #if DEVELOPMENT\n"
     },
     {
       "file": "Applier.swift",
@@ -2163,8 +2163,8 @@
         "css-snap"
       ],
       "infrastructure": false,
-      "find": "    return s.snapAreas.target(id, port, proposed, range: range, visible: visible)\n",
-      "replace": "    if seeded(\"css-snap\") { return CGPoint(x: proposed.x + 17, y: proposed.y) }\n    return s.snapAreas.target(id, port, proposed, range: range, visible: visible)\n"
+      "find": "    target.pointee = s.snapAreas.target(id, port, target.pointee, range: range, visible: visible)\n",
+      "replace": "    if seeded(\"css-snap\") {\n      target.pointee.x += 17\n    } else {\n      target.pointee = s.snapAreas.target(id, port, target.pointee, range: range, visible: visible)\n    }\n"
     },
     {
       "file": "Style.swift",

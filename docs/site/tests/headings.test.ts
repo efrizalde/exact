@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { marked } from 'marked';
 import { plain } from '../tools/descriptions.ts';
-import { resolveAnchor, routeNamer, slugger, splitDocHeadings } from '../tools/headings.ts';
+import { repoLinkResolves, repoLinkUrl, resolveAnchor, routeNamer, slugger, splitDocHeadings } from '../tools/headings.ts';
 import { siteOverview } from '../tools/page-lists.ts';
 import { updateVersionsRegistrySource } from '../tools/snapshot-version.ts';
 
@@ -98,7 +98,7 @@ test('get_site_overview serves the loaded build overview without fetching unvers
       '../app.ts', '../constants/site.ts', '../constants/search.ts', '../markdown-fences.ts',
       '../tools/markdown-headings.ts', '../tools/gen.ts', '../tools/descriptions.ts',
       '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
-      '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
+      '../tools/public-hygiene.ts', '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
       '../constants/exact-contract.tmLanguage.json',
     ]) {
       const dest = resolve(dir, 'tests', file);
@@ -136,6 +136,178 @@ export const sections = [{ title: 'Learn', tab: 'learn', pages: [
     } finally {
       globalThis.fetch = origFetch;
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('repoLinkResolves validates repo files, line ranges, Markdown anchors, and directories', async () => {
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { dirname, join, resolve } = await import('node:path');
+  const siteDir = resolve(import.meta.dir, '..');
+  const root = mkdtempSync(join(siteDir, 'node_modules/.repo-link-test-'));
+  const write = (rel: string, content: string) => {
+    const file = join(root, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  };
+  try {
+    write('src/mod.rs', 'fn one() {}\nfn two() {}\n');
+    write('src/no-newline.rs', 'fn only() {}');
+    write('src/empty.rs', '');
+    write('guide/README.md', [
+      '# Title',
+      '',
+      '## See [the *guide*](other.md)',
+      '',
+      '## Repeated',
+      '',
+      '## Repeated',
+      '',
+      '> ## In quote',
+      '> ```html',
+      '> <a id="in-quote-code"></a>',
+      '> ```',
+      '',
+      '- Item',
+      '',
+      '  ### In list',
+      '',
+      '  ```html',
+      '  <a id="in-list-code"></a>',
+      '  ```',
+      '',
+      'Inline `<a id="inline-code"></a>` and <a class="x" id=\'single\'></a> and <h2 id="hdr">H</h2>.',
+      '<a id="explicit"></a>',
+      '<a name="legacy"></a>',
+      '<!-- <a id="commented"></a> -->',
+      '',
+      '```html',
+      '<a id="in-code"></a>',
+      '```',
+      '',
+    ].join('\n'));
+    write('apps/demo/README.md', '# Demo\n');
+
+    const cache = new Map<string, Set<string>>();
+    const ok = (path: string, anchor = '') => repoLinkResolves(root, path, anchor, plain, cache);
+
+    expect(ok('src/mod.rs')).toBe(true);
+    expect(ok('src/mod.rs', 'L1')).toBe(true);
+    expect(ok('src/mod.rs', 'L2')).toBe(true);
+    expect(ok('src/mod.rs', 'L1-L2')).toBe(true);
+    expect(ok('src/mod.rs', 'L0')).toBe(false);
+    expect(ok('src/mod.rs', 'L2-L1')).toBe(false);
+    expect(ok('src/mod.rs', 'L3')).toBe(false);
+    expect(ok('src/mod.rs', 'L1-2')).toBe(false);
+    expect(ok('src/mod.rs', 'l1')).toBe(false);
+    expect(ok('src/mod.rs', 'nonexistent')).toBe(false);
+    expect(ok('src/no-newline.rs', 'L1')).toBe(true);
+    expect(ok('src/no-newline.rs', 'L2')).toBe(false);
+    expect(ok('src/empty.rs')).toBe(true);
+    expect(ok('src/empty.rs', 'L1')).toBe(false);
+    expect(ok('src/missing.rs')).toBe(false);
+    expect(ok('../outside.rs')).toBe(false);
+
+    expect(ok('guide/README.md', 'see-the-guide')).toBe(true);
+    expect(ok('guide/README.md', 'repeated')).toBe(true);
+    expect(ok('guide/README.md', 'repeated-1')).toBe(true);
+    expect(ok('guide/README.md', 'in-quote')).toBe(true);
+    expect(ok('guide/README.md', 'in-list')).toBe(true);
+    expect(ok('guide/README.md', 'single')).toBe(true);
+    expect(ok('guide/README.md', 'hdr')).toBe(true);
+    expect(ok('guide/README.md', 'explicit')).toBe(true);
+    expect(ok('guide/README.md', 'legacy')).toBe(true);
+    expect(ok('guide/README.md', 'in-code')).toBe(false);
+    expect(ok('guide/README.md', 'in-quote-code')).toBe(false);
+    expect(ok('guide/README.md', 'in-list-code')).toBe(false);
+    expect(ok('guide/README.md', 'inline-code')).toBe(false);
+    expect(ok('guide/README.md', 'commented')).toBe(false);
+    expect(ok('guide/README.md', 'missing-heading')).toBe(false);
+    expect(ok('guide/README.md', 'L1-L3')).toBe(true);
+    expect(ok('guide/README.md', 'L99')).toBe(false);
+
+    expect(ok('apps/demo')).toBe(true);
+    expect(ok('apps/demo/')).toBe(true);
+    expect(ok('apps/demo/', 'nonexistent')).toBe(false);
+    expect(ok('apps/demo/', 'L1')).toBe(false);
+    expect(ok('')).toBe(true);
+    expect(ok('', 'nonexistent')).toBe(false);
+
+    const sha = 'a'.repeat(40);
+    expect(repoLinkUrl(root, 'src/mod.rs', 'L1-L2', sha)).toBe(`https://github.com/expo/exact/blob/${sha}/src/mod.rs#L1-L2`);
+    expect(repoLinkUrl(root, 'guide/README.md', 'L1-L3', sha)).toBe(`https://github.com/expo/exact/blob/${sha}/guide/README.md?plain=1#L1-L3`);
+    expect(repoLinkUrl(root, 'guide/README.md', 'see-the-guide', sha)).toBe(`https://github.com/expo/exact/blob/${sha}/guide/README.md#see-the-guide`);
+    expect(repoLinkUrl(root, 'apps/demo/', '', sha)).toBe(`https://github.com/expo/exact/tree/${sha}/apps/demo`);
+    expect(repoLinkUrl(root, '', '', sha)).toBe(`https://github.com/expo/exact/tree/${sha}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('tools/gen.ts catches broken site-page links, escaped @main paths, malformed source anchors, and directory anchors', async () => {
+  const { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { dirname, join, resolve } = await import('node:path');
+  const siteDir = resolve(import.meta.dir, '..');
+  const root = mkdtempSync(join(siteDir, 'node_modules/.gen-links-test-'));
+  const dir = join(root, 'docs/site');
+  const write = (rel: string, content: string) => {
+    const file = join(root, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  };
+  try {
+    for (const file of [
+      '../constants/site.ts', '../constants/search.ts', '../markdown-fences.ts',
+      '../tools/markdown-headings.ts', '../tools/gen.ts', '../tools/descriptions.ts',
+      '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
+      '../tools/public-hygiene.ts', '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
+      '../constants/exact-contract.tmLanguage.json',
+    ]) {
+      const dest = resolve(dir, 'tests', file);
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(resolve(import.meta.dir, file), dest);
+    }
+    write('docs/site/constants/versions.ts', updateVersionsRegistrySource(readFileSync(resolve(import.meta.dir, '../constants/versions.ts'), 'utf8'), []));
+    write('docs/site/constants/navigation.ts', `
+export const agentRows = [];
+export const searchSuggestions = [];
+export const headTitles = {};
+export const tabs = [{ id: 'learn', title: 'Learn', icon: '' }];
+export const sections = [{ title: 'Learn', tab: 'learn', pages: [
+  { route: 'start', path: '/docs/start', source: 'site/pages/start.md', description: 'Start page description for link validation test.' },
+  { route: 'guide', path: '/docs/guide', source: '@main/web/GUIDE.md', description: 'Guide page description for link validation test.' },
+] }];
+`);
+    write('docs/site/constants/redirects.ts', 'export const redirects = {};\n');
+    write('docs/site/app.contract', '  // routes: generated by tools/gen.ts from constants/navigation.ts\n  // routes: end\n');
+    write('web/src/mod.rs', 'fn a() {}\nfn b() {}\n');
+    write('apps/demo/README.md', '# Demo\n\n## See [the *guide*](other.md)\n');
+    write('docs/missing.md', '# Exists under docs but not above repo root\n');
+    write('docs/site/pages/start.md', '# Start\n\nOpen [the repo](../../@main/) or [the guide](../../@main/web/GUIDE.md).\n\n## Setup\n\nSteps.\n');
+    write('web/GUIDE.md', '# Guide\n\nSee [code](src/mod.rs#L1-L2), [demo](../apps/demo/), [section](../apps/demo/README.md#see-the-guide), and [start](../docs/site/pages/start.md#setup).\n');
+
+    const okRun = Bun.spawnSync([process.execPath, 'tools/gen.ts'], { cwd: dir });
+    expect(okRun.stderr.toString()).toBe('');
+    expect(okRun.exitCode).toBe(0);
+    const guideData = readFileSync(join(dir, 'content/guide.ts'), 'utf8');
+    expect(guideData).toContain('/tree/');
+    expect(guideData).toContain('/apps/demo"');
+    const markdown = readFileSync(join(dir, 'assets/markdown/guide.md'), 'utf8');
+    expect(markdown).toContain('/docs/start.md#setup)');
+    expect(guideData).toContain('"/docs/start#setup"');
+    const startData = readFileSync(join(dir, 'content/start.ts'), 'utf8');
+    expect(startData).toContain('/tree/');
+
+    write('docs/site/pages/start.md', '# Start\n\nOpen [typo](does-not-exist.md).\n');
+    write('web/GUIDE.md', '# Guide\n\nSee [bad range](src/mod.rs#L1-2), [dir anchor](../apps/demo/#nope), and [escaped](../../missing.md).\n');
+    const badRun = Bun.spawnSync([process.execPath, 'tools/gen.ts'], { cwd: dir });
+    expect(badRun.exitCode).toBe(1);
+    const stderr = badRun.stderr.toString();
+    expect(stderr).toContain('site/pages/start.md -> site/pages/does-not-exist.md#');
+    expect(stderr).toContain('@main/web/GUIDE.md -> @main/web/src/mod.rs#L1-2');
+    expect(stderr).toContain('@main/web/GUIDE.md -> @main/apps/demo/#nope');
+    expect(stderr).toContain('@main/web/GUIDE.md -> missing.md#');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

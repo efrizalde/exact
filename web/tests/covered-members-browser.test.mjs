@@ -160,9 +160,12 @@ describe('covered collection membership', () => {
       if (fixture.endsWith('window') || fixture.endsWith('deep-stack')) await resize(send, 700);
       await send('Page.navigate', { url: server.url.href });
       const loaded = hasResource ? `get('loaded')?.textContent==='${size}'` : 'true';
-      const ready = replacing ? "get('open')?.onclick" : withChunks ? "get('detail')" : selector ? "get('increment')?.onclick" : owned ? "get('first')?.onclick"
+      const ready = replacing ? "get('open')?.onclick" : withChunks ? "get('detail')" : selector ? "get('increment')?.onclick" : owned ? "get('first')"
         : shared ? "get('collection')?.onclick" : `get('row-${first}')?.onclick`;
       await fixtureReady({ evaluate }, name, `document.readyState==='complete' && ${loaded} && !!(${ready})`);
+      // A deferred release installs the click handler on the first interaction.
+      if (owned) await evaluate("get('first').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
+      if (owned) expect(await evaluate("!!get('first').onclick")).toBe(true);
       if (withChunks && map) await evaluate('import(regionPress).then(()=>{})');
       if (shared) {
         const selector = '[data-testid="home-list"]';
@@ -265,14 +268,14 @@ describe('covered collection membership', () => {
       fixture: missFixture,
       mutate: source => {
         if (seed) source = once(source, "if(cacheUndo){queueMicrotask(()=>turn(body));return;}", '');
-        return once(source, 'prepared=view();cacheUndo=null;',
+        return once(source, 'prepared=view();commitView();',
           `prepared=view();if(globalThis.refuseOuter&&routeTop()[2]==='/detail'){
             globalThis.refuseOuter=false;
             const detail=[...regionCache].find(([,entry])=>entry.value.some(row=>row.attrs?.['data-testid']==='detail-panel'));
             if(!detail)throw Error('Expected the prepared detail record');
             globalThis.outerRefused=true;regionCache.delete(detail[0]);
             throw Error('Refuse outer route preparation');
-          }cacheUndo=null;`);
+          }commitView();`);
       },
     });
   }
@@ -317,8 +320,8 @@ describe('covered collection membership', () => {
       globalThis.failedMark=resources[0].failed;globalThis.failedCacheRestored=
         failureBefore.length===regionCache.size&&failureBefore.every(([key,value])=>regionCache.get(key)===value);
       return delivered;})():`);
-    return seed ? once(source, 'prepared=view();cacheUndo=null;',
-      'if(globalThis.rejectReply&&resources[0].failed)cacheUndo=null;prepared=view();cacheUndo=null;') : source;
+    return seed ? once(source, 'prepared=view();commitView();',
+      'if(globalThis.rejectReply&&resources[0].failed)cacheUndo=null;prepared=view();commitView();') : source;
   }
 
   async function acceptedJournalReadings(seed = false) {
@@ -342,8 +345,8 @@ describe('covered collection membership', () => {
   }
 
   function acceptedJournalProbe(source, seed) {
-    source = once(source, 'cacheUndo=null;commitView();',
-      "globalThis.journalReading={entries:cacheUndo.length,replaced:globalThis.replaced};cacheUndo=null;commitView();");
+    source = once(source, 'commitView();cacheUndo=null;',
+      "globalThis.journalReading={entries:cacheUndo.length,replaced:globalThis.replaced};commitView();cacheUndo=null;");
     source = once(source, 'cacheUndo=[];', 'cacheUndo=[];globalThis.replaced=0;');
     source = once(source, 'function save(key,value){',
       'function save(key,value){if(cacheUndo&&!Object.is(cache.get(key),value))globalThis.replaced++;');

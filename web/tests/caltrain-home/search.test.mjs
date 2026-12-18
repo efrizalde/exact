@@ -135,13 +135,13 @@ test.skipIf(!publication)('a repeated search field keeps every document outside 
       // the same rule on activation. Each document needs exactly one copy.
       const activation = file => {
         const html = read(file), script = scriptOf(html);
-        const cover = '[data-route-pane][inert]{visibility:hidden}';
+        const cover = '@layer{:where([data-route-pane=""][inert]){visibility:hidden}[data-route-pane]{transition-behavior:normal!important}[data-route-pane=""][inert]{clip-path:polygon(0 0)!important}}';
         expect(html.split(cover)).toHaveLength(2);
         if (file !== 'index.html') {
           expect(script).not.toContain(cover);
           return script;
         }
-        return swap(script, `document.head.insertAdjacentHTML('beforeend','<style>${cover}</style>');`, '', 1);
+        return swap(script, `document.head.insertAdjacentHTML('afterbegin','<style>${cover}</style>');`, '', 1);
       };
       const expected = withoutAdoption(activation('stations/index.html'), mode);
       for (const file of ['404.html','index.html']) {

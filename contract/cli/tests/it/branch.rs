@@ -1,8 +1,7 @@
 //! LLP 1017 P2: `if`/`else` and `match` as statements in an action, proven
 //! on the runner (LLP 1004 D6: a construct exists at both ends).
 
-use crate::exact_runner::Kernel;
-use crate::exact_runner::{DataError, DataSource, Event, Runner};
+use crate::exact_runner::{DataError, DataSource, Event, Kernel, KeyboardEvent, Runner};
 use exact_plan::Value;
 use std::path::Path;
 
@@ -117,6 +116,42 @@ fn a_key_action_may_take_the_keyboard_event_with_its_modifiers() {
     // A textarea's Enter breaks the line, as HTML's: no implicit `submit`.
     let e = contract::compile(&src.replace("keydown=bare", "submit=bare(\"x\")")).unwrap_err();
     assert!(e.to_string().contains("has no `submit`"), "{e}");
+}
+
+#[test]
+fn bound_arguments_precede_the_key_and_optional_event() {
+    let src = r#"component A:
+  state seen = ""
+  action detail(phase: string, name: string, e: KeyboardEvent):
+    seen = `${phase} ${name} ${e.code} ${e.repeat} ${e.isComposing}`
+  action bare(phase: string, name: string):
+    seen = `${phase} ${name}`
+  view:
+    column testId="grid" keycapture=detail("capture") keydown=bare("down") keyup=detail("up")
+"#;
+    let mut r = Runner::boot(
+        contract::compile(src).unwrap(),
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let grid = r.kernel().find_by_test_id("grid")[0];
+    let mut key = KeyboardEvent::chord("j");
+    key.code = "KeyJ".into();
+    key.repeat = true;
+    r.dispatch(grid, Event::Keycapture(key.clone())).unwrap();
+    assert_eq!(
+        r.slot("seen"),
+        Some(&Value::str("capture j KeyJ true false"))
+    );
+    r.dispatch(grid, Event::key("Meta+j")).unwrap();
+    assert_eq!(r.slot("seen"), Some(&Value::str("down j")));
+    key.repeat = false;
+    key.is_composing = true;
+    r.dispatch(grid, Event::Keyup(key)).unwrap();
+    assert_eq!(r.slot("seen"), Some(&Value::str("up j KeyJ false true")));
 }
 
 #[test]

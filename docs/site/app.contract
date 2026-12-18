@@ -1,5 +1,6 @@
 use Page, Nav, Hit, Key, Link from "./components/shapes.contract"
 use Sidebar, Tabs from "./components/sidebar.contract"
+use Landing from "./components/landing.contract"
 use Article from "./components/article.contract"
 use VersionSwitcher, activeVersionOf, versionTabs, versionGroups, archivedLabelOf, latestSwitchHref from "./components/version.contract"
 
@@ -18,21 +19,94 @@ routes nav:
   startHereSite "/docs/start-site" render=build
   migration "/docs/migrate" render=build
   contractForHumans "/docs/learn/contract-for-humans" render=build
-  webData "/docs/learn/data" render=build
-  webInteractions "/docs/learn/interactions" render=build
-  modules "/docs/modules" render=build
-  game "/docs/learn/games" render=build
+  docsLearnContractForHumansYourFirstComponent "/docs/learn/contract-for-humans/your-first-component" render=build
+  docsLearnContractForHumansFilesIndentationAndLiterals "/docs/learn/contract-for-humans/files-indentation-and-literals" render=build
+  docsLearnContractForHumansValuesAndTypes "/docs/learn/contract-for-humans/values-and-types" render=build
+  docsLearnContractForHumansExpressionsAndFunctions "/docs/learn/contract-for-humans/expressions-and-functions" render=build
+  docsLearnContractForHumansStateDerivesAndActions "/docs/learn/contract-for-humans/state-derives-and-actions" render=build
+  docsLearnContractForHumansViewsAndRepeatedContent "/docs/learn/contract-for-humans/views-and-repeated-content" render=build
+  docsLearnContractForHumansComponentsProvidersAndSlots "/docs/learn/contract-for-humans/components-providers-and-slots" render=build
+  docsLearnContractForHumansRoutesAndOverlays "/docs/learn/contract-for-humans/routes-and-overlays" render=build
+  docsLearnContractForHumansResourcesAndMutations "/docs/learn/contract-for-humans/resources-and-mutations" render=build
+  docsLearnContractForHumansTimeAndLocalization "/docs/learn/contract-for-humans/time-and-localization" render=build
   typescript "/docs/learn/typescript" render=build
+  forma "/docs/learn/forma" render=build
+  styles "/docs/learn/styles" render=build
+  motion "/docs/learn/motion" render=build
+  studio "/docs/learn/studio" render=build
+  data "/docs/learn/data" render=build
+  webData "/docs/learn/data-on-the-web" render=build
+  signIn "/docs/learn/sign-in" render=build
+  interactions "/docs/learn/interactions" render=build
+  webInteractions "/docs/learn/browser-interactions" render=build
+  iosHaptics "/docs/learn/ios-haptics" render=build
+  testing "/docs/learn/testing" render=build
+  game "/docs/learn/games" render=build
+  gamesSpatial "/docs/learn/games-3d" render=build
+  aseprite "/docs/learn/aseprite" render=build
+  twoFinger "/docs/learn/two-finger-input" render=build
+  platforms "/docs/platforms" render=build
+  platformIos "/docs/platforms/ios" render=build
+  platformAndroid "/docs/platforms/android" render=build
+  platformMacos "/docs/platforms/macos" render=build
+  platformLinux "/docs/platforms/linux" render=build
+  platformWindows "/docs/platforms/windows" render=build
+  platformTerminal "/docs/platforms/terminal" render=build
+  packages "/docs/packages" render=build
+  builtins "/docs/builtins" render=build
+  modules "/docs/modules" render=build
   notes "/docs/examples/notes" render=build
   stocktake "/docs/examples/stocktake" render=build
+  shop "/docs/examples/shop" render=build
+  sdui "/docs/examples/sdui" render=build
+  terminalHarness "/docs/examples/terminal-harness" render=build
   updates "/docs/updates" render=build
   store "/docs/store" render=build
   commands "/docs/reference/cli" render=build
+  docsReferenceCliHelpAndFeedback "/docs/reference/cli/help-and-feedback" render=build
+  docsReferenceCliSetUpAndDevelop "/docs/reference/cli/set-up-and-develop" render=build
+  docsReferenceCliCheckFormatAndFix "/docs/reference/cli/check-format-and-fix" render=build
+  docsReferenceCliDriveASession "/docs/reference/cli/drive-a-session" render=build
+  docsReferenceCliInspectAndEdit "/docs/reference/cli/inspect-and-edit" render=build
+  docsReferenceCliRequestsRecordsAndCheckpoints "/docs/reference/cli/requests-records-and-checkpoints" render=build
+  docsReferenceCliStudioScenarios "/docs/reference/cli/studio-scenarios" render=build
+  docsReferenceCliTestAndVerify "/docs/reference/cli/test-and-verify" render=build
+  docsReferenceCliBuildAndRelease "/docs/reference/cli/build-and-release" render=build
   diagnostics "/docs/reference/diagnostics" render=build
+  docsReferenceDiagnosticsCommandLine "/docs/reference/diagnostics/command-line" render=build
+  docsReferenceDiagnosticsCompiler "/docs/reference/diagnostics/compiler" render=build
+  docsReferenceDiagnosticsChecksAndFixes "/docs/reference/diagnostics/checks-and-fixes" render=build
+  docsReferenceDiagnosticsSessions "/docs/reference/diagnostics/sessions" render=build
+  docsReferenceDiagnosticsStudioBoards "/docs/reference/diagnostics/studio-boards" render=build
+  docsReferenceDiagnosticsDevelopmentAndDelivery "/docs/reference/diagnostics/development-and-delivery" render=build
+  compilerDiagnostics "/docs/reference/compiler-diagnostics" render=build
+  docsReferenceCompilerDiagnosticsSyntax "/docs/reference/compiler-diagnostics/syntax" render=build
+  docsReferenceCompilerDiagnosticsTypes "/docs/reference/compiler-diagnostics/types" render=build
+  docsReferenceCompilerDiagnosticsAnalysis "/docs/reference/compiler-diagnostics/analysis" render=build
+  docsReferenceCompilerDiagnosticsRoutes "/docs/reference/compiler-diagnostics/routes" render=build
+  docsReferenceCompilerDiagnosticsLowering "/docs/reference/compiler-diagnostics/lowering" render=build
+  docsReferenceCompilerDiagnosticsImportsAndBlocks "/docs/reference/compiler-diagnostics/imports-and-blocks" render=build
+  docsReferenceCompilerDiagnosticsFirstFrame "/docs/reference/compiler-diagnostics/first-frame" render=build
+  contractFunctions "/docs/reference/contract-functions" render=build
   elements "/docs/reference/elements" render=build
+  controls "/docs/reference/controls" render=build
   webBuild "/docs/reference/web" render=build
+  appManifest "/docs/reference/app-json" render=build
+  docsReferenceAppJsonIdentityAndInstall "/docs/reference/app-json/identity-and-install" render=build
+  docsReferenceAppJsonSystemIntegration "/docs/reference/app-json/system-integration" render=build
+  docsReferenceAppJsonPackagesAndModules "/docs/reference/app-json/packages-and-modules" render=build
+  docsReferenceAppJsonModuleCapabilities "/docs/reference/app-json/module-capabilities" render=build
+  docsReferenceAppJsonGrantLines "/docs/reference/app-json/grant-lines" render=build
+  docsReferenceAppJsonDeviceGrants "/docs/reference/app-json/device-grants" render=build
+  docsReferenceAppJsonDataBuildAndRun "/docs/reference/app-json/data-build-and-run" render=build
+  docsReferenceAppJsonHostsAndRelease "/docs/reference/app-json/hosts-and-release" render=build
+  docsReferenceAppJsonStaticWebBuild "/docs/reference/app-json/static-web-build" render=build
+  gameInput "/docs/reference/game-input" render=build
+  replay "/docs/reference/replay" render=build
+  security "/docs/reference/security" render=build
   components "/dev-components" render=build
   agents "/docs/agents" render=build
+  contractCard "/docs/agents/contract-card" render=build
   exact2StartHere "/docs/exact2/start" render=build
   exact2StartHereSite "/docs/exact2/start-site" render=build
   exact2ContractForHumans "/docs/exact2/learn/contract-for-humans" render=build
@@ -284,17 +358,6 @@ routes nav:
   // routes: end
   notfound render=build
 
-style PlaceholderDocsLink:
-  display="flex" align-items="center" gap=8 padding="10px 18px"
-  border="0.5px solid var(--color-border-default)" border-radius="var(--radius-full)"
-  background-color="var(--color-background-subtle)" color="var(--color-text-default)" text-decoration="none"
-  transition="background-color 120ms ease, border-color 120ms ease"
-  :hover:
-    background-color="var(--color-background-element)"
-    border-color="var(--color-border-hover)"
-  :active:
-    background-color="var(--color-background-selected)"
-
 style ShellIconButton:
   display="flex" align-items="center" justify-content="center" width=32 height=32 border-radius="var(--radius-lg)" color="var(--color-icon-default)" cursor="pointer" transition="background-color 120ms ease, color 120ms ease"
   :hover:
@@ -366,12 +429,13 @@ component App:
       ? archivedRecipePages.find(p => p.slug == current.name)
       : current.name.startsWith("docsExact2Reference")
         ? archivedRefPages.find(p => p.slug == current.name)
-        : (current.name.startsWith("exact2") || current.name.startsWith("docsExact2"))
-          ? archivedOtherPages.find(p => p.slug == current.name)
-          : latestPages.find(p => p.slug == current.name))
+        : latestPages.find(p => p.slug == current.name))
   derive page = match matchedPage {
     case some(p) => p,
-    case none => emptyPage()
+    case none => match archivedOtherPages.find(p => p.slug == current.name) {
+      case some(p) => p,
+      case none => emptyPage()
+    }
   }
   derive missing = current.name == "notfound" || page.slug == "notfound"
   derive isPlaceholder = current.name == "home"
@@ -395,51 +459,7 @@ component App:
         head title=(page.path == "/docs" ? site.homeTitle : `${page.headTitle} - ${site.siteName}`)
           description=page.description
       if isPlaceholder:
-        main min-height="100vh" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=20 padding=24 box-sizing="border-box" testId="root-placeholder":
-          text position="absolute" top=0 left=0 width="0.0625rem" height="0.0625rem" overflow="hidden" white-space="nowrap" data-markdown-ignore="true" testId="agent-note":
-            text "This documentation is available as Markdown for AI agents and LLMs. See the full Markdown index at "
-            text "/llms.txt" href="https://exact.expo.dev/llms.txt" target="_blank" tabindex=-1
-            text ", or add .md to any page's URL."
-          row align-items="center" gap=12:
-            image "symbol:icon.exactmarksmall" aria-hidden=true
-              width="2.2rem"
-              height="1.3rem"
-              color="var(--color-text-default)"
-            h1 font-size="var(--text-4xl)" font-weight=600 letter-spacing="-0.04em" line-height=1.1 color="var(--color-text-default)":
-              text "Exact"
-          text "Build apps for the web, iOS and Android with Exact." font-size="var(--text-base)"
-            line-height=1.5
-            text-align="center"
-            max-width="34rem"
-            color="var(--color-text-secondary)"
-          row flex-wrap="wrap" align-items="center" justify-content="center" gap=10:
-            link href="/docs" class=PlaceholderDocsLink testId="placeholder-docs-link":
-              row align-items="center" gap=8:
-                text "Exact Docs" font-size="var(--text-sm)"
-                  font-weight=500
-                  color="var(--color-text-default)"
-                image "symbol:icon.arrowright" aria-hidden=true
-                  width="0.95rem"
-                  height="0.95rem"
-                  color="var(--color-icon-tertiary)"
-            link href="/docs/start" class=PlaceholderDocsLink testId="placeholder-start-link":
-              row align-items="center" gap=8:
-                text "Start here" font-size="var(--text-sm)"
-                  font-weight=500
-                  color="var(--color-text-default)"
-                image "symbol:icon.arrowright" aria-hidden=true
-                  width="0.95rem"
-                  height="0.95rem"
-                  color="var(--color-icon-tertiary)"
-            link href="/docs/agents" class=PlaceholderDocsLink testId="placeholder-agents-link":
-              row align-items="center" gap=8:
-                text "For AI agents" font-size="var(--text-sm)"
-                  font-weight=500
-                  color="var(--color-text-default)"
-                image "symbol:icon.arrowright" aria-hidden=true
-                  width="0.95rem"
-                  height="0.95rem"
-                  color="var(--color-icon-tertiary)"
+        Landing(page=page)
       else:
         view testId="page-shell":
           Article(

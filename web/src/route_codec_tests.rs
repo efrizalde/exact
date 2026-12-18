@@ -909,7 +909,11 @@ console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefor
 
 #[test]
 fn tabs_without_query_keys_encode_just_the_checked_context() {
-    let compiled = contract::compile(include_str!("../tests/workloads/routes.contract")).unwrap();
+    let source = include_str!("../tests/workloads/routes.contract");
+    let single = contract::compile(source).unwrap();
+    let sole = CodecSpec::from_plan(&Plan::new(&single));
+    let source = source.replace("  notfound", "    saved \"/saved\"\n  notfound");
+    let compiled = contract::compile(&source).unwrap();
     let plan = Plan::new(&compiled);
     let spec = CodecSpec::from_plan(&plan);
     let cases = [
@@ -921,6 +925,9 @@ fn tabs_without_query_keys_encode_just_the_checked_context() {
         ("/items/7?id=8", false),
         ("/items/7?_context=%2F&_context=%2Fother", false),
         ("/items/7?_context=%2Fitems%2F1", false),
+        ("/saved?_context=%2Fother", false),
+        ("/saved?_context=%2F", false),
+        ("/other?_context=%2F", false),
     ];
     for opening in [false, true] {
         let js = emit(&spec, opening);
@@ -936,6 +943,20 @@ fn tabs_without_query_keys_encode_just_the_checked_context() {
         assert_eq!(decoded[5]["reason"], "Duplicate");
         assert_eq!(decoded[6]["reason"], "Duplicate");
         assert_eq!(decoded[7]["reason"], "Placement");
+        assert_eq!(decoded[8]["url"], "/saved");
+        assert_eq!(decoded[9]["url"], "/saved?_context=%2F");
+        assert_eq!(decoded[10]["reason"], "Placement");
+        assert_eq!(js.matches(r#"["home","other"]"#).count(), 1);
+        assert!(emit(&sole, opening).contains(r#""contexts":["home","other"]"#));
+        let mut detached = spec.clone();
+        detached
+            .routes
+            .iter_mut()
+            .find(|r| r.name == "saved")
+            .unwrap()
+            .parent = None;
+        let entry = eval_js_codec(&emit(&detached, opening), &[cases[8]]);
+        assert_eq!(entry[0]["url"], "/saved?_context=%2Fother");
         assert!(!js.contains("const qPairs="));
     }
 }
@@ -1299,4 +1320,129 @@ if(refused?.reason!=='UnknownRoute'||refused.detail!=='item')throw Error('shadow
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn reserved_literal_precedence_is_opt_in_and_both_codecs_agree_on_back() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/"
+    create "/items/new"
+    item "/items/:id"
+      edit "/items/:id/edit"
+component App:
+  view:
+    text top(nav).name
+"#,
+    )
+    .unwrap();
+
+    // Without web_routes.reserved_literals, literal-over-capture overlap is refused.
+    let plain_plan = Plan::new(&compiled);
+    let plain_params = super::super::location_params(&plain_plan);
+    let plain_rows = super::super::location_rows(&plain_plan, &plain_params);
+    assert!(exact_location::Routes::new(&plain_rows).is_err());
+    assert!(!CodecSpec::from_plan(&plain_plan).reserve_literals);
+    assert!(!emit_for_plan(&plain_plan).contains("reservedPaths"));
+
+    // With web_routes.reserved_literals enabled, literal wins its exact URL, shadowed capture
+    // cannot generate that URL, and both Rust and browser codecs agree on Back (omitting the
+    // shadowed ancestor for /items/new/edit while keeping it for /items/newer/edit).
+    let mut plan = Plan::new(&compiled);
+    read_options(&mut plan, &json!({"web_routes":{"reserved_literals":true}})).unwrap();
+    assert!(CodecSpec::from_plan(&plan).reserve_literals);
+    let params = super::super::location_params(&plan);
+    let rows = super::super::location_rows(&plan, &params);
+    let table = exact_location::Routes::with_reserved_literals(&rows).unwrap();
+
+    assert_eq!(
+        table.open("/items/new").unwrap().destination().route(),
+        "create"
+    );
+    assert_eq!(
+        table.open("/items/newer").unwrap().destination().route(),
+        "item"
+    );
+    let shadowed = [(
+        "id".to_owned(),
+        exact_location::Parameter::Text("new".to_owned()),
+    )]
+    .into();
+    let refusal = table.destination("item", shadowed).unwrap_err();
+    assert_eq!(refusal.reason, exact_location::Reason::UnknownRoute);
+    assert_eq!(refusal.detail, "item");
+
+    let rust_chain = |url: &str| -> Vec<(String, String)> {
+        let loc = table.open(url).unwrap();
+        table
+            .declared_chain(&loc)
+            .unwrap()
+            .into_iter()
+            .map(|d| {
+                let route = d.route().to_owned();
+                let step = table.location(d, None, BTreeMap::new()).unwrap();
+                (route, table.url(&step).unwrap())
+            })
+            .collect()
+    };
+    let rust_shadowed_back = rust_chain("/items/new/edit");
+    let rust_normal_back = rust_chain("/items/newer/edit");
+    assert_eq!(
+        rust_shadowed_back,
+        vec![
+            ("home".into(), "/".into()),
+            ("edit".into(), "/items/new/edit".into()),
+        ]
+    );
+    assert_eq!(
+        rust_normal_back,
+        vec![
+            ("home".into(), "/".into()),
+            ("item".into(), "/items/newer".into()),
+            ("edit".into(), "/items/newer/edit".into()),
+        ]
+    );
+
+    let mut js = emit_for_plan(&plan);
+    js.push('\n');
+    js.push_str(include_str!("route-ancestor.js"));
+    js.push_str(
+        r#"
+function browserChain(raw) {
+  const d = routeURL(raw);
+  const chain = [[d.row.name, d.url]];
+  for (let row = routeRows[d.row.parent]; row; row = routeRows[row.parent]) {
+    const anc = routeAncestor(row, d.params);
+    if (anc) chain.push([anc.row.name, anc.url]);
+  }
+  return chain.reverse();
+}
+if (routeURL('/items/new').row.name !== 'create') throw Error('literal did not win');
+const item = routeRows.find(r => r.name === 'item');
+let refused;
+try { routePathname(item, { id: 'new' }); } catch (e) { refused = e; }
+if (refused?.reason !== 'UnknownRoute' || refused.detail !== 'item') throw Error('shadowed capture allowed');
+console.log(JSON.stringify({
+  shadowed: browserChain('/items/new/edit'),
+  normal: browserChain('/items/newer/edit'),
+}));
+"#,
+    );
+    let output = crate::tests::bun::run(&js);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: Json = serde_json::from_slice(&output.stdout).unwrap();
+    let to_pairs = |key: &str| -> Vec<(String, String)> {
+        parsed[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e[0].as_str().unwrap().into(), e[1].as_str().unwrap().into()))
+            .collect()
+    };
+    assert_eq!(to_pairs("shadowed"), rust_shadowed_back);
+    assert_eq!(to_pairs("normal"), rust_normal_back);
 }

@@ -438,14 +438,14 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
 @MainActor func usesScrollPadding(_ view: SessionView) -> Bool { view.reportsPadding }
 @MainActor func scrollPaddingHook(_ view: SessionView, _ revision: UInt64, _ node: UInt32) -> ExactScrollClearance? {
   view.paddingQueries += 1
-  guard revision == 9 && (node == 11 || node == 12) else { return nil }
+  guard revision == 9 && view.views[node] is UIScrollView else { return nil }
   if node == 12, let paid = view.sideCredit { return ExactScrollClearance(padding: paid, credit: paid) }
   return ExactScrollClearance(padding: view.used ?? view.padding, credit: view.padding)
 }
 @MainActor func usesScrollTerms(_ view: SessionView) -> Bool { view.reportsTerms }
 @MainActor func scrollTermsHook(_ view: SessionView, _ revision: UInt64, _ node: UInt32) -> ExactScrollTerms? {
   view.queries.append(node)
-  return revision == 9 && (node == 11 || node == 12) ? view.terms : nil
+  return revision == 9 && view.views[node] is UIScrollView ? view.terms : nil
 }
 
 typealias ViewportScrollBase = UIScrollView
@@ -466,6 +466,7 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   var snapshot: ProbeSnapshot? = ProbeSnapshot()
   var entryByNode: [UInt32: ProbeEntry] = [7: ProbeEntry()]
+  var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
   var top: CGFloat = 106
   func accessibleContent(_ id: UInt32?) -> [Any] { [] }
@@ -476,6 +477,7 @@ final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
   var viewport = CGSize.zero
   var font: Float = 16
+  var rotatingFrom: CGSize?
   var viewportInsets = UIEdgeInsets.zero
   var viewportUpdatePending = false
   var contentRect: CGRect { bounds }
@@ -913,6 +915,7 @@ struct FoldHostProbeMain {
     native.layoutIfNeeded()
     check(native.contentSize.height > native.bounds.height && native.safeAreaInsets.right >= 84,
       "grouped list must scroll under a side band")
+    exerciseTitleLayout()
     exerciseInsetPolicies(parent.view)
     let initialTop = native.safeAreaInsets.top
     for depth: CGFloat in [8, 16, 24, 8] {
@@ -1250,6 +1253,7 @@ struct FoldHostProbeMain {
       && port.contentOffset.y == 900, "guarded pop changed the outgoing list before detachment")
     check(view.scrollInsets.applied.isEmpty && view.scrollInsets.routes.isEmpty,
       "outgoing list left a contribution on a reusable id")
+    rotatingOwner()
     movingScrollGroup()
     movingUnreportedGroup()
     headerSearchOrigin()
@@ -1285,7 +1289,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         .unwrap()
         .0;
     let probe = include_str!("navigation/HeaderSearchOrigin.swift");
-    let strips = include_str!("navigation/InsetStrips.swift");
+    let strips = fold_seeds::STRIPS;
     let reports = include_str!("../../swift/Reports.swift");
     let axis = &reports[reports.find("struct ScrollOrigins").unwrap()
         ..reports
@@ -1371,14 +1375,14 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     );
     let clipped_bin = viewport_seed(
         "clipped_strip",
-        "let sides = stripSides(port, revision, paid)",
+        "let sides = stripSides(port, lists)",
         "let sides = UIEdgeInsets.zero",
     );
     let late_bin = viewport_seed("late_strip", "rememberStripReader(.init(self))", "");
     let lost_bin = viewport_seed("clamped_strip", "port.stripPosition(sides, &returning)", "");
     let compact_bin = viewport_seed(
         "compact_strip",
-        "guard moved else { return }",
+        "guard moved || previous != nil else { return }",
         "_ = moved\n          return",
     );
     let replay_bin = viewport_seed(
@@ -1469,12 +1473,14 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     );
 
     let has_ios_27_1 = stdout.contains("IOS_27_1_APIS_EXECUTED=true");
-    if has_ios_27_1 {
+    {
         let applier_res = run_on_sim(&sim, &applier_bin);
         let applier_out = String::from_utf8_lossy(&applier_res.stdout);
         let applier_err = String::from_utf8_lossy(&applier_res.stderr);
         assert!(
-            applier_res.status.success() && applier_out.contains("FOLD_APPLIER_PASSED"),
+            applier_res.status.success()
+                && applier_out.contains("DIRECT_ROWS_PASSED")
+                && (!has_ios_27_1 || applier_out.contains("FOLD_APPLIER_PASSED")),
             "FoldApplierProbe failed:\nstatus={:?}\nstdout:\n{applier_out}\nstderr:\n{applier_err}",
             applier_res.status
         );

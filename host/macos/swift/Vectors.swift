@@ -8,7 +8,7 @@ private struct VectorDrawing: Hashable {
   let dark: Bool
   let tint: UInt32?
   let system: CGColor?
-  let rows: [UInt32]
+  let rows: [UInt32?]
 }
 
 final class MacVectorStore {
@@ -156,10 +156,10 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     let scale = window?.backingScaleFactor ?? rootLayer.contentsScale
     let tint = current.map { dark ? $0.1 : $0.0 }
+    let rows = rowColors.map { pair in pair.map { dark ? $0.1 : $0.0 } }
     let key = VectorDrawing(
       site: site, size: bounds.size, scale: scale, dark: dark, tint: tint,
-      system: tint == nil ? macLabelInk(appearance) : nil,
-      rows: rowColors.map { pair in pair.map { dark ? $0.1 : $0.0 } ?? 0 })
+      system: tint == nil || rows.contains(nil) ? macLabelInk(appearance) : nil, rows: rows)
     guard key != drawing else { return }
     drawing = key
     CATransaction.begin()
@@ -173,19 +173,17 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     }
     rootLayer.contents = nil
     guard let rec = store.records[key.site]?.record else { return }
-    let ink = key.system ?? packedNSColor(key.tint!).cgColor
     rootLayer.sublayerTransform = CATransform3DMakeAffineTransform(rec.viewBoxTransform(key.size))
     if shapeLayers.isEmpty { rebuildLayers(for: rec) }
     func resolve(_ paint: VectorPaint, opacity: CGFloat) -> CGColor? {
-      let base: CGColor
+      let rgba: UInt32?
       switch paint {
       case .none: return nil
-      case .current: base = ink
-      case .color(let l, let d): base = packedNSColor(dark ? d : l).cgColor
-      case .row(let idx) where key.rows[idx] & 255 != 0:
-        base = packedNSColor(key.rows[idx]).cgColor
-      case .row: return nil
+      case .current: rgba = key.tint
+      case .color(let l, let d): rgba = dark ? d : l
+      case .row(let idx): rgba = key.rows[idx]
       }
+      guard let base = rgba.map(packedCGColor) ?? key.system else { return nil }
       return opacity < 0.999 ? base.copy(alpha: base.alpha * opacity) : base
     }
     for (node, layer) in zip(rec.nodes, shapeLayers) {
@@ -196,7 +194,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     }
 
     // Keep system ink and fractional geometry live. At most 32 RGBA icons of 64² pixels.
-    guard tint != nil, key.rows.count <= 8,
+    guard key.system == nil, key.rows.count <= 8,
       let w = Int(exactly: key.size.width * scale), let h = Int(exactly: key.size.height * scale),
       (1...64).contains(w), (1...64).contains(h),
       let ctx = CGContext(
@@ -212,18 +210,16 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     display(image)
   }
 
-  private func display(_ image: CGImage) {
+  private func display(_ image: CGImage?, keepingCapacity: Bool = true) {
     rootLayer.contents = image
     rootLayer.sublayers = nil
-    shapeLayers.removeAll(keepingCapacity: true)
+    shapeLayers.removeAll(keepingCapacity: keepingCapacity)
   }
 
   override func viewDidHide() {
     super.viewDidHide()
     drawing = nil
-    rootLayer.contents = nil
-    rootLayer.sublayers = nil
-    shapeLayers.removeAll(keepingCapacity: false)
+    display(nil, keepingCapacity: false)
   }
 
   override func viewDidUnhide() {

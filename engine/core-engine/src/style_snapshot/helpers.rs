@@ -60,7 +60,7 @@ pub(crate) fn row_keys_for(core: &exact_core::CoreSession, id: exact_core::SlotI
     let Some(row) = core.repeated_row(id) else {
         return Vec::new();
     };
-    let Some(exact_core::keyed::Scalar::Utf8(address)) = row.fields().first() else {
+    let Some(exact_core::keyed::Scalar::Utf8(address)) = row.key(0) else {
         return Vec::new();
     };
     parse_core_row_keys(address).unwrap_or_default()

@@ -155,6 +155,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let link = links.routes.ok_or("link the declared router")?;
         let launch = launch_rooted.unwrap_or(link.launch);
         let (routes, initial) = launch(p, location)?;
+        #[cfg(not(exact_core_product))]
+        let initial = admitted
+            .reload_router
+            .as_deref()
+            .map_or(initial, |r| routes.value(r));
         // The launch router is installed by the check every later router passes.
         if !link.admits(p, &routes, &initial) {
             return Err("the route link refuses the launch router".into());
@@ -168,7 +173,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         .iter()
         .filter_map(|r| r.launch_refusal().map(String::from))
         .collect();
-    let lower = links.body;
+    let lower = links.body.lower;
     let evaluator = links.run.ok_or("link the evaluator for a stateful plan")?;
     let failure_readers = if DATA && used.contains_key("opcode.FailureResource") {
         data::failure_readers(p)
@@ -238,13 +243,15 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 links.data.and_then(|d| d.host_facts),
             )?)
         },
-        live_times: used.contains_key("prop.datetime").then(|| {
-            let mut lt = crate::live_time::LiveTimes::default();
-            if let Some(ref facts) = host_facts {
-                lt.context = crate::live_time::TimeContext::from_host_facts(facts);
-            }
-            Box::new(lt)
-        }),
+        live_times: links
+            .selected_columns::<SELECT>()
+            .filter(|_| used.contains_key("prop.datetime") || used.contains_key("prop.start"))
+            .map(|columns| {
+                Box::new(crate::live_time::LiveTimes::new(
+                    columns,
+                    host_facts.as_ref(),
+                ))
+            }),
         kept_seed: if DATA {
             kept_seed
                 .filter(|k| !k.entries.is_empty())
@@ -278,21 +285,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         }
     }
     let changes = BTreeMap::new();
-    for g in &p.route_guards {
-        let steps = lower(p.code(g.predicate))?;
-        let resources: Vec<usize> = p
-            .route_guard_resources(g)
-            .into_iter()
-            .map(|r| r as usize)
-            .collect();
-        state.route_guards.push(guards::RouteGuardSpec {
-            route: g.route.0 as usize,
-            steps,
-            redirect_to: g.redirect_to.0 as usize,
-            resources,
-            hold_slot: g.hold_slot,
-        });
-    }
+    let guard_res = match state.router {
+        Some(link) => (link.operations.lower)(p, &mut state, lower)?,
+        None => BTreeSet::new(),
+    };
     for (i, row) in p.slots.iter().enumerate() {
         if row.owner.is_some() || row.late {
             if let Some(seed) = carry.as_deref_mut().filter(|_| CARRY) {
@@ -317,7 +313,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         } else if let Some(value) = restored_setting(p, &state, i) {
             value
         } else {
-            evaluator(&lower(p.code(row.init))?, p, &mut scope)
+            evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
         journal.append(&mut scope.journal);
@@ -367,7 +363,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         if row.unsettled {
             return Ok(());
         }
-        let derived = if let Some(slot) = direct(p.code(row.body), Opcode::LoadSlot)
+        let derived = if let Some(slot) = direct(&p.code_at(row.body), Opcode::LoadSlot)
             .map(SlotsId)
             .or_else(|| {
                 if SELECT & crate::PAGINATED != 0 {
@@ -376,7 +372,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     None
                 }
             }) {
-            lower(p.code(row.body))?;
+            lower(&p.code_at(row.body))?;
             let cell = core
                 .derive(Expr::Read(
                     state.graph.slots[slot.0 as usize]
@@ -397,14 +393,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
         } else {
             let name = p.str(row.name);
-            let mut body = lower(p.code(row.body))?;
+            let mut body = lower(&p.code_at(row.body))?;
             let mut image = Image::<DATA>::new(state, &changes);
             image.questions = Some(questions);
             if state.order_members {
                 image.deriving = index as u32;
             }
             let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
-                && append::lengths(p, p.code(row.body), &mut body, image.deriving);
+                && append::lengths(p, &p.code_at(row.body), &mut body, image.deriving);
             let value =
                 evaluator(&body, p, &mut image).map_err(|e| format!("derive {name}: {e:?}"))?;
             if !value.conforms(p, row.ty) {
@@ -482,9 +478,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     } else {
         // 3-phase guarded boot (`LLP 1212.001` D1/D2):
         // Phase 1: evaluate R(guard) boot questions and non-router root derives.
-        let guard_res = guards::guard_resources_set(&state.route_guards);
         let router_slot_idx = p.router.map(|s| s.0);
-        let hold_slot_idx = guards::hold_slot(&state.route_guards).map(|s| s.0);
+        let hold_slot_idx = p.route_hold_slot().map(|s| s.0);
         let mut deferred_derives = BTreeSet::new();
         let mut deferred_order = Vec::new();
         for index in root_order {
@@ -498,7 +493,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 continue;
             }
             let row = &p.derives[index];
-            let mut reader = exact_plan::bytes::Reader::new(p.code(row.body));
+            let bytes = p.code_at(row.body);
+            let mut reader = exact_plan::bytes::Reader::new(&bytes);
             let mut depends_post_guard = false;
             while !reader.is_empty() {
                 let Ok((op, args)) = exact_core_eval::instruction(&mut reader) else {
@@ -534,7 +530,18 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
         }
         // Phase 2: enforce route guards (Allow / Hold / Redirect) before router-dependent work.
-        guards::enforce_boot::<DATA>(p, &mut state)?;
+        let link = state.router.ok_or("link the guarded router")?;
+        let writes =
+            (link.operations.guards)(p, &state, &changes, &state.settled_guard_resources, true)
+                .ok_or("route guard redirect refused at boot")?;
+        for (index, value) in writes.slots.into_iter().flatten() {
+            state
+                .graph
+                .slots
+                .get_mut(index)
+                .ok_or("missing guard slot")?
+                .value = value;
+        }
         // Phase 3: evaluate remaining router-dependent derives and lifted `each` resources.
         for index in deferred_order {
             if DATA && index >= p.derives.len() {
@@ -553,7 +560,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let value = if let Some(value) = restored_setting(p, &state, i) {
             value
         } else {
-            evaluator(&lower(p.code(row.init))?, p, &mut scope)
+            evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
         journal.append(&mut scope.journal);
@@ -573,9 +580,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         links.regions.and_then(|r| r.descriptions),
     );
     let mut region = if let Some((parent, cut)) = marker {
-        let link = links
-            .selected_regions::<SELECT>(p)
-            .ok_or("link the declared region")?;
+        let link = links.regions.ok_or("link the declared region")?;
         let columns = links.selected_columns::<SELECT>();
         let template = if links.selects_list_shape::<SELECT>(p) {
             Some(crate::regions::shape::<true, SELECT> as crate::regions::RegionTemplate)
@@ -585,13 +590,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             None
         };
         let program = (link.lower)(p, lower, links.styles, columns, template)?;
-        let (link, program) =
+        let (mut link, program) =
             if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-                crate::lists::cells::select(p, links.style_column.unwrap(), link, program)
+                crate::lists::cells::select(p, &links, link, program)
             } else {
                 (link, program)
             };
-        let mut link = link;
         let window_link = if const { SELECT & crate::WINDOWS != 0 } {
             crate::tabs::window_link(crate::lists::cells::authored(program.as_ref()))
         } else {
@@ -599,7 +603,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         };
         let contextual = crate::theme::contextual(links);
         let windowed = windowed_parent::<SELECT>(p, parent)
-            && !(contextual && crate::lists::fallback_eager(p, parent));
+            && !(contextual && crate::lists::fallback_eager(p, parent, &links));
         let direct = windowed && window_link.is_none();
         if direct {
             link = list::select(p, parent, link);
@@ -609,81 +613,57 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         image.questions = Some(&questions);
         let keyed = link
             .kept
-            .and_then(|k| Some((k, (k.rows)(program.as_ref())?)))
+            .and_then(|k| (k.rows)(program.as_ref()))
             .filter(|_| !windowed || direct);
-        let windows = if const { SELECT & crate::WINDOWS != 0 } && !direct {
-            let regions: BTreeSet<_> = crate::lists::window_regions(p, contextual)
+        let regions = if const { SELECT & crate::WINDOWS != 0 } && !direct {
+            crate::lists::window_regions(p, &links)
                 .map(|(i, _)| i)
-                .collect();
-            (!regions.is_empty())
-                .then(|| Windows::new(regions, state.graph.clock_source() + 1, window_link))
+                .collect()
         } else {
-            None
+            BTreeSet::new()
         };
-        let positions = (keyed.is_some() || windows.is_some())
+        let positions = (keyed.is_some() || !regions.is_empty())
             && link.kept.is_some_and(|k| (k.fns.reads_index)(p));
-        let base = link.kept.map(|links| rows::Program {
-            links,
-            program: program.as_ref(),
-            theme: state.theme,
-            positions,
-            member_questions: None,
-            page_append: None,
-            publish: &publish_row,
-            hook: None,
-            enclosing: &[],
+        let base = link.kept.map(|links| {
+            rows::Program::new(&state, links, program.as_ref(), positions, &publish_row)
         });
-        let (unchanged, unwritten) = (BTreeSet::new(), LocalWrites::new());
-        let sites = windows.as_ref().map(|windows| {
-            core::cell::RefCell::new(windows.sites(
-                base.expect("window link"),
-                &unchanged,
+        let unwritten = LocalWrites::new();
+        image.siblings = keyed.is_none().then(Box::default);
+        let mut render = |sites: Option<&core::cell::RefCell<_>>| {
+            let hook = list::forest::row_hook::<SELECT>(sites);
+            let rows = base.map(|row| rows::Program { hook, ..row });
+            MountedRegion::whole(
+                p,
+                link.render,
+                program.as_ref(),
+                rows.as_ref(),
+                keyed,
+                &mut image,
+                &Instances::default(),
                 &unwritten,
-                None,
-            ))
-        });
-        let (rows, live, kept) = match keyed {
-            Some((kept_links, index)) => {
-                let mut live = Instances::default();
-                let mut program = base.expect("kept rows link");
-                program.hook = sites.as_ref().map(|sites| sites as &dyn rows::WindowHook);
-                let (rows, kept) = (kept_links.fns.whole)(
-                    &program,
-                    p,
-                    index,
-                    &mut image,
-                    &Instances::default(),
-                    &unwritten,
-                    &mut live,
-                )
-                .map_err(|e| e.message(p))?;
-                (rows, live, Some((kept_links, kept)))
-            }
-            None => {
-                let mut borrowed = sites.as_ref().map(|sites| sites.borrow_mut());
-                let mut hook = borrowed
-                    .as_deref_mut()
-                    .map(|sites| sites as &mut dyn exact_core_regions::template::Sole);
-                image.siblings = Some(Box::default());
-                let (mut rows, live) = (link.render)(
-                    program.as_ref(),
-                    p,
-                    &mut image,
-                    &Instances::default(),
-                    &unwritten,
-                    &mut hook,
-                )
-                .map_err(|e| e.message(p))?;
-                if let Some(theme) = links.theme {
-                    (theme.rows)(p, &mut rows);
-                }
-                (rows, live, None)
-            }
+            )
+            .map_err(|e| e.message(p))
         };
-        let landed = sites.map(|sites| sites.into_inner().into_landing());
-        let windows = windows
-            .zip(landed)
-            .map(|pending| Box::new(pending) as Box<dyn core::any::Any>);
+        // Keep the renderer's vtable and the pending windows' destructors behind the same link.
+        let ((rows, live, kept), windows) =
+            if const { SELECT & crate::WINDOWS != 0 } && !regions.is_empty() {
+                let windows = Windows::new(regions, state.graph.clock_source() + 1, window_link);
+                let unchanged = BTreeSet::new();
+                let sites = core::cell::RefCell::new(windows.sites(
+                    base.expect("window link"),
+                    &unchanged,
+                    &unwritten,
+                    None,
+                ));
+                let rendered = render(Some(&sites))?;
+                let landing = sites.into_inner().into_landing();
+                (
+                    rendered,
+                    Some(Box::new((windows, landing)) as Box<dyn core::any::Any>),
+                )
+            } else {
+                (render(None)?, None)
+            };
         journal.append(&mut image.journal);
         Some((
             parent,
@@ -734,10 +714,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             if paint && crate::literal_value(p, &b).is_some() {
                 continue;
             }
-            let mut body = lower(p.code(b.expr))?;
+            let mut body = lower(&p.code_at(b.expr))?;
             let mut image = Image::<DATA>::new(&state, &changes);
             let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
-                && append::lengths(p, p.code(b.expr), &mut body, image.deriving);
+                && append::lengths(p, &p.code_at(b.expr), &mut body, image.deriving);
             image.questions = Some(&questions);
             let value = match evaluator(&body, p, &mut image) {
                 Err(e) if e.refused() && field.unsets_on_refusal() => None,
@@ -747,9 +727,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             journal.append(&mut image.journal);
             let forms = if SELECT & crate::BOUND_STYLE != 0
                 && (paint || matches!(field, Field::Style(..)))
-                && crate::code::Scan::default()
-                    .literal(p.code(b.expr))
-                    .is_err()
+                && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none()
             {
                 Some(
                     links
@@ -859,17 +837,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     let (mut windows, landing) = *pending
                         .downcast::<(Windows, list::forest::Landing)>()
                         .expect("pending windows");
-                    let row_program = rows::Program {
-                        links: region_links.kept.ok_or(CoreFault::InvalidPlan)?,
-                        program: program.as_ref(),
-                        theme: links.theme,
-                        positions,
-                        member_questions: None,
-                        page_append: None,
-                        publish: &publish_row,
-                        hook: None,
-                        enclosing: &[],
-                    };
+                    let kept = region_links.kept.ok_or(CoreFault::InvalidPlan)?;
+                    let row_program =
+                        rows::Program::new(&state, kept, program.as_ref(), positions, &publish_row);
                     let (unchanged, unwritten) = (BTreeSet::new(), LocalWrites::new());
                     let mut sites = windows
                         .sites(row_program, &unchanged, &unwritten, None)
@@ -909,7 +879,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 (links, k)
             });
             state.region = Some(MountedRegion {
-                links: region_links,
+                render: region_links.render,
+                tree: region_links.tree,
+                descriptions: region_links.descriptions,
+                kept_links: region_links.kept,
+                #[cfg(not(exact_core_product))]
+                hostless_lists: region_links.hostless_lists,
                 live,
                 program,
                 position: RegionPosition { parent, cut },

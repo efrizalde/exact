@@ -1038,6 +1038,28 @@ macro_rules! browser_case {
     };
 }
 
+#[test]
+#[ignore = "Chrome compares both timestamp labels before and after a press in both publications."]
+fn standalone_action_updates_timestamp_bindings_with_and_without_a_route() {
+    use crate::expr_tests::days::{BUILD_ROUTE, TIMESTAMP_BUTTON};
+    let scratch = tempfile::tempdir().unwrap();
+    let records = [("standalone", ""), ("routed", BUILD_ROUTE)].map(|(name, route)| {
+        let source = format!("{route}{TIMESTAMP_BUTTON}");
+        read_case(scratch.path(), press(name, &source, &["time", "date"]))
+    });
+    compare_records(scratch.path(), &records);
+}
+
+#[test]
+#[ignore = "Chrome compares the button label before and after a press in both publications."]
+fn standalone_action_updates_the_day_label() {
+    compare_in_browser(press(
+        "day_label",
+        crate::regressions_tests::DAY_BUTTON,
+        &["label"],
+    ));
+}
+
 browser_case!(
     standalone_action_reads_the_turn_snapshot,
     snapshot_read,
@@ -1222,7 +1244,7 @@ fn standalone_action_keeps_the_existing_numeric_argument_script() {
             "n1.onclick=e=>{e.stopPropagation();const v0=(s0+1);",
             "if(!isFinite(v0))return;s0=v0;",
             "n3.firstChild.data=String(s0);};const log=r._log||[];",
-            "r._log=r.onclick=null;for(const [target,e] of log)if(e instanceof Event&&e.isTrusted&&target===n1)n1.onclick(e);})();"
+            "r._log=r.onclick=null;for(const [t,e] of log)if(t===n1&&e instanceof Event&&e.isTrusted)n1.onclick(e);})();"
         )
     );
 }

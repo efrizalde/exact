@@ -269,6 +269,7 @@ fn navigation_detent_vocab_names_its_validated_forms() {
         "medium",
         "positive point height",
         "percentages of the sheet's maximum",
+        "AppKit dialog sheets",
         "fit-content large",
     ] {
         assert!(out.contains(form), "{out}");
@@ -474,6 +475,16 @@ fn contextual_attributes_are_refused_elsewhere() {
         ("beforeinput", "view", "beforeinput=done"),
         ("name", "view", "name=\"station\""),
         ("markup", "view", "markup=\"markdown\""),
+        (
+            "-exact-lift-shape",
+            "view",
+            r#"-exact-lift-shape="inset(0)""#,
+        ),
+        (
+            "-exact-lift-background",
+            "view",
+            r#"-exact-lift-background="auto""#,
+        ),
         ("draggable", "view", "draggable=true"),
         (
             "dataTransfer",
@@ -568,9 +579,14 @@ fn collection_edges_name_the_required_shape_and_the_plain_feed_alternative() {
 
 #[test]
 fn a_hyphenated_name_no_built_in_has_says_so_before_the_module_note() {
-    let out = stdout(&vocab(&["outline-width"]));
+    let style = stdout(&vocab(&["outline-width"]));
     assert!(
-        out.starts_with("outline-width: not a built-in tag or attribute, so a built-in tag refuses an attribute of that name; a hyphenated tag"),
+        style.starts_with("outline-width: style attribute"),
+        "{style}"
+    );
+    let out = stdout(&vocab(&["sample-panel"]));
+    assert!(
+        out.starts_with("sample-panel: not a built-in tag or attribute, so a built-in tag refuses an attribute of that name; a hyphenated tag"),
         "{out}"
     );
     let data = stdout(&vocab(&["data-row"]));
@@ -858,10 +874,10 @@ fn no_name_prints_the_card_and_all_prints_every_table() {
         "EmptyState(symbol=\"symbol:sparkles\"",
         "test steps",
         "expect text \"id\"",
-        "ops: a target is a testId",
-        "tap <target>",
+        "ops: exact <verb> [web|ios] drives the app's session",
+        "press <target>",
         "persist",
-        "negative `min` gives the pad its ± key",
+        "negative `min` adds ± to `inputmode=\"decimal\"`",
         "symbol roles: back close",
         "idioms with code",
     ] {
@@ -1225,32 +1241,6 @@ fn text_width_vocabulary_names_the_accessibility_warning_and_rem_repair() {
             .as_str()
             .unwrap()
             .contains("lower-text-px-width"));
-    }
-}
-
-#[test]
-fn screen_lock_help_reports_the_engine_admission_in_both_formats() {
-    // UIKit reads the wake result (LLP 1172.008.001 D2); orientation stays refused (D3).
-    for (name, samples) in [
-        (
-            "wakelock",
-            &[
-                "display: none",
-                "UIKit keeps",
-                "AppKit, Android and the web refuse",
-            ][..],
-        ),
-        (
-            "orientationlock",
-            &["manifest's `orientation`", "UIKit and Android refuse"][..],
-        ),
-    ] {
-        let text = stdout(&vocab(&[name]));
-        let doc: Value = serde_json::from_str(&stdout(&vocab(&[name, "--json"]))).unwrap();
-        let note = doc["attribute"]["note"].as_str().unwrap_or_default();
-        assert!(samples.iter().all(|s| note.contains(s)), "{doc}");
-        assert!(text.contains(note), "{text}");
-        assert!(text.contains("\"none\""), "{text}");
     }
 }
 

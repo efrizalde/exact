@@ -153,6 +153,7 @@ pub(super) fn env(term: EnvTerm, out: &mut String) {
     }
     out.push_str("env(");
     match term {
+        EnvTerm::InputPx => unreachable!("binding inputs exist only during linking"),
         EnvTerm::Inset(edge) => {
             out.push_str("safe-area-inset-");
             out.push_str(edge.name());
@@ -168,6 +169,15 @@ pub(super) fn env(term: EnvTerm, out: &mut String) {
         EnvTerm::TitleBar(var) => {
             out.push_str(super::super::env::TitleBarVar::PREFIX);
             out.push_str(var.name());
+        }
+        EnvTerm::TitleBarOr(var, percent, px) => {
+            out.push_str(super::super::env::TitleBarVar::PREFIX);
+            out.push_str(var.name());
+            out.push_str(", ");
+            match f32::from_bits(percent) {
+                0. => value(f64::from(f32::from_bits(px)), Unit::Px, out),
+                p => value(f64::from(p), Unit::Percent, out),
+            }
         }
         EnvTerm::KeyboardBottom
         | EnvTerm::Local(_)

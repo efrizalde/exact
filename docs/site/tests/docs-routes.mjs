@@ -15,6 +15,33 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     }
   }));
 
+  test('reference bookmarks open the entry in its group and keep the query', () => withPage({}, async page => {
+    for (const [guide, anchor, group] of [
+      ['cli', 'check', '/check-format-and-fix'],
+      ['cli', 'studio-edit', '/studio-scenarios'],
+      ['diagnostics', 'sessionno-target', '/sessions'],
+      ['compiler-diagnostics', 'type-unknown-name', '/types'],
+      ['cli', 'build-for-the-web', ''],
+    ]) {
+      const path = `/docs/reference/${guide}`;
+      const suffix = `?source=bookmark#${anchor}`;
+      await visit(page, path + suffix);
+      const { pathname, search, hash } = new URL(page.url());
+      expect(pathname + search + hash).toBe(path + group + suffix);
+      await headingInView(page, `h-${anchor}`);
+    }
+  }));
+
+  test('the migration guide links directly to the command and its place in the contents', () => withPage({}, async page => {
+    await visit(page, '/docs/migrate');
+    const link = page.getByTestId('article-body').getByRole('link', { name: 'CLI reference' });
+    const href = '/docs/reference/cli/set-up-and-develop#migrate';
+    expect(await link.getAttribute('href')).toBe(href);
+    await link.click();
+    await headingInView(page, 'h-migrate');
+    expect(await page.locator('#toc-list a').allTextContents()).toEqual(['setup', 'update', 'dev', 'module', 'migrate']);
+  }));
+
   test('WebMCP pageAt resolves old root paths via redirects and serves /docs as a home page', () => withPage({}, async page => {
     const call = await visitWithTools(page);
     const origin = getOrigin();
@@ -43,7 +70,21 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await headingInView(page);
   }));
 
-  test('root renders a minimal Exact placeholder linking to /docs, and client-side navigation syncs head tags', () => withPage({}, async page => {
+  test('the landing page respects reduced motion and remembers its theme', () => withPage({ reducedMotion: 'reduce', colorScheme: 'light' }, async page => {
+    await visit(page, '/');
+    expect(await page.locator('#landing > :last-child').getAttribute('data-testid')).toBe('agent-prompt');
+    expect(await page.locator('#landing-wordmark svg, #landing-copy').evaluateAll(elements =>
+      elements.map(el => getComputedStyle(el).animationName)
+    )).toEqual(['none', 'none']);
+    const toggle = page.getByRole('switch', { name: 'Dark mode' });
+    expect(await toggle.getAttribute('aria-checked')).toBe('false');
+    await toggle.click();
+    await visit(page, '/');
+    expect(await toggle.getAttribute('aria-checked')).toBe('true');
+    expect(await page.locator('html').getAttribute('data-theme')).toBe('dark');
+  }));
+
+  test('the Exact landing page copies the app prompt and Start here opens the docs homepage', () => withPage({}, async page => {
     const readHead = () => page.evaluate(() => {
       const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? null;
       const markdown = document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') ?? null;
@@ -67,7 +108,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
         ignored: note?.getAttribute('data-markdown-ignore'),
         href: note?.querySelector('a')?.getAttribute('href'),
         hidden: Boolean(box && box.width <= 2 && box.height <= 2),
-        overflows: document.documentElement.scrollHeight > window.innerHeight || document.documentElement.scrollWidth > window.innerWidth,
+        overflows: document.documentElement.scrollWidth > window.innerWidth,
       };
     })).toEqual({
       ignored: 'true',
@@ -84,7 +125,21 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       breadcrumbs: [],
     });
 
-    await page.getByTestId('placeholder-docs-link').click();
+    const markdown = await Bun.file(new URL('../pages/root.md', import.meta.url)).text();
+    const prompt = markdown.match(/^```prompt [^\n]*\n([\s\S]*?)\n```$/m)[1];
+    const card = page.getByTestId('agent-prompt');
+    expect(await card.getByRole('heading', { name: 'Try it', exact: true }).count()).toBe(1);
+    expect(prompt).not.toContain('\n');
+    expect(await card.evaluate(el => el.getBoundingClientRect().width)).toBe(await page.locator('#landing-intro').evaluate(el => el.getBoundingClientRect().width));
+    expect(await card.getByTestId('agent-prompt-text').textContent()).toBe(prompt);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copiedPrompt = text; } } });
+    });
+    await page.getByRole('button', { name: 'Copy prompt' }).click();
+    await page.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+    expect(await page.evaluate(() => window.copiedPrompt)).toBe(prompt);
+
+    await page.getByRole('link', { name: 'Start here' }).click();
     await page.waitForURL(url => new URL(url).pathname === '/docs');
     await page.getByTestId('home-page').waitFor();
     await page.waitForFunction(expected => document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') === expected, `${site.origin}/docs.md`);

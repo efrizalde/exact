@@ -121,6 +121,8 @@ pub mod drag;
 pub mod forms;
 #[cfg(not(exact_core_no_std))]
 mod host_commands;
+#[cfg(not(exact_core_no_std))]
+pub use host_commands::EditorCommand;
 mod input;
 mod journal;
 #[cfg(not(exact_core_no_std))]
@@ -129,6 +131,8 @@ mod lifecycle;
 pub use lifecycle::{CoreLifecycle, Lifecycle, LifecycleDialogs, LifecyclePublisher};
 #[cfg(exact_native)]
 mod native;
+#[cfg(any(exact_orientationlock, feature = "development"))]
+pub mod orientation;
 #[cfg(not(exact_core_no_std))]
 mod origin_hooks;
 mod publication;
@@ -144,6 +148,15 @@ mod transfer;
 pub use carried::Offered;
 #[cfg(not(exact_core_no_std))]
 pub use reorder::ReorderPart;
+#[cfg(any(exact_orientationlock, exact_wakelock, feature = "development"))]
+mod screen;
+#[cfg(all(
+    test,
+    feature = "development",
+    not(exact_core_no_std),
+    not(exact_core_product)
+))]
+mod screen_tests;
 #[cfg_attr(exact_core_no_std, path = "stacking_absent.rs")]
 mod stacking;
 mod state;
@@ -278,6 +291,8 @@ pub struct CoreEngine<
     /// The mounted wake holders and the result committed with them (LLP 1172.008.001).
     #[cfg(any(exact_wakelock, feature = "development"))]
     wake: wake::Holders,
+    #[cfg(any(exact_orientationlock, feature = "development"))]
+    orientation: orientation::Holders,
     #[cfg(not(exact_core_no_std))]
     calls: CallMetrics,
     #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -290,7 +305,7 @@ pub struct CoreEngine<
 
 pub use data::SurfaceMessage;
 #[cfg(not(exact_core_no_std))]
-pub use state::{HostCommand, RevealPosition, ShareRequest};
+pub use state::{HostCommand, ReplacementSelection, RevealPosition, ShareRequest, TextReplacement};
 
 /// Opt-in virtualized list row-pair matcher callback (`LLP 1251.000`, P9).
 /// Installed only by Apple list constructors so `CoreEngine` never statically references
@@ -441,7 +456,7 @@ where
                     .then_some([host.viewport.width, host.viewport.height]);
                 WindowState::new(sample.0, sample.1, points)
             },
-            HostConfig::new(viewport::measure_points(host.platform), column),
+            HostConfig::new(viewport::measure_points::<SELECT>(host.platform), column),
         )
     }
 
@@ -456,7 +471,7 @@ where
         let used = admitted.used();
         // The location table refuses a routes table it cannot open, as the current engine's
         // constructor does; a product without a router links neither.
-        if links.routes.is_some() && plan.router.is_some() {
+        if ROUTES && links.routes.is_some() && plan.router.is_some() {
             exact_core_route::canonical_url(plan, None).map_err(|e| e.to_string())?;
         }
         // Each construction has its own document generation, so no receipt, observation or
@@ -502,6 +517,8 @@ where
             kept: None,
             #[cfg(any(exact_wakelock, feature = "development"))]
             wake: wake::Holders::of(plan),
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            orientation: orientation::Holders::of(plan),
             #[cfg(not(exact_core_no_std))]
             calls: CallMetrics::default(),
             #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -723,12 +740,11 @@ where
         self.log.next_index()
     }
 
-    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) {
-        self.record_with_arrival(cause, verdict, writes, None);
+    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) -> Verdict {
+        self.record_with_arrival(cause, verdict, writes, None)
     }
 
-    /// Sample Unix milliseconds and minutes east of UTC at the first elapsed
-    /// reading. The same sample can supply the device's time zone and locale.
+    /// Sample Unix milliseconds, UTC offset and place at open and on host refresh.
     #[cfg(any(exact_wall_clock, feature = "development"))]
     pub fn set_wall_clock(&mut self, sample: WallClock) {
         if DATA && self.admitted.used().contains_key("resource.exactTime") {
@@ -777,7 +793,7 @@ where
                     self.go(&canonical, &mut writes)
                 };
                 let turn = self.recorded();
-                self.record(Cause::Open(canonical), verdict, writes);
+                let verdict = self.record(Cause::Open(canonical), verdict, writes);
                 if verdict != Verdict::Accepted {
                     let refused = self.refusal(turn).and_then(LayoutRefusalKey::named);
                     return Err(refused.map_or_else(
@@ -810,16 +826,11 @@ where
         #[cfg(exact_core_no_std)]
         let boot_now = self.timing.boot_clock;
         #[cfg(any(exact_wall_clock, feature = "development"))]
-        if let Some(sample) = self.timing.wall_clock {
-            let facts = self.host.facts.get_or_insert_with(Default::default);
-            let (epoch, offset) = sample(facts).map_err(|detail| Refusal {
-                reason: Reason::Missing,
-                detail: detail.into(),
-                fix: "check the device date and time zone and reopen",
-            })?;
-            facts.epoch_at_zero = epoch - boot_now;
-            facts.utc_offset = offset;
-        }
+        self.sample_wall_clock(boot_now).map_err(|detail| Refusal {
+            reason: Reason::Missing,
+            detail: detail.into(),
+            fix: "check the device date and time zone and reopen",
+        })?;
         let opened = self.admitted.boot_with_kept(
             inputs,
             self.window.viewport,
@@ -872,6 +883,8 @@ where
         }
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        self.orientation.open();
         self.session = Some(session);
         #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
         {
@@ -883,9 +896,7 @@ where
             self.calls.reset();
             #[cfg(all(feature = "development", not(exact_core_product)))]
             if let Some(dev) = &mut self.inspect.dev {
-                dev.focused_field = None;
-                dev.tracks_context = false;
-                dev.open_menu = None;
+                dev.opened();
             }
             #[cfg(feature = "app-modules")]
             self.module_samples.clear();
@@ -897,46 +908,15 @@ where
         self.url = canonical.clone();
         self.sync_window_target();
         self.view.status.changed(false);
-        self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
-        Ok(canonical)
-    }
-
-    fn record_with_arrival(
-        &mut self,
-        cause: Cause,
-        verdict: Verdict,
-        writes: Vec<Write>,
-        arrival: Option<Arrival>,
-    ) {
-        let effects = self.work_events();
-        let index = self.recorded();
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let write_count = writes.len();
-        journal::record_with_arrival(
-            &mut self.log.turns,
-            index,
-            &self.url,
-            cause,
-            verdict,
-            writes,
-            effects,
-            arrival,
-        );
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.record_dev_detail(index, None, None, write_count);
-        #[cfg(not(exact_core_no_std))]
-        if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
-            self.timing.arm.commit_arrival(arrival);
-            self.retire_clock_arm();
+        let verdict = self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
+        if verdict != Verdict::Accepted {
+            return Err(Refusal {
+                reason: Reason::Table,
+                detail: format!("opening viewport refused: {verdict:?}"),
+                fix: "check resize, scroll and focus handlers",
+            });
         }
+        Ok(canonical)
     }
 }
 
@@ -1045,10 +1025,7 @@ where
                 }
             };
             let target = exact_scene::Target::new(*revision, node, *generation);
-            if self
-                .displayed(target, exact_scene::Snapshot::accepts_target)
-                .is_none()
-            {
+            if !self.accepts_shown(target, input) {
                 #[cfg(not(exact_core_no_std))]
                 self.finish_timed_arrival(false);
                 return Verdict::Dropped;
@@ -1093,13 +1070,7 @@ where
         let arrival = queued.arrival;
         #[cfg(exact_core_no_std)]
         let arrival = None;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let turn_index = self.recorded();
-        self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
+        let verdict = self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
         #[cfg(all(
             feature = "development",
             not(exact_core_no_std),
@@ -1110,7 +1081,7 @@ where
             let dev_secure = secure;
             #[cfg(not(exact_native))]
             let dev_secure = false;
-            self.patch_dev_detail(turn_index, target, handler, old, dev_secure);
+            self.describe_last_turn(target, handler, old, dev_secure);
         }
         if due_verdict != Verdict::Accepted {
             due_verdict
@@ -1133,14 +1104,13 @@ where
         }
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
         match question {
-            Question::Find { test_id } => session
-                .target(&test_id)
+            Question::Find { test_id } => self
+                .test_target(&test_id)
                 .map(|id| session.reader().number(id).ok_or(Verdict::AppRefused))
                 .transpose()
                 .map(Answered::Node),
             Question::Disabled { test_id } => Ok(Answered::Disabled(
-                session
-                    .target(&test_id)
+                self.test_target(&test_id)
                     .map(|id| self.view.slot_disabled(&session.reader(), id)),
             )),
             Question::Text { node } => self.texts(node).map(Answered::Texts),
@@ -1282,6 +1252,8 @@ where
                     &mut numbers,
                 );
             }
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.refresh_orientation();
             // A turn can change the wake result and nothing the scene shows.
             #[cfg(any(exact_wakelock, feature = "development"))]
             {
@@ -1295,6 +1267,8 @@ where
         }
         #[cfg(exact_native)]
         let moved = self.place_lists();
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        self.refresh_orientation();
         // Include rows prepared by list placement before the walk consumes them.
         #[cfg(any(exact_wakelock, feature = "development"))]
         let wake = self.wake_change();
@@ -1308,6 +1282,10 @@ where
         };
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.refresh_wake(wake);
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        if next.is_some() {
+            self.orientation.seen.clear();
+        }
         Ok(next)
     }
 
@@ -1354,6 +1332,8 @@ where
             self.closed = retired;
             #[cfg(any(exact_wakelock, feature = "development"))]
             self.wake.close();
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.orientation.close();
         }
         if let Some(queue) = self.closed.as_mut() {
             if !queue() {
@@ -1369,17 +1349,28 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> Calls
     for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
+        self.map_calls(|_, call, _| call)
+    }
+}
+
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<true, EDITS, ROUTES, SELECT>
+{
+    fn map_calls<T>(&mut self, project: impl Fn(&Self, Call<Capability>, bool) -> T) -> Vec<T> {
         let calls = self
             .session
             .as_mut()
-            .map_or_else(Vec::new, |s| s.take_calls());
+            .map_or_else(Vec::new, Session::take_calls);
         calls
             .into_iter()
-            .map(|issued| Call {
-                capability: self.capability(issued.capability),
-                target: issued.call.target,
-                source: issued.call.source,
-                args: issued.call.args,
+            .map(|issued| {
+                let call = Call {
+                    capability: self.capability(issued.capability),
+                    target: issued.call.target,
+                    source: issued.call.source,
+                    args: issued.call.args,
+                };
+                project(self, call, issued.call.forced)
             })
             .collect()
     }
@@ -1432,53 +1423,6 @@ where
     }
 }
 
-impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> KeptAnswers
-    for CoreEngine<DATA, EDITS, ROUTES, SELECT>
-where
-    Self: DataPath,
-{
-    fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
-        if self.session.is_some() {
-            return Err(Refusal {
-                reason: Reason::Table,
-                detail: "session is already open".into(),
-                fix: "call open",
-            });
-        }
-        if !DATA || kept.is_empty() || !exact_core_plan::kept::has_kept_declared(&self.plan) {
-            return self.open_with_seed(url, None);
-        }
-        let Some(decoded) = exact_core_plan::kept::KeptImage::decode(&self.plan, kept) else {
-            return self.open_with_seed(url, None);
-        };
-        match self.open_with_seed(url, Some(&decoded)) {
-            Ok(canonical) => {
-                // Keep previously stored entries in memory so subsequent take_kept() preserves
-                // other kept resources when a single resource updates, without marking dirty now.
-                self.kept = Some(Box::new(KeptStore {
-                    image: decoded,
-                    dirty: false,
-                    conditional: alloc::collections::BTreeMap::new(),
-                }));
-                Ok(canonical)
-            }
-            Err(_) => self.open_with_seed(url, None),
-        }
-    }
-
-    fn take_kept(&mut self) -> Option<Vec<u8>> {
-        if !DATA {
-            return None;
-        }
-        let store = self.kept.as_mut()?;
-        if !store.dirty {
-            return None;
-        }
-        store.dirty = false;
-        Some(store.image.encode())
-    }
-}
-
 #[cfg(test)]
 mod seed_tests;
 #[cfg(test)]
@@ -1496,5 +1440,7 @@ mod kept_answers_tests;
 mod kept_tests;
 #[cfg(test)]
 mod routing_tests;
+#[cfg(all(test, exact_native))]
+mod selection_tests;
 #[cfg(all(test, debug_assertions))]
 mod work_tests;

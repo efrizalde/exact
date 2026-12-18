@@ -60,12 +60,9 @@ pub use hosts::Hosts;
 use startup::{app_calls, start_chosen};
 pub use startup::{start_app, start_app_verifying, start_app_with_data};
 use test_driver::CompileMode;
-/// What serves `verify` (LLP 1172.025 A8): given the app's directory and the walk's depth and
-/// states, the receipt as a handle's verdict. It
-/// is given nothing of the session's own state, so a walk cannot move its checkpoint.
-/// `exact-session` links the walk; a session started without one refuses `verify` by name.
-pub type Verifier =
-    Arc<dyn Fn(&Path, Option<u32>, Option<u64>, Option<String>) -> api::OpenVerdict + Send + Sync>;
+/// The verifier receives only the app directory and request so the walk cannot
+/// move the session's checkpoint (LLP 1172.025 A8).
+pub type Verifier = Arc<dyn Fn(&Path, api::VerifyRequest) -> api::OpenVerdict + Send + Sync>;
 
 /// A carrier bound to one app; `Hosts::carrier` uses the shared host launch type.
 pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>, String> + Send>;
@@ -74,7 +71,9 @@ pub use exact_session_api as api;
 
 use api::{send, Code, Op, Refused, Reply, Request};
 use exact_core_engine::{Compiled, CoreEngine};
-use exact_engine_api::{Arrival, Call, Calls, Engine, Event, Verdict};
+use exact_engine_api::{
+    Arrival, Call, Calls, Engine, Event, SafeAreaInsets, TestClock, Verdict, Viewport,
+};
 use exact_scene::{Side, Tables, TextColour};
 use exact_style::StyleRead;
 use std::collections::BTreeMap;
@@ -108,35 +107,45 @@ pub fn copy_app(from: &Path, to: &Path) -> io::Result<()> {
 /// revision and no checkpoint. The session reads a style on its own engine from it, as a
 /// host reads one from the scene it presents (LLP 1172.025 A2a).
 pub trait Resolved {
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String>;
-    fn state_schema(&self) -> Result<String, String>;
-    fn test_value(&self, _path: &str) -> Result<api::TestValue, String> {
-        Err("the engine cannot read authored test values".into())
+    /// Ordinary and collection-backed sessions read the same committed engine state.
+    fn read_engine(&self) -> &CoreEngine;
+    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
+        self.read_engine().state(paths)
     }
-    fn test_matches(&self, _path: &str, _comparison: &api::TestComparison) -> Result<(), String> {
-        Err("the engine cannot compare authored test values".into())
+    fn state_schema(&self) -> Result<String, String> {
+        self.read_engine().state_schema()
     }
-    fn test_failure(&self, _work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
-        Err("the engine cannot read authored test failures".into())
+    fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
+        test_value::read(self.read_engine(), path)
     }
-    fn screen(&self) -> Result<Vec<String>, String>;
+    fn test_matches(&self, path: &str, comparison: &api::TestComparison) -> Result<(), String> {
+        test_value::compare(self.read_engine(), path, comparison)
+    }
+    fn test_failure(&self, work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
+        Ok(test_value::failure(self.read_engine(), work))
+    }
+    fn screen(&self) -> Result<Vec<String>, String> {
+        self.read_engine().screen()
+    }
     fn test_focus(&self) -> Result<Option<u32>, String> {
-        Err("this session cannot read field focus".into())
+        Ok(self.read_engine().authored_focus())
     }
     /// Read a mounted drag source without initiating a gesture.
-    fn drag_offer(&self, _node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
-        Err("this session cannot read mounted drag sources".into())
+    fn drag_offer(&self, node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
+        self.read_engine().offered(node)
     }
     /// The controls with this accessible name that a person could press now.
-    fn named(&self, _name: &str) -> Result<Vec<u32>, String> {
-        Err("the engine cannot find controls by name".into())
+    fn named(&self, name: &str) -> Result<Vec<u32>, String> {
+        self.read_engine().named_controls(name)
     }
     /// The scene as a whole snapshot would carry it; none before the app has a root.
-    fn resolved(&self) -> Result<Option<Tables>, String>;
+    fn resolved(&self) -> Result<Option<Tables>, String> {
+        self.read_engine().walk()
+    }
     /// How far each scrolled container's content has travelled across and down, by node.
     /// The scene holds no offset, and a hostless session has no platform to ask.
     fn scroll_offsets(&self) -> Vec<(u32, [f64; 2])> {
-        Vec::new()
+        self.read_engine().scroll_offsets()
     }
     fn style_trace(
         &mut self,
@@ -147,10 +156,15 @@ pub trait Resolved {
 
 /// An engine's app calls (LLP 1172.005 E20), which the session asks its carrier.
 pub trait Carries: Engine {
+    /// Change one host fact for an authored test.
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict;
     /// Drain the calls released since the last drain.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
     /// Dispatch a development carrier's typing and report the accepting field's policy.
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict>;
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String>;
+    /// Commit an authored size and its safe area in one layout transaction.
+    fn test_viewport(&mut self, size: Viewport, edges: SafeAreaInsets) -> Verdict;
     /// Execute an ordinary journaled event and restore its original recording.
     fn replay_event(
         &mut self,
@@ -213,6 +227,18 @@ pub trait Carries: Engine {
 }
 
 impl Carries for CoreEngine {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        CoreEngine::test_clock(self, step)
+    }
+
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        CoreEngine::test_preference(self, name, value)
+    }
+
+    fn test_viewport(&mut self, size: Viewport, edges: SafeAreaInsets) -> Verdict {
+        exact_engine_api::InsetViewport::resize_with_insets(self, size, edges)
+    }
+
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
         self.type_from_host(test_id, text)
     }
@@ -286,39 +312,8 @@ impl Resolved for CoreEngine {
     ) -> Result<exact_style_api::StyleTrace, String> {
         StyleRead::style_trace(self, node, property)
     }
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        CoreEngine::state(self, paths)
-    }
-    fn state_schema(&self) -> Result<String, String> {
-        CoreEngine::state_schema(self)
-    }
-    fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
-        test_value::read(self, path)
-    }
-    fn test_matches(&self, path: &str, comparison: &api::TestComparison) -> Result<(), String> {
-        test_value::compare(self, path, comparison)
-    }
-    fn test_failure(&self, work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
-        Ok(test_value::failure(self, work))
-    }
-    fn screen(&self) -> Result<Vec<String>, String> {
-        CoreEngine::screen(self)
-    }
-    fn test_focus(&self) -> Result<Option<u32>, String> {
-        Ok(self.authored_focus())
-    }
-    fn drag_offer(&self, node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
-        self.offered(node)
-    }
-    fn named(&self, name: &str) -> Result<Vec<u32>, String> {
-        self.named_controls(name)
-    }
-
-    fn resolved(&self) -> Result<Option<Tables>, String> {
-        self.walk()
-    }
-    fn scroll_offsets(&self) -> Vec<(u32, [f64; 2])> {
-        CoreEngine::scroll_offsets(self)
+    fn read_engine(&self) -> &CoreEngine {
+        self
     }
 }
 
@@ -522,7 +517,7 @@ impl Begun {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
         if let Some(faults) = &test_faults {
-            state.enable_test_work(faults.lock().watch_failures);
+            state.enable_test_work(&faults.lock());
         }
         state.board_config = Some(board_config);
         let closing = serve(state, (hosts, verifier), inbox, carried, test_faults);
@@ -874,6 +869,7 @@ fn serve<E: Carries + Resolved + Provenance>(
             .chain(handles.deadline())
             .min();
         let before = (state.turns(), hosts.sent);
+        let mut response = None;
         let msg = match soonest {
             Some(by) => inbox.recv_timeout(by.saturating_duration_since(Instant::now())),
             None => inbox.recv().map_err(|_| Woke::Disconnected),
@@ -886,24 +882,14 @@ fn serve<E: Carries + Resolved + Provenance>(
             Ok(Msg::Verified(handle, verdict, finished)) => {
                 handles.finish(&handle, verdict, finished)
             }
-            Ok(Msg::Call(
-                seq,
-                Ok(Op::StartVerify {
-                    depth,
-                    states,
-                    merge,
-                }),
-                tell,
-            )) => {
-                let app = state.app.as_deref();
-                let verify = handles::Verify {
-                    app,
-                    dir: hosts.dir(),
-                    depth,
-                    states,
-                    merge,
-                };
-                let result = handles.verify(verifier.as_ref(), verify, hosts.owner());
+            Ok(Msg::Call(seq, Ok(Op::StartVerify(request)), tell)) => {
+                let result = handles.verify(
+                    verifier.as_ref(),
+                    state.app.as_deref(),
+                    hosts.dir(),
+                    request,
+                    hosts.owner(),
+                );
                 let _ = tell.send(reply(
                     state.checkpoint(),
                     seq,
@@ -985,14 +971,19 @@ fn serve<E: Carries + Resolved + Provenance>(
                         let result = Err(unheld.expect("refused"));
                         let _ = tell.send(reply(state.checkpoint(), seq, result));
                     }
-                    Some(by) => waiting.push(Waiting {
-                        seq,
-                        host,
-                        asked: false,
-                        until,
-                        by,
-                        tell,
-                    }),
+                    Some(by) => {
+                        if let Some(faults) = &test_faults {
+                            state.release_data(&until, faults);
+                        }
+                        waiting.push(Waiting {
+                            seq,
+                            host,
+                            asked: false,
+                            until,
+                            by,
+                            tell,
+                        })
+                    }
                     None => {
                         let longest = api::LONGEST_WAIT_MS;
                         let message = format!("a bound of {within_ms} ms is over {longest} ms");
@@ -1051,25 +1042,7 @@ fn serve<E: Carries + Resolved + Provenance>(
                     }
                     op => (op.and_then(|op| state.handle(op)), None),
                 };
-                ask(
-                    &mut state,
-                    &mut carried,
-                    &mut carrier_key,
-                    test_faults.as_ref(),
-                );
-                if host.is_none() && state.calling() {
-                    let by = Instant::now() + HOLD;
-                    held.push(Held {
-                        seq,
-                        result,
-                        by,
-                        tell,
-                    });
-                } else {
-                    let checkpoint = (host.as_deref())
-                        .map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
-                    let _ = tell.send(reply(checkpoint, seq, result));
-                }
+                response = Some((seq, result, host, tell));
             }
             Err(Woke::Timeout) => {}
             Err(Woke::Disconnected) => break,
@@ -1080,7 +1053,22 @@ fn serve<E: Carries + Resolved + Provenance>(
             &mut carrier_key,
             test_faults.as_ref(),
         );
-        let quiet = !state.calling();
+        let quiet = !state.waiting_for_calls();
+        if let Some((seq, result, host, tell)) = response {
+            if host.is_none() && !quiet {
+                let by = Instant::now() + HOLD;
+                held.push(Held {
+                    seq,
+                    result,
+                    by,
+                    tell,
+                });
+            } else {
+                let checkpoint =
+                    (host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
+                let _ = tell.send(reply(checkpoint, seq, result));
+            }
+        }
         let now = Instant::now();
         for h in held.extract_if(.., |h| quiet || h.by <= now) {
             let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
@@ -1195,26 +1183,9 @@ fn ask<E: Carries + Resolved + Provenance>(
     key: &mut u64,
     faults: Option<&test_faults::Faults>,
 ) {
+    use test_faults::Release;
     loop {
-        let mut fetched = false;
-        if let Some(faults) = faults {
-            for work in state.take_test_work() {
-                let ticket = work.capability.ticket;
-                if !state.test_live(ticket) {
-                    continue;
-                }
-                if faults
-                    .lock()
-                    .deliver(&work.url, Some(&work.method), |reply| {
-                        state.test_delivery(ticket, reply)
-                    })
-                {
-                    fetched = true;
-                } else {
-                    state.release_test_work(work);
-                }
-            }
-        }
+        let fetched = faults.is_some_and(|f| state.serve_fetches(f));
         let asked = state.take_asked();
         if asked.is_empty() && !fetched {
             return;
@@ -1231,7 +1202,7 @@ fn ask<E: Carries + Resolved + Provenance>(
                         return vec![];
                     }
                     let mut table = faults.lock();
-                    if table.deliver(&asked.source, None, |reply| {
+                    if table.deliver(Release::Call(&asked.source), |reply| {
                         state.test_delivery(asked.ticket, reply)
                     }) {
                         return vec![];

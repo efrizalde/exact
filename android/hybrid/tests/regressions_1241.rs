@@ -267,6 +267,58 @@ fn boot_scroll_listener(source: &str) -> (Session, Mirror) {
 
 #[cfg(exact_native)]
 #[test]
+fn scroll_snap_targets_reach_android_through_a_row_and_follow_style_changes() {
+    let source = r#"component App:
+  state active = true
+  action toggle:
+    active = !active
+  view:
+    column padding=24:
+      input autofocus=true aria-label="Search" testId="search"
+      button "Toggle" press=toggle testId="toggle"
+      scroll width=240 height=120 overflow-x="auto" overflow-y="hidden" scroll-snap-type=(active ? "x mandatory" : "none") testId="rail":
+        row width=720 flex-shrink=0:
+          for label in ["One", "Two", "Three"] key=label:
+            column width=240 height=120 flex-shrink=0 scroll-snap-align="start" testId=label:
+              text label
+"#;
+    let (mut session, mut mirror) = boot_scroll_listener(source);
+    let rail = mirror.by_test_id("rail").unwrap();
+    let toggle = mirror.by_test_id("toggle").unwrap();
+    let search = &mirror.nodes[&mirror.by_test_id("search").unwrap()];
+    assert!(search.autofocus && search.snap_port.is_none());
+    assert!(!mirror.nodes[&rail].autofocus);
+    for at in 0..3 {
+        if at > 0 {
+            assert!(session.press(
+                mirror.revision,
+                toggle,
+                mirror.nodes[&toggle].generation,
+                at
+            ));
+            assert!(
+                !mirror
+                    .apply(&session.take_and_acknowledge_delta().unwrap())
+                    .whole
+            );
+        }
+        let active = at != 1;
+        assert_eq!(
+            mirror.nodes[&rail].snap_port,
+            active.then_some((1, 1, [0.; 4]))
+        );
+        for (id, x) in [("One", 0.), ("Two", 240.), ("Three", 480.)] {
+            let card = &mirror.nodes[&mirror.by_test_id(id).unwrap()];
+            assert_eq!(
+                card.snap_area,
+                active.then_some((rail, 1, 0, [x, 0., 240., 120.]))
+            );
+        }
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
 fn authored_scroll_positions_reach_the_host_without_a_layout_change() {
     let source = r#"component App:
   state y = 0

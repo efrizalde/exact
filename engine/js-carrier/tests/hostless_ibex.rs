@@ -3,9 +3,8 @@ use exact_engine_api::{
 };
 use exact_engine_carrier::{Asked, Heard};
 use exact_engine_js_carrier::{start_app, start_collection_app, Carrier, Counts, Options};
-use exact_js_api::{EngineConfig, JsEngine};
+use exact_js_api::{BytecodeFormat, CompiledModule, EngineConfig, JsEngine};
 use exact_js_ibex::IbexEngine;
-use exact_js_ibex_compile::{compile_bundle, BundleInput};
 use exact_js_ts_build::{build_with_default_tools, BuildMode, BuildRequest};
 use exact_plan::Value;
 use exact_session::{
@@ -1035,11 +1034,11 @@ fn seeded_reusing_a_retired_runtime_is_refused() {
             mode: MODES[0],
         })
         .unwrap();
-        let clause = bundle.bundle_mjs.export().unwrap();
-        let input =
-            BundleInput::admit(&bundle.bundle_mjs, clause.range.clone(), &clause.bindings).unwrap();
-        let bytecode =
-            compile_bundle("app.bundle.mjs", &input, bundle.manifest.export_range).unwrap();
+        let bytecode = CompiledModule {
+            name: "app.ibc".into(),
+            format: BytecodeFormat::Ibex,
+            bytes: exact_js_ts_build::compile_to_ibc(&bundle).unwrap(),
+        };
         let why = containment(&[fault], |mode| {
             let result = engine.call_stateless(&bytecode, "compute", &[Value::str(mode)], None);
             Reply::Called(
@@ -1073,25 +1072,23 @@ fn selection(ambiguous: bool, bypass: bool) -> Result<(), String> {
     }
     let opts = options(MODES[0]);
     let opened = Live::new(&fixture, opts.clone());
-    match (ambiguous, opened) {
-        (true, Err(why)) if why.contains("app.ts") && why.contains("data/Cargo.toml") => {
-            assert!(!fixture.session.exists(), "selection left session state");
-            Ok(())
-        }
-        (true, _) => Err("the two implementation files were not refused by name".into()),
-        (false, Ok(_live)) => {
-            let mut client = Client::connect(&fixture.session).unwrap();
-            client.open("/").unwrap();
-            assert_eq!(screen(&client), ["plain"]);
-            assert!(
-                matches!(client.call(Op::Calls).unwrap(), Answer::Calls(calls) if calls.is_empty())
-            );
-            #[cfg(debug_assertions)]
-            assert_eq!(opts.counts.read().threads, 0);
-            Ok(())
-        }
-        (false, Err(why)) => Err(why),
+    if ambiguous {
+        return match opened {
+            Err(why) if why.contains("app.ts") && why.contains("data/Cargo.toml") => {
+                assert!(!fixture.session.exists(), "selection left session state");
+                Ok(())
+            }
+            _ => Err("the two implementation files were not refused by name".into()),
+        };
     }
+    let _live = opened?;
+    let mut client = Client::connect(&fixture.session).unwrap();
+    client.open("/").unwrap();
+    assert_eq!(screen(&client), ["plain"]);
+    assert!(calls(&client).is_empty());
+    #[cfg(debug_assertions)]
+    assert_eq!(opts.counts.read().threads, 0);
+    Ok(())
 }
 
 #[test]
@@ -1119,17 +1116,17 @@ fn the_collection_launcher_uses_the_rust_data_crate() {
     );
     let data = fixture.app.join("data");
     fs::create_dir_all(data.join("src")).unwrap();
-    let runner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runner");
+    let seam = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/seam");
     fs::write(
         data.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"heading\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\nexact-runner = {{ path = {runner:?} }}\n\n[workspace]\n"
+            "[package]\nname = \"heading\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\nexact-data-seam = {{ path = {seam:?} }}\n\n[workspace]\n"
         ),
     )
     .unwrap();
     fs::write(
         data.join("src/lib.rs"),
-        r#"use exact_runner::{DataError, DataSource, Value};
+        r#"use exact_data_seam::{DataError, DataSource, Value};
 pub struct Heading;
 impl DataSource for Heading {
     fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {

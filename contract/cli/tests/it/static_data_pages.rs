@@ -988,3 +988,39 @@ fn check_refuses_overlapping_siblings() {
     assert!(contract::check_path_source(&path, &typed).ok);
     assert!(contract::check_path_source(&path, &closed).ok);
 }
+
+#[test]
+fn web_publication_checks_crossed_captures_with_and_without_a_client_shell() {
+    let app = TempApp::new("crossed-captures");
+    let source = r#"routes nav:
+  tab home "/":
+    first "/fixed/:id"
+    second "/:id/fixed"
+  tab other "/other"
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow:
+      text top(nav).url
+"#;
+    let typed = source.replace("/fixed/:id", "/fixed/:id: uint");
+    for client_shell in [true, false] {
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.routes", "name": "Routes"},
+            "web_routes": {"client_shell": client_shell}
+        });
+        app.write("app.json", &manifest.to_string());
+        let path = app.write("app.contract", source);
+        let publish = || contract::compile_path_mapped_with_omissions(&path, false).map(drop);
+        let report = contract::check_path(&path);
+        let error = report.diagnostics.into_iter().next().unwrap().error;
+        assert_eq!(error.id, "route-pattern");
+        assert_eq!(error.span.line, 4);
+        assert_eq!(publish(), Err(vec![error]), "client_shell={client_shell}");
+
+        app.write("app.contract", &typed);
+        assert!(contract::check_path(&path).ok);
+        publish().unwrap();
+    }
+}

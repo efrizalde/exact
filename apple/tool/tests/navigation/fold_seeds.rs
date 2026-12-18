@@ -1,10 +1,47 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const STRIPS: &str = concat!(
+    include_str!("../../../swift/ScrollPositionAxes.swift"),
+    include_str!("../../../swift/ScrollPosition.swift"),
+    include_str!("../ScrollPositionScene.swift"),
+    include_str!("InsetStrips.swift"),
+);
+
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 11] {
+) -> [(PathBuf, &'static str, bool); 36] {
     [
+        (
+            "clipped_title",
+            "bar.setNeedsLayout()",
+            "_ = bar",
+            "contained list clipped the large title without a bar layout",
+        ),
+        (
+            "title_on_resize",
+            "previousTop != newValue.minY",
+            "true",
+            "bottom clearance invalidated the large title",
+        ),
+        (
+            "title_on_sibling",
+            "controller.contentScrollView(for: .top) === self",
+            "true",
+            "unselected list invalidated the large title",
+        ),
+        (
+            "display_change",
+            "old.width == size.height && old.height == size.width",
+            "true",
+            "a display change became a rotation",
+        ),
+        (
+            "plain_resize",
+            "!transform.isIdentity && ",
+            "",
+            "a plain resize became a rotation",
+        ),
         (
             "double_exchange",
             "let before = beforeExchange ?? after",
@@ -18,10 +55,52 @@ pub fn viewport_seeds(
             "credited inset exchange moved",
         ),
         (
+            "missing_side_unit",
+            "(value * 64).rounded() == (edge * 64).rounded()",
+            "abs(value - edge) <= 1.0 / 64",
+            "a missing layout unit counted as full clearance",
+        ),
+        (
+            "repeated_list_credit",
+            "let paid = listCredits[id]",
+            "let paid = scrollPaddingHook(self, snapshot!.header.revision, id)?.credit",
+            "repeated gallery clearance reads",
+        ),
+        (
+            "short_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "parent.contentSize.width <= parent.bounds.width, parent.contentSize.height > parent.bounds.height,",
+            "a fitting list clipped the gallery at the safe edge",
+        ),
+        (
+            "wide_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "true,",
+            "a scrolling parent lent its horizontal clearance",
+        ),
+        (
             "staged_strip",
-            "sides == .zero || limit < saved.x",
+            "sides == .zero || limit < saved.x || nearEnd",
             "sides == .zero",
             "sidebar resize expected 21.0",
+        ),
+        (
+            "early_strip_end",
+            " || nearEnd {",
+            " {",
+            "sidebar resize expected 21.0 at 22.0",
+        ),
+        (
+            "near_strip_end",
+            "guard moved || previous != nil else { return }",
+            "guard moved else { return }",
+            "sidebar resize expected 21.0 at 21.",
+        ),
+        (
+            "idle_strip",
+            "guard moved || previous != nil else { return }",
+            "if !moved && previous == nil { contentOffset.x = bounds.minX }",
+            "idle gallery wrote its offset",
         ),
         (
             "trailing_strip",
@@ -36,6 +115,18 @@ pub fn viewport_seeds(
             "sidebar resize expected 0.0",
         ),
         (
+            "reset_strip",
+            "strip.rememberStripReader(.init(strip))",
+            "_ = strip",
+            "sidebar resize expected 0.0 at 40.0 points of travel, got 21.0",
+        ),
+        (
+            "fresh_strip",
+            "rect.width < bounds.width, contentSize.width == bounds.width",
+            "rect.width > bounds.width, contentSize.width == bounds.width",
+            "sidebar resize expected 0.0 at 40.0 points of travel, got 40.0",
+        ),
+        (
             "lost_inspector",
             "target.offset.y = held.y - prior.leading.y",
             "target.offset.y = prior.offset.y",
@@ -43,13 +134,13 @@ pub fn viewport_seeds(
         ),
         (
             "fitting_inspector",
-            "prior.atBottom ? held : nil",
-            "prior.bottom ? held : nil",
+            "let clamped = prior.atBottom",
+            "let clamped = prior.bottom",
             "a fitting inspector lost the reader",
         ),
         (
             "staged_inspector",
-            "guard let held = saved, resized || prior.top else",
+            "guard let held = saved else",
             "guard let held = saved, entry.column != 3 else",
             "the narrower inspector lost its recovered travel",
         ),
@@ -66,9 +157,75 @@ pub fn viewport_seeds(
             "an append kept the old inspector clamp",
         ),
         (
+            "inspector_frame",
+            "let resized = reflow || prior.height != scroll.bounds.height",
+            "let resized = reflow",
+            "inspector height 564.0 expected 33.0",
+        ),
+        (
+            "inspector_extent",
+            "guard positions[id] == nil else { return }",
+            "",
+            "an append during resize restored the previous reader",
+        ),
+        (
+            "handoff_inspector",
+            "&& route.flatMap({ entryByNode[$0] })?.column == 3",
+            "",
+            "owner change lost the sheet position",
+        ),
+        (
+            "local_inspector",
+            "positions[id] ?? (attached ? .init(scroll) : nil)",
+            "positions[id]",
+            "local clearance 34.0 expected 20.0",
+        ),
+        (
+            "native_inspector",
+            "clamped || atExpected",
+            "clamped || (atExpected && scroll.contentInsetAdjustmentBehavior != .always)",
+            "native clearance 34.0 left",
+        ),
+        (
+            "interior_inspector",
+            "target.bottom = !resized && held.followsEnd",
+            "target.bottom = !resized",
+            "local clearance 34.0 expected 7.0",
+        ),
+        (
+            "end_inspector",
+            "limit > 0.5 || (saved?.followsEnd ?? prior.bottom)",
+            "limit > 0.5",
+            "local clearance 180.0 expected 166.0",
+        ),
+        (
+            "moved_inspector",
+            "prior.atBottom && distance <= reader.expected + 0.5",
+            "prior.atBottom",
+            "the sheet overrode a move to the new end",
+        ),
+        (
+            "repeat_inspector",
+            "!sameLayoutLength(restored.x, current.x) || !sameLayoutLength(restored.y, current.y)",
+            "position.bottom || restored != current",
+            "repeated clearance rewrote the origin",
+        ),
+        (
+            "extra_native",
+            "if reported == Float(paid) { return 0 }",
+            "if reported == Float(paid) { return paid == 0 ? 0 : CGFloat(reported.ulp) }",
+            "withdrawal discarded another writer's contribution",
+        ),
+        (
+            "past_inspector_end",
+            "guard let held = saved else",
+            "guard let held = saved, resized || !prior.bottom || !held.followsEnd else",
+            "native clearance 15.0 left 20.0 from 108.0, expected 1.0",
+        ),
+        (
             "short_inspector",
-            "resized || prior.top",
-            "resized",
+            "guard let held = saved else",
+            "guard let held = saved, resized else",
             "an inset did not recover travel from a fitting list",
         ),
     ]
@@ -237,6 +394,18 @@ pub fn compile_seeds(
     }
     for (name, old, new, expected) in [
         (
+            "resize_without_rotation",
+            "host.rotatingFrom != nil && ",
+            "",
+            "nonrotating resize forced an owner report",
+        ),
+        (
+            "late_owner",
+            "OwnerReport.forContent(content).deliver(content)",
+            "host.scheduleOwnerReport(content)",
+            "rotation waited for the next turn",
+        ),
+        (
             "window_regions",
             "FoldHost.sampleRegions(of: content)",
             "FoldHost.sampleRegions(of: self)",
@@ -278,10 +447,12 @@ pub fn compile_applier_probe(
     let start = applier.find("  func childPositions<").unwrap();
     let end = applier[start..].find("  func placeLayer(").unwrap();
     let ordering = &applier[start..start + end];
+    let extents = &applier[applier.find("    func preGrowScrollExtents").unwrap()..];
+    let (extents, _) = extents.split_once("\n  #endif\n}").unwrap();
     let hooks = exact_apple_tool::build::emit_fold_hooks(true);
     fs::write(
         &links_path,
-        format!("{hooks}\nextension SessionView {{\n{ordering}}}\n"),
+        format!("{hooks}\nextension SessionView {{\n{ordering}\n{extents}}}\n"),
     )
     .unwrap();
 
@@ -297,6 +468,10 @@ pub fn compile_applier_probe(
             triple.to_owned(),
             "-swift-version".to_owned(),
             "5".to_owned(),
+            "-D".to_owned(),
+            "SCROLL".to_owned(),
+            "-D".to_owned(),
+            "TYPOGRAPHY".to_owned(),
             "-Xcc".to_owned(),
             "-DNATIVE_HINTS".to_owned(),
             "-I".to_owned(),
@@ -337,6 +512,30 @@ pub fn compile_applier_probe(
 
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
+        (
+            "vertical_rows_only",
+            "old.x != n.x || old.y != n.y",
+            "old.x == n.x && old.y != n.y",
+            "side change reconfigured 514 direct rows",
+        ),
+        (
+            "reuse_narrow_label",
+            "old.width == n.width, old.height == n.height,",
+            "old.height == n.height,",
+            "the narrower label needs a content update",
+        ),
+        (
+            "snap_owner",
+            "let animateFrames = inheritResize",
+            "let animateFrames = false",
+            "rotation snapped to final width",
+        ),
+        (
+            "animate_ordinary_placement",
+            "let animateFrames = inheritResize",
+            "let animateFrames = true",
+            "an ordinary placement inherited a rotation",
+        ),
         (
             "fold_applier_seed_instant_frame",
             "let instantFrame = foldInstantFrame(self, id, object, target)",

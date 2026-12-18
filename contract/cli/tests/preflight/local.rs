@@ -174,6 +174,81 @@ component App:
 }
 
 #[test]
+fn local_view_events_take_their_payload_from_the_resolved_view() {
+    let app = meters();
+    let module = r#"type Sample = { value: number }
+module:
+  view meter-view:
+    event ended(sample: Sample)
+    event change(sample: Sample)
+"#;
+    app.write("modules/one/module.contract", module);
+    let source = r#"use { meter-view as level-meter, Sample } from "local/one"
+component App:
+  state level = 0
+  action accept(s: Sample):
+    level = s.value
+  action clear:
+    level = 0
+  action scale(factor: number):
+    level = level * factor
+  view:
+    column:
+      level-meter ended=accept change=accept height=60
+      Meter(onEnd=accept)
+      audio "https://example.com/a.mp3" ended=clear
+      video "https://example.com/v.mp4" ended=clear
+component Meter(onEnd: action(Sample)):
+  view:
+    level-meter ended=onEnd height=60
+"#;
+    let path = app.0.join("app.contract");
+    let compile = |src: &str| contract::compile_path_source(&path, src);
+    let plan = compile(source).unwrap();
+    let mut events: Vec<_> = plan
+        .handlers
+        .iter()
+        .filter_map(|h| plan.view_event_name(h))
+        .collect();
+    events.sort_unstable();
+    assert_eq!(events, ["change", "ended", "ended"]);
+
+    let hole = compile(&source.replace("ended=accept", "ended=?"))
+        .err()
+        .unwrap();
+    let info = contract_types::HoleInfo::from_message(&hole.message).unwrap();
+    assert_eq!(info.expected, "action(Sample)");
+    assert_eq!(info.candidates, ["accept"]);
+    let missing = source.replace("ended=accept", "ended=clear");
+    assert_eq!(compile(&missing).err().unwrap().id, "lower-handler-arity");
+
+    let media = source.replace("ended=clear", "ended=accept");
+    let errors = contract::compile_path_source_all(&path, &media, false)
+        .err()
+        .unwrap();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|e| e.id == "analyze-handler-arity"));
+
+    for (wrong, id) in [
+        (
+            module.replace("ended(sample: Sample)", "ended()"),
+            "lower-handler-arity",
+        ),
+        (
+            module.replace("ended(sample: Sample)", "ended(sample: string)"),
+            "lower-handler-type",
+        ),
+        (
+            module.replace("event change(sample: Sample)", ""),
+            "type-handler-payload",
+        ),
+    ] {
+        app.write("modules/one/module.contract", &wrong);
+        assert_eq!(compile(source).err().unwrap().id, id);
+    }
+}
+
+#[test]
 fn local_imports_require_roster_and_real_interface_despite_installed_namesake() {
     let app = meters();
     let shadow = app.0.join("node_modules/local");

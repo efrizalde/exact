@@ -1,5 +1,6 @@
 //! Substitute CSS component values before writing them back to a Contract string.
 use cssparser::{ParseError, Parser, ParserInput, Token, TokenSerializationType as Kind};
+use exact_kernel_style::style::env;
 use std::collections::{BTreeMap, BTreeSet};
 
 // A chain of declarations can double the preceding token list at every step.
@@ -59,6 +60,21 @@ pub(super) fn resolve(
         _ => "use a complete CSS value".to_owned(),
     })?;
     Ok(out)
+}
+
+fn unresolved_property(name: &str) -> String {
+    let Some(edge) = name
+        .strip_prefix(env::LOCAL_PREFIX)
+        .and_then(env::Edge::from_name)
+    else {
+        return format!("resolve {name} at the declaring box before moving its value");
+    };
+    let edge = edge.name();
+    format!(
+        "A child can read a different inset. For local clearance, replace the alias and its use \
+         with `padding-{edge}=\"var({name})\"` on the declaring box. `env(safe-area-inset-{edge})` \
+         reads the window inset. `-exact-safe-area` applies only to routes and tab panels."
+    )
 }
 
 fn tokens<'i>(
@@ -125,9 +141,7 @@ fn tokens<'i>(
                 }
                 out.reads.insert(name.to_string());
                 if declaration {
-                    return Err(args.new_custom_error(format!(
-                        "resolve {name} at the declaring box before moving its value"
-                    )));
+                    return Err(args.new_custom_error(unresolved_property(&name)));
                 }
                 args.reset(&save);
             }

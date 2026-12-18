@@ -1,7 +1,7 @@
 //! Target-host plan-admission diagnostics with source ranges for native checks and builds.
 
 use exact_core_plan::AdmissionSite;
-use exact_diag::{ids, Diagnostic, Range};
+use exact_diag::{ids, Applicability, Diagnostic, Fix, Range};
 use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
 use exact_schema::{NodeType, PropId, StyleId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,16 +16,124 @@ pub(super) struct AdmissionContext<'a> {
 
 pub(super) type Sites = BTreeMap<String, BTreeSet<AdmissionSite>>;
 
+/// Desktop checks already compile the module. Mobile and preview checks need
+/// only the entry declaration, even on a machine without TypeScript tools.
+pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
+    if !matches!(ctx.host, "ios" | "android" | "preview")
+        || !exact_core_plan::has_app_sources(ctx.plan)
+    {
+        return None;
+    }
+    let root = ctx.map.compiled_app_root();
+    let entry = root.join("app.ts");
+    if !entry.is_file() {
+        return None;
+    }
+    let file = rel_display(ctx.cwd, &entry.to_string_lossy());
+    let source = match entry.canonicalize().and_then(|path| {
+        if !path.starts_with(root) {
+            return Err(std::io::Error::other(
+                "keep app.ts inside the app directory",
+            ));
+        }
+        std::fs::read_to_string(path)
+    }) {
+        Ok(source) => source,
+        Err(e) => return Some(Diagnostic::new(ids::CHECK_FINDING, format!("{file}: {e}"))),
+    };
+    let error = exact_js_ts_build::check_app_grants(&source).err()?;
+    let range = Range::in_text(file, &source, error.range.start, error.range.end);
+    Some(
+        Diagnostic::new(ids::CHECK_FINDING, error.message)
+            .actual("contract-ts-grants")
+            .range(range),
+    )
+}
+
 /// A target may supply a more specific repair for the same binding.
 fn binding_repair(key: &str) -> Option<&'static str> {
     Some(match key {
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
-        "value.style.control_size" => "Choose among small, regular and large on a native plain, bordered, bordered-prominent, glass, prominent-glass or clear-glass button.",
+        "value.style.control_size" => exact_apple_tool::admit::CONTROL_SIZE_HINT,
         "style.control_size" => "Omit `-exact-control-size` to use the default size for this control.",
         "prop.wakelock" => "Omit `wakelock`. This target cannot keep the screen awake on request.",
         "prop.orientationlock" => "Omit `orientationlock`. This target cannot change the orientation policy for a mounted view.",
         _ => return exact_core_plan::lists::repair_for(key),
     })
+}
+
+/// Remove only the computed bindings for which UIKit gives a specific repair.
+pub(super) fn prefer_style_refusals(
+    missing: &mut BTreeMap<String, usize>,
+    sites: &mut Sites,
+    refusals: &[exact_apple_tool::IosAdmissionRefusal],
+) {
+    const KEY: &str = "style-binding.computed";
+    let (Some(count), Some(ids)) = (missing.get_mut(KEY), sites.get_mut(KEY)) else {
+        return;
+    };
+    let bindings = refusals
+        .iter()
+        .filter(|r| r.key.as_deref().and_then(host_style).is_some())
+        .filter_map(|r| r.binding);
+    for id in bindings {
+        if ids.remove(&AdmissionSite::Binding(id)) {
+            *count -= 1;
+        }
+    }
+    if *count == 0 {
+        missing.remove(KEY);
+    }
+}
+
+fn ios_module_refusal(
+    plan: &Plan,
+    ids: &BTreeSet<AdmissionSite>,
+    ranges: Vec<Range>,
+) -> Diagnostic {
+    let mut calls = BTreeSet::new();
+    for row in &plan.modules {
+        let source = plan.sources[row.source.0 as usize].name;
+        if ids.contains(&AdmissionSite::ModuleSource(source)) {
+            let (name, package) = (plan.str(row.declared), plan.str(row.package));
+            calls.insert(format!("`{name}` from `{package}`"));
+        }
+    }
+    let calls = calls.into_iter().collect::<Vec<_>>().join(", ");
+    let repair = "Create an app-owned module with `exact module new <slug>`. Implement the operation in `modules/<slug>/ios/` and import it from `local/<slug>`.";
+    let message = format!(
+        "The iOS host has no linked provider for {calls}. Grants cannot add a provider. {repair}"
+    );
+    host_finding(
+        message,
+        Some("modules.send".into()),
+        Some(repair.into()),
+        ranges,
+    )
+    .fix(Fix::command(
+        "Show how to create an app-owned module",
+        Applicability::None,
+        ["exact", "help", "module"],
+    ))
+}
+
+fn module_consequence(
+    plan: &Plan,
+    key: &str,
+    sites: &Sites,
+    refused: &BTreeSet<AdmissionSite>,
+) -> bool {
+    let missing = |name| refused.contains(&AdmissionSite::ModuleSource(name));
+    // A completion can also belong to a resource. Keep mixed findings independent.
+    if matches!(key, "send.modules" | "completion.modules") {
+        return sites.get(key).is_some_and(|uses| {
+            uses.iter()
+                .all(|site| matches!(site, AdmissionSite::Send(name) if missing(*name)))
+        });
+    }
+    key.strip_prefix("command.")
+        .and_then(|name| plan.module_named(name))
+        .is_some_and(|row| missing(plan.sources[row.source.0 as usize].name))
 }
 
 /// Emit ranged per-construct diagnostics for a `core-plan` admission refusal.
@@ -38,8 +146,18 @@ pub(super) fn push_admission_missing(
     error_count: &mut usize,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
+    let first = findings.len();
+    let mut module = admission_sites
+        .get("modules.send")
+        .filter(|_| ctx.host == "ios" && missing.contains_key("modules.send"))
+        .map(|ids| {
+            let ranges = mapped_ranges(ctx, &sources, ids);
+            (ids, ios_module_refusal(ctx.plan, ids, ranges))
+        });
     for (key, &count) in missing {
-        *error_count += 1;
+        if key == "modules.send" && module.is_some() {
+            continue;
+        }
         let ranges = match admission_sites.get(key) {
             Some(ids) => mapped_ranges(ctx, &sources, ids),
             None => ranges_for_key(ctx, &sources, key),
@@ -59,8 +177,19 @@ pub(super) fn push_admission_missing(
             msg.push_str("; fix: ");
             msg.push_str(h);
         }
-        findings.push(host_finding(msg, Some(key.clone()), hint, ranges));
+        let finding = host_finding(msg, Some(key.clone()), hint, ranges);
+        if let Some((ids, root)) = &mut module {
+            if module_consequence(ctx.plan, key, admission_sites, ids) {
+                root.consequences.push(finding);
+                continue;
+            }
+        }
+        findings.push(finding);
     }
+    if let Some((_, root)) = module {
+        findings.push(root);
+    }
+    *error_count += findings.len() - first;
 }
 
 pub(super) fn host_finding(

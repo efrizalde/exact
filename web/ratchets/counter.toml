@@ -1,12 +1,7 @@
-# The document includes the root observation script and its bound delivery at activation.
-# One press stops at its innermost handler.
-# Finite write preflight buys whole-turn refusal: +36 raw/+19 Brotli document, +36/+23 script.
+# The document includes the early press recorder and its replay at activation.
+# One press stops at its innermost handler. A nonfinite write refuses the turn.
 [counter]
-# +312 raw for the observation and delivery code selected for this publication.
-raw = 1321
-# +119 brotli for the observation and delivery code selected for this publication.
-brotli = 494
-# +295 script for the observation and delivery code selected for this publication.
-script = 555
-# +125 script_brotli for the observation and delivery code selected for this publication.
-script_brotli = 275
+raw = 1252
+brotli = 492
+script = 545
+script_brotli = 274

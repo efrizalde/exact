@@ -1,5 +1,6 @@
 const held=new Map(),address=location.pathname+location.search;
-let launchEntry=globalThis.navigation?.currentEntry,entry;
+const current=()=>globalThis.navigation?.currentEntry;
+let launchEntry=current(),entry;
 /*work{*/const work={prepared:0,starts:0,probes:0,promoted:0,retired:0,caught:0};/*}else{*//*}work*/
 function start(index,source,args){
   /*work{*/work.prepared++;/*}else{*//*}work*/
@@ -18,15 +19,14 @@ function retire(){
   /*work{*/work.retired+=held.size;/*}else{*//*}work*/for(const pending of held.values())pending.controller.abort();
   held.clear();launchEntry=entry=null;
 }
-const script=document.body.exactLaunchScript=document.currentScript;
-script.exactLaunch={routeRows,paramNames,routePathname,urlEncode,encode,formatters,fetchRequest,retire,requestArgs,
-  attach(){if(globalThis.navigation?.currentEntry?.key!==launchEntry?.key)retire();},
-  routeURL(raw,external){if(external&&raw===address&&entry)return entry;return routeURL(raw,external);},
-  onSettled(cb){if(held.size)Promise.allSettled([...held.values()].map(p=>p.reply)).then(()=>cb());},
+(document.body.exactLaunchScript=document.currentScript).exactLaunch={routeRows,paramNames,routePathname,urlEncode,encode,formatters,fetchRequest,retire,requestArgs,
+  attach(){if(current()?.key!==launchEntry?.key)retire();},
+  routeURL:(url,ext)=>ext&&url===address&&entry||routeURL(url,ext),
+  /*settle{*/onSettled(cb){if(held.size)Promise.allSettled([...held.values()].map(p=>p.reply)).then(()=>cb());},/*}else{*//*}settle*/
   /*work{*/work,/*}else{*//*}work*/take(index,request,forced,url){
     const pending=held.get(index);
     /*work{*/work.probes++;/*}else{*//*}work*/
-    if(pending&&!forced&&url===entry.url&&globalThis.navigation?.currentEntry?.key===launchEntry?.key/*args{*/&&JSON.stringify(request[requestArgs])===JSON.stringify(pending.args)/*}else{*//*}args*/){
+    if(pending&&!forced&&url===entry.url&&current()?.key===launchEntry?.key/*args{*/&&JSON.stringify(request[requestArgs])===JSON.stringify(pending.args)/*}else{*//*}args*/){
       /*work{*/work.promoted++;/*}else{*//*}work*/held.delete(index);return pending;
     }
   }

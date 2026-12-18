@@ -253,14 +253,22 @@ test('files, Markdown URLs, other paths and missing pages ignore an Accept the s
 });
 
 test('a page\'s Markdown copy names the page as its canonical URL, and other Markdown files name none', async () => {
-  const link = async (path: string, method = 'GET') => (await worker.fetch(new Request(`https://docs.example.com${path}`, { method }), env)).headers.get('Link');
+  const link = async (path: string, headers: Record<string, string> = {}, method = 'GET') =>
+    (await worker.fetch(new Request(`https://docs.example.com${path}`, { method, headers }), env)).headers.get('Link');
   const canonical = (path: string) => (siteConfig.origin ? `<${siteConfig.origin}${path}>; rel="canonical"` : null);
   for (const method of ['GET', 'HEAD']) {
-    expect(await link('/docs/start.md', method)).toBe(canonical('/docs/start'));
-    expect(await link('/docs.md', method)).toBe(canonical('/docs'));
-    expect(await link('/index.md', method)).toBe(canonical('/'));
+    expect(await link('/docs/start.md', {}, method)).toBe(canonical('/docs/start'));
+    expect(await link('/docs.md', {}, method)).toBe(canonical('/docs'));
+    expect(await link('/index.md', {}, method)).toBe(canonical('/'));
+    expect(await link('/docs/start', asksMarkdown, method)).toBe(canonical('/docs/start'));
+    expect(await link('/docs/start/', asksMarkdown, method)).toBe(canonical('/docs/start'));
+    expect(await link('/docs', asksMarkdown, method)).toBe(canonical('/docs'));
+    expect(await link('/', asksMarkdown, method)).toBe(canonical('/'));
+    expect(await link('/docs/start', { ...asksHtml, ...fetcher }, method)).toBe(canonical('/docs/start'));
   }
   for (const path of ['/sitemap.md', '/404.md', '/nope.md', '/start.md']) expect([path, await link(path)]).toEqual([path, null]);
+  expect(await link('/start', asksMarkdown)).toBeNull();
+  expect(await link('/sitemap', asksMarkdown)).toBeNull();
 });
 
 test('the worker and the server read Accept alike', () => {
@@ -591,6 +599,29 @@ test('POST /ask answers an NLWeb query with the documentation search results, ke
   expect([status, type, robots]).toEqual([200, JSON_TYPE, 'noindex']);
   expect(JSON.parse(text)).toEqual({ _meta: { response_type: 'answer', response_format: 'conversational_search', version: '0.55' }, results: [ITEM] });
   expect(queries).toMatchObject([{ query: 'tab badges', hitsPerPage: 10, removeWordsIfNoResults: 'none', analytics: false }]);
+
+  const encodedHit = {
+    url: 'https://exact.expo.dev/docs/reference/cli',
+    hierarchy: { lvl0: 'Reference', lvl1: 'CLI &amp; &lt;verb&gt;', lvl2: 'Don&#x27;t repeat &quot;flags&quot;', lvl3: null },
+    description: 'Inspect &lt;verb&gt; &amp;amp; &#999999999; output.',
+    content: 'Run exact help &lt;verb&gt; &#38; keep &constructor; literal.',
+  };
+  const decodedAsk = await asked({ body: { query: { text: 'verb' } } }, () => Response.json({ hits: [encodedHit] }));
+  expect(JSON.parse(decodedAsk.text).results).toEqual([{
+    '@type': 'TechArticle',
+    name: 'Reference > CLI & <verb> > Don\'t repeat "flags"',
+    url: encodedHit.url,
+    description: 'Inspect <verb> &amp; &#999999999; output.',
+    text: 'Run exact help <verb> & keep &constructor; literal.',
+  }]);
+  await withSearchHits([encodedHit], async () => {
+    const mcp = await rpc(rpcCall(99, 'tools/call', { name: 'search_docs', arguments: { query: 'verb' } }), { 'MCP-Protocol-Version': '2025-06-18' });
+    expect(JSON.parse(mcp.body.result.content[0].text)).toEqual([{
+      title: 'Reference > CLI & <verb> > Don\'t repeat "flags"',
+      path: '/docs/reference/cli',
+      url: encodedHit.url,
+    }]);
+  });
 });
 
 test('/ask streams NLWeb events when prefer.streaming is true or a GET accepts text/event-stream', async () => {

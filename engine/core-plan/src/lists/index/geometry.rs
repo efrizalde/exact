@@ -818,14 +818,15 @@ impl SizeIndex {
         if self.measurement_token_at(i) != Some(token) {
             return Ok(false);
         }
-        // The same height measured again this epoch: nothing to write.
-        if self.row(i).height.to_bits() == height.to_bits()
-            && self.row(i).measured_epoch == Some(self.epoch)
-        {
+        let previous = self.row(i);
+        let same = previous.height.to_bits() == height.to_bits();
+        if same && previous.measured_epoch == Some(self.epoch) {
             return Ok(true);
         }
         self.note_row(i);
-        self.tree.set(i, height)?;
+        if !same {
+            self.tree.set(i, height)?;
+        }
         let epoch = self.epoch;
         let row = self.row_mut(i);
         row.height = height;
@@ -861,23 +862,20 @@ impl SizeIndex {
             (offset - lead[0]).max(0.0),
             (end + lead[1]).min(self.total_height()),
         );
-        let mut ranges = self.tree.positive_ranges(&overscan);
+        let mut segments = self.tree.positive_ranges(&overscan);
         for key in pins.into_iter().flatten() {
             if let Some(i) = self.position(key) {
-                ranges.push(i..i + 1);
+                segments.push(i..i + 1);
             }
         }
-        ranges.sort_unstable_by_key(|range| range.start);
-        let mut segments: Vec<Range<usize>> = Vec::with_capacity(3);
-        for range in ranges {
-            if let Some(last) = segments.last_mut() {
-                if range.start <= last.end {
-                    last.end = last.end.max(range.end);
-                    continue;
-                }
+        segments.sort_unstable_by_key(|range| range.start);
+        segments.dedup_by(|next, last| {
+            if next.start > last.end {
+                return false;
             }
-            segments.push(range);
-        }
+            last.end = last.end.max(next.end);
+            true
+        });
         Ok(Window {
             offset,
             visible,

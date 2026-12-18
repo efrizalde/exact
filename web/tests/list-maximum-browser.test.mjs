@@ -992,6 +992,15 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     expect(await node.evaluate(n => n.isConnected)).toBe(false);
     await row.click();
     expect(await read(page, 'counts')).toBe('6/5/3');
+
+    const hold = await page.getByRole('button', { name: 'Hold' }).boundingBox();
+    const cdp = await page.context().newCDPSession(page);
+    const point = { x: hold.x + 40, y: hold.y + 20 };
+    for (const [type, counts] of [['touchCancel', '7/6/3'], ['touchEnd', '8/7/4']]) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [] });
+      expect(await read(page, 'counts')).toBe(counts);
+    }
   });
 });
 

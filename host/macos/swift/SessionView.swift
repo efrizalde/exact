@@ -41,6 +41,7 @@ final class SessionView: NSView {
   let routeRoots = AppRouteRoots()
   var routeOwners = AppRouteOwners()
   let scrollGeometry = MacScrollGeometry()
+  var deferredWrites = MacDeferredWrites()
   let routeSheets = AppRouteSheets()
   var windowUpdates = AppWindowUpdates()
   var openingKeys = AppOpeningKeys()
@@ -108,6 +109,7 @@ final class SessionView: NSView {
   deinit { teardownForTermination() }
 
   private func retirePointerAndSheets() {
+    viewport.stop()
     if let area = rootTrackingArea {
       pointerRoot.removeTrackingArea(area)
       rootTrackingArea = nil
@@ -119,6 +121,7 @@ final class SessionView: NSView {
   func retireWindow() {
     guard !retired else { return }
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     retireMacStatusItems(self)
     callsStorage = nil
@@ -133,6 +136,7 @@ final class SessionView: NSView {
 
   func teardownForTermination() {
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     openingKeys.stop()
     shortcutInput.cancel()
@@ -255,6 +259,7 @@ final class SessionView: NSView {
 
   func bootIfNeeded() {
     guard !retired, session == nil else { return }
+    if let error = macProbeSettingsError(self) { return presentRefusal(error) }
     if macosUsesOrigin {
       if originStartupStorage == nil { startAppOriginSession(self) }
       return
@@ -287,7 +292,7 @@ final class SessionView: NSView {
     // Opening can arm mount timers. Anchor them to the live host clock.
     installAppClock(self, raw)
     attachAppTransport(self, raw)
-    if appHandle == nil || macCoreOffMain {
+    if appHandle == nil || !macWindowOpensAtCreation {
       guard openAppSession(self, raw, startURL) else { return presentRefusal(sessionError()) }
     } else {
       _ = exact_session_run(raw)
@@ -365,6 +370,7 @@ final class SessionView: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    syncMacWakelock(self)
     updateWindowTextScale()
     if session != nil { rearmAppClock(self) }
   }
@@ -383,6 +389,7 @@ final class SessionView: NSView {
     guard windowUpdates.drain(self, session) else { return }
     pumpMacCalls(self)
     defer {
+      syncMacWakelock(self)
       if macCoreOffMain {
         if !retired, self.session == session {
           routeOwners.retry(self)
@@ -495,7 +502,9 @@ final class SessionView: NSView {
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
     var url = MacURLCommand()
+    var replacement = MacTextReplacement()
     for (kind, arg) in commands {
+      if replacement.consume(self, kind, arg) { continue }
       if !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }
@@ -652,6 +661,7 @@ final class SessionView: NSView {
         return presentRefusal("provide distinct --exact-probe and --exact-snapshot-png paths")
       }
     }
+    if let error = macProbeSettingsError(self) { return presentRefusal(error) }
     let script = probeArgument("--exact-script")
     if script != nil || routeSheets.front != nil || routeSheets.transitioning
       || nativeViewWorkPending
@@ -678,6 +688,7 @@ final class SessionView: NSView {
       }
       return
     }
+    if let error = macProbeSettingsError(self) { return presentRefusal(error) }
     let start = exact_process_start()
     let now = firstFrameTime ?? (CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970)
     let launchMs = start > 0 ? max(0, (now - start) * 1000.0) : -1

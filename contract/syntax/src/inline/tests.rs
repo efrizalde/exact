@@ -659,6 +659,12 @@ component Label
         }
         assert_eq!(whens(&plain.root.view), 1);
         assert_eq!(whens(&typed.root.view), 1);
+        let implicit = source.replace(r#" navigationBack="back""#, "");
+        let implicit = crate::parse(&implicit).unwrap();
+        let (implicit, errors) = super::expand_typed(&implicit);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(whens(&implicit.root.view), 1);
+        assert_eq!(implicit.owners, plain.owners);
         assert_eq!(plain.owners, typed.owners);
         assert!(matches!(
             plain.owners.last(),
@@ -668,6 +674,43 @@ component Label
     let dynamic = src.replace(r#""tabpanel""#, "`tab${t.name}`");
     let expanded = super::expand(&crate::parse(&dynamic).unwrap()).unwrap();
     assert!(!Node::walk(&expanded.root.view).any(|n| matches!(n, Node::When { .. })));
+}
+
+#[test]
+fn only_the_outlet_panel_owns_a_lazy_arm() {
+    use crate::Node;
+    let file = crate::parse(
+        r#"routes nav:
+  tab home "/" Screen
+  tab saved "/saved" Screen
+component App:
+  view:
+    main:
+      outlet
+component Screen:
+  view:
+    column:
+      column role="tabpanel":
+        text "Local"
+"#,
+    )
+    .unwrap();
+    let app = super::expand(&file).unwrap();
+    let panels: Vec<_> = Node::walk(&app.root.view)
+        .filter_map(|node| match node {
+            Node::Element {
+                attrs, children, ..
+            } if attrs.iter().any(|a| a.name == "role") => Some(matches!(
+                children.as_slice(),
+                [Node::When {
+                    cond: Expr::Bool(true, _),
+                    ..
+                }]
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(panels, [true, false, false]);
 }
 
 #[test]
@@ -773,6 +816,34 @@ fn gated_device_fact_is_lifted_per_instance_and_hoisted_refreshes_rewrite() {
 }
 
 #[test]
+fn an_oversized_dispatcher_is_explained_before_any_body_is_copied() {
+    let mut src = String::from("component App\n  state n = 0\n  action move(by: number)\n");
+    src += &"    n = by\n".repeat(61);
+    src += "  action run(k: string)\n";
+    for i in 1..=20 {
+        src += &format!("    if k == \"c{i}\"\n      move({i})\n");
+    }
+    src += "  view\n    column keydown=run\n      text `${n}`\n";
+    let overlapping = src.replace("\"c20\"", "\"c1\"");
+    for (source, dispatcher) in [(&src, true), (&overlapping, false)] {
+        let file = crate::parse(source).unwrap();
+        let (out, errors) = super::calls::expand_file(&file);
+        assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}");
+        };
+        assert_eq!(error.id, "syntax-call-size");
+        assert_eq!(
+            source.lines().nth(error.span.line as usize - 1),
+            Some("      move(17)")
+        );
+        assert!(error.message.contains("1260 statements"), "{error:?}");
+        assert!(error.message.contains("20 calls to `move`"), "{error:?}");
+        assert_eq!(error.message.contains("`match`"), dispatcher, "{error:?}");
+    }
+}
+
+#[test]
 fn calls_without_locals_keep_later_parameters_and_bindings_numbered() {
     let file = crate::parse(
         r#"component App:
@@ -869,4 +940,77 @@ component Feed(keyName: string, step: number):
     let action = &expanded.root.actions[0];
     assert!(matches!(&action.body[0], crate::Stmt::More { target, .. } if *target == r.name));
     assert!(matches!(&action.body[1], crate::Stmt::Retry { target, .. } if *target == r.name));
+}
+
+/// A lifted action that took every capture of its component would still
+/// work, but each use would carry props its handlers never read.
+#[test]
+fn a_lifted_action_takes_only_the_captures_it_reads() {
+    let file = crate::parse(
+        r#"component App:
+  state n = 3
+  state m = 4
+  view:
+    Pair(first=n, second=m)
+component Pair:
+  props:
+    first: number
+    second: number
+  state last = 0
+  derive next = first + 1
+  action keep:
+    last = next
+  action save:
+    keep()
+  action clear:
+    last = 0
+  action set(second: number):
+    last = second
+  action both:
+    keep()
+    set(second)
+  view:
+    column:
+      text `${second}`
+      button press=save():
+        text "save"
+      button press=clear():
+        text "clear"
+"#,
+    )
+    .unwrap();
+    let expanded = super::expand(&file).unwrap();
+    let action = |name: &str| {
+        expanded
+            .root
+            .actions
+            .iter()
+            .find(|a| a.name == name)
+            .unwrap()
+    };
+    let params = |name: &str| action(name).params.len();
+    assert_eq!(params("keep#1"), 1, "`keep` reads `first` through `next`");
+    assert_eq!(params("save#1"), 1, "`save` calls `keep`");
+    assert_eq!(params("clear#1"), 0, "`clear` reads no prop");
+    assert_eq!(params("set#1"), 1, "the parameter hides the prop");
+    let both = action("both#1");
+    assert_eq!(both.params.len(), 2);
+    assert!(matches!(&both.body[..], [
+        crate::Stmt::Call { args: keep, .. }, crate::Stmt::Call { args: set, .. }
+    ] if matches!(keep.as_slice(), [Expr::Ident(n, _)] if *n == both.params[0].name)
+        && matches!(set.as_slice(), [Expr::Ident(n, _)] if *n == both.params[1].name)));
+    let presses: Vec<&Expr> = crate::Node::walk(&expanded.root.view)
+        .filter_map(|node| match node {
+            crate::Node::Element { tag, attrs, .. } if tag == "button" => {
+                attrs.iter().find(|a| a.name == "press").map(|a| &a.value)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(presses[..], [Expr::Call(save, ref held, _), Expr::Call(clear, ref none, _)]
+            if save == "save#1" && matches!(held[..], [Expr::Ident(ref n, _)] if n == "n")
+                && clear == "clear#1" && none.is_empty()),
+        "{presses:?}"
+    );
 }

@@ -1,7 +1,8 @@
 use crate::exact_runner::vm::instructions;
-use crate::exact_runner::{DataError, DataSource, Event, Runner};
-use crate::exact_runner::Kernel;
-use exact_plan::{Opcode, Value};
+use crate::exact_runner::{from_plan_viewport, DataError, DataSource, Event, Kernel, Runner};
+use exact_engine_api::{Engine, DEFAULT_VIEWPORT};
+use exact_kernel_style::PropId;
+use exact_plan::{BindingKind, Opcode, Value};
 use std::path::Path;
 
 struct Empty;
@@ -129,8 +130,24 @@ fn sharing_dependencies_does_not_depend_on_declaration_order() {
 
 #[test]
 fn equivalent_sibling_derives_render_without_spending_call_depth() {
-    let plan = plan("siblings.contract");
-    assert_eq!(plan.derives.iter().filter(|row| row.unsettled).count(), 1);
+    let source = include_str!("../../../corpus/derive-form/siblings.contract");
+    let folded = contract::compile(source).unwrap();
+    assert!(folded.derives.is_empty());
+    assert_sibling_texts(folded, "1");
+
+    let live = source.replace("derive base = 1", "state n = 1\n  derive base = n + 1");
+    let plan = contract::compile(&live).unwrap();
+    assert_eq!(plan.derives.len(), 1);
+    assert!(plan.derives[0].unsettled);
+    let readers = plan
+        .bindings
+        .iter()
+        .filter(|b| instructions(plan.code(b.expr)).any(|i| i.unwrap().op == Opcode::LoadDerive));
+    assert_eq!(readers.count(), 65);
+    assert_sibling_texts(plan, "2");
+}
+
+fn assert_sibling_texts(plan: exact_plan::Plan, expected: &str) {
     let runner = Runner::boot(
         plan,
         Empty,
@@ -148,8 +165,8 @@ fn equivalent_sibling_derives_render_without_spending_call_depth() {
                 .node_by_key(key)
                 .unwrap()
                 .props
-                .str(exact_kernel_style::PropId::Text),
-            Some("1"),
+                .str(PropId::Text),
+            Some(expected),
             "{id}"
         );
     }
@@ -299,29 +316,31 @@ fn distinct_derive_dependencies_preserve_valid_call_depth() {
 
 #[test]
 fn executable_call_limit_names_the_load_instruction() {
-    let plan = plan("call-limit.contract");
+    // Loading `values` costs one call. Each mapped item loads `next` once.
+    let source = include_str!("../../../corpus/derive-form/call-limit.contract");
+    let at_limit = contract::compile(&source.replace("range(65536)", "range(65535)")).unwrap();
+    let mut engine = from_plan_viewport(at_limit, 1, DEFAULT_VIEWPORT).unwrap();
+    engine.open("/").unwrap();
+
+    let plan = contract::compile(source).unwrap();
+    let text = plan
+        .bindings
+        .iter()
+        .position(|b| b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
+        .unwrap();
     let pc = plan
         .derives
         .iter()
         .filter(|r| r.unsettled)
-        .flat_map(|r| crate::exact_runner::vm::instructions(plan.code(r.body)).map(Result::unwrap))
-        .find(|i| i.op == exact_plan::Opcode::LoadDerive)
+        .flat_map(|r| instructions(plan.code(r.body)).map(Result::unwrap))
+        .find(|i| i.op == Opcode::LoadDerive)
         .unwrap()
         .pc;
     assert!(pc > 0);
-    let runner = Runner::boot(
-        plan,
-        Empty,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
-    let journal = runner
-        .journal()
-        .filter(|line| line.contains(" trapped "))
-        .map(|line| line.split_once(' ').unwrap().1.to_owned())
-        .collect::<Vec<_>>();
-    assert_eq!(journal, [format!("view 1 (site 0): text trapped Trap(CallLimit {{ pc: {pc} }}): past the 65,536 derive calls one evaluation may take; unset")]);
-    eprintln!("call-limit LoadDerive pc: {pc}");
+    let mut engine = from_plan_viewport(plan, 1, DEFAULT_VIEWPORT).unwrap();
+    let refusal = engine.open("/").unwrap_err();
+    assert_eq!(
+        refusal.detail,
+        format!("binding {text}: CallLimit {{ pc: {pc} }}")
+    );
 }

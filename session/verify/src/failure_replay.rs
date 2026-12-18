@@ -3,9 +3,7 @@ use crate::api::{Counterexample, Replayed};
 use crate::{facts, replay, walk};
 use exact_engine_api::{Call, CapabilityInfo, Work};
 use exact_session::api::{Answer, Op, Range};
-use exact_session::test_driver::{self, Failure};
-use exact_session::Carrying;
-use std::path::Path;
+use exact_session::test_driver::{self, Failure, TestApp};
 
 pub struct Candidate {
     pub target: crate::failure_view::Target,
@@ -42,19 +40,17 @@ impl Candidate {
     pub fn reproduce(
         &self,
         replay: facts::Replay<'_>,
-        app: &Path,
-        carrying: Carrying,
+        app: TestApp<'_>,
         ctx: &walk::Context<'_>,
         written: Failure,
     ) -> Result<Replayed, String> {
-        self.reproduce_observed(replay, app, carrying, ctx, written, |_| Ok(()))
+        self.reproduce_observed(replay, app, ctx, written, |_| Ok(()))
     }
 
     pub(crate) fn reproduce_observed(
         &self,
         replay: facts::Replay<'_>,
-        app: &Path,
-        carrying: Carrying,
+        app: TestApp<'_>,
         ctx: &walk::Context<'_>,
         written: Failure,
         read: impl FnOnce(&exact_session::client::Client) -> Result<(), String>,
@@ -84,9 +80,9 @@ impl Candidate {
         let source =
             format!("test \"the failed request is presented\"\n  {}\n", steps.join("\n  "));
         let mode = test_driver::CompileMode::Verification;
-        let tests = test_driver::parse(app, &source, mode)?;
+        let tests = test_driver::parse(app.path, &source, mode)?;
         let [test] = tests.as_slice() else { return Err("expected one failure test".into()) };
-        test_driver::run(app, carrying, test, mode, |client, result| {
+        app.run(test, mode, |client, result| {
             if !result.failures.is_empty() {
                 return Err(format!(
                     "failure injection did not run: {}",
@@ -115,7 +111,7 @@ impl Candidate {
                 return Err("the failure test had a refused turn".into());
             }
             read(client)?;
-            let observed = replay::observe(client, ctx.router)?;
+            let observed = replay::observe(client, ctx)?;
             let checkpoint = client.checkpoint();
             let Answer::Record(record) =
                 client.call(Op::Record(Range::Since(None))).map_err(|refused| refused.message)?

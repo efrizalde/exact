@@ -148,7 +148,7 @@ fn seeded_departing_rows_leave_surviving_siblings_in_place() {
     children.connect_items_changed(move |_, at, removed, added| {
         record.borrow_mut().push((at, removed, added));
     });
-    let order = |widgets| HashMap::from([(fixed.clone(), widgets)]);
+    let order = |widgets| semantics::siblings(&fixed, widgets);
     native::restack(
         order(vec![first.clone(), next.clone(), last.clone()]),
         [&gone],
@@ -698,6 +698,7 @@ fn worker_frames(
         input.send(action).unwrap();
     }
     run(Channels {
+        scale: 1,
         drain_on_close: options.drain_on_close,
         system: Default::default(),
         entry: Default::default(),

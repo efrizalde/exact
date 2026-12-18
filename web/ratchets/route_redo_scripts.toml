@@ -191,10 +191,11 @@
 "member-routed-count-release" = [13190]
 "member-routed-release" = [13033] # The script checks arguments in bytecode order and settles cancelled edits.
 "member-scroller-release" = [12773] # The script checks arguments in bytecode order and settles cancelled edits.
-"member-selector-12-release" = [10723]
+# Shared modules use an authenticated import map and one executable boot.
+"member-selector-12-release" = [170, 365]
 "member-selector-3-release" = [10073]
 "member-selector-array-release" = [10326]
-"member-selector-distinct-16-release" = [11500]
+"member-selector-distinct-16-release" = [160, 365]
 "member-selector-distinct-2-release" = [9980]
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
 "member-shared-equal-release" = [12929]

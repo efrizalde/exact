@@ -22,7 +22,7 @@
 //! pumps it after each wake and after each call into its engine, dispatches the HTTP work it
 //! hands out, runs its sign-in steps and answers the app calls it passes on.
 use crate::fence::{Engine, Fence, Fenced, FencedDirectory};
-use crate::refresh::{Refreshes, Resend};
+use crate::refresh::{RefreshWork, Refreshes, Resend};
 use crate::sign_in::{Attempt, Deferred, Kept, SignInWork, Slot};
 use crate::{account, Committed, DoorWork, SharedStore, Unheld};
 use exact_auth_oauth::AuthSessionController;
@@ -115,6 +115,17 @@ impl DoorCapability {
     }
 }
 
+/// Work ready for the host at one door generation. Send each request through
+/// [`AccountDoor::dispatch`], which checks the login again at handoff.
+#[derive(Default)]
+#[must_use]
+pub struct Outbound {
+    pub sign_in: Vec<SignInWork>,
+    pub refresh: Vec<RefreshWork>,
+    pub requests: Vec<DoorWork>,
+    pub calls: Vec<Call<DoorCapability>>,
+}
+
 /// Where the door is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -196,6 +207,7 @@ where
     /// Bearer requests waiting on a refresh, and the refresh step.
     pub(crate) refresh: Refreshes,
     refused: Option<StartRefused>,
+    writer_wake: std::sync::Weak<Arc<dyn Fn() + Send + Sync>>,
     /// When a start refused for this door's own held lease is tried again, and how often
     /// it was.
     retry: Option<Instant>,
@@ -210,7 +222,7 @@ where
 impl<'a, B: LeasedBackend + 'static> AccountDoor<'a, B> {
     /// Load the committed login, with no network, and open its engine: inside the account's
     /// partition, in the native store directory, when signed in; outside any otherwise.
-    /// `wake` is called whenever a writer has an answer; the host then pumps.
+    /// `wake` asks the host to pump after a writer answers or a call releases more work.
     pub fn open(
         config: DoorConfig,
         backend: &'a SharedStore<B>,
@@ -273,6 +285,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             kept: None,
             refresh: Refreshes::default(),
             refused: None,
+            writer_wake: std::sync::Weak::new(),
             retry: None,
             retries: 0,
             released: None,
@@ -396,6 +409,29 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         }
     }
 
+    /// The refusal keeping the current login outside its partition.
+    pub fn refused_start(&self) -> Option<&StartRefused> {
+        match &self.stage {
+            Stage::Outside(_, under) if under.refused => self.refusal(),
+            _ => None,
+        }
+    }
+
+    /// A prompt belongs to one generation of this door. A timed-out writer
+    /// can still hold the lease until its last callback is dropped.
+    pub fn retry_start(&mut self, generation: u64) {
+        self.follow();
+        if !self.contended
+            && self.generation() == generation
+            && self.writer_wake.strong_count() == 0
+            && self
+                .refused_start()
+                .is_some_and(|why| why.retry() == exact_origin_start::Retry::Later)
+        {
+            self.retry_unlock();
+        }
+    }
+
     /// Ask the store again after a lock, an unavailable store or a refused start; the engine
     /// follows.
     pub fn retry_unlock(&mut self) {
@@ -453,9 +489,35 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         self.advance_refresh();
     }
 
+    /// Pump once and collect every outbound queue. A busy store withholds them
+    /// all until the host retries at [`Self::deadline`].
+    pub fn take_outbound(&mut self) -> Outbound {
+        self.pump();
+        if self.contended {
+            return Outbound::default();
+        }
+        // A writer answer or a newly opened partition can release work after
+        // the pump's last scan. Answer late calls before the host sleeps. If
+        // an answer releases another turn, yield to the host between turns.
+        self.collect_work();
+        if self.answer_calls() && !self.contended {
+            (self.wake)();
+        }
+        Outbound {
+            sign_in: self.drain_sign_in(),
+            refresh: self.drain_refresh(),
+            requests: self.drain_work(),
+            calls: self.drain_calls(),
+        }
+    }
+
     /// The app calls the door does not answer, for the host's carrier.
     pub fn take_calls(&mut self) -> Vec<Call<DoorCapability>> {
         self.pump();
+        self.drain_calls()
+    }
+
+    fn drain_calls(&mut self) -> Vec<Call<DoorCapability>> {
         if self.contended {
             return Vec::new();
         }
@@ -876,7 +938,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
 
     /// Start the account's partition. Its directory refuses every commit once this login's
     /// generation has passed, so the writer's thread fences what was posted before it rose.
-    fn start(&self, snapshot: &AccountSnapshot) -> Result<Starting<Engine>, StartRefused> {
+    fn start(&mut self, snapshot: &AccountSnapshot) -> Result<Starting<Engine>, StartRefused> {
         let account = AccountDirectory::new(&self.config.base, &snapshot.account_key)?;
         let plan = self.decode().map_err(|error| StartRefused {
             name: self.name.clone(),
@@ -892,7 +954,11 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             collection: CollectionLinks::for_admitted_plan(&plan),
             writer,
         };
-        let (opener, wake) = (self.opener.clone(), self.wake.clone());
+        let opener = self.opener.clone();
+        // The door keeps its own wake for future starts. Track just this
+        // writer's copies, including one held past a startup timeout.
+        let wake = Arc::new(self.wake.clone());
+        self.writer_wake = Arc::downgrade(&wake);
         let (directories, fence) = (self.directories.clone(), self.fence());
         exact_origin_start::start_account(
             plan,

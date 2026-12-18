@@ -237,7 +237,11 @@ final class Snapshot {
     childrenCallCount += 1
     return childMap[id] ?? []
   }
-  func firstChild(_ id: UInt32) -> UInt32? { childMap[id]?.first }
+  func childCount(_ id: UInt32) -> Int { childMap[id]?.count ?? 0 }
+  func firstChild(_ id: UInt32, only: Bool = false) -> UInt32? {
+    guard !only || childMap[id]?.count == 1 else { return nil }
+    return childMap[id]?.first
+  }
   func inert(_ id: UInt32) -> Bool {
     var cur = Int64(id)
     while cur >= 0 {
@@ -385,6 +389,7 @@ final class Snapshot {
 }
 
 // Host shims for isolated production Applier/Controls/Borders/Scroll/WorkspaceRules testing.
+let macosHasScroll = true
 let macosHasDialogs = false
 let macosHasTestIdentifiers = false
 let macosHasMaterial = false
@@ -451,7 +456,7 @@ struct MacInlineRuns {
   static let enabled = false
   var joined: String? = nil
   init() {}
-  init(_ h: SessionView, _ s: Snapshot, _ id: UInt32, _ f: inout MacUpdateFonts) {}
+  init(_ h: SessionView, _ s: Snapshot, _ id: UInt32, _ text: String, _ f: inout MacUpdateFonts) {}
 }
 
 enum MacImageResults {
@@ -516,6 +521,7 @@ final class SessionView: NSView {
   var isWindowKey = false
   var buttonBezels = MacButtonBezels()
   var scrollReportsStorage: AnyObject?
+  var deferredWrites = MacDeferredWrites()
   var retiredViews = MacRetiredViews()
   var editorIdle = MacEditorIdle()
   var scrollGeometry = MacScrollGeometry()
@@ -565,7 +571,7 @@ func macTabRanksChanged(_ r: Revision) -> Bool { false }
 func restoreMacCovers(_ h: SessionView, _ s: Snapshot, _ r: Revision, _ i: inout [UInt32]) {}
 func restoreMacScaleVisibility(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
 func refreshShownAuthority(_ s: UnsafeMutableRawPointer, _ snap: Snapshot) {}
-func syncAppDialogs(_ h: SessionView, _ s: Snapshot) {}
+func syncAppDialogs(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
 func collectTestIdentifiers(
   _ s: UnsafeMutableRawPointer, _ c: inout UInt64, _ sl: inout [UInt32: UInt64],
   _ ids: inout [UInt32: String]
@@ -608,6 +614,14 @@ func syncMacTabs(_ h: SessionView, _ s: Snapshot, _ p: [UInt32]) {}
 func syncMacWorkspace(
   _ h: SessionView, _ s: Snapshot, _ w: Bool, _ t: Set<UInt32>, _ rm: [UInt32], _ r: Revision
 ) {}
+struct MacDeferredWrites {
+  func remove(_ view: NSView) {}
+  func resume(_ view: NSView) {}
+}
+struct ScrollPositionWrites {
+  init(_ revision: Revision, _ snapshot: Snapshot) {}
+  func apply(_ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>) {}
+}
 func drainMacWorldCommands(_ h: SessionView) {}
 func snapshotDocumentTitle(_ h: SessionView, _ s: Snapshot) -> String { "" }
 func retireMacNativeView(_ v: NSView) {}
@@ -976,7 +990,8 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
     for id in snap.all {
       guard let view = host.views[id] else { continue }
       let (expectedParent, rawFrame, absOrigin) = host.placement(id, in: snap)
-      let expectedFrame = PixelGrid(scale: host.textScale).snapRect(rawFrame, origin: absOrigin)
+      let expectedFrame = PixelGrid(scale: host.textScale).snapRect(
+        rawFrame, origin: absOrigin, in: expectedParent)
       precondition(view.superview === expectedParent, "\(label): wrong superview for \(id)")
       precondition(view.frame == expectedFrame, "\(label): wrong frame for \(id)")
     }
@@ -1177,6 +1192,47 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(host.keyListeners.order == [1, 21, 11], "fork swap must reorder key listeners")
   precondition(win.firstResponder === focused, "branch swap lost focus")
   verifyPlacementParity("final")
+
+  // Direct rows keep their frames in the document while its bounds move.
+  func moveRows(_ top: Float, whole: Bool = false, height: Float = 44) {
+    try! host.apply(
+      makeRevision(&revNum, whole: whole, roots: [40]) { rev, add in
+        if whole { add(40, .scroll, SceneFlag.scrolls, 0, 0, 320, 200, [201, 202]) }
+        add(201, .pressable, SceneFlag.pressable, 0, top, 120, height, [])
+        add(202, .box, SceneFlag.nativeHover, 0, top + height, 320, 500, [])
+      })
+  }
+  moveRows(106, whole: true)
+  let list = host.views[40] as! SceneScrollView
+  let button = host.views[201]!
+  let row = host.views[202]!
+  let local = button.frame
+  list.contentView.scroll(to: CGPoint(x: 0, y: 40))
+  let screen = button.accessibilityFrame()
+  precondition(!screen.isEmpty)
+  moveRows(98)
+  precondition(button.frame == local && host.lastApplyPlacementCount == 1)
+  precondition(list.contentView.bounds.minY == 40)
+  precondition(list.flippedDoc.frame.height == 642)
+  precondition(button.accessibilityFrame() == screen.offsetBy(dx: 0, dy: 8))
+  precondition(button.convert(button.bounds, to: list).minY == 58)
+  verifyPlacementParity("translated document")
+  moveRows(98, height: 60)
+  precondition(button.frame.height == 60 && row.convert(row.bounds, to: list).minY == 118)
+  moveRows(106, height: 60)
+  precondition(list.flippedDoc.bounds.origin == .zero)
+  precondition(row.convert(row.bounds, to: list).minY == 126)
+
+  // A partial move or two different deltas must leave the document alone.
+  try! host.apply(
+    makeRevision(&revNum, whole: false, roots: [40]) { _, add in
+      add(202, .box, SceneFlag.nativeHover, 0, 170, 320, 500, [])
+    })
+  precondition(button.convert(button.bounds, to: list).minY == 66)
+  moveRows(98, height: 60)
+  precondition(list.flippedDoc.bounds.origin == .zero)
+  precondition(button.convert(button.bounds, to: list).minY == 58)
+  precondition(row.convert(row.bounds, to: list).minY == 118)
 }
 
 MainActor.assumeIsolated {

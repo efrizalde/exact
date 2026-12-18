@@ -1,0 +1,28 @@
+component App:
+  state page = 0
+  state result = "Idle"
+  action moved(x: number, y: number):
+    page = round(x / 360)
+  action remove(id: string):
+    result = id
+  view:
+    column width=360:
+      text `Page ${page}`
+      text result
+      scroll width=360 height=520 scroll-snap-type="x mandatory" overflow-x="scroll" overflow-y="hidden" scroll=moved:
+        row height=520:
+          for i in range(2) key=i:
+            column width=360 height=520 flex-shrink=0 scroll-snap-align="start":
+              text `Day ${i}` width=360 height=44
+              list listStyle="inset-grouped" width=360 height=450:
+                section:
+                  for item in ["Oat bowl", "Eggs"] key=item:
+                    DiaryRow(item=`${item} ${i}`, onDelete=remove(item))
+
+component DiaryRow:
+  props:
+    item: string
+    onDelete: action
+  view:
+    row delete=onDelete disabled=false testId=item height=68 justify-content="center":
+      text item

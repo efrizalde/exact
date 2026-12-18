@@ -1,30 +1,40 @@
-exact_core_plan::Links {
-    body: |wire| match wire {
-        [0, 0, 0, 0, 0, 0, 0, 8, 64, 40] => Ok((&[
+{
+    const PAGED_CODE: bool = false;
+    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {
+        match wire {
+        [0, 0, 0, 0, 0, 0, 0, 8, 64, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::number, pc: 0, operand: 4613937818241073152 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 9, operand: 0 },
-]).to_vec()),
-        [6, 0, 0, 0, 0, 33, 4, 34, 1, 0, 0, 0, 40] => Ok((&[
+]),
+        [6, 0, 0, 0, 0, 33, 4, 34, 1, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::load_slot, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::calls::to_string, pc: 5, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::store_slot, pc: 7, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 12, operand: 0 },
-]).to_vec()),
-        [6, 0, 0, 0, 0, 33, 4, 40] => Ok((&[
+]),
+        [6, 0, 0, 0, 0, 33, 4, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::load_slot, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::calls::to_string, pc: 5, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 7, operand: 0 },
-]).to_vec()),
-        [6, 1, 0, 0, 0, 40] => Ok((&[
+]),
+        [6, 1, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::load_slot, pc: 0, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
-    },
+]),
+        _ => None,
+        }
+    }
+    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }
+exact_core_plan::Links {
+    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {
+        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }
+        Err("unlinked Contract body; regenerate the evaluator links".into())
+    } },
     opcodes: |_| true,
     product: Some(&exact_core_plan::Product { flex: false, grid: false, buttons: false, bound_edges: &[] }),
     clipboard: None,
     property_mask: 0,
+    decoder: exact_core_plan::Decoder::new(0, PAGED_CODE),
     style_column: None,
     run: Some(exact_core_eval::run),
     layout: Some(exact_core_layout::driver_block_without_inline),
@@ -37,4 +47,5 @@ exact_core_plan::Links {
     theme: None,
     columns: None,
     native: None,
+}
 }

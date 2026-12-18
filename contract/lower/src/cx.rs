@@ -38,6 +38,8 @@ pub struct LowerOptions {
     pub offered_design_scan: Option<DesignScan>,
     /// Collect SVG lookups for a live preview, including unsuccessful reads.
     pub observe_icon_paths: bool,
+    /// Capture the per-component framing admission census (`LLP 1191` S4a, `LLP 1243.002` D4).
+    pub capture_framing_census: bool,
 }
 
 /// Lowering outputs requested by design tools and live previews.
@@ -55,6 +57,8 @@ pub struct LowerCapture {
     pub left: Left,
     /// Reusable design scan for subsequent checks of the same expansion.
     pub design_scan: Option<DesignScan>,
+    /// Opt-in framing admission census when requested via [`LowerOptions::capture_framing_census`].
+    pub framing_census: Option<crate::FramingCensus>,
 }
 
 /// Per-compilation design/theme/icon/view state threaded explicitly through lowering and checks.
@@ -108,6 +112,10 @@ pub(crate) struct LowerCx {
     pub rows: Vec<Row>,
     /// Token uses left to the build by `rows`.
     pub left: Left,
+    /// Whether to retain the opt-in framing admission census on [`LowerCapture`].
+    pub capture_framing_census: bool,
+    /// Collected opt-in framing admission census, populated only when requested.
+    pub framing_census: Option<crate::FramingCensus>,
 }
 
 impl LowerCx {
@@ -119,6 +127,7 @@ impl LowerCx {
             stop: options.stop,
             keep_design_scan: options.keep_design_scan,
             design_scan: options.offered_design_scan,
+            capture_framing_census: options.capture_framing_census,
             ..Self::default()
         }
     }
@@ -150,6 +159,7 @@ impl LowerCx {
             rows: std::mem::take(&mut self.rows),
             left: std::mem::take(&mut self.left),
             design_scan: self.design_scan.take(),
+            framing_census: self.framing_census.take(),
         }
     }
 }

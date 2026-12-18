@@ -1,49 +1,51 @@
-exact_core_plan::Links {
-    body: |wire| match wire {
-        [2, 19, 0, 0, 0, 40] => Ok((&[
+{
+    const PAGED_CODE: bool = false;
+    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {
+        match wire {
+        [2, 19, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 0, operand: 19 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [2, 23, 0, 0, 0, 40] => Ok((&[
+]),
+        [2, 23, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 0, operand: 23 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [2, 24, 0, 0, 0, 40] => Ok((&[
+]),
+        [2, 24, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 0, operand: 24 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [2, 26, 0, 0, 0, 40] => Ok((&[
+]),
+        [2, 26, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 0, operand: 26 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [2, 28, 0, 0, 0, 40] => Ok((&[
+]),
+        [2, 28, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 0, operand: 28 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [4, 40] => Ok((&[
+]),
+        [4, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::unit, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 1, operand: 0 },
-]).to_vec()),
-        [6, 0, 0, 0, 0, 2, 20, 0, 0, 0, 33, 12, 34, 0, 0, 0, 0, 40] => Ok((&[
+]),
+        [6, 0, 0, 0, 0, 2, 20, 0, 0, 0, 33, 12, 34, 0, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::load_slot, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 5, operand: 20 },
     exact_core_eval::Step { run: exact_core_eval::calls::select, pc: 10, operand: 2 },
     exact_core_eval::Step { run: exact_core_eval::op::store_slot, pc: 12, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 17, operand: 0 },
-]).to_vec()),
-        [6, 0, 0, 0, 0, 12, 1, 0, 40] => Ok((&[
+]),
+        [6, 0, 0, 0, 0, 12, 1, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::load_slot, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::field, pc: 5, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 8, operand: 0 },
-]).to_vec()),
-        [6, 0, 0, 0, 0, 33, 16, 12, 0, 0, 33, 4, 40] => Ok((&[
+]),
+        [6, 0, 0, 0, 0, 33, 16, 12, 0, 0, 33, 4, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::load_slot, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::calls::top, pc: 5, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::field, pc: 7, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::calls::to_string, pc: 10, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 12, operand: 0 },
-]).to_vec()),
-        [10, 0, 0, 12, 0, 0, 6, 0, 0, 0, 0, 33, 16, 12, 0, 0, 21, 30, 32, 0, 0, 0, 2, 25, 0, 0, 0, 29, 37, 0, 0, 0, 2, 27, 0, 0, 0, 40] => Ok((&[
+]),
+        [10, 0, 0, 12, 0, 0, 6, 0, 0, 0, 0, 33, 16, 12, 0, 0, 21, 30, 32, 0, 0, 0, 2, 25, 0, 0, 0, 29, 37, 0, 0, 0, 2, 27, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::item, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::field, pc: 3, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::load_slot, pc: 6, operand: 0 },
@@ -55,36 +57,44 @@ exact_core_plan::Links {
     exact_core_eval::Step { run: exact_core_eval::op::jump, pc: 27, operand: 10 },
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 32, operand: 27 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 37, operand: 0 },
-]).to_vec()),
-        [10, 0, 0, 12, 0, 0, 33, 4, 40] => Ok((&[
+]),
+        [10, 0, 0, 12, 0, 0, 33, 4, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::item, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::field, pc: 3, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::calls::to_string, pc: 6, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 8, operand: 0 },
-]).to_vec()),
-        [10, 0, 0, 12, 0, 0, 40] => Ok((&[
+]),
+        [10, 0, 0, 12, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::item, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::field, pc: 3, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 6, operand: 0 },
-]).to_vec()),
-        [10, 0, 0, 12, 1, 0, 40] => Ok((&[
+]),
+        [10, 0, 0, 12, 1, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::item, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::field, pc: 3, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 6, operand: 0 },
-]).to_vec()),
-        _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
-    },
+]),
+        _ => None,
+        }
+    }
+    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }
+exact_core_plan::Links {
+    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {
+        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }
+        Err("unlinked Contract body; regenerate the evaluator links".into())
+    } },
     opcodes: |_| true,
     product: Some(&exact_core_plan::Product { flex: true, grid: false, buttons: false, bound_edges: &[] }),
     clipboard: None,
     property_mask: 57472,
+    decoder: exact_core_plan::Decoder::new(57472, PAGED_CODE),
     style_column: None,
     run: Some(exact_core_eval::run),
     layout: Some(exact_core_layout::driver_flex_without_inline),
-    routes: Some(exact_core_plan::ROUTES),
+    routes: Some(exact_core_plan::RouteLinks::selected::<false>()),
     regions: Some(exact_core_plan::keyed_regions_with::<32768>()),
     clips: None,
-    styles: Some(&exact_core_plan::StyleUnit { block: None, display_scope: Some(exact_core_plan::display_in_scope::<false>), borders: None, named: None, parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {
+    styles: Some(&exact_core_plan::StyleUnit { block: None, display_scope: Some(exact_core_plan::display_in_scope::<false>), borders: None, line_height: None, named: None, parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {
         31 if b.written == true && v.as_str() == Some("flex") => Some(Set(Display(exact_core::style_ir::Display::Flex))),
         31 if b.written == true && v.as_str() == Some("none") => Some(Set(Display(exact_core::style_ir::Display::None))),
         66 if b.written == true && v.as_str() == Some("italic") => Some(Set(Keyword(1))),
@@ -94,4 +104,5 @@ exact_core_plan::Links {
     theme: None,
     columns: None,
     native: None,
+}
 }

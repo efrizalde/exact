@@ -60,11 +60,9 @@ pub(crate) fn no_resources(plan: &Plan, development: bool) -> bool {
         && plan.resources.is_empty()
 }
 
-/// True when a release routed plan has zero delivery obligations (no fetches, resources,
-/// mutations, timers, commands, drawings, platforms, or window mode) and can reuse the
-/// canonical `DELIVERY_MARKERS` local template directly.
+/// The development route inspector can use the local turn's empty request log.
 pub(crate) fn no_delivery_routed(plan: &Plan, development: bool, cold: bool) -> bool {
-    !development
+    (!development || crate::routes::enabled(plan))
         && !cold
         && plan.fetches.is_empty()
         && plan.resources.is_empty()
@@ -234,7 +232,7 @@ pub(crate) fn prune_dead_mutation_runtime(
         }
     }
 
-    // 3. Drop legacy `scalar`/`array`/`field` helpers when `$scalar`/`$array`/`$record` are used instead.
+    // 3. Drop unused scalar and array decoders.
     if !runtime.contains("scalar(") || runtime.matches("scalar(").count() == 1 {
         runtime = runtime.replace(
             "function scalar(value,type){if(typeof value!==type||(type==='number'&&!Number.isFinite(value)))throw Error('expected '+type+', got '+(value===null?'null':typeof value));return value;}",
@@ -247,13 +245,6 @@ pub(crate) fn prune_dead_mutation_runtime(
             "",
         );
     }
-    if !runtime.contains("field(") || runtime.matches("field(").count() == 1 {
-        runtime = runtime.replace(
-            "function field(value,name,decode){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));if(!Object.hasOwn(value,name))throw Error('field `'+name+'` is missing');try{return decode(value[name]);}catch(error){throw Error('field `'+name+'`: '+error.message);}}",
-            "",
-        );
-    }
-
     runtime
 }
 
@@ -432,7 +423,13 @@ pub(crate) fn is_unconditional_static_keep(
     development: bool,
     region_template: bool,
 ) -> bool {
-    if !plan.facts.tx_split || development || region_template || !plan.resources.is_empty() {
+    // Windowed lists hydrate through the ordinary patcher, which needs full rows.
+    if !plan.facts.tx_split
+        || development
+        || region_template
+        || !plan.resources.is_empty()
+        || crate::list_window::enabled(plan)
+    {
         return false;
     }
     let node = plan.node(exact_plan::NodesId(id as u32));
@@ -716,6 +713,8 @@ pub(crate) fn defer_nav_eligible(
         && plan.route_guards.is_empty()
         && plan.redirects.is_empty()
         && plan.query_params.is_empty()
+        // A measured band retries restoration before the first navigation.
+        && !matches!(crate::list_window::kept_ports(plan, true), Some((true, _)))
         && !needs_boot_url_parse(plan)
         && !crate::routes::codec::CodecSpec::from_plan(plan).has_typed_params()
         && !plan.routes.iter().any(|r| {

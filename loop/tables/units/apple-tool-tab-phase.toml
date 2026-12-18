@@ -1,4 +1,4 @@
-check = "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact live_and_cold_tab_urls_match_the_hostless_engine tab_selection_touches_only_the_departed_and_entered_tabs auto_chrome_matches_at_each_tab_root"
+check = "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact live_and_cold_tab_urls_match_the_hostless_engine tab_selection_touches_only_the_departed_and_entered_tabs auto_chrome_matches_at_each_tab_root viewport_work::system_bars_follow_the_visible_route_and_presentation viewport_work::duo_scroll_policies_follow_the_controller_guide"
 
 exclusive = ["simulator"]
 
@@ -10,7 +10,7 @@ platform = "macos"
 
 package = "exact-apple-tool"
 
-paths = ["apple", "scene", "engine", "apps/apple-navigation", "apps/apple-tabs"]
+paths = ["apple", "scene", "engine", "apps/apple-navigation", "apps/apple-tabs", "apps/duo-lab", "apps/hello"]
 
 requires = ["xcrun --find simctl"]
 

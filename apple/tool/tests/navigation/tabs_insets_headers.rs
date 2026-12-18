@@ -69,6 +69,50 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
             "missed lone native root scroll",
         ));
 
+        for (name, anchor, replacement, expected) in [
+            (
+                "lose-top",
+                "if adjusted != top",
+                "if false",
+                "nomination lost the top edge",
+            ),
+            (
+                "reset-reader",
+                "let top = reader.map { -$0.adjustedContentInset.top }",
+                "let top = reader?.contentOffset.y",
+                "nomination moved an interior reader",
+            ),
+            (
+                "overwrite-controller",
+                "reader.contentOffset.y == top",
+                "true",
+                "nomination overwrote a controller scroll",
+            ),
+            (
+                "follow-new-end",
+                "|| (fitted &&",
+                "|| (false && fitted &&",
+                "nomination pinned a previously fitting document",
+            ),
+            (
+                "interrupt-gesture",
+                "!reader.isTracking,",
+                "true,",
+                "nomination interrupted tracking",
+            ),
+        ] {
+            assert_eq!(
+                chrome_src.matches(anchor).count(),
+                1,
+                "missing {name} anchor"
+            );
+            fs::write(&seed_files[4], chrome_src.replace(anchor, replacement))
+                .map_err(|e| e.to_string())?;
+            let mutant = tmp.path().join(name);
+            compile_sim_swift(&sdk, &seed_refs, &[], &mutant)?;
+            out.push((name, mutant, expected));
+        }
+
         let host_path = r.join("apple/native-views/NativeViewHost.swift");
         let host_src = fs::read_to_string(&host_path).map_err(|e| e.to_string())?;
         let old = "view is SceneNativeViewContainer || view is UIScrollView";
@@ -131,7 +175,7 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         r.join("apple/swift/ModalPresent.swift"),
         r.join("apple/tool/tests/navigation/PrePushAndInsetProbe.swift"),
     ];
-    let defines = ["NAV_CHROME", "BACK_GUARDS", "NATIVE_HINTS"];
+    let defines = ["NAV_CHROME", "BACK_GUARDS", "NATIVE_HINTS", "VIEWPORT"];
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bin = tmp.path().join("pre_push_probe");
     let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
@@ -161,6 +205,18 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "(controller.navigationController ?? navigation[entry.outlet])",
             "navigation[entry.outlet]",
             "inactive tab root must not gain routeBackAction",
+        ),
+        (
+            "mixed-window",
+            "frame.size == rotatingFrom,",
+            "false,",
+            "rotation combined two different window sizes",
+        ),
+        (
+            "stretch-outlet",
+            "frame.size == rotatingFrom,",
+            "true,",
+            "rotation expanded a partial outlet",
         ),
         (
             "skip-containers-only",

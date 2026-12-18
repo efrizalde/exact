@@ -55,6 +55,15 @@ pub struct LeafMetrics {
 /// A read of immutable, already acquired host data. A changed source is installed
 /// through a tree write. A constrained answer must echo each known content size.
 pub trait MeasureLeaf {
+    /// The sole inline offer, natural block size and unclamped baseline if
+    /// these determine every retained answer. Recheck at the given width.
+    fn text_offer(&self, _: Option<U>) -> Result<Option<[U; 3]>, LeafFailure> {
+        Ok(None)
+    }
+    /// The last measured first line from the content top, before the box clamps its baseline.
+    fn first_line(&self) -> i32 {
+        0
+    }
     /// At a fixed inline size the source has no ratio and both block contributions equal its natural height.
     /// Supplying the returned block size again preserves the size and baseline.
     fn natural_block_is_final(&self) -> bool {
@@ -68,10 +77,7 @@ impl LeafMetrics {
         Self {
             size,
             has_natural_size: true,
-            contributions: size.map(|v| MinMaxSizes {
-                min_content: v,
-                max_content: v,
-            }),
+            contributions: size.map(MinMaxSizes::fixed),
             ratio: None,
             baseline: None,
         }
@@ -134,10 +140,7 @@ impl MeasureLeaf for LeafMetrics {
                     answer.size[1 - axis] =
                         transfer_natural(ratio, ratio_components(ratio, self.size), axis, v)
                             .map_err(|_| LeafFailure::InvalidReply)?;
-                    answer.contributions[1 - axis] = MinMaxSizes {
-                        min_content: answer.size[1 - axis],
-                        max_content: answer.size[1 - axis],
-                    };
+                    answer.contributions[1 - axis] = MinMaxSizes::fixed(answer.size[1 - axis]);
                 }
             }
         }
@@ -158,6 +161,7 @@ pub(crate) trait LeafTable {
     fn get(&self, node: NodeKey) -> Option<Option<&Source>>;
     fn set(&mut self, node: NodeKey, entry: Option<Option<Source>>);
     fn save(&mut self, node: NodeKey) -> bool;
+    fn saved(&self, i: usize) -> &Source;
     fn restore(&mut self, node: NodeKey, was_present: bool);
     fn clear_saved(&mut self, keep: usize);
     fn retire_saved(&mut self) -> bool;
@@ -176,13 +180,12 @@ impl LeafTable for MeasuredLeaves {
     }
     fn set(&mut self, node: NodeKey, entry: Option<Option<Source>>) {
         match entry {
-            Some(entry) => {
-                self.entries.insert(node, entry);
-            }
-            None => {
-                self.entries.remove(&node);
-            }
-        }
+            Some(entry) => self.entries.insert(node, entry),
+            None => self.entries.remove(&node),
+        };
+    }
+    fn saved(&self, i: usize) -> &Source {
+        self.saved[i].as_ref().unwrap()
     }
     fn save(&mut self, node: NodeKey) -> bool {
         let Some(entry) = self.entries.get(&node) else {
@@ -243,32 +246,8 @@ impl SimpleTree {
         if measured_at != self.epoch(node) {
             return Err(LeafSuperseded);
         }
-        let reads_d = |present: bool| SubtreeDeps {
-            available_block: u32::from(present),
-            ..Default::default()
-        };
-        let reads_h = |present: bool, final_block: Option<bool>| SubtreeHints {
-            unproven_natural_height: u32::from(present && final_block != Some(true)),
-            ..Default::default()
-        };
-        let present = source.is_some();
         let old_final = current.and_then(|c| c.as_ref().map(|s| s.natural_block_is_final()));
-        let new_final = source.as_ref().map(|s| s.natural_block_is_final());
-        self.leaves
-            .get_or_insert_with(|| Box::<MeasuredLeaves>::default())
-            .set(node, source.map(Some));
-        self.set_node_has_leaf(node, present);
-        self.refresh_node_flags(node, None);
-        if was != present || old_final != new_final {
-            self.bump_natural_gen();
-        }
-        self.adjust(
-            Some(node),
-            reads_d(was),
-            reads_d(present),
-            reads_h(was, old_final),
-            reads_h(present, new_final),
-        );
+        self.install_leaf(node, source, was, old_final);
         self.touch(node);
         Ok(())
     }
@@ -283,23 +262,34 @@ impl SimpleTree {
         if same_source(current, source.as_ref()) {
             return true;
         }
-        let present = source.is_some();
         let old_final = current.and_then(|c| c.as_ref().map(|s| s.natural_block_is_final()));
+        let local = self.install_leaf(node, source, was, old_final);
+        self.touch_local(node);
+        local
+    }
+
+    fn install_leaf(
+        &mut self,
+        node: NodeKey,
+        source: Option<Source>,
+        was: bool,
+        old_final: Option<bool>,
+    ) -> bool {
+        let present = source.is_some();
         let new_final = source.as_ref().map(|s| s.natural_block_is_final());
         let was_unfinal = was && old_final != Some(true);
         let now_unfinal = present && new_final != Some(true);
         self.leaves
             .get_or_insert_with(|| Box::<MeasuredLeaves>::default())
             .set(node, source.map(Some));
-        self.set_node_has_leaf(node, present);
-        self.refresh_node_flags(node, None);
+        if was != present {
+            self.set_node_has_leaf(node, present);
+            self.refresh_node_flags(node, None);
+        }
         if was != present || old_final != new_final {
             self.bump_natural_gen();
         }
-        if was == present && was_unfinal == now_unfinal {
-            self.touch_local(node);
-            true
-        } else {
+        if was != present || was_unfinal != now_unfinal {
             let reads_d = |on: bool| SubtreeDeps {
                 available_block: u32::from(on),
                 ..Default::default()
@@ -315,9 +305,8 @@ impl SimpleTree {
                 reads_h(was_unfinal),
                 reads_h(now_unfinal),
             );
-            self.touch_local(node);
-            was == present
         }
+        was == present
     }
 
     /// The source posted for `node`'s current inputs, if any.
@@ -372,21 +361,9 @@ pub(crate) fn apply_block_offer(
     Ok(())
 }
 
-fn intrinsic_space(i: &IntrinsicInput) -> ConstraintSpace {
-    ConstraintSpace {
-        writing: i.writing,
-        env: i.env,
-        percent_basis: i.percent_basis,
-        fixed: [None, i.definite_block.map(|v| (v, Definite(true)))],
-        ignore_own_size: [i.ignore_preferred_inline_size, false],
-        ignore_own_bounds: [i.ignore_inline_bounds, false],
-        ..Default::default()
-    }
-}
-
 pub(crate) fn frame(kind: &QuestionKind, source: Option<Source>) -> Box<dyn SolverFrame> {
     let space = match kind {
-        QuestionKind::Intrinsic(i) => intrinsic_space(i),
+        QuestionKind::Intrinsic(i) => i.constraint_space(),
         QuestionKind::Measure(s) | QuestionKind::Layout(s) => *s,
     };
     Box::new(LeafFrame {
@@ -406,7 +383,7 @@ pub(crate) fn answer_inline(
 ) -> Result<FrameAnswer, LayoutRefusal> {
     match kind {
         QuestionKind::Intrinsic(i) => {
-            let space = intrinsic_space(i);
+            let space = i.constraint_space();
             answer(source, &space, true, ctx, epoch, Some(memos), budget)
         }
         QuestionKind::Measure(space) | QuestionKind::Layout(space) => {
@@ -449,10 +426,7 @@ fn lookup_memo(
                     min_content: U::from_raw(memo.min_w),
                     max_content: max_w,
                 };
-                out.contributions[1] = MinMaxSizes {
-                    min_content: nat_h,
-                    max_content: nat_h,
-                };
+                out.contributions[1] = MinMaxSizes::fixed(nat_h);
                 return Some(out);
             }
         }
@@ -464,10 +438,7 @@ fn lookup_memo(
                 let h = known[1].unwrap_or(nat_h);
                 let mut out = LeafMetrics::fixed([w, h]);
                 out.baseline = memo_baseline(memo.last_baseline, h);
-                out.contributions[1] = MinMaxSizes {
-                    min_content: nat_h,
-                    max_content: nat_h,
-                };
+                out.contributions[1] = MinMaxSizes::fixed(nat_h);
                 return Some(out);
             }
             if memo.min_w != NO_LEAF_UNIT
@@ -478,10 +449,7 @@ fn lookup_memo(
                 let h = known[1].unwrap_or(nat_h);
                 let mut out = LeafMetrics::fixed([w, h]);
                 out.baseline = memo_baseline(memo.nat_baseline, h);
-                out.contributions[1] = MinMaxSizes {
-                    min_content: nat_h,
-                    max_content: nat_h,
-                };
+                out.contributions[1] = MinMaxSizes::fixed(nat_h);
                 return Some(out);
             }
             if allow_definite_reuse && memo.min_w != NO_LEAF_UNIT {
@@ -559,42 +527,16 @@ pub fn measure_leaf_cached(
     known: [Option<U>; 2],
     leaf_memos: &mut crate::pages::Pages<crate::fragment::LeafMemo>,
 ) -> Option<(U, U, U, Option<U>)> {
-    use crate::fragment::NO_LEAF_UNIT;
     let epoch = tree.epoch(node);
     if let Some(memo) = leaf_memos.get(&node) {
         if memo.epoch == epoch && memo.env == env {
-            match known[0] {
-                None => {
-                    if memo.min_w != NO_LEAF_UNIT
-                        && baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
-                    {
-                        let bl = (memo.nat_baseline != NO_LEAF_UNIT)
-                            .then(|| U::from_raw(memo.nat_baseline));
-                        return Some((
-                            U::from_raw(memo.min_w),
-                            U::from_raw(memo.max_w),
-                            U::from_raw(memo.nat_h),
-                            bl,
-                        ));
-                    }
-                }
-                Some(w) => {
-                    if memo.last_w == w.raw()
-                        && baseline_safe(memo.last_baseline, memo.last_block_cap, known[1])
-                    {
-                        let bl = (memo.last_baseline != NO_LEAF_UNIT)
-                            .then(|| U::from_raw(memo.last_baseline));
-                        return Some((w, w, U::from_raw(memo.last_h), bl));
-                    }
-                    if memo.min_w != NO_LEAF_UNIT
-                        && w.raw() >= memo.max_w
-                        && baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
-                    {
-                        let bl = (memo.nat_baseline != NO_LEAF_UNIT)
-                            .then(|| U::from_raw(memo.nat_baseline));
-                        return Some((w, w, U::from_raw(memo.nat_h), bl));
-                    }
-                }
+            if let Some(hit) = lookup_memo(memo, known, false) {
+                return Some((
+                    hit.contributions[0].min_content,
+                    hit.contributions[0].max_content,
+                    hit.contributions[1].max_content,
+                    hit.baseline,
+                ));
             }
         }
     }
@@ -611,32 +553,120 @@ pub fn measure_leaf_cached(
     if entry.epoch != epoch || entry.env != env {
         *entry = crate::fragment::LeafMemo::empty(epoch, env);
     }
-    let bl_raw = m.baseline.map_or(NO_LEAF_UNIT, |u| u.raw());
-    let cap_raw = known[1].map_or(NO_LEAF_UNIT, |u| u.raw());
-    match known[0] {
-        None => {
-            if entry.min_w == NO_LEAF_UNIT || cap_raw == NO_LEAF_UNIT {
-                entry.min_w = m.contributions[0].min_content.raw();
-                entry.max_w = m.contributions[0].max_content.raw();
-                entry.nat_h = m.contributions[1].max_content.raw();
-                entry.nat_baseline = bl_raw;
-                entry.nat_block_cap = cap_raw;
+    record_memo(entry, known, &m);
+    Some((
+        known[0].unwrap_or(m.contributions[0].min_content),
+        known[0].unwrap_or(m.contributions[0].max_content),
+        m.contributions[1].max_content,
+        m.baseline,
+    ))
+}
+
+struct LeafConstraints {
+    min: [U; 2],
+    max: [U; 2],
+    known: [Option<U>; 2],
+}
+
+impl LeafConstraints {
+    fn new(
+        style: &BoxStyle,
+        space: &ConstraintSpace,
+        edges: [U; 2],
+        calc: &CalcTable,
+        intrinsic_query: bool,
+    ) -> Result<Self, UnitDiagnostic> {
+        let resolve_axis = |values: [LengthValue; 2]| -> Result<_, UnitDiagnostic> {
+            let mut out = [None; 2];
+            for a in 0..2 {
+                if values[a].is_stretch() {
+                    out[a] = space
+                        .border_size(style, a, values[a], edges[a], calc)?
+                        .map(|v| v - edges[a]);
+                } else if values[a] != LengthValue::Auto {
+                    let inset = match style.box_sizing {
+                        BoxSizing::ContentBox => style.gutter_extent(a),
+                        BoxSizing::BorderBox => edges[a],
+                    };
+                    out[a] = resolve_length(values[a], space.percent_basis[a], calc)?
+                        .map(|v| (v - inset).max(ZERO));
+                }
             }
-            Some((
-                m.contributions[0].min_content,
-                m.contributions[0].max_content,
-                m.contributions[1].max_content,
-                m.baseline,
-            ))
+            Ok(out)
+        };
+        let specified = if style.size == [LengthValue::Auto; 2] {
+            [None; 2]
+        } else {
+            resolve_axis(style.size)?
+        };
+        let mut min = if (style.min_size[0] == LengthValue::Auto || style.min_size[0].is_zero_px())
+            && (style.min_size[1] == LengthValue::Auto || style.min_size[1].is_zero_px())
+        {
+            [ZERO; 2]
+        } else {
+            resolve_axis(style.min_size)?.map(Option::unwrap_or_default)
+        };
+        if intrinsic_query && style.leaf_sizing.is_replaced() && space.percent_basis[0].is_none() {
+            if let Some(v) = resolve_length(style.min_size[0], Some(ZERO), calc)? {
+                min[0] = match style.box_sizing {
+                    BoxSizing::ContentBox => v.max(ZERO),
+                    BoxSizing::BorderBox => (v - edges[0]).max(ZERO),
+                };
+            }
         }
-        Some(w) => {
-            entry.last_w = w.raw();
-            entry.last_h = m.contributions[1].max_content.raw();
-            entry.last_baseline = bl_raw;
-            entry.last_block_cap = cap_raw;
-            Some((w, w, m.contributions[1].max_content, m.baseline))
+        let mut max = if style.max_size == [LengthValue::Auto; 2] {
+            [U::MAX; 2]
+        } else {
+            resolve_axis(style.max_size)?.map(|v| v.unwrap_or(U::MAX))
+        };
+        for a in 0..2 {
+            if space.ignore_own_bounds[a] {
+                min[a] = ZERO;
+                max[a] = U::MAX;
+            }
         }
+        let clamp = |a: usize, v: U| v.min(max[a]).max(min[a]);
+        let known = [0, 1].map(|a| {
+            space.fixed[a]
+                .map(|(v, _)| clamp(a, (v - edges[a]).max(ZERO)))
+                .or_else(|| {
+                    specified[a]
+                        .filter(|_| !space.ignore_own_size[a])
+                        .map(|v| clamp(a, v))
+                })
+        });
+        Ok(Self { min, max, known })
     }
+}
+
+/// Measure a horizontal, non-replaced leaf whose natural block size is final.
+/// The returned size includes the edges. The baseline is relative to the content.
+pub fn measure_simple_leaf(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    src: &dyn MeasureLeaf,
+    space: &ConstraintSpace,
+    edges: [U; 2],
+    memos: &mut Pages<LeafMemo>,
+) -> Option<([U; 2], Option<U>, HeightProof)> {
+    let LeafConstraints { min, max, known } =
+        LeafConstraints::new(tree.style(node), space, edges, tree.calc_table(), false).ok()?;
+    let mut measure = |sizes| measure_leaf_cached(tree, node, src, space.env, sizes, memos);
+    let (_, natural_width, mut natural_height, mut baseline) = measure(known)?;
+    let width = natural_width.min(max[0]).max(min[0]);
+    if width != natural_width {
+        (_, _, natural_height, baseline) = measure([Some(width), known[1]])?;
+    }
+    let height = known[1].unwrap_or_else(|| natural_height.min(max[1]).max(min[1]));
+    if known[1].is_none() && height != natural_height {
+        baseline = measure([Some(width), Some(height)])?.3;
+    }
+    let proof = if known[1].is_some() && space.fixed[1].is_none_or(|(_, d)| d.0) {
+        HeightProof::Definite
+    } else {
+        HeightProof::Measured
+    };
+    Some(([width + edges[0], height + edges[1]], baseline, proof))
 }
 
 #[inline(never)]
@@ -739,91 +769,16 @@ fn answer(
         check_unsupported_measurement(ctx, style.writing)?;
     }
     let calc = ctx.tree.calc_table();
-    let [top, right, bottom, left] =
-        resolve_nonneg_edges(&style.padding, space.percent_basis[0], calc)?;
-    let border = style.padding_edge_inset();
-    let vertical = style.writing.mode.is_vertical();
-    let edges = if vertical {
-        [
-            top + bottom + border.top + border.bottom,
-            left + right + border.left + border.right,
-        ]
-    } else {
-        [
-            left + right + border.left + border.right,
-            top + bottom + border.top + border.bottom,
-        ]
-    };
-    let resolve_axis =
-        |values: [LengthValue; 2], default_val: U| -> Result<[Option<U>; 2], UnitDiagnostic> {
-            let mut out = [None; 2];
-            for a in 0..2 {
-                if values[a].is_stretch() {
-                    if let Some(border_sz) = resolve_stretch(
-                        style,
-                        a,
-                        space.percent_basis[a],
-                        space.percent_basis[0],
-                        edges[a],
-                        calc,
-                    )? {
-                        out[a] = Some((border_sz - edges[a]).max(ZERO));
-                    }
-                } else if values[a] != LengthValue::Auto {
-                    if let Some(v) = resolve_length(values[a], space.percent_basis[a], calc)? {
-                        out[a] = Some(match style.box_sizing {
-                            BoxSizing::ContentBox => (v - style.gutter_extent(a)).max(ZERO),
-                            BoxSizing::BorderBox => (v - edges[a]).max(ZERO),
-                        });
-                    }
-                }
-            }
-            let _ = default_val;
-            Ok(out)
-        };
-    let specified = if style.size == [LengthValue::Auto; 2] {
-        [None; 2]
-    } else {
-        resolve_axis(style.size, ZERO)?
-    };
-    let mut min = if (style.min_size[0] == LengthValue::Auto || style.min_size[0].is_zero_px())
-        && (style.min_size[1] == LengthValue::Auto || style.min_size[1].is_zero_px())
-    {
-        [ZERO; 2]
-    } else {
-        resolve_axis(style.min_size, ZERO)?.map(Option::unwrap_or_default)
-    };
-    if intrinsic_query && style.leaf_sizing.is_replaced() && space.percent_basis[0].is_none() {
-        if let Some(v) = resolve_length(style.min_size[0], Some(ZERO), calc)? {
-            min[0] = match style.box_sizing {
-                BoxSizing::ContentBox => v.max(ZERO),
-                BoxSizing::BorderBox => (v - edges[0]).max(ZERO),
-            };
-        }
-    }
-    let mut max = if style.max_size == [LengthValue::Auto; 2] {
-        [U::MAX; 2]
-    } else {
-        resolve_axis(style.max_size, U::MAX)?.map(|v| v.unwrap_or(U::MAX))
-    };
-    for a in 0..2 {
-        if space.ignore_own_bounds[a] {
-            min[a] = ZERO;
-            max[a] = U::MAX;
-        }
-    }
+    let padding = resolve_nonneg_edges(&style.padding, space.padding_basis(), calc)?;
+    let edges = edge_extents(style.writing, padding, style.padding_edge_inset());
+    let LeafConstraints {
+        min,
+        max,
+        mut known,
+    } = LeafConstraints::new(style, space, edges, calc, intrinsic_query)?;
     let clamp = |a: usize, v: U| v.min(max[a]).max(min[a]);
-    let mut known = [0, 1].map(|a| {
-        space.fixed[a]
-            .map(|(v, _)| clamp(a, (v - edges[a]).max(ZERO)))
-            .or_else(|| {
-                specified[a]
-                    .filter(|_| !space.ignore_own_size[a])
-                    .map(|v| clamp(a, v))
-            })
-    });
     let positioned = matches!(style.position, Position::Absolute | Position::Fixed);
-    let inline_insets = if vertical { [0, 2] } else { [3, 1] };
+    let inline_insets = style.writing.axis_sides(0);
     if positioned
         && !style.leaf_sizing.is_replaced()
         && !style.size[0].is_intrinsic_keyword()
@@ -839,24 +794,43 @@ fn answer(
         }
     }
     let allow_definite_reuse = style.aspect_ratio.is_none() && !style.leaf_sizing.is_replaced();
-    // A constrained text measurement reports the offered width as both
-    // contributions. Resolve intrinsic limits from the unwrapped content.
-    let intrinsic_bounds = !space.ignore_own_bounds[0]
-        && (style.min_size[0].is_intrinsic_keyword() || style.max_size[0].is_intrinsic_keyword());
-    let mut probe = known;
-    if intrinsic_bounds && !style.leaf_sizing.is_replaced() {
-        probe[0] = None;
-    }
-    let answer = read_memoized(
-        source,
-        ctx,
-        space.env,
-        epoch,
-        probe,
-        allow_definite_reuse,
-        memos.as_deref_mut(),
-    )?;
-    let simple = !style.leaf_sizing.is_replaced()
+    let authored = AspectRatio::preferred(style.aspect_ratio)?.filter(|_| {
+        !matches!(
+            style.leaf_sizing,
+            LeafSizing::Replaced {
+                ratio_from_host: true
+            }
+        )
+    });
+    let replaced = style.leaf_sizing.is_replaced();
+    let intrinsic_bounds = !space.ignore_own_bounds[0] && style.has_intrinsic_bounds(0);
+    let probe = if replaced
+        && ((!space.ignore_own_bounds[1] && style.has_intrinsic_bounds(1))
+            || (!space.ignore_own_size[1] && style.size[1].is_intrinsic_keyword()))
+        && (known[0].is_none() || intrinsic_bounds)
+    {
+        // A host given a block target can transfer it through its own ratio
+        // before we have fitted the limits or applied an authored ratio.
+        [None; 2]
+    } else if !replaced && intrinsic_bounds {
+        // Constrained text reports the offered width as both contributions.
+        [None, known[1]]
+    } else {
+        known
+    };
+    let mut measure = |constraints| {
+        read_memoized(
+            source,
+            ctx,
+            space.env,
+            epoch,
+            constraints,
+            allow_definite_reuse,
+            memos.as_deref_mut(),
+        )
+    };
+    let answer = measure(probe)?;
+    let simple = !replaced
         && style.aspect_ratio.is_none()
         && answer.ratio.is_none()
         && !style.is_scroll_container()
@@ -869,13 +843,12 @@ fn answer(
             intrinsic_query,
             ctx,
             style,
-            [top, right, bottom, left],
-            border,
+            padding,
             edges,
             min,
             max,
             known,
-            positioned,
+            authored,
             answer,
             budget,
         );
@@ -903,15 +876,7 @@ fn answer(
         if let Some(axis) = (0..2).find(|&a| used[a] != measured_at[a]) {
             let mut constrained = [None; 2];
             constrained[axis] = Some(used[axis]);
-            measured = read_memoized(
-                source,
-                ctx,
-                space.env,
-                epoch,
-                constrained,
-                true,
-                memos.as_deref_mut(),
-            )?;
+            measured = measure(constrained)?;
             let mut revised = offered(&measured);
             revised[axis] = used[axis];
             size = [0, 1].map(|a| known[a].unwrap_or_else(|| clamp(a, revised[a])) + edges[a]);
@@ -921,63 +886,11 @@ fn answer(
     let baseline = if final_known.map(Option::unwrap) == measured.size {
         measured.baseline
     } else {
-        read_memoized(
-            source,
-            ctx,
-            space.env,
-            epoch,
-            final_known,
-            true,
-            memos.as_deref_mut(),
-        )?
-        .baseline
+        measure(final_known)?.baseline
     };
-    let block_start = match style.writing.mode {
-        WritingMode::HorizontalTb => top + border.top,
-        WritingMode::VerticalRl | WritingMode::SidewaysRl => right + border.right,
-        WritingMode::VerticalLr | WritingMode::SidewaysLr => left + border.left,
-    };
-    let baseline = baseline.map(|b| b + block_start);
-    let [width, height] = if style.writing.mode.is_vertical() {
-        [size[1], size[0]]
-    } else {
-        size
-    };
-    Ok(FrameAnswer::Layout(ctx.arena.insert(Fragment {
-        node: ctx.node,
-        key: ctx.key.unwrap(),
-        size: LayoutSize { width, height },
-        overflow: LayoutRect {
-            width,
-            height,
-            ..Default::default()
-        },
-        padding: LayoutSides {
-            top,
-            right,
-            bottom,
-            left,
-        },
-        border: style.border,
-        scroll: None,
-        baselines: Baselines {
-            first: baseline,
-            last: baseline,
-        },
-        bfc_block_offset: (!space.new_formatting_context).then(|| {
-            space.bfc_offset.map_or(
-                space.margin_strut.positive + space.margin_strut.negative,
-                |p| p.y,
-            )
-        }),
-        exclusions_out: space.exclusions.filter(|_| !space.new_formatting_context),
-        proof: if known[1].is_some() && space.fixed[1].is_none_or(|(_, d)| d.0) {
-            HeightProof::Definite
-        } else {
-            HeightProof::Measured
-        },
-        ..Default::default()
-    })))
+    Ok(leaf_fragment(
+        ctx, space, style, padding, size, baseline, known[1],
+    ))
 }
 
 #[cold]
@@ -990,56 +903,37 @@ fn answer_complex(
     ctx: &StepContext<'_>,
     style: &BoxStyle,
     padding: [U; 4],
-    border: LayoutSides,
     edges: [U; 2],
-    min: [U; 2],
-    max: [U; 2],
-    known: [Option<U>; 2],
-    positioned: bool,
+    mut min: [U; 2],
+    mut max: [U; 2],
+    mut known: [Option<U>; 2],
+    authored: Option<AspectRatio>,
     mut answer: LeafMetrics,
     _budget: &mut Budget,
 ) -> Result<FrameAnswer, LayoutRefusal> {
-    let [top, right, bottom, left] = padding;
     let calc = ctx.tree.calc_table();
-    let mut min = min;
-    let mut max = max;
-    let mut known = known;
+    let replaced = style.leaf_sizing.is_replaced();
     let clamp_bounds = |a: usize, min: [U; 2], max: [U; 2], v: U| v.min(max[a]).max(min[a]);
-    let available_inline = match space.available[0] {
-        Available::Definite(v) => Some((v - edges[0]).max(ZERO)),
-        _ => None,
-    };
-    let authored = if style.aspect_ratio.is_some() {
-        AspectRatio::preferred(style.aspect_ratio)?
-    } else {
-        None
-    };
-    let natural_ratio = matches!(
-        style.leaf_sizing,
-        LeafSizing::Replaced {
-            ratio_from_host: true
-        }
-    ) || authored.is_none();
-    let natural = answer.ratio.filter(|_| natural_ratio);
+    let available_inline = space.inline_offer().map(|v| (v - edges[0]).max(ZERO));
+    let positioned = matches!(style.position, Position::Absolute | Position::Fixed);
+    let natural = answer.ratio.filter(|_| authored.is_none());
     let natural_components = natural
-        .filter(|_| style.leaf_sizing.is_replaced())
+        .filter(|_| replaced)
         .and_then(|ratio| ratio_components(ratio, answer.size));
-    let authored = authored.filter(|_| !natural_ratio);
     let has_ratio = natural.is_some() || authored.is_some();
-    let cyclic_inline =
-        intrinsic_query && style.leaf_sizing.is_replaced() && space.percent_basis[0].is_none();
+    let cyclic_inline = intrinsic_query && replaced && space.percent_basis[0].is_none();
     let cyclic_preferred =
         cyclic_inline && !space.ignore_own_size[0] && style.size[0].reads_basis(calc);
     let cyclic_maximum =
         cyclic_inline && !space.ignore_own_bounds[0] && style.max_size[0].reads_basis(calc);
     let round_trip_default = cyclic_preferred && style.size[0].is_percentage_in(calc);
-    if style.leaf_sizing.is_replaced() && !answer.has_natural_size && has_ratio {
+    if replaced && !answer.has_natural_size && has_ratio {
         answer.contributions[0].min_content = ZERO;
         if !style.size[0].reads_basis(calc) {
             answer.contributions[0].max_content = ZERO;
         }
     }
-    let ratio_edges = if !natural_ratio && style.ratio_box_sizing() == BoxSizing::BorderBox {
+    let ratio_edges = if authored.is_some() && style.ratio_box_sizing() == BoxSizing::BorderBox {
         edges
     } else {
         [ZERO; 2]
@@ -1055,54 +949,88 @@ fn answer_complex(
         };
         Ok((to - ratio_edges[1 - axis]).max(ZERO))
     };
-    // Replaced leaves resolve block limits before transferring a definite
-    // block size to inline. Text and controls wrap at the resolved inline size.
-    let replaced = style.leaf_sizing.is_replaced();
-    let ratio_only = replaced && has_ratio && !answer.has_natural_size;
-    let axes: &[usize] = if replaced { &[1, 0] } else { &[0] };
-    for &axis in axes {
-        if !style.size[axis].is_intrinsic_keyword()
-            && !style.min_size[axis].is_intrinsic_keyword()
-            && !style.max_size[axis].is_intrinsic_keyword()
-        {
-            continue;
-        }
-        let stretch =
-            positioned && space.fixed[axis].is_some() && style.size[axis] == LengthValue::Auto;
-        let available = match space.available[axis] {
-            Available::Definite(v) => Some((v - edges[axis]).max(ZERO)),
-            Available::MinContent if !replaced => Some(ZERO),
-            _ => None,
+    if replaced || style.uses_intrinsic_keyword(0) {
+        // Fit the definite inline size before it supplies block limits.
+        // Otherwise a constrained block size can determine the inline size.
+        let ratio_only = replaced && has_ratio && !answer.has_natural_size;
+        let inline_limits = answer.contributions[0].inline_limits(
+            style,
+            [min[0], max[0]],
+            available_inline,
+            space.ignore_own_bounds[0],
+        );
+        let natural_block = || {
+            let inline = if ratio_only {
+                available_inline.unwrap_or(ZERO)
+            } else {
+                answer.contributions[0].max_content
+            };
+            transfer(0, inline.min(inline_limits[1]).max(inline_limits[0]))
         };
-        let fixed = |v| MinMaxSizes {
-            min_content: v,
-            max_content: v,
+        let pending_bounds =
+            replaced && !space.ignore_own_bounds[1] && style.has_intrinsic_bounds(1);
+        let order: &[usize] = if !replaced {
+            &[0]
+        } else if known[0].is_some() {
+            &[0, 1]
+        } else {
+            &[1, 0]
         };
-        let sizes = match (axis, known[1 - axis]) {
-            (1, Some(inline)) if stretch && has_ratio => fixed(transfer(0, inline)?),
-            (0, Some(block)) if has_ratio => fixed(transfer(1, block)?),
-            // A ratio alone contributes zero during intrinsic measurement.
-            // Leave the inline size automatic until layout has an offer.
-            (0, None) if ratio_only => continue,
-            (1, _) if ratio_only => {
-                let inline = known[0].or(available_inline).unwrap_or(ZERO);
-                fixed(transfer(0, clamp_bounds(0, min, max, inline))?)
+        for &axis in order {
+            if !style.uses_intrinsic_keyword(axis) {
+                continue;
             }
-            _ => answer.contributions[axis],
-        };
-        let keyword = |value: LengthValue| value.intrinsic_keyword()?.evaluate(sizes, available);
-        if !space.ignore_own_bounds[axis] {
-            if let Some(v) = keyword(style.min_size[axis]) {
-                min[axis] = min[axis].max(v);
+            let available = match space.available[axis] {
+                Available::Definite(v) => Some((v - edges[axis]).max(ZERO)),
+                Available::MinContent if !replaced => Some(ZERO),
+                _ => None,
+            };
+            let sizes = match (axis, known[1 - axis]) {
+                (0, Some(block))
+                    if has_ratio
+                        && answer.has_natural_size
+                        && known[0].is_some()
+                        && pending_bounds =>
+                {
+                    // The block target still depends on the inline fit. Start
+                    // with the natural size, then transfer the fitted inline size.
+                    let fit = BlockFit {
+                        target: Some(block),
+                        limits: [min[1], max[1]],
+                    };
+                    let block = fit.resolve(style, natural_block()?);
+                    MinMaxSizes::fixed(transfer(1, block)?)
+                }
+                (_, Some(other)) if has_ratio => MinMaxSizes::fixed(transfer(1 - axis, other)?),
+                // A ratio alone contributes zero during intrinsic measurement.
+                // Leave the inline size automatic until layout has an offer.
+                (0, None) if ratio_only => continue,
+                (0, None) if replaced && has_ratio => {
+                    let lower = transfer(1, min[1])?;
+                    let upper = if max[1] == U::MAX {
+                        U::MAX
+                    } else if pending_bounds && style.min_size[1].is_intrinsic_keyword() {
+                        transfer(1, max[1].max(natural_block()?))?
+                    } else {
+                        transfer(1, max[1])?
+                    };
+                    answer.contributions[0].constrained([lower, upper], None, None)
+                }
+                (1, None) if has_ratio => MinMaxSizes::fixed(natural_block()?),
+                _ => answer.contributions[axis],
+            };
+            let keyword =
+                |value: LengthValue| value.intrinsic_keyword()?.evaluate(sizes, available);
+            if !space.ignore_own_bounds[axis] {
+                if let Some(v) = keyword(style.min_size[axis]) {
+                    min[axis] = min[axis].max(v);
+                }
+                if let Some(v) = keyword(style.max_size[axis]) {
+                    max[axis] = max[axis].min(v);
+                }
             }
-            if let Some(v) = keyword(style.max_size[axis]) {
-                max[axis] = max[axis].min(v);
-            }
-        }
-        if space.fixed[axis].is_none() || stretch || !replaced {
-            // A ratio-only block size follows the used inline size. Keep
-            // that direction of transfer to avoid rounding twice.
-            // Fit-content contributes its two bounds separately until layout has an offer.
+            // Fit-content text contributes both endpoints until it has an offer.
+            // A ratio-only block size follows the used inline size to avoid rounding twice.
             let fit_query = !replaced
                 && intrinsic_query
                 && style.size[axis] == LengthValue::Keyword(SizeKeyword::FitContent);
@@ -1127,7 +1055,7 @@ fn answer_complex(
                 let block = clamp(1, size[1]);
                 if known[0].is_none()
                     && (block != size[1]
-                        || style.leaf_sizing.is_replaced()
+                        || replaced
                             && (answer.has_natural_size || positioned || round_trip_default))
                 {
                     size[0] = transfer(1, block)?;
@@ -1183,8 +1111,7 @@ fn answer_complex(
         LeafSizing::Intrinsic | LeafSizing::Button
     ) && style.aspect_ratio.is_some()
         && style.size[1] == LengthValue::Auto
-        && style.min_size[1] == LengthValue::Auto
-        && matches!(style.overflow[1], Overflow::Visible | Overflow::Clip)
+        && style.automatic_content_minimum(1)
     {
         let floor = clamp(1, answer.contributions[1].min_content) + edges[1];
         size[1] = size[1].max(floor);
@@ -1195,6 +1122,22 @@ fn answer_complex(
     } else {
         read(source, ctx, final_known)?.baseline
     };
+    Ok(leaf_fragment(
+        ctx, space, style, padding, size, baseline, known[1],
+    ))
+}
+
+#[inline]
+fn leaf_fragment(
+    ctx: &StepContext<'_>,
+    space: &ConstraintSpace,
+    style: &BoxStyle,
+    [top, right, bottom, left]: [U; 4],
+    size: [U; 2],
+    baseline: Option<U>,
+    known_block: Option<U>,
+) -> FrameAnswer {
+    let border = style.padding_edge_inset();
     let block_start = match style.writing.mode {
         WritingMode::HorizontalTb => top + border.top,
         WritingMode::VerticalRl | WritingMode::SidewaysRl => right + border.right,
@@ -1206,7 +1149,7 @@ fn answer_complex(
     } else {
         size
     };
-    Ok(FrameAnswer::Layout(ctx.arena.insert(Fragment {
+    FrameAnswer::Layout(ctx.arena.insert(Fragment {
         node: ctx.node,
         key: ctx.key.unwrap(),
         size: LayoutSize { width, height },
@@ -1242,13 +1185,13 @@ fn answer_complex(
             )
         }),
         exclusions_out: space.exclusions.filter(|_| !space.new_formatting_context),
-        proof: if known[1].is_some() && space.fixed[1].is_none_or(|(_, d)| d.0) {
+        proof: if known_block.is_some() && space.fixed[1].is_none_or(|(_, d)| d.0) {
             HeightProof::Definite
         } else {
             HeightProof::Measured
         },
         ..Default::default()
-    })))
+    }))
 }
 
 impl SolverFrame for LeafFrame {

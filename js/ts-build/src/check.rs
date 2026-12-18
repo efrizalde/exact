@@ -87,9 +87,10 @@ pub fn types(
             req,
             source,
             first,
-            &raw,
-            &String::from_utf8_lossy(&out.stderr),
+            raw.lines()
+                .chain(String::from_utf8_lossy(&out.stderr).lines()),
             roots,
+            &work.mounts,
         ));
     }
     let checker_dir = checker.parent().and_then(|p| p.canonicalize().ok());
@@ -124,18 +125,18 @@ fn checker_input(line: &str, stage: &Path, checker_dir: Option<&Path>) -> Option
     (permitted && resolved.is_file()).then_some(resolved)
 }
 
-fn diagnostic(
+fn diagnostic<'a>(
     stage: &Path,
     req: &BuildRequest<'_>,
     source: &str,
     first: usize,
-    stdout: &str,
-    stderr: &str,
+    rows: impl Iterator<Item = &'a str>,
     roots: Option<&crate::snapshot::PackageRoots>,
+    mounts: &crate::snapshot::SourceMounts,
 ) -> BuildError {
     let mut location = None;
     let mut messages = Vec::new();
-    for row in stdout.lines().chain(stderr.lines()) {
+    for row in rows {
         if Path::new(row).is_absolute() && Path::new(row).is_file() {
             continue;
         }
@@ -181,7 +182,9 @@ fn diagnostic(
             ) {
                 (Some(root), _, Ok(rel)) => root.join(rel),
                 (_, Some(root), Ok(rel)) => crate::snapshot::dependency_directory(root).join(rel),
-                _ => req.app_dir.join(file),
+                _ => mounts
+                    .resolve(file)
+                    .map_or_else(|| req.app_dir.join(file), |(path, _)| path),
             };
             Location { file, line, col }
         };

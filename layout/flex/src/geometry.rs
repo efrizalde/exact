@@ -19,29 +19,8 @@ pub(crate) fn physical(axis: usize, w: Writing) -> usize {
     axis ^ usize::from(vertical(w))
 }
 
-pub(crate) fn dimensions(size: LayoutSize, writing: Writing) -> [U; 2] {
-    let a = [size.width, size.height];
-    [a[physical(0, writing)], a[physical(1, writing)]]
-}
-
-pub(crate) fn physical_size(a: [U; 2], writing: Writing) -> LayoutSize {
-    LayoutSize {
-        width: a[physical(0, writing)],
-        height: a[physical(1, writing)],
-    }
-}
-
 pub(crate) fn side_array(s: LayoutSides) -> [U; 4] {
     [s.top, s.right, s.bottom, s.left]
-}
-
-pub(crate) fn outer(v: [U; 4]) -> LayoutSides {
-    LayoutSides {
-        top: v[0],
-        right: v[1],
-        bottom: v[2],
-        left: v[3],
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -57,117 +36,59 @@ pub(crate) struct BoxMetrics {
 }
 
 impl BoxMetrics {
-    #[cold]
-    #[inline(never)]
-    fn resolve_ratio(
-        s: &BoxStyle,
-        authored_edges: [U; 2],
-    ) -> Result<(Option<AspectRatio>, [U; 2]), UnitDiagnostic> {
-        Ok((
-            AspectRatio::preferred(s.aspect_ratio)?,
-            match s.ratio_box_sizing() {
-                BoxSizing::ContentBox => authored_edges,
-                BoxSizing::BorderBox => [ZERO; 2],
-            },
-        ))
-    }
-
-    #[inline]
-    fn border_axis(
-        value: LengthValue,
-        basis: Option<U>,
-        box_sizing: BoxSizing,
-        authored_edge: U,
-        edge: U,
-        calc: &CalcTable,
-    ) -> Result<Option<U>, UnitDiagnostic> {
-        Ok(resolve_length(value, basis, calc)?
-            .map(|n| box_sizing.border_size(n, authored_edge).max(edge)))
-    }
-
     #[inline(never)]
     pub fn new(
         s: &BoxStyle,
         basis: [Option<U>; 2],
         inline_basis: Option<U>,
         calc: &CalcTable,
-        include_gutter: bool,
+        container: Option<&ConstraintSpace>,
     ) -> Result<Self, UnitDiagnostic> {
+        let include_gutter = container.is_some();
         let padding = resolve_nonneg_edges(&s.padding, inline_basis, calc)?;
         let padding_edge = if include_gutter {
             s.padding_edge_inset()
         } else {
             s.border
         };
-        let edges = if s.writing.mode == WritingMode::HorizontalTb {
-            [
-                padding[3] + padding[1] + padding_edge.left + padding_edge.right,
-                padding[0] + padding[2] + padding_edge.top + padding_edge.bottom,
-            ]
+        let edges = edge_extents(s.writing, padding, padding_edge);
+        let authored_edges = if include_gutter {
+            [0, 1].map(|a| edges[a] - s.gutter_extent(a))
         } else {
-            let border = side_array(padding_edge);
-            [0, 1].map(|axis| {
-                let [a, b] = s.writing.axis_sides(axis);
-                padding[a] + padding[b] + border[a] + border[b]
-            })
+            edges
         };
-        let gutters = if include_gutter {
-            [0, 1].map(|axis| s.gutter_extent(axis))
-        } else {
-            [ZERO; 2]
-        };
-        let authored_edges = [edges[0] - gutters[0], edges[1] - gutters[1]];
         let mut min = edges;
         let mut size = [None; 2];
         let mut max = [None; 2];
         for a in 0..2 {
-            if s.min_size[a].is_stretch() {
-                if let Some(v) = resolve_stretch(s, a, basis[a], inline_basis, edges[a], calc)? {
-                    min[a] = v;
+            let resolve = |value: LengthValue| {
+                if value.is_stretch() {
+                    if let Some(space) = container {
+                        return space.border_size(s, a, value, edges[a], calc);
+                    }
+                    return resolve_stretch(s, a, basis[a], inline_basis, edges[a], calc);
                 }
-            } else if s.min_size[a] != LengthValue::Auto && !s.min_size[a].is_zero_px() {
-                min[a] = Self::border_axis(
-                    s.min_size[a],
-                    basis[a],
-                    s.box_sizing,
-                    authored_edges[a],
-                    edges[a],
-                    calc,
-                )?
-                .unwrap_or(edges[a]);
+                Ok(resolve_length(value, basis[a], calc)?
+                    .map(|n| s.box_sizing.border_size(n, authored_edges[a]).max(edges[a])))
+            };
+            if s.min_size[a] != LengthValue::Auto && !s.min_size[a].is_zero_px() {
+                min[a] = resolve(s.min_size[a])?.unwrap_or(edges[a]);
             }
-            if s.size[a].is_stretch() {
-                size[a] = resolve_stretch(s, a, basis[a], inline_basis, edges[a], calc)?;
-            } else if s.size[a] != LengthValue::Auto {
-                size[a] = Self::border_axis(
-                    s.size[a],
-                    basis[a],
-                    s.box_sizing,
-                    authored_edges[a],
-                    edges[a],
-                    calc,
-                )?;
+            if s.size[a] != LengthValue::Auto {
+                size[a] = resolve(s.size[a])?;
             }
-            if s.max_size[a].is_stretch() {
-                max[a] = resolve_stretch(s, a, basis[a], inline_basis, edges[a], calc)?;
-            } else if s.max_size[a] != LengthValue::Auto {
-                max[a] = Self::border_axis(
-                    s.max_size[a],
-                    basis[a],
-                    s.box_sizing,
-                    authored_edges[a],
-                    edges[a],
-                    calc,
-                )?;
+            if s.max_size[a] != LengthValue::Auto {
+                max[a] = resolve(s.max_size[a])?;
             }
         }
-        let (ratio, ratio_edges) = if s.aspect_ratio.is_some() {
-            Self::resolve_ratio(s, authored_edges)?
+        let ratio = AspectRatio::preferred(s.aspect_ratio)?;
+        let ratio_edges = if ratio.is_some() && s.ratio_box_sizing() == BoxSizing::ContentBox {
+            authored_edges
         } else {
-            (None, [ZERO; 2])
+            [ZERO; 2]
         };
         Ok(Self {
-            padding: outer(padding),
+            padding: physical_sides(padding),
             border: padding_edge,
             edges,
             ratio,
@@ -181,28 +102,48 @@ impl BoxMetrics {
     pub fn clamp(&self, axis: usize, v: U) -> U {
         v.min(self.max[axis].unwrap_or(U::MAX)).max(self.min[axis])
     }
+    fn fit_inner_block(
+        &self,
+        style: &BoxStyle,
+        space: &ConstraintSpace,
+        size: [Option<U>; 2],
+    ) -> Option<U> {
+        let [inline, block] = self.edges;
+        let limits = [
+            self.min[1] - block,
+            self.max[1].map_or(U::MAX, |v| v - block),
+        ];
+        space.fit_ratio_block(style, size[1], limits, || {
+            Some(self.ratio(style, 1, size[0]? + inline)? - block)
+        })
+    }
+    pub fn has_ratio(&self) -> bool {
+        self.ratio.is_some()
+    }
     pub fn ratio(&self, s: &BoxStyle, to: usize, from: U) -> Option<U> {
         let edges = self.ratio_edges;
         let width = physical(to, s.writing) == 0;
         Some(self.ratio?.transfer(from - edges[1 - to], width) + edges[to])
     }
-    fn constrain_ratio_inline(&self, style: &BoxStyle, mut size: U) -> U {
-        if self.min[1] > self.edges[1] {
-            if let Some(min) = self.ratio(style, 0, self.min[1]) {
-                size = size.max(min);
-            }
-        }
-        if let Some(max) = self.max[1].and_then(|v| self.ratio(style, 0, v.max(self.min[1]))) {
-            size = size.min(max);
-        }
-        size
+    pub fn ratio_inline_limits(&self, style: &BoxStyle) -> [U; 2] {
+        let min = (self.min[1] > self.edges[1])
+            .then(|| self.ratio(style, 0, self.min[1]))
+            .flatten();
+        let max = self.max[1].and_then(|v| self.ratio(style, 0, v.max(self.min[1])));
+        [min.unwrap_or(U::MIN), max.unwrap_or(U::MAX)]
+    }
+    pub fn constrain_ratio_inline(&self, style: &BoxStyle, size: U) -> U {
+        let [min, max] = self.ratio_inline_limits(style);
+        size.min(max).max(min)
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Container {
     pub metrics: BoxMetrics,
+    pub content_limits: ContentBlockLimits,
     pub inner: [Option<U>; 2],
+    block_basis: Option<U>,
     pub definite: [bool; 2],
     pub ratio_axis: Option<usize>,
     pub main: usize,
@@ -210,6 +151,7 @@ pub(crate) struct Container {
     pub flex_reverse: [bool; 2],
     pub gap: [U; 2],
     pub writing: Writing,
+    pub text_orientation: TextOrientation,
 }
 
 impl Container {
@@ -219,21 +161,24 @@ impl Container {
         space: &ConstraintSpace,
         calc: &CalcTable,
     ) -> Result<Self, UnitDiagnostic> {
-        let mut metrics =
-            BoxMetrics::new(s, space.percent_basis, space.percent_basis[0], calc, true)?;
+        let mut metrics = BoxMetrics::new(
+            s,
+            space.percent_basis,
+            space.padding_basis(),
+            calc,
+            Some(space),
+        )?;
         for a in 0..2 {
             if space.ignore_own_bounds[a] {
                 metrics.min[a] = metrics.edges[a];
                 metrics.max[a] = None;
             }
         }
-        let inline_kw = !space.ignore_own_size[0] && s.size[0].is_intrinsic_keyword();
-        let inline_bound_kw = !space.ignore_own_bounds[0]
-            && (s.min_size[0].is_intrinsic_keyword() || s.max_size[0].is_intrinsic_keyword());
+        let intrinsic_inline = space.needs_intrinsic_inline(s);
         let mut definite = [false; 2];
         let mut ratio_axis = None;
         let mut inner = [0, 1].map(|a| {
-            if a == 0 && space.fixed[0].is_none() && (inline_kw || inline_bound_kw) {
+            if a == 0 && space.fixed[0].is_none() && intrinsic_inline {
                 return None;
             }
             let specified = metrics.size[a].filter(|_| !space.ignore_own_size[a]);
@@ -244,10 +189,7 @@ impl Container {
             Some((used - metrics.edges[a]).max(ZERO))
         });
         for a in 0..2 {
-            if inner[a].is_none()
-                && !space.ignore_own_size[a]
-                && !(a == 0 && (inline_kw || inline_bound_kw))
-            {
+            if inner[a].is_none() && !space.ignore_own_size[a] && !(a == 0 && intrinsic_inline) {
                 if let Some(v) =
                     inner[1 - a].and_then(|v| metrics.ratio(s, a, v + metrics.edges[1 - a]))
                 {
@@ -267,10 +209,31 @@ impl Container {
                 }
             }
         }
+        if let Some(block) = metrics.fit_inner_block(s, space, inner) {
+            inner[1] = Some(block);
+            definite[1] |= definite[0];
+        }
         let main = usize::from(matches!(
             s.flex_direction,
             FlexDirection::Column | FlexDirection::ColumnReverse
         ));
+        let mut content_limits = space.content_block_limits(s);
+        // Descendants resolve percentages against the offer even when
+        // the flex container contributes the extent of its wrapped lines.
+        let offer = space
+            .block_measurement_target()
+            .map(|v| (v - metrics.edges[1]).max(ZERO));
+        let block_basis = inner[1].filter(|_| definite[1]).or(offer);
+        if let Some(target) = offer.filter(|_| s.has_content_block_limits()) {
+            inner[1] = Some(target);
+            definite[1] = true;
+            // The line needs the definite target, but its measured extent
+            // supplies the contribution for either intrinsic limit.
+            content_limits = ContentBlockLimits {
+                minimum: true,
+                maximum: true,
+            };
+        }
         let mut flex_reverse = [false; 2];
         flex_reverse[main] = matches!(
             s.flex_direction,
@@ -282,14 +245,12 @@ impl Container {
             flex_reverse[1] ^ (s.writing.mode == WritingMode::VerticalRl),
         ];
         // The style table indexes gaps by the logical axis in which space is inserted.
-        let gap = resolve_lengths(
-            s.gap,
-            [0, 1].map(|a| inner[a].filter(|_| definite[a])),
-            calc,
-        )?
-        .map(|v| v.unwrap_or(ZERO).max(ZERO));
+        let gap = resolve_lengths(s.gap, [inner[0].filter(|_| definite[0]), block_basis], calc)?
+            .map(|v| v.unwrap_or(ZERO).max(ZERO));
         Ok(Self {
             metrics,
+            content_limits,
+            block_basis,
             inner,
             definite,
             ratio_axis,
@@ -298,42 +259,74 @@ impl Container {
             flex_reverse,
             gap,
             writing: s.writing,
+            text_orientation: s.text_orientation,
         })
     }
     pub fn used_inner(&self, axis: usize, content: U) -> U {
-        self.inner[axis].unwrap_or_else(|| {
+        let target = self.inner[axis].unwrap_or_else(|| {
             self.metrics.clamp(axis, content + self.metrics.edges[axis]) - self.metrics.edges[axis]
-        })
+        });
+        if axis == 1 {
+            self.content_limits
+                .apply(target, content, self.metrics.min[1] - self.metrics.edges[1])
+        } else {
+            target
+        }
+    }
+    pub fn inline_transfer(&self, style: &BoxStyle) -> Option<InlineTransfer> {
+        let metrics = self.metrics;
+        let block = self.inner[1].map(|h| h + metrics.edges[1]);
+        let limits = [metrics.min[1], metrics.max[1].unwrap_or(U::MAX)];
+        Some(InlineTransfer::new(
+            style,
+            metrics.ratio?,
+            metrics.edges,
+            block,
+            limits,
+        ))
     }
     pub fn set_intrinsic_inline(
         &mut self,
         style: &BoxStyle,
         border: U,
-        transfer_block: bool,
+        space: &ConstraintSpace,
         calc: &CalcTable,
     ) -> Result<(), UnitDiagnostic> {
         let metrics = self.metrics;
-        let mut inline = border;
-        if transfer_block && self.inner[1].is_none() {
-            inline = metrics.clamp(0, metrics.constrain_ratio_inline(style, inline));
-            if let Some(block) = metrics.ratio(style, 1, inline) {
-                let block = metrics.clamp(1, block) - metrics.edges[1];
-                self.inner[1] = Some(block);
-                self.definite[1] = true;
-                self.ratio_axis = Some(1);
-                self.gap[1] = resolve_length(style.gap[1], Some(block), calc)?
-                    .unwrap_or(ZERO)
-                    .max(ZERO);
-            }
-        }
+        let automatic = !space.ignore_own_size[1] && self.inner[1].is_none();
+        // An intrinsic fit already transferred the block limits before
+        // resolving the preference. It can be smaller than that minimum.
+        let inline = if automatic && !style.uses_intrinsic_keyword(0) {
+            metrics.clamp(0, metrics.constrain_ratio_inline(style, border))
+        } else {
+            border
+        };
         self.inner[0] = Some(metrics.clamp(0, inline) - metrics.edges[0]);
+        let fitted = metrics.fit_inner_block(style, space, self.inner);
+        let block = match fitted {
+            None if automatic => metrics
+                .ratio(style, 1, inline)
+                .map(|v| metrics.clamp(1, v) - metrics.edges[1]),
+            other => other,
+        };
+        if let Some(block) = block {
+            if automatic {
+                self.ratio_axis = Some(1);
+            }
+            self.inner[1] = Some(block);
+            self.block_basis = Some(block);
+            self.definite[1] = true;
+            self.gap[1] = resolve_length(style.gap[1], Some(block), calc)?
+                .unwrap_or(ZERO)
+                .max(ZERO);
+        }
         Ok(())
     }
     pub fn basis(&self) -> [Option<U>; 2] {
-        [0, 1].map(|a| self.inner[a].filter(|_| self.definite[a]))
+        [self.inner[0].filter(|_| self.definite[0]), self.block_basis]
     }
     pub fn item_basis(&self) -> [Option<U>; 2] {
-        [self.inner[0], self.inner[1].filter(|_| self.definite[1])]
+        [self.inner[0], self.block_basis]
     }
     pub fn sides(&self, axis: usize) -> [usize; 2] {
         let mut sides = self.writing.axis_sides(axis);
@@ -366,12 +359,8 @@ impl Container {
 
 pub(crate) fn solver(s: &BoxStyle) -> Solver {
     match s.display {
-        Display::Flex | Display::InlineFlex => Solver::Flex,
-        Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes => {
-            Solver::Grid
-        }
-        Display::Table | Display::TableRow | Display::TableCell => Solver::Table,
-        _ => Solver::Block,
+        Display::TableRow | Display::TableCell => Solver::Table,
+        display => display.child_solver(),
     }
 }
 

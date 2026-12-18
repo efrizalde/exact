@@ -145,9 +145,12 @@ fn decode_images_from_delta(buf: &[u8]) -> Vec<DecodedImage> {
             image_url = read_str(&mut off);
             let _placeholder = read_str(&mut off);
             let has_hints = read_u8(&mut off);
-            if matches!(has_hints, 1 | 2) {
+            if matches!(has_hints, 1..=3) {
                 let _packed = read_u32(&mut off);
                 let _color = read_u32(&mut off);
+                if has_hints == 3 {
+                    off += 16;
+                }
             } else {
                 assert_eq!(has_hints, 0, "unexpected field_hints tag {has_hints}");
             }

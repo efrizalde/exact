@@ -34,6 +34,10 @@ type JByte = i8;
 type JInt = i32;
 type JLong = i64;
 type JFloat = f32;
+#[cfg(not(exact_material_type))]
+type JWindowFont = JFloat;
+#[cfg(exact_material_type)]
+type JWindowFont = JIntArray;
 type JDouble = f64;
 type JSize = i32;
 type JObject = *mut c_void;
@@ -518,36 +522,15 @@ pub unsafe extern "C" fn Java_exact_android_Native_launchRequests(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_create(
-    env: JNIEnv,
-    _class: JClass,
-    plan_bytes: JByteArray,
-    width: JFloat,
-    height: JFloat,
-    font: JFloat,
-    inset_top: JFloat,
-    inset_right: JFloat,
-    inset_bottom: JFloat,
-    inset_left: JFloat,
-    measurer: JObject,
-) -> JLong {
-    create_with_kept_and_ibc_inner(
-        env,
-        plan_bytes,
-        ptr::null_mut(),
-        None,
-        #[cfg(exact_wall_clock)]
-        None,
-        width,
-        height,
-        font,
-        inset_top,
-        inset_right,
-        inset_bottom,
-        inset_left,
-        measurer,
-    )
+#[cfg(exact_material_type)]
+unsafe fn window_font(env: JNIEnv, words: JWindowFont) -> Option<exact_core::style_ir::BodyFont> {
+    let bits = raw::read_int_array(env, words, "material-sp")?;
+    let font =
+        exact_core::style_ir::BodyFont::material(bits.map(|word| f32::from_bits(word as u32)));
+    if font.is_none() {
+        throw_refusal(env, "supply positive Material sizes in ascending order");
+    }
+    font
 }
 
 #[no_mangle]
@@ -575,7 +558,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_createWithKept(
     kept_bytes: JByteArray,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
+    font: JWindowFont,
     inset_top: JFloat,
     inset_right: JFloat,
     inset_bottom: JFloat,
@@ -592,10 +575,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_createWithKept(
         width,
         height,
         font,
-        inset_top,
-        inset_right,
-        inset_bottom,
-        inset_left,
+        safe_area(inset_top, inset_right, inset_bottom, inset_left),
         measurer,
     )
 }
@@ -611,7 +591,7 @@ pub unsafe extern "C" fn Java_exact_android_IbexNative_createWithKeptAndIbc(
     ibc_bytes: JByteArray,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
+    font: JWindowFont,
     inset_top: JFloat,
     inset_right: JFloat,
     inset_bottom: JFloat,
@@ -628,12 +608,44 @@ pub unsafe extern "C" fn Java_exact_android_IbexNative_createWithKeptAndIbc(
         width,
         height,
         font,
-        inset_top,
-        inset_right,
-        inset_bottom,
-        inset_left,
+        safe_area(inset_top, inset_right, inset_bottom, inset_left),
         measurer,
     )
+}
+
+fn safe_area(top: f32, right: f32, bottom: f32, left: f32) -> SafeAreaInsets {
+    SafeAreaInsets {
+        top,
+        right,
+        bottom,
+        left,
+    }
+}
+
+unsafe fn boot_inputs(
+    env: JNIEnv,
+    kept: &[u8],
+    ibc: Option<JByteArray>,
+    font: JWindowFont,
+    measurer: JObject,
+) -> Option<(crate::BootInputs<'_>, JFloat, JniMeasure)> {
+    let code = read_byte_array(env, ibc.unwrap_or(ptr::null_mut()))?;
+    if ibc.is_some() && code.is_empty() {
+        throw_refusal(env, "empty app.ibc bytecode");
+        return None;
+    }
+    #[cfg(exact_material_type)]
+    let material = window_font(env, font)?;
+    #[cfg(exact_material_type)]
+    let font = material.points();
+    let inputs = crate::BootInputs {
+        kept: (!kept.is_empty()).then_some(kept),
+        ibc: ibc.map(|_| code),
+        #[cfg(exact_material_type)]
+        material: Some(material),
+        ..Default::default()
+    };
+    Some((inputs, font, JniMeasure::new(env, measurer)?))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -645,11 +657,8 @@ unsafe fn create_with_kept_and_ibc_inner(
     #[cfg(exact_wall_clock)] wall_clock: Option<crate::WallClockSample>,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
-    inset_top: JFloat,
-    inset_right: JFloat,
-    inset_bottom: JFloat,
-    inset_left: JFloat,
+    font: JWindowFont,
+    insets: SafeAreaInsets,
     measurer: JObject,
 ) -> JLong {
     let Some(plan) = read_byte_array(env, plan_bytes) else {
@@ -658,33 +667,18 @@ unsafe fn create_with_kept_and_ibc_inner(
     let Some(kept) = read_byte_array(env, kept_bytes) else {
         return 0;
     };
-    let Some(ibc) = read_byte_array(env, ibc_bytes.unwrap_or(ptr::null_mut())) else {
+    let Some((inputs, font, measure)) = boot_inputs(env, &kept, ibc_bytes, font, measurer) else {
         return 0;
     };
-    if ibc_bytes.is_some() && ibc.is_empty() {
-        throw_refusal(env, "empty app.ibc bytecode");
-        return 0;
-    }
+    #[cfg(exact_wall_clock)]
     let inputs = crate::BootInputs {
-        kept: (!kept.is_empty()).then_some(kept.as_slice()),
-        ibc: ibc_bytes.map(|_| ibc),
-        #[cfg(exact_wall_clock)]
         wall_clock,
-        ..Default::default()
-    };
-    let Some(measure) = JniMeasure::new(env, measurer) else {
-        return 0;
+        ..inputs
     };
     let viewport = Viewport {
         width,
         height,
         font,
-    };
-    let insets = SafeAreaInsets {
-        top: inset_top,
-        right: inset_right,
-        bottom: inset_bottom,
-        left: inset_left,
     };
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     let booted = {
@@ -1142,7 +1136,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_resizeWindow(
     handle: JLong,
     width: JFloat,
     height: JFloat,
-    font: JFloat,
+    font: JWindowFont,
     inset_top: JFloat,
     inset_right: JFloat,
     inset_bottom: JFloat,
@@ -1154,25 +1148,30 @@ pub unsafe extern "C" fn Java_exact_android_Native_resizeWindow(
         return f32::NAN;
     }
     let session = &mut *(handle as *mut Session);
+    #[cfg(exact_material_type)]
+    let font = {
+        let Some(body) = window_font(_env, font) else {
+            return f32::NAN;
+        };
+        session.engine_mut().stage_window_font(Some(body));
+        body.points()
+    };
     let safe = !session.viewport_cover();
-    session
-        .resize_window(
-            Viewport {
-                width,
-                height,
-                font,
-            },
-            SafeAreaInsets {
-                top: inset_top,
-                right: inset_right,
-                bottom: inset_bottom,
-                left: inset_left,
-            },
-            keyboard,
-            safe,
-            now_ms.max(0) as u64,
-        )
-        .unwrap_or(f32::NAN)
+    let bottom = session.resize_window(
+        Viewport {
+            width,
+            height,
+            font,
+        },
+        safe_area(inset_top, inset_right, inset_bottom, inset_left),
+        keyboard,
+        safe,
+        now_ms.max(0) as u64,
+    );
+    // A rejected window can return before the engine consumes the sample.
+    #[cfg(exact_material_type)]
+    session.engine_mut().stage_window_font(None);
+    bottom.unwrap_or(f32::NAN)
 }
 
 #[no_mangle]

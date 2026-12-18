@@ -5,6 +5,7 @@ use crate::{CallFailure, FetchFailure};
 
 /// The hosts a test's `on` names, as the driver names them.
 const TEST_HOSTS: [&str; 7] = ["web", "macos", "ios", "tvos", "linux", "windows", "android"];
+const EXPECT_READS: &str = "`expect` reads `tree`, `text`, `name`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `fetch`, `request`, `no requests`, or `no failures`";
 
 impl Parser<'_> {
     /// `font "Name" = "path.ttf"`, or a block of `weight [weight] [italic] =
@@ -111,15 +112,10 @@ impl Parser<'_> {
         let hosts = self.test_hosts()?;
         self.eat_block_colon_newline()?;
         let steps = self.block(|p| p.step())?;
-        // The viewport, the date, the zone, the locale and the seed are the
-        // session's: it opens with them, before any other step.
-        let leading = steps
-            .iter()
-            .take_while(|s| !launch_word(s).is_empty())
-            .count();
+        let (launch, rest) = Step::split_launch(&steps);
         // Faults and preferences may also change between steps.
-        let late = steps[leading..].iter().find(|s| {
-            !launch_word(s).is_empty()
+        let late = rest.iter().find(|s| {
+            is_launch(s)
                 && !matches!(
                     s,
                     Step::AnswerFetch { .. }
@@ -138,8 +134,8 @@ impl Parser<'_> {
                 span: late.span(),
             });
         }
-        for (i, a) in steps[..leading].iter().enumerate() {
-            if let Some(first) = steps[..i].iter().find(|b| same_launch(a, b)) {
+        for (i, a) in launch.iter().enumerate() {
+            if let Some(first) = launch[..i].iter().find(|b| same_launch(a, b)) {
                 return duplicate("launch line", launch_word(a), a.span(), first.span());
             }
         }
@@ -596,7 +592,7 @@ impl Parser<'_> {
                 return self.err(
                     "syntax-expected-step",
                     format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
+                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
                     describe(&other)
                 ),
                 )
@@ -626,117 +622,10 @@ impl Parser<'_> {
             "tap" => {
                 let target = self.str_lit("a testId")?;
                 if self.at_ident("drag") {
-                    self.next();
-                    // `drag to "B" [at x y]` (LLP 1094 D12) or `drag dx dy`.
-                    let (dx, dy, to) = if self.at_ident("to") {
-                        self.next();
-                        let to = self.str_lit("the testId the drag ends on")?;
-                        let at = if self.at_ident("at") {
-                            self.next();
-                            let x = self.step_number("the end's x in the node's box")?;
-                            let y = self.step_number("the end's y in the node's box")?;
-                            Some((x, y))
-                        } else {
-                            None
-                        };
-                        (0.0, 0.0, Some((to, at)))
-                    } else {
-                        let dx = self.step_number("the drag's dx in points")?;
-                        let dy = self.step_number("the drag's dy in points")?;
-                        (dx, dy, None)
-                    };
-                    let (mut press, mut over, mut hold) = (None, None, None);
-                    let (mut from, mut mouse) = (None, false);
-                    let mut into = None;
-                    // Quoted reads or `clock`, last, while the finger is down.
-                    let mut during = Vec::new();
-                    while let TokenKind::Ident(w) = self.peek_kind().clone() {
-                        let twice = match w.as_str() {
-                            "from" => from.is_some(),
-                            "mouse" => mouse,
-                            "into" => into.is_some(),
-                            _ => false,
-                        };
-                        if twice {
-                            return self.err(
-                                "syntax-expected-step",
-                                format!("`{w}` is given twice in one drag"),
-                            );
-                        }
-                        if w == "mouse" {
-                            self.next();
-                            mouse = true;
-                            continue;
-                        }
-                        if w == "into" {
-                            self.next();
-                            self.expect_word("keyboard")?;
-                            into = Some("keyboard".to_string());
-                            continue;
-                        }
-                        if w == "from" {
-                            self.next();
-                            let x = self.step_number("the start's x in the node's box")?;
-                            let y = self.step_number("the start's y in the node's box")?;
-                            from = Some((x, y));
-                            continue;
-                        }
-                        if w == "during" {
-                            self.next();
-                            while let TokenKind::Str(op) = self.peek_kind().clone() {
-                                self.next();
-                                if !during_read(&op) {
-                                    return self.err(
-                                        "syntax-expected-step",
-                                        format!("`during` {op:?} is not a read or the clock (tree, layout, state, logs, screenshot, clock)"),
-                                    );
-                                }
-                                during.push(op);
-                            }
-                            if during.is_empty() {
-                                return self.err(
-                                    "syntax-expected-step",
-                                    "`during` takes a quoted op, as during \"clock +500\", and it is the last option",
-                                );
-                            }
-                            if !matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
-                                return self.err(
-                                    "syntax-expected-step",
-                                    "`during` is the last option of a drag",
-                                );
-                            }
-                            break;
-                        }
-                        let slot = match w.as_str() {
-                            "press" => &mut press,
-                            "over" => &mut over,
-                            "hold" => &mut hold,
-                            _ => break,
-                        };
-                        if slot.is_some() {
-                            return self.err(
-                                "syntax-expected-step",
-                                format!("`{w}` is given twice in one drag"),
-                            );
-                        }
-                        self.next();
-                        *slot = Some(self.step_number("milliseconds")?);
-                    }
-                    self.newline()?;
-                    return Ok(Step::Drag {
-                        target,
-                        dx,
-                        dy,
-                        to,
-                        from,
-                        mouse,
-                        into,
-                        press,
-                        over,
-                        hold,
-                        during,
-                        span,
-                    });
+                    return self.drag_step(target,span);
+                }
+                if self.at_ident("dragenter") || self.at_ident("drop") {
+                    return self.offer_step(target,span);
                 }
                 let form = match self.peek_kind().clone() {
                     TokenKind::Ident(w) if w == "hover" || w == "dblclick" || w == "contextmenu" || w == "into" || w == "pinch" || w == "wheel" => {
@@ -787,6 +676,10 @@ impl Parser<'_> {
                             return self.err("syntax-expected-step", "`history` takes a nonzero 32-bit integer");
                         }
                         TapForm::History(delta as i32)
+                    }
+                    TokenKind::Ident(w) if w == "at" => {
+                        self.next();
+                        TapForm::PressAt(self.step_number("the tap's x in the target box")?, self.step_number("the tap's y in the target box")?)
                     }
                     _ => TapForm::Press,
                 };
@@ -1031,6 +924,11 @@ impl Parser<'_> {
                     span,
                 }
             }
+            "stored" => Step::Stored {
+                name: self.ident()?.0,
+                value: self.json_value(true)?,
+                span,
+            },
             // `epoch "2026-09-21T12:00:00Z"`, `epoch 1790000000000` or
             // `epoch now` (the machine's clock, read once at launch, for a
             // test against a live backend): the driver's `--epoch`, which its
@@ -1143,7 +1041,7 @@ impl Parser<'_> {
                         return self.err(
                             "syntax-expected-step",
                             format!(
-                                "`expect` reads `tree`, `text`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, or `no failures`, found {}",
+                                "{EXPECT_READS}, found {}",
                                 describe(&other)
                             ),
                         )
@@ -1227,6 +1125,18 @@ impl Parser<'_> {
                         target: self.str_lit("a testId")?,
                         span,
                     },
+                    "name" => {
+                        let target = self.str_lit("a control's testId")?;
+                        self.expect_punct("==")?;
+                        let value = self.str_lit("the accessible name")?;
+                        if target.trim().is_empty() || value.trim().is_empty() {
+                            return self.err(
+                                "syntax-expected-step",
+                                "`expect name` requires a nonblank testId and accessible name",
+                            );
+                        }
+                        Step::ExpectName { target, value, span }
+                    }
                     "text" => {
                         let target = self.str_lit("a testId")?;
                         let other = match self.peek_kind() {
@@ -1266,6 +1176,7 @@ impl Parser<'_> {
                     "midi" => self.expect_midi(span)?,
                     "mediasession" => self.expect_media_session(span)?,
                     "perf" => self.expect_perf(span)?,
+                    "fetch" => self.expect_fetch(span)?,
                     "request" => {
                         let method = self.request_method()?;
                         let url = self.str_lit("the full request URL")?;
@@ -1345,7 +1256,7 @@ impl Parser<'_> {
                         };
                         return self.err(
                             "syntax-expected-step",
-                            format!("`expect` reads `tree`, `text`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `request`, `no requests`, or `no failures`, not `{other}`{hint}"),
+                            format!("{EXPECT_READS}, not `{other}`{hint}"),
                         );
                     }
                 }
@@ -1354,7 +1265,7 @@ impl Parser<'_> {
                 return Err(SyntaxError {
                     id: "syntax-expected-step",
                     message: format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
+                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
                 ),
                     span,
                 })
@@ -1365,24 +1276,12 @@ impl Parser<'_> {
     }
 }
 
-/// A drag's `during` op is a read or the clock, not a second finger.
-/// A filmed screenshot (`over … every`) loops on the clock.
-fn during_read(op: &str) -> bool {
-    let mut words = op.split_whitespace();
-    let Some(head) = words.next() else {
-        return false;
-    };
-    matches!(
-        head,
-        "tree" | "layout" | "state" | "logs" | "screenshot" | "clock"
-    ) && !(head == "screenshot" && words.nth(1) == Some("over"))
-}
-
 /// The words of a test's launch lines, which a test file may also write at
 /// its top level for every test in it.
-pub(super) const LAUNCH: [&str; 11] = [
+pub(super) const LAUNCH: [&str; 12] = [
     "size",
     "at",
+    "stored",
     "epoch",
     "time-zone",
     "locale",
@@ -1400,6 +1299,7 @@ pub(super) fn launch_word(step: &Step) -> &'static str {
         Step::Prefer { .. } => "prefer",
         Step::Size { .. } => "size",
         Step::At { .. } => "at",
+        Step::Stored { .. } => "stored",
         Step::Epoch { .. } => "epoch",
         Step::TimeZone { .. } => "time-zone",
         Step::Locale { .. } => "locale",
@@ -1434,7 +1334,9 @@ pub fn same_launch(a: &Step, b: &Step) -> bool {
     if let (Step::FailCall { source: x, .. }, Step::FailCall { source: y, .. }) = (a, b) {
         return x == y;
     }
-    if let (Step::Prefer { name: x, .. }, Step::Prefer { name: y, .. }) = (a, b) {
+    if let (Step::Prefer { name: x, .. }, Step::Prefer { name: y, .. })
+    | (Step::Stored { name: x, .. }, Step::Stored { name: y, .. }) = (a, b)
+    {
         return x == y;
     }
     let word = launch_word(a);

@@ -1,6 +1,22 @@
 use super::*;
 use crate::api::Range;
+use crate::test_faults::Release;
 use exact_engine_api::{FailureKind, Reply};
+use std::path::PathBuf;
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn fresh() -> std::io::Result<Self> {
+        tempfile::tempdir().map(|d| Self(d.keep()))
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[path = "test_driver_tests/clock_budget_tests.rs"]
 mod clock_budget_tests;
@@ -80,6 +96,10 @@ fn verification_replay_opens_the_origin_notes_collection() {
     assert!(matches!(
         call(&client, Op::TestValue("draft".into())).unwrap(),
         Answer::TestValue(Err(_))
+    ));
+    assert!(matches!(
+        call(&client, Op::TestDeadline).unwrap(),
+        Answer::TestDeadline(Err(_))
     ));
     let check = Op::TestMatches {
         path: "draft".into(),
@@ -220,9 +240,12 @@ fn shared_fetch_responses_reach_each_fresh_session() {
 answer fetch "https://fixture.example/item" method POST with 404
 answer fetch "https://fixture.example/item" method GET with 200 {"title":"Saved meal"}
 test "shared":
+  before data
+  expect text "status" == "Loading"
+  expect fetch "https://fixture.example/" times == 1
+  expect request GET "https://fixture.example/item"
   clock data
   expect state item.title == "Saved meal"
-  expect request GET "https://fixture.example/item"
   expect no requests
   expect text "status" == "Saved meal"
 test "override":
@@ -363,7 +386,7 @@ test "ordinary release"
     let suite = crate::startup::SuitePlan::new(true, None);
     for (index, test) in tests.iter().enumerate() {
         run_case(
-            &dir.0,
+            (&dir.0, &dir.0),
             crate::built_carrier(),
             test,
             CompileMode::Development,
@@ -407,7 +430,7 @@ fn a_foreign_capability_leaves_the_session_and_the_armed_failure_unchanged() {
             let faults = Faults::default();
             let mut table = faults.lock();
             assert!(table.arm(&Failure::Fetch(FailureKind::Timeout).step(work.url.clone())));
-            assert!(table.deliver(&work.url, Some(&work.method), |reply| {
+            assert!(table.deliver(Release::Fetch(&work), |reply| {
                 let mut foreign = work.capability.clone();
                 foreign.session += 1;
                 let verdict = call(
@@ -1192,13 +1215,17 @@ test "second"
             .unwrap()
             .bytes)
     }
+    let build = crate::cli::AppBuilder {
+        typescript: build,
+        rust: |_, _| Ok(None),
+    };
     let suite = crate::startup::SuitePlan::new(true, Some(build));
     let mode = CompileMode::Authored;
     let tests = parse(&dir.0, source, mode).unwrap();
     assert_eq!(tests.len(), 2);
     for (index, test) in tests.iter().enumerate() {
         run_case(
-            &dir.0,
+            (&dir.0, &dir.0),
             crate::built_carrier(),
             test,
             mode,

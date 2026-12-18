@@ -60,7 +60,7 @@ fn layout_pan_selects_captured_input_without_pointer_handlers() {
 }
 
 #[test]
-fn stopping_a_key_is_local_to_appkit_keyboard_dispatch() {
+fn stopping_a_key_is_local_to_apple_keyboard_dispatch() {
     let config = MacosAppConfig::defaults_for("Keys");
     for (event, allowed) in [("keydown", true), ("keycapture", true), ("press", false)] {
         let arg = if allowed { "(k: string)" } else { "" };
@@ -71,7 +71,11 @@ fn stopping_a_key_is_local_to_appkit_keyboard_dispatch() {
         let result =
             exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission);
         assert_eq!(result.is_ok(), allowed, "{event}: {:?}", result.err());
-        assert!(exact_core_link::admit_ios(&plan, false).is_err());
+        assert_eq!(
+            exact_core_link::admit_ios(&plan, false).is_ok(),
+            allowed,
+            "{event}"
+        );
         assert!(!selected.host_commands);
     }
 }
@@ -96,6 +100,28 @@ fn mac_capture_links_for_a_panel_without_field_keydown() {
         assert_eq!(selected.editor_keys, editor, "{tag}");
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("SceneFlag.keyCapture"), editor);
+    }
+}
+
+#[test]
+fn focus_observers_receive_captured_input_without_keyboard_handlers() {
+    let config = MacosAppConfig::defaults_for("Form");
+    for listener in ["focusin", "focusout"] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state log = ""
+  action visit(e: FocusEvent)
+    log = e.target
+  view
+    column {listener}=visit
+      input id="recipient" aria-label="Recipient"
+"#
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.field_keys && selected.captured.is_some_and(|c| c.shown));
+        assert!(!selected.editor_keys && !selected.key_capture);
+        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
     }
 }
 
@@ -171,20 +197,18 @@ fn caret_paint_links_only_for_mac_fields_with_a_scope() {
 #[test]
 fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
     let config = MacosAppConfig::defaults_for("Keys");
+    let focus = r#"focus("query")"#;
+    let select = r#"selectText("query")"#;
+    let replace = r#"setRangeText("query", "lake")"#;
     for (tag, extra, command, shortcut, expect) in [
-        ("input", "", "focus(\"query\")", true, true),
-        ("input", "", "selectText(\"query\")", true, true),
-        ("textarea", "", "selectText(\"query\")", false, false),
-        ("input", "", "focus(\"query\")", false, false),
-        ("textarea", "", "focus(\"query\")", true, false),
-        (
-            "input",
-            "type=\"password\"",
-            "focus(\"query\")",
-            true,
-            false,
-        ),
+        ("input", "", focus, true, true),
+        ("input", "", select, true, true),
+        ("textarea", "", select, false, false),
+        ("input", "", focus, false, false),
+        ("textarea", "", focus, true, false),
+        ("input", r#"type="password""#, focus, true, false),
         ("input", "", "blur()", true, false),
+        ("textarea", "", replace, true, false),
     ] {
         let attr = if shortcut {
             r#"aria-keyshortcuts="Meta+K""#
@@ -206,18 +230,15 @@ fn idle_editor_preparation_requires_keyboard_focus_and_a_shared_editor() {
         let plan = contract::compile(&source).unwrap();
         let selected = select_for_plan(&plan, &config, true);
         let (_, swift) = emit_links(&selected);
-        assert_eq!(swift.contains("class MacEditorWait"), expect, "{source}");
-        assert_eq!(
-            swift.contains("editor.selectAll(nil)"),
-            command.starts_with("selectText"),
-            "{source}"
-        );
         assert!(selected.host_commands && !selected.window_commands);
-        assert_eq!(
-            swift.contains("fieldEditor(true, for: nil)"),
-            expect,
-            "{source}"
-        );
+        for (symbol, linked) in [
+            ("class MacEditorWait", expect),
+            ("fieldEditor(true, for: nil)", expect),
+            ("editor.selectAll(nil)", command == select),
+            ("struct TextReplacement {", command == replace),
+        ] {
+            assert_eq!(swift.contains(symbol), linked, "{symbol} in {source}");
+        }
     }
 }
 
@@ -1468,3 +1489,6 @@ component Choice(id: string, choose: action):
         }
     }
 }
+
+#[path = "worker/viewport.rs"]
+mod viewport;

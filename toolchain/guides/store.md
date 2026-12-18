@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Export a mobile package
 
 Use a trusted worker to compile the app. Use `exact release` in the app
@@ -6,18 +8,26 @@ Nothing here uploads a package, changes store records or provisions a key.
 
 ## Prepare on a trusted checkout
 
-Run with Python 3.9 or newer. Give the worker a fresh output location
-outside the app. Build from a known revision. Use the Android hybrid
-builder's prerequisites, a JDK, an installed stable platform and
-`ANDROID_HOME`. Supply a launcher PNG for your own app. The initial
-Android product is an arm64 core app without a world renderer. Its
-`image` decodes raster files only: the build fails with
+Run with Python 3.9 or newer. In each shell, set `out` to the absolute
+path of a directory outside the app. Use a fresh path under it for each
+export so you keep earlier inputs and receipts. Build from a known revision.
+
+The Android hybrid builder requires a JDK, an installed stable platform
+and `ANDROID_HOME`. Supply a launcher PNG for your own app. The worker
+builds an arm64 core app and converts hyphens in the app ID to underscores.
+For an embedded game such as Plant Life, set up the hybrid builder's Vulkan
+shader tools. The worker packages the declared world, its renderer and
+its baked files. UI-only apps omit the renderer.
+
+Android `image` decodes raster files only. The build fails with
 `android-svg-image` when a reachable `image` names a literal `.svg`
 path under `assets/`. Use an inline `svg` or a PNG asset instead.
 
 ```sh
+out="$HOME/exact-release"
+mkdir -p "$out"
 python3 -B toolchain/mobile_worker.py android apps/shop \
-  --version 1.0.1 --build-number 1 --rehearsal --out /tmp/shop-module
+  --version 1.0.1 --build-number 1 --rehearsal --out "$out/shop-module"
 ```
 
 Shop uses an example ID. For a real app choose a registered ID in app.json,
@@ -61,7 +71,7 @@ and keystore unchanged and produces no signature or release files.
 
 ```sh
 exact release android
-exact release android --store-input /tmp/shop-module --expect "$approval" --json
+exact release android --store-input "${out:?}/shop-module" --expect "$approval" --json
 ```
 
 Use `ios` for an Apple archive. Read `result.store.ready` and
@@ -80,6 +90,10 @@ the store. Android checks the base module, 16 KiB alignment and matching
 native symbols. The linked manifest and bundle validation wait for export.
 iOS checks the archive path, bundle metadata, plan, launch data, icon,
 privacy manifest, executable, expected signing state and dSYM.
+Each purpose string in `app.json` under `apple.permissions` must match the
+app's `Info.plist` in the archive. If a dependency needs a purpose string
+without a local provider, include it in a signed archive and import it
+with [`ios-archive`](#prepare-on-a-mac). The string grants no access.
 The Mac publisher verifies the device platform, UUIDs, profile and signer.
 Both exports check the approved files again before signing. A successful
 plan leaves `signed` and `store_qualified` false.
@@ -95,19 +109,21 @@ and `EXACT_STORE_PASSWORD` through your release environment. Set
 `EXACT_STORE_CERT_SHA256` to the approved DER upload certificate's hex
 digest without separators. Keep private material outside the checkout.
 
-In the matching app directory set `approval` to the independently recorded
-digest and run the following commands. Supply `--version` and
-`--build-number` to require an exact match.
+In the matching app directory set `out` to the parent of the approved
+`shop-module` directory and `approval` to the independently recorded
+digest. Supply `--version` and `--build-number` to require an exact match.
 
 ```sh
-exact build android --release --profile play --store-input /tmp/shop-module \
-  --expect "$approval" --version 1.0.1 --build-number 1 --out /tmp/shop-play --plan --json
-exact release android --store-input /tmp/shop-module \
-  --expect "$approval" --version 1.0.1 --build-number 1 --out /tmp/shop-play --json
+exact build android --release --profile play --store-input "${out:?}/shop-module" \
+  --expect "$approval" --version 1.0.1 --build-number 1 --out "${out:?}/shop-play" --plan --json
+exact release android --store-input "${out:?}/shop-module" \
+  --expect "$approval" --version 1.0.1 --build-number 1 --out "${out:?}/shop-play" --json
 ```
 
 Keep `app.aab`, `symbols.zip`, the R8 mapping when present, and
 `receipt.json` together. Save `result.store.receipt_sha256` separately.
+For a game, `symbols.zip` contains both the host and renderer libraries.
+The receipt identifies their builds in `native` and `surface`, respectively.
 Native symbols and mappings can reveal implementation details. Give them
 only to the intended diagnostics service. Test the actual splits from
 [bundletool](https://developer.android.com/tools/bundletool) on a device.
@@ -115,30 +131,35 @@ A local export cannot prove acceptance by Play.
 
 ## Prepare on a Mac
 
+Set `out` to a directory outside the app.
+
 ```sh
 python3 -B toolchain/mobile_worker.py ios-payload apps/shop \
-  --version 1.0.1 --build-number 1 --out /tmp/shop-payload
+  --version 1.0.1 --build-number 1 --out "${out:?}/shop-payload"
 ```
 
-This produces an unsigned arm64 device IPA for later signing. The payload
-is unsuitable for installation or store submission as it stands. Account
-Notes needs host support before it can use this route.
+Use `ios-payload` to prepare an [AppDrop preview](#choose-a-service), even
+if the app embeds frameworks. It produces an unsigned arm64 device IPA
+for service signing. This command does not take `--icon` or `--privacy`.
+You cannot install the unsigned IPA or use it for store export.
+Account Notes needs host support before it can use this route.
 
-For a single app with basic entitlements, start in the trusted checkout.
-Set `app` to the app directory. Supply an opaque 1024 by 1024 PNG and a
-privacy manifest reviewed for your app and dependencies.
+Use `ios` for a single app with basic entitlements and no nested code.
+In the trusted checkout, set `app` to the app directory. Supply an opaque
+1024 by 1024 PNG and a privacy manifest reviewed for your app and dependencies.
 
 ```sh
 python3 -B toolchain/mobile_worker.py ios "$app" --icon "$icon" \
-  --privacy "$privacy" --version 1.0.1 --build-number 1 --out /tmp/device-input
+  --privacy "$privacy" --version 1.0.1 --build-number 1 --out "${out:?}/device-input"
 ```
 
 This uses Xcode to package the prelinked arm64 app and compile the icon.
 Inspect `App.xcarchive` and the matching dSYM before approving the input.
 Use `--rehearsal` for example IDs. Such an archive can be inspected only.
 
-For additional capabilities, supply an existing distribution-signed
-device `.xcarchive` from your trusted build instead. Include one signed
+For App Store distribution with embedded frameworks, extensions or
+additional capabilities, use `ios-archive` to import a distribution-signed
+device `.xcarchive` from your trusted build. Include one signed
 application, its Exact `hello.plan`, a compiled app icon, a reviewed
 privacy manifest and its matching dSYM. Include `launch.exls` when the
 compiler emits it. Check the compiled plan against the known source revision.
@@ -148,7 +169,7 @@ source of an arbitrary binary.
 ```sh
 python3 -B toolchain/mobile_worker.py ios-archive "$app" \
   --archive "$archive" --compiler "$revision" --plan-sha256 "$plan_sha" \
-  --version 1.0.1 --build-number 1 --out /tmp/device-input
+  --version 1.0.1 --build-number 1 --out "${out:?}/device-input"
 ```
 
 For the import only, the worker checks the existing signature. Select the
@@ -164,16 +185,18 @@ are supported. If the identity is missing from
 unlocked and the [Apple WWDR G3 intermediate](https://developer.apple.com/help/account/certificates/wwdr-intermediate-certificates/)
 is available.
 
-Set `EXACT_APPLE_TEAM`, `EXACT_APPLE_PROFILE`
-(prefer its UUID) and `EXACT_STORE_CERT_SHA256` (DER certificate digest
-in hex). Use a team-based app ID prefix. Use the approval for the chosen
-archive input and run from the matching app directory.
+Set `out` to the absolute path of the directory containing the approved
+`device-input`. Set `EXACT_APPLE_TEAM`,
+`EXACT_APPLE_PROFILE` (prefer its UUID) and `EXACT_STORE_CERT_SHA256`
+(DER certificate digest in hex). Use a team-based app ID prefix. Use the
+approval for the chosen archive input and run from the matching app
+directory.
 
 ```sh
 cd "$app"
-exact release ios --store-input /tmp/device-input --expect "$approval" --json
-exact release ios --store-input /tmp/device-input --expect "$approval" \
-  --out /tmp/ios-store --json
+exact release ios --store-input "${out:?}/device-input" --expect "$approval" --json
+exact release ios --store-input "${out:?}/device-input" --expect "$approval" \
+  --out "${out:?}/ios-store" --json
 ```
 
 For unsigned inputs the publisher signs a private copy first. Xcode exports
@@ -211,11 +234,11 @@ Run from the app. Omit `--out` for a read-only check. To sign an approved
 worker input and prepare one submission in a single operation, run
 
 ```sh
-exact release ios --eas "$destination" --store-input /tmp/device-input \
-  --expect "$approval" --out /tmp/release --json
+exact release ios --eas "$destination" --store-input "${out:?}/device-input" \
+  --expect "$approval" --out "${out:?}/release" --json
 ```
 
-Keep `/tmp/release/export` private. The separate `/tmp/release/submit`
+Keep `$out/release/export` private. The separate `$out/release/submit`
 contains the package and three configuration files. If either step fails,
 neither directory is published. Read the recipe in `result.store.submission`.
 
@@ -226,8 +249,8 @@ signing keys. This writes the four files directly to the new directory
 and returns the recipe in `result.store`.
 
 ```sh
-exact release ios --eas "$destination" --from-export /tmp/release/export \
-  --expect "$receipt_sha" --out /tmp/another-submit --json
+exact release ios --eas "$destination" --from-export "${out:?}/release/export" \
+  --expect "$receipt_sha" --out "${out:?}/another-submit" --json
 ```
 
 Both routes stop before upload. Review the project and files in
@@ -249,13 +272,13 @@ provider access and costs separately. Any change requires a fresh handoff.
 
 ```sh
 python3 -B toolchain/expo_handoff.py submit "$release" --expect "$receipt_sha" \
-  --project-id "$project" --slug "$slug" --app-id "$id" --out /tmp/submit
-python3 -B toolchain/expo_handoff.py appdrop /tmp/shop-payload \
-  --expect "$payload_approval" --out /tmp/drop
+  --project-id "$project" --slug "$slug" --app-id "$id" --out "${out:?}/submit"
+python3 -B toolchain/expo_handoff.py appdrop "${out:?}/shop-payload" \
+  --expect "$payload_approval" --out "${out:?}/drop"
 python3 -B toolchain/expo_handoff.py observe "$release" --expect "$receipt_sha"
 python3 -B toolchain/expo_handoff.py inventory "$static"
 python3 -B toolchain/expo_handoff.py hosting "$static" --expect "$inventory_sha" \
-  --project-id "$project" --slug "$slug" --out /tmp/hosting
+  --project-id "$project" --slug "$slug" --out "${out:?}/hosting"
 ```
 
 For Submit on iOS add `--asc-id` with the numeric App Store Connect ID.
@@ -271,7 +294,7 @@ JSON and text files for content appropriate to publish.
 `launch` prints the onboarding URL. `build APP` and `exact-build APP`
 report the selected Contract and manifest files and how many files were
 excluded. They remain blocked on worker compatibility. No source leaves
-the computer. See LLP 1265 for the qualification matrix.
+the computer.
 
 ## Build a test APK on EAS
 
@@ -283,7 +306,7 @@ and its assets to the project when you run the printed build command.
 ```sh
 python3 -B toolchain/expo_handoff.py build-apk "$module" \
   --expect "$approval" --app-id "$app_id" --project-id "$project" \
-  --slug "$slug" --out /tmp/test-job
+  --slug "$slug" --out "${out:?}/test-job"
 ```
 
 Review and verify the directory as above. From the isolated directory,
@@ -303,10 +326,10 @@ inputs. A project login grants no authority to send source.
 
 ```sh
 python3 -B toolchain/expo_handoff.py exact-build apps/shop \
-  --expect "$source" --out /tmp/exact-build
+  --expect "$source" --out "${out:?}/exact-build"
 python3 -B toolchain/expo_handoff.py build apps/shop --expect "$source" \
   --platform android --version 1.0.1 --build-number 1 \
-  --project-id "$project" --slug "$slug" --out /tmp/build-job \
+  --project-id "$project" --slug "$slug" --out "${out:?}/build-job" \
   --sdk-url "$public_sdk_url" --sdk-sha256 "$sdk_sha"
 ```
 
@@ -329,7 +352,7 @@ checks in the Exact client.
 
 ```sh
 python3 -B toolchain/expo_handoff.py update stage --expect "$head_sha" \
-  --out /tmp/update-root
+  --out "${out:?}/update-root"
 ```
 
 Inspect `update.json` and `blobs/` locally. This prepares a directory

@@ -231,9 +231,10 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       const before = await prepare(page, 'element');
       await depart(page, before.key);
       await back(page);
-      const saved = await page.evaluate(() =>
-        navigation.currentEntry.getState()?.scroll?.nodes.some(([, , y]) => y > 0));
-      expect(saved, 'the entry has a saved pixel before reloading').toBe(true);
+      await lands(page, 'element', before);
+      const saved = await page.evaluate(() => navigation.currentEntry.getState()?.scroll?.nodes.map(([, , y]) => y));
+      expect(saved, 'the entry has the departure pixel before replacing the document').toContain(before.pixel);
+      await page.addInitScript(countPositionWrites, true);
       const oldDocument = await page.evaluate(() => performance.timeOrigin);
       if (arrival === 'reload') await page.reload();
       else {
@@ -244,6 +245,11 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       await page.getByTestId('list').waitFor();
       expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(oldDocument);
       const positions = await samples(page, 'element');
+      const writes = await page.evaluate(() => window.positionWrites);
+      for (const [kind, value] of writes) {
+        const y = kind === 'element scrollTo' ? value.top : kind === 'scrollTop' ? value : 0;
+        if (y) expect(y, 'fresh measurements keep the saved pixel').toBe(before.pixel);
+      }
       expect(positions.map(position => position.pixel), 'reload restores the saved pixel')
         .toEqual([before.pixel, before.pixel]);
       expect(positions.map(position => position.key), 'reload restores the same measured item')
@@ -272,8 +278,8 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       const omit = source => expect(source, 'no measured-window restore ships for a pruned list')
         .not.toMatch(/windowRestore\(|const windowHeights=/);
       omit(html);
-      expect(() => omit(once(html, 'function routeScrollRestore(',
-        'function windowRestore(){}function routeScrollRestore('))).toThrow('no measured-window restore');
+      for (const code of ['function windowRestore(){}', 'const windowHeights=new Map();'])
+        expect(() => omit(once(html, '</body>', `<script>${code}</script></body>`))).toThrow('no measured-window restore');
       return html;
     });
     return withPage('document', 'release', async page => {
@@ -375,8 +381,8 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       .toMatch('three and six frames restore the recorded row and pixels');
   });
 
-  function countPositionWrites() {
-    window.positionWrites = null;
+  function countPositionWrites(record = false) {
+    window.positionWrites = record ? [] : null;
     for (const property of ['scrollTop', 'scrollLeft']) {
       const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, property);
       Object.defineProperty(Element.prototype, property, {
@@ -470,7 +476,7 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
         };
         function windowRows(node,row){`);
       if (seed === 'old-comparison') return once(once(probe,
-        'if(routeVisible(node)){const next=windowRestore', 'if(routeVisible(node)){const originalY=y;const next=windowRestore'),
+        'const next=windowRestore(windowLists.get(node),entry.key,y);', 'const originalY=y;const next=windowRestore(windowLists.get(node),entry.key,y);'),
         'node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||Math.abs(node.scrollTop-y)>=1)',
         'node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||Math.abs(node.scrollTop-originalY)>=1)');
       if (seed === 'finish-on-pixel') return once(probe,
@@ -487,16 +493,16 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       await back(page);
       await frames(page);
       expect(await waiting(), 'the abbreviated list waits for the translated offset').toBe(true);
-      const clamped = await page.getByTestId('list').evaluate(node => ({
-        y: node.scrollTop, max: node.scrollHeight - node.clientHeight,
-      }));
-      expect(clamped.y, 'the abbreviated list stops at its current end').toBe(clamped.max);
+      const [y, max] = await page.getByTestId('list').evaluate(node => [node.scrollTop, node.scrollHeight - node.clientHeight]);
+      expect(y, 'the abbreviated list stops at its current end').toBe(max);
       if (order === 'wheel') {
         await page.mouse.move(200, 220);
+        await page.evaluate(() => addEventListener('wheel', () => { window.wheeled = true; }, { once: true }));
         await page.mouse.wheel(0, -320);
-        await page.waitForFunction(y => document.querySelector('[data-testid=list]').scrollTop < y, clamped.y);
+        await page.waitForFunction(() => window.wheeled);
         await frames(page);
         expect(await waiting(), 'a wheel cancels the pending placement').toBe(false);
+        await page.waitForFunction(y => document.querySelector('[data-testid=list]').scrollTop < y, y);
         await click(page, 'fill-84');
         for (const row of await samples(page, 'element')) expect(row.key).not.toBe(before.key);
         return;
@@ -642,10 +648,11 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
   const reachAfterBack = (held, suffix) =>
     withPage('element', 'release', async page => {
       await prepare(page, 'element', 51);
-      for (let i = 0; i < 7; i++) {
-        await scroll(page, 'element', 100000);
+      const move = async y => {
+        await scroll(page, 'element', y);
         await frames(page);
-      }
+      };
+      await move(100000);
       const reports = () => page.getByTestId('edges').textContent();
       expect(await reports()).toBe('1');
       const before = await leading(page, 'element');
@@ -653,6 +660,9 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       if (held) await page.evaluate(() => window.holdRows());
       await back(page);
       await lands(page, 'element', before);
+      expect(await reports(), 'Back restores the end without a new approach').toBe('1');
+      await move(0);
+      await move(100000);
       if (held) {
         expect(await page.evaluate(() => window.heldRows())).toBeGreaterThan(0);
         expect(await reports(), 'kept tail height cannot report an end').toBe('1');
@@ -667,11 +677,12 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       reachAfterBack(held, '-kept'));
   }
 
-  test('seed catches a reach report based on a kept tail height', async () => {
-    changeDocument('element-release-kept', '-kept-tail', html => once(html,
-      'state.measured=key=>fresh.has(key);', 'state.measured=key=>heights.has(key);'));
-    expect(await rejectionMessage(reachAfterBack(true, '-kept-kept-tail')))
-      .toMatch('kept tail height cannot report an end');
+  for (const [name, anchor, mutation, mismatch] of [
+    ['kept-tail', 'state.measured=key=>fresh.has(key);', 'state.measured=key=>heights.has(key);', 'kept tail height cannot report an end'],
+    ['absent-tail', '(b!==0||!w.slots.has(len-1))', 'b!==0', 'fresh tail height reports an end once'],
+  ]) test('seed refuses an incorrect end report after Back/' + name, async () => {
+    changeDocument('element-release-kept', '-' + name, html => once(html, anchor, mutation));
+    expect(await rejectionMessage(reachAfterBack(true, '-kept-' + name))).toContain(mismatch);
   });
 
   function countWarmMount(html, seed) {
@@ -807,28 +818,26 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       .toMatch('at most one keyed offset per matching restore');
   });
 
-  test('kept heights leave the shared list mounted across routes', () =>
+  const staysMounted = (suffix, leave) =>
     withPage('element', 'release', async page => {
       const before = await prepare(page, 'element');
-      await page.getByTestId('list').evaluate(node => { window.previousList = node; });
-      await depart(page, before.key);
-      expect(await page.getByTestId('list').evaluate(node => node === window.previousList)).toBe(true);
+      const list = page.getByTestId('list');
+      await list.evaluate(node => { window.previousList = node; });
+      const sameList = () => list.evaluate(node => node === window.previousList);
+      await leave(page, before.key);
+      expect(await sameList()).toBe(true);
       await back(page);
-      expect(await page.getByTestId('list').evaluate(node => node === window.previousList)).toBe(true);
+      expect(await sameList()).toBe(true);
       await lands(page, 'element', before);
-    }, '-kept-shared'));
+    }, suffix);
 
+  test('kept heights leave the shared list mounted across routes', () =>
+    staysMounted('-kept-shared', depart));
   test('kept heights leave a measured tab list mounted and positioned', () =>
-    withPage('element', 'release', async page => {
-      const before = await prepare(page, 'element');
-      await page.getByTestId('list').evaluate(node => { window.previousList = node; });
+    staysMounted('-kept-tab', async page => {
       await page.evaluate(() => navigation.navigate('/other').finished.then(() => {}));
       await on(page, '/other');
-      expect(await page.getByTestId('list').evaluate(node => node === window.previousList)).toBe(true);
-      await back(page);
-      expect(await page.getByTestId('list').evaluate(node => node === window.previousList)).toBe(true);
-      await lands(page, 'element', before);
-    }, '-kept-tab'));
+    }));
 
   test('kept heights restore a visit with a sensitive field', () =>
     withPage('element', 'release', async page => {

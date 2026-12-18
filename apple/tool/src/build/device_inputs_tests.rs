@@ -1076,13 +1076,25 @@ fn core_and_origin_archives_run_the_wrapper_snapshot() {
         &out.work,
         target,
         ("rust", "shown"),
-        (false, crate::selection::OriginCollection::Flat, false),
+        (
+            false,
+            crate::selection::OriginArchive {
+                collection: crate::selection::OriginCollection::Flat,
+                paged_code: false,
+            },
+            false,
+        ),
     )
     .unwrap();
     let origin = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .map_or(out.work.join("rust-origin"), |target| {
             PathBuf::from(target).join("rust-origin")
         });
+    assert!(command
+        .0
+        .get_envs()
+        .any(|(name, value)| name == "EXACT_ORIGIN_CODE"
+            && value == Some(std::ffi::OsStr::new("flat"))));
     snapshot_launched(&command, &super::root(), &origin, &origin);
 
     // The ratchet and `test host` read what `input-check` checks from Cargo's records of

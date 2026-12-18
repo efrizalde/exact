@@ -105,8 +105,7 @@ fn app_failure_law(seed: Option<Seed>, dependent: bool) -> Result<(), String> {
         let claim = checks.claim(
             &walked,
             &|_, _| Err("the passing fixture needs no replay".into()),
-            &dir.0,
-            exact_session::built_carrier(),
+            TestApp::new(&dir.0, &exact_session::built_carrier()),
             &ctx,
             true,
         );
@@ -190,8 +189,13 @@ fn witness_work(seed: Option<Seed>) -> Result<(), String> {
             attempts.set(attempts.get() + 1);
             Err("the fixture refuses the prefix replay".into())
         };
-        let claim =
-            checks.claim(&walked, &prefix, &dir.0, exact_session::built_carrier(), &ctx, false);
+        let claim = checks.claim(
+            &walked,
+            &prefix,
+            TestApp::new(&dir.0, &exact_session::built_carrier()),
+            &ctx,
+            false,
+        );
         let actual = (checks.outcomes, checks.candidates.len() as u64, attempts.get());
         let expected = (5 * releases, 5 * releases, 5 * releases);
         println!(
@@ -227,8 +231,6 @@ fn seeded_a_second_replay_of_the_same_failure_witness_is_refused() {
 
 #[test]
 fn a_spent_commit_refusal_completes_the_http_probes() {
-    use exact_session::built_carrier;
-
     let dir = replay::Dir(replay::fresh().unwrap());
     let app = dir.0.join("app.contract");
     std::fs::write(&app, include_str!("../../tests/refused-reply.contract")).unwrap();
@@ -240,7 +242,12 @@ fn a_spent_commit_refusal_completes_the_http_probes() {
     let options = Options { depth: 1, budget: 1, ..Options::default() };
     let make = || CoreEngine::compiled(&compiled, crate::SESSION);
     let walked = walk::walk(&make, &mut World::new(None), &["/".into()], &ctx, &options).unwrap();
-    let results = walked.results.claim(&walked.walked, &dir.0, built_carrier(), &ctx, false);
+    let results = walked.results.claim(
+        &walked.walked,
+        TestApp::new(&dir.0, &exact_session::built_carrier()),
+        &ctx,
+        false,
+    );
     assert_eq!(
         (walked.requests.outcomes, walked.requests.gap.is_none(), results.verdict()),
         (5, true, "held"),
@@ -498,33 +505,25 @@ component App:
             counts.borrow_mut().push(callers);
             Ok(())
         };
-        let carrying = exact_session::built_carrier();
+        let carrier = exact_session::built_carrier();
+        let app = TestApp::new(&dir.0, &carrier);
         for (seeded, expected) in [(false, [0, 0]), (true, [count, 0])] {
             counts.borrow_mut().clear();
             let base = |path: &[walk::Input], panics| {
                 if seeded {
                     replay::replay_observed(
-                        &dir.0,
-                        carrying.clone(),
+                        app,
                         (path, panics),
-                        ("", &journal),
+                        &context,
                         (None, CompileMode::Development),
                         read,
                     )
                 } else {
-                    replay::replay(
-                        &dir.0,
-                        carrying.clone(),
-                        (path, panics),
-                        ("", &journal),
-                        None,
-                        read,
-                    )
+                    replay::replay(app, (path, panics), &context, None, read)
                 }
             };
-            let replayed = candidate
-                .reproduce_observed(&base, &dir.0, carrying.clone(), &context, candidate.kind, read)
-                .unwrap();
+            let replayed =
+                candidate.reproduce_observed(&base, app, &context, candidate.kind, read).unwrap();
             assert!(serde_json::to_value(replayed).unwrap()["test_contract"]
                 .as_str()
                 .unwrap()

@@ -94,6 +94,7 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
   const staticPage = shape.endsWith('static');
   const split = shape === 'region-deferred';
   let html = readPublication(target, shape);
+  const press = split && '/' + html.match(/const regionPress="(regions\/[^"]+)";/)[1];
   if (staticPage) html = html.replaceAll(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
   let sendTail, documents = 0;
   const server = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
@@ -134,6 +135,7 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
   page.setDefaultTimeout(7000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  const waitForPress = () => page.waitForFunction(path => scrollWitness.transfers.includes(path), press);
   async function warmRegion() {
     const id = await page.evaluate(() => scrollWitness.id);
     // Follow the anchor without scrolling it into the document viewport.
@@ -148,6 +150,7 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
   try {
     await page.addInitScript(witness, {target, hold});
     await page.goto(server.url.href);
+    if (split) await waitForPress();
     if (!staticPage) {
       if (regional) await warmRegion();
       else await page.waitForSelector('[data-testid=row-0]');
@@ -189,6 +192,7 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
     }
     if (!regional && !staticPage) await page.waitForSelector('[data-testid=row-0]');
     await page.waitForFunction(() => scrollWitness.shows.length === 1);
+    if (split) await waitForPress();
     const reading = await page.evaluate(() => new Promise(resolve => {
       requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
         const w = scrollWitness;
@@ -207,7 +211,7 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
     expect(reading.shows).toEqual([false]);
     expect(reading.type).toBe(move === 'reload' ? 'reload' : 'back_forward');
     expect(reading.loads).toBe(regional || staticPage ? 0 : 1);
-    expect(reading.transfers).toEqual([]);
+    expect(reading.transfers, 'only the press listener loads before navigation').toEqual(split ? [press] : []);
     expect(reading.frames.length).toBeGreaterThanOrEqual(2);
     if (target === 'pane') expect(reading.departure, 'departure stored a declared offset').toEqual([savedTop]);
     if (screenshot && !hold) pixel = firstPixel(await page.screenshot({
@@ -222,10 +226,10 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
     let continued;
     if (split) {
       await warmRegion();
-      const after = await page.evaluate(() => ({
-        top:scrollWitness.top(), count:new Set(scrollWitness.transfers).size,
-      }));
-      expect(after.count, 'the first link requests two templates and the continuation').toBe(3);
+      const after = await page.evaluate(() => ({top:scrollWitness.top(), transfers:scrollWitness.transfers}));
+      const requests = after.transfers.slice(reading.transfers.length);
+      expect(requests, 'the first link requests two templates and the continuation').toHaveLength(3);
+      expect(new Set(after.transfers).size).toBe(4);
       continued = after.top;
       expect(errors).toEqual([]);
     }
@@ -330,6 +334,14 @@ function assertFirstFrame(row, top) {
   expect(row.first, 'the first rendered frame has the expected offset').toBe(top);
 }
 
+function nativeOffset(target, engine, control) {
+  if (target === 'window') return savedTop;
+  if (engine !== 'firefox') return 0;
+  // Firefox can restore an element in static markup. Compare with the same engine and traversal.
+  expect([0, savedTop]).toContain(control.first);
+  return control.first;
+}
+
 function assertEntryOffsets(rows, retained) {
   const offsets = retained ? [savedTop] : null;
   for (const [shape, row] of Object.entries(rows)) {
@@ -361,7 +373,7 @@ for (const engine of engines) {
           rows[shape] = await runCase(browser, {target, move, shape, turn:target === 'pane' && shape !== 'static'});
         }
         const pair = ({first, settled}) => [first, settled];
-        const native = target === 'window' || engine === 'firefox' ? savedTop : 0;
+        const native = nativeOffset(target, engine, rows.static);
         const retained = engine !== 'webkit' || move !== 'back';
         const adopted = retained ? savedTop : native;
         assertFirstFrame(rows.static, native);
@@ -416,7 +428,7 @@ for (const engine of engines) {
           rows[shape] = await runCase(browser, {target, move, shape, screenshot:target === 'pane' && shape === 'region-deferred'});
         }
         const full = rows['region-full'], cold = rows['region-deferred'], alone = rows['region-static'];
-        const native = target === 'window' || engine === 'firefox' ? savedTop : 0;
+        const native = nativeOffset(target, engine, alone);
         const retained = engine !== 'webkit' || move !== 'back';
         const adopted = retained ? savedTop : native;
         assertFirstFrame(full, adopted);

@@ -1060,7 +1060,7 @@ const server = Bun.serve({
     if (scenario === 'subset' && !current.startsWith('main/')) launchServed = html.includes('<script data-exact-route-requests>');
     // Seed: the launcher retires on any new entry object, a replacement among them.
     if (seed === 'launch-replace' && scenario === 'startup-query') {
-      html = seedOnce(html, 'navigation.currentEntry.key!==launchEntry?.key', 'navigation.currentEntry!==launchEntry');
+      html = seedOnce(html, 'current()?.key!==launchEntry?.key', 'current()!==launchEntry');
     }
     // Seeds: Notes' launch script drops its detail row, or sends it from a timer past the entry.
     const detailRow = 'start(1,1,[routeTop()[4][0]]),';
@@ -1070,7 +1070,7 @@ const server = Bun.serve({
     }
     if (seed === 'notes-kept' && current.startsWith('notes/')) html = seedOnce(html, 'held.delete(index);return pending;', 'held.delete(index);');
     if (seed === 'launch-ownership' && scenario === 'stamp-entry' && path === '/items/7') {
-      html = seedOnce(html, '&&navigation.currentEntry.key===launchEntry.key', '');
+      html = seedOnce(html, '&&current()?.key===launchEntry?.key', '');
     }
     const body = new HTMLRewriter().on('head', {element(element) {
       element.prepend("<script>performance.mark('head-entry')</script>", {html:true});

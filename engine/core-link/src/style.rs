@@ -9,6 +9,7 @@
 //! decides; [`metric`], and the parser of a session's links, first write it as a named
 //! column has it ([`in_column`]), and the setter then reads a value no column decides.
 use super::{Declaration, Direction, StyleValue};
+use exact_core_plan::supports_colour_roles;
 use exact_kernel_style::style::metrics::Column;
 use exact_plan::{BindingsRow, Plan, Value};
 
@@ -21,29 +22,35 @@ pub(crate) mod paint_values;
 #[path = "theme_batch.rs"]
 pub(crate) mod theme_batch;
 
-pub const DEFAULT_ALLOW_ROLES: bool = cfg!(not(any(target_os = "ios", exact_no_scene_colours)));
+pub(crate) fn line_height_reader(p: &Plan) -> &'static str {
+    if exact_core_plan::LineHeights::needs_theme(p) {
+        "Some(exact_core_plan::LineHeights::with_theme(exact_core_plan::themed_line_height))"
+    } else {
+        "Some(exact_core_plan::LineHeights::PLAIN)"
+    }
+}
 
 /// Parse represented fields with the same row setter as the current engine.
 /// A valid row with additional context or precision stays outside the admission domain,
 /// and so does a value a metric column decides: no column is given here.
 pub fn parse(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<Declaration> {
-    parse_with_roles(plan, binding, value, DEFAULT_ALLOW_ROLES)
+    parse_with_roles(plan, binding, value, supports_colour_roles(None))
 }
 
-/// Like [`parse`], rejecting platform colour roles when `allow_roles` is `false`
-/// (literal-colour Apple product emission, `LLP 1252` D2.2).
+/// Resolve roles to their Apple colour pairs for literal products (LLP 1252 D2.2).
 pub fn parse_literal_colours(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
     parse_with_roles(plan, b, value, false)
 }
 
-// A bound disabled state selects between implicit grouped button inks.
+// A bound disabled state can select a grouped colour metric as well as a role.
 pub(super) fn ios_literal(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
-    match (b.written, value.as_str()) {
-        (false, Some("-exact-grouped-action-color" | "-exact-grouped-symbol-tint")) => {
+    use exact_kernel_style::StyleId;
+    parse_literal_colours(plan, b, value).or_else(|| match StyleId::from_bit(b.id.into())? {
+        StyleId::TextColor | StyleId::TintColor if !b.written => {
             metric_literal_colours(plan, b, value, Column::Ios)
         }
-        _ => parse_literal_colours(plan, b, value),
-    }
+        _ => None,
+    })
 }
 
 pub(crate) fn parse_with_roles_and_themes(
@@ -57,8 +64,8 @@ pub(crate) fn parse_with_roles_and_themes(
     if value.as_str().and_then(metrics::named).is_some() {
         return None;
     }
-    // The theme reader notes each base name before it reads the scale for it, in the
-    // process's column. The plans admitted define none of their own.
+    // Reject any fallback to the process scale. The column reader substitutes
+    // lengths before the setter runs.
     let (declaration, read) = theme::recorded(|| set(plan, binding, value, allow_roles));
     if read.iter().any(|name| scale::is_base(name)) {
         return None;
@@ -136,14 +143,16 @@ pub(super) fn in_column(
     }
     // A name the design defines is the design's in every column.
     let base = |word: &str| {
+        let value = scale::of(word, column)?;
         let own = plan.theme.iter().any(|row| plan.str(row.name) == word);
-        (!own)
-            .then(|| scale::of(word, column))
-            .flatten()
-            .map(scale::css)
+        (!own).then(|| scale::css(value))
     };
     let text = text.trim();
     base(text)
+        .or_else(|| match exact_core_plan::theme_fixed_scalar(plan, text) {
+            Some((1, name)) => base(name),
+            _ => None,
+        })
         .or_else(|| theme::math_with(text, base))
         .map(|text| Value::str(&text))
 }
@@ -325,18 +334,16 @@ fn set(
         }
         return Some(Declaration::Palette(colors.into()));
     }
-    if id == K::BackgroundImage {
-        let mut patch = StyleProps::default();
-        set_binding_style(&mut patch, binding, value, plan).ok()?;
-        let RowValue::BackgroundImage(image) = patch.get(id) else {
-            return None;
-        };
-        return paint_values::gradient(image).map(Declaration::Gradient);
-    }
-    if id == K::BoxShadow {
+    if matches!(id, K::BackgroundImage | K::BoxShadow) {
         use super::paint::{ShadowColour, ShadowLayer, ShadowList};
+        if matches!(value, Value::Option(None)) {
+            return Some(Declaration::Clear);
+        }
         let mut patch = StyleProps::default();
         set_binding_style(&mut patch, binding, value, plan).ok()?;
+        if id == K::BackgroundImage {
+            return paint_values::gradient(&patch.background_image).map(Declaration::Gradient);
+        }
         if !patch.mask.has(id) {
             return None;
         }
@@ -459,8 +466,9 @@ fn set(
             });
         if lower.contains("color(--")
             || text.contains("-exact-platform-color(")
-            || (box_property.is_some()
-                && lower.contains("-exact-")
+            || (box_property.is_some_and(|p| {
+                p.border_width_side().is_none() || lower.trim() != "-exact-hairline"
+            }) && lower.contains("-exact-")
                 && !lower.contains("env(-exact-")
                 && !lower.contains("var(--exact-safe-area-inset-")
                 && !exact_kernel_style::style::env::reads_local_region(&lower)
@@ -609,11 +617,7 @@ fn set(
                     StyleValue::Factor(n.to_bits())
                 }
                 exact_kernel_style::LineHeight::Length(n) => {
-                    let units = f64::from(n) * 64.;
-                    if units != f64::from(units as i32) || units < 0. {
-                        return None;
-                    }
-                    StyleValue::Length(units as i32)
+                    exact_core::style_ir::literal::pixel_line_height(n)?
                 }
                 _ => return None,
             },
@@ -646,7 +650,7 @@ fn set(
 /// base length an author names, as that column has it. A product embeds only the
 /// representable answers for its own literals, one for each column that has one.
 pub fn metric(plan: &Plan, b: &BindingsRow, value: &Value, column: Column) -> Option<Declaration> {
-    metric_with_roles(plan, b, value, column, DEFAULT_ALLOW_ROLES)
+    metric_with_roles(plan, b, value, column, supports_colour_roles(Some(column)))
 }
 
 pub(super) fn appkit_metric(
@@ -696,9 +700,10 @@ pub(super) fn parse_in_column(
     value: &Value,
     column: Column,
 ) -> Option<Declaration> {
+    let allow_roles = supports_colour_roles(Some(column));
     match in_column(plan, b, value, column) {
-        Some(written) => parse_metric(plan, b, value, &written, column, DEFAULT_ALLOW_ROLES),
-        None => parse(plan, b, value),
+        Some(written) => parse_metric(plan, b, value, &written, column, allow_roles),
+        None => parse_with_roles(plan, b, value, allow_roles),
     }
 }
 
@@ -762,23 +767,23 @@ pub(super) fn metric_with_roles(
 ) -> Option<Declaration> {
     let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
     let is_paint = super::paint::field(id.name()).is_some();
-    if !is_paint {
-        super::style_operand(id)?;
-    }
-    let written = in_column(plan, b, value, column)?;
-    // Keep authored scale tokens separate from compiler-selected row metrics.
-    let row_length = !b.written
-        && value
-            .as_str()
-            .and_then(exact_kernel_style::style::metrics::named)
-            .is_some()
-        && super::style_operand(id).is_some_and(|p| p.font_relative_length());
-    if row_length {
+    let length = !is_paint && super::style_operand(id)?.font_relative_length();
+    let written = in_column(plan, b, value, column);
+    // A ramp can be written directly or supplied by the selected column.
+    if length {
         use exact_kernel_style::style::relative::{named_length, Unit};
-        if let Some(Unit::Ramp(index)) = written.as_str().and_then(named_length) {
+        let text = written.as_ref().unwrap_or(value).as_str();
+        if let Some(Unit::Ramp(index)) = text.and_then(named_length) {
             return Some(Declaration::Set(StyleValue::LengthRamp(index)));
         }
     }
+    let written = written?;
+    let row_length = length
+        && !b.written
+        && value
+            .as_str()
+            .and_then(exact_kernel_style::style::metrics::named)
+            .is_some();
     match parse_metric(plan, b, value, &written, column, allow_roles)? {
         d @ Declaration::Clear => Some(d),
         d @ Declaration::Paint(_) if is_paint => Some(d),
@@ -1016,13 +1021,35 @@ fn plan_theme_table(plan: &Plan) -> exact_kernel_style::style::theme::Table {
     )
 }
 
+// A calculation can keep its spelling when one of its theme inputs changes.
+fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<String> {
+    use exact_kernel_style::style::theme;
+    // Record the names before the host column substitutes its own base lengths.
+    let (_, mut names) = theme::recorded(|| set(p, b, v, true));
+    let word = v.as_str()?.trim();
+    if names.is_empty() && word.bytes().all(|c| c.is_ascii_alphabetic()) && !word.is_empty() {
+        names.push(word.into());
+    }
+    let mut guard = String::new();
+    for name in names {
+        // A later theme may give a keyword or a base length a new meaning.
+        let scalar = exact_core_plan::theme_fixed_scalar(p, &name);
+        guard.push_str(&format!(
+            " && exact_core_plan::theme_fixed_scalar(p, {name:?}) == {scalar:?}"
+        ));
+    }
+    Some(guard)
+}
+
 // A token can resolve to another binding's literal. Sort aliases after all
 // authored values so the literal keeps its own declaration.
 pub(super) fn guards(
     p: &Plan,
-    id: exact_kernel_style::StyleId,
+    b: &BindingsRow,
     v: &Value,
+    reads_plan: &mut bool,
 ) -> Option<impl Iterator<Item = (bool, String)>> {
+    let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
     let mut alias = None;
     let guard = match v {
         Value::Option(None) => "matches!(v, exact_plan::Value::Option(None))".into(),
@@ -1030,46 +1057,29 @@ pub(super) fn guards(
             "matches!(v, exact_plan::Value::Number(n) if n.to_bits() == {})",
             n.to_bits()
         ),
+        s if id == exact_kernel_style::StyleId::LineHeight => {
+            let word = s.as_str()?.trim_ascii();
+            let inputs = height_inputs(p, b, v)?;
+            *reads_plan |= !inputs.is_empty();
+            format!("v.as_str().map(str::trim_ascii) == Some({word:?}){inputs}")
+        }
         s => {
             let raw = s.as_str()?;
             // Display consumes the keyword itself. A token's colour is never a display value.
-            alias = super::theme_fixed_literal(p, raw)
-                .filter(|&resolved| id != exact_kernel_style::StyleId::Display && resolved != raw)
+            let resolved = super::theme_fixed_literal(p, raw)
+                .filter(|_| id != exact_kernel_style::StyleId::Display);
+            // Both layout and paint pass the base name to the column reader.
+            // Share its arm with direct uses instead of emitting one per alias.
+            let raw = resolved
+                .filter(|name| exact_kernel_style::style::scale::is_base(name))
+                .unwrap_or(raw);
+            alias = resolved
+                .filter(|&s| s != raw)
                 .map(|resolved| (true, format!("v.as_str() == Some({resolved:?})")));
             format!("v.as_str() == Some({raw:?})")
         }
     };
     Some(std::iter::once((false, guard)).chain(alias))
-}
-
-// Only rule out a percentage when the final value is known. A branch
-// could skip the last instruction and return a different unit.
-pub(super) fn may_return_percent(plan: &Plan, binding: &BindingsRow) -> bool {
-    use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
-    let mut reader = exact_plan::bytes::Reader::new(plan.code(binding.expr));
-    let mut possible = true;
-    let mut fixed_suffix = false;
-    while !reader.is_empty() {
-        let Ok((op, args)) = exact_core_eval::instruction(&mut reader) else {
-            return true;
-        };
-        let arg = args[0] as u32;
-        possible = match op {
-            Return => return possible,
-            Jump | JumpIfFalse | JumpIfNone | Map | Filter => return true,
-            Number | Add | Sub | Mul | Div | Rem | Neg | LoadIndex => false,
-            LoadSlot => plan.type_(plan.slot(SlotsId(arg)).ty).kind != TypeKind::Number,
-            LoadDerive => plan.type_(plan.derives[arg as usize].ty).kind != TypeKind::Number,
-            Concat => !fixed_suffix,
-            DropLocal => possible,
-            _ => true,
-        };
-        fixed_suffix = op == Str && {
-            let suffix = plan.str(StrId(arg)).trim_end();
-            !suffix.is_empty() && !suffix.ends_with('%')
-        };
-    }
-    true
 }
 
 /// A product needs the host reading even if a conditional overlay is absent
@@ -1079,8 +1089,7 @@ pub(super) struct LengthTemplate<'a> {
     pub prefix: &'a str,
     pub suffix: &'a str,
     pub subtract: bool,
-    pub combine: math::Combine,
-    pub id: u32,
+    pub source: math::Source,
 }
 
 pub(super) fn open_lengths<'a>(
@@ -1088,23 +1097,25 @@ pub(super) fn open_lengths<'a>(
     binding: &BindingsRow,
     parse: fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Vec<LengthTemplate<'a>>> {
-    use exact_kernel_style::StyleId::{Bottom, Height, Left, Right, Top, Width};
+    use exact_kernel_style::StyleId;
     use exact_plan::{Opcode, StrId};
     let mut out = Vec::new();
-    if ![Width, Height, Top, Right, Bottom, Left]
-        .iter()
-        .any(|id| *id as u16 == binding.id)
-    {
+    let id = StyleId::from_bit(u32::from(binding.id))?;
+    if !super::style_operand(id)?.accepts_math_input() {
         return Some(out);
     }
-    let code = plan.code(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let font = id == StyleId::FontSize;
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut prefix = None;
     while !reader.is_empty() {
         let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
         if op == Opcode::Str {
             let text = plan.str(StrId(args[0] as u32));
-            if text.starts_with("calc(") || matches!(text, "min(" | "max(") {
+            if (font && text.contains('('))
+                || text.starts_with("calc(")
+                || matches!(text, "min(" | "max(")
+            {
                 prefix = Some(text);
             }
         }
@@ -1117,12 +1128,22 @@ pub(super) fn open_lengths<'a>(
             continue;
         };
         if exact_core_eval::instruction(&mut tail).ok()?.0 != Opcode::Concat
-            || !returns(code, reader.position() + tail.position())
+            || !returns(&code, reader.position() + tail.position())
         {
             continue;
         }
         let suffix = plan.str(StrId(args[0] as u32));
-        if let Some(term) = length_template(head, suffix, |s| parse(plan, binding, &Value::str(s)))
+        if font {
+            if let Some(tree) = exact_kernel_style::style::calc::font_size_template(head, suffix) {
+                out.push(LengthTemplate {
+                    prefix: head,
+                    suffix,
+                    subtract: false,
+                    source: math::Source::FontTemplate(tree),
+                });
+            }
+        } else if let Some(term) =
+            length_template(head, suffix, |s| parse(plan, binding, &Value::str(s)))
         {
             out.push(term);
         }
@@ -1181,8 +1202,7 @@ fn length_template<'a>(
         prefix,
         suffix,
         subtract,
-        combine,
-        id,
+        source: math::Source::Dimension(id, Some(combine)),
     })
 }
 
@@ -1203,8 +1223,8 @@ pub(super) fn open_padding(
     {
         return Some(());
     }
-    let code = plan.code(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut word = None;
     while !reader.is_empty() {
         let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
@@ -1223,48 +1243,6 @@ pub(super) fn open_padding(
         }
     }
     Some(())
-}
-
-/// A helper can construct a fixed CSS expression after lowering its arguments
-/// to locals. Evaluate only straight-line templates with the plan's own text
-/// conversions. The emitted guard still compares the entire runtime string.
-pub(super) fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<Value> {
-    use exact_core_eval::{Scope, Step, Trap};
-    use exact_plan::{Opcode, Stdlib};
-    struct Closed;
-    impl Scope for Closed {
-        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
-            Err(Trap::Malformed { pc })
-        }
-        fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
-            None
-        }
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            None
-        }
-    }
-    let code = p.code(b.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
-    let mut joined = false;
-    while !reader.is_empty() {
-        let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
-        match op {
-            Opcode::Number
-            | Opcode::Str
-            | Opcode::BindLocal
-            | Opcode::LoadLocal
-            | Opcode::DropLocal
-            | Opcode::Neg
-            | Opcode::Return => {}
-            Opcode::Call if args[0] == Stdlib::ToString as u64 => {}
-            Opcode::Concat => joined = true,
-            _ => return None,
-        }
-    }
-    if !joined {
-        return None;
-    }
-    exact_core_eval::run(&exact_core_eval::lower(code).ok()?, p, &mut Closed).ok()
 }
 
 #[cfg(test)]

@@ -35,8 +35,9 @@ const LINKS: exact_core_plan::Links =
 ))]
 const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN);
 #[cfg(any(not(exact_core_product), exact_apple_world))]
-pub(super) const LINKS: exact_core_plan::Links =
-    exact_core_link::dynamic_images(COLUMN).with_wakelock(cfg!(any(exact_wakelock, test)));
+pub(super) const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN)
+    .with_wakelock(cfg!(any(exact_wakelock, test)))
+    .with_orientationlock(cfg!(test));
 
 /// The session's engine: the core, with what this plan's links select and nothing else.
 #[cfg(all(exact_core_product, not(exact_apple_world)))]
@@ -50,7 +51,13 @@ pub(super) type Interim = exact_core_engine::CoreEngine<
 pub(super) type Interim = exact_core_engine::CoreEngine;
 
 /// Keep per-app and stamped products on the same style metrics.
-pub(super) const COLUMN: Column = if cfg!(all(exact_button_metrics, not(exact_core_product))) {
+pub(super) const COLUMN: Column = if cfg!(all(
+    not(exact_core_product),
+    any(
+        exact_button_metrics,
+        all(exact_key_routes, not(target_os = "ios"))
+    )
+)) {
     // The portable worker harness requests the same UIKit admission as a device.
     Column::Ios
 } else {
@@ -130,7 +137,7 @@ pub(super) fn decode<const TABLES: u128>(
     use exact_core_plan::PlanInput;
     match crate::bundled_plan(bytes) {
         Some(bundle) => PlanInput::decode_mapped::<TABLES>(bundle),
-        None => PlanInput::decode::<TABLES>(bytes),
+        None => PlanInput::decode_product::<TABLES, { LINKS.paged_code() }>(bytes),
     }
     .map_err(|e| e.to_string())
 }
@@ -263,4 +270,19 @@ fn prepare_apple(engine: &mut Interim) {
     if PAGE_LINKED {
         engine.set_window_focus(false);
     }
+}
+
+/// # Safety
+/// The caller exclusively owns this live standalone session for the turn.
+#[cfg(all(any(exact_wall_clock, all(test, unix)), not(exact_apple_canvas)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c_void) -> bool {
+    let session = &mut *raw.cast::<crate::Session>();
+    let settle = session.settler();
+    let result = session.engine().and_then(|loaded| {
+        loaded.engine.refresh_wall_clock()?;
+        settle(loaded);
+        Ok(())
+    });
+    session.record(result)
 }

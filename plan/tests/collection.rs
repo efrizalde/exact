@@ -1005,7 +1005,7 @@ fn a_set_site_whose_argument_lies_outside_the_plan_has_no_fields() {
     set_of(&["id", "title", "body"])(&mut plan, &mut decl);
     let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
     let opened = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
-    let pool = opened.plan().code.len() as u32;
+    let pool = opened.plan().code_len() as u32;
     let mut site = opened.declaration().sites[1].clone();
     for argument in [
         Code {
@@ -1209,7 +1209,7 @@ fn sharing(sites: usize, shared: bool) -> CollectionPlan {
 /// argument's framing check once more, and each set's argument once more however many
 /// sites share it.
 fn within_instruction_bound(visits: u32, plan: &CollectionPlan) -> bool {
-    visits as usize <= 3 * plan.plan().code.len()
+    visits as usize <= 3 * plan.plan().code_len()
 }
 
 /// Each case: its name, its sites and whether they share one argument.
@@ -1226,7 +1226,7 @@ fn admission_reads_a_shared_set_argument_once() {
         let plan = sharing(sites, shared);
         let started = std::time::Instant::now();
         let visits = plan.argument_instruction_visits();
-        let pool = plan.plan().code.len();
+        let pool = plan.plan().code_len();
         println!(
             "{name}: {visits} instruction visits, pool {pool} B, {:?}",
             started.elapsed()
@@ -1314,7 +1314,7 @@ fn a_set_argument_of_one_byte_instructions_reads_near_three_visits_a_byte() {
     let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
     let opened = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
     let visits = opened.argument_instruction_visits();
-    let pool = opened.plan().code.len();
+    let pool = opened.plan().code_len();
     println!("{visits} instruction visits, pool {pool} B");
     assert!(visits as usize > 2 * pool, "{visits} visits, pool {pool} B");
     assert!(within_instruction_bound(visits, &opened));
@@ -1353,6 +1353,8 @@ fn a_served_declaration_round_trips_under_its_own_digest() {
     }
 }
 
+#[path = "collection/paged.rs"]
+mod paged;
 #[path = "collection/projected_order.rs"]
 mod projected_order;
 

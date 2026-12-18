@@ -65,6 +65,10 @@ final class MacBoxShadowHost {
   private struct Carriers {
     var outer: [MacOuterShadowView] = []
     var inset: [CAShapeLayer] = []
+    func detach() {
+      for v in outer { v.removeFromSuperview() }
+      for l in inset { l.removeFromSuperlayer() }
+    }
   }
 
   private var entries: [UInt32: Carriers] = [:]
@@ -105,10 +109,10 @@ final class MacBoxShadowHost {
       for (idx, spec) in outerSpecs.reversed().enumerated() {
         let carrier = entry.outer[idx]
         if carrier.alphaValue != view.alphaValue { carrier.alphaValue = view.alphaValue }
-        let spread = CGFloat(spec.spread)
-        let blur = CGFloat(max(0, spec.blur))
-        let ox = CGFloat(spec.offsetX)
-        let oy = CGFloat(spec.offsetY)
+        let (spread, blur, ox, oy) = (
+          CGFloat(spec.spread), CGFloat(max(0, spec.blur)), CGFloat(spec.offsetX),
+          CGFloat(spec.offsetY)
+        )
         let pad = ceil(blur * 2.0 + max(0, spread) + max(abs(ox), abs(oy)) + 4.0)
         carrier.frame = frame.insetBy(dx: -pad, dy: -pad)
         let shadowRect = CGRect(x: pad, y: pad, width: frame.width, height: frame.height)
@@ -122,12 +126,10 @@ final class MacBoxShadowHost {
         carrier.shadowRect = shadowRect
         carrier.shadowCorner = corner
         if let layer = carrier.layer {
-          layer.actions = macNoAnimActions
-          layer.zPosition = targetLayer.zPosition
-          layer.backgroundColor = nil
-          layer.masksToBounds = false
-          layer.shadowOpacity = 0
-          layer.shadowPath = nil
+          (layer.actions, layer.zPosition, layer.backgroundColor) = (
+            macNoAnimActions, targetLayer.zPosition, nil
+          )
+          (layer.masksToBounds, layer.shadowOpacity, layer.shadowPath) = (false, 0, nil)
         }
         carrier.needsDisplay = true
         if carrier.superview !== parentView {
@@ -195,17 +197,10 @@ final class MacBoxShadowHost {
     entries[id] = entry
   }
 
-  func retire(_ id: UInt32) {
-    guard let entry = entries.removeValue(forKey: id) else { return }
-    for v in entry.outer { v.removeFromSuperview() }
-    for l in entry.inset { l.removeFromSuperlayer() }
-  }
+  func retire(_ id: UInt32) { entries.removeValue(forKey: id)?.detach() }
 
   func detachAll() {
-    for entry in entries.values {
-      for v in entry.outer { v.removeFromSuperview() }
-      for l in entry.inset { l.removeFromSuperlayer() }
-    }
+    for entry in entries.values { entry.detach() }
     entries.removeAll()
   }
 

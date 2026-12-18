@@ -1,5 +1,5 @@
 use crate::api::Op;
-use exact_engine_api::Arrival;
+use exact_engine_api::{Arrival, SafeAreaInsets, Verdict};
 
 pub(crate) enum Between {
     Call {
@@ -29,5 +29,29 @@ impl Between {
             Self::Call { edit, .. } => edit.as_deref(),
             Self::Resize(..) | Self::ResetPresentation => None,
         }
+    }
+}
+
+pub(super) fn resize(
+    engine: &mut impl crate::Carries,
+    op: &Op,
+    at: Option<Arrival>,
+) -> (Verdict, Option<Arrival>) {
+    match *op {
+        Op::Resize(size) | Op::TestViewport(size, None) => engine.resize_recorded(size, at),
+        Op::TestViewport(size, Some([top, right, bottom, left])) => {
+            let edges = SafeAreaInsets {
+                top,
+                right,
+                bottom,
+                left,
+            };
+            // An unread inset may commit without publishing a scene.
+            match engine.test_viewport(size, edges) {
+                Verdict::Idle => (Verdict::Accepted, None),
+                verdict => (verdict, None),
+            }
+        }
+        _ => unreachable!("a viewport record"),
     }
 }

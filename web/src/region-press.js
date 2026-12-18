@@ -2,7 +2,20 @@
 const targetNode=()=>({l:new Map,p:null,r:-1}),targetRoot=targetNode();for(let i=0;i<rows.length;i++){const parts=rows[i][0];if(!parts)continue;let n=targetRoot;for(const s of parts)n=s===null?n.p??=targetNode():n.l.get(s)??n.l.set(s,targetNode()).get(s);if(n.r<0)n.r=i;}
 const targetFind=p=>{let best=-1;const walk=(n,i)=>{if(i===p.length){if(n.r>=0&&(best<0||n.r<best))best=n.r;return;}if(n.p)walk(n.p,i+1);const c=n.l.size&&n.l.get(decodeURIComponent(p[i]));if(c)walk(c,i+1);};try{walk(targetRoot,0);}catch{return rows.find(([parts])=>parts?.length===p.length&&parts.every((s,i)=>s===null||s===decodeURIComponent(p[i])));}return rows[best];};
 const target=/*aliases{*/path=>{const p=path.split('/');const m=/*}else{*//*fallback{*/path=>{const p=path.split('/');return /*}else{*/(path,p=path.split('/'))=>/*}fallback*//*}aliases*/targetFind(p)/*fallback{*/||rows.at(-1)/*}else{*//*}fallback*//*aliases{*/;return rows[m?.[1]]||m}/*}else{*//*fallback{*/}/*}else{*//*}fallback*//*}aliases*/;
-const held=new Set,read=(path,warmed,s)=>warmed?warmed.catch(()=>(s.throwIfAborted(),/*integrity{*/loadRegion(path)/*}else{*/import(path)/*}integrity*/)):/*integrity{*/loadRegion(path)/*}else{*/import(path)/*}integrity*/;
+/*integrity{*//*}else{*/let retries;
+async function loadRegion(path){
+  const attempt=retries?.get(path)||0;
+  try{
+    if(!attempt)return await import(path);
+    const script=document.createElement('script');
+    if(!('integrity' in script)||!/^regions\/[\w-]{43}\.js$/.test(path))throw Error('Unknown region '+path);
+    const url='/'+path+'#'+attempt;
+    script.type='module';script.integrity='sha256-'+path.slice(8,-3);script.src=url;
+    await new Promise((ok,no)=>{script.onload=ok;script.onerror=()=>no(Error('Region fetch failed: '+path));document.head.append(script);}).finally(()=>script.remove());
+    return await import(url);
+  }catch(error){(retries??=new Map()).set(path,attempt+1);throw error;}
+}
+/*}integrity*/const held=new Set,read=(path,warmed,s)=>warmed?warmed.catch(()=>(s.throwIfAborted(),loadRegion(path))):loadRegion(path);
 const door=e=>{
   const resume=e.navigationType==='traverse'&&e.destination.key===regionState.depart?.pending?.key;
   if(regionState.native||!r.isConnected||!e.canIntercept||e.downloadRequest!==null||!resume&&!['push','replace'].includes(e.navigationType)||regionFragment(e))return;

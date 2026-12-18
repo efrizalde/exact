@@ -953,11 +953,15 @@ fn an_action_that_grows_past_the_bound_is_refused_before_it_is_built() {
     // `a3` is the first, in declaration order, whose expansion passes the
     // bound: it would hold 1,534 statements (`a4`'s 766, twice, and its two
     // calls).
-    says(
-        &src,
-        "syntax-call-size",
-        "`a3` grows past 1024 statements as its calls expand, at this call of `a12`: an action and every action it calls are one body; call fewer, or move the shared work into one action",
-    );
+    let errors =
+        contract::compile_path_source_all(std::path::Path::new("app.contract"), &src, false)
+            .err()
+            .unwrap();
+    let [error] = errors.as_slice() else {
+        panic!("expected one expansion refusal, got {}", errors.len());
+    };
+    assert_eq!(error.id, "syntax-call-size");
+    assert_eq!(error.message, "`a3` expands to 1534 statements. The limit is 1024. The 2 calls to `a4` add 766 each. Call `a4` from fewer places or shorten its body.");
 }
 
 #[test]
@@ -1072,10 +1076,41 @@ component Child:
     contract::compile(record).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// What an action prop was curried with is a hidden parameter of every
-/// lifted action of the use (D7). One action a handler binds types it for
-/// its siblings, one nothing binds included; when none is bound or called,
-/// the refusal names the prop's binding, never the capture.
+#[test]
+fn a_curried_argument_reaches_earlier_actions_through_two_forwarders() {
+    let mut r = boot(
+        r#"component App:
+  state last = ""
+  action record(label: string):
+    last = label
+  view:
+    column:
+      text last testId="out"
+      Panel(tell=record("ok"))
+component Panel(tell: action):
+  action report:
+    tell()
+  view:
+    Row(sendIt=report)
+component Row(sendIt: action):
+  action fire:
+    sendIt()
+  view:
+    Leaf(go=fire)
+component Leaf(go: action):
+  action tap:
+    go()
+  view:
+    button "Go" press=tap testId="go"
+"#,
+    );
+    press(&mut r, "go");
+    assert_eq!(text_of(&r, "out"), "ok");
+}
+
+/// A bound action gives its siblings a scope for typing curried arguments,
+/// even when the bound action takes none of them. Without a binding, the
+/// refusal points to the action prop.
 #[test]
 fn a_childs_hidden_capture_is_typed_by_any_bound_sibling_and_never_named() {
     let src = r#"component App
@@ -1111,9 +1146,31 @@ component Leaf
     let mut r = boot(src);
     press(&mut r, "go");
     assert_eq!(text_of(&r, "last"), "Panel a");
+    let idle = src.replace("press=go", "press=idle");
+    assert_eq!(contract::compile(&idle).unwrap().handlers[0].args.len, 0);
+    let forwarded = idle.replace(
+        r#"button "Go" press=idle testId="go""#,
+        r#"Trigger(run=idle)
+component Trigger(run: action):
+  action tap:
+    run()
+  view:
+    button "Go" press=tap"#,
+    );
+    assert_eq!(
+        contract::compile(&forwarded).unwrap().handlers[0].args.len,
+        0
+    );
+    let unbound = src.replace(" press=go", "");
+    let then = unbound.replace(
+        "  state n = 0",
+        "  state n = 0\n  mutation saved as shape string then idle",
+    );
+    let plan = contract::compile(&then).unwrap();
+    let completion = plan.action(plan.mutations[0].then.unwrap());
+    assert_eq!(plan.str(completion.name), "idle#2");
     // Nothing binds or calls any of Leaf's actions: one refusal, at
     // `tell=note`, naming the first action that calls `tell`.
-    let unbound = src.replace(" press=go", "");
     let e = refused(&unbound);
     assert_eq!(e.id, "type-cannot-infer", "{e}");
     assert_eq!(
@@ -1411,7 +1468,9 @@ fn shared_dispatch_counts_bindings_separately() {
     let wide = at_limit.replacen("record(1, 2)", "triple(1, 2, 3)", 1);
     let err = refused(&wide);
     assert_eq!(err.id, "syntax-call-size");
-    assert!(err.message.contains("1024 argument bindings"), "{err}");
+    assert!(err.message.contains("1025 argument bindings"), "{err}");
+    assert!(err.message.contains("The limit is 1024"), "{err}");
+    assert!(err.message.contains("511 calls to `record`"), "{err}");
     let wrong = at_limit.replacen("record(1, 2)", "record(1, false)", 1);
     assert_eq!(refused(&wrong).id, "type-argument");
 }

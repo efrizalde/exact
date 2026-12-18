@@ -11,6 +11,15 @@ enum Stage {
     Receive,
     Export,
 }
+enum InlineFit {
+    Child,
+    /// A definite block size asks for the automatic content minimum only.
+    Measure(Option<U>),
+    MeasureAlignment,
+    AlignTo(U),
+    FitContent(U),
+    Stretch,
+}
 type Assumption = (U, Option<ExclusionSpaceId>, bool);
 
 pub(super) struct Child {
@@ -33,7 +42,7 @@ pub(super) struct Child {
     r: U,
     next: Option<U>,
     required: U,
-    preferred: Option<U>,
+    inline_fit: InlineFit,
     inline_limits: [U; 2],
     probe_height: U,
     assumed: Option<Assumption>,
@@ -42,121 +51,144 @@ pub(super) struct Child {
     exports: Vec<ExclusionRect>,
     /// The box's inline alignment and whether it is safe (CSS Box
     /// Alignment 3 §6.1); none for `normal` and `stretch`.
-    justify: Option<(Justify, bool)>,
+    justify: Option<(SelfPosition, bool)>,
 }
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Justify {
+pub(crate) enum SelfPosition {
     Start,
     Center,
     End,
 }
-/// The inline alignment rules, linked only by a frame built with them
+/// Block and static alignment rules, linked only by a frame built with them
 /// (`BlockFrame::with_block_alignment`).
 pub(crate) struct Alignment {
-    pub(crate) block: fn(&BoxStyle, &BoxStyle) -> Option<(Justify, bool)>,
-    /// The static-position rectangle of a positioned child, given the
-    /// parent's inner inline size.
-    /// A positioned box between two inline insets is aligned in its
-    /// inset-modified containing block, which this rule does not do: it is
-    /// refused by name.
-    pub(crate) positioned:
-        fn(&BoxStyle, &BoxStyle, U) -> Result<Option<StaticPositionRect>, LayoutRefusal>,
-    /// The inline start offset of an aligned box from its spare space.
-    pub(crate) offset: fn((Justify, bool), U, U) -> U,
+    pub(crate) block: fn(&BoxStyle, &BoxStyle) -> Option<(SelfPosition, bool)>,
+    /// The static rectangle in physical axes, given the parent's inline size.
+    pub(crate) positioned: fn(&BoxStyle, &BoxStyle, U) -> Option<StaticPositionRect>,
 }
 pub(crate) static ALIGNMENT: Alignment = Alignment {
     block: block_justify,
-    positioned: |child, parent, width| {
-        let Some(align) = positioned_justify(child, parent) else {
-            return Ok(None);
-        };
-        Ok(Some(StaticPositionRect {
-            size: LayoutSize { width, height: Z },
-            align: [align, StaticAlignment::Near],
-        }))
-    },
-    offset: |(justify, safe), start, spare| match justify {
-        _ if safe && spare < Z => start,
-        Justify::Center => start + U::from_raw(spare.raw() / 2),
-        Justify::End => start + spare,
-        Justify::Start => start,
-    },
+    positioned: static_rectangle,
 };
+
+/// The inline span is the parent's content box. The block position is a
+/// point. Only the containing block knows the space on either side of it.
+fn static_rectangle(child: &BoxStyle, parent: &BoxStyle, width: U) -> Option<StaticPositionRect> {
+    use StaticAlignment as A;
+    let writing = parent.writing;
+    let inline = usize::from(writing.mode.is_vertical());
+    let block = 1 - inline;
+    let justify = match resolved_alignment(child, parent) {
+        GridAlignment::Left { safe } => Some((SelfPosition::Start, safe)),
+        GridAlignment::Right { safe } => Some((SelfPosition::End, safe)),
+        value => self_position(value, inline, writing, child.writing),
+    };
+    let position = self_position(
+        abspos_self_alignment(child, 1),
+        block,
+        writing,
+        child.writing,
+    );
+    if justify.is_none() && position.is_none() {
+        return None;
+    }
+    // Positions follow the parent. Overflow safety follows the child's own
+    // axes and excludes a safe value supplied by justify-items.
+    let mut inline_safe = child.grid_item.justify_self != GridAlignment::default()
+        && justify.is_some_and(|(_, safe)| safe);
+    let mut block_safe = position.is_some_and(|(_, safe)| safe);
+    if logical::is_orthogonal(writing, child.writing) {
+        core::mem::swap(&mut inline_safe, &mut block_safe);
+    }
+    let reverse = writing.reversed_physical_axes();
+    let mut align = reverse.map(|reversed| if reversed { A::Far } else { A::Near });
+    if let Some((edge, _)) = justify {
+        align[inline] = match (edge, reverse[inline], inline_safe) {
+            (SelfPosition::Center, false, true) => A::SafeCenterNear,
+            (SelfPosition::Center, true, true) => A::SafeCenterFar,
+            (SelfPosition::Center, ..) => A::Center,
+            (SelfPosition::Start, ..) => align[inline],
+            (SelfPosition::End, false, true) => A::SafeFar,
+            (SelfPosition::End, true, true) => A::SafeNear,
+            (SelfPosition::End, false, false) => A::Far,
+            (SelfPosition::End, true, false) => A::Near,
+        };
+    }
+    align[block] = match position.map(|(edge, _)| (edge, block_safe)) {
+        Some((SelfPosition::Center, false)) => A::SpaceCenter,
+        Some((SelfPosition::Center, true)) => A::SafeSpaceCenter,
+        Some((SelfPosition::End, false)) => A::SpaceEnd,
+        Some((SelfPosition::End, true)) => A::SafeSpaceEnd,
+        Some((SelfPosition::Start, true)) => A::SafeSpaceStart,
+        _ => align[block],
+    };
+    Some(StaticPositionRect {
+        size: physical_size(writing, [width, Z]),
+        align,
+    })
+}
+
+pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U) -> U {
+    match position {
+        _ if safe && spare < Z => Z,
+        SelfPosition::Start => Z,
+        SelfPosition::Center => U::from_raw(spare.raw() / 2),
+        SelfPosition::End => spare,
+    }
+}
+
 /// Whether a box asks its block container for an inline position, or a
 /// positioned box for a block-axis one: a frame without the alignment rules
 /// refuses it by name.
 #[inline(never)]
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
-    let plain = |a: GridAlignment| {
-        matches!(
-            a,
-            GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-        )
-    };
-    !plain(child.grid_item.justify_self)
-        || !plain(parent.grid_container.justify_items)
-        || positioned(child) && !plain(child.grid_item.align_self)
+    !child.rendered_legend
+        && (!plain_align(child.grid_item.justify_self)
+            || !plain_align(parent.grid_container.justify_items)
+            || positioned(child) && !plain_align(child.grid_item.align_self))
 }
 /// `justify-self` of an in-flow block-level box, `auto` taking its parent's
 /// `justify-items`, in the parent's inline direction. An aligned box fits its
 /// content; auto inline margins then place it instead of the alignment, and
 /// `baseline` falls back to `start`.
-fn block_justify(child: &BoxStyle, parent: &BoxStyle) -> Option<(Justify, bool)> {
+fn block_justify(child: &BoxStyle, parent: &BoxStyle) -> Option<(SelfPosition, bool)> {
     if positioned(child) || child.float != FloatSide::None {
         return None;
     }
-    resolve_justify(child, parent)
+    self_position(
+        resolved_alignment(child, parent),
+        usize::from(parent.writing.mode.is_vertical()),
+        parent.writing,
+        child.writing,
+    )
 }
-fn resolve_justify(child: &BoxStyle, parent: &BoxStyle) -> Option<(Justify, bool)> {
+
+pub(super) fn self_position(
+    alignment: GridAlignment,
+    physical: usize,
+    parent: Writing,
+    child: Writing,
+) -> Option<(SelfPosition, bool)> {
     use GridAlignment as G;
-    let alignment = resolved_alignment(child, parent);
-    let physical = usize::from(parent.writing.mode.is_vertical());
-    let parent_rev = parent.writing.reversed_physical_axes()[physical];
-    let child_rev = child.writing.reversed_physical_axes()[physical];
+    use SelfPosition::{Center, End, Start};
+    let parent_rev = parent.reversed_physical_axes()[physical];
+    let child_rev = child.reversed_physical_axes()[physical];
     let same = parent_rev == child_rev;
-    let flip = |edge: bool| if edge { Justify::Start } else { Justify::End };
+    let side = |start: bool| if start { Start } else { End };
     Some(match alignment {
         G::Standard(a) | G::Safe(a) => (
             match a {
-                AlignSelf::Start | AlignSelf::FlexStart | AlignSelf::Baseline => Justify::Start,
-                AlignSelf::End | AlignSelf::FlexEnd | AlignSelf::LastBaseline => Justify::End,
-                AlignSelf::Center => Justify::Center,
+                AlignSelf::Start | AlignSelf::FlexStart | AlignSelf::Baseline => Start,
+                AlignSelf::End | AlignSelf::FlexEnd | AlignSelf::LastBaseline => End,
+                AlignSelf::Center => Center,
                 _ => return None,
             },
             matches!(alignment, G::Safe(_)),
         ),
-        G::SelfStart { safe } => (flip(same), safe),
-        G::SelfEnd { safe } => (flip(!same), safe),
-        G::Left { safe } => (flip(!parent_rev), safe),
-        G::Right { safe } => (flip(parent_rev), safe),
-    })
-}
-/// The physical inline alignment of an absolutely positioned box in its
-/// static parent's content box: its `justify-self`, `auto` taking that
-/// parent's `justify-items`. The pinned browser reads `left` and `right` as
-/// the parent's start and end for such a box, and holds an overflowing box
-/// at the start only for a `safe` in the box's own `justify-self`, not for
-/// one its parent's `justify-items` supplies.
-fn positioned_justify(child: &BoxStyle, parent: &BoxStyle) -> Option<StaticAlignment> {
-    let rtl = parent.writing.direction == Direction::Rtl;
-    let own = child.grid_item.justify_self != GridAlignment::Standard(AlignSelf::Auto);
-    let (edge, safe) = match resolve_justify(child, parent)? {
-        (_, safe) if is_left(child, parent) => (Justify::Start, safe),
-        (_, safe) if is_right(child, parent) => (Justify::End, safe),
-        edge => edge,
-    };
-    let safe = safe && own;
-    use StaticAlignment as A;
-    Some(match (edge, rtl, safe) {
-        (Justify::Center, false, true) => A::SafeCenterNear,
-        (Justify::Center, true, true) => A::SafeCenterFar,
-        (Justify::Center, ..) => A::Center,
-        (Justify::Start, false, _) => A::Near,
-        (Justify::Start, true, _) => A::Far,
-        (Justify::End, false, true) => A::SafeFar,
-        (Justify::End, true, true) => A::SafeNear,
-        (Justify::End, false, false) => A::Far,
-        (Justify::End, true, false) => A::Near,
+        G::SelfStart { safe } => (side(same), safe),
+        G::SelfEnd { safe } => (side(!same), safe),
+        G::Left { safe } => (side(!parent_rev), safe),
+        G::Right { safe } => (side(parent_rev), safe),
     })
 }
 fn resolved_alignment(child: &BoxStyle, parent: &BoxStyle) -> GridAlignment {
@@ -167,29 +199,12 @@ fn resolved_alignment(child: &BoxStyle, parent: &BoxStyle) -> GridAlignment {
         own
     }
 }
-fn is_left(child: &BoxStyle, parent: &BoxStyle) -> bool {
-    matches!(
-        resolved_alignment(child, parent),
-        GridAlignment::Left { .. }
-    )
-}
-fn is_right(child: &BoxStyle, parent: &BoxStyle) -> bool {
-    matches!(
-        resolved_alignment(child, parent),
-        GridAlignment::Right { .. }
-    )
-}
 /// Whether a block carries an alignment: its own or its parent's inline
 /// alignment, a block-axis `align-self` or a `text-align` other than start.
 /// Read only by a development frame that leaves out the rule that such a
 /// block's margins adjoin as any block's do.
-fn aligned(s: &BoxStyle, text: &TextStyle, justify: Option<(Justify, bool)>) -> bool {
-    justify.is_some()
-        || !matches!(
-            s.grid_item.align_self,
-            GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-        )
-        || text.text_align != TextAlign::Start
+fn aligned(s: &BoxStyle, text: &TextStyle, justify: Option<(SelfPosition, bool)>) -> bool {
+    justify.is_some() || !plain_align(s.grid_item.align_self) || text.text_align != TextAlign::Start
 }
 impl Child {
     pub fn new(
@@ -198,10 +213,11 @@ impl Child {
         node: NodeKey,
     ) -> Result<Self, UnitDiagnostic> {
         let s = ctx.tree.style(node);
+        let has_content = || !ctx.tree.children(node).is_empty() || !ctx.tree.text(node).is_empty();
         let mut space = f.child_space(ctx, node);
         let parent_style = ctx.tree.style(ctx.node);
         let parent_writing = parent_style.writing;
-        let m = block_margins(s, space.percent_basis[0], ctx.tree.calc_table())?;
+        let m = block_margins(s, space.padding_basis(), ctx.tree.calc_table())?;
         let lm = logical::LogicalMargins::from_physical(parent_writing, m);
         let float = s.float != FloatSide::None;
         let strut = if float {
@@ -212,8 +228,27 @@ impl Child {
         let adjoins = f.adjoins && !float;
         let base = f.cursor();
         let y = if adjoins { base } else { base + sum(strut) };
-        let justify = f.justify.and_then(|rules| (rules.block)(s, parent_style));
-        let orthogonal = logical::is_orthogonal(parent_writing, s.writing);
+        let justify = if s.rendered_legend {
+            // Chrome uses the legend's text-align, ignoring justify-self
+            // and the fieldset's justify-items. Overflow keeps inline-start.
+            let rtl = parent_writing.direction == Direction::Rtl;
+            let edge = match ctx.tree.text_style(node).text_align {
+                TextAlign::Center => SelfPosition::Center,
+                TextAlign::Right if !rtl => SelfPosition::End,
+                TextAlign::Left if rtl => SelfPosition::End,
+                _ => SelfPosition::Start,
+            };
+            Some((edge, true))
+        } else {
+            f.justify.and_then(|rules| (rules.block)(s, parent_style))
+        };
+        let orthogonal = space.orthogonal_flow;
+        let block = usize::from(!orthogonal);
+        if !float && !f.separate && s.uses_stretch(block) {
+            space.stretch_fit[block] =
+                f.metrics
+                    .flow_block_fit(space.percent_basis[block], lm.block_start, lm.block_end);
+        }
         // Replaced elements, orthogonal flows, and measured controls have an independent flow box.
         let bfc = separate(s)
             || orthogonal
@@ -221,22 +256,92 @@ impl Child {
             || !f.applies(BlockRule::AlignedBlockMargins)
                 && aligned(s, ctx.tree.text_style(node), justify);
         space.new_formatting_context = bfc;
-        let need_metrics = float || justify.is_some() || !f.rects().is_empty();
-        let (required, preferred, inline_limits, probe_height) = if need_metrics && !orthogonal {
-            let mut measure = space.clone();
-            measure.available[0] = Available::MaxContent;
-            let metrics = Metrics::new(s, &measure, ctx.tree.calc_table())?;
-            let width = metrics.size[0];
-            (
-                width.unwrap_or(metrics.min[0]),
-                width,
-                [metrics.clamp(0, U::MIN), metrics.clamp(0, U::MAX)],
-                metrics.size[1].unwrap_or(Z),
-            )
-        } else {
-            (Z, None, [Z, U::MAX], Z)
+        let shrink = float || justify.is_some();
+        let band = bfc && !float && !f.rects().is_empty() && s.uses_stretch(0);
+        let automatic = !orthogonal && s.size[0] == LengthValue::Auto;
+        let stretch = automatic
+            && !shrink
+            && (band
+                || s.has_intrinsic_bounds(0)
+                || s.aspect_ratio.is_some()
+                || s.leaf_sizing.is_replaced())
+            && resolved_alignment(s, parent_style) == GridAlignment::Standard(AlignSelf::Stretch);
+        if automatic && (s.has_intrinsic_bounds(0) || band) {
+            if shrink {
+                space.auto_inline = AutoInline::FitContent;
+            } else if stretch {
+                space.auto_inline = AutoInline::Stretch;
+            }
+        }
+        // An orthogonal child or one with intrinsic keywords fits its own
+        // limits. Its raw content size cannot rule out a float band.
+        let need_metrics =
+            (shrink || !f.rects().is_empty()) && !orthogonal && !s.uses_intrinsic_keyword(0);
+        // Ordinary LTR placement starts at the margin edge regardless of the box width.
+        let placement_uses_width = || {
+            justify.is_some()
+                || parent_writing.direction == Direction::Rtl
+                || parent_writing
+                    .axis_sides(0)
+                    .iter()
+                    .any(|&i| s.margin[i] == LengthValue::Auto)
         };
-        Ok(Self {
+        let (required, inline_fit, inline_limits, probe_height) =
+            if stretch && (!s.has_intrinsic_bounds(0) || s.leaf_sizing.is_replaced()) {
+                // Explicit alignment fills the band before ratio transfer. A stretch
+                // minimum takes the whole offer even when a maximum is smaller.
+                let calc = ctx.tree.calc_table();
+                let edges = box_edges(s, space.padding_basis(), calc)?[0];
+                let mut limits = space.border_limits(s, 0, edges, calc)?;
+                if s.min_size[0].is_stretch() {
+                    limits = [edges, U::MAX];
+                } else if s.max_size[0].is_stretch() {
+                    limits[1] = U::MAX;
+                }
+                (limits[0], InlineFit::Stretch, limits, Z)
+            } else if !bfc
+                && space.stretch_fit[1].is_some()
+                && (lm.block_start != Z || lm.block_end != Z)
+                && s.aspect_ratio.is_some()
+                && s.size[0].is_auto_or_intrinsic()
+                && placement_uses_width()
+            {
+                (Z, InlineFit::MeasureAlignment, [Z, U::MAX], Z)
+            } else if need_metrics {
+                let mut measure = space.clone();
+                measure.available[0] = Available::MaxContent;
+                let fit_band = band && space.auto_inline == AutoInline::FitContent;
+                if band {
+                    // An aligned box needs its content range before the band
+                    // supplies a maximum. Only an independent minimum can reject it.
+                    let unbounded = fit_band && !s.min_size[0].is_stretch();
+                    measure.stretch_fit[0] = Some(if unbounded { U::MAX } else { Z });
+                }
+                let metrics = Metrics::new(s, &measure, ctx.tree.calc_table())?;
+                let fit = if !shrink {
+                    InlineFit::Child
+                } else if !float
+                    && metrics.grows[0]
+                    && s.uses_stretch(1)
+                    && !ctx.tree.has_measured_leaf(node)
+                    && has_content()
+                {
+                    InlineFit::Measure(metrics.size[1])
+                } else {
+                    metrics.size[0]
+                        .filter(|_| !fit_band || !metrics.grows[0])
+                        .map_or(InlineFit::Measure(None), InlineFit::FitContent)
+                };
+                (
+                    metrics.size[0].unwrap_or(metrics.min[0]),
+                    fit,
+                    [metrics.clamp(0, U::MIN), metrics.clamp(0, U::MAX)],
+                    metrics.size[1].unwrap_or(Z),
+                )
+            } else {
+                (Z, InlineFit::Child, [Z, U::MAX], Z)
+            };
+        let mut child = Self {
             node,
             stage: Stage::Clear,
             space,
@@ -255,7 +360,7 @@ impl Child {
             r: Z,
             next: None,
             required,
-            preferred,
+            inline_fit,
             inline_limits,
             probe_height,
             assumed: None,
@@ -263,7 +368,61 @@ impl Child {
             export_origin: LayoutPoint::default(),
             exports: vec![],
             justify,
-        })
+        };
+        if matches!(child.inline_fit, InlineFit::MeasureAlignment) && !has_content() {
+            child.align_ratio(ctx, None)?;
+        }
+        Ok(child)
+    }
+    // An adjoining block aligns to its fit before margin collapse. Its
+    // border box uses the final stretch fit. Both use one content range.
+    fn align_ratio(
+        &mut self,
+        ctx: &StepContext<'_>,
+        content: Option<MinMaxSizes>,
+    ) -> Result<(), UnitDiagnostic> {
+        let style = ctx.tree.style(self.node);
+        let calc = ctx.tree.calc_table();
+        let mut space = self.space;
+        if self.justify.is_some() {
+            space.auto_inline = AutoInline::FitContent;
+        }
+        let m = logical::LogicalMargins::from_physical(style.writing, self.m);
+        let offer = space.percent_basis[0].map(|v| (v - m.inline_low - m.inline_high).max(Z));
+        let fit = |mut probe: ConstraintSpace| {
+            probe.available[0] = Available::MaxContent;
+            let metrics = Metrics::new(style, &probe, calc)?;
+            probe.available[0] = offer.map_or(Available::MaxContent, Available::Definite);
+            let sizes = content.unwrap_or_else(|| MinMaxSizes::fixed(metrics.edges[0]));
+            metrics.fit_inline(style, &probe, calc, sizes)
+        };
+        let (used, definite) = fit(space)?;
+        space.stretch_fit[1] = None;
+        self.inline_fit = InlineFit::AlignTo(fit(space)?.0);
+        self.space.fixed[0] = Some((used, Definite(definite)));
+        Ok(())
+    }
+
+    fn offer_width(&mut self, child: &BoxStyle, parent: &BoxStyle, width: U) {
+        if !self.space.orthogonal_flow {
+            if self.float || matches!(self.space.available[0], Available::Definite(_)) {
+                self.space.available[0] = Available::Definite(width);
+                if matches!(self.inline_fit, InlineFit::Stretch) {
+                    let [min, max] = self.inline_limits;
+                    self.space.fixed[0] = Some((width.min(max).max(min), Definite(true)));
+                }
+            }
+        } else if !self.float
+            && child.size[1] == LengthValue::Auto
+            && resolved_alignment(child, parent) == GridAlignment::Standard(AlignSelf::Stretch)
+            && parent
+                .writing
+                .axis_sides(0)
+                .iter()
+                .all(|&side| child.margin[side] != LengthValue::Auto)
+        {
+            self.space.fixed[1] = Some((width, Definite(true)));
+        }
     }
     fn reset_band(&mut self, f: &MeasuredBlockFrame) {
         self.scan = 0;
@@ -271,6 +430,59 @@ impl Child {
         self.r = self.l + f.metrics.inner(0).unwrap_or(U::MAX);
         self.next = None;
         self.stage = Stage::Band;
+    }
+    // The first probe and the check at the child's actual height must
+    // use the same exclusion edges. Only floats include block margins.
+    fn fit_band(&mut self, f: &mut MeasuredBlockFrame, lm: logical::LogicalMargins) {
+        let origin = f.origin();
+        let start = if self.float { lm.block_start } else { Z };
+        let height = if self.float {
+            self.probe_height + start + lm.block_end
+        } else {
+            self.probe_height
+        };
+        let y = origin.y + self.y - start;
+        #[cfg(debug_assertions)]
+        {
+            f.exclusion_visits += 1;
+        }
+        let ex = f.extras.as_deref().unwrap();
+        debug_assert_eq!(ex.indexed_edges, ex.rects.len());
+        let bands = &ex.exclusion_bands;
+        let [l, r] = bands.edges(y, y + height.max(U::from_raw(1)));
+        let low = f.metrics.start.x;
+        let high = low + f.metrics.inner(0).unwrap_or(U::MAX);
+        self.l = l.map_or(low, |v| low.max(v - origin.x));
+        self.r = r.map_or(high, |v| high.min(v - origin.x));
+        if l.is_some() || r.is_some() {
+            self.next = bands.next_bottom(y).map(|end| end - origin.y + start);
+        }
+    }
+    fn band_capacity(&self, lm: logical::LogicalMargins) -> U {
+        let width = self.r - self.l;
+        if self.float {
+            (width - lm.inline_low - lm.inline_high).max(Z)
+        } else {
+            width.max(Z)
+        }
+    }
+    /// The border box must avoid floats, but its margins may overlap them.
+    fn band_offer(&self, f: &MeasuredBlockFrame, lm: logical::LogicalMargins) -> [U; 3] {
+        let (low, high) = if self.float || self.next.is_none() {
+            (lm.inline_low, lm.inline_high)
+        } else {
+            let start = f.metrics.start.x;
+            let end = start + f.metrics.inner(0).unwrap_or(U::MAX);
+            (
+                (lm.inline_low - (self.l - start)).max(Z),
+                (lm.inline_high - (end - self.r)).max(Z),
+            )
+        };
+        // Floor the available margin box before removing the signed margins.
+        let available = (self.r - self.l - low - high)
+            .max(Z - lm.inline_low - lm.inline_high)
+            .max(Z);
+        [low, high, available]
     }
     /// CSS 2 §10.3.3: auto inline margins share the space the band leaves,
     /// never below zero, and the offset runs from the container's
@@ -283,22 +495,28 @@ impl Child {
         if f.metrics.inner(0).is_none() {
             return self.x;
         }
-        let [[lo_idx, hi_idx], _] = logical::axis_side_indices(parent_writing);
+        let [lo_idx, hi_idx] = parent_writing.axis_sides(0);
         let lm = logical::LogicalMargins::from_physical(parent_writing, self.m);
+        let [low, high, available] = self.band_offer(f, lm);
         let auto = |i: usize| s.margin[i] == LengthValue::Auto;
-        let (start, end, start_auto, end_auto) = if rtl {
-            (lm.inline_high, lm.inline_low, auto(hi_idx), auto(lo_idx))
+        let (start, start_auto, end_auto) = if rtl {
+            (high, auto(hi_idx), auto(lo_idx))
         } else {
-            (lm.inline_low, lm.inline_high, auto(lo_idx), auto(hi_idx))
+            (low, auto(lo_idx), auto(hi_idx))
         };
-        let spare = self.r - self.l - width - start - end;
+        let width = match self.inline_fit {
+            InlineFit::AlignTo(estimate) => estimate,
+            _ => width,
+        };
+        let spare = if start_auto {
+            available - width
+        } else {
+            (self.r - self.l).max(Z) - width - lm.inline_low - lm.inline_high
+        };
         let start = match (start_auto, end_auto, self.justify) {
             (true, true, _) => U::from_raw(spare.raw() / 2).max(Z),
             (true, false, _) => spare.max(Z),
-            (false, false, Some(justify)) => match f.justify {
-                Some(rules) => (rules.offset)(justify, start, spare),
-                None => start,
-            },
+            (false, false, Some(justify)) => start + alignment_offset(justify, spare),
             _ => start,
         };
         if rtl {
@@ -346,51 +564,33 @@ impl Child {
         let [child_inline, child_block] = logical::logical_size(parent_writing, frag_size);
         let has_rects = !f.rects().is_empty();
         if self.bfc && child_block > self.probe_height && has_rects {
-            let origin = f.origin();
-            let y = origin.y + self.y - if self.float { lm.block_start } else { Z };
-            let outer_height = if self.float {
-                child_block + lm.block_start + lm.block_end
-            } else {
-                child_block
-            };
-            let bottom = y + outer_height.max(U::from_raw(1));
-            #[cfg(debug_assertions)]
-            {
-                f.exclusion_visits += 1;
-            }
-            let ex = f.extras.as_deref_mut().unwrap();
-            while ex.indexed_edges < ex.rects.len() {
-                let rect = ex.rects[ex.indexed_edges];
-                ex.exclusion_bands.add(rect);
-                ex.indexed_edges += 1;
-            }
-            let bands = &ex.exclusion_bands;
-            let [bl, br] = bands.edges(y, bottom);
-            let mut new_l = f.metrics.start.x;
-            let mut new_r = new_l + f.metrics.inner(0).unwrap_or(U::MAX);
-            if let Some(l) = bl {
-                new_l = new_l.max(l - origin.x);
-            }
-            if let Some(r) = br {
-                new_r = new_r.min(r - origin.x);
-            }
+            let previous = (self.l, self.r);
             self.probe_height = child_block;
-            if new_l != self.l || new_r != self.r {
+            self.fit_band(f, lm);
+            if (self.l, self.r) != previous {
                 self.reset_band(f);
                 return FrameStep::Continue;
             }
-            if bl.is_some() || br.is_some() {
-                self.next = bands
-                    .next_bottom(y)
-                    .map(|end| end - origin.y + if self.float { lm.block_start } else { Z });
-            }
         }
-        // CSS 2 §9.5: an independent formatting context's used border box
-        // fits beside the floats or moves below them; a leaf may answer
-        // wider than its minimum, so the band is checked again.
-        let band = (self.r - self.l - lm.inline_low - lm.inline_high).max(Z);
-        if self.bfc && !self.float && child_inline > band && has_rects {
-            if let Some(next) = self.next {
+        // CSS 2 §9.5. A float fits its margin box. An in-flow formatting
+        // context must keep its aligned border box clear of the floats.
+        let x = if self.float {
+            if !left(style.float, parent_writing.direction) {
+                self.x = self.r - lm.inline_high - child_inline;
+            }
+            self.x
+        } else {
+            self.inline_offset(f, ctx, child_inline)
+        };
+        if let Some(next) = self.next {
+            let start = f.metrics.start.x;
+            let end = start + f.metrics.inner(0).unwrap_or(U::MAX);
+            if child_inline > self.band_capacity(lm)
+                || !self.float
+                    && ((self.l > start && x < self.l)
+                        || (self.r < end || self.r < self.l)
+                            && x + child_inline > self.r.max(self.l))
+            {
                 self.required = self.required.max(child_inline);
                 self.y = next;
                 self.reset_band(f);
@@ -443,12 +643,14 @@ impl Child {
                 }
             }
         }
-        let x = if self.float {
-            self.x
+        let (block_offset, advance) = if style.rendered_legend {
+            let border = ctx.tree.style(ctx.node).border;
+            let start = logical::physical_axis_sides(parent_writing, border)[1][0];
+            f.metrics.reserve_legend(start, child_block)
         } else {
-            self.inline_offset(f, ctx, child_inline)
+            (offset, child_block)
         };
-        let p = point(x, offset);
+        let p = point(x, block_offset);
         let mut visual = p;
         if style.position == Position::Relative {
             let basis = f.child_percent_basis();
@@ -514,8 +716,8 @@ impl Child {
                 });
             }
             f.measured &= frag_proof != HeightProof::Unproved;
-            let last = super::alignment_baseline(style.display, frag_baselines);
-            if !logical::is_orthogonal(parent_writing, style.writing) {
+            if !style.rendered_legend && parent_writing.mode == style.writing.mode {
+                let last = super::alignment_baseline(style.display, frag_baselines);
                 f.baseline(frag_baselines.first, last, visual.y);
             }
             // A self-collapsing box that clears a float, moved or not, ends
@@ -544,7 +746,7 @@ impl Child {
                 f.cursor = f
                     .cursor
                     .add_unit(offset - self.base)
-                    .add_unit(child_block)
+                    .add_unit(advance)
                     .sub_unit(if f.cleared_end_margin {
                         sum(frag_end_margin_strut)
                     } else {
@@ -572,31 +774,22 @@ impl Child {
     pub fn step(&mut self, f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>) -> FrameStep {
         let s = ctx.tree.style(self.node);
         let parent_writing = ctx.tree.style(ctx.node).writing;
-        let orthogonal = logical::is_orthogonal(parent_writing, s.writing);
         let lm = logical::LogicalMargins::from_physical(parent_writing, self.m);
         let origin = f.origin();
         match self.stage {
             Stage::Clear => {
+                if matches!(self.inline_fit, InlineFit::MeasureAlignment) {
+                    self.stage = Stage::Intrinsic;
+                    let mut probe = self.space;
+                    probe.ignore_own_size[0] = true;
+                    probe.ignore_own_bounds[0] = true;
+                    return MeasuredBlockFrame::intrinsic_question(ctx, self.node, &probe);
+                }
                 if !self.float && self.justify.is_none() && f.rects().is_empty() {
                     self.l = f.metrics.start.x;
                     self.r = self.l + f.metrics.inner(0).unwrap_or(U::MAX);
                     let available = (self.r - self.l - lm.inline_low - lm.inline_high).max(Z);
-                    if !orthogonal && matches!(self.space.available[0], Available::Definite(_)) {
-                        self.space.available[0] = Available::Definite(available);
-                    } else if orthogonal
-                        && matches!(
-                            resolved_alignment(s, ctx.tree.style(ctx.node)),
-                            GridAlignment::Standard(AlignSelf::Stretch)
-                        )
-                        && s.size[1] == LengthValue::Auto
-                    {
-                        let [[lo_idx, hi_idx], _] = logical::axis_side_indices(parent_writing);
-                        if s.margin[lo_idx] != LengthValue::Auto
-                            && s.margin[hi_idx] != LengthValue::Auto
-                        {
-                            self.space.fixed[1] = Some((available, Definite(true)));
-                        }
-                    }
+                    self.offer_width(s, ctx.tree.style(ctx.node), available);
                     self.x = self.l + lm.inline_low;
                     if !self.bfc {
                         self.space.exclusions = f.exclusion_id(ctx);
@@ -638,50 +831,43 @@ impl Child {
                         .max(float_top.unwrap_or(U::MIN))
                         + lm.block_start;
                 }
-                // A normal in-flow box takes the free band's width. Its
-                // own used border box decides whether it has to move down.
-                // A float and an aligned box fit their content.
-                if (self.float || self.justify.is_some()) && self.preferred.is_none() && !orthogonal
-                {
+                if let InlineFit::Measure(block) = self.inline_fit {
                     self.stage = Stage::Intrinsic;
-                    return f.ask_intrinsic(ctx, self.node);
+                    let mut probe = self.space;
+                    probe.fixed[1] = block.map(|v| (v, Definite(true)));
+                    probe.ignore_own_bounds[0] = !self.float
+                        && (s.uses_stretch(0)
+                            || s.uses_stretch(1)
+                                && s.aspect_ratio.is_some()
+                                && !s.leaf_sizing.is_replaced());
+                    return MeasuredBlockFrame::intrinsic_question(ctx, self.node, &probe);
                 }
                 self.reset_band(f);
             }
             Stage::Intrinsic => {
-                let v = match ctx.child.unwrap().unwrap() {
-                    FrameAnswer::Intrinsic(v) => v,
-                    FrameAnswer::Layout(id) => {
-                        let inline_sz = ctx.arena.with(id, |frag| {
-                            logical::logical_size(parent_writing, frag.size)[0]
-                        });
-                        MinMaxSizes {
-                            min_content: inline_sz,
-                            max_content: inline_sz,
-                        }
-                    }
+                let FrameAnswer::Intrinsic(v) = ctx.child.unwrap().unwrap() else {
+                    unreachable!("an intrinsic width query returns the content range")
                 };
+                if matches!(self.inline_fit, InlineFit::MeasureAlignment) {
+                    if let Err(e) = self.align_ratio(ctx, Some(v)) {
+                        return e.into();
+                    }
+                    self.stage = Stage::Clear;
+                    return FrameStep::Continue;
+                }
                 let [min, max] = self.inline_limits;
-                self.required = v.min_content.clamp(min, max);
-                self.preferred = Some(v.max_content.clamp(min, max));
+                self.required = self.required.max(v.min_content.clamp(min, max));
+                self.inline_fit = InlineFit::FitContent(
+                    if matches!(self.inline_fit, InlineFit::Measure(Some(_))) {
+                        self.required
+                    } else {
+                        v.max_content.clamp(min, max)
+                    },
+                );
                 self.reset_band(f)
             }
             Stage::Band => {
                 if self.bfc && !f.rects().is_empty() {
-                    // One query of the interval index: the innermost float
-                    // edges over the box's block extent, and the next float
-                    // bottom below its top when a float narrows the band.
-                    let y = origin.y + self.y - if self.float { lm.block_start } else { Z };
-                    let outer_height = if self.float {
-                        self.probe_height + lm.block_start + lm.block_end
-                    } else {
-                        self.probe_height
-                    };
-                    let bottom = y + outer_height.max(U::from_raw(1));
-                    #[cfg(debug_assertions)]
-                    {
-                        f.exclusion_visits += 1;
-                    }
                     let ex = f.extras.as_deref_mut().unwrap();
                     if ex.indexed_edges < ex.rects.len() {
                         let end = (ex.indexed_edges + 16).min(ex.rects.len());
@@ -690,77 +876,68 @@ impl Child {
                         }
                         ex.indexed_edges = end;
                         if ex.indexed_edges < ex.rects.len() {
+                            #[cfg(debug_assertions)]
+                            {
+                                f.exclusion_visits += 1;
+                            }
                             return FrameStep::Continue;
                         }
                     }
-                    let bands = &ex.exclusion_bands;
-                    let [l, r] = bands.edges(y, bottom);
-                    if let Some(l) = l {
-                        self.l = self.l.max(l - origin.x);
+                    self.fit_band(f, lm);
+                }
+                let [low, high, available] = self.band_offer(f, lm);
+                let axis = usize::from(self.space.orthogonal_flow);
+                if !self.float && s.uses_stretch(axis) {
+                    self.space.stretch_fit[axis] = self.next.map(|_| available);
+                }
+                let mut required = self.required;
+                if !self.float
+                    && matches!(self.inline_fit, InlineFit::FitContent(_))
+                    && self.space.auto_inline == AutoInline::FitContent
+                {
+                    if s.max_size[0].is_stretch() {
+                        required = required.min(available.max(self.inline_limits[0]));
                     }
-                    if let Some(r) = r {
-                        self.r = self.r.min(r - origin.x);
-                    }
-                    if l.is_some() || r.is_some() {
-                        self.next = bands.next_bottom(y).map(|end| {
-                            end - origin.y + if self.float { lm.block_start } else { Z }
-                        });
+                    if s.min_size[0].is_stretch() {
+                        required = required.max(available);
                     }
                 }
-                let available = (self.r - self.l - lm.inline_low - lm.inline_high).max(Z);
-                if self.required > available {
+                // A later float can close an inverted band. A gap of exactly
+                // zero still accepts a box whose fitted width is zero.
+                let closed = !self.float
+                    && self.r < self.l
+                    && f.extras
+                        .as_deref()
+                        .and_then(|e| e.float_top)
+                        .is_some_and(|top| top > self.y);
+                if closed || required > self.band_capacity(lm) {
                     if let Some(next) = self.next {
                         self.y = next;
                         self.reset_band(f);
                         return FrameStep::Continue;
                     }
                 }
-                let has_kw = s.size[0].is_intrinsic_keyword()
-                    || s.min_size[0].is_intrinsic_keyword()
-                    || s.max_size[0].is_intrinsic_keyword();
-                let fits = self.float || self.justify.is_some();
-                let width = if fits && !has_kw && !orthogonal {
-                    self.preferred
-                        .unwrap_or(Z)
-                        .min(available)
-                        .max(self.required)
+                // Earlier floats narrow the space for placing a float,
+                // while its width still resolves against the containing block.
+                let offer = if self.float {
+                    (f.metrics.inner(0).unwrap_or(U::MAX) - low - high).max(Z)
                 } else {
                     available
                 };
-                if !orthogonal && fits && s.size[0] == LengthValue::Auto && !has_kw {
-                    self.space.fixed[0] = Some((width, Definite(true)))
-                }
-                if orthogonal
-                    && matches!(
-                        resolved_alignment(s, ctx.tree.style(ctx.node)),
-                        GridAlignment::Standard(AlignSelf::Stretch)
-                    )
-                    && s.size[1] == LengthValue::Auto
-                {
-                    let [[lo_idx, hi_idx], _] = logical::axis_side_indices(parent_writing);
-                    if s.margin[lo_idx] != LengthValue::Auto
-                        && s.margin[hi_idx] != LengthValue::Auto
-                    {
-                        self.space.fixed[1] = Some((available, Definite(true)));
-                    }
-                }
-                if !orthogonal
-                    && (self.float || matches!(self.space.available[0], Available::Definite(_)))
-                {
-                    self.space.available[0] = Available::Definite(width);
-                }
-                let right_float = self.float && !left(s.float, parent_writing.direction);
-                self.x = if right_float {
-                    self.r
-                        - lm.inline_high
-                        - self
-                            .preferred
-                            .unwrap_or(width)
-                            .min(width)
-                            .max(self.required)
-                } else {
-                    self.l + lm.inline_low
+                let width = match self.inline_fit {
+                    InlineFit::FitContent(preferred) => preferred.min(offer).max(required),
+                    _ => offer,
                 };
+                if matches!(self.inline_fit, InlineFit::FitContent(_))
+                    && s.size[0] == LengthValue::Auto
+                {
+                    if s.display.is_grid_like() {
+                        self.space.auto_inline = AutoInline::FitContent;
+                    }
+                    self.space.fixed[0] = Some((width.max(self.inline_limits[0]), Definite(true)))
+                }
+                self.offer_width(s, ctx.tree.style(ctx.node), width);
+                self.x = self.l + low;
                 if !self.bfc {
                     let empty_leaf = !f.rects().is_empty()
                         && ctx.tree.children(self.node).is_empty()

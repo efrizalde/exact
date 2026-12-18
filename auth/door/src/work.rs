@@ -111,6 +111,10 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
     /// is while another holder has the store's lease.
     pub fn take_work(&mut self) -> Vec<DoorWork> {
         self.pump();
+        self.drain_work()
+    }
+
+    pub(crate) fn drain_work(&mut self) -> Vec<DoorWork> {
         if self.contended {
             return Vec::new();
         }

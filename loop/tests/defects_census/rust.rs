@@ -4,6 +4,13 @@ use std::{
     rc::Rc,
 };
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Target {
+    Lib,
+    Bin(String),
+    Test(String),
+}
+
 // Inspect named Cargo targets, ordinary test declarations, inline and external modules, and
 // literal includes. Macro-generated items, cfg resolution, and arbitrary launch code receive
 // no inference. A test's name is qualified within its file and again in its selected harness.
@@ -34,7 +41,7 @@ pub fn orphans<'a>(
     let mut explicit_targets = BTreeSet::new();
     let mut no_autotests = BTreeSet::new();
     for (&path, source) in manifests {
-        if !source.contains("[[test]]") && !source.contains("autotests") {
+        if !["[[test]]", "[[bin]]", "autotests"].iter().any(|key| source.contains(key)) {
             continue;
         }
         let manifest: toml::Value =
@@ -45,6 +52,28 @@ pub fn orphans<'a>(
             == Some(false)
         {
             no_autotests.insert(directory);
+        }
+        for bin in manifest.get("bin").and_then(toml::Value::as_array).into_iter().flatten() {
+            if ["test", "harness"]
+                .iter()
+                .any(|key| bin.get(key).and_then(toml::Value::as_bool) == Some(false))
+            {
+                continue;
+            }
+            let Some(name) = bin.get("name").and_then(toml::Value::as_str) else { continue };
+            let Some(path) = bin.get("path").and_then(toml::Value::as_str) else { continue };
+            let Some(file) = join(directory, path) else { continue };
+            if sources.contains_key(file.as_str()) {
+                let parent = file.rsplit_once('/').map_or("", |(parent, _)| parent).to_owned();
+                targets.push((
+                    directory,
+                    package,
+                    Target::Bin(name.into()),
+                    file,
+                    String::new(),
+                    parent,
+                ));
+            }
         }
         for test in manifest.get("test").and_then(toml::Value::as_array).into_iter().flatten() {
             let Some(name) = test.get("name").and_then(toml::Value::as_str) else { continue };
@@ -63,7 +92,7 @@ pub fn orphans<'a>(
                     targets.push((
                         directory,
                         package,
-                        Some(name.to_owned()),
+                        Target::Test(name.to_owned()),
                         file,
                         String::new(),
                         parent,
@@ -85,7 +114,7 @@ pub fn orphans<'a>(
                     targets.push((
                         directory,
                         package,
-                        None,
+                        Target::Lib,
                         path.to_owned(),
                         String::new(),
                         parent.to_owned(),
@@ -96,7 +125,7 @@ pub fn orphans<'a>(
             continue;
         }
         let Some((directory, file)) = path.split_once("/tests/") else {
-            // Keep listed non-test module sources reachable from `*/src/lib.rs` walks.
+            // Keep listed non-test module sources reachable from library and binary roots.
             rust_sources.insert(path, parsed);
             continue;
         };
@@ -122,7 +151,7 @@ pub fn orphans<'a>(
                 targets.push((
                     directory,
                     package,
-                    Some(target.to_owned()),
+                    Target::Test(target.to_owned()),
                     path.to_owned(),
                     String::new(),
                     parent.to_owned(),
@@ -141,7 +170,7 @@ pub fn orphans<'a>(
                     .flatten()
                     .copied()
                     .chain(workspace_selectors.iter().copied())
-                    .filter(|selector| selector.selects(directory, package, target.as_deref()))
+                    .filter(|selector| selector.selects(directory, package, target))
                     .collect()
             })
             .is_empty()
@@ -241,7 +270,7 @@ struct Selector {
     manifest: String,
     packages: Vec<String>,
     exclude: Vec<String>,
-    tests: Vec<String>,
+    targets: Vec<Target>,
     filters: Vec<String>,
     skip: Vec<String>,
     exact: bool,
@@ -250,14 +279,18 @@ struct Selector {
     workspace: bool,
     all_tests: bool,
     other_targets: bool,
-    lib: bool,
+    bins: bool,
     selected_directories: Rc<BTreeSet<String>>,
 }
 
 impl Selector {
     fn from_command((cwd, words): (String, Vec<String>)) -> Option<Self> {
         let words = words.iter().map(String::as_str).collect::<Vec<_>>();
-        let ["cargo", "test", args @ ..] = words.as_slice() else { return None };
+        let args = match words.as_slice() {
+            ["cargo" | "cargo.exe", "test", args @ ..]
+            | ["xvfb-run", "-a", "cargo", "test", args @ ..] => args,
+            _ => return None,
+        };
         let mut test = Self { manifest: join(&cwd, "Cargo.toml")?, ..Self::default() };
         let mut args = args.iter().copied();
         let mut harness = false;
@@ -277,15 +310,14 @@ impl Selector {
                     "-p" | "--package" => test.packages.push(value()?.into()),
                     "--exclude" => test.exclude.push(value()?.into()),
                     "--manifest-path" => test.manifest = join(&cwd, value()?)?,
-                    "--test" => test.tests.push(value()?.into()),
+                    "--test" => test.targets.push(Target::Test(value()?.into())),
+                    "--bin" => test.targets.push(Target::Bin(value()?.into())),
                     "--all" | "--workspace" => test.workspace = true,
                     "--tests" | "--all-targets" => test.all_tests = true,
-                    "--lib" => {
-                        test.lib = true;
-                        test.other_targets = true;
-                    }
-                    "--bins" | "--benches" | "--examples" => test.other_targets = true,
-                    "--bin" | "--bench" | "--example" => {
+                    "--lib" => test.targets.push(Target::Lib),
+                    "--bins" => test.bins = true,
+                    "--benches" | "--examples" => test.other_targets = true,
+                    "--bench" | "--example" => {
                         value()?;
                         test.other_targets = true;
                     }
@@ -355,14 +387,15 @@ impl Selector {
         Some(self)
     }
 
-    fn selects(&self, directory: &str, package: &str, target: Option<&str>) -> bool {
-        let default_targets = self.tests.is_empty() && !self.other_targets;
+    fn selects(&self, directory: &str, package: &str, target: &Target) -> bool {
+        let default_targets = self.targets.is_empty() && !self.bins && !self.other_targets;
         self.selected_directories.contains(directory)
             && (self.packages.is_empty() || self.packages.iter().any(|p| p == package))
             && !self.exclude.iter().any(|p| p == package)
             && (self.all_tests
                 || default_targets
-                || target.map_or(self.lib, |name| self.tests.iter().any(|t| t == name)))
+                || self.targets.contains(target)
+                || (self.bins && matches!(target, Target::Bin(_))))
     }
 
     fn matches(&self, name: &str, ignored: bool) -> bool {

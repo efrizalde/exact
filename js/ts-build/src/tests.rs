@@ -166,18 +166,24 @@ fn public_env_bounds_and_replacement_are_atomic() {
 #[test]
 fn compile_to_ibc_emits_verified_ibex_bytecode_for_admitted_bundle() {
     let source = "function add(a, b) {\n  return a + b;\n}\nexport { add };\n";
+    let ibc = compile_to_ibc(&admitted(source, "add")).unwrap();
+    assert!(ibc.starts_with(b"IBC0"), "expected IBC0 magic header");
+}
+
+fn admitted(source: &str, export: &str) -> BuiltBundle {
     let (bundle_mjs, uses_intl, counts) = admit::admit_and_format(
         source,
         r#"{"version":3,"sources":["app.ts"],"mappings":"AAAA"}"#,
         &["app.ts"],
         GrantedCapabilities::default(),
+        &Default::default(),
     )
     .unwrap();
     let export_range = bundle_mjs.export().map(|c| c.range.clone());
     let manifest = BundleManifest {
         format_version: 1,
         ecmascript_edition: TARGET_ECMASCRIPT_EDITION.into(),
-        exports: vec!["add".into()],
+        exports: vec![export.into()],
         export_range,
         modules: vec![],
         uses_intl,
@@ -192,14 +198,70 @@ fn compile_to_ibc_emits_verified_ibex_bytecode_for_admitted_bundle() {
             checker: None,
         },
     };
-    let built = BuiltBundle {
+    BuiltBundle {
+        grants: Default::default(),
         bundle_mjs,
         manifest,
         manifest_json: "{}".into(),
         counts,
-    };
-    let ibc = compile_to_ibc(&built).expect("compile admitted bundle to .ibc");
-    assert!(ibc.starts_with(b"IBC0"), "expected IBC0 magic header");
+    }
+}
+
+#[test]
+fn seeded_native_intl_requires_a_provider_for_formatting_but_allows_probes() {
+    use exact_js_ibex_compile::compile_app_entry;
+    for (expression, symbol, fix) in [
+        (
+            "new Intl.NumberFormat('en-US')",
+            "Intl.NumberFormat",
+            "formatNumber",
+        ),
+        (
+            "new Intl['DateTimeFormat']('en-US')",
+            "Intl.DateTimeFormat",
+            "formatDate",
+        ),
+        (
+            "(12775).toLocaleString('en-US')",
+            "toLocaleString",
+            "formatNumber",
+        ),
+        (
+            "(12775)['toLocaleString']('en-US')",
+            "toLocaleString",
+            "formatNumber",
+        ),
+        (
+            "typeof Intl.NumberFormat",
+            "Intl.NumberFormat",
+            "formatNumber",
+        ),
+        ("Intl", "Intl", "formatNumber"),
+    ] {
+        let source = format!(
+            "const value = {expression}; function read() {{ return value; }} export {{ read }};"
+        );
+        let built = admitted(&source, "read");
+        let err = compile_to_ibc(&built).expect_err(&source);
+        let standalone = compile_app_entry(&source).expect_err(&source);
+        for message in [err.message, standalone.to_string()] {
+            assert!(
+                message.contains(symbol) && message.contains(fix),
+                "{message}"
+            );
+        }
+    }
+    for expression in [
+        "typeof Intl",
+        "typeof globalThis.Intl",
+        "({Intl: 'local'}).Intl",
+        "((Intl) => Intl.NumberFormat)({NumberFormat: 1})",
+        "'Intl.NumberFormat and toLocaleString'",
+    ] {
+        let source = format!("function read() {{ return {expression}; }} export {{ read }};");
+        compile_to_ibc(&admitted(&source, "read")).unwrap();
+        compile_app_entry(&source).unwrap();
+    }
 }
 
 #[test]
@@ -514,6 +576,47 @@ fn seeded_checker_paths_stay_inside_the_snapshot() {
     assert_eq!(helper_error.col, 3);
     let generated = failure("__exact_check.ts").location.unwrap();
     assert_eq!(generated.file, app.path().join("app.ts"));
+}
+
+#[test]
+fn seeded_invalid_mounts_cannot_select_local_or_reserved_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().canonicalize().unwrap().join("app");
+    let manifest = app.join("app.json");
+    fs::create_dir_all(app.join("core")).unwrap();
+    fs::create_dir(root.path().join("shared")).unwrap();
+    fs::write(app.join("app.ts"), "import './core/value';").unwrap();
+    fs::write(app.join("core/value.ts"), "export const value = 1;").unwrap();
+    let req = BuildRequest {
+        app_dir: &app,
+        entry_file: "app.ts",
+        contract_dts: "",
+        expected_sources: &[],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    for sources in [
+        serde_json::json!([]),
+        serde_json::json!({"core": 1}),
+        serde_json::json!({"core": ""}),
+        serde_json::json!({"nested/core": "../shared"}),
+        serde_json::json!({"__exact_internal": "../shared"}),
+        serde_json::json!({"node_modules": "../shared"}),
+    ] {
+        let json = serde_json::json!({"typescript": {"sources": sources}});
+        fs::write(&manifest, json.to_string()).unwrap();
+        let err = snapshot::copy(&req).unwrap_err();
+        assert!(err.message.contains("typescript.sources"), "{err}");
+        assert!(watch_hoisted_inputs(&app, "app.ts").contains(&manifest));
+    }
+    fs::write(
+        &manifest,
+        r#"{"typescript":{"sources":{"core":"core/value.ts"}}}"#,
+    )
+    .unwrap();
+    assert!(snapshot::copy(&req).is_err());
+    assert!(watch_hoisted_inputs(&app, "app.ts").contains(&app.join("core/value.ts")));
 }
 
 #[test]

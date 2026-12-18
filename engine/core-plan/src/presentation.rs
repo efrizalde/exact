@@ -106,7 +106,7 @@ fn paired_rotations(
     let mut axes = fields(StyleId::RotateAxis);
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
         axes.next()
-            .is_some_and(|axis| p.code(axis.expr) == p.code(angle.expr))
+            .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
             && accepts(index, &angle)
     }) && axes.next().is_none()
 }
@@ -283,15 +283,18 @@ impl Presentation {
             self.slop[edge] = length.max(0.);
             return Some(());
         }
-        if matches!(id, StyleId::Transition | StyleId::LayoutTransition)
-            && crate::direct(plan.code(b.expr), Opcode::Str).is_none()
-        {
+        let literal =
+            crate::direct(&plan.code_at(b.expr), Opcode::Str).map(|id| plan.str(StrId(id)));
+        if matches!(id, StyleId::Transition | StyleId::LayoutTransition) {
+            let layout = id == StyleId::LayoutTransition;
+            if let Some(text) = literal {
+                return self.transition(text, layout);
+            }
             // Compile one timing list per declaration. Each mounted instance
             // chooses between the list and none without parsing on a drag.
             // Layout choices may differ in duration alone, which the mount carries.
-            let layout = id == StyleId::LayoutTransition;
             let mut list: Option<(String, Presentation)> = None;
-            crate::code::guarded_values::<{ u32::MAX }>(plan, b, |value| {
+            crate::code::closed_values(plan, b, |value| {
                 let text = transition_text(&value)?;
                 if text == "none" || list.as_ref().is_some_and(|(old, _)| old == text) {
                     return Some(());
@@ -311,7 +314,7 @@ impl Presentation {
             })?;
             return self.transition(list.as_ref().map_or("none", |(text, _)| text), layout);
         }
-        let text = plan.str(StrId(crate::direct(plan.code(b.expr), Opcode::Str)?));
+        let text = literal?;
         match id {
             StyleId::TouchAction => {
                 self.touch = match text {
@@ -329,9 +332,6 @@ impl Presentation {
                     _ => return None,
                 }
             }
-            StyleId::Transition | StyleId::LayoutTransition => {
-                return self.transition(text, id == StyleId::LayoutTransition)
-            }
             _ => return None,
         }
         Some(())
@@ -344,8 +344,8 @@ fn rotation_choices<const CHOICES: bool>(
     b: &BindingsRow,
     planar: bool,
 ) -> Option<bool> {
-    let ty =
-        crate::direct(plan.code(b.expr), Opcode::LoadDerive).map(|id| plan.derives[id as usize].ty);
+    let ty = crate::direct(&plan.code_at(b.expr), Opcode::LoadDerive)
+        .map(|id| plan.derives[id as usize].ty);
     let mut moves = false;
     let mut check = |value: exact_plan::Value| {
         if ty.is_some_and(|ty| !value.conforms(plan, ty)) {
@@ -360,7 +360,7 @@ fn rotation_choices<const CHOICES: bool>(
     } else if CHOICES {
         // Persisted or host-supplied state can select an angle but cannot bound its values.
         let expr = crate::code::value_expr(plan, b)?;
-        if crate::direct(plan.code(expr), Opcode::LoadSlot).is_some() {
+        if crate::direct(&plan.code_at(expr), Opcode::LoadSlot).is_some() {
             return None;
         }
         crate::code::guarded_values::<0>(plan, b, check)?;
@@ -545,6 +545,18 @@ pub fn grouped_row(b: &BindingsRow) -> bool {
     b.kind == BindingKind::Prop && !b.written && b.id == PropId::GroupedRowSeparator as u16
 }
 
+// Only delete= generates a trailing action. An authored swipe can use the same id.
+fn generated_delete(b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Prop && !b.written && b.id == PropId::SwipeTrailing as u16
+}
+
+pub fn has_grouped_delete(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let bindings = || node.bindings.iter().map(|id| plan.binding(id));
+        bindings().any(|b| generated_delete(&b)) && bindings().any(|b| grouped_row(&b))
+    })
+}
+
 // A leading grouped symbol has a reserved slot. UIKit supplies the glyph
 // size only while the author leaves its fitting and typography to the cell.
 fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
@@ -576,7 +588,13 @@ fn list_symbol(plan: &Plan, node: &NodesRow) -> bool {
 fn grouped_edges(plan: &Plan, node: &NodesRow) -> u32 {
     let mut edges = 1;
     for b in node.bindings.iter().map(|id| plan.binding(id)) {
-        if b.written && b.kind == BindingKind::Style {
+        if matches!(
+            AdmissionHost::CURRENT,
+            AdmissionHost::UIKit | AdmissionHost::Portable
+        ) && generated_delete(&b)
+        {
+            edges |= 16;
+        } else if b.written && b.kind == BindingKind::Style {
             edges |= match StyleId::from_bit(b.id.into()) {
                 Some(StyleId::BorderWidthTop | StyleId::BorderStyleTop) => 2,
                 Some(
@@ -658,7 +676,7 @@ pub fn resolve(plan: &Plan) -> Policies {
 pub fn scale_origin(plan: &Plan, node: &NodesRow, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == StyleId::TransformOrigin as u16
-        && crate::direct(plan.code(b.expr), Opcode::Str).is_some()
+        && crate::direct(&plan.code_at(b.expr), Opcode::Str).is_some()
         && !may_have_gesture(plan, node)
         && !node
             .bindings
@@ -738,7 +756,7 @@ fn gesture_owner<const PRESENCE: bool>(plan: &Plan, node: &NodesRow) -> Option<G
     if datasets.next().is_some() {
         return None;
     }
-    if let Some(id) = crate::direct(plan.code(dataset.expr), Opcode::Str) {
+    if let Some(id) = crate::direct(&plan.code_at(dataset.expr), Opcode::Str) {
         return Some(if gesture_spec(plan.str(StrId(id))).is_some() {
             Gesture::Present
         } else {
@@ -768,7 +786,7 @@ fn gesture_dataset<const PRESENCE: bool>(
     arm: Option<exact_plan::ArmsId>,
     code: exact_plan::Code,
 ) -> Option<Gesture> {
-    use exact_plan::{bytecode::instructions, Opcode as Op, Stdlib, TypeKind, TypesId};
+    use exact_plan::{bytecode::instructions_of, Opcode as Op, Stdlib, TypeKind, TypesId};
     #[derive(Clone, Copy, PartialEq)]
     enum Input {
         Literal(bool),
@@ -796,7 +814,7 @@ fn gesture_dataset<const PRESENCE: bool>(
     let mut joins: BTreeMap<usize, Vec<Input>> = BTreeMap::new();
     let mut callback_end = 0;
     let mut falls_through = true;
-    let mut ops = instructions(plan.code(code));
+    let mut ops = instructions_of(plan.code_at(code));
     while let Some(instruction) = ops.next() {
         let op = instruction.ok()?;
         if op.pc < callback_end {

@@ -3,6 +3,11 @@ import UIKit
 #if CANVAS_FIELD_EVENTS
   let exact_session_press = exact_canvas_post_press
   let exact_session_text = exact_canvas_post_text
+  let exact_session_native = exact_canvas_post_native
+  let exact_session_run_shown = exact_canvas_run_native
+  let exact_session_shown_identity = exact_canvas_shown_identity
+  let exact_shown_identity_same = exact_canvas_shown_identity_same
+  let exact_shown_identity_release = exact_canvas_shown_identity_release
 #endif
 
 private final class CanvasWake {

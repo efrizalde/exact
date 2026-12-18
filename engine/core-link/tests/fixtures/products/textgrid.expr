@@ -1,11 +1,21 @@
+{
+    const PAGED_CODE: bool = false;
+    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {
+        match wire {
+        _ => None,
+        }
+    }
+    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }
 exact_core_plan::Links {
-    body: |wire| match wire {
-        _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
-    },
+    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {
+        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }
+        Err("unlinked Contract body; regenerate the evaluator links".into())
+    } },
     opcodes: |_| true,
     product: Some(&exact_core_plan::Product { flex: false, grid: false, buttons: false, bound_edges: &[] }),
     clipboard: None,
     property_mask: 0,
+    decoder: exact_core_plan::Decoder::new(0, PAGED_CODE),
     style_column: None,
     run: None,
     layout: Some(exact_core_layout::driver_block_without_inline),
@@ -18,4 +28,5 @@ exact_core_plan::Links {
     theme: None,
     columns: None,
     native: None,
+}
 }

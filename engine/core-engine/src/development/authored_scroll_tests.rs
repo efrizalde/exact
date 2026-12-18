@@ -157,6 +157,73 @@ fn an_engine_a_host_may_present_leaves_each_request_to_the_host() {
     assert_eq!(travelled(&mut engine, "across"), [30., 0.]);
 }
 
+const MESSAGES: &str = r#"component App:
+  state count = 100
+  action append:
+    count = count + 1
+  action jump:
+    scrollIntoView("messages", count - 1, block="end", behavior="instant")
+  view:
+    column:
+      list id="messages" testId="port" virtualized=true listStyle="none" height=120 scroll-start="end" scrollFollowEnd=true:
+        for i in range(count) key=i:
+          view height=80 testId=`line-${i}`
+      button "Append" press=append testId="append"
+      button "Jump" press=jump testId="jump"
+"#;
+
+#[test]
+fn an_append_preserves_the_initial_page_while_reading_older_messages() {
+    let source = MESSAGES.replace("count = 100", "count = 4");
+    let (_dir, mut engine) = open(&source, true);
+    scroll(&mut engine, "port", ScrollMotion::Start);
+    press(&mut engine, "append");
+    assert_eq!(travelled(&mut engine, "port"), [0.; 2]);
+    node(&mut engine, "line-4");
+    press(&mut engine, "jump");
+    assert_eq!(travelled(&mut engine, "port"), [0., 280.]);
+}
+
+#[test]
+fn only_an_authored_window_places_and_follows_its_measured_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    std::fs::write(&entry, MESSAGES).unwrap();
+    let app = Compiled::new(&entry).unwrap();
+    let mut presented = CoreEngine::compiled(&app, 1).unwrap();
+    presented.open("/").unwrap();
+    assert_eq!(travelled(&mut presented, "port"), [0.; 2]);
+    let mut engine = CoreEngine::compiled_for_test(&app, 2, false).unwrap();
+    engine.open("/").unwrap();
+    let port = node(&mut engine, "port");
+    let at_end = |engine: &mut CoreEngine, last: &str| {
+        let position = engine.probe_window_position(port).unwrap();
+        assert!(position.maximum > 0.);
+        assert_eq!(position.offset, position.maximum);
+        let mut scene = exact_scene::Producer::new(1, 1).unwrap();
+        scene.walked(engine.walk().unwrap().unwrap()).unwrap();
+        let bottom = |id| {
+            let (_, y, _, h) = scene.snapshot().window_frame(id).unwrap();
+            f64::from(y + h)
+        };
+        assert_eq!(bottom(node(engine, last)) - bottom(port), position.offset);
+        assert!(matches!(
+            engine.sync(Question::Find {
+                test_id: "line-0".into()
+            }),
+            Ok(Answered::Node(None))
+        ));
+    };
+    at_end(&mut engine, "line-99");
+    press(&mut engine, "append");
+    at_end(&mut engine, "line-100");
+    scroll(&mut engine, "port", ScrollMotion::Start);
+    press(&mut engine, "append");
+    assert_eq!(travelled(&mut engine, "port"), [0.; 2]);
+    press(&mut engine, "jump");
+    at_end(&mut engine, "line-101");
+}
+
 /// A port bound to `x`, which two timers change 100 ms apart.
 const TIMED: &str = r#"component App:
   state x = 200
@@ -181,9 +248,18 @@ fn a_clock_step_applies_each_timers_request_as_its_turn_ends() {
     assert_eq!(travelled(&mut engine, "across"), [50., 0.]);
     // One step fires both timers, each in a turn of its own. The first request moves the
     // port, so the second, which repeats the opening request, moves it back.
-    let turns = engine.turns(0).len();
+    let first = engine.next_turn_index();
+    engine.forget_turns(first);
     run(&mut engine, Event::Clock { by_ms: Some(300.) });
-    assert!(engine.turns(0).len() >= turns + 2);
+    let turns = engine.turns(first);
+    assert!(turns.len() >= 2);
+    for (turn, (handler, old, line)) in turns.iter().zip([("near", "200", 4), ("back", "40", 6)]) {
+        let detail = engine.detail(turn.index).unwrap();
+        assert_eq!(detail.handler.as_deref(), Some(handler));
+        assert_eq!(detail.old[0].as_deref(), Some(old));
+        let source = turn.writes[0].source.unwrap();
+        assert_eq!(engine.source_place(source).unwrap().line, line);
+    }
     assert_eq!(travelled(&mut engine, "across"), [200., 0.]);
 }
 
@@ -311,4 +387,271 @@ fn an_offset_follows_its_range_when_the_content_shrinks() {
     assert_eq!(travelled(&mut engine, "across"), [50., 0.]);
     press(&mut engine, "fit");
     assert_eq!(travelled(&mut engine, "across"), [0., 0.]);
+}
+
+#[test]
+fn a_reveal_uses_the_id_mounted_by_the_action_and_reports_only_movement() {
+    let source = r#"component App:
+  state shown = false
+  state y = 0
+  state ends = 0
+  action moved(left: number, top: number):
+    y = top
+  action stop:
+    ends = ends + 1
+  action show:
+    shown = true
+    scrollIntoView("end", block="end", behavior="instant")
+  view:
+    column:
+      button "Jump" press=show testId="show"
+      list listStyle="none" height=120 testId="chat" scroll=moved scrollend=stop:
+        column height=480 flex-shrink=0 testId="end"
+        if shown:
+          column id="end" height=1
+"#;
+    let (_dir, mut engine) = open(source, true);
+    press(&mut engine, "show");
+    assert_eq!(travelled(&mut engine, "chat"), [0., 361.]);
+    let turn = engine.turns(0).pop().unwrap();
+    assert!(turn
+        .writes
+        .iter()
+        .any(|w| w.slot == "y" && w.value == "361"));
+    press(&mut engine, "show");
+    assert_eq!(
+        engine.state(&["y".into(), "ends".into()]).unwrap(),
+        ["361", "1"]
+    );
+}
+
+#[test]
+fn a_nested_reveal_moves_the_inner_clip_before_aligning_the_outer_one() {
+    let source = r#"component App:
+  action jump:
+    scrollIntoView("item", block="center", inline="end")
+  action nearest:
+    scrollIntoView("item", block="nearest")
+  view:
+    column:
+      button "Jump" press=jump testId="jump"
+      button "Nearest" press=nearest testId="nearest"
+      scroll width=200 height=160 testId="outer":
+        column height=250 flex-shrink=0
+        scroll width=200 height=100 flex-shrink=0 testId="inner" scrollTop=20:
+          column height=200 flex-shrink=0
+          scroll width=100 height=20 overflow-x="auto" overflow-y="hidden" scroll-padding-right=5 testId="across":
+            row:
+              column width=160 height=20 flex-shrink=0
+              column width=20 height=20 flex-shrink=0 id="item" scroll-margin-right=10
+              column width=200 height=20 flex-shrink=0
+          column height=200 flex-shrink=0
+        column height=250 flex-shrink=0
+"#;
+    let (_dir, mut engine) = open(source, true);
+    for action in ["jump", "nearest"] {
+        press(&mut engine, action);
+        assert_eq!(travelled(&mut engine, "across"), [95., 0.]);
+        assert_eq!(travelled(&mut engine, "inner"), [0., 160.]);
+        assert_eq!(travelled(&mut engine, "outer"), [0., 220.]);
+    }
+}
+
+#[test]
+fn orientation_resolves_after_resize_handlers_settle() {
+    let source = r#"component App:
+  state mode = "portrait"
+  action sized(width: number, height: number):
+    mode = (width > height ? "landscape" : "portrait")
+  view:
+    column width="100%" height=100 resize=sized orientationlock=mode
+"#;
+    let (_dir, mut engine) = open(source, true);
+    let lock = engine.orientationlock();
+    assert_eq!(lock.mask, 12);
+    assert_eq!(lock.revision, 1);
+    let narrow = Viewport {
+        width: 80.,
+        ..DEFAULT_VIEWPORT
+    };
+    assert_eq!(engine.resize(narrow), Verdict::Accepted);
+    assert_eq!(engine.orientationlock().mask, 3);
+}
+
+#[test]
+fn a_resize_reports_the_content_box_once_per_size_and_mount() {
+    let source = r#"component App:
+  state shown = true
+  state reports = 0
+  state w = 0
+  state h = 0
+  state edge = 0
+  action sized(width: number, height: number, box: DOMRectReadOnly):
+    reports = reports + 1
+    w = width
+    h = height
+    edge = box.right
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      if shown:
+        column width="100%" height=90 box-sizing="border-box" padding=8 border-style="solid" border-width=2 border-color="black" resize=sized
+"#;
+    let (_dir, mut engine) = open(source, true);
+    assert_eq!(engine.state(&["reports".into()]).unwrap(), ["1"]);
+    let viewport = Viewport {
+        width: 320.,
+        height: 500.,
+        ..DEFAULT_VIEWPORT
+    };
+    assert_eq!(engine.resize(viewport), Verdict::Accepted);
+    assert_eq!(engine.resize(viewport), Verdict::Accepted);
+    press(&mut engine, "toggle");
+    press(&mut engine, "toggle");
+    let paths = ["w", "h", "edge", "reports"].map(str::to_owned);
+    assert_eq!(engine.state(&paths).unwrap(), ["300", "70", "308", "3"]);
+}
+
+#[test]
+fn resize_and_reveal_settle_before_the_next_firing_in_the_same_clock_step() {
+    let source = r#"component App:
+  state tall = false
+  state h = 0
+  state seen = 0
+  action sized(width: number, height: number):
+    h = height
+    scrollIntoView("end", block="end")
+  action grow:
+    tall = true
+  action read:
+    let last = frame("end")
+    seen = h + last.y
+  task first mount:
+    after(100, grow)
+  task second mount:
+    after(200, read)
+  view:
+    scroll width=200 height=120 testId="port":
+      column resize=sized width=200 height=(tall ? 480 : 50) flex-shrink=0
+      column id="end" height=1
+"#;
+    let (_dir, mut engine) = open(source, true);
+    let arm = engine.armed_deadline().unwrap();
+    assert_eq!(engine.post_deadline(arm, 300.), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.state(&["seen".into()]).unwrap(), ["599"]);
+    assert_eq!(travelled(&mut engine, "port"), [0., 361.]);
+
+    let growth = &engine.turns(1)[0];
+    let detail = engine.detail(growth.index).unwrap();
+    assert_eq!(detail.handler.as_deref(), Some("grow"));
+    assert_eq!(detail.old, [Some("false".into()), Some("50".into())]);
+    let assignments: Vec<_> = growth
+        .writes
+        .iter()
+        .map(|write| {
+            let start = write.source.expect("assignment site").start as usize;
+            source[start..].lines().next().unwrap()
+        })
+        .collect();
+    assert_eq!(assignments, ["tall = true", "h = height"]);
+
+    let (_dir, mut replay) = open(source, true);
+    for turn in engine.turns(0) {
+        if let Cause::ClockFired(firing) = turn.cause {
+            assert_eq!(replay.replay_clock_step(&firing), Verdict::Accepted);
+        }
+    }
+    assert_eq!(replay.turns(0), engine.turns(0));
+}
+
+#[test]
+fn a_resize_refresh_pauses_the_seek_at_the_timers_deadline() {
+    let source = r#"type Item = { id: number }
+source getItem() -> Item:
+  url "https://fixture.example/item"
+component App:
+  resource item = getItem() as shape Item else empty()
+  state tall = false
+  task first mount:
+    after(10, grow)
+  action grow:
+    tall = true
+  action sized(width: number, height: number):
+    if height > 50:
+      refresh item
+  view:
+    column:
+      column resize=sized width=200 height=(tall ? 100 : 50)
+"#;
+    let (_dir, mut engine) = open(source, true);
+    let resume = engine.test_clock(TestClock::Advance(12.)).unwrap();
+    assert_eq!(engine.turns(1)[0].released.len(), 1);
+    assert_eq!(engine.now_ms(), 10.);
+    assert_eq!(
+        resume,
+        Some(TestClock::Resume {
+            until_ms: 12.,
+            fired: 1
+        })
+    );
+}
+
+#[test]
+fn a_resize_can_mount_an_image_whose_error_changes_the_size_again() {
+    let source = r#"component App:
+  state mounted = false
+  state h = 0
+  state failed = false
+  action show:
+    mounted = true
+  action sized(width: number, height: number):
+    h = height
+  action fail(message: string):
+    failed = true
+  view:
+    column:
+      button "Show" press=show testId="show"
+      if mounted:
+        column resize=sized width=200 height=(failed ? 120 : 40)
+      if h > 0:
+        image "https://unserved.invalid/icon.jpg" width=20 height=20 error=fail
+"#;
+    let (_dir, mut engine) = open(source, true);
+    engine.test_offline_images();
+    press(&mut engine, "show");
+    assert_eq!(engine.state(&["h".into()]).unwrap(), ["120"]);
+    let turns = engine.turns(1);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].writes.last().unwrap().value, "120");
+}
+
+#[test]
+fn a_resize_skips_retired_listeners_and_detects_cycles() {
+    let source = r#"component App:
+  state shown = true
+  state looped = false
+  state calls = 0
+  action hide(width: number, height: number):
+    shown = false
+  action count(width: number, height: number):
+    calls = calls + 1
+  action cycle:
+    looped = true
+  view:
+    column:
+      column height=20 resize=hide
+      if shown:
+        column height=10 resize=count
+      if looped:
+        column height=(calls % 2 + 10) resize=count
+      button "Cycle" press=cycle testId="cycle"
+"#;
+    let (_dir, mut engine) = open(source, true);
+    assert_eq!(engine.state(&["calls".into()]).unwrap(), ["0"]);
+    let node = node(&mut engine, "cycle");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::AppRefused);
 }

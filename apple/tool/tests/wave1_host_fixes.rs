@@ -148,6 +148,7 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+typealias SceneControlBase = UIControl
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
@@ -885,6 +886,10 @@ struct ExactSceneHeader { var session: UInt64 = 1; var revision: UInt64 = 1; var
 struct ExactSceneEntry { var node: UInt32 = 0; var visit: UInt64 = 0; var outlet: UInt32 = 0 }
 struct ExactSceneMetrics { var width: Float = 0; var height: Float = 0; var baseline: Float = 0 }
 struct ExactSceneTarget { var revision: UInt64 = 1; var node: UInt32 = 1; var generation: UInt32 = 1 }
+final class RadioGroups {
+  private(set) var disposed = false
+  func dispose() { disposed = true }
+}
 struct NativeTarget { var target: ExactSceneTarget }
 struct ExactSceneNode {
   var node: UInt32 = 0; var generation: UInt32 = 1; var kind: UInt32 = 1; var flags: UInt32 = 0
@@ -905,6 +910,7 @@ final class Snapshot {
   func node(_ id: UInt32) -> ExactSceneNode? { nil }
   func name(_ id: UInt32) -> String { "" }
   func text(_ id: UInt32) -> String { "" }
+  func font(_ id: UInt32) -> Float? { nil }
   func inert(_ id: UInt32) -> Bool { false }
   func nativeTarget(_ id: UInt32) -> NativeTarget? { nil }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { nil }
@@ -935,13 +941,14 @@ extension SessionView: UINavigationControllerDelegate {
   func presentDocumentTitle() {}
   func publishWindowActivity() {}
   func presentWaitingModals() {}
-  func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
+  func headingFont(_ id: UInt32) -> UIFont? { nil }
+  func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func controlFace(_ id: UInt32) {}
   func refreshAppearance() {}
   func refreshImages() {}
   func layoutEntries(containersOnly: Bool = false) {}
   func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }
-  func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
   func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}
   func detachAllGestureBridges() {}
   func disposeSplitHost() {}
@@ -981,7 +988,6 @@ struct DisposeMain {
     nav.delegate = view
     let field = UITextField()
     let delegateObj = NSObject()
-    field.delegate = nil
     view.views[1] = field
     view.fieldValues[2] = "orphan"
     view.dirtyFields[2] = "orphan"
@@ -999,6 +1005,7 @@ struct DisposeMain {
 
     view.dispose()
 
+    check(view.radioGroups.disposed, "dispose must release radio groups")
     check(nav.delegate == nil, "dispose must clear nav.delegate")
     check(view.windowHost == nil, "dispose must clear windowHost")
     check(view.entryByNode.isEmpty, "dispose must clear entryByNode")
@@ -1444,12 +1451,8 @@ fn outgoing_video_pauses_without_losing_its_frame() {
     check_simulator_probe(&format!("{view}\n{probe}"), "video retirement passed");
 }
 
-#[test]
-fn a_count_update_preserves_a_swipe_and_each_requested_axis_moves_independently() {
-    let presenter = include_str!("../../swift/ScrollPosition.swift");
-    let probe = include_str!("ScrollPosition.swift");
-    check_simulator_probe(&format!("{presenter}\n{probe}"), "scroll positions passed");
-}
+#[path = "wave1_host_fixes/scroll_position.rs"]
+mod scroll_position;
 
 fn check_gesture_probe(source: &str, probe: &str, success: &str) {
     let scroll = include_str!("../../swift/GestureScroll.swift");

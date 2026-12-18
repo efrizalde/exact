@@ -1,6 +1,26 @@
 //! Authored tests: a `test` block and its steps (LLP 1017 P7).
 use crate::{Expr, Span, TapForm};
 
+/// An assertion on HTTP releases since the first launch of a test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchAssertion {
+    /// Prefix of the released request URL.
+    pub prefix: String,
+    /// Optional HTTP method restriction.
+    pub method: Option<String>,
+    /// The assertion on this filter.
+    pub check: FetchCheck,
+}
+
+/// What to check on HTTP requests matching an `expect fetch` filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchCheck {
+    /// Total releases since the test began.
+    Times(u32),
+    /// Presence of a field on the last matching release.
+    HasHeader(String),
+}
+
 /// The literal comparison in an authored `expect state` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateComparison {
@@ -72,6 +92,14 @@ macro_rules! steps {
             }
         }
     };
+}
+
+impl Step {
+    /// Separate the launch lines from later steps, including faults changed mid-test.
+    pub fn split_launch(steps: &[Step]) -> (&[Step], &[Step]) {
+        let leading = steps.iter().take_while(|s| crate::is_launch(s)).count();
+        steps.split_at(leading)
+    }
 }
 
 /// The right side of a comparison in viewport points.
@@ -146,7 +174,9 @@ pub enum Step {
         hold: Option<f64>,
         /// Quoted ops run while the finger is down, after the move, before
         /// the hold. Empty when the step names none.
-        during: Vec<String>,
+        during: Vec<DuringOp>,
+        /// Additional moves relative to the previous position, before release.
+        path: Vec<DragLeg>,
         /// Where.
         span: Span,
     },
@@ -157,6 +187,15 @@ pub enum Step {
         width: f64,
         /// Points down.
         height: f64,
+        /// Where.
+        span: Span,
+    },
+    /// `stored draft "old note"` supplies a persisted root value at first launch.
+    Stored {
+        /// The root state's name.
+        name: String,
+        /// The setting as JSON text.
+        value: String,
         /// Where.
         span: Span,
     },
@@ -471,6 +510,15 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `expect name "testId" == "value"` reads a control's accessible name.
+    ExpectName {
+        /// The control's test ID.
+        target: String,
+        /// The whole nonblank name.
+        value: String,
+        /// Source extent.
+        span: Span,
+    },
     /// Inspect a mounted source without starting a drag (LLP 1263.003 D1).
     ExpectDrag {
         /// Source test ID.
@@ -601,6 +649,13 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// Check matching HTTP releases since the test began, including earlier launches.
+    ExpectFetch {
+        /// The filter and what it must match.
+        assertion: FetchAssertion,
+        /// Where.
+        span: Span,
+    },
     /// The final tap released exactly this HTTP request (and optional JSON body).
     ExpectRequest {
         /// HTTP method.
@@ -674,4 +729,28 @@ impl Step {
             _ => None,
         }
     }
+}
+
+/// One move with the original pointer still down.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DragLeg {
+    /// Horizontal displacement in points.
+    pub dx: f64,
+    /// Vertical displacement in points.
+    pub dy: f64,
+    /// Move duration in milliseconds.
+    pub over: Option<f64>,
+    /// Delay before continuing in milliseconds.
+    pub hold: Option<f64>,
+    /// Observations at the end of the move.
+    pub during: Vec<DuringOp>,
+}
+
+/// A quoted operation while the pointer is down.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DuringOp {
+    /// A driver read or clock command.
+    Read(String),
+    /// A parsed assertion at the quoted command's source position.
+    Expect(Box<Step>),
 }

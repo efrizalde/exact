@@ -31,7 +31,7 @@ fn the_receipt_replaces_both_allowances_before_constraints() {
     let fixed = leaf.measure([Some(pt(6)), Some(pt(22))]).unwrap();
     assert_eq!(fixed.size, [pt(6), pt(22)]);
     assert_eq!(fixed.baseline, Some(pt(9)));
-    assert_eq!(leaf.first_line.get(), 9 * 64);
+    assert_eq!(leaf.first_line(), 9 * 64);
     assert_eq!(calls.get(), 3);
 }
 

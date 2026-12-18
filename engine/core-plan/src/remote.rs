@@ -71,7 +71,7 @@ pub fn resolve(plan: &Plan, declarations: &[Declaration<'_>]) -> Result<Vec<Site
             if !matches!(prop, Some(PropId::Id | PropId::SemanticTag)) {
                 continue;
             }
-            let Some(value) = direct(plan.code(b.expr), Opcode::Str) else {
+            let Some(value) = direct(&plan.code_at(b.expr), Opcode::Str) else {
                 continue;
             };
             let text = plan.str(StrId(value));
@@ -221,7 +221,7 @@ fn check_key(
 ) -> Result<(), &'static str> {
     let row = plan.region(repetition);
     let invalid = "widget needs the declared list and its direct string key";
-    if direct(plan.code(row.subject), Opcode::LoadResource) != Some(rows.0) {
+    if direct(&plan.code_at(row.subject), Opcode::LoadResource) != Some(rows.0) {
         return Err(invalid);
     }
     let ty = &plan.types[plan.resource(rows).ty.0 as usize];
@@ -237,7 +237,7 @@ fn check_key(
     if ty.kind != TypeKind::List
         || elem.kind != TypeKind::Record
         || plan.types[field.ty.0 as usize].kind != TypeKind::String
-        || plan.code(row.key)
+        || plan.code_at(row.key)
             != [
                 Opcode::LoadItem as u8,
                 0,
@@ -265,7 +265,7 @@ pub fn mounted<'a, const DATA: bool, const SELECT: u32>(
         Binding::RepeatedWidget { .. } => {
             // Stateless rows have an address even when there is no handler context.
             let row = session.core().repeated_row(slot)?;
-            let exact_core::keyed::Scalar::Utf8(address) = row.fields().first()? else {
+            let exact_core::keyed::Scalar::Utf8(address) = row.key(0)? else {
                 return None;
             };
             let mut keys = exact_core_regions::template::occurrences(address)

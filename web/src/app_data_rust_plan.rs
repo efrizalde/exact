@@ -165,7 +165,8 @@ impl<'a> Entry<'a> {
                     .filter_map(|row| row.placeholder.map(|id| id.0 as usize)),
             )
             .collect();
-        let writes: BTreeSet<_> = exact_plan::bytecode::instructions(&self.plan.code)
+        let bytes = self.plan.code_bytes();
+        let writes: BTreeSet<_> = exact_plan::bytecode::instructions(&bytes)
             .filter_map(Result::ok)
             .filter(|step| step.op == Opcode::StoreSlot)
             .map(|step| step.args[0] as u32)
@@ -192,7 +193,7 @@ impl<'a> Entry<'a> {
                 .at(source));
             }
         }
-        if let Some((source, row)) = exact_plan::bytecode::instructions(&self.plan.code)
+        if let Some((source, row)) = exact_plan::bytecode::instructions(&bytes)
             .filter_map(Result::ok)
             .filter(|step| step.op == Opcode::Send)
             .find_map(|step| {

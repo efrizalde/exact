@@ -1,54 +1,64 @@
-exact_core_plan::Links {
-    body: |wire| match wire {
-        [2, 10, 0, 0, 0, 40] => Ok((&[
+{
+    const PAGED_CODE: bool = false;
+    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {
+        match wire {
+        [2, 10, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 0, operand: 10 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [2, 11, 0, 0, 0, 40] => Ok((&[
+]),
+        [2, 11, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 0, operand: 11 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [2, 12, 0, 0, 0, 40] => Ok((&[
+]),
+        [2, 12, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::string, pc: 0, operand: 12 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [7, 0, 0, 0, 0, 33, 2, 33, 4, 40] => Ok((&[
+]),
+        [7, 0, 0, 0, 0, 33, 2, 33, 4, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::load_derive, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::calls::length, pc: 5, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::calls::to_string, pc: 7, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 9, operand: 0 },
-]).to_vec()),
-        [8, 0, 0, 0, 0, 40] => Ok((&[
+]),
+        [8, 0, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::load_resource, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [8, 0, 0, 0, 0, 49, 23, 0, 0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 40] => Ok((&[
+]),
+        [8, 0, 0, 0, 0, 49, 23, 0, 0, 0, 38, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::load_resource, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::filter, pc: 5, operand: 5 },
     exact_core_eval::Step { run: exact_core_eval::op::local, pc: 10, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::number, pc: 13, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::greater, pc: 22, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 23, operand: 0 },
-]).to_vec()),
-        [10, 0, 0, 33, 4, 40] => Ok((&[
+]),
+        [10, 0, 0, 33, 4, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::item, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::calls::to_string, pc: 3, operand: 1 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [42, 0, 0, 0, 0, 40] => Ok((&[
+]),
+        [42, 0, 0, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::refresh, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 5, operand: 0 },
-]).to_vec()),
-        [47, 0, 0, 40] => Ok((&[
+]),
+        [47, 0, 0, 40] => Some(&[
     exact_core_eval::Step { run: exact_core_eval::op::index, pc: 0, operand: 0 },
     exact_core_eval::Step { run: exact_core_eval::op::finish, pc: 3, operand: 0 },
-]).to_vec()),
-        _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
-    },
+]),
+        _ => None,
+        }
+    }
+    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }
+exact_core_plan::Links {
+    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {
+        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }
+        Err("unlinked Contract body; regenerate the evaluator links".into())
+    } },
     opcodes: |_| true,
     product: Some(&exact_core_plan::Product { flex: true, grid: false, buttons: false, bound_edges: &[] }),
     clipboard: None,
     property_mask: 2048,
+    decoder: exact_core_plan::Decoder::new(2048, PAGED_CODE),
     style_column: None,
     run: Some(exact_core_eval::run),
     layout: Some(exact_core_layout::driver_flex_without_inline),
@@ -61,4 +71,5 @@ exact_core_plan::Links {
     theme: None,
     columns: None,
     native: None,
+}
 }

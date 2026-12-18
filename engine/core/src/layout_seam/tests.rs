@@ -555,7 +555,7 @@ fn a_shared_style_keeps_its_own_inheritance_and_rollback() {
         .unwrap(),
     );
     let run = |t: &mut Turn<'_>, id, peer, n| {
-        t.with_style_run(id, peer, |t| {
+        t.with_style_run(id, peer, 2, |t| {
             let len = |x| Some(StyleOperand::Value(StyleValue::Length(x)));
             t.set_style_value(id, StylePropId::HEIGHT, len(n))?;
             t.set_style_value(id, StylePropId::WIDTH, len(640))
@@ -892,7 +892,7 @@ fn retained_offsets_match_full_cascades_and_restore_on_refusal() {
         .unwrap();
     let px = |v| Some(StyleOperand::Value(StyleValue::Length(v)));
     let move_to = |t: &mut crate::Turn<'_>, x, y| {
-        t.with_style_run(id, None, |t| {
+        t.with_style_run(id, None, 2, |t| {
             t.set_style_value(id, StylePropId::LEFT, px(x))?;
             t.set_style_value(id, StylePropId::TOP, px(y))
         })
@@ -928,7 +928,7 @@ fn retained_offsets_match_full_cascades_and_restore_on_refusal() {
     assert_eq!(*s.layout.style(id).unwrap(), retained);
     let before = s.layout.recomputed;
     s.turn(|t| {
-        t.with_style_run(id, None, |t| {
+        t.with_style_run(id, None, 3, |t| {
             t.set_style_value(id, StylePropId::LEFT, None)?;
             t.set_style_value(id, StylePropId::TOP, px(50))?;
             t.set_style_value(id, StylePropId::WIDTH, px(37))
@@ -985,4 +985,48 @@ fn a_single_line_editor_is_distinct_from_equal_label_and_text_area_samples() {
             .unwrap();
         assert_eq!(answer.height, height * 64);
     }
+}
+
+#[test]
+fn compact_inline_sharing_and_compact_slot_preserve_semantics() {
+    use crate::slot::{CompactSlot, SLOT_LIMIT};
+
+    assert_eq!(CompactSlot::NONE.get(), None);
+    for id in [
+        SlotId::initial(0),
+        SlotId::initial(42),
+        SlotId {
+            slot: SLOT_LIMIT - 1,
+            generation: 7,
+        },
+    ] {
+        let packed = CompactSlot::some(id);
+        assert!(packed.is_some());
+        assert_eq!(packed.get(), Some(id));
+        assert_eq!(CompactSlot::from_option(Some(id)), packed);
+    }
+    assert_eq!(CompactSlot::from_option(None), CompactSlot::NONE);
+
+    let mut a = InlineStyle::default();
+    let mut b = InlineStyle::default();
+    let w = StyleOperand::binding(StyleValue::Length(120 * 64), true);
+    let h = StyleOperand::binding(StyleValue::Length(44 * 64), true);
+    assert!(a.set(StylePropId::WIDTH, Some(w), 1).unwrap());
+    assert!(a.set(StylePropId::HEIGHT, Some(h), 1).unwrap());
+    assert!(b.set(StylePropId::WIDTH, Some(w), 1).unwrap());
+    assert!(b.set(StylePropId::HEIGHT, Some(h), 1).unwrap());
+    a.share_with(&mut b);
+    assert_eq!(a, b);
+    assert!(matches!(
+        (&a, &b),
+        (InlineStyle::Shared(x), InlineStyle::Shared(y)) if alloc::rc::Rc::ptr_eq(x, y)
+    ));
+    let w2 = StyleOperand::binding(StyleValue::Length(200 * 64), true);
+    assert!(a.set(StylePropId::WIDTH, Some(w2), 1).unwrap());
+    assert_eq!(a.get(StylePropId::WIDTH), Some(w2));
+    assert_eq!(b.get(StylePropId::WIDTH), Some(w));
+    assert_eq!(b.get(StylePropId::HEIGHT), Some(h));
+    assert!(a.set(StylePropId::WIDTH, None, 1).unwrap());
+    assert!(a.set(StylePropId::HEIGHT, None, 1).unwrap());
+    assert!(a.is_empty());
 }

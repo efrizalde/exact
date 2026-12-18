@@ -25,7 +25,7 @@ fn run_size_points(style: &ComputedStyle) -> f32 {
     }
 }
 
-fn run_decorations(style: &ComputedStyle) -> u8 {
+pub fn run_decorations(style: &ComputedStyle) -> u8 {
     #[cfg(exact_typography)]
     {
         style.effective_decoration()
@@ -33,6 +33,29 @@ fn run_decorations(style: &ComputedStyle) -> u8 {
     #[cfg(not(exact_typography))]
     {
         style.text_decoration_line()
+    }
+}
+
+#[cfg(exact_mac_markdown)]
+impl crate::Turn<'_> {
+    pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            let Some(row) = s.layout.rows.get(id) else {
+                return Ok(());
+            };
+            if !is_text_slot(row.kind) || row.markdown == enabled {
+                return Ok(());
+            }
+            s.layout.edit(id, &mut s.scratch.journal)?.markdown = enabled;
+            if enabled || s.layout.paragraph_root(id) != Some(id) {
+                s.layout
+                    .sync_paragraph_runs(id, None, &mut s.layout_links.driver)?;
+            } else if let Some(driver) = s.layout_links.driver.as_mut() {
+                driver.set_text_runs(id, None)?;
+                s.layout.needs_flush = true;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -56,33 +79,53 @@ impl LayoutSeam {
         Some(root)
     }
 
+    #[cfg(exact_mac_markdown)]
+    fn read_markdown(&self, row: &LayoutRow) -> Result<Vec<OwnedTextRun>, CoreFault> {
+        let style = row.style.get();
+        let read = self.markdown_runs.ok_or(CoreFault::InvalidPlan)?;
+        Ok(row.text.with_str(|text| {
+            let source = crate::style_ir::apply_text_transform(text, style.text_transform());
+            read(&source, &style)
+        }))
+    }
+
     fn collect_descendant_runs(
         &self,
         slot: SlotId,
         para_color: u32,
         out: &mut Vec<OwnedTextRun>,
     ) -> Result<(), CoreFault> {
-        let mut cur = self.rows.get(slot).and_then(|r| r.first);
+        let mut cur = self.rows.get(slot).and_then(|r| r.first.get());
         while let Some(child) = cur {
             let Some(row) = self.rows.get(child) else {
                 break;
             };
             let next = row.next;
             if is_text_slot(row.kind) {
-                if row.first.is_some() {
+                if row.first.is_some() && !row.formatted_time {
                     self.collect_descendant_runs(child, para_color, out)?;
                 } else if row.kind == LayoutKind::Text {
                     let style = row.style.get();
+                    let color_rgba = if style.color != para_color {
+                        style.color
+                    } else {
+                        0
+                    };
+                    #[cfg(exact_mac_markdown)]
+                    if row.markdown {
+                        let mut runs = self.read_markdown(row)?;
+                        for run in &mut runs {
+                            run.color_rgba = color_rgba;
+                        }
+                        out.append(&mut runs);
+                        cur = next;
+                        continue;
+                    }
                     let size = run_size_points(&style);
                     let weight = match (style.text.weight, style.text.start.weight) {
                         (0, 0) => 400,
                         (0, start) => start,
                         (own, _) => own,
-                    };
-                    let color_rgba = if style.color != para_color {
-                        style.color
-                    } else {
-                        0
                     };
                     let mut text = String::new();
                     row.text.with_str(|s| {
@@ -130,13 +173,22 @@ impl LayoutSeam {
         let Some(prow) = self.rows.get(para) else {
             return Ok(());
         };
+        #[cfg(exact_mac_markdown)]
+        if prow.markdown && prow.first.is_none() {
+            if let Some(d) = driver.as_mut() {
+                let runs = self.read_markdown(prow)?;
+                d.set_text_runs(para, Some(runs.into_boxed_slice()))?;
+                self.needs_flush = true;
+            }
+            return Ok(());
+        }
         // Fast path: plain single-run text with no children and not recovering from child unmount.
         if prow.first.is_none() && was_child_of.is_none() {
             return Ok(());
         }
         let para_color = prow.style.get().color;
         let mut runs = Vec::new();
-        if prow.first.is_some() {
+        if prow.first.is_some() && !prow.formatted_time {
             self.collect_descendant_runs(para, para_color, &mut runs)?;
         }
         let payload = (!runs.is_empty()).then(|| runs.into_boxed_slice());

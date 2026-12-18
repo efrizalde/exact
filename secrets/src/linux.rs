@@ -3,11 +3,13 @@ use super::{
     check_name, CredentialLease, Flight, LeasedBackend, LoggedFileBackend, OAuthFileStore,
     SecretError, TypedBackend,
 };
+use crate::file::{KeyringGuard, KeyringLocks};
 use gio::{glib, prelude::*, Cancellable};
 use libsecret::{
     prelude::*, Collection, CollectionFlags, Item, ItemCreateFlags, Schema, SchemaAttributeType,
     SchemaFlags, SearchFlags, Service, ServiceFlags, Value,
 };
+use std::time::Instant;
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -49,13 +51,24 @@ fn available() -> Result<bool> {
 }
 
 /// The root holds the per-application lease, choice and any journaled fallback.
-pub struct LinuxStore {
-    files: OAuthFileStore,
-    native: Option<String>,
+pub struct LinuxStore(Provider);
+
+enum Provider {
+    Service { id: String, locks: KeyringLocks },
+    Files(OAuthFileStore),
 }
 
 impl LinuxStore {
+    /// Require Secret Service without ever selecting a file backend.
+    pub fn open_service(root: &Path, id: &str) -> Result<Self> {
+        Self::choose(root, id, None)
+    }
+
     pub fn open(root: &Path, id: &str, journal: Arc<Mutex<Vec<String>>>) -> Result<Self> {
+        Self::choose(root, id, Some(journal))
+    }
+
+    fn choose(root: &Path, id: &str, fallback: Option<Arc<Mutex<Vec<String>>>>) -> Result<Self> {
         if id.contains('\0') || !gio::Application::id_is_valid(id) {
             return Err(SecretError::InvalidName(
                 "Invalid desktop application ID".into(),
@@ -74,20 +87,25 @@ impl LinuxStore {
             }
             None => {
                 let present = available()?;
+                if !present && fallback.is_none() {
+                    return Err(unavailable());
+                }
                 marker
                     .write_credential("backend", Some(if present { "service" } else { "file" }))?;
                 present
             }
         };
-        let files = if service {
-            OAuthFileStore::coordination(directory.join("locks"))?
+        Ok(Self(if service {
+            Provider::Service {
+                id: id.to_owned(),
+                locks: KeyringLocks::new(&directory)?,
+            }
         } else {
-            LoggedFileBackend::new(directory.join("files"), journal).oauth_store()?
-        };
-        Ok(Self {
-            files,
-            native: service.then(|| id.to_owned()),
-        })
+            Provider::Files(
+                LoggedFileBackend::new(directory.join("files"), fallback.ok_or_else(unavailable)?)
+                    .oauth_store()?,
+            )
+        }))
     }
 
     /// Wake the account door on a lock or service restart, even when the view
@@ -96,7 +114,7 @@ impl LinuxStore {
         &self,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Vec<gio::SignalSubscription>> {
-        if self.native.is_none() {
+        if matches!(self.0, Provider::Files(_)) {
             return Ok(Vec::new());
         }
         let bus = gio::bus_get_sync(gio::BusType::Session, Cancellable::NONE)
@@ -133,60 +151,72 @@ impl LinuxStore {
         Ok(vec![collection, service])
     }
 
-    fn wrap<'a, L: CredentialLease + 'a>(&'a self, guard: L) -> Result<impl CredentialLease + 'a> {
-        Ok(Lease {
-            guard,
-            keyring: self.native.as_deref().map(Keyring::open).transpose()?,
-        })
+    fn acquire<'a, L: CredentialLease + 'a>(
+        &'a self,
+        deadline: Instant,
+        file: impl FnOnce(&'a OAuthFileStore) -> Result<L>,
+    ) -> Result<Lease<'a, L>> {
+        match &self.0 {
+            Provider::Service { id, locks } => {
+                let guard = locks.hold(deadline)?;
+                Ok(Lease::Service(Keyring::open(id)?, guard))
+            }
+            Provider::Files(files) => file(files).map(Lease::Files),
+        }
     }
 }
 
 impl TypedBackend for LinuxStore {
     fn read_typed(&self, name: &str) -> Result<Option<String>> {
-        if let Some(id) = &self.native {
-            let _guard = self.files.lease()?;
-            Keyring::open(id)?.read("typed", name)
-        } else {
-            self.files.read_typed(name)
+        match &self.0 {
+            Provider::Service { id, locks } => {
+                let _guard = locks.hold(Instant::now() + crate::LEASE_WAIT)?;
+                Keyring::open(id)?.read("typed", name)
+            }
+            Provider::Files(files) => files.read_typed(name),
         }
     }
 
     fn write_typed(&self, name: &str, value: Option<&str>) -> Result<()> {
-        if let Some(id) = &self.native {
-            let _guard = self.files.lease()?;
-            Keyring::open(id)?
-                .write("typed", name, value, &mut || true)
-                .map(|_| ())
-        } else {
-            self.files.write_typed(name, value)
+        match &self.0 {
+            Provider::Service { id, locks } => {
+                let _guard = locks.hold(Instant::now() + crate::LEASE_WAIT)?;
+                Keyring::open(id)?
+                    .write("typed", name, value, &mut || true)
+                    .map(|_| ())
+            }
+            Provider::Files(files) => files.write_typed(name, value),
         }
     }
 }
 
 impl LeasedBackend for LinuxStore {
     fn lease(&self) -> Result<impl CredentialLease + '_> {
-        self.wrap(self.files.lease()?)
+        self.acquire(Instant::now() + crate::LEASE_WAIT, LeasedBackend::lease)
     }
 
     fn try_lease(&self) -> Result<impl CredentialLease + '_> {
-        self.wrap(self.files.try_lease()?)
+        self.acquire(Instant::now(), LeasedBackend::try_lease)
     }
 
     fn try_flight(&self, name: &str) -> Result<Flight> {
-        self.files.try_flight(name)
+        match &self.0 {
+            Provider::Service { locks, .. } => locks.try_flight(name),
+            Provider::Files(files) => files.try_flight(name),
+        }
     }
 }
 
-struct Lease<'a, L> {
-    guard: L,
-    keyring: Option<Keyring<'a>>,
+enum Lease<'a, L> {
+    Service(Keyring<'a>, KeyringGuard<'a>),
+    Files(L),
 }
 
 impl<L: CredentialLease> CredentialLease for Lease<'_, L> {
     fn read_credential(&self, name: &str) -> Result<Option<String>> {
-        match &self.keyring {
-            Some(k) => k.read("oauth", name),
-            None => self.guard.read_credential(name),
+        match self {
+            Self::Service(k, _) => k.read("oauth", name),
+            Self::Files(guard) => guard.read_credential(name),
         }
     }
 
@@ -201,17 +231,18 @@ impl<L: CredentialLease> CredentialLease for Lease<'_, L> {
         value: Option<&str>,
         permit: &mut dyn FnMut() -> bool,
     ) -> Result<bool> {
-        match &self.keyring {
-            Some(k) => k.write("oauth", name, value, permit),
-            None => self.guard.write_credential_if(name, value, permit),
+        match self {
+            Self::Service(k, _) => k.write("oauth", name, value, permit),
+            Self::Files(guard) => guard.write_credential_if(name, value, permit),
         }
     }
 
     fn confirm_durability(&self) -> Result<()> {
-        if self.keyring.as_ref().is_some_and(|k| k.uncertain.get()) {
-            return Err(unavailable());
+        match self {
+            Self::Service(k, _) if k.uncertain.get() => Err(unavailable()),
+            Self::Service(_, guard) => guard.confirm_durability(),
+            Self::Files(guard) => guard.confirm_durability(),
         }
-        self.guard.confirm_durability()
     }
 }
 

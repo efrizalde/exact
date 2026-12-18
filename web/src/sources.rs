@@ -4,7 +4,7 @@ use super::{quote, transactional, Checked};
 use crate::active::events::replace_once;
 use crate::expr::request_expr;
 use crate::plan::Plan;
-use exact_plan::{TypeKind, TypesId};
+use exact_plan::{Code, TypeKind, TypesId};
 
 #[path = "sources_pages.rs"]
 mod pages;
@@ -76,18 +76,21 @@ pub(crate) fn extended(plan: &Plan) -> bool {
         || plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty())
 }
 pub(crate) fn has_record(plan: &Plan) -> bool {
-    fn contains(plan: &Plan, ty: TypesId, depth: usize) -> bool {
-        if depth > 64 {
-            return false;
+    let record = |mut ty| {
+        for _ in 0..=64 {
+            let row = plan.type_(ty);
+            match (form(row.kind), row.elem) {
+                (Form::Record, _) => return true,
+                (Form::Option | Form::List, Some(elem)) => ty = elem,
+                _ => break,
+            }
         }
-        let row = plan.type_(ty);
-        match form(row.kind) {
-            Form::Record => true,
-            Form::Option | Form::List => row.elem.is_some_and(|e| contains(plan, e, depth + 1)),
-            _ => false,
-        }
-    }
-    plan.resources.iter().any(|r| contains(plan, r.ty, 0))
+        false
+    };
+    plan.resources
+        .iter()
+        .any(|r| !platform(plan, r) && record(r.ty))
+        || plan.mutations.iter().any(|m| record(m.ty))
 }
 pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) -> Checked<String> {
     // The compiler's private unit receiver commits an effect without a result slot.
@@ -233,17 +236,16 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
 const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
 pub(crate) fn helpers(plan: &Plan) -> String {
-    let requests = if request_helpers(plan) {
-        REQUEST_HELPERS
-    } else {
-        ""
-    };
     let decode = if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
         HELPERS
     } else {
         HELPERS.split_once("function $pointer").unwrap().0
     };
-    format!("{decode}{requests}")
+    if request_helpers(plan) {
+        format!("{decode}{REQUEST_HELPERS}")
+    } else {
+        decode.into()
+    }
 }
 
 const APPLY_FAILURE: &str = "apply({failure:['error',turn.error.message,'']})();";
@@ -484,14 +486,10 @@ pub(crate) fn wire(
     let routed_reads = crate::routes::activated(plan, development)
         && plan.resource_pages.is_empty()
         && retry_turn(plan)
-        && read_only(plan)
         && !keyed(plan)
         && !crate::app_data::esm::enabled(plan)
-        && !platforms(plan)
         && !plan.facts.worlds.enabled();
-    if routed_reads {
-        replace_section(&mut runtime, "function gates(){", GATES_END, "")?;
-    } else if keyed(plan) {
+    if keyed(plan) {
         let head = "function gates(){";
         let mut gates = include_str!("sources-keyed.js").to_owned();
         let app_families = plan
@@ -533,20 +531,21 @@ pub(crate) fn wire(
     } else {
         runtime = scalar_gate_rows(plan, &runtime)?;
     }
-    runtime = replace_once(&runtime, GATES_END, "")?;
     runtime = platform_wire(plan, runtime)?;
-    if !routed_reads {
+    if routed_reads {
+        replace_section(&mut runtime, "function gates(){", GATES_END, "")?;
+    } else {
         runtime = crate::mutation::guard_gates(plan, runtime, keyed(plan))?;
     }
+    runtime = replace_once(&runtime, GATES_END, "")?;
     if !plan.resource_pages.is_empty() {
         let app = crate::app_data::esm::page_calls(plan);
+        crate::expr::Helper::Equal.require(plan);
         runtime = pages::wire(runtime, keyed(plan), app)?;
     }
     let operations = graphql(plan).map(quote).collect::<Vec<_>>();
     if !operations.is_empty() {
-        // A GraphQL service reports a failed operation in the reply's `errors`, often with
-        // status 200 (GraphQL specification, "Response Format"); the first error is the
-        // failure, as the runner reads it.
+        // GraphQL can report errors with status 200. The runner uses the first one.
         let decode = "try{return {value:row.decode(";
         let envelope = format!(
             "if([{}].includes(source)&&Array.isArray(parsed?.errors)&&parsed.errors.length){{const first=parsed.errors[0],code=first?.extensions?.code;return {{failure:['error',source+': '+(typeof first?.message==='string'?first.message:'the GraphQL operation failed'),typeof code==='string'?code:'']}};}}",
@@ -558,6 +557,9 @@ pub(crate) fn wire(
         runtime = wire_unhandled_failure_log(plan, runtime)?;
     }
     if !extended(plan) {
+        if !has_record(plan) {
+            replace_section(&mut runtime, "function field(", "function snapshot(", "")?;
+        }
         return spent(plan, runtime, true, instances, late);
     }
     let reuse = request_helpers(plan) || keyed(plan) || !plan.resource_pages.is_empty();
@@ -587,8 +589,7 @@ fn unobserved_failure_resources(plan: &Plan, tail: bool) -> Vec<usize> {
     };
     let mut observed = std::collections::BTreeSet::new();
     plan.each_code(&mut |body| {
-        let slice = &plan.code[body.offset as usize..(body.offset + body.len) as usize];
-        for ins in exact_plan::bytecode::instructions(slice).flatten() {
+        for ins in exact_plan::bytecode::instructions(&plan.code_at(body)).flatten() {
             if reads.contains(&ins.op) {
                 for (operand, arg) in ins.op.operands().iter().zip(ins.args) {
                     if *operand == Operand::Idx("resources") {
@@ -1248,10 +1249,10 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
             bodies.insert((body.offset, body.len));
         });
     } else {
-        bodies.insert((0, plan.code.len() as u32));
+        bodies.insert((0, plan.code_len() as u32));
     }
     let code = bodies.into_iter().flat_map(|(start, len)| {
-        exact_plan::bytecode::instructions(&plan.code[start as usize..(start + len) as usize])
+        exact_plan::bytecode::instructions_of(plan.code_at(Code { offset: start, len }))
             .map(move |instruction| instruction.map(|i| (start as usize, i)))
     });
     let Ok(code) = code.collect::<Result<Vec<_>, _>>() else {
@@ -1300,7 +1301,7 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
         })
         .collect::<Vec<_>>();
     for (offset, old) in references {
-        plan.code.to_mut()[offset..offset + 4].copy_from_slice(&map[old].unwrap().to_le_bytes());
+        plan.code_mut()[offset..offset + 4].copy_from_slice(&map[old].unwrap().to_le_bytes());
     }
     for row in &mut plan.resources {
         if let Some(id) = &mut row.placeholder {

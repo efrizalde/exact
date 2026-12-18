@@ -3,23 +3,21 @@ import { poll } from './gamepad.mjs';
 
 export const DEVICE_PAGE = game => `const keys = {}, target = options.keyTarget ?? canvas, device = (event, e) => request('device', { ${game.pointerLock ? 'event: {...event, world}' : 'event'}, at: Number.isFinite(e?.timeStamp) ? e.timeStamp : performance.now() }).catch(${game.gamepad ? 'error => !error.reported && report(error)' : 'failure'});
   // Each admitted key is owed its up. One pointer owns its contact and button chord until up, cancel or lost capture.
-${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game.touch) : game.wheel ? localWheelPage() : ''}  const owed = new Set();
-  ${game.gamepad ? 'let gamepads, padAt = -Infinity;\n  ' : ''}let owner = null, last = [0, 0], pressed = 0, touch = false;
-  const release = e => { ${game.pointerLock ? 'settle(suspended ? "suspend" : "loss"); absolute = false; ' : ''}${game.touch ? 'contacts.clear(); ' : ''}owed.clear(); owner = null; pressed = 0; BRIDGE && buttons.clear(); device({ name: 'Focus', 0: false }, e); ${game.gamepad ? 'gamepads?.reset(); ' : ''}};
-  const outside = event => event.defaultPrevented || event.target.isContentEditable || event.target.closest?.('input, textarea, select') || (['Space', 'Enter'].includes(event.code) && event.target.closest?.('button, a[href]'));
+${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game.touch) : game.wheel ? localWheelPage() : ''}${game.gamepad ? 'let gamepads, padAt = -Infinity;\n  ' : ''}let owner = null, last = [0, 0], pressed = 0, touch = false;
+  const release = e => { ${game.pointerLock ? 'settle(suspended ? "suspend" : "loss"); absolute = false; ' : ''}${game.touch ? 'contacts.clear(); ' : ''}held.clear(); owner = null; pressed = 0; BRIDGE && buttons.clear(); device({ name: 'Focus', 0: false }, e); ${game.gamepad ? 'gamepads?.reset(); ' : ''}};
   const ours = event => !outside(event) && !event.ctrlKey && !event.metaKey && !event.altKey && !/^(Tab|F\\d+)$/.test(event.code);
-  listen(target, 'keydown', event => {
-    if (outside(event)) return;
+  const releaseKey = (code, e) => held.delete(code) && device({ name: 'Key', 0: code, 1: false }, e);
+  for (const down of [true, false]) listen(target, down ? 'keydown' : 'keyup', event => {
+    if (down && outside(event)) return;
     if (ours(event)) event.preventDefault();
-    if (!event.repeat && !owed.has(event.code)) { owed.add(event.code); device({ name: 'Key', 0: event.code, 1: true }, event); }
-  });
-  // A control outside the canvas keeps its default (a button activates on Space's up); a key up still ends what its down began.
-  listen(target, 'keyup', event => {
-    if (ours(event)) event.preventDefault();
-    if (owed.delete(event.code)) device({ name: 'Key', 0: event.code, 1: false }, event);
+    if (!down) return releaseKey(event.code, event);
+    if (!event.repeat && !held.has(event.code)) { held.add(event.code); device({ name: 'Key', 0: event.code, 1: true }, event); }
   });
   listen(target, 'focusout', event => { if (!target.contains(event.relatedTarget)) release(event); });
-  listen(target, 'focusin', event => device({ name: 'Focus', 0: true }, event));
+  listen(target, 'focusin', e => {
+    if (editing(e.target)) for (const code of held) releaseKey(code, e);
+    device({ name: 'Focus', 0: true }, e);
+  });
   listen(window, 'blur', release);
   // The page's button number of each of \`buttons\`' bits; a contact that ends lets go of every button it held.
   const BUTTONS = [0, 2, 1, 3, 4], point = (at, phase, e) => { const box = canvas.getBoundingClientRect(); device({ name: 'Pointer', 0: [...at, box.left, box.top, phase] }, e); };

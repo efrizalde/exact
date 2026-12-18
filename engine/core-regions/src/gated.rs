@@ -1,20 +1,20 @@
-//! A navigation panel defers its children until its first selection (LLP 1190 C4).
-//! Like [`Forest::render`] and [`Forest::occurrence`], this traversal lets the caller
-//! keep a keyed region that is a node's only content. Ordinary nested rows that
-//! need a panel gate or component call render with their parent. List windows
-//! keep their own renderer. Only products with the panel link use this traversal.
+//! Ordinary and panel renders share the same forest walk. Only the panel
+//! link supplies a gate that can defer children until selection (LLP 1190 C4).
 use super::{
-    address, within_tracking, CallerScope, Enclosing, Forest, Fresh, Hook, Keyed, Link, Rendered,
+    address, push_decimal, CallerScope, Enclosing, Forest, Hook, Keyed, Link, Rendered, RowStyle,
     ScopePath, Sole,
 };
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use crate::{Budget, Item};
+use alloc::borrow::Cow;
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::schedule::{Group, Site};
 use exact_core::keyed::tree::Node;
-use exact_core_eval::{run, ReadSite, Scope, Step, Trap};
-use exact_plan::{NodesId, Opcode, Plan, RegionKind, Value};
+use exact_core::scene_delta::Field;
+use exact_core_eval::{run, ReadSite, Scope, Trap};
+use exact_plan::{NodesId, Opcode, Plan, Value};
 
 /// How a node stands at a gate.
 #[derive(Clone, Copy, PartialEq)]
@@ -29,6 +29,12 @@ pub enum Stand {
 
 /// Whether a node's children render where it stands.
 pub trait Gate {
+    /// Ordinary rows can reuse a stored expression across adjacent fields.
+    /// Panel renders account for each field separately.
+    fn reuse_fields(&self) -> bool {
+        false
+    }
+
     /// How the node declared `id` stands at `path`.
     fn holds(
         &mut self,
@@ -40,20 +46,40 @@ pub trait Gate {
     ) -> Stand;
 }
 
-/// What a render through `G` carries down the forest.
-struct Walk<'a, 'h, G> {
+pub(super) struct Ungated;
+impl Gate for Ungated {
+    fn reuse_fields(&self) -> bool {
+        true
+    }
+
+    fn holds(
+        &mut self,
+        _: u32,
+        _: &str,
+        _: &Instances<Value>,
+        _: &LocalWrites<Value>,
+        _: &mut Instances<Value>,
+    ) -> Stand {
+        Stand::Free
+    }
+}
+
+/// The prefix includes the position of the site and its length-delimited key.
+struct Arm {
+    region: u32,
+    branch: usize,
+    prefix: String,
+    subject_pc: usize,
+}
+
+struct Walk<'a, G> {
     forest: &'a Forest,
     p: &'a Plan,
     previous: &'a Instances<Value>,
     writes: &'a LocalWrites<Value>,
     gate: &'a mut G,
-    /// The bytes the render's rows charge, together.
-    budget: crate::Budget,
-    /// Keeps a keyed region that is a node's only content, where the caller keeps them.
-    keep: Option<&'a mut (dyn Sole + 'h)>,
-    /// How many open nodes of the gate's enclose the node being rendered.
-    inside: usize,
-    track_owned: bool,
+    inside_panel: bool,
+    first_branch: Option<usize>,
 }
 
 /// A whole render, as [`Forest::render`], through `gate`.
@@ -72,19 +98,18 @@ pub fn render<G: Gate>(
         previous,
         writes,
         gate,
-        budget: crate::Budget(0),
-        track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
-        keep: hook.as_deref_mut(),
-        inside: 0,
+        inside_panel: false,
+        first_branch: None,
     };
     let (mut live, mut rows) = (Instances::default(), Vec::new());
-    let at = (forest.tree.root, "");
     walk.append(
-        at,
+        (forest.tree.root, Cow::Borrowed("")),
         scope,
         &Context::default(),
         &mut live,
         &mut rows,
+        &mut Budget(0),
+        hook,
         ScopePath::default(),
     )?;
     Ok((rows, live))
@@ -105,314 +130,380 @@ pub fn occurrence<G: Gate>(
     gate: &mut G,
     hook: &mut Hook<'_>,
 ) -> Result<Rendered, Trap> {
-    let earlier = scope.reads().map(core::mem::take);
     let mut walk = Walk {
         forest,
         p,
         previous,
         writes,
         gate,
-        budget: crate::Budget(0),
-        track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
-        keep: hook.as_deref_mut(),
-        inside: 0,
+        inside_panel: false,
+        first_branch: None,
+    };
+    let earlier = scope.reads().map(core::mem::take);
+    let mut frame = Item {
+        context: context.clone(),
+        ..Item::row(scope, Some(region), &keyed.item, index)
     };
     let mut rows = Vec::new();
-    let frame = Enclosing {
-        region,
-        value: Some(keyed.item.clone()),
-        index: Some(index),
-        context: context.clone(),
-        lazy: None,
-    };
-    let at = (region, 0, path, keyed.identity.as_str());
+    let mut budget = Budget(0);
     let result = (|| {
-        if let Some(keep) = walk.keep.as_deref_mut() {
+        if let Some(keep) = hook.as_deref_mut() {
             keep.charge_outer(p, keyed.bytes)?;
         }
+        let subject_pc = forest.region_exec(p, region)?.subject.return_pc();
+        let at = Arm {
+            region,
+            branch: 0,
+            prefix: address(path, &keyed.identity),
+            subject_pc,
+        };
         walk.arm(
             at,
-            frame,
-            scope,
+            &mut frame,
             context,
             live,
             &mut rows,
+            &mut budget,
+            hook,
             ScopePath::default(),
         )
     })();
-    let reads = match (scope.reads(), earlier) {
-        (Some(now), Some(mut earlier)) => {
-            let mine = core::mem::take(now);
-            earlier.extend(mine.iter().copied());
-            *now = earlier;
-            mine
-        }
-        _ => Default::default(),
-    };
+    let reads = crate::finish_reads(scope, earlier);
     result.map_err(|e| e.at(ReadSite::Region(region)))?;
     Ok(Rendered {
+        first_else: walk.first_branch == Some(1),
         nodes: rows,
         reads,
-        bytes: walk.budget.0 + keyed.bytes,
+        bytes: budget.0 + keyed.bytes,
     })
 }
 
-impl<G: Gate> Walk<'_, '_, G> {
-    fn outer(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
-        self.budget.charge(bytes, body)?;
-        if let Some(keep) = self.keep.as_deref_mut() {
-            keep.charge_outer(self.p, bytes)?;
-        }
-        Ok(())
-    }
-
-    /// One branch of a region: `(region, branch, path, key)`, in the frame `frame` encloses,
-    /// its state entered and its nodes appended to `rows`.
+impl<G: Gate> Walk<'_, G> {
+    /// One branch of a region at `path`, keyed `key`, in its frame: the arm's state and
+    /// its nodes, appended to `rows`.
     #[allow(clippy::too_many_arguments)]
     fn arm(
         &mut self,
-        (region, branch, path, key): (u32, usize, &str, &str),
-        frame: Enclosing,
-        scope: &mut dyn Scope,
+        at: Arm,
+        frame: &mut Item<'_>,
         context: &Context<Value>,
         live: &mut Instances<Value>,
         rows: &mut Vec<Node<Value>>,
+        budget: &mut Budget,
+        hook: &mut Hook<'_>,
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
-        let i = region as usize;
-        let Some(arm) = self.p.regions[i].arms.iter().nth(branch) else {
+        let (forest, p) = (self.forest, self.p);
+        frame.track_owned = hook.as_deref().is_some_and(Sole::tracks_owned);
+        let i = at.region as usize;
+        let Some(arm) = p.regions[i].arms.iter().nth(at.branch) else {
             return Ok(());
         };
-        let prefix = format!("{path}:{}:{key}", key.len());
-        self.outer(prefix.len(), &self.forest.regions[i].subject)?;
-        let next = arm.0 as usize;
-        let inner = if self.forest.scoped(next) {
+        let prefix = at.prefix;
+        budget.charge_pc(prefix.len(), at.subject_pc)?;
+        if let Some(keep) = hook.as_deref_mut() {
+            keep.charge_outer(p, prefix.len())?;
+        }
+        frame.context = if forest.scoped(arm.0 as usize) {
             live.enter_in(
                 self.previous,
                 self.writes,
                 context,
                 prefix.clone(),
-                frame.value.clone(),
+                frame.value.cloned(),
                 frame.index,
-                Some(region),
-                || {
-                    let mut item = frame.item(scope, self.track_owned);
-                    self.forest.initialize_arm(next, self.p, &mut item)
-                },
+                Some(at.region),
+                || forest.initialize_arm(arm.0, p, frame),
             )?
         } else {
             context.clone()
         };
-        let frame = Enclosing {
-            context: inner.clone(),
-            ..frame
-        };
-        let link = self.keep.is_some().then(|| Link {
-            frame: frame.clone(),
+        let context = frame.context.clone();
+        // The enclosing frames are recorded only for a render that keeps nested regions.
+        let link = hook.is_some().then(|| Link {
+            frame: Enclosing {
+                region: at.region,
+                value: frame.value.cloned(),
+                index: frame.index,
+                context: context.clone(),
+                lazy: None,
+            },
             up: slots.chain,
         });
-        within_tracking(
-            core::slice::from_ref(&frame),
-            scope,
-            self.track_owned,
-            |scope| {
-                let at = (Group::Arm(arm.0), prefix.as_str());
-                self.append(
-                    at,
-                    scope,
-                    &inner,
-                    live,
-                    rows,
-                    ScopePath {
-                        chain: link.as_ref(),
-                        ..slots
-                    },
-                )
+        self.append(
+            (Group::Arm(arm.0), Cow::Owned(prefix)),
+            frame,
+            &context,
+            live,
+            rows,
+            budget,
+            hook,
+            ScopePath {
+                chain: link.as_ref(),
+                ..slots
             },
         )
     }
 
-    /// The children of `group` at `prefix`, appended to `rows`.
+    fn node(
+        &self,
+        at: Group,
+        declaration: u32,
+        path: String,
+        scope: &mut dyn Scope,
+        budget: &mut Budget,
+        hook: &mut Hook<'_>,
+    ) -> Result<Node<Value>, Trap> {
+        let (forest, p) = (self.forest, self.p);
+        let reuse = self.gate.reuse_fields();
+        let watch = match at {
+            Group::Arm(a) if reuse && forest.arm_slots(a).is_empty() => {
+                Some(p.arms[a as usize].region.0)
+            }
+            _ => None,
+        };
+        let mut last_expr: Option<(exact_plan::Code, Value)> = None;
+        forest.evaluate_node(p, declaration, path, |entry, steps| {
+            let (field, bid) = (entry.field, entry.binding);
+            let mut evaluate = || {
+                let expr = p.binding(bid).expr;
+                let text = field.unsets_on_refusal();
+                if !text && reuse {
+                    if let Some((_, value)) = last_expr.as_ref().filter(|(e, _)| *e == expr) {
+                        return Ok(Some(value.clone()));
+                    }
+                }
+                let style = watch
+                    .filter(|_| {
+                        steps.is_some() && matches!(field, Field::HostStyle(_) | Field::Style(..))
+                    })
+                    .and_then(|r| hook.as_deref_mut()?.row_style(r))
+                    .filter(|_| scope.reads().is_some_and(|r| r.is_empty()));
+                let (value, pc) = match steps {
+                    Some(steps) => (run(steps, p, scope), steps.last().map_or(0, |s| s.pc)),
+                    None => (super::eval_literal(p, expr), expr.len as usize - 1),
+                };
+                let value = match value {
+                    Err(e) if text && e.refused() => return Ok(None),
+                    result => result?,
+                };
+                if text && !value.is_str() {
+                    return Err(Trap::TypeMismatch {
+                        pc,
+                        op: Opcode::Return,
+                    });
+                }
+                budget.charge_pc(value.text_len(), pc)?;
+                if text {
+                    return Ok(Some(value));
+                }
+                let value = exact_core_eval::one_nan(value);
+                if let Some(slot) = style {
+                    RowStyle::capture(slot, scope, entry.body, &value);
+                }
+                if reuse {
+                    last_expr = Some((expr, value.clone()));
+                }
+                Ok(Some(value))
+            };
+            evaluate()
+                .and_then(|value| {
+                    if let (Some(keep), Some(v)) = (hook.as_deref_mut(), &value) {
+                        keep.charge_outer(p, v.text_len())?;
+                    }
+                    Ok(value)
+                })
+                .map_err(|e| e.at(ReadSite::Binding(bid)))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn append(
         &mut self,
-        (group, prefix): (Group, &str),
+        (at, mut prefix): (Group, Cow<'_, str>),
         scope: &mut dyn Scope,
         context: &Context<Value>,
         live: &mut Instances<Value>,
         rows: &mut Vec<Node<Value>>,
+        budget: &mut Budget,
+        hook: &mut Hook<'_>,
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
-        let forest = self.forest;
-        let children = forest.tree.children(group);
+        let (forest, p) = (self.forest, self.p);
+        let (previous, writes) = (self.previous, self.writes);
+        let children = forest.tree.children(at);
         let split = !children.is_empty() && scope.siblings().is_some();
-        for (position, (_, site)) in children.iter().enumerate() {
-            let path = format!("{prefix}/{position}");
-            if split
-                && self
-                    .budget
-                    .reuse(scope, position, &path, rows.len(), &mut self.keep)
-            {
+        for (position, &packed) in children.iter().enumerate() {
+            // Only the final sibling can extend the arm address in place.
+            let mut path = match &mut prefix {
+                Cow::Owned(s) if position + 1 == children.len() => core::mem::take(s),
+                s => {
+                    let mut path = String::with_capacity(s.len() + 4);
+                    path.push_str(s);
+                    path
+                }
+            };
+            path.push('/');
+            push_decimal(&mut path, position);
+            if split && budget.reuse(scope, position, &path, rows.len(), hook, false) {
                 continue;
             }
-            match site {
+            match packed.unpack() {
                 Site::Node(id) => {
-                    if !self.p.node(NodesId(*id)).handlers.is_empty() {
-                        live.bind(path.clone(), *id, context);
+                    if !p.node(NodesId(id)).handlers.is_empty() {
+                        live.bind(path.clone(), id, context);
                     }
-                    self.outer(path.len(), &[])?;
-                    let p = self.p;
-                    let mut node =
-                        forest
-                            .nodes
-                            .evaluate(*id, path.clone(), |field, (id, body)| {
-                                let value = if field.unsets_on_refusal() {
-                                    crate::text(body, p, scope, &mut self.budget)
-                                        .and_then(|v| super::charge_binding(&mut self.keep, p, v))
-                                } else {
-                                    run(body, p, scope).and_then(|v| {
-                                        self.outer(v.text_len(), body)?;
-                                        Ok(Some(exact_core_eval::one_nan(v)))
-                                    })
-                                };
-                                value.map_err(|e| e.at(ReadSite::Binding(*id)))
-                            })?;
-                    let stand = (self.gate).holds(*id, &path, self.previous, self.writes, live);
-                    let sole = forest.sole(Group::Node(*id));
+                    budget.charge_pc(path.len(), 0)?;
+                    if let Some(keep) = hook.as_deref_mut() {
+                        keep.charge_outer(p, path.len())?;
+                    }
+                    let mut node = self.node(at, id, path, scope, budget, hook)?;
+                    let stand = self.gate.holds(id, &node.row.key, previous, writes, live);
                     let needs_parent =
-                        slots.call.is_some() || stand != Stand::Free || self.inside != 0;
-                    match (sole, self.keep.as_deref_mut()) {
+                        slots.call.is_some() || stand != Stand::Free || self.inside_panel;
+                    let group = Group::Node(id);
+                    let sole = hook.as_deref_mut().and_then(|keep| {
+                        super::sole(&forest.tree, p, group).map(|region| (region, keep))
+                    });
+                    match sole {
                         _ if stand == Stand::Held => {}
-                        (Some(region), Some(keep)) if keep.keeps(p, region, needs_parent) => {
-                            let site = slots.site(region, path, context);
+                        Some((region, keep)) if keep.keeps(p, region, needs_parent) => {
+                            let site = slots.site(region, node.row.key.clone(), context);
                             let (children, bytes) =
-                                keep.render(forest, site, p, scope, self.writes, live)?;
-                            self.budget
-                                .charge(bytes, &[])
+                                keep.render(forest, site, p, scope, writes, live)?;
+                            budget
+                                .charge_pc(bytes, 0)
                                 .map_err(|e| e.at(ReadSite::Region(region)))?;
                             node.children = children;
                         }
                         _ => {
-                            let open = usize::from(stand == Stand::Open);
-                            self.inside += open;
-                            let at = (Group::Node(*id), path.as_str());
-                            let below =
-                                self.append(at, scope, context, live, &mut node.children, slots);
-                            self.inside -= open;
-                            below?;
+                            let inside = self.inside_panel;
+                            self.inside_panel |= stand == Stand::Open;
+                            self.append(
+                                (group, Cow::Borrowed(&node.row.key)),
+                                scope,
+                                context,
+                                live,
+                                &mut node.children,
+                                budget,
+                                hook,
+                                slots,
+                            )?;
+                            self.inside_panel = inside;
                         }
                     }
                     rows.push(node);
                 }
-                Site::Branch(i) => self
-                    .branch(*i, &path, scope, context, live, rows, slots)
-                    .map_err(|e| e.at(ReadSite::Region(*i)))?,
+                Site::Branch(i) => forest
+                    .region_exec(p, i)
+                    .and_then(|region| {
+                        let subject_pc = region.subject.return_pc();
+                        let split_rows = split && hook.is_none() && region.key.is_some();
+                        let mut guard = if split_rows {
+                            forest.empty_guard(i, p)
+                        } else {
+                            None
+                        };
+                        region.visit(
+                            p,
+                            scope,
+                            (i, &path),
+                            budget,
+                            hook,
+                            |branch, prefix, frame, budget, hook| {
+                                let row = frame.index.filter(|_| split_rows);
+                                if let Some(index) = row {
+                                    let unchanged = guard
+                                        .as_mut()
+                                        .is_some_and(|g| g.still_empty(p, frame, index));
+                                    if budget.reuse(
+                                        frame.outer,
+                                        index,
+                                        &prefix,
+                                        rows.len(),
+                                        hook,
+                                        unchanged,
+                                    ) {
+                                        return Ok(());
+                                    }
+                                    self.first_branch = None;
+                                } else {
+                                    self.first_branch.get_or_insert(branch);
+                                }
+                                let at = Arm {
+                                    region: i,
+                                    branch,
+                                    prefix,
+                                    subject_pc,
+                                };
+                                self.arm(at, frame, context, live, rows, budget, hook, slots)?;
+                                if let Some(index) = row {
+                                    budget.finish(
+                                        frame.outer,
+                                        index,
+                                        rows.len(),
+                                        hook,
+                                        self.first_branch == Some(1),
+                                    );
+                                }
+                                Ok(())
+                            },
+                        )
+                    })
+                    .map_err(|e| e.at(ReadSite::Region(i)))?,
                 Site::Use(id) => {
                     let mut call = forest.enter_component(
-                        self.p,
-                        (*id, &path, slots),
+                        p,
+                        (id, &path, slots),
                         CallerScope {
                             context,
                             base: scope,
-                            track_owned: self.track_owned,
+                            track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
                         },
-                        self.previous,
-                        self.writes,
+                        previous,
+                        writes,
                         live,
                     )?;
                     let child = call.frame.context.clone();
                     self.append(
-                        (call.body, &call.path),
+                        (call.body, Cow::Borrowed(&call.path)),
                         &mut call.frame,
                         &child,
                         live,
                         rows,
+                        budget,
+                        hook,
                         ScopePath::enter(&call.link),
                     )?;
                 }
                 Site::Slot(slot_idx) => {
-                    let sl = &self.p.component_slots[*slot_idx as usize];
+                    let sl = &p.component_slots[slot_idx as usize];
                     if let Some((context, fill_arm, caller_path)) =
-                        slots.fill(sl.def.0, self.keep.as_deref())
+                        slots.fill(sl.def.0, hook.as_deref())
                     {
                         let slot_path = address(&path, &format!("s{slot_idx}"));
                         let mut caller = CallerScope {
                             context,
                             base: scope,
-                            track_owned: self.track_owned,
+                            track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
                         };
-                        let at = (Group::Arm(fill_arm), slot_path.as_str());
-                        self.append(at, &mut caller, context, live, rows, caller_path)?;
+                        self.append(
+                            (Group::Arm(fill_arm), Cow::Owned(slot_path)),
+                            &mut caller,
+                            context,
+                            live,
+                            rows,
+                            budget,
+                            hook,
+                            caller_path,
+                        )?;
                     }
                 }
             }
             if split {
-                self.budget.finish(scope, position, rows.len(), &self.keep);
+                budget.finish(scope, position, rows.len(), hook, false);
             }
         }
         Ok(())
-    }
-
-    /// The region `region` at `path`: the branch its subject takes, or each item of a keyed
-    /// one, as the region's visit renders them.
-    #[allow(clippy::too_many_arguments)]
-    fn branch(
-        &mut self,
-        region: u32,
-        path: &str,
-        scope: &mut dyn Scope,
-        context: &Context<Value>,
-        live: &mut Instances<Value>,
-        rows: &mut Vec<Node<Value>>,
-        slots: ScopePath<'_>,
-    ) -> Result<(), Trap> {
-        let row = &self.forest.regions[region as usize];
-        if let Some(key) = &row.key {
-            // Every key is charged to the shared budget before any item renders, as
-            // `Region::visit` charges them.
-            let (forest, p) = (self.forest, self.p);
-            let charge = |bytes| self.outer(bytes, key);
-            let items = forest.charged_occurrences(region, p, scope, &Fresh, charge)?;
-            for (index, keyed) in items.keyed {
-                let frame = Enclosing {
-                    region,
-                    value: Some(keyed.item),
-                    index: Some(index),
-                    context: Default::default(),
-                    lazy: None,
-                };
-                let at = (region, 0, path, keyed.identity.as_str());
-                self.arm(at, frame, scope, context, live, rows, slots)?;
-            }
-            return Ok(());
-        }
-        let subject = run(&row.subject, self.p, scope)?;
-        let mismatch = Trap::TypeMismatch {
-            pc: row.subject.last().map_or(0, |s| s.pc),
-            op: Opcode::Return,
-        };
-        let (branch, value) = match self.p.regions[region as usize].kind {
-            RegionKind::Match => match &subject {
-                Value::Option(some) => (usize::from(some.is_none()), some.as_deref().cloned()),
-                _ => return Err(mismatch),
-            },
-            _ => (usize::from(!subject.as_bool().ok_or(mismatch)?), None),
-        };
-        let frame = Enclosing {
-            region,
-            value,
-            index: None,
-            context: Default::default(),
-            lazy: None,
-        };
-        let key = branch.to_string();
-        self.arm(
-            (region, branch, path, &key),
-            frame,
-            scope,
-            context,
-            live,
-            rows,
-            slots,
-        )
     }
 }

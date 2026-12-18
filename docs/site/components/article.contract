@@ -141,7 +141,7 @@ component NotFound:
               color="var(--color-icon-tertiary)"
         link href="/docs/start-site" class=MissingCard:
           row align-items="center" justify-content="space-between":
-            text "Website recipe" font-size="var(--text-sm)"
+            text "Build a website" font-size="var(--text-sm)"
               font-weight=600
               color="var(--color-text-default)"
             image "symbol:icon.arrowright" aria-hidden=true
@@ -171,7 +171,7 @@ component Article:
           Home(page=page, nav=nav)
         else:
           if archivedLabel != "":
-            ArchivedBanner(label=archivedLabel, latestHref=latestHref)
+            ArchivedBanner(label=archivedLabel, latestLabel=nav.latestLabel, latestHref=latestHref)
           row display="none" gap=8 align-items="center" margin-bottom=20 padding="10px 14px" border="0.5px solid var(--color-border-info)" border-radius="var(--radius-lg)" background-color="var(--color-background-info)" testId="redirected":
             image "symbol:icon.info" aria-hidden=true
               width="1.05rem"

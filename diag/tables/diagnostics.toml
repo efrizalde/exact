@@ -32,12 +32,43 @@
 # 51: verify.incomplete separates open obligations from a zero-defect pass (LLP 1194 D2.1).
 # 54: check.finding, check.warning, fmt.unformatted (LLP 1223.003 D2).
 # 57: `exact build ios` adds release-requires-catalogue-link, signing-unavailable, and stamp-refused (LLP 1242 D3).
-# 58: `exact feedback audit` adds feedback.audit-incomplete (Authoring Diaries v2, snapback6 LLP 5000.033 Phase 2).
+# 58: `exact feedback audit` adds feedback.audit-incomplete (LLP 1172.025 A10).
 # 59: A build prerequisite missing on the developer host is an environment refusal.
 # 60: An offline push check cannot report a successful OTA publication (LLP 1209.002 D2).
 # 61: Report an incompatible OTA candidate as a release finding.
 # Mobile producer and signed update refusals (LLP 1209.002.000).
 ids = 63
+
+# The reference page's sections, in order. A section lists the ids that start
+# with each of its prefixes, in prefix order then table order. Every id matches
+# exactly one prefix. Each title becomes a /docs/reference/diagnostics/<slug>
+# route on exact.expo.dev: add a description in
+# docs/site/constants/navigation.ts (and run bun tools/gen.ts) for a new
+# section, and add a redirect in docs/site/constants/redirects.ts if renamed.
+
+[[section]]
+title = "Command line"
+prefixes = ["cli.", "explain.", "governs.", "feedback."]
+
+[[section]]
+title = "Compiler"
+prefixes = ["analyze-", "lower-", "forma."]
+
+[[section]]
+title = "Checks and fixes"
+prefixes = ["check.", "fmt.", "fix.", "verify."]
+
+[[section]]
+title = "Sessions"
+prefixes = ["session."]
+
+[[section]]
+title = "Studio boards"
+prefixes = ["studio."]
+
+[[section]]
+title = "Development and delivery"
+prefixes = ["dev.", "build.", "push."]
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -154,6 +185,8 @@ title = "No diagnostic has that id"
 rule = """
 `exact explain <id>` takes an id from the diagnostic table. `exact explain`
 lists them. When the word is close to an id, the record suggests it.
+For examples of compiler ids in brackets, such as `[type-unknown-name]`,
+see contract/reference/DIAGNOSTICS.md.
 """
 
 [[diagnostic]]
@@ -690,8 +723,10 @@ title = "Contract compiler check reported an error"
 rule = """
 `exact check` runs the full multi-file Contract compiler (`parse`, `types`,
 `analyze`, `assert`, `lower`) and reports every error with its authored range
-and structured fixes (LLP 1223.003 D2). Machine-applicable edits apply directly
-with `exact check app.contract --json | exact fix -`.
+and structured fixes (LLP 1223.003 D2). Look up the compiler id in brackets,
+such as `[type-unknown-name]`, in contract/reference/DIAGNOSTICS.md for
+examples. Machine-applicable edits apply directly with
+`exact check app.contract --json | exact fix -`.
 """
 
 [[diagnostic]]

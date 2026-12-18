@@ -10,9 +10,10 @@
 //! the fold's counts outrun (a host mid-switch, or an index past the grid)
 //! resolves to the rows' initial values.
 
-use crate::exact_runner::{DataError, DataSource, Fold, Posture, Runner};
+use crate::exact_runner::{DataError, DataSource, Runner};
 use crate::exact_runner::{Kernel, Offer};
-use exact_kernel_style::{PropId, Rect};
+use exact_engine_api::{SegmentRect, ViewportFold};
+use exact_kernel_style::PropId;
 use exact_plan::Value;
 use std::path::Path;
 
@@ -67,15 +68,6 @@ fn frame(k: &mut Kernel, t: &str) -> (f32, f32, f32, f32) {
     (f.x, f.y, f.width, f.height)
 }
 
-/// The Duo at a book or half angle: the division (455.5, 0, 40, 669) splits
-/// the inner panel into two columns.
-fn duo_segments() -> Vec<Rect> {
-    vec![
-        Rect::new(0.0, 0.0, 455.5, 669.0),
-        Rect::new(495.5, 0.0, 455.5, 669.0),
-    ]
-}
-
 #[test]
 fn one_segment_prints_the_bakes_facts_and_stacks_the_panes() {
     let mut r = boot();
@@ -107,15 +99,19 @@ fn one_segment_prints_the_bakes_facts_and_stacks_the_panes() {
 #[test]
 fn two_segments_put_the_panes_on_the_duos_division_and_one_again_stacks_them() {
     let mut r = boot();
-    let folded = Fold {
-        posture: Posture::Folded,
+    // The posture, counts and segment lengths arrive in one sample (D4).
+    let mut folded = ViewportFold {
+        posture: 1,
         cols: 2,
-        rows: 1,
+        segment_count: 2,
+        separating: true,
+        hinge_x: 455.5,
+        hinge_w: 40.0,
+        ..ViewportFold::continuous()
     };
-    // The fold's facts switch the screen to its positioned panes; the grid
-    // gives their lengths. The host sends both in one batch (D4).
-    r.set_fold(folded).unwrap().unwrap();
-    assert!(r.kernel_mut().set_segments(2, 1, duo_segments()).unwrap());
+    folded.segments[0] = SegmentRect::new(0.0, 0.0, 455.5, 669.0);
+    folded.segments[1] = SegmentRect::new(495.5, 0.0, 455.5, 669.0);
+    r.set_fold(folded).unwrap();
     assert_eq!(text_of(r.kernel(), "fact-posture"), "folded");
     assert_eq!(text_of(r.kernel(), "fact-h"), "2");
     assert_eq!(text_of(r.kernel(), "fact-v"), "1");
@@ -142,13 +138,7 @@ fn two_segments_put_the_panes_on_the_duos_division_and_one_again_stacks_them() {
         "auto lengths and insets"
     );
     // Flat again: one segment, the panes stack.
-    r.set_fold(Fold {
-        posture: Posture::Continuous,
-        cols: 1,
-        rows: 1,
-    })
-    .unwrap()
-    .unwrap();
+    r.set_fold(ViewportFold::continuous()).unwrap();
     assert_eq!(text_of(r.kernel(), "fact-posture"), "continuous");
     assert!(r.kernel().find_by_test_id("corner").is_empty());
     let k = r.kernel_mut();

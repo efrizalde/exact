@@ -274,17 +274,27 @@ impl CodecSpec {
     }
 
     pub(crate) fn param_names(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        for r in &self.routes {
-            for seg in split_parts(&r.pattern, r.notfound) {
-                if let Some(name) = seg.strip_prefix(':') {
-                    if !names.iter().any(|n| n == name) {
-                        names.push(name.to_owned());
-                    }
-                }
-            }
-        }
-        names
+        self.param_names_by(|name| name)
+    }
+
+    pub(super) fn param_names_by<'a, K: Eq + std::hash::Hash>(
+        &'a self,
+        mut key: impl FnMut(&'a str) -> K,
+    ) -> Vec<String> {
+        use std::collections::HashSet;
+        #[cfg(test)]
+        use std::hash::{BuildHasherDefault, DefaultHasher};
+
+        #[cfg(not(test))]
+        let mut seen = HashSet::new();
+        #[cfg(test)]
+        let mut seen = HashSet::<_, BuildHasherDefault<DefaultHasher>>::default();
+        self.routes
+            .iter()
+            .flat_map(|r| &r.path_params)
+            .filter(|param| seen.insert(key(&param.name)))
+            .map(|param| param.name.clone())
+            .collect()
     }
 
     pub(crate) fn all_query_names(&self) -> Vec<String> {
@@ -583,8 +593,9 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         })
         .map(|r| r.name.as_str())
         .collect();
-    let has_tab_contexts =
-        tab_contexts.len() >= 2 && spec.routes.iter().any(|r| !r.notfound && !r.tab);
+    let destinations = spec.routes.iter().filter(|r| !r.notfound && !r.tab).count();
+    let has_tab_contexts = tab_contexts.len() >= 2 && destinations > 0;
+    let share_contexts = has_tab_contexts && destinations > 1;
     let ancestor_tab = |start: usize| -> Option<&str> {
         let mut current = spec.routes.get(start)?.parent;
         for _ in 0..spec.routes.len() {
@@ -628,13 +639,16 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
             if !opening {
                 row["parent"] = json!(r.parent);
             }
-            if !opening || r.notfound {
+            if r.notfound {
                 row["notfound"] = json!(r.notfound);
             }
             if has_tab_contexts && !r.notfound && !r.tab {
-                row["contexts"] = json!(tab_contexts);
-                if let Some(def_ctx) = ancestor_tab(idx) {
-                    row["defaultContext"] = json!(def_ctx);
+                if !share_contexts {
+                    row["contexts"] = json!(tab_contexts);
+                }
+                let default = ancestor_tab(idx);
+                if share_contexts || default.is_some() {
+                    row["defaultContext"] = json!(default);
                 }
             }
             match r.presentation {
@@ -723,7 +737,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         keys.push("paramNames");
         data["paramNames"] = json!(param_names);
     }
-    if !opening || has_queries || has_scoped_queries {
+    if has_queries || has_scoped_queries {
         keys.push("queryNames");
         data["queryNames"] = json!(query_names);
     }
@@ -787,7 +801,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         } else {
             js.push_str(&format!("const routePathname=(row,params)=>{path};"));
         }
-        js.push_str("function routeParams(row,read){const params=Object.fromEntries(paramNames.map(n=>[n,'']));row.parts.forEach((p,i)=>{if(p.startsWith(':')){const name=p.slice(1);params[name]=read(name,i);}});return params;}");
+        js.push_str("function routeParams(row,parts,values){const params=Object.fromEntries(paramNames.map(n=>[n,'']));row.parts.forEach((p,i)=>{if(p.startsWith(':')){const k=p.slice(1);if(values.has(k))urlRefuse('Duplicate',k,'put a path parameter only in the path');values.set(k,params[k]=parts[i]);}});return params;}");
     } else {
         js.push_str(&format!(
             "const routePathname=row=>'/'+{parts_expr}.join('/');"
@@ -817,20 +831,14 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         ("&&!numberedQuery(key)", "&&!numberedQuery(name)")
     };
     js.push_str("function routeURL(raw,external=false){");
-    if opening {
-        js.push_str("const hash=raw.indexOf('#');if(hash>=0)raw=raw.slice(0,hash);");
-    } else {
-        js.push_str("const hash=raw.indexOf('#'),fragment=hash<0?'':new URL('http://x/'+raw.slice(hash)).hash.slice(1);if(hash>=0)raw=raw.slice(0,hash);");
+    // Keep separators inside the tail, including newlines in a malformed input.
+    js.push_str(r"const [base,h]=raw.split(/#(.*)/s),[path,q]=base.split(/\?(.*)/s);");
+    if !opening {
+        js.push_str("const fragment=h?new URL('http://x/#'+h).hash.slice(1):'';");
     }
-    js.push_str(
-        "const q=raw.indexOf('?'),path=q<0?raw:raw.slice(0,q),query=q<0?'':raw.slice(q+1);",
-    );
-    js.push_str("let values=new Map();");
-    js.push_str("for(const pair of query?query.split('&'):[]){");
-    js.push_str(
-        "const equal=pair.indexOf('='),name=equal<0?pair:pair.slice(0,equal);let key,keyError;",
-    );
-    js.push_str("try{key=urlDecode(name);}catch(error){if(external)continue;keyError=error;}");
+    js.push_str("const values=new Map();for(const pair of q?q.split('&'):[]){");
+    js.push_str("const [k,v]=pair.split(/=(.*)/s);let key;");
+    js.push_str("try{key=urlDecode(k)}catch(e){if(external)continue;if(v!=null)throw e}");
     if has_queries {
         js.push_str(
             &format!("if(external&&(!key||!key.startsWith('_')&&!queryNames.includes(key){key_check}))continue;"),
@@ -838,17 +846,13 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     } else {
         js.push_str("if(external&&(!key||!key.startsWith('_')))continue;");
     }
-    js.push_str("if(equal<0)urlRefuse('Syntax',pair,'write each query parameter as name=value');");
-    js.push_str("if(keyError)throw keyError;const value=urlDecode(pair.slice(equal+1));");
+    js.push_str("if(v==null)urlRefuse('Syntax',pair,'write each query parameter as name=value');");
+    js.push_str("const value=urlDecode(v);");
     js.push_str("if(values.has(key))urlRefuse('Duplicate',key,'supply each parameter exactly once');values.set(key,value);}");
 
-    if has_fallback {
-        js.push_str("const originalValues=new Map(values),context=values.get('_context'),outlets=[...values].filter(([k])=>k.startsWith('_outlet.'));values.delete('_context');");
-    } else {
-        js.push_str("const context=values.get('_context'),outlets=[...values].filter(([k])=>k.startsWith('_outlet.'));values.delete('_context');");
-    }
-    js.push_str("for(const [name]of outlets){if(!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name.slice(8)))urlRefuse('Syntax',name,'use a declared outlet name');values.delete(name);}");
-    js.push_str("if(!path.startsWith('/')||path[1]==='/'||/[?#\\\\]/.test(path))urlRefuse('Syntax','path','use an origin-relative path without a fragment or backslash');");
+    js.push_str("const context=values.get('_context'),outlets=[...values].filter(([k])=>k.startsWith('_outlet.'));");
+    js.push_str("for(const [k]of outlets)if(!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k.slice(8)))urlRefuse('Syntax',k,'use a declared outlet name');");
+    js.push_str(r"if(!/^\/(?!\/)[^?#\\]*$/.test(path))urlRefuse('Syntax','path','use an origin-relative path without a fragment or backslash');");
     js.push_str("let segments=path==='/'?[]:path.slice(1).split('/').map(urlDecode);");
 
     if has_redirects {
@@ -887,49 +891,68 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         ));
     }
     if has_fallback {
-        js.push_str("const unmatched=!row;if(unmatched){row=routeRows.find(r=>r.notfound);values=originalValues;}");
+        js.push_str("const unmatched=!row;if(unmatched)row=routeRows.find(r=>r.notfound);else");
     } else {
         js.push_str("if(!row)urlRefuse('UnknownRoute',path,'open a URL the app declares');");
     }
+    js.push_str("{values.delete('_context');for(const [k]of outlets)values.delete(k);}");
 
     if has_path_params {
-        js.push_str("const params=routeParams(row,(name,i)=>{if(values.has(name))urlRefuse('Duplicate',name,'put a path parameter only in the path');values.set(name,segments[i]);return segments[i];});");
+        js.push_str("const params=routeParams(row,segments,values);");
     } else {
         js.push_str("const params={};");
     }
 
-    js.push_str(if spec.preserve_query_order {
-        "const ordered=[...values];"
-    } else {
-        "const ordered=[...values].sort(([a],[b])=>a<b?-1:a>b?1:0);"
-    });
-    if has_scoped_queries {
-        let is_path = if has_path_params {
-            "row.parts.includes(':'+name)"
+    // Without queries only path parameters can remain, and only names need sorting.
+    if !has_queries && !has_scoped_queries && spec.numbered_queries.is_empty() && !has_typed {
+        let sort = if spec.preserve_query_order {
+            ""
         } else {
-            "false"
+            ".sort()"
         };
-        js.push_str(&format!(
-            "const allowed=row.queries||queryNames,kept=[];for(const [name,value]of ordered){{if({is_path}){{kept.push([name,value]);continue;}}if(!allowed.includes(name){name_check}){{if(external)continue;urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');}}kept.push([name,value]);}}"
-        ));
-    } else {
-        let query_ok = if has_queries {
-            "!queryNames.includes(name)"
-        } else {
-            "true"
-        };
-        let path_ok = if has_path_params {
-            "&&!row.parts.includes(':'+name)"
+        let check = if has_path_params {
+            "if(!row.parts.includes(':'+k))"
         } else {
             ""
         };
-        js.push_str(&format!(
+        js.push_str(&format!("const keys=[...values.keys()]{sort};for(const k of keys){check}urlRefuse('UnknownParameter',k,'use a parameter declared on this destination');"));
+        if has_path_params {
+            js.push_str(r"for(const k of keys)if(/^[.]{0,2}$|[\/\\]/.test(values.get(k)))urlRefuse('Type',k,'use a non-empty, non-dot path segment without separators');");
+        }
+    } else {
+        js.push_str(if spec.preserve_query_order {
+            "const ordered=[...values];"
+        } else {
+            "const ordered=[...values].sort(([a],[b])=>a<b?-1:a>b?1:0);"
+        });
+        if has_scoped_queries {
+            let is_path = if has_path_params {
+                "row.parts.includes(':'+name)"
+            } else {
+                "false"
+            };
+            js.push_str(&format!(
+            "const allowed=row.queries||queryNames,kept=[];for(const [name,value]of ordered){{if({is_path}){{kept.push([name,value]);continue;}}if(!allowed.includes(name){name_check}){{if(external)continue;urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');}}kept.push([name,value]);}}"
+        ));
+        } else {
+            let query_ok = if has_queries {
+                "!queryNames.includes(name)"
+            } else {
+                "true"
+            };
+            let path_ok = if has_path_params {
+                "&&!row.parts.includes(':'+name)"
+            } else {
+                ""
+            };
+            js.push_str(&format!(
             "for(const [name]of ordered)if({query_ok}{path_ok}{name_check})urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');"
         ));
-    }
+        }
 
-    if has_path_params {
-        js.push_str("for(const [name,value]of ordered)if(row.parts.includes(':'+name)&&(!value||value==='.'||value==='..'||/[\\/\\\\]/.test(value)))urlRefuse('Type',name,'use a non-empty, non-dot path segment without separators');");
+        if has_path_params {
+            js.push_str("for(const [name,value]of ordered)if(row.parts.includes(':'+name)&&(!value||value==='.'||value==='..'||/[\\/\\\\]/.test(value)))urlRefuse('Type',name,'use a non-empty, non-dot path segment without separators');");
+        }
     }
     let query_list = if has_scoped_queries {
         "kept"
@@ -946,9 +969,20 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     }
 
     if has_tab_contexts {
-        js.push_str("let ctxUrl,ctxParsed;if(context!==undefined){const child=routeURL(context);if(!row.contexts||!row.contexts.includes(child.row.name))urlRefuse('Placement',child.row.name,'choose a context allowed by the destination');if(!(child.row.name===row.defaultContext&&!child.url.includes('?'))){ctxUrl=child.url;ctxParsed=child;}}");
+        js.push_str(
+            "let ctxUrl,ctxParsed;if(context!==undefined){const child=routeURL(context);if(",
+        );
+        if share_contexts {
+            js.push_str("row.defaultContext===undefined||!");
+            js.push_str(&crate::sanitize::escape_inline_script(
+                &json!(tab_contexts).to_string(),
+            ));
+        } else {
+            js.push_str("!row.contexts||!row.contexts");
+        }
+        js.push_str(".includes(child.row.name))urlRefuse('Placement',child.row.name,'choose a context allowed by the destination');if(!(child.row.name===row.defaultContext&&!child.url.includes('?'))){ctxUrl=child.url;ctxParsed=child;}}");
     } else {
-        js.push_str("if(context!==undefined){const child=routeURL(context);urlRefuse('Placement',child.row.name,'choose a context allowed by the destination');}");
+        js.push_str("if(context!==undefined)urlRefuse('Placement',routeURL(context).row.name,'choose a context allowed by the destination');");
     }
     js.push_str("for(const [name,value]of outlets){routeURL(value);urlRefuse('Placement',name.slice(8),'declare this outlet on its owning destination');}");
 

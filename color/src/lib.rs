@@ -6,22 +6,13 @@
 //! colour arithmetic, so host libm rounding cannot change Forma's IR or digests.
 //! Cubes use explicit multiplication rather than `powi`'s unspecified precision.
 
+mod legacy;
 mod mix;
-mod named;
+use exact_num::css_f64 as number;
+pub use legacy::Rgba8;
+use legacy::{alpha_value, args, channel, component, hsl, hwb, trim, words, Arg, SPACE};
+use libm::round;
 pub use mix::{hue_arc, mix, HueMethod, Interpolation, MixSpace};
-
-/// A legacy colour: sRGB channels 0–255 and alpha 0–1, non-premultiplied.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rgba8 {
-    /// Red.
-    pub r: u8,
-    /// Green.
-    pub g: u8,
-    /// Blue.
-    pub b: u8,
-    /// Alpha, 0–1.
-    pub a: f64,
-}
 
 /// A space a modern colour names (CSS Color 4 §8–§10; CSS Color HDR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -156,17 +147,6 @@ pub fn parse(input: &str) -> Option<Parsed> {
     if s == "currentcolor" {
         return Some(Parsed::Current);
     }
-    if s == "transparent" {
-        return Some(bytes(Rgba8 {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 0.0,
-        }));
-    }
-    if let Some(hex) = s.strip_prefix('#') {
-        return hex_color(hex).map(bytes);
-    }
     if let Some(open) = s.find('(') {
         // `rgb (…)` is an identifier and a block, not a function (CSS Syntax 3 §4.3.4).
         let name = &s[..open];
@@ -174,9 +154,23 @@ pub fn parse(input: &str) -> Option<Parsed> {
         if let Some(wide) = wide(name, body) {
             return Some(Parsed::Wide(wide));
         }
-        return legacy(name, body).map(|(c, w)| Parsed::Legacy(c, w));
+        let (rgba, c, missing) = legacy::function(name, body)?;
+        let space = match name {
+            "hsl" | "hsla" => Space::Hsl,
+            "hwb" => Space::Hwb,
+            _ => Space::Srgb,
+        };
+        return Some(Parsed::Legacy(
+            rgba,
+            Wide {
+                space,
+                c,
+                alpha: rgba.a,
+                missing,
+            },
+        ));
     }
-    named::named(&s).map(|[r, g, b]| bytes(Rgba8 { r, g, b, a: 1.0 }))
+    legacy::simple(&s).map(bytes)
 }
 
 /// A colour written as its bytes (hex, named, `transparent`).
@@ -225,7 +219,8 @@ pub fn refusal(input: &str) -> Option<&'static str> {
             .into_iter()
             .find(|u| word.ends_with(u))
             .unwrap_or("");
-        let b = &word.as_bytes()[..word.len() - unit.len()];
+        let token = &word[..word.len() - unit.len()];
+        let b = token.as_bytes();
         let numeric = b.first().is_some_and(|c| c.is_ascii_digit() || *c == b'.')
             || (matches!(b.first(), Some(b'+' | b'-'))
                 && b.get(1).is_some_and(|c| c.is_ascii_digit() || *c == b'.'));
@@ -236,7 +231,7 @@ pub fn refusal(input: &str) -> Option<&'static str> {
             .filter(|&i| matches!(b[i], b'+' | b'-'))
             .all(|i| matches!(b[i - 1], b'e' | b'E'));
         let exponents = b.iter().filter(|c| matches!(c, b'e' | b'E')).count();
-        if numeric && chars && signs && exponents <= 1 && !scans(b) {
+        if numeric && chars && signs && exponents <= 1 && !exact_num::is_css_number(token) {
             malformed = true;
             mended.push('0');
             mended.push_str(unit);
@@ -312,249 +307,6 @@ pub fn refusal(input: &str) -> Option<&'static str> {
         );
     }
     None
-}
-
-fn hex_color(hex: &str) -> Option<Rgba8> {
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let digit = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok();
-    let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-    let (r, g, b, a) = match hex.len() {
-        3 | 4 => {
-            let d = |i| digit(i).map(|v| v * 17);
-            let a = if hex.len() == 4 { d(3)? } else { 255 };
-            (d(0)?, d(1)?, d(2)?, a)
-        }
-        6 | 8 => {
-            let a = if hex.len() == 8 { pair(6)? } else { 255 };
-            (pair(0)?, pair(2)?, pair(4)?, a)
-        }
-        _ => return None,
-    };
-    Some(Rgba8 {
-        r,
-        g,
-        b,
-        a: a as f64 / 255.0,
-    })
-}
-
-/// A component; an angle is in degrees. Only a hue takes an angle (Chrome
-/// drops `rgb(90deg 0 0)`).
-#[derive(Debug, Clone, Copy)]
-enum Arg {
-    Num(f64),
-    Pct(f64),
-    Angle(f64),
-}
-
-fn component(t: &str) -> Option<Arg> {
-    if t == "none" {
-        return Some(Arg::Num(0.0));
-    }
-    if let Some(p) = t.strip_suffix('%') {
-        return number(p).map(Arg::Pct);
-    }
-    for (unit, per_degree) in [
-        ("deg", 1.0),
-        ("grad", 0.9),
-        ("rad", 180.0 / std::f64::consts::PI),
-        ("turn", 360.0),
-    ] {
-        if let Some(v) = t.strip_suffix(unit) {
-            return number(v).map(|v| Arg::Angle(v * per_degree));
-        }
-    }
-    number(t).map(Arg::Num)
-}
-
-/// A number as CSS Syntax 3 reads one (§4.3.13), and finite.
-fn number(t: &str) -> Option<f64> {
-    if !scans(t.as_bytes()) {
-        return None;
-    }
-    let v = exact_num::parse_f64(t).ok()?;
-    v.is_finite().then_some(v)
-}
-
-/// Whether `b` is one number token in CSS Syntax 3's grammar (§4.3.13): a
-/// sign, digits, a `.` only before a digit, and an exponent of an `e` and
-/// digits. Its value may still be too large for a double.
-fn scans(b: &[u8]) -> bool {
-    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
-    let digits = |i: &mut usize| {
-        let start = *i;
-        while b.get(*i).is_some_and(u8::is_ascii_digit) {
-            *i += 1;
-        }
-        *i > start
-    };
-    let whole = digits(&mut i);
-    if b.get(i) == Some(&b'.') {
-        i += 1;
-        if !digits(&mut i) {
-            return false;
-        }
-    } else if !whole {
-        return false;
-    }
-    if matches!(b.get(i), Some(b'e' | b'E')) {
-        i += 1 + usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
-        if !digits(&mut i) {
-            return false;
-        }
-    }
-    i == b.len()
-}
-
-/// CSS's white space: a space, a tab or a newline, of which `\r` and `\f`
-/// are two (CSS Syntax 3 §3.3, §4.2), not every Unicode space.
-const SPACE: [char; 5] = [' ', '\t', '\n', '\r', '\x0c'];
-
-fn trim(s: &str) -> &str {
-    s.trim_matches(SPACE)
-}
-
-/// The words of `s` between CSS's white space.
-fn words(s: &str) -> impl Iterator<Item = &str> {
-    s.split(SPACE).filter(|w| !w.is_empty())
-}
-
-/// `a, b, c[, d]` or `a b c [/ d]`.
-fn args(body: &str) -> Option<(Vec<&str>, Option<&str>)> {
-    let body = trim(body);
-    if body.contains(',') {
-        let parts: Vec<&str> = body.split(',').map(trim).collect();
-        if parts
-            .iter()
-            // The comma-separated syntax takes no `none` (CSS Color 4 §4.1.2).
-            .any(|p| p.is_empty() || p.contains(' ') || p.contains('/') || *p == "none")
-        {
-            return None;
-        }
-        return match parts.len() {
-            3 => Some((parts, None)),
-            4 => Some((parts[..3].to_vec(), Some(parts[3]))),
-            _ => None,
-        };
-    }
-    let (main, alpha) = match body.split_once('/') {
-        Some((m, a)) => (m, Some(trim(a))),
-        None => (body, None),
-    };
-    let parts: Vec<&str> = words(main).collect();
-    (parts.len() == 3 && alpha != Some("")).then_some((parts, alpha))
-}
-
-fn alpha_value(t: Option<&str>) -> Option<f64> {
-    let a = match t.map(component) {
-        None => 1.0,
-        Some(Some(Arg::Num(v))) => v,
-        Some(Some(Arg::Pct(p))) => p / 100.0,
-        Some(Some(Arg::Angle(_)) | None) => return None,
-    };
-    Some(a.clamp(0.0, 1.0))
-}
-
-fn channel(v: f64) -> u8 {
-    v.clamp(0.0, 255.0).round() as u8
-}
-
-/// The 8-bit colour and the colour as written.
-fn legacy(name: &str, body: &str) -> Option<(Rgba8, Wide)> {
-    let (parts, alpha) = args(body)?;
-    let c: Vec<Arg> = parts.iter().map(|p| component(p)).collect::<Option<_>>()?;
-    let a = alpha_value(alpha)?;
-    let legacy = body.contains(',');
-    let mut missing = [false; 4];
-    for (i, part) in parts.iter().enumerate() {
-        missing[i] = *part == "none";
-    }
-    missing[3] = alpha == Some("none");
-    let written = |space, c| Wide {
-        space,
-        c,
-        alpha: a,
-        missing,
-    };
-    match name {
-        "rgb" | "rgba" => {
-            // Legacy syntax: all numbers or all percentages.
-            let pct = c.iter().filter(|x| matches!(x, Arg::Pct(_))).count();
-            if legacy && pct != 0 && pct != 3 {
-                return None;
-            }
-            let v = |x: Arg| match x {
-                Arg::Num(n) => Some(n.clamp(0.0, 255.0)),
-                Arg::Pct(p) => Some((p * 255.0 / 100.0).clamp(0.0, 255.0)),
-                Arg::Angle(_) => None,
-            };
-            let v = [v(c[0])?, v(c[1])?, v(c[2])?];
-            Some((
-                Rgba8 {
-                    r: channel(v[0]),
-                    g: channel(v[1]),
-                    b: channel(v[2]),
-                    a,
-                },
-                written(Space::Srgb, v.map(|x| x / 255.0)),
-            ))
-        }
-        "hsl" | "hsla" | "hwb" => {
-            let (Arg::Num(h) | Arg::Angle(h)) = c[0] else {
-                return None;
-            };
-            // hsl() clamps its saturation and lightness to 100%; hwb()'s
-            // whiteness and blackness have no upper bound, `hwb()` scaling a
-            // sum over 100% down (CSS Color 4 §7, §8).
-            let top = if name == "hwb" { f64::INFINITY } else { 1.0 };
-            let frac = |x: Arg| match x {
-                Arg::Pct(p) => Some((p / 100.0).clamp(0.0, top)),
-                Arg::Num(n) if !legacy => Some((n / 100.0).clamp(0.0, top)),
-                Arg::Num(_) | Arg::Angle(_) => None,
-            };
-            let (s, l) = (frac(c[1])?, frac(c[2])?);
-            let ((r, g, b), space) = if name == "hwb" {
-                if legacy {
-                    return None;
-                }
-                (hwb(h, s, l), Space::Hwb)
-            } else {
-                (hsl(h, s, l), Space::Hsl)
-            };
-            Some((
-                Rgba8 {
-                    r: channel(r * 255.0),
-                    g: channel(g * 255.0),
-                    b: channel(b * 255.0),
-                    a,
-                },
-                written(space, [h.rem_euclid(360.0), s * 100.0, l * 100.0]),
-            ))
-        }
-        _ => None,
-    }
-}
-
-pub(crate) fn hsl(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
-    let h = h.rem_euclid(360.0);
-    let f = |n: f64| {
-        let k = (n + h / 30.0) % 12.0;
-        let a = s * l.min(1.0 - l);
-        l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
-    };
-    (f(0.0), f(8.0), f(4.0))
-}
-
-pub(crate) fn hwb(h: f64, w: f64, b: f64) -> (f64, f64, f64) {
-    if w + b >= 1.0 {
-        let g = w / (w + b);
-        return (g, g, g);
-    }
-    let (r, g, bl) = hsl(h, 1.0, 0.5);
-    let f = |c: f64| c * (1.0 - w - b) + w;
-    (f(r), f(g), f(bl))
 }
 
 fn wide(name: &str, body: &str) -> Option<Wide> {

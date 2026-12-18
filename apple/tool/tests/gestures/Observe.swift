@@ -241,9 +241,11 @@ final class Observe: XCTestCase {
       XCTAssertEqual(a.latitude, b.latitude, accuracy: 0.0001)
       XCTAssertEqual(a.longitude, b.longitude, accuracy: 0.0001)
     }
-    let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
-    let mid = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-    let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+    // After a fold the application's axes can differ from the displayed window's.
+    let window = app.windows.firstMatch
+    let left = window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+    let mid = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    let right = window.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
     // Use MapKit’s fitted latitude within the requested span as the baseline.
     let start = try sample("closed") {
       abs($0.longitude + 122.4) < 0.001 && abs($0.latitude - 37.79) < 0.1
@@ -263,6 +265,18 @@ final class Observe: XCTestCase {
     let closed = try sample("closed")
     checkCenter(middle, closed)
     _ = badge("Show badges", at: closed)
+
+    let change = app.buttons["Change insets"]
+    change.tap()
+    let covered = try sample("covered")
+    XCTAssertEqual(covered.right, closed.right - 23, accuracy: 0.5)
+    XCTAssertEqual(covered.bottom, closed.bottom - 31, accuracy: 0.5)
+    _ = badge("Show badges", at: covered)
+    change.tap()
+    let restored = try sample("closed")
+    XCTAssertEqual(restored.right, closed.right, accuracy: 0.5)
+    XCTAssertEqual(restored.bottom, closed.bottom, accuracy: 0.5)
+    _ = badge("Show badges", at: restored)
   }
 
   @MainActor
@@ -406,6 +420,52 @@ final class Observe: XCTestCase {
       XCTAssertTrue(
         app.staticTexts["Taps \(expected), holds \(expected)"].waitForExistence(timeout: 5))
     }
+  }
+
+  @MainActor
+  func testGroupedDeleteConsumesOneSidewaysDrag() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.delete-rows-core.release")
+    app.launch()
+    defer { app.terminate() }
+
+    let first = app.staticTexts["Oat bowl 0"]
+    let second = app.staticTexts["Eggs 0"]
+    let day = app.staticTexts["Day 0"]
+    func settle(_ description: String, _ ready: @escaping () -> Bool) {
+      let condition = NSPredicate { _, _ in ready() }
+      expectation(for: condition, evaluatedWith: app)
+      waitForExpectations(timeout: 5) { error in
+        if error != nil { XCTFail(description) }
+      }
+    }
+    settle("The first day should show both rows") { first.exists && second.exists && day.exists }
+    let start = day.frame.minX
+    let a = first.frame.minX
+    let b = second.frame.minX
+    func swipe(_ row: XCUIElement, by distance: CGFloat) {
+      let from = app.coordinate(withNormalizedOffset: .zero).withOffset(
+        CGVector(dx: start + 300, dy: row.frame.midY))
+      from.press(
+        forDuration: 0, thenDragTo: from.withOffset(CGVector(dx: -distance, dy: 0)),
+        withVelocity: 340, thenHoldForDuration: 0)
+    }
+    for (target, distance) in [(second, CGFloat(110)), (day, CGFloat(285))] {
+      swipe(first, by: 110)
+      settle("Only the first row should reveal Delete") {
+        first.frame.minX < a - 30 && abs(second.frame.minX - b) < 1
+          && app.buttons["Oat bowl 0-delete"].isHittable
+      }
+      swipe(target, by: distance)
+      settle("Dismissal should restore both rows on the same page") {
+        abs(first.frame.minX - a) < 1 && abs(second.frame.minX - b) < 1
+          && abs(day.frame.minX - start) < 1
+      }
+      XCTAssertTrue(app.staticTexts["Page 0"].exists)
+      XCTAssertTrue(app.staticTexts["Idle"].exists)
+    }
+    swipe(day, by: 285)
+    settle("The next drag should page") { app.staticTexts["Page 1"].exists }
   }
 
   func testDevelopment() { driveGestures("development") }

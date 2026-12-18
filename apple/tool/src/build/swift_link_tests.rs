@@ -398,6 +398,30 @@ fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
 }
 
 #[test]
+fn button_and_select_construct_only_their_own_system_controls() {
+    for (button, select_control) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut links = String::new();
+        SwiftHooks {
+            button,
+            select_control,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut links);
+        for (class, enabled) in [("Button", button), ("Select", select_control)] {
+            assert_eq!(
+                links.contains(&format!("return Scene{class}.self")),
+                enabled
+            );
+            assert_eq!(
+                links.contains(&format!("Scene{class}(type: .system)")),
+                enabled
+            );
+        }
+        assert!(!links.contains("isSystemPicker"));
+    }
+}
+
+#[test]
 fn only_a_product_with_a_switch_reaches_scene_switch() {
     use super::super::swift_hooks::SwiftHooks;
     let links = |hooks: SwiftHooks| {
@@ -410,7 +434,9 @@ fn only_a_product_with_a_switch_reaches_scene_switch() {
         switch_control: true,
         ..SwiftHooks::default()
     });
-    assert!(switch.contains("func makeSwitchViewHook") && switch.contains("syncSwitchFace(id)"));
+    assert!(
+        switch.contains("let control = SceneSwitch()") && switch.contains("syncSwitchFace(id)")
+    );
     assert!(!switch.contains(".colourscope"));
     let accented = links(SwiftHooks {
         switch_control: true,
@@ -418,6 +444,67 @@ fn only_a_product_with_a_switch_reaches_scene_switch() {
         ..SwiftHooks::default()
     });
     assert!(accented.contains("snapshot.row(UInt32(at), .colourscope)"));
+}
+
+#[test]
+fn grouped_switch_leaves_button_metrics_to_authored_buttons() {
+    use super::super::button_metrics;
+    let source = r#"component App:
+  view:
+    column:
+      list listStyle="inset-grouped":
+        section:
+          row:
+            text "Planned"
+            input type="checkbox" switch checked=true disabled=true aria-label="Planned"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let admission = exact_core_link::admit_ios(&plan, false).unwrap();
+    assert!(!admission.used.contains_key("style.control_size"));
+    exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
+    assert!(!button_metrics::sized(&plan));
+    assert!(!exact_core_link::plan_uses_material(&plan));
+
+    let mixed = contract::compile(&format!(
+        "{source}      button \"Save\" -exact-control-size=\"small\"\n"
+    ))
+    .unwrap();
+    exact_core_link::emit_uikit(&mixed, false, false, true, false).unwrap();
+    let admission = exact_core_link::admit_ios(&mixed, false).unwrap();
+    assert_eq!(admission.used["style.control_size"], 1);
+    assert!(button_metrics::sized(&mixed));
+    assert!(exact_core_link::plan_uses_material(&mixed));
+    assert_eq!(
+        button_metrics::content(&mixed)
+            .unwrap()
+            .titles
+            .into_keys()
+            .collect::<Vec<_>>(),
+        [(1, 1)]
+    );
+
+    let size = plan
+        .bindings
+        .iter()
+        .position(|b| exact_core_plan::implicit_control_size(&b))
+        .unwrap();
+    let code = plan.code(plan.bindings.get(size).unwrap().expr);
+    let id = exact_core_plan::direct(code, exact_plan::Opcode::Str).unwrap() as usize;
+    let row = exact_schema::metrics::named(plan.strings.get(id).unwrap()).unwrap();
+    assert_eq!(row.ios, exact_schema::MetricValue::Text("unset"));
+    assert_eq!(row.web, row.ios);
+    assert_eq!(row.macos, exact_schema::MetricValue::Text("mini"));
+
+    let mut authored = plan.clone();
+    authored.bindings.to_mut()[size].written = true;
+    let mut wrong_word = plan;
+    wrong_word.strings.set(id, "small");
+    for invalid in [authored, wrong_word] {
+        assert!(exact_core_link::admit_ios(&invalid, false)
+            .unwrap_err()
+            .contains("value.style.control_size"));
+    }
 }
 
 #[test]
@@ -865,4 +952,66 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
     let pipe_err = crate::selection::symbols::run_demangler(&mut early_close, &big_batch)
         .expect_err("early stdin close must fail instead of returning a partial index");
     assert!(pipe_err.to_string().contains("closed stdin"));
+}
+
+#[test]
+fn radio_segments_follow_the_plan_and_reloadable_host() {
+    let source = r#"component App:
+  state current = "A"
+  action choose(value: string):
+    current = value
+  view:
+    row role="radiogroup" aria-label="Mode":
+      for item in ["A", "B"] key=item:
+        button role="radio" aria-checked=(current == item) press=choose(item) flex-grow=1 flex-basis=0:
+          text item
+"#;
+    let selects = |source: &str, reloadable| {
+        let plan = contract::compile(source).unwrap();
+        let mut sources = Vec::new();
+        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let hosts = select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            false,
+            reloadable,
+            &mut sources,
+            &mut own,
+        )
+        .unwrap();
+        let selected = sources.iter().any(|s| s.ends_with("RadioSegments.swift"));
+        assert_eq!(selected, hosts.radio_segments);
+        let mut links = String::new();
+        SwiftHooks {
+            radio_segments: selected,
+            scroll_touch: true,
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(links.contains("struct RadioGroups"), !selected);
+        assert_eq!(
+            links.contains("extension RadioSegments: SceneTapTarget"),
+            selected
+        );
+        selected
+    };
+    assert!(selects(source, false));
+    let mixed = include_str!("../../tests/accessibility/radio.contract");
+    assert!(selects(mixed, false));
+    exact_core_link::admit_ios(&contract::compile(mixed).unwrap(), false).unwrap();
+    for role in ["radio", "radiogroup"] {
+        let custom = source.replace(
+            &format!("role=\"{role}\""),
+            &format!("role=\"{role}\" appearance=\"none\""),
+        );
+        assert!(!selects(&custom, false), "{role}");
+    }
+    let plain = source.replace("radiogroup", "group");
+    assert!(!selects(&plain, false));
+    assert!(selects(&plain, true));
+    assert!(!selects(
+        include_str!("../../../../apps/hello/app.contract"),
+        false
+    ));
 }

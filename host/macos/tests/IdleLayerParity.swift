@@ -122,6 +122,10 @@ struct MacInlineRuns: Hashable {
   { nil }
 }
 
+struct MacInlineHits {
+  mutating func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
+}
+
 enum MacParagraph {
   static func reader(_ view: SceneTextView) -> NSTextView? { nil }
   static func display(_ reader: NSTextView, _ text: NSAttributedString) {}

@@ -28,6 +28,8 @@ pub(super) fn text(text: &mut String) {
         "lit_cutout_sun",
         "lit_blended_sun",
         "lit_cutout_depth",
+        "fx_opaque_depth",
+        "fx_cutout_depth",
         "lit_depth",
     ] {
         let Some(start) = exact_game_core::data::find(text, &["fn ", entry, "("].concat()) else {

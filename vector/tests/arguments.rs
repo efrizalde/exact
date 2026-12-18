@@ -565,3 +565,30 @@ fn drawing_a_shape_for_each_row_names_the_unsupported_loop() {
     let error = exact_vector::bake(&plan).unwrap_err();
     assert!(error.contains("`for` loop inside an SVG"), "{error}");
 }
+
+#[test]
+fn only_uikit_offers_an_overlay_for_an_independent_path() {
+    let chart = r#"component App:
+  view:
+    svg width=24 height=24:
+      for k in range(2) key=k:
+        path d="M0 0L10 10"
+"#;
+    let plan = contract::compile(chart).unwrap();
+    let hint = "stable series ID";
+    assert!(exact_vector::bake_uikit(&plan).unwrap_err().contains(hint));
+    assert!(!exact_vector::bake(&plan).unwrap_err().contains(hint));
+    for (before, after) in [
+        ("svg ", "svg opacity=0.5 "),
+        ("svg ", r#"svg clip-path="inset(2px)" "#),
+        ("path ", r#"path mix-blend-mode="multiply" "#),
+        ("path ", "g opacity=0.5:\n          path "),
+        ("path ", "circle r=4\n        path "),
+        ("path ", "if k == 0:\n          circle r=4\n        path "),
+        ("for ", "circle r=4\n      for "),
+    ] {
+        let plan = contract::compile(&chart.replace(before, after)).unwrap();
+        let error = exact_vector::bake_uikit(&plan).unwrap_err();
+        assert!(error.contains("`for` loop inside an SVG") && !error.contains(hint), "{after}: {error}");
+    }
+}

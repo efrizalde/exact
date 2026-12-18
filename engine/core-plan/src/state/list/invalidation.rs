@@ -81,10 +81,10 @@ impl List {
     ) -> Result<(), IndexError> {
         let mut mounted_rows = 0usize;
         let mut dirty_indices = Vec::new();
-        for m in &old.mounted {
+        for m in old.mounted.iter() {
             if let Child::Row(i) = m.child {
                 mounted_rows += 1;
-                if !m.reads.is_disjoint(changed) {
+                if !m.facts.reads().is_disjoint(changed) {
                     dirty_indices.push(i);
                 }
             }
@@ -118,17 +118,20 @@ impl List {
             && dirty_indices.len() < mounted_rows
         {
             for i in dirty_indices {
-                let id = &old.row(i).identity;
-                if self.zeroes.borrow().contains(id) {
-                    self.zeroes.borrow_mut().remove(id);
-                    self.revive(index, id)?;
-                }
                 self.measured_reads.forget(i);
-                index.invalidate_row(id)?;
+                self.invalidate_row(index, &old.row(i).identity)?;
             }
             Ok(())
         } else {
             self.invalidate(index)
         }
+    }
+
+    pub(super) fn invalidate_row(&self, index: &mut SizeIndex, id: &str) -> Result<(), IndexError> {
+        if self.zeroes.borrow().contains(id) {
+            self.zeroes.borrow_mut().remove(id);
+            self.revive(index, id)?;
+        }
+        index.invalidate_row(id).map(drop)
     }
 }

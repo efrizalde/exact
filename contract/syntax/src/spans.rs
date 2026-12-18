@@ -14,6 +14,15 @@ pub trait VisitSpans {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span));
 }
 
+impl VisitSpans for DuringOp {
+    fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
+        match self {
+            Self::Read(_) => (),
+            Self::Expect(step) => step.visit_spans(visit),
+        }
+    }
+}
+
 impl VisitSpans for Span {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
         visit(self);
@@ -75,6 +84,7 @@ macro_rules! leaves {
     )* };
 }
 leaves!(
+    FetchCheck,
     String,
     Box<str>,
     bool,
@@ -94,6 +104,7 @@ leaves!(
     PropertyKind,
     ParamValue,
     ModuleKind,
+    ViewEvents,
     Consequence,
     CollectionOp,
     RouteParamKindAst,
@@ -192,6 +203,7 @@ macro_rules! structs {
     )* };
 }
 structs! {
+    FetchAssertion { prefix, method, check }
     NameSpans { extents, names, sources, margin_values, expressions, collections, vnext }
     CollectionSyntax { declarations, writes, reads }
     CollectionDecl { name, shape, shape_span, key, key_kw_span, second_key, order, descending, order_served, order_span, span, origin_span, served, partition, key_span, field_paths }
@@ -199,7 +211,7 @@ structs! {
     CollectionFieldPath { field, field_span, pointer, pointer_span }
     ServedFrom { source, span, arguments }
     CollectionWrite { action, target, target_span, op, op_span, result }
-    File { names, routes, uses, fonts, sounds, shapes, enums, styles, decorations, decoration_scopes, atoms, atom_scopes, keyframes, timelines, color_profiles, theme, design, package_designs, library, library_packages, fns, sources, modules, tests, properties, launch, components, members, deferred }
+    File { names, routes, uses, fonts, sounds, shapes, enums, styles, decorations, decoration_scopes, atoms, atom_scopes, keyframes, timelines, color_profiles, theme, design, package_designs, library, library_packages, fns, sources, modules, view_events, tests, properties, launch, components, members, deferred }
     KeyframesDecl { name, frames, span }
     TimelineDecl { name, span }
     ColorProfileDecl { name, attrs, span }
@@ -215,6 +227,7 @@ structs! {
     FontDecl { name, faces, span }
     SoundDecl { source, span }
     FontFaceDecl { weight, italic, source, span }
+    DragLeg { dx, dy, over, hold, during }
     TestDecl { name, hosts, steps, span }
     PropertyDecl { span, kind, name, lines }
     PropertyLine { span, form }
@@ -293,8 +306,9 @@ macro_rules! record_variants {
 }
 record_variants! {
     Step {
-        Tap { target, form, modifiers, span }, TapRefusal { target, form, modifiers, span }, Drag { target, dx, dy, to, from, mouse, into, press, over, hold, during, span },
+        Tap { target, form, modifiers, span }, TapRefusal { target, form, modifiers, span }, Drag { target, dx, dy, to, from, mouse, into, press, over, hold, during, path, span },
         Size { width, height, span }, At { location, span }, Epoch { value, span }, TimeZone { zone, span },
+        Stored { name, value, span },
         Locale { tag, span }, Prefer { name, value, span }, Seed { seed, span }, Fresh { seed, span }, BeforeData { span },
         AnswerFetch { prefix, method, status, headers, body, span }, FailFetch { prefix, kind, times, span }, FailCall { source, kind, times, span }, PassFetch { prefix, span }, Request { method, path, body, persona, status, span }, Type { target, text, append, span }, TypeRefusal { target, text, append, span }, Key { target, key, phase, duration, span },
         Pick { target, paths, span }, Authorize { cancel, span }, Clipboard { target, edit, text, span },
@@ -302,11 +316,13 @@ record_variants! {
         Fold { degrees, span }, Rotate { orientation, span }, KeyboardHeight { points, span }, AwaitKeyboard { overlap, span },
         ExpectLayout { target, dimension, comparison, value, tolerance, span },
         ExpectDrag { target, kind, present, value, name, span },
+        ExpectName { target, value, span },
         ExpectText { target, value, span }, ExpectState { name, comparison, value, span },
         ExpectSound { src, present, at, gain, ends, playback_rate, pan, by, span },
         ExpectMediaSession { field, value, span }, ExpectMediaSessionAction { action, present, span },
         Midi { step, span }, ExpectWakelock { held, span },
-        Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectRequest { method, url, body, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
+        Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectFetch { assertion, span },
+        ExpectRequest { method, url, body, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
     }
 }
 impl VisitSpans for crate::FetchFailure {
@@ -578,6 +594,7 @@ impl Step {
             | Step::Drag { span, .. }
             | Step::Size { span, .. }
             | Step::At { span, .. }
+            | Step::Stored { span, .. }
             | Step::Epoch { span, .. }
             | Step::TimeZone { span, .. }
             | Step::Locale { span, .. }
@@ -613,6 +630,7 @@ impl Step {
             | Step::ExpectFocused { span, .. }
             | Step::ExpectDrag { span, .. }
             | Step::ExpectText { span, .. }
+            | Step::ExpectName { span, .. }
             | Step::ExpectState { span, .. }
             | Step::ExpectWakelock { span, .. }
             | Step::ExpectSound { span, .. }
@@ -621,6 +639,7 @@ impl Step {
             | Step::ExpectMediaSessionAction { span, .. }
             | Step::Perf { span, .. }
             | Step::ExpectPerf { span, .. }
+            | Step::ExpectFetch { span, .. }
             | Step::ExpectRequest { span, .. }
             | Step::ExpectNoRequests { span }
             | Step::ExpectNoFailures { span } => *span,

@@ -9,7 +9,6 @@
 pub mod build_why;
 pub mod help;
 pub mod parse;
-pub mod reference;
 pub mod render;
 pub mod schema;
 pub mod spec;
@@ -34,6 +33,57 @@ use exact_op::{Envelope, Outcome, Receipt};
 use serde_json::Value;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(unix)]
+pub const APP_BUILDER: exact_session::cli::AppBuilder = exact_session::cli::AppBuilder {
+    typescript: |app, declarations, expected| {
+        use exact_js_ts_build::{app_bytecode, BuildMode};
+        app_bytecode(
+            app,
+            declarations,
+            expected,
+            BuildMode::Development {
+                skip_typecheck: false,
+            },
+        )
+    },
+    rust: rust_answers,
+};
+
+#[cfg(unix)]
+fn rust_answers(
+    app: &Path,
+    plan: &exact_plan::Plan,
+) -> Result<Option<exact_session::cli::RustAnswers>, String> {
+    use exact_static_web::rust_snapshot;
+    let Some(package) = rust_snapshot::fixed_package(app).map_err(|e| e.detail)? else {
+        return Ok(None);
+    };
+    let baked = rust_snapshot::queries(app, &package, plan).map_err(|e| match e.id.as_str() {
+        "web.rust-bake-tool" => format!("{}. Build exact-web-bake beside exact.", e.detail),
+        "rust.snapshot" => format!(
+            "{}. Prepare rust/answers.json with exact-web-bake snapshot APP.",
+            e.detail
+        ),
+        _ => format!("Rust module {package}: {}", e.detail),
+    })?;
+    let sources: std::collections::BTreeSet<_> = exact_core_plan::app_source_names(plan).collect();
+    let mut answers = exact_session::cli::RustAnswers::new();
+    for row in &baked.resources {
+        let name = baked.str(row.source);
+        if !sources.contains(name) {
+            continue;
+        }
+        if row.initial.len == 0 || row.initial_args.len == 0 {
+            return Err(format!(
+                "Rust module {package} supplied no fixed answer for {name}"
+            ));
+        }
+        let key = (name.to_owned(), baked.bytes(row.initial_args).to_vec());
+        answers.insert(key, baked.bytes(row.initial).to_vec());
+    }
+    Ok(Some(answers))
+}
 
 pub fn grammar() -> parse::Grammar {
     parse::Grammar {

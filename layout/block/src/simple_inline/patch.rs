@@ -1,6 +1,6 @@
 //! Chunk-shared single-range incremental patch for plain horizontal block containers
 //! in cold-inline mode, with the 4-condition margin-strut early stop.
-use super::{child_solver_for, simple_child_ok, solve_simple_child};
+use super::{simple_child_ok, solve_simple_child};
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -56,7 +56,11 @@ fn try_patch_prev_block_inner(
     let calc = tree.calc_table();
     let metrics = Metrics::new(s, sp, calc).ok()?;
     let separate = tree.parent(node).is_none() || sp.new_formatting_context || crate::separate(s);
-    if !crate::resume::container(&metrics, s, sp, separate) {
+    // A patch can skip the entire prefix, but baseline collection reads
+    // it. A leading legend belongs to the border, outside that scan.
+    if !crate::resume::container(&metrics, s, sp, separate)
+        || !crate::resume::child_style_ok(tree.style(*kids.first()?))
+    {
         return None;
     }
     let inner_w = metrics.inner(0)?;
@@ -184,7 +188,7 @@ fn try_patch_prev_block_inner(
                 child_space.fixed[0] = Some((avail_w, Definite(true)));
             }
         }
-        let csolver = child_solver_for(cs);
+        let csolver = cs.display.child_solver();
         let (child_id, child_size, child_sc, child_end, child_bfc_off, child_run) =
             if let Some(cid) = cold.lookup_cached(
                 ctx.arena,
@@ -221,7 +225,6 @@ fn try_patch_prev_block_inner(
                     ch,
                     &cinfo,
                     &child_space,
-                    basis,
                     child_bfc,
                     child_prev,
                     ctx,

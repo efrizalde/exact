@@ -407,32 +407,7 @@ fn all_sites_plain_and_complete(file: &File, closed: &BTreeSet<String>) -> BTree
                             && by_name
                                 .get(name.as_str())
                                 .is_some_and(|target| !target.slot);
-                        // If a multi-yield `slot` wrapper (`children` used >= 2 times) has a
-                        // stateful non-closed child in its fill, expanding that fill inside the
-                        // wrapper would inline the stateful child into a single shared root
-                        // slot unless every stateful component in the fill is also closed.
-                        let fill_has_non_closed_stateful =
-                            by_name.get(name.as_str()).is_some_and(|target| {
-                                let yields = Node::walk(&target.view)
-                                    .filter(|n| matches!(n, Node::Children { .. }))
-                                    .count();
-                                yields >= 2
-                                    && Node::walk(children).any(|ch| match ch {
-                                        Node::Use { name: cn, .. } => {
-                                            !closed.contains(cn)
-                                                && by_name
-                                                    .get(cn.as_str())
-                                                    .is_some_and(|cc| !cc.states.is_empty())
-                                        }
-                                        _ => false,
-                                    })
-                            });
-                        if !plain
-                            || bad
-                            || missing_prop
-                            || unexpected_children
-                            || fill_has_non_closed_stateful
-                        {
+                        if !plain || bad || missing_prop || unexpected_children {
                             tainted.insert(name.clone());
                         }
                     }

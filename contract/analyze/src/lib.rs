@@ -411,7 +411,7 @@ fn check_node(n: &Node, scope: &Scope, view: &View<'_>, errors: &mut Vec<Analyze
             } => {
                 let control = contract_syntax::payload_control(tag, attrs);
                 for a in attrs {
-                    if is_handler(&a.name, &a.value) {
+                    if view.shapes.is_host_handler(tag, a) {
                         errors.extend(check_handler(&a.name, &a.value, scope, a.span, control, view).map_err(
                             |mut e| {
                                 // A hyphenated tag is a native module's (LLP 1024 D1): an

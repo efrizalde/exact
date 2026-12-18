@@ -1,5 +1,4 @@
-//! A package view's typed props and declared events (LLP 1133.021 §9 items
-//! 1 and 2).
+//! A package view's typed props and declared events (LLP 1172.008.003 D4).
 //!
 //! - **A record or list prop** (`markers: MapMarker[]`) reaches the
 //!   implementation as JSON text under the prop's name, in the one object of
@@ -10,10 +9,10 @@
 //!   a record, whose fields the runtimes hold by position.
 //! - **A declared event** (`{"event": "moveend", "args": ["MapCamera"]}`) is
 //!   heard with `moveend=moved`. The implementation sends it as a message
-//!   whose text is `{"exact:event": "moveend", "args": [...]}`; the handler
-//!   is a `message` handler whose one bound argument is the marker
-//!   `exact:event:moveend`, by which the runtimes choose it and decode the
-//!   arguments by the action's parameter types.
+//!   whose text is `{"exact:event": "moveend", "args": [...]}`. The bound
+//!   arguments of the `message` handler end with the marker
+//!   `exact:event:moveend`. The runtimes evaluate the preceding arguments
+//!   at the mount and decode the event into the remaining parameters.
 //!
 //! The driver reads each view's declaration from the app's packages and
 //! passes it in [`crate::LowerOptions::declared_views`]; a prop it declares
@@ -22,13 +21,13 @@
 use crate::cx::LowerCx;
 use crate::{err, LowerError, Lowerer};
 use contract_syntax::{Attr, Expr};
-use contract_types::Ty;
+use contract_types::native_view::{cases, check_handler, fits, Mismatch};
+use contract_types::{Scope, Ty};
 use exact_plan::{ActionsId, Code, EventKind};
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 
-/// What marks a declared event's handler: its bound argument's prefix.
-pub const EVENT_MARKER: &str = "exact:event:";
+pub use exact_plan::EVENT_MARKER;
 
 /// One package view's declaration, as the bake reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,9 +41,8 @@ pub struct DeclaredView {
     pub required: Vec<String>,
     /// Typed literal defaults for omitted props.
     pub defaults: serde_json::Map<String, Json>,
-    /// Each event beyond the nine every module view sends, with its
-    /// arguments' types.
-    pub events: BTreeMap<String, Vec<String>>,
+    /// Declared events and their argument types.
+    pub events: contract_syntax::ViewEvents,
 }
 
 pub(crate) fn declared(cx: &LowerCx, tag: &str) -> Option<DeclaredView> {
@@ -146,71 +144,6 @@ fn enum_prop(
     ))
 }
 
-/// Whether a value of type `ty` is what declaration `decl` names, as a
-/// prop's value given where the package declares the prop. A declaration
-/// the check does not read (`handle<track>`) admits anything.
-pub(crate) fn fits(decl: &str, ty: &Ty) -> bool {
-    agrees(decl, ty, Flow::Given)
-}
-
-/// Whether an action parameter of type `ty` can hold every value of
-/// declaration `decl`, as a declared event's argument it receives.
-pub(crate) fn receives(ty: &Ty, decl: &str) -> bool {
-    agrees(decl, ty, Flow::Received)
-}
-
-/// Which way a value crosses between Contract and a package's declaration.
-#[derive(Clone, Copy)]
-enum Flow {
-    /// A Contract value of the type, given where the declaration is.
-    Given,
-    /// A value of the declaration, received where the type is.
-    Received,
-}
-
-/// The cases `enum<a|b>` names.
-fn cases(decl: &str) -> Option<Vec<&str>> {
-    let cases = decl.strip_prefix("enum<")?.strip_suffix('>')?;
-    Some(cases.split('|').map(str::trim).collect())
-}
-
-fn agrees(decl: &str, ty: &Ty, flow: Flow) -> bool {
-    let decl = decl.trim();
-    if *ty == Ty::Unknown || decl.starts_with("handle<") {
-        return true;
-    }
-    if let Some(inner) = decl
-        .strip_prefix("option<")
-        .and_then(|d| d.strip_suffix('>'))
-    {
-        return match ty {
-            Ty::Option(t) => agrees(inner, t, flow),
-            t => agrees(inner, t, flow),
-        };
-    }
-    let list = (decl.strip_suffix("[]"))
-        .or_else(|| decl.strip_prefix("list<").and_then(|d| d.strip_suffix('>')));
-    if let Some(inner) = list {
-        return matches!(ty, Ty::List(t) | Ty::BoundedList(t, _) if agrees(inner, t, flow));
-    }
-    match (ty, flow) {
-        (Ty::String, _) => decl == "string",
-        // Every case the value can take is one the receiving side names.
-        (Ty::Enum(values), Flow::Given) => {
-            decl == "string"
-                || cases(decl)
-                    .is_some_and(|cases| values.iter().all(|v| cases.contains(&v.as_str())))
-        }
-        (Ty::Enum(values), Flow::Received) => {
-            cases(decl).is_some_and(|cases| cases.iter().all(|c| values.iter().any(|v| v == c)))
-        }
-        (Ty::Number, _) => decl == "number",
-        (Ty::Bool, _) => decl == "bool",
-        (Ty::Record(name), _) => decl == name,
-        _ => false,
-    }
-}
-
 impl Lowerer<'_> {
     /// `ty`'s schema (module doc); `None` for a type no JSON carries.
     pub(crate) fn prop_schema(&self, ty: &Ty, depth: u32) -> Option<Json> {
@@ -233,62 +166,61 @@ impl Lowerer<'_> {
         })
     }
 
-    /// `event=action` on a view that declares `event` with `args`: a
-    /// `message` handler marked as the event's (module doc), the action's
-    /// parameters a prefix of the event's arguments, each typed as one.
+    /// Check only the parameters left after binding the component's arguments.
     pub(crate) fn view_event(
         &mut self,
         tag: &str,
         args: &[String],
+        local: bool,
         a: &Attr,
-        handlers: &mut Vec<(EventKind, ActionsId, Vec<Code>)>,
-    ) -> Result<(), LowerError> {
+        scope: &Scope,
+        locals: u16,
+    ) -> Result<(EventKind, ActionsId, Vec<Code>), LowerError> {
         let event = a.name.as_str();
-        let Expr::Ident(name, _) = &a.value else {
-            return err(
-                "lower-handler",
-                format!("`{event}=` on `{tag}` names an action of the root: `{event}=moved`"),
-                a.span,
-            );
-        };
-        let Some(ai) = self.action_names.get(name.as_str()).copied() else {
-            return err(
-                "lower-unknown-action",
-                format!("`{name}` is not an action of the root"),
-                a.span,
-            );
-        };
-        let params = &self.types.components[0].actions[ai];
-        if params.len() > args.len() {
+        let (name, bound, ai, params) = self.handler_target(a)?;
+        let name = contract_syntax::inline::calls::shown(name);
+        let Some(params) = params.get(bound.len()..) else {
             return err(
                 "lower-handler-arity",
-                format!(
-                    "`{name}` takes {} parameters, and `{tag}`'s `{event}` carries {}: {}",
-                    params.len(),
-                    args.len(),
-                    args.join(", ")
-                ),
+                format!("`{event}=` binds more arguments than `{name}` takes"),
                 a.span,
             );
-        }
-        for (p, d) in params.iter().zip(args) {
-            if *p == Ty::Unknown || !receives(p, d) {
+        };
+        match check_handler(params, args, local) {
+            Ok(()) => {}
+            Err(Mismatch::Arity) => {
+                return err(
+                    "lower-handler-arity",
+                    format!(
+                        "`{name}` needs {} more arguments, but `{tag}` sends {} on `{event}` ({})",
+                        params.len(),
+                        args.len(),
+                        args.join(", ")
+                    ),
+                    a.span,
+                )
+            }
+            Err(Mismatch::Argument(p, d)) => {
                 return err(
                     "lower-handler-type",
                     format!("`{name}` takes `{p}` where `{tag}`'s `{event}` carries `{d}`"),
                     a.span,
-                );
+                )
             }
         }
-        let marker = (self.b).constant(&exact_plan::Value::str(&format!("{EVENT_MARKER}{event}")));
-        handlers.push((EventKind::Message, self.actions[ai], vec![marker]));
-        Ok(())
+        let mut codes = self.handler_args(bound, scope, locals)?;
+        codes.push(
+            self.b
+                .constant(&exact_plan::Value::str(&format!("{EVENT_MARKER}{event}"))),
+        );
+        Ok((EventKind::Message, self.actions[ai], codes))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fits, names_case, receives};
+    use super::{fits, names_case};
+    use contract_types::native_view::receives;
     use contract_types::Ty;
 
     #[test]

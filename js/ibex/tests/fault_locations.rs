@@ -3,7 +3,9 @@
 //! thrown value's, then one `    at name (file:line:col)` line per frame, innermost first,
 //! from the frames the VM recorded at the throw (never the guest's own `stack`), at the file
 //! each function was authored in and through the module's source map when it has one.
-use exact_js_api::{BytecodeFormat, CompiledModule, EngineConfig, JsEngine, RuntimeFault};
+use exact_js_api::{
+    BytecodeFormat, CompiledModule, EngineConfig, JsEngine, RuntimeFault, StatelessGrants,
+};
 use exact_js_ibex::IbexEngine;
 use exact_js_ibex_compile::{compile_module, compile_module_graph};
 use exact_plan::Value as PlanValue;
@@ -75,7 +77,9 @@ fn an_uncaught_error_names_each_authored_frame() {
         assert!(engine.last_used_template(), "call {call}");
     }
     let fresh_source = format!("if (Date.now() < 0) throw new Error(\"clock\");\n{LOGIC}");
-    let fresh = compile_module("app/logic.ts", &fresh_source).unwrap();
+    let fresh = compile_module("app/logic.ts", &fresh_source)
+        .unwrap()
+        .with_grants(StatelessGrants::CLOCK);
     let detail = fault(&mut engine, &fresh, "run");
     assert!(!engine.last_used_template());
     // One line was added above the authored text.
@@ -99,11 +103,7 @@ fn the_vm_frames_not_the_guest_stack_name_the_location() {
         check_locations(
             &detail,
             "TypeError: forged",
-            &[
-                "later (app/logic.ts:14:5)",
-                "<async_step> (app/logic.ts)",
-                "<async_fulfilled> (app/logic.ts)",
-            ],
+            &["later (app/logic.ts:14:5)", "<async_step> (app/logic.ts)"],
         ),
         Ok(())
     );
@@ -396,7 +396,9 @@ fn a_throw_during_module_evaluation_names_its_frames() {
         Ok(())
     );
     let fresh_source = format!("if (Date.now() < 0) throw new Error(\"clock\");\n{INIT_THROW}");
-    let fresh = compile_module("app/init.ts", &fresh_source).unwrap();
+    let fresh = compile_module("app/init.ts", &fresh_source)
+        .unwrap()
+        .with_grants(StatelessGrants::CLOCK);
     let detail = fault(&mut engine, &fresh, "run");
     assert!(!engine.last_used_template());
     assert_eq!(

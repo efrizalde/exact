@@ -666,7 +666,7 @@ component NotFound
         extract_between(&split_js, "const {routeRows,", "function routeFocus()");
     let split_proj_fn = extract_between(
         &split_js,
-        "const routeSplitNodes=",
+        "const routeSplitMedia=",
         "routeFoldMedia.addEventListener(",
     );
 
@@ -948,7 +948,6 @@ function makeRichEnv(extra = {}) {
       querySelector: () => null,
     };
     evalSession(cfg.splitCodecAndSession, ctx);
-    vm.runInContext('const routeSplits={folders:[240,600],notes:[300,960]}; const routeFoldMedia={matches:false,addEventListener(){}}; const routeSplitMedia={matches:false,addEventListener(){}}; const routeSplitAuthored=false;', ctx);
     vm.runInContext(code, ctx);
     ctx.__nodes = stackVisits.map(v => makeNode(v[0], host));
     ctx.__stack = stackVisits;

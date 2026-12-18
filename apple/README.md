@@ -30,13 +30,13 @@ from it. In an app with a timer, the session clock is the device's monotonic clo
 leeway is the timers' declared tolerance or a tenth of the wait. The development host keeps
 a seek clock that only `clock` moves, and carries the wake unarmed.
 
-An acknowledgment runs in a before-waiting observer, after layout, once no
-layer under a navigation bar differs from its presentation (`barsMoving()`):
-UIKit's bar chrome can still move after a pop's `didShow`, and the answer is
-the settled window. `barsMoving()` skips entire refresh-control subtrees (when
-pull-to-refresh is linked) and live session-owned views hosted in the bar, even
-during finite fades; for other layers, standing infinite animations suppress
-only that layer's comparison while descendants are still checked.
+A before-waiting observer acknowledges each revision after layout. During a
+noninteractive push the destination can show new data and run field commands
+while its bar moves. Back waits for the outgoing bar items to disappear,
+which can happen after UIKit calls `didShow`. Other visible bars must also
+settle. `barsMoving()` skips refresh controls and live session views hosted
+in the bar, even during finite fades. For other layers, an animation that
+repeats forever exempts only that layer. The observer still checks its children.
 The next revision is taken only after that acknowledgement. Entries supply the
 navigation controllers in visit order. Covered controllers remain alive and
 have input/accessibility disabled. The bar's completed pop posts Back from
@@ -92,81 +92,15 @@ this field alone on an unconditional resource.
 
 ## Core Haptics patterns on iOS
 
-Bind a cue to an [Apple Haptic and Audio Pattern (AHAP)](https://developer.apple.com/documentation/corehaptics/representing-haptic-patterns-in-ahap-files)
-to control its timing, intensity, sharpness and audio. For example, copy
-[harvest.ahap](../apps/plant-life/haptics/harvest.ahap) to `haptics/harvest.ahap` beside your
-`app.contract` and add this binding to `app.json`.
-
-```json
-{
-  "app": { "name": "Harvest", "id": "org.exact.harvest" },
-  "apple": {
-    "haptics": { "success": "haptics/harvest.ahap" }
-  }
-}
-```
-
-Call the cue in a Contract action. The two pulses play once the action commits, even if
-the action leaves the screen unchanged.
-
-```contract
-component App:
-  action play:
-    haptic("success")
-  view:
-    button "Play harvest" press=play
-```
-
-The keys are `selection`, `impact-light`, `impact-medium`, `impact-heavy`, `impact-soft`,
-`impact-rigid`, `success`, `warning` and `error`. The alias `impact` means `impact-medium`.
-Bind either spelling once. The same bindings apply to gesture and game cues. See the
-[rigid snap](../apps/apple-gestures/haptics/snap.ahap) and Plant Life’s
-[continuous pulse with an intensity curve](../apps/plant-life/haptics/plant.ahap).
-A bound pattern supplies its own intensity and sharpness. If UIKit plays the impact
-instead, it uses the game’s intensity.
-
-Use AHAP version 1. Events may overlap. Each `HapticContinuous` event lasts more than zero
-and at most 30 seconds. Combine it with `HapticTransient`, `AudioContinuous` or `AudioCustom`
-events. Set envelopes in `EventParameters`, schedule changes with `Parameter` and interpolate
-between time-ordered points with `ParameterCurve`. Curve times are relative to the curve start.
-Core Haptics applies device defaults and clamps values at playback.
-
-Keep patterns and custom audio under `haptics/` without symlinks. An `AudioCustom` event’s
-`EventWaveformPath` starts at the bundle root, for example `haptics/audio/chime.caf`.
-Only the bound files and their referenced waveforms enter the app. Run `exact check ios`
-from the app directory to check the bindings, pattern structure and paths. Test decoding,
-timing and feel on a supported iPhone.
-
-Bindings require a per-app native build whose embedded plan has a haptic action, gesture
-or game world. A compatible delivered plan can reuse those bindings. If the embedded app
-has no cue source, omit the bindings. An update that adds a haptic action uses UIKit
-when the installed host accepts the plan. A statically linked Core build may need a new
-binary if the action uses code the embedded plan did not link.
-
-From the repository root, build Plant Life with
-`cargo run -p exact-apple-tool -- build device core --app plant-life`. Use `simulator` in
-place of `device` to inspect the bundle on a Mac. Simulator has no haptic hardware.
-The shared Simulator host supports haptic actions. Gestures and drag to reorder require
-a standalone build such as `cargo run -p exact-apple-tool -- build simulator core --app apple-gestures`.
-Unbound cues, unsupported hardware and playback failures use the corresponding UIKit
-feedback generator, which can be silent. The host stops patterns when the scene deactivates.
-Apple’s [file playback guide](https://developer.apple.com/documentation/corehaptics/playing-a-custom-haptic-pattern-from-a-file)
-includes more examples.
+An iOS app can bind haptic cues to custom AHAP files under `apple.haptics` in
+`app.json`. See
+[Core Haptics patterns on iOS](../docs/site/pages/ios-haptics.md)
+(`/docs/learn/ios-haptics`).
 
 ## Two-finger game input
 
-To steer with one thumb and jump with the other in the same UIKit view, list the world
-surface in `app.json`. For a surface named `arena`, set
-`"apple": { "twoFingerWorlds": ["arena"] }`. Each entry must also appear in `worlds`.
-
-In the game tick, iterate over `input.player(player).contacts()` to read
-`(ContactSlot, &Pointer)` pairs. Choose a control by position on `Down` and keep that
-assignment until the same slot reports `Up` or `Cancel`. Focus loss cancels each held
-slot. Other surfaces keep their primary pointer, available through `pointers()`.
-
-The publisher includes the contact codec in the selected world archive. To read
-these fixed-tick recordings in a hostless build, pass
-`RUSTFLAGS=--cfg=exact_game_two_contacts` to Cargo.
+A world surface can read two independent contacts in one UIKit view. See
+[Two-finger input on iOS](../game/guide/TWO-FINGER.md).
 
 ## Build and checks
 

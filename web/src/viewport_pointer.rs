@@ -390,7 +390,7 @@ fn literal(plan: &mut exact_plan::Plan, value: &Value) -> Code {
         }
     };
     asm.op(Op::Return, &[]);
-    let code = plan.code.to_mut();
+    let code = plan.code_mut();
     let offset = code.len() as u32;
     code.extend(asm.finish());
     Code {

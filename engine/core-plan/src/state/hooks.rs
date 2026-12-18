@@ -5,6 +5,7 @@
 use super::*;
 use alloc::rc::Rc;
 use core::cell::RefCell;
+use exact_core_eval::ResourcePart;
 
 /// Only boxes whose visible bounds differ from layout need a second entry.
 #[derive(Default)]
@@ -18,6 +19,15 @@ pub(super) struct ActionFrames {
 pub trait RootSettings: Send + Sync {
     fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value>;
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value);
+}
+
+impl State {
+    fn resource_flag(&self, index: usize, part: ResourcePart) -> bool {
+        self.data
+            .as_ref()
+            .and_then(|data| self.graph.slots.get(data.cell(index, part)))
+            .is_some_and(|slot| slot.value == Value::Bool(true))
+    }
 }
 
 impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
@@ -151,11 +161,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
     }
 
-    /// Append a line to the session's journal buffer.
-    pub fn push_log(&mut self, line: String) {
-        self.journal.push(line);
-    }
-
     /// All journal lines recorded so far on this session.
     pub fn journal_lines(&self) -> &[String] {
         &self.journal
@@ -166,6 +171,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.occurrence(target)
             .map(|(id, _)| exact_plan::NodesId(*id))
             .or_else(|| self.mounted.node(target))
+    }
+
+    /// Measurement candidates installed by the last committed presentation turn.
+    pub fn text_reservation(&self, id: SlotId) -> Option<&str> {
+        self.state.as_ref()?.live_times.as_ref()?.reservation(id)
     }
 
     /// Armed timers and their next firing timestamp in milliseconds.
@@ -209,63 +219,37 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.derive(exact_plan::DerivesId(index as u32))
     }
 
-    /// Read the canonical asked arguments held for root resource `name`, if any.
-    pub fn resource_asked_by_name(&self, name: &str) -> Option<&[Value]> {
+    fn resource_index(&self, name: &str) -> Option<usize> {
         if !DATA {
             return None;
         }
-        let state = self.state.as_ref()?;
-        let data = state.data.as_ref()?;
-        let (index, _) = self
-            .plan
+        self.plan
             .resources
             .iter()
-            .enumerate()
-            .find(|(_, row)| self.plan.str(row.name) == name)?;
-        data.resource_asked(index)
+            .position(|row| self.plan.str(row.name) == name)
+    }
+
+    /// Read the canonical asked arguments held for root resource `name`, if any.
+    pub fn resource_asked_by_name(&self, name: &str) -> Option<&[Value]> {
+        let index = self.resource_index(name)?;
+        self.state.as_ref()?.data.as_ref()?.resource_asked(index)
     }
 
     /// Read a scalar resource's settled value by its declared Contract name.
     pub fn resource_by_name(&self, name: &str) -> Option<&Value> {
-        if !DATA {
-            return None;
-        }
-        let index = self
-            .plan
-            .resources
-            .iter()
-            .position(|r| self.plan.str(r.name) == name)?;
-        self.resource_value(index)
+        self.resource_value(self.resource_index(name)?)
     }
 
     /// Read a scalar resource's settled value (excluding failed or never-loaded resources).
     pub fn resource_settled_value(&self, name: &str) -> Option<&Value> {
-        if !DATA {
-            return None;
-        }
+        let index = self.resource_index(name)?;
         let state = self.state.as_ref()?;
         let data = state.data.as_ref()?;
-        let (index, _) = self
-            .plan
-            .resources
-            .iter()
-            .enumerate()
-            .find(|(_, row)| self.plan.str(row.name) == name)?;
-        let failed = state
-            .graph
-            .slots
-            .get(data.cell(index, exact_core_eval::ResourcePart::Failed))
-            .is_some_and(|s| s.value == Value::Bool(true));
-        if failed {
+        if state.resource_flag(index, ResourcePart::Failed) {
             return None;
         }
-        let pending = state
-            .graph
-            .slots
-            .get(data.cell(index, exact_core_eval::ResourcePart::Pending))
-            .is_some_and(|s| s.value == Value::Bool(true));
         let value = self.resource_value(index)?;
-        if pending && value == data.stand_in(index) {
+        if state.resource_flag(index, ResourcePart::Pending) && value == data.stand_in(index) {
             return None;
         }
         Some(value)
@@ -294,39 +278,37 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &self,
         name: &str,
     ) -> Option<(bool, bool, bool, Value, Option<String>)> {
-        if !DATA {
-            return None;
-        }
+        let i = self.resource_index(name)?;
+        let (pending, _, current, value, failure) = self.resource_snapshot_at(i)?;
+        let value = value.or_else(|| self.resource_value(i).cloned())?;
+        Some((pending, failure.is_some(), current, value, failure))
+    }
+
+    /// The projection reads (pending, placeholder, current, value, failure).
+    /// A released value stays in the plan until the projection reads it.
+    pub fn resource_snapshot_at(
+        &self,
+        i: usize,
+    ) -> Option<(bool, bool, bool, Option<Value>, Option<String>)> {
+        use exact_core_eval::ResourcePart::{Current, Failed, Pending};
         let state = self.state.as_ref()?;
         let data = state.data.as_ref()?;
-        let (index, _) = self
-            .plan
-            .resources
-            .iter()
-            .enumerate()
-            .find(|(_, row)| self.plan.str(row.name) == name)?;
-        let pending = state
-            .graph
-            .slots
-            .get(data.cell(index, exact_core_eval::ResourcePart::Pending))
-            .is_some_and(|s| s.value == Value::Bool(true));
-        let current = state
-            .graph
-            .slots
-            .get(data.cell(index, exact_core_eval::ResourcePart::Current))
-            .is_some_and(|s| s.value == Value::Bool(true));
-        let value = self.resource_value(index)?.clone();
-        let failure_message = match self.failed_resource(index) {
+        self.plan.resources.get(i)?;
+        let flag = |part| state.resource_flag(i, part);
+        let failure = match self.failed_resource(i) {
             Some((FailureTarget::Head(_), message)) => Some(message.to_owned()),
             _ => None,
         };
-        Some((
-            pending,
-            failure_message.is_some(),
-            current,
-            value,
-            failure_message,
-        ))
+        let pending = flag(Pending);
+        let released = state.released_baked(i).is_some_and(|b| !b.kept.get());
+        let value = if released && !pending {
+            None
+        } else {
+            self.resource_value(i).cloned()
+        };
+        let placeholder = failure.is_none()
+            && (flag(Failed) || (pending && value.as_ref() == Some(data.stand_in(i))));
+        Some((pending, placeholder, flag(Current), value, failure))
     }
 
     /// Return `(pending, failure_value)` for mutation `name` from the committed state graph.
@@ -335,22 +317,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             return None;
         }
         let state = self.state.as_ref()?;
-        let (index, _) = self
+        let i = self
             .plan
             .mutations
             .iter()
-            .enumerate()
-            .find(|(_, row)| self.plan.str(row.name) == name)?;
-        let pending = state
-            .graph
-            .slots
-            .get(data::mutation_cell(state.mutation_start, index, false))
-            .is_some_and(|s| s.value == Value::Bool(true));
-        let failure = state
-            .graph
-            .slots
-            .get(data::mutation_cell(state.mutation_start, index, true))
-            .map_or(Value::NONE, |s| s.value.clone());
+            .position(|r| self.plan.str(r.name) == name)?;
+        let value = |failure| {
+            state
+                .graph
+                .slots
+                .get(data::mutation_cell(state.mutation_start, i, failure))
+                .map(|s| &s.value)
+        };
+        let pending = value(false) == Some(&Value::Bool(true));
+        let failure = value(true).cloned().unwrap_or(Value::NONE);
         Some((pending, failure))
     }
 
@@ -381,13 +361,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let state = self.state.as_ref()?;
         let data = state.data.as_ref()?;
-        let failed = |part| {
-            state
-                .graph
-                .slots
-                .get(data.cell(index, part))
-                .is_some_and(|slot| slot.value == Value::Bool(true))
-        };
         let message = |cell: usize| {
             let Value::Option(Some(inner)) = &state.graph.slots.get(cell)?.value else {
                 return None;
@@ -397,7 +370,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             };
             fields.get(1)?.as_str()
         };
-        if failed(Failed) {
+        if state.resource_flag(index, Failed) {
             let detail = state
                 .failure_cell(index)
                 .and_then(message)
@@ -410,7 +383,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .plan
                 .pagination(exact_plan::ResourcesId(index as u32))
                 .is_some()
-            && failed(FailedMore)
+            && state.resource_flag(index, FailedMore)
         {
             let detail = message(data.cell(index, FailureMore)).unwrap_or("failed");
             return Some((FailureTarget::Tail(index), detail));
@@ -471,7 +444,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 let arg = p.surface_arg(arg_id);
                                 names.push(p.str(arg.name).to_owned());
                                 let evaluated = if let Some(state) = self.state.as_ref() {
-                                    exact_core_eval::lower(p.code(arg.expr)).ok().and_then(
+                                    exact_core_eval::lower(&p.code_at(arg.expr)).ok().and_then(
                                         |steps| {
                                             let mut image = Image::<DATA>::new(state, &changes);
                                             if let Some(ctx) = ctx {
@@ -481,14 +454,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                         },
                                     )
                                 } else {
-                                    crate::code::Scan::default()
-                                        .literal(p.code(arg.expr))
-                                        .ok()
-                                        .map(|lit| match lit {
+                                    crate::code::Scan::scalar(&p.code_at(arg.expr)).map(|lit| {
+                                        match lit {
                                             crate::code::Value::Bool(b) => Value::Bool(b),
                                             crate::code::Value::Number(n) => Value::Number(n),
                                             crate::code::Value::Str(s) => Value::str(p.str(s)),
-                                        })
+                                        }
+                                    })
                                 };
                                 match evaluated {
                                     Some(val) => values.push(val),
@@ -558,10 +530,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let stateful = self.state.as_ref().is_some();
         let next_styles = (SELECT & crate::MOUNTED_STYLE != 0)
             .then(|| crate::baked::mount_operands(&plan, links, stateful));
-        let next_paint = next_styles
-            .as_ref()
-            .and_then(|s| s.as_ref())
-            .and_then(|s| s.paint());
+        let styles = next_styles.as_ref().and_then(Option::as_deref);
+        let next_paint = styles.and_then(|s| s.paint());
         // Stateless boots do not keep a Sites table. Their static slot numbers
         // follow the same order as the declaration lookup used by paint.
         let paint_link = next_paint.and_then(|p| p.link_body.map(|link| (p, link)));
@@ -600,7 +570,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         let p = &*plan;
-        let lower = links.body;
+        let lower = links.body.lower;
         let run = links.run;
         let changes = BTreeMap::new();
         let mut updates: Vec<(
@@ -608,7 +578,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             exact_core::style_ir::StylePropId,
             Option<exact_core::style_ir::StyleOperand>,
         )> = Vec::new();
-        let mut dynamic: Vec<(SlotId, Field, Option<Value>)> = Vec::new();
+        let mut dynamic = Vec::new();
         let mut labels = Vec::new();
         for (slot, node_id, ctx) in &mounted_slots {
             let node = p.node(*node_id);
@@ -630,7 +600,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 else {
                     continue;
                 };
-                if let Ok(lit) = crate::code::Scan::default().literal(p.code(b.expr)) {
+                if let Ok(lit) = crate::code::Scan::default().literal(&p.code_at(b.expr)) {
                     if let Some(translated) = translate::binding::<SELECT>(p, &b, rule, lit, links)
                     {
                         match translated {
@@ -658,7 +628,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else if let (Some(field), Some(eval), Some(state)) =
                     (rule.field(b.written), run, self.state.as_ref())
                 {
-                    let body = lower(p.code(b.expr))?;
+                    let body = lower(&p.code_at(b.expr))?;
                     let mut image = Image::<DATA>::new(state, &changes);
                     if let Some(ctx) = ctx {
                         image.context = ctx.clone();
@@ -667,21 +637,26 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         Err(e) if e.refused() && field.unsets_on_refusal() => None,
                         v => Some(v.map_err(|e| format!("binding {}: {e:?}", b_id.0))?),
                     };
-                    let value = match links.theme {
-                        Some(t) => value.map(|v| (t.themed)(p, field, v)),
-                        None => value,
+                    let forms = if SELECT & crate::BOUND_STYLE != 0
+                        && self.core.declaration(*slot).is_none()
+                    {
+                        let paint = matches!(field, Field::HostStyle(_));
+                        links.styles.and_then(|u| u.prepare(p, &b, paint))
+                    } else {
+                        None
                     };
-                    dynamic.push((*slot, field, value));
+                    let value = match links.theme {
+                        Some(t) if forms.is_none() => value.map(|v| (t.themed)(p, field, v)),
+                        _ => value,
+                    };
+                    dynamic.push((*slot, field, value, forms));
                 }
             }
         }
-        let baked = next_styles
-            .as_ref()
-            .and_then(|s| s.as_ref())
-            .or(self.styles.as_ref())
-            .and_then(|s| s.values());
+        let baked = styles.and_then(|s| s.values());
         let columns = links.selected_columns::<SELECT>();
         let mounted = &mut self.mounted;
+        let mut journal = Vec::new();
         self.core
             .turn(|turn| {
                 turn.with_baked_styles(baked, |turn| {
@@ -699,22 +674,35 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     for (slot, prop, val) in updates {
                         turn.set_style_value(slot, prop, val)?;
                     }
-                    for (slot, field, val) in dynamic {
-                        crate::field::publish::<SELECT>(
-                            p,
-                            columns,
-                            field,
-                            turn,
-                            &mut mounted.names,
-                            slot,
-                            val.as_ref(),
-                            None,
-                        )?;
+                    for (slot, field, val, forms) in dynamic {
+                        match forms {
+                            Some(forms) => forms.publish(
+                                p,
+                                next_paint,
+                                turn,
+                                slot,
+                                field,
+                                val.as_ref().ok_or(CoreFault::TypeMismatch)?,
+                                &mut journal,
+                                slot.slot + 1,
+                            )?,
+                            None => crate::field::publish::<SELECT>(
+                                p,
+                                columns,
+                                field,
+                                turn,
+                                &mut mounted.names,
+                                slot,
+                                val.as_ref(),
+                                None,
+                            )?,
+                        }
                     }
                     Ok(())
                 })
             })
             .map_err(|verdict| format!("replace_design_plan refused: {verdict:?}"))?;
+        self.journal.append(&mut journal);
         if let Some((paint, link)) = paint_link {
             link(paint, &mut self.core, &order);
         } else if next_styles.is_some() {
@@ -833,7 +821,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let Some(row) = self.core.repeated_row(slot) else {
             return Vec::new();
         };
-        let Some(exact_core::keyed::Scalar::Utf8(address)) = row.fields().first() else {
+        let Some(exact_core::keyed::Scalar::Utf8(address)) = row.key(0) else {
             return Vec::new();
         };
         let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
@@ -954,8 +942,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             if !options.omit_cached_resources_seed
                                 && p.pagination(exact_plan::ResourcesId(i as u32)).is_none()
                             {
-                                let v_cell = data.cell(i, exact_core_eval::ResourcePart::Value);
-                                let bytes = state.graph.slots[v_cell].value.to_bytes();
+                                let bytes = state.resource_cell(i).to_bytes();
                                 out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
                                 out.extend_from_slice(&bytes);
                             }
@@ -1124,7 +1111,8 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
             if let Some(offset) = derive.checked_sub(def.props.start) {
                 if offset < def.props.len {
                     if let Some(arg_id) = u.args.iter().nth(offset as usize) {
-                        let Ok(steps) = exact_core_eval::lower(plan.code(plan.arg(arg_id).expr))
+                        let Ok(steps) =
+                            exact_core_eval::lower(&plan.code_at(plan.arg(arg_id).expr))
                         else {
                             break;
                         };
@@ -1168,7 +1156,7 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
             return Err(Trap::IterationLimit { pc });
         };
         self.remaining = next;
-        let Ok(steps) = exact_core_eval::lower(self.plan.code(row.body)) else {
+        let Ok(steps) = exact_core_eval::lower(&self.plan.code_at(row.body)) else {
             return self.inner.derive(index, pc);
         };
         self.depth += 1;
@@ -1235,7 +1223,7 @@ fn eval_reads_failure<const DATA: bool>(
     code: exact_plan::Code,
     target: FailureTarget,
 ) -> Result<bool, String> {
-    let Ok(steps) = exact_core_eval::lower(plan.code(code)) else {
+    let Ok(steps) = exact_core_eval::lower(&plan.code_at(code)) else {
         return Ok(false);
     };
     let mut image = Image::<DATA>::new(state, changes);

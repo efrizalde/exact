@@ -248,7 +248,7 @@ fn corpus_in_tree_schema_library_tracks_origin_and_rewrites_lazy_trap() {
 }
 
 #[test]
-fn corpus_intl_usage_sets_manifest_flag() {
+fn corpus_intl_usage_sets_manifest_flag_and_refuses_native_bytecode() {
     let Some(tools) = resolve_tools_or_skip("corpus_intl_usage") else {
         return;
     };
@@ -268,6 +268,13 @@ fn corpus_intl_usage_sets_manifest_flag() {
     )
     .expect("intl-usage must build");
     assert!(built.manifest.uses_intl);
+    let err = exact_js_ts_build::compile_to_ibc(&built).unwrap_err();
+    assert_eq!(err.code(), "contract-ts-admission");
+    let loc = err.location.unwrap();
+    assert_eq!(loc.file, Path::new("app.ts"));
+    assert_eq!(loc.line, 2);
+    assert!(err.message.contains("Intl.NumberFormat"));
+    assert!(err.message.contains("formatNumber"));
 }
 
 #[test]
@@ -916,4 +923,96 @@ fn corpus_numeric_indices_in_dependency_and_app_compile_to_ibex() {
         let built = build(&tools, &req).unwrap();
         exact_js_ts_build::compile_to_ibc(&built).unwrap();
     });
+}
+
+/// A `typescript.sources` mount whose target is missing still names where the target will
+/// appear, and `app.json` is watched, so creating or retargeting the mount rebuilds.
+#[test]
+fn watch_follows_a_missing_and_retargeted_source_mount() {
+    use exact_js_ts_build::{build_with_hoisted_packages, watch_hoisted_inputs};
+    use std::fs;
+    let Some(_) = resolve_tools_or_skip("source_mount_watch") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().canonicalize().unwrap();
+    let app = workspace.join("app");
+    let shared = workspace.join("shared");
+    let other = workspace.join("other");
+    fs::create_dir_all(&app).unwrap();
+    let mount = |target: &str| {
+        let json = format!(
+            r#"{{"app":{{"id":"example.count","name":"Count"}},"typescript":{{"sources":{{"core":"{target}"}}}}}}"#
+        );
+        fs::write(app.join("app.json"), json).unwrap();
+    };
+    let value = |dir: &Path, word: &str| {
+        fs::create_dir_all(dir).unwrap();
+        let text = format!("export const word = \"{word}\";\n");
+        fs::write(dir.join("value.ts"), text).unwrap();
+    };
+    mount("../shared");
+    with_source(
+        &app,
+        r#"
+import { word } from "./core/value";
+export function countLetters(text: string) { return text.length + word.length }
+"#,
+        |req| {
+            assert!(build_with_hoisted_packages(&req).is_err());
+            let inputs = watch_hoisted_inputs(&app, "app.ts");
+            assert!(inputs.contains(&app.join("app.json")));
+            assert!(inputs.contains(&shared.join("value.ts")));
+
+            value(&shared, "shared-word");
+            let bundle = build_with_hoisted_packages(&req).unwrap();
+            assert!(bundle.bundle_mjs.contains("shared-word"));
+
+            value(&other, "other-word");
+            mount("../other");
+            let inputs = watch_hoisted_inputs(&app, "app.ts");
+            assert!(inputs.contains(&other.join("value.ts")));
+            assert!(!inputs.contains(&shared.join("value.ts")));
+            let bundle = build_with_hoisted_packages(&req).unwrap();
+            assert!(bundle.bundle_mjs.contains("other-word"));
+        },
+    );
+}
+
+#[test]
+fn mounted_source_errors_name_the_authored_file() {
+    let Some(tools) = resolve_tools_or_skip("mounted_source_errors") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().canonicalize().unwrap();
+    let app = workspace.join("app");
+    let shared = workspace.join("shared");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"typescript":{"sources":{"core":"../shared"}}}"#,
+    )
+    .unwrap();
+    let file = shared.join("value.ts");
+    with_source(
+        &app,
+        concat!(
+            "import { value } from './core/value';\n",
+            "export function countLetters(text: string) { return text.length + value; }\n",
+        ),
+        |req| {
+            for (value, code) in [
+                ("'bad'", "contract-ts-typecheck"),
+                ("window.innerWidth", "contract-ts-admission"),
+            ] {
+                std::fs::write(&file, format!("export const value: number = {value};")).unwrap();
+                let err = build(&tools, &req).unwrap_err();
+                assert_eq!(err.code(), code);
+                assert_eq!(err.location.unwrap().file, file);
+                assert!(err.message.contains(file.to_str().unwrap()));
+            }
+        },
+    );
 }

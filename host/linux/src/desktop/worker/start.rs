@@ -39,8 +39,9 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
     #[cfg(feature = "commands")]
     let mut early = Vec::new();
-    // Resolve fonts on this worker while GTK opens the window.
+    // Resolve fonts and fixed image reductions while GTK opens the window.
     let measure = font.prepare(&plan);
+    let images = raster::Opening::prepare(images, &plan, channels.scale);
     let (w, h) = loop {
         match channels.events.recv() {
             Ok(Action::Size(w, h)) => break (w, h),
@@ -117,6 +118,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     {
         host.activities = activities;
     }
+    host.take_native_aim();
     // GTK may have replaced its requested size while the session opened.
     // Stop at the first other input and never wait for another allocation.
     let mut size = host.size();
@@ -152,7 +154,6 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     }
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
     host.lend_clock(Box::new(clock))?;
-    host.take_native_aim();
     let notify = channels.input.clone();
     host.wake_with(Box::new(move || {
         let _ = notify.send(Action::Wake);

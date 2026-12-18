@@ -245,6 +245,51 @@ fn seeded_opaque_text_agrees_with_individual_clipped_dots() {
 }
 
 #[test]
+fn seeded_corner_cuts_match_pixel_centres() {
+    use exact_linux::frame::{Clip, Rect};
+
+    for (rx, ry) in [
+        (1, 1),
+        (17, 17),
+        (35, 12),
+        (12, 35),
+        (128, 128),
+        (129, 129),
+        (129, 13),
+        (13, 129),
+        (13, 65536),
+        (65536, 65536),
+        (65536, 48000),
+    ] {
+        let rect = Rect {
+            x: -rx,
+            y: 0,
+            w: 2 * rx,
+            h: 2 * ry,
+        };
+        let clip = Clip {
+            rect,
+            round: Some((rect, [(rx, ry); 4])),
+        };
+        let mut above = clip;
+        above.rect.y = -1;
+        assert_eq!(above.columns(-1, -rx, rx), (0, 0));
+        for y in 0..2 * ry {
+            let (left, right) = clip.columns(y, -rx, rx);
+            let inside = |x: i32| {
+                let dx = i128::from(2 * x + 1) * i128::from(ry);
+                let dy = i128::from(2 * (y - ry) + 1) * i128::from(rx);
+                dx * dx + dy * dy <= (2 * i128::from(rx) * i128::from(ry)).pow(2)
+            };
+            assert!((0..=rx).contains(&right));
+            assert_eq!(left, -right);
+            assert!(!inside(right));
+            assert!(right == 0 || inside(right - 1));
+        }
+    }
+}
+
+#[test]
 fn seeded_fill_and_inversion_cover_the_same_centres() {
     use exact_linux::frame::{Clip, Rect, SQUARE};
 

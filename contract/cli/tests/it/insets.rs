@@ -101,8 +101,7 @@ fn resizes_content_reaches_the_kernel_and_a_bottom_bar_follows_the_viewport() {
     assert_eq!(k.node(root).unwrap().frame.height, 539.0);
 }
 
-/// `blur()` is an ordinary command: the dismiss button's press reaches the
-/// host by name with no argument, and focuses nothing else on the way.
+/// The host receives a single blur on dismissal, with no intervening focus.
 #[test]
 fn dismiss_reaches_the_host_as_a_blur_command() {
     let plan = contract::compile(&corpus("keyboard-bar.contract")).unwrap();
@@ -119,12 +118,11 @@ fn dismiss_reaches_the_host_as_a_blur_command() {
     let dismiss = r.kernel().node_by_key(dismiss).unwrap().id;
     r.dispatch(dismiss, crate::exact_runner::Event::Press)
         .unwrap();
-    let commands: Vec<(String, usize)> = r
-        .take_commands()
-        .into_iter()
-        .map(|c| (c.name, c.args.len()))
-        .collect();
-    assert_eq!(commands, [("blur".to_string(), 0)]);
+    assert_eq!(
+        r.engine.take_host_commands(),
+        [exact_core_engine::HostCommand::Blur]
+    );
+    assert!(r.take_commands().is_empty());
 }
 
 /// LLP 1001 §2 (2026-10-07): `min()`, `max()` and `clamp()` in a length

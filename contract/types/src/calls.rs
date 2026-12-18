@@ -7,8 +7,8 @@ use super::{
     shadows, strings, ComponentTypes, Ref, Scope, Shapes, Stdlib, Ty, TypeError, Types,
 };
 use contract_syntax::inline::calls::{shown, MARK};
-use contract_syntax::{one_spelling_edit, Action, Component, Expr, Span, Stmt, UnOp};
-use std::collections::HashMap;
+use contract_syntax::{one_spelling_edit, Action, Component, Expanded, Expr, Span, Stmt, UnOp};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // Keep call-specific temporaries out of the recursive frame for other expressions.
 #[inline(never)]
@@ -155,7 +155,8 @@ pub(super) fn infer_call(
                 } else {
                     ""
                 };
-                return err(
+                return crate::err_for_type(
+                    &t,
                     "type-argument",
                     format!(
                         "{} expects `{}`, given `{t}`{text}",
@@ -534,16 +535,83 @@ pub(super) fn check(
     Ok(())
 }
 
-/// Whether this action can refine a callee, following the same statement
-/// positions as `each_call`, never a call's body (the callee's own).
-fn has_call(body: &[Stmt]) -> bool {
+/// A handler also gives the type checker a scope for the curried arguments
+/// of unbound siblings. These inputs never become arguments of the handler.
+pub(super) struct Handlers<'a> {
+    pub(super) actions: HashMap<&'a str, usize>,
+    instances: &'a [u32],
+    siblings: BTreeMap<u32, Vec<(usize, usize, &'a Expr)>>,
+}
+
+impl<'a> Handlers<'a> {
+    pub(super) fn new(c: &'a Component, expanded: Option<&'a Expanded>) -> Self {
+        let mut actions = HashMap::with_capacity(c.actions.len());
+        let mut siblings = BTreeMap::<_, Vec<_>>::new();
+        let inputs = expanded.filter(|e| !e.sibling_captures.is_empty());
+        for (ai, action) in c.actions.iter().enumerate() {
+            actions.entry(action.name.as_str()).or_insert(ai);
+            if let Some(e) = inputs {
+                for (i, p) in action.params.iter().enumerate() {
+                    if let Some(arg) = e.sibling_captures.get(&p.name) {
+                        siblings
+                            .entry(e.action_instances[ai])
+                            .or_default()
+                            .push((ai, i, arg));
+                    }
+                }
+            }
+        }
+        Self {
+            actions,
+            instances: inputs.map_or(&[], |e| &e.action_instances),
+            siblings,
+        }
+    }
+
+    pub(super) fn refine_siblings(
+        &self,
+        ai: usize,
+        body: &[Stmt],
+        scope: &Scope,
+        shapes: &Shapes,
+        ct: &mut ComponentTypes,
+    ) {
+        if self.siblings.is_empty() {
+            return;
+        }
+        let mut supply = |index: usize| {
+            if let Some(inputs) = self.siblings.get(&self.instances[index]) {
+                for &(sibling, i, arg) in inputs {
+                    let ty = &mut ct.actions[sibling][i];
+                    if sibling != ai && !ty.is_complete() {
+                        if let Ok(t) = infer(arg, scope, shapes) {
+                            *ty = t;
+                        }
+                    }
+                }
+            }
+        };
+        supply(ai);
+        // An action prop can reach a sibling through several forwarding
+        // components. Its expanded body already contains all those calls.
+        any_call(body, &mut |name| {
+            if let Some(&ci) = self.actions.get(name) {
+                supply(ci);
+            }
+            false
+        });
+    }
+}
+
+/// Visit calls in the expanded body until one matches.
+fn any_call(body: &[Stmt], visit: &mut impl FnMut(&str) -> bool) -> bool {
     body.iter().any(|stmt| match stmt {
-        Stmt::Call { .. } => true,
+        Stmt::Call { action, body, .. } => visit(action) || any_call(body, visit),
         Stmt::If {
             then, otherwise, ..
-        } => has_call(then) || has_call(otherwise),
-        Stmt::Match { some, none, .. } => has_call(&some.1) || has_call(none),
-        Stmt::MatchArms { arms, .. } => arms.iter().any(|arm| has_call(&arm.body)),
+        } => any_call(then, visit) || any_call(otherwise, visit),
+        Stmt::Match { some, none, .. } => any_call(&some.1, visit) || any_call(none, visit),
+        Stmt::MatchArms { arms, .. } => arms.iter().any(|arm| any_call(&arm.body, visit)),
         Stmt::Let { .. }
         | Stmt::Assign { .. }
         | Stmt::Command { .. }
@@ -625,18 +693,20 @@ fn each_call<'b>(
 
 /// The calls in `c`'s action bodies give an untyped parameter of the
 /// callee its type, as a handler's arguments do (D8): `action move(dr, dc)`
-/// called only as `move(1, 0)`. Once, in declaration order; a type learned
-/// later does not flow back (LLP 1088 §9.2).
-pub(super) fn refine(c: &Component, ct: &mut ComponentTypes, types: &Types) {
+/// called only as `move(1, 0)`. A child can supply a capture to an action
+/// lifted before it. Revisit that action when the capture becomes known so
+/// it can forward the type to its own callee.
+pub(super) fn refine(c: &Component, ct: &mut ComponentTypes, types: &Types, names: &Handlers<'_>) {
     let shapes = &types.shapes;
-    let names = crate::actions::Names::new(c);
     // One declarations scope for every caller, its callees' types refreshed
     // as calls refine them: building it again for each caller is quadratic
     // in a large root.
     let mut declarations = types.component_scope(c, ct);
     let first_action = declarations.frames[0].names.len() - c.actions.len();
-    for ai in 0..c.actions.len() {
-        if !has_call(&c.actions[ai].body) {
+    let mut first_pass = 0..c.actions.len();
+    let mut revisit = BTreeSet::new();
+    while let Some(ai) = first_pass.next().or_else(|| revisit.pop_first()) {
+        if !any_call(&c.actions[ai].body, &mut |_| true) {
             continue;
         }
         #[cfg(test)]
@@ -702,6 +772,13 @@ pub(super) fn refine(c: &Component, ct: &mut ComponentTypes, types: &Types) {
                     }
                     if let Some(u) = ct.actions[ci][at].unify(&t) {
                         if ct.actions[ci][at] != u {
+                            if ci < first_pass.start
+                                && at < captures
+                                && !ct.actions[ci][at].is_complete()
+                                && u.is_complete()
+                            {
+                                revisit.insert(ci);
+                            }
                             ct.actions[ci][at] = u;
                             refined.push(ci);
                         }

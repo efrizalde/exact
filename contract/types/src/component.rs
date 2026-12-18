@@ -8,7 +8,7 @@ use super::{
 };
 mod derives;
 
-use crate::calls::CAPTURE;
+use crate::calls::{Handlers, CAPTURE};
 use contract_syntax::inline::calls::shown;
 use contract_syntax::{Binding, Component, Expanded, Expr, Node, Owner, Param, Span, Stmt};
 use std::{collections::BTreeMap, sync::Arc};
@@ -17,7 +17,7 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Default)]
 pub(crate) struct Expansion<'a> {
     pub(crate) owners: Option<&'a [Owner]>,
-    pub(crate) curried_args: Option<&'a BTreeMap<String, (Expr, Owner)>>,
+    expanded: Option<&'a Expanded>,
     pub(crate) component_params: Vec<Option<&'a [Ty]>>,
 }
 
@@ -53,7 +53,7 @@ impl<'a> Expansion<'a> {
         };
         Self {
             owners: Some(&expanded.owners),
-            curried_args: Some(&expanded.curried_args),
+            expanded: Some(expanded),
             component_params,
         }
     }
@@ -363,17 +363,25 @@ pub(crate) fn check_component_expanded(
     // action-prop arguments must see those types too, not the earlier scope.
     let scope = types.component_scope(c, &ct);
     let mut miscounted = Vec::new();
+    let handlers = Handlers::new(c, expansion.expanded);
     sink.keep_unit(refine_params_from_view(
         &c.view,
         &scope,
         c,
-        &crate::actions::Names::new(c),
+        &handlers,
         &mut ct,
         shapes,
         &mut miscounted,
     ));
+    // A mutation runs its completion in the root scope, even when the
+    // action takes no captures and needs no wrapper (LLP 1191).
+    for (target, _) in c.mutations.iter().filter_map(|m| m.then.as_ref()) {
+        if let Some(&ai) = handlers.actions.get(target.as_str()) {
+            handlers.refine_siblings(ai, &c.actions[ai].body, &scope, shapes, &mut ct);
+        }
+    }
     // Then the calls in action bodies (LLP 1089 D8), before any body is checked.
-    crate::calls::refine(c, &mut ct, types);
+    crate::calls::refine(c, &mut ct, types, &handlers);
     share_captures(c, &mut ct);
     // A handler whose payload does not fit its action, which it left with
     // a parameter untyped: its arity refusal, at the handler, before any
@@ -394,7 +402,10 @@ pub(crate) fn check_component_expanded(
         revisit_initializers(c, &mut ct, types, owners, sink);
     }
     let mut scope = types.component_scope(c, &ct);
-    let curried = expansion.curried_args.filter(|args| !args.is_empty());
+    let curried = expansion
+        .expanded
+        .map(|e| &e.curried_args)
+        .filter(|args| !args.is_empty());
     let binding_scope = curried.map(|_| scope.clone());
     let binding_owners: Vec<_> = curried
         .into_iter()
@@ -727,7 +738,7 @@ fn refine_params_from_view(
     nodes: &[Node],
     scope: &Scope,
     c: &Component,
-    names: &crate::actions::Names<'_>,
+    names: &Handlers<'_>,
     ct: &mut ComponentTypes,
     shapes: &Shapes,
     miscounted: &mut Vec<(usize, TypeError)>,
@@ -815,7 +826,7 @@ fn refine_element_handlers(
     attrs: &[contract_syntax::Attr],
     scope: &Scope,
     c: &Component,
-    names: &crate::actions::Names<'_>,
+    names: &Handlers<'_>,
     ct: &mut ComponentTypes,
     shapes: &Shapes,
     miscounted: &mut Vec<(usize, TypeError)>,
@@ -840,13 +851,14 @@ fn refine_element_handlers(
                 a.span,
             );
         }
-        if handler_attr(&a.name) {
+        if shapes.is_host_handler(tag, a) {
             let (name, args): (&str, &[Expr]) = match &a.value {
                 Expr::Ident(n, _) => (n, &[]),
                 Expr::Call(n, args, _) => (n, args),
                 _ => continue,
             };
             if let Some(ai) = names.actions.get(name).copied() {
+                names.refine_siblings(ai, &c.actions[ai].body, scope, shapes, ct);
                 for (i, arg) in args.iter().enumerate() {
                     if i < ct.actions[ai].len() {
                         let t = infer(arg, scope, shapes)?;
@@ -1012,7 +1024,7 @@ fn refine_each(
     body: &[Node],
     scope: &Scope,
     c: &Component,
-    names: &crate::actions::Names<'_>,
+    names: &Handlers<'_>,
     ct: &mut ComponentTypes,
     shapes: &Shapes,
     miscounted: &mut Vec<(usize, TypeError)>,
@@ -1033,7 +1045,7 @@ fn refine_match(
     none: &[Node],
     scope: &Scope,
     c: &Component,
-    names: &crate::actions::Names<'_>,
+    names: &Handlers<'_>,
     ct: &mut ComponentTypes,
     shapes: &Shapes,
     miscounted: &mut Vec<(usize, TypeError)>,
@@ -1056,7 +1068,7 @@ fn refine_match_arms(
     arms: &[contract_syntax::ViewMatchArm],
     scope: &Scope,
     c: &Component,
-    names: &crate::actions::Names<'_>,
+    names: &Handlers<'_>,
     ct: &mut ComponentTypes,
     shapes: &Shapes,
     miscounted: &mut Vec<(usize, TypeError)>,
@@ -1089,7 +1101,7 @@ fn refine_let(
     body: &[Node],
     scope: &Scope,
     c: &Component,
-    names: &crate::actions::Names<'_>,
+    names: &Handlers<'_>,
     ct: &mut ComponentTypes,
     shapes: &Shapes,
     miscounted: &mut Vec<(usize, TypeError)>,
@@ -1100,9 +1112,7 @@ fn refine_let(
     refine_params_from_view(body, &inner, c, names, ct, shapes, miscounted)
 }
 
-/// Every lifted action of one use takes the same hidden captures, of the
-/// same values (LLP 1089 D7): one that a handler or a call types gives its
-/// type to the others, a sibling nothing binds included.
+/// Siblings that read the same capture share its type (LLP 1089 D7).
 fn share_captures(c: &Component, ct: &mut ComponentTypes) {
     let mut typed: BTreeMap<&str, Ty> = BTreeMap::new();
     for (a, params) in c.actions.iter().zip(&ct.actions) {

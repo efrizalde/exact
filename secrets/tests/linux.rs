@@ -1,13 +1,23 @@
 //! Run under an empty session bus and a disposable desktop keyring.
 #![cfg(all(target_os = "linux", feature = "linux-service"))]
 
-use exact_secrets::{CredentialLease, LeasedBackend, LinuxStore, SecretError, TypedBackend};
+use exact_secrets::{
+    CredentialLease, LeasedBackend, LinuxStore, LoggedFileBackend, OAuthFileStore, SecretError,
+    TypedBackend,
+};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 const APP: &str = "com.exact.notebookauth";
+
+// Earlier releases take a full file lease on the keyring coordination directory.
+fn previous_locks(root: &Path) -> OAuthFileStore {
+    LoggedFileBackend::new(root.join(APP).join("locks"), Arc::default())
+        .oauth_store()
+        .unwrap()
+}
 
 #[test]
 fn seeded_linux_service() {
@@ -19,6 +29,10 @@ fn seeded_linux_service() {
             "competing" => {
                 let store = LinuxStore::open(root, APP, Arc::default()).unwrap();
                 assert!(matches!(store.try_lease(), Err(SecretError::Busy)));
+                assert!(matches!(
+                    previous_locks(root).try_lease(),
+                    Err(SecretError::Busy)
+                ));
                 assert!(matches!(store.try_flight("login"), Err(SecretError::Busy)));
             }
             "activatable" => {
@@ -93,10 +107,15 @@ fn exercise(root: &Path) {
         .status()
         .unwrap()
         .success());
+    let remote = || LinuxStore::open_service(root, "com.exact.remote");
+    assert!(remote().is_err());
+    assert!(!root.join("com.exact.remote/files").exists());
     let files = Arc::new(Mutex::new(Vec::new()));
     let offline = || LinuxStore::open(root, "com.exact.offline", files.clone()).unwrap();
     offline().write_typed("item", Some("on disk")).unwrap();
     assert_eq!(files.lock().unwrap().len(), 1);
+
+    assert!(LinuxStore::open_service(root, "com.exact.offline").is_err());
 
     let mut keyring = Command::new("gnome-keyring-daemon")
         .args(["--foreground", "--components=secrets", "--unlock", "-C"])
@@ -128,6 +147,15 @@ fn exercise(root: &Path) {
     assert_eq!(files.lock().unwrap().len(), 2);
 
     let journal = Arc::new(Mutex::new(Vec::new()));
+    // A refusal must not pin a fresh account to files after the service starts.
+    let service = remote().unwrap();
+    service.write_typed("item", Some("online")).unwrap();
+    assert_eq!(
+        remote().unwrap().read_typed("item").unwrap().as_deref(),
+        Some("online")
+    );
+    assert!(!root.join("com.exact.remote/files").exists());
+    assert!(LinuxStore::open_service(root, "com.exact.offline").is_err());
     let open = |id| LinuxStore::open(root, id, journal.clone()).unwrap();
     let store = open(APP);
     assert!(journal.lock().unwrap().is_empty());
@@ -143,6 +171,13 @@ fn exercise(root: &Path) {
             Some("account")
         );
         let _flight = store.try_flight("login").unwrap();
+        assert!(child("competing").status().unwrap().success());
+    }
+    {
+        let earlier = previous_locks(root);
+        let _lease = earlier.lease().unwrap();
+        let _flight = earlier.try_flight("login").unwrap();
+        assert!(matches!(store.try_lease(), Err(SecretError::Busy)));
         assert!(child("competing").status().unwrap().success());
     }
     assert_eq!(
@@ -183,8 +218,13 @@ fn exercise(root: &Path) {
         open(APP).read_typed("item"),
         Err(SecretError::UnavailableBeforeFirstUnlock(_))
     ));
+    assert!(matches!(
+        store.try_lease(),
+        Err(SecretError::UnavailableBeforeFirstUnlock(_))
+    ));
     keyring.kill().unwrap();
     keyring.wait().unwrap();
+    assert!(store.try_lease().is_err());
     assert!(open(APP).read_typed("item").is_err());
     assert!(journal.lock().unwrap().is_empty());
 }

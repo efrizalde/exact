@@ -181,12 +181,15 @@ fn seeded_linux_publication_checks_the_packages_and_the_installed_identity() {
         let (out, _) = run(CHECK, &pair.inputs());
         assert_eq!(out.exit_code == 0, pass, "{:?}", out.findings);
         if pass {
+            assert_eq!(out.result["plan_decoding"], "passed");
+            assert!(out.text.contains("Plan decoding passed"));
             let command = format!(
                 "{STAGE} --expect {}",
                 out.result["comparison"].as_str().unwrap()
             );
             let (out, temp) = run(&command, &pair.inputs());
             assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+            assert_eq!(out.result["plan_decoding"], "passed");
             assert!(temp.0.join("stage/candidate.json").is_file());
         }
     }

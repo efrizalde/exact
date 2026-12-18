@@ -434,56 +434,76 @@ fn grouped_row_uses_native_paragraph_and_cleared_shape() {
     for (style, missing) in [
         ("corner-shape=\"bevel\"", "corner_shape"),
         ("overflow-wrap=\"anywhere\"", "overflow_wrap"),
-        ("hyphens=\"auto\"", "hyphens"),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  view:\n    text \"Long word\" {style}\n"
         ))
         .unwrap();
-        assert!(
-            style_refusals(&plan)
-                .iter()
-                .any(|(_, name)| *name == missing),
-            "{style}"
-        );
-        assert!(
-            exact_apple_stamp::classify::uikit_style_refusals(&plan)
-                .iter()
-                .any(|(_, name)| *name == missing),
+        assert_eq!(style_refusals(&plan), [(0, missing)], "{style}");
+        assert_eq!(
+            exact_apple_stamp::classify::uikit_style_refusals(&plan),
+            [(0, missing)],
             "{style}"
         );
     }
 }
 
 #[test]
-fn unhyphenated_native_paragraphs_use_the_measured_runs() {
-    let plan = contract::compile(
-        "component App:\n  view:\n    text \"in\u{ad}side\" hyphens=\"none\" overflow-wrap=\"break-word\"\n",
-    )
-    .unwrap();
-    assert!(style_refusals(&plan).is_empty());
-    assert!(exact_apple_stamp::classify::uikit_style_refusals(&plan).is_empty());
-    assert!(crate::selection::requires_label_breaks(&plan));
-    assert!(crate::selection::typography(&plan));
-    // A different paragraph can use the glyph renderer without moving this
-    // label off the native path. Only an overlap conflicts with hyphens.
-    let native = r#"text "inside" hyphens="none" overflow-wrap="break-word""#;
-    let mixed = contract::compile(&format!(
-        "component App:\n  view:\n    column:\n      {native}\n      text \"Elsewhere\" overflow-wrap=\"anywhere\"\n"
-    ))
-    .unwrap();
-    assert!(needs_tier2_text(&mixed));
-    assert!(style_refusals_for_tier(&mixed, true).is_empty());
+fn authored_hyphens_use_native_label_breaks() {
+    use exact_apple_stamp::classify::uikit_style_refusals;
+    let compile =
+        |body: &str| contract::compile(&format!("component App:\n  view:\n    {body}\n")).unwrap();
+    for label in [
+        r#"text "Welcome" hyphens="auto""#,
+        "text \"in\u{ad}side\" hyphens=\"none\" overflow-wrap=\"break-word\"",
+    ] {
+        let plan = compile(label);
+        assert_eq!(style_refusals(&plan), [], "{label}");
+        assert_eq!(uikit_style_refusals(&plan), [], "{label}");
+        assert!(crate::selection::requires_label_breaks(&plan));
+        assert!(crate::selection::typography(&plan));
+        assert!(!needs_tier2_text(&plan));
 
-    let conflict = contract::compile(&format!(
-        "component App:\n  view:\n    {native} text-wrap-style=\"balance\"\n"
-    ))
-    .unwrap();
-    assert!(needs_tier2_text(&conflict));
-    assert_eq!(
-        style_refusals_for_tier(&conflict, true),
-        vec![(0, "hyphens")]
-    );
+        let mixed = compile(&format!(
+            "column:\n      {label}\n      text \"Elsewhere\" overflow-wrap=\"anywhere\""
+        ));
+        assert!(needs_tier2_text(&mixed));
+        assert!(style_refusals_for_tier(&mixed, true).is_empty());
+
+        let conflict = compile(&format!("{label} text-wrap-style=\"balance\""));
+        assert!(needs_tier2_text(&conflict));
+        assert_eq!(style_refusals_for_tier(&conflict, true), [(0, "hyphens")]);
+    }
+
+    for body in [
+        "text hyphens=\"auto\":\n      text \"Pumpernickel\"",
+        r#"text "Pumpernickel" hyphens="auto" user-select="text""#,
+    ] {
+        let plan = compile(body);
+        assert_eq!(style_refusals(&plan), [], "{body}");
+        assert_eq!(uikit_style_refusals(&plan), [], "{body}");
+    }
+}
+
+#[test]
+fn automatic_hyphenation_requires_a_literal_on_the_paragraph_owner() {
+    for (body, site) in [
+        (r#"column hyphens="auto""#, 0),
+        (r#"text "Word" hyphens=(wrap ? "auto" : "none")"#, 0),
+        ("text:\n      text \"Word\" hyphens=\"auto\"", 1),
+        ("button:\n      text \"Word\" hyphens=\"auto\"", 1),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state wrap = true\n  view:\n    {body}\n"
+        ))
+        .unwrap();
+        assert_eq!(style_refusals(&plan), [(site, "hyphens")], "{body}");
+        assert_eq!(
+            exact_apple_stamp::classify::uikit_style_refusals(&plan),
+            [(site, "hyphens")],
+            "{body}"
+        );
+    }
 }
 
 #[test]

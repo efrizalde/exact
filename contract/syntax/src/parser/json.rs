@@ -1,4 +1,4 @@
-//! A test step's JSON value (a request's body), read from its tokens.
+//! A test step's JSON value, read from its tokens.
 
 use super::*;
 
@@ -8,15 +8,78 @@ use super::*;
 const MAX_JSON_DEPTH: usize = 128;
 
 impl Parser<'_> {
-    pub(super) fn answer_fetch(&mut self, span: Span) -> R<Step> {
-        self.expect_word("fetch")?;
-        let prefix = self.launch_str("answer fetch", "the URL prefix a fetch starts with")?;
+    fn fetch_filter(&mut self, word: &str) -> R<(String, Option<String>)> {
+        let prefix = self.launch_str(word, "the URL prefix a fetch starts with")?;
         let method = if self.at_ident("method") {
             self.next();
             Some(self.request_method()?)
         } else {
             None
         };
+        Ok((prefix, method))
+    }
+
+    fn header_name(&mut self) -> R<String> {
+        self.expect_word("header")?;
+        let name = self.str_lit("an HTTP header name")?;
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
+        {
+            return self.err("syntax-expected-step", "expected a valid HTTP header name");
+        }
+        Ok(name)
+    }
+
+    pub(super) fn expect_fetch(&mut self, span: Span) -> R<Step> {
+        let (prefix, method) = self.fetch_filter("expect fetch")?;
+        let check = if self.at_ident("has") {
+            self.next();
+            FetchCheck::HasHeader(self.header_name()?)
+        } else if self.at_ident("times") {
+            self.next();
+            self.expect_punct("==")?;
+            let token = self.next();
+            let times = match token.kind {
+                TokenKind::Number(_) => self.number_spelling(token.span).parse().ok(),
+                _ => None,
+            }
+            .ok_or_else(|| SyntaxError {
+                id: "syntax-expected-step",
+                message: "a request count must be a whole number from 0 to 4294967295".into(),
+                span: token.span,
+            })?;
+            FetchCheck::Times(times)
+        } else {
+            return self.err(
+                "syntax-expected-step",
+                "expected `times == N` or `has header \"name\"`",
+            );
+        };
+        Ok(Step::ExpectFetch {
+            assertion: FetchAssertion {
+                prefix,
+                method,
+                check,
+            },
+            span,
+        })
+    }
+
+    pub(super) fn answer_fetch(&mut self, span: Span) -> R<Step> {
+        if self.at_ident("stream") {
+            return self.err(
+                "syntax-expected-step",
+                "The Exact 2 `answer stream` fixture prevents this file from running. \
+                 Hostless tests cannot script streams. \
+                 Use `answer fetch` to answer separate requests one at a time. \
+                 Run an independent test in its own file with `exact test FILE`. \
+                 Declared event streams run on the web.",
+            );
+        }
+        self.expect_word("fetch")?;
+        let (prefix, method) = self.fetch_filter("answer fetch")?;
         self.expect_word("with")?;
         let status = self.step_number("a final HTTP response status")?;
         if status.fract() != 0.0
@@ -31,18 +94,12 @@ impl Parser<'_> {
         let status = status as u16;
         let mut headers = Vec::new();
         while self.at_ident("header") {
-            self.next();
-            let name = self.str_lit("an HTTP header name")?.to_ascii_lowercase();
+            let name = self.header_name()?.to_ascii_lowercase();
             let value = self.str_lit("an HTTP header value")?;
-            if name.is_empty()
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
-                || value.bytes().any(|c| (c < 32 && c != b'\t') || c == 127)
-            {
+            if value.bytes().any(|c| (c < 32 && c != b'\t') || c == 127) {
                 return self.err(
                     "syntax-expected-step",
-                    "answer fetch needs a valid HTTP header name and value",
+                    "answer fetch needs a valid HTTP header value",
                 );
             }
             headers.push((name, value));
@@ -71,7 +128,7 @@ impl Parser<'_> {
         })
     }
 
-    /// A JSON value from its tokens, as JSON text: a request's body. Its
+    /// A JSON value from its tokens, as JSON text. Its
     /// brackets may span lines. `expected` keeps a number as written.
     pub(super) fn json_value(&mut self, expected: bool) -> R<String> {
         let mut out = String::new();
@@ -127,7 +184,7 @@ impl Parser<'_> {
                 return Err(SyntaxError {
                     id: "syntax-expected-step",
                     message: format!(
-                        "a request's body is JSON (an object, a list, a string, a number, true, false or null), not {}",
+                        "expected a JSON value (an object, a list, a string, a number, true, false or null), found {}",
                         describe(&other)
                     ),
                     span: token.span,

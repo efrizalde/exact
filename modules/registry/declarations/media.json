@@ -76,6 +76,14 @@
         "wire": {
           "kind": "bool"
         }
+      },
+      "path": {
+        "optional": true,
+        "type": "option<string>",
+        "wire": {
+          "kind": "string",
+          "max_bytes": 128
+        }
       }
     }
   },

@@ -59,6 +59,10 @@ pub(crate) enum TxnUndo {
         snapshot: Box<crate::style::NodeFieldsSnapshot>,
         parent_epoch: Option<(NodeKey, Epoch)>,
     },
+    Leaf {
+        key: NodeKey,
+        epoch: Epoch,
+    },
     Epoch {
         key: NodeKey,
         old_epoch: Epoch,
@@ -210,6 +214,7 @@ pub(crate) struct TxnState {
     pub(crate) turn_begun: bool,
     pub(crate) flushed_since_turn: bool,
     pub(crate) dirty: Chunked<NodeKey>,
+    other_dirty: bool,
     pub(crate) dirty_set: NodeMarks,
     pub(crate) undo: Chunked<TxnUndo>,
     pub(crate) observed_saved: NodeMarks,
@@ -237,7 +242,6 @@ pub(crate) struct TxnState {
     pub(crate) isolated: crate::pages::Pages<(FragmentId, u64)>,
     scratch_heap: BinaryHeap<(usize, NodeKey)>,
     scratch_queued: NodeMarks,
-    scratch_solved: NodeMarks,
     /// Transient partial multi-question prefix matches during one revalidation pass.
     pub(crate) pending_obs: crate::no_std_collections::HashMap<NodeKey, (Epoch, u64, u8)>,
 }
@@ -292,6 +296,10 @@ impl TxnState {
     }
 
     fn mark_dirty(&mut self, node: NodeKey) {
+        self.other_dirty = true;
+        self.queue(node);
+    }
+    fn queue(&mut self, node: NodeKey) {
         if self.dirty_set.insert(node) {
             self.dirty.push(node);
         }
@@ -300,7 +308,6 @@ impl TxnState {
     pub(crate) fn reclaim_marks(&mut self, arena: &FragmentArena) {
         for marks in [
             &mut self.scratch_queued,
-            &mut self.scratch_solved,
             &mut self.dirty_set,
             &mut self.recycled,
             &mut self.observed_saved,
@@ -319,6 +326,7 @@ impl TxnState {
         const KEPT: usize = 64;
         self.undo.settle();
         self.dirty.settle();
+        self.other_dirty = false;
         if self.removed_on_commit.capacity() > KEPT {
             self.removed_on_commit = Vec::new();
         }
@@ -380,11 +388,8 @@ impl<T: LayoutTree> LayoutJob<T> {
         {
             return;
         }
-        let old = self
-            .state
-            .caches
-            .observation(&key)
-            .map(|obs| Box::new(obs.clone_retaining(&self.state.arena)));
+        let obs = self.state.caches.observation(&key);
+        let old = obs.map(|o| Box::new(o.clone_retaining(&self.state.arena)));
         self.state.txn.undo.push(TxnUndo::Observed { key, old });
     }
 }
@@ -712,20 +717,28 @@ impl LayoutJob {
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
         self.ensure_txn_turn();
-        self.save_fields(key, true);
         // Replacing a source can withdraw the guarantee under which flex reused
         // its natural answer as final. Its parent must establish a new contract.
-        let contract_changed = self
-            .tree
-            .measured_leaf(key)
+        let prior = self.tree.measured_leaf(key);
+        let contract_changed = prior
             .zip(source.as_ref())
-            .is_some_and(|(a, b)| a.natural_block_is_final() != b.natural_block_is_final());
+            .map(|(a, b)| a.natural_block_is_final() != b.natural_block_is_final());
+        // A posted replacement under the same contract changes only the source and epoch.
+        if contract_changed == Some(false) && self.state.txn.active && !self.state.txn.inserted(key)
+        {
+            let epoch = self.tree.epoch(key);
+            assert!(self.tree.leaves.as_mut().unwrap().save(key));
+            self.state.txn.undo.push(TxnUndo::Leaf { key, epoch });
+            self.state.txn.queue(key);
+        } else {
+            self.save_fields(key, true);
+            self.state.txn.mark_dirty(key);
+        }
         let added = source.is_some();
         let local_only = self.tree.replace_measured_leaf_local(key, source);
-        self.state.txn.mark_dirty(key);
         if !local_only {
             self.changed_leaf_membership(key, added);
-        } else if contract_changed {
+        } else if contract_changed == Some(true) {
             if let Some(p) = self.tree.parent(key) {
                 self.state.bookmarks.remove(&self.state.arena, &p);
                 self.touch_local_with_undo(p);

@@ -6,6 +6,9 @@ const INHERITS_INSET_VISIBILITY: u16 = 1 << 12;
 mod compute;
 pub use compute::BorderGrid;
 mod controls;
+mod inline;
+use inline::copy_slice;
+pub(crate) use inline::{InlineStyle, SelectorState};
 mod tokens;
 mod typography;
 mod wire;
@@ -180,14 +183,22 @@ impl StylePropId {
             );
         self.font_relative_length() && n.is_finite() && (n >= 0. || signed)
     }
+    pub fn accepts_math_input(self) -> bool {
+        matches!(
+            self,
+            Self::WIDTH
+                | Self::HEIGHT
+                | Self::TOP
+                | Self::RIGHT
+                | Self::BOTTOM
+                | Self::LEFT
+                | Self::FONT_SIZE
+        )
+    }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;
         if let MathPx(id, bits) = v {
-            return matches!(
-                self,
-                Self::WIDTH | Self::HEIGHT | Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT
-            ) && id != 0
-                && f64::from_le_bytes(bits).is_finite();
+            return self.accepts_math_input() && id != 0 && f64::from_le_bytes(bits).is_finite();
         }
         if let LengthRamp(id) = v {
             return self.font_relative_length() && named::valid_length(id);
@@ -448,7 +459,7 @@ pub enum StyleValue {
     AutoRatio([u32; 2]),
     /// A host-interned CSS math or environment expression (`min()`, `max()`, `clamp()`, `env()`).
     Math(u32),
-    /// A linked size or position calculation with one finite px input (little-endian f64).
+    /// A linked calculation with one finite px input (little-endian f64).
     MathPx(u16, [u8; 8]),
     /// Root-font-relative length (`rem`), stored as `f32` bits.
     Rem(u32),
@@ -458,6 +469,14 @@ pub enum StyleValue {
     GridPlacement([u32; 2]),
 }
 impl StyleValue {
+    pub fn math_input(self) -> Option<(u32, f64)> {
+        match self {
+            Self::Math(id) => Some((id, 0.)),
+            Self::MathPx(id, bits) => Some((u32::from(id), f64::from_le_bytes(bits))),
+            _ => None,
+        }
+    }
+
     pub fn length(self, basis: i32) -> Result<Option<i32>, CoreFault> {
         match self {
             Self::Auto => Ok(None),
@@ -568,62 +587,6 @@ pub enum StateChange {
     Focus(bool),
     Attribute(u16, Option<u16>),
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SelectorState {
-    hover: bool,
-    focus: bool,
-    last: bool,
-    attrs: Vec<(u16, u16)>,
-}
-fn copy_slice<T: Copy>(slice: &[T]) -> Result<Vec<T>, CoreFault> {
-    let mut copy = Vec::new();
-    copy.try_reserve_exact(slice.len())?;
-    copy.extend_from_slice(slice);
-    Ok(copy)
-}
-impl SelectorState {
-    pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
-        Ok(Self {
-            attrs: copy_slice(&self.attrs)?,
-            hover: self.hover,
-            focus: self.focus,
-            last: self.last,
-        })
-    }
-    fn matches(&self, s: Selector) -> bool {
-        (!s.hover || self.hover)
-            && (!s.focus || self.focus)
-            && (!s.last_child || self.last)
-            && s.attribute.is_none_or(|pair| self.attrs.contains(&pair))
-    }
-    fn set(&mut self, input: Input, value: Option<u16>) -> Result<bool, CoreFault> {
-        let flag = match input {
-            Input::Hover => &mut self.hover,
-            Input::Focus => &mut self.focus,
-            Input::Last => &mut self.last,
-            Input::Attribute(k) => {
-                if let Some(i) = self.attrs.iter().position(|p| p.0 == k) {
-                    if value == Some(self.attrs[i].1) {
-                        return Ok(false);
-                    }
-                    if let Some(v) = value {
-                        self.attrs[i].1 = v;
-                    } else {
-                        self.attrs.swap_remove(i);
-                    }
-                } else if let Some(v) = value {
-                    self.attrs.try_reserve(1)?;
-                    self.attrs.push((k, v));
-                } else {
-                    return Ok(false);
-                }
-                return Ok(true);
-            }
-        };
-        Ok(core::mem::replace(flag, value.is_some()) != value.is_some())
-    }
-}
-
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct StyleIr {
     rules: Vec<StyleRule>,
@@ -657,46 +620,6 @@ impl StyleIr {
         let start = self.subscriptions.partition_point(|s| s.0 < input);
         let end = self.subscriptions.partition_point(|s| s.0 <= input);
         &self.subscriptions[start..end]
-    }
-}
-
-/// Typed inline declarations supplied by live scalar bindings.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct InlineStyle(Vec<(u16, StyleOperand)>);
-impl InlineStyle {
-    pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
-        Ok(Self(copy_slice(&self.0)?))
-    }
-    pub(crate) fn get(&self, p: StylePropId) -> Option<StyleOperand> {
-        self.0
-            .binary_search_by_key(&p.0, |pair| pair.0)
-            .ok()
-            .map(|i| self.0[i].1)
-    }
-    pub(crate) fn set(
-        &mut self,
-        p: StylePropId,
-        value: Option<StyleOperand>,
-    ) -> Result<bool, CoreFault> {
-        if let Some(v) = value {
-            p.validate_operand(v)?;
-        } else if !(StylePropId::WIDTH.0..=StylePropId::LAST.0).contains(&p.0) && p.0 < 0x8000 {
-            return Err(MalformedStyle);
-        }
-        match (self.0.binary_search_by_key(&p.0, |pair| pair.0), value) {
-            (Ok(i), Some(v)) => Ok(core::mem::replace(&mut self.0[i].1, v) != v),
-            (Ok(i), None) => {
-                self.0.remove(i);
-                Ok(true)
-            }
-            (Err(i), Some(v)) => {
-                // Room for the declaration and no more: most boxes have one or two.
-                self.0.try_reserve_exact(1)?;
-                self.0.insert(i, (p.0, v));
-                Ok(true)
-            }
-            (Err(_), None) => Ok(false),
-        }
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -756,7 +679,11 @@ impl StyleSite {
 /// The session's body font in binary32 points (LLP 1069.000 D3): a root's size, the base of its
 /// relative sizes and lengths, and what its descendants inherit. The host reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BodyFont(range::Ranged);
+pub struct BodyFont {
+    size: range::Ranged,
+    #[cfg(any(test, exact_material_type))]
+    material: Option<[u32; named::MATERIAL_SP.len()]>,
+}
 #[derive(Default)]
 pub(crate) struct TokenWork(#[cfg(debug_assertions)] pub core::cell::Cell<u64>);
 

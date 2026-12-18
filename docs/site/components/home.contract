@@ -227,7 +227,7 @@ component Setup:
           text "After building Hello, inspect the available targets and try an interactive web page with Bun." font-size="var(--text-sm)" font-weight=500 line-height=1.45 color="var(--color-text-secondary)"
           column gap=10:
             CommandLine(command="target/debug/exact help build", comment="Check platform requirements", href="/docs/reference/cli")
-            CommandLine(command="target/debug/exact --static-web build apps/web-fixture/counter --out target/site/counter --json > target/site/counter.json", comment="Build the counter", href="/docs/learn/contract-for-humans")
+            CommandLine(command="target/debug/exact --static-web build apps/web-fixture/counter --out target/site/counter --json > target/site/counter.json", comment="Build the counter", href="/docs/learn/contract-for-humans/your-first-component")
             CommandLine(command="bun web/serve/serve.mjs --publication target/site/counter", comment="Serve the site and visit /counter", href="/docs/start-site")
       button appearance="none" aria-expanded=false class=ShowMorePill data-site-action="setup-more" testId="setup-more":
         text "Show more" font-size="var(--text-xs)" font-weight=500 color="var(--color-text-default)"

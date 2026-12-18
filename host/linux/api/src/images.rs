@@ -16,8 +16,35 @@ pub struct Images {
     /// Installed from the binary section before checking the plan.
     #[serde(skip)]
     pub files: BTreeMap<String, Vec<u8>>,
+    #[serde(skip)]
+    first: Option<Box<FirstFrame>>,
     urls: BTreeSet<String>,
     origins: BTreeSet<String>,
+}
+
+type FirstFrame = BTreeMap<String, std::sync::OnceLock<Checked>>;
+
+#[derive(Clone, Debug)]
+struct Checked {
+    digest: [u8; 32],
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    native: bool,
+}
+
+/// Only a single desktop window consumes pixels at admission. A command
+/// presenter can clone its catalogue for additional windows.
+pub fn open_window<const MOTION: bool, const DATA: bool>(
+    bytes: &[u8],
+) -> Result<(App, Plan), String> {
+    let (mut header, plan) = unpack_plan(bytes)?;
+    header.app.images.first = (!header.app.images.files.is_empty()
+        && plan.router.is_none()
+        && plan.component_uses.is_empty()
+        && header.app.provider(&plan).base() != Provider::Commands)
+        .then(Box::default);
+    Ok((validate_header::<MOTION, DATA>(header, &plan)?, plan))
 }
 
 pub fn origin(url: &str) -> Option<&str> {
@@ -109,6 +136,58 @@ fn charge(remaining: &mut usize, name: &str, len: usize) -> Result<(), String> {
 }
 
 impl Images {
+    fn checked(&mut self, path: &str, fit: Option<(u32, u32)>) -> Option<Checked> {
+        if let Some((w, h)) = fit {
+            let image = self.first.as_ref()?.get(path)?.get()?;
+            if w == 0
+                || h == 0
+                || w > image.width / 4
+                || h > image.height / 4
+                || w * image.height != h * image.width
+            {
+                return None;
+            }
+        }
+        // Embedders can edit the catalogue after admission.
+        let checked = self.first.as_mut()?.remove(path)?.into_inner()?;
+        let digest: [u8; 32] = Sha256::digest(self.files.get(path)?).into();
+        (checked.digest == digest).then_some(checked)
+    }
+
+    pub fn has_initial(&self) -> bool {
+        self.first
+            .as_ref()
+            .is_some_and(|slots| slots.values().any(|slot| slot.get().is_some()))
+    }
+
+    pub fn take_initial(&mut self, path: &str) -> Option<Raster> {
+        Some(self.checked(path, None)?.raster())
+    }
+
+    pub fn take_initial_fit(&mut self, path: &str, w: u32, h: u32) -> Option<Raster> {
+        Some(self.checked(path, Some((w, h)))?.raster())
+    }
+
+    /// Hand off native opaque pixels. Only alpha-bearing PNGs need premultiplication.
+    pub fn take_initial_pixels(
+        &mut self,
+        path: &str,
+        fit: Option<(u32, u32)>,
+        alpha: impl FnOnce(Vec<u8>) -> Vec<u8>,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let image = self.checked(path, fit)?;
+        let pixels = if image.native {
+            image.pixels
+        } else {
+            alpha(image.pixels)
+        };
+        Some((image.width, image.height, pixels))
+    }
+
+    pub fn finish_initial(&mut self) {
+        self.first = None;
+    }
+
     pub(super) fn index(&self) -> Result<Vec<(String, usize)>, String> {
         let mut remaining = 16 * MIB;
         let mut files = Vec::with_capacity(self.files.len());
@@ -152,7 +231,7 @@ impl Images {
         self.files.is_empty() && !self.remote()
     }
 
-    fn required(plan: &Plan) -> Result<Self, String> {
+    fn required(plan: &Plan, mut first: Option<&mut FirstFrame>) -> Result<Self, String> {
         let mut images = Self::default();
         for node in plan.nodes.iter() {
             for item in node.bindings.iter().map(|id| plan.binding(id)) {
@@ -160,7 +239,13 @@ impl Images {
                     continue;
                 }
                 if let Some(id) = direct(plan.code(item.expr), Opcode::Str) {
-                    images.require(plan.str(exact_plan::StrId(id)), true)?;
+                    let path = plan.str(exact_plan::StrId(id));
+                    images.require(path, true)?;
+                    if let Some(slots) = first.as_deref_mut() {
+                        if node.arm.is_none() && images.files.contains_key(path) {
+                            slots.entry(path.into()).or_default();
+                        }
+                    }
                     continue;
                 }
                 let mut values = BTreeSet::new();
@@ -216,7 +301,7 @@ impl Images {
     }
 
     fn baked(plan: &Plan) -> Result<Self, String> {
-        let mut images = Self::required(plan)?;
+        let mut images = Self::required(plan, None)?;
         let mut remaining = 16 * MIB;
         for (key, data) in &mut images.files {
             if let Some(name) = key.strip_prefix("symbol:") {
@@ -231,7 +316,7 @@ impl Images {
 
     /// Embedded trials supply a plan without a project directory.
     pub fn symbols(plan: &Plan) -> Result<Self, String> {
-        let images = Self::baked(plan)?;
+        let mut images = Self::baked(plan)?;
         if images.remote() || images.files.keys().any(|key| !key.starts_with("symbol:")) {
             return Err("the world HUD requires self-contained symbols".into());
         }
@@ -241,7 +326,7 @@ impl Images {
 
     /// A source drawing trial reads the same files as the packager.
     pub fn bundled(root: &Path, plan: &Plan) -> Result<Self, String> {
-        let images = Self::collect(root, plan)?;
+        let mut images = Self::collect(root, plan)?;
         if images.remote() {
             return Err("Use only bundled images in a Linux drawing.".into());
         }
@@ -287,12 +372,14 @@ impl Images {
         Ok(images)
     }
 
-    pub(super) fn check(&self, plan: &Plan) -> Result<(), String> {
-        let required = Self::required(plan)?;
+    pub(super) fn check(&mut self, plan: &Plan) -> Result<(), String> {
+        let required = Self::required(plan, self.first.as_deref_mut())?;
         let same_keys = self.files.keys().eq(required.files.keys());
         if !same_keys || self.urls != required.urls || self.origins != required.origins {
             return Err("image catalogue does not match the Linux plan".into());
         }
+        // A lone hidden PNG can finish validation with the open reader.
+        self.first.take_if(|slots| slots.is_empty());
         let mut counts = BTreeMap::new();
         // At most 32 large images can pass the pixel budget. Queue only byte
         // slices so each worker holds just one open reader at a time.
@@ -319,7 +406,7 @@ impl Images {
             } else {
                 let reader = png_reader(data).map_err(|e| format!("{name}: {e}"))?;
                 let count = (reader.info().width * reader.info().height) as usize;
-                if count >= 256 * 1024 && self.files.len() > 1 {
+                if count >= 256 * 1024 && (self.files.len() > 1 || self.first.is_some()) {
                     large.push((name.as_str(), data.as_slice()));
                 } else {
                     finish(reader).map_err(|e| format!("{name}: {e}"))?;
@@ -335,6 +422,23 @@ impl Images {
         }
         let check = |files: &[(&str, &[u8])]| {
             files.iter().try_for_each(|(name, data)| {
+                if let Some(slot) = self.first.as_ref().and_then(|m| m.get(*name)) {
+                    let mut native = true;
+                    let (width, height, pixels) = png_pixels(data, Raster::opaque_pixel, |rgba| {
+                        native = false;
+                        rgba
+                    })
+                    .map_err(|e| format!("{name}: {e}"))?;
+                    slot.set(Checked {
+                        digest: Sha256::digest(data).into(),
+                        width,
+                        height,
+                        pixels,
+                        native,
+                    })
+                    .map_err(|_| format!("{name}: repeated initial image"))?;
+                    return Ok(());
+                }
                 png_reader(data)
                     .and_then(finish)
                     .map_err(|e| format!("{name}: {e}"))
@@ -354,10 +458,33 @@ impl Images {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct Raster {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+impl Raster {
+    pub fn opaque_pixel([r, g, b]: [u8; 3]) -> [u8; 4] {
+        u32::from_be_bytes([255, r, g, b]).to_ne_bytes()
+    }
+}
+
+impl Checked {
+    fn raster(mut self) -> Raster {
+        if self.native {
+            for pixel in self.pixels.as_chunks_mut::<4>().0 {
+                let [a, r, g, b] = u32::from_ne_bytes(*pixel).to_be_bytes();
+                *pixel = [r, g, b, a];
+            }
+        }
+        Raster {
+            width: self.width,
+            height: self.height,
+            rgba: self.pixels,
+        }
+    }
 }
 
 fn photo_format(source: &str) -> Option<ImageFormat> {

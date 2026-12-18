@@ -1,4 +1,10 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Build an app-owned module
+
+Check the [standard packages](PACKAGES.md) and the [built-in
+features](BUILTINS.md) first. Build an app-owned module for a platform
+feature that they do not cover.
 
 Start in an app directory with an `app.json` and an `app.contract`. Run
 `exact module new meter`. This adds `local/meter` to `packages` and writes
@@ -350,10 +356,10 @@ Android host classes. Apple release builds and some host combinations
 retain the full build. See [LLP 1172.008.002](../llp/1172.008.002-reusing-the-native-host.rfc.md)
 for the measured scope.
 
-The [Stocktake example](../apps/stocktake/) uses one shared Swift provider
-per module and two Android modules with the same external library. Change
-a file in `apple/` to rebuild both Apple targets. Put resources, frameworks
-and package dependencies under the appropriate platform directory.
+The [Stocktake example](../apps/stocktake/README.md) uses one shared Swift
+provider per module and two Android modules with the same external library.
+Change a file in `apple/` to rebuild both Apple targets. Put resources,
+frameworks and package dependencies under the appropriate platform directory.
 
 ## Check an update
 

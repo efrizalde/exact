@@ -93,12 +93,60 @@ enum Admission {
 }
 
 impl<C> Call<C> {
+    fn scroll(&self) -> Option<&Observation> {
+        match self {
+            Self::Post(Event::Observed { record, .. }, _)
+            | Self::ReservedScrollEnd(Event::Observed { record, .. }, _)
+                if record.kind == Observed::Scroll as u32
+                    && (record.phase == Phase::Changed as u32
+                        || record.phase == Phase::Completed as u32) =>
+            {
+                Some(record)
+            }
+            _ => None,
+        }
+    }
+
     fn changed_scroll(&self) -> Option<&Observation> {
-        let Self::Post(Event::Observed { record, .. }, _) = self else {
-            return None;
-        };
-        (record.kind == Observed::Scroll as u32 && record.phase == Phase::Changed as u32)
-            .then_some(record)
+        self.scroll().filter(|r| r.phase == Phase::Changed as u32)
+    }
+
+    #[cfg(exact_host_appkit)]
+    fn motion_observer(&self) -> bool {
+        match self {
+            Self::Deliver(..)
+            | Self::Window(
+                WindowEvent::ScrollGeometry(..)
+                | WindowEvent::Owner(..)
+                | WindowEvent::Sheet(..)
+                | WindowEvent::Column(..)
+                | WindowEvent::Inspector(..),
+            ) => true,
+            #[cfg(exact_native)]
+            Self::Post(Event::Observed { record, .. }, _) => {
+                record.kind == Observed::Placement as u32
+            }
+            #[cfg(exact_native)]
+            Self::Post(event, _) => matches!(
+                match event {
+                    Event::Shown { input, .. } => &**input,
+                    other => other,
+                },
+                Event::Native {
+                    kind: exact_scene::NativeEvent::PointerMove
+                        | exact_scene::NativeEvent::HoverEnter
+                        | exact_scene::NativeEvent::HoverLeave,
+                    ..
+                }
+            ),
+            _ => false,
+        }
+    }
+
+    #[cfg(exact_host_appkit)]
+    fn motion_tail(&self, active: &Observation) -> bool {
+        (active.phase == Phase::Changed as u32 && self.follows_scroll(Some(active)))
+            || self.motion_observer()
     }
 
     fn follows_scroll(&self, previous: Option<&Observation>) -> bool {
@@ -368,6 +416,8 @@ where
                         publish(&thread, e, notification, motion, &wake, &output)
                     };
                     publish(&mut e, None, None);
+                    #[cfg(exact_host_appkit)]
+                    let mut active_scroll: Option<Observation> = None;
                     loop {
                         let next = {
                             let mut s = thread.state.lock().unwrap();
@@ -397,11 +447,23 @@ where
                             publish(&mut e, None, None);
                             continue;
                         };
-                        let motion = if cfg!(exact_host_appkit) {
-                            call.changed_scroll().copied()
-                        } else {
-                            None
+                        #[cfg(exact_host_appkit)]
+                        let motion = {
+                            let ack = matches!(call, Call::Acknowledge(_));
+                            if !ack && !call.motion_observer() {
+                                active_scroll = call.scroll().copied();
+                            }
+                            // A completion can still owe a refill behind the previous frame.
+                            if ack
+                                && active_scroll.is_some_and(|r| r.phase == Phase::Completed as u32)
+                            {
+                                active_scroll.take()
+                            } else {
+                                active_scroll
+                            }
                         };
+                        #[cfg(not(exact_host_appkit))]
+                        let motion: Option<Observation> = None;
                         let verdict = match call {
                             Call::Post(event, arrival)
                             | Call::ReservedScrollEnd(event, arrival) => {
@@ -753,12 +815,18 @@ fn publish<E: Engine>(
     // marks pending_revision so draining the occupied slot wakes a deferred take.
     let take = {
         let mut s = shared.state.lock().unwrap();
-        // Live AppKit motion can keep the queue nonempty indefinitely.
-        // Only the active sample belongs to this frame. The queued sample
-        // keeps its sequence and can still coalesce before its turn.
+        // A continuous stream of samples can keep the queue nonempty.
+        // Only the call that finished belongs to this frame.
+        #[cfg(exact_host_appkit)]
+        let continuous = motion.is_some_and(|m| s.queue.iter().all(|(_, c)| c.motion_tail(m)));
+        #[cfg(not(exact_host_appkit))]
+        let continuous = {
+            let _ = motion;
+            false
+        };
         let through = if s.queue.is_empty() {
             Some(s.next)
-        } else if motion.is_some() && s.queue.len() == 1 && s.queue[0].1.follows_scroll(motion) {
+        } else if continuous {
             s.active
         } else {
             None

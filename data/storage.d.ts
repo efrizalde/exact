@@ -1,5 +1,5 @@
-/** Storage capabilities supplied by the host. Import these types; there are
- * no ambient fs/sqlite globals and importing a type conveys no authority. */
+/** Named app.ts sources receive only their Contract arguments. Importing
+ * this type provides no storage object and grants no filesystem or SQLite access. */
 export interface Storage {
   readonly fs: FileSystem;
   readonly sqlite: SQLite;

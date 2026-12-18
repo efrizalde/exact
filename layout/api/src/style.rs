@@ -48,9 +48,22 @@ keywords! {
     OverflowWrap { Normal, BreakWord, Anywhere };
     TextWrap { Wrap, Nowrap, Balance };
     TextAlign { Start, End, Left, Right, Center, Justify };
+    TextOrientation { Mixed, Sideways };
     UnicodeBidi { Normal, Embed, Isolate, BidiOverride, IsolateOverride, Plaintext }
 }
 impl Display {
+    /// Route a child after its parent has checked eligibility for the layout path.
+    #[inline]
+    pub fn child_solver(self) -> crate::Solver {
+        use crate::Solver;
+        match self {
+            Self::Flex | Self::InlineFlex => Solver::Flex,
+            d if d.is_grid_like() => Solver::Grid,
+            Self::Table => Solver::Table,
+            _ => Solver::Block,
+        }
+    }
+
     /// True for CSS Grid Level 3 Grid Lanes (`display: grid-lanes` / `inline-grid-lanes`).
     #[inline]
     pub fn is_grid_lanes(self) -> bool {
@@ -376,6 +389,7 @@ pub struct FlexOutset {
 pub struct BoxStyle {
     pub display: Display,
     pub writing: Writing,
+    pub text_orientation: TextOrientation,
     pub box_sizing: BoxSizing,
     pub leaf_sizing: crate::LeafSizing,
     pub position: Position,
@@ -384,6 +398,9 @@ pub struct BoxStyle {
     /// inline content, placed in a line (CSS 2.2 §10.3.7). False for every
     /// other box.
     pub hypothetical_inline: bool,
+    /// The first in-flow block of a fieldset, placed over its block-start
+    /// border. The caller supplies a blockified legend with zero block margins.
+    pub rendered_legend: bool,
     pub size: [LengthValue; 2],
     pub min_size: [LengthValue; 2],
     pub max_size: [LengthValue; 2],
@@ -436,10 +453,12 @@ impl Default for BoxStyle {
         Self {
             display: Display::default(),
             writing: Writing::default(),
+            text_orientation: TextOrientation::default(),
             box_sizing: BoxSizing::default(),
             leaf_sizing: Default::default(),
             position: Position::default(),
             hypothetical_inline: false,
+            rendered_legend: false,
             size: [LengthValue::Auto; 2],
             min_size: [LengthValue::Auto; 2],
             max_size: [LengthValue::Auto; 2],
@@ -931,6 +950,7 @@ fn anonymous_style(style: &BoxStyle) -> Box<BoxStyle> {
     Box::new(BoxStyle {
         display: Display::Block,
         writing: style.writing,
+        text_orientation: style.text_orientation,
         ..BoxStyle::default()
     })
 }

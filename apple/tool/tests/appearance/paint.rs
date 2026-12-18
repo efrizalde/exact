@@ -179,6 +179,19 @@ fn scoped_scheme_repaints_the_native_border_and_separator() -> Result<()> {
 }
 
 #[test]
+#[ignore = "checks automatic safe-area paint and hit targets on an iOS simulator"]
+fn automatic_viewport_follows_the_opaque_root() -> Result<()> {
+    check_paint_colours(
+        include_str!("viewport.contract"),
+        "--paint-viewport",
+        |row| {
+            assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+            assert_eq!(row["comparisons"], 21, "{row}");
+        },
+    )
+}
+
+#[test]
 #[ignore = "changes the native window appearance with a nested light scope"]
 fn window_appearance_repaints_inherited_layers_and_respects_a_pinned_scope() -> Result<()> {
     check_paint_colours(include_str!("window.contract"), "--paint-window", |row| {

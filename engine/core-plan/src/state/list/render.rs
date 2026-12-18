@@ -81,7 +81,15 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
     }
 }
 
-impl Mounted {
+impl RowFacts {
+    // A style that owns every read already keeps the full subscription set.
+    pub(super) fn reads(&self) -> &BTreeSet<usize> {
+        match &self.style {
+            Some((_, style)) if self.reads.is_empty() => &style.reads,
+            _ => &self.reads,
+        }
+    }
+
     pub(super) fn changed(
         &self,
         list: &List,
@@ -94,7 +102,7 @@ impl Mounted {
         let Some((only, style)) = &self.style else {
             return !self.reads.is_disjoint(changed);
         };
-        let mut dirty = self.reads.intersection(changed);
+        let mut dirty = self.reads().intersection(changed);
         let Some(&cell) = dirty.next() else {
             return false;
         };
@@ -179,15 +187,19 @@ impl List {
         // Only an input read exclusively by the style can bypass the subtree.
         let style = window.style.and_then(|style| {
             let cell = style.reads.difference(&reads).next().copied();
-            reads.extend(&style.reads);
+            if !reads.is_empty() {
+                reads.extend(&style.reads);
+            }
             cell.map(|cell| (cell, Rc::new(style)))
         });
         Ok(RenderedChild {
-            style,
             node: nodes::view(self, child, children),
-            reads,
-            bytes,
-            panels: window.facts,
+            facts: RowFacts {
+                style,
+                reads,
+                bytes,
+                panels: window.facts,
+            },
         })
     }
 }

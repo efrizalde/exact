@@ -97,12 +97,7 @@ pub(crate) fn specialize(
     manifest: &serde_json::Value,
     resolve: &mut crate::ResolveInput,
 ) -> Result<Option<Input>, Box<Diagnostic>> {
-    let names: Vec<String> = compiled
-        .sources
-        .iter()
-        .map(|s| compiled.str(s.name).to_owned())
-        .filter(|name| app_source(compiled, name))
-        .collect();
+    let names = source_names(compiled);
     let Some(name) = names.first().map(String::as_str) else {
         return Ok(None);
     };
@@ -141,15 +136,13 @@ pub(crate) fn specialize(
             "Give this source fixed publication arguments without refresh or use a declared source",
         )
     };
-    if manifest["modules"]
-        .as_array()
-        .is_some_and(|tags| tags.iter().any(|tag| tag == "app-sources"))
-    {
+    if crate::modules::app_sources(manifest) {
         if !resolve(&app.join("modules/web/index.mjs"))
             .is_ok_and(|p| p.starts_with(app) && p.is_file())
+            && (app.join("modules/web").exists() || !app.join(MODULE).is_file())
         {
             return Err(diagnostic(
-                "needs modules/web/index.mjs",
+                "needs modules/web/index.mjs or app.ts",
                 "Provide the app-sources implementation or remove the opt-in",
             ));
         }
@@ -235,6 +228,15 @@ fn seed_literals(
     Ok(builder)
 }
 
+fn source_names(plan: &exact_plan::Plan) -> Vec<String> {
+    plan.sources
+        .iter()
+        .map(|s| plan.str(s.name))
+        .filter(|name| app_source(plan, name))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn app_source(plan: &exact_plan::Plan, name: &str) -> bool {
     !exact_plan::host_owned_source(name)
         && plan.fetch_named(name).is_none()
@@ -261,7 +263,7 @@ fn resource_steps(
     plan: &exact_plan::Plan,
 ) -> Result<Vec<exact_plan::bytecode::Instruction>, String> {
     let mut reads = Vec::new();
-    for step in instructions(&plan.code) {
+    for step in instructions(&plan.code_bytes()) {
         let step = step.map_err(|error| format!("cannot read plan code ({error:?})"))?;
         if step.op.operands() != [Operand::Idx("resources")] {
             continue;
@@ -325,7 +327,7 @@ fn fold(
     }
     for step in reads {
         let index = step.args[0] as usize;
-        let code = folded.code.to_mut();
+        let code = folded.code_mut();
         let id = if let Some(position) = positions[index] {
             position.0
         } else {
@@ -363,10 +365,10 @@ fn fold(
         let key = exact_plan::bytecode::page_query_key(&folded, resource, page.next_expr)?.finish();
         if folded.code(page.query_key_expr) != key {
             folded.resource_pages[i].query_key_expr = exact_plan::Code {
-                offset: folded.code.len() as u32,
+                offset: folded.code_len() as u32,
                 len: key.len() as u32,
             };
-            folded.code.to_mut().extend(key);
+            folded.code_mut().extend(key);
         }
         folded.resource_pages[i].resource = resource;
     }

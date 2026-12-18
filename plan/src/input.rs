@@ -50,11 +50,18 @@ pub struct PlanInput(PlanRef, Option<u128>);
 impl PlanInput {
     /// Decode and validate under exactly the selected format tables.
     pub fn decode<const TABLES: u128>(bytes: &[u8]) -> Result<Self, PlanError> {
-        let plan = Plan::decode_admitted::<TABLES>(bytes)?;
+        Self::decode_product::<TABLES, true>(bytes)
+    }
+
+    /// Keep the validation proof for the product's selected owned decoder.
+    pub fn decode_product<const TABLES: u128, const PAGED: bool>(
+        bytes: &[u8],
+    ) -> Result<Self, PlanError> {
+        let plan = Plan::decode_product::<TABLES, PAGED>(bytes)?;
         Ok(Self(PlanRef::new(plan), Some(TABLES)))
     }
 
-    /// Validate a permanent mapping, borrowing only the bytecode and data pools.
+    /// Validate a permanent mapping, borrowing node rows, strings, bytecode and data.
     pub fn decode_mapped<const TABLES: u128>(bytes: &'static [u8]) -> Result<Self, PlanError> {
         let plan = Plan::decode_admitted_mapped::<TABLES>(bytes)?;
         Ok(Self(PlanRef::new(plan), Some(TABLES)))

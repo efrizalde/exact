@@ -44,9 +44,12 @@ pub(super) fn validate(
 }
 
 pub(super) fn encode(body: &mut Vec<u8>, plan: &Plan, module: &[u8]) {
-    let bytes = plan.encode();
+    pack(body, &plan.encode(), module);
+}
+
+pub(super) fn pack(body: &mut Vec<u8>, bytes: &[u8], module: &[u8]) {
     body.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-    body.extend_from_slice(&bytes);
+    body.extend_from_slice(bytes);
     body.extend_from_slice(module);
 }
 
@@ -79,18 +82,21 @@ pub fn decode_window<const MOTION: bool>(
     } else {
         (None, payload)
     };
-    let (length, body) = payload
-        .split_first_chunk::<8>()
-        .ok_or("Missing app call plan")?;
-    let length =
-        usize::try_from(u64::from_le_bytes(*length)).map_err(|_| "Invalid app call length")?;
-    let (bytes, module) = body
-        .split_at_checked(length)
-        .ok_or("Truncated app call plan")?;
+    let (bytes, module) = split_module(payload)?;
     let plan = Plan::decode(bytes).map_err(|e| format!("{e:?}"))?;
     header.app.payload = Some(match binding {
         Some(binding) => Payload::Documents(binding, module.to_owned()),
         None => Payload::Script(module.to_owned()),
     });
     Ok((validate_header::<MOTION, true>(header, &plan)?, plan))
+}
+
+pub(super) fn split_module(payload: &[u8]) -> Result<(&[u8], &[u8]), String> {
+    let (length, body) = payload
+        .split_first_chunk::<8>()
+        .ok_or("Missing app call plan")?;
+    let length =
+        usize::try_from(u64::from_le_bytes(*length)).map_err(|_| "Invalid app call length")?;
+    body.split_at_checked(length)
+        .ok_or_else(|| "Truncated app call plan".into())
 }
