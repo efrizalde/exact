@@ -54,6 +54,29 @@ fn mutated(mut frame: exact_gpu_device::Frame, from: &str, to: &str) -> exact_gp
     panic!("the seed must change the shader the game drew");
 }
 
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "hourly bloom pixels on the native device"]
+fn saturated_highlight_keeps_its_halo() {
+    // Exposure of -14 stops brings the brightest half-float value down to about 4.
+    let patch = || patch::frame([64, 64], 65504., 9);
+    let limit = pixels(patch());
+    // Some devices saturate half-float writes. Supply an overflowing blue channel at the load.
+    let overflow = pixels(mutated(
+        patch(),
+        "let sampled = textureLoad(post_colour, pixel, 0);",
+        "let raw = textureLoad(post_colour, pixel, 0);
+         let blue = unpack2x16float(select(0u, 0x7c00u, raw.b > 0.0)).x;
+         let sampled = vec4f(raw.rg, blue, raw.a);",
+    ));
+    assert!(halo(&limit));
+    assert!(halo(&overflow), "an overbright source lost its halo");
+    assert!(
+        limit == overflow,
+        "brightness beyond the float target changed the picture"
+    );
+}
+
 #[test]
 #[ignore = "hourly bloom pixels on the native device"]
 fn radiance_threshold_and_order() {

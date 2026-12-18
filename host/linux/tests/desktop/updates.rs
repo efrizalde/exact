@@ -31,7 +31,7 @@ fn bytes_from_source(id: &str, text: &str, dev: bool, source: &str) -> Vec<u8> {
     api::encode(&app, &plan).unwrap()
 }
 
-fn bootstrap(f: &Fixture) -> Vec<u8> {
+pub(super) fn bootstrap(f: &Fixture) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "domain":f.root.domain, "channel":f.root.channel,
         "origin":"https://example.invalid", "root_version":1,

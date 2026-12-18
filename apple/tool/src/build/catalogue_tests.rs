@@ -768,6 +768,52 @@ fn catalogue_cargo_records_reject_an_undeclared_environment_input() {
     assert_ne!(without, with);
 }
 
+pub(super) fn fixture_host() -> Result<String> {
+    run("rustc", &strings(&["-vV"]))?
+        .lines()
+        .find_map(|line| line.strip_prefix("host: ").map(str::to_owned))
+        .ok_or_else(|| "rustc -vV did not report a host".into())
+}
+
+fn lockfile_config(path: &Path) -> String {
+    format!(
+        "resolver.lockfile-path={}",
+        toml::Value::String(path.display().to_string())
+    )
+}
+
+pub(super) fn fixture_manifest(manifest: &Path) -> Vec<String> {
+    strings(&[
+        "--manifest-path",
+        manifest.to_str().unwrap(),
+        "--config",
+        &lockfile_config(&manifest.with_file_name("Cargo.lock")),
+    ])
+}
+
+pub(super) fn fixture_args(
+    manifest: &Path,
+    package: &str,
+    host: &str,
+    target: &Path,
+) -> Vec<String> {
+    let mut args = strings(&["rustc", "--offline"]);
+    args.extend(fixture_manifest(manifest));
+    args.extend(strings(&[
+        "-p",
+        package,
+        "--lib",
+        "--release",
+        "--crate-type",
+        "staticlib",
+        "--target",
+        host,
+        "--target-dir",
+        target.to_str().unwrap(),
+    ]));
+    args
+}
+
 #[test]
 #[ignore = "uses real Cargo builds and file timestamps"]
 fn catalogue_miss_rebuilds_a_changed_source_with_an_old_timestamp() {
@@ -790,29 +836,8 @@ fn catalogue_miss_rebuilds_a_changed_source_with_an_old_timestamp() {
         )
         .unwrap();
     };
-    let host = run("rustc", &strings(&["-vV"]))
-        .unwrap()
-        .lines()
-        .find_map(|line| line.strip_prefix("host: ").map(str::to_owned))
-        .unwrap();
-    let args = |name: &str| {
-        strings(&[
-            "rustc",
-            "--offline",
-            "--lib",
-            "--release",
-            "--crate-type",
-            "staticlib",
-            "-p",
-            "timestamp-seed",
-            "--manifest-path",
-            manifest.to_str().unwrap(),
-            "--target",
-            &host,
-            "--target-dir",
-            directory.join(name).to_str().unwrap(),
-        ])
-    };
+    let host = fixture_host().unwrap();
+    let args = |name: &str| fixture_args(&manifest, "timestamp-seed", &host, &directory.join(name));
     let build = |name| {
         let mut args = args(name);
         compile_archive(&root(), &mut args, &inputs::compiler_loader(), None, &[]).unwrap();
@@ -1127,27 +1152,12 @@ fn catalogue_miss_refuses_an_unkeyed_include_and_build_script_file() {
         "fn main() { println!(\"cargo::rerun-if-changed=configuration.toml\"); }",
     )
     .unwrap();
-    let host = run("rustc", &strings(&["-vV"])).unwrap();
-    let host = host
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .unwrap();
-    let mut args = strings(&[
-        "rustc",
-        "--offline",
-        "--manifest-path",
-        manifest.to_str().unwrap(),
-        "-p",
+    let mut args = fixture_args(
+        &manifest,
         "catalogue-input-seed",
-        "--lib",
-        "--release",
-        "--crate-type",
-        "staticlib",
-        "--target",
-        host,
-        "--target-dir",
-        build.to_str().unwrap(),
-    ]);
+        &fixture_host().unwrap(),
+        &build,
+    );
     let output =
         compile_archive(&root(), &mut args, &inputs::compiler_loader(), None, &[]).unwrap();
     let audit = |omitted: Option<&Path>| {
@@ -1251,35 +1261,25 @@ fn catalogue_local_compile_keeps_cargo_intermediates_inside_its_build() {
     fs::write(directory.join("src/lib.rs"), "").unwrap();
     let own = directory.join("own");
     let outside = directory.join("outside");
-    let host = run("rustc", &strings(&["-vV"])).unwrap();
-    let host = host
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .unwrap();
-    let override_config = format!(
-        "build.build-dir={}",
-        toml::Value::String(outside.display().to_string())
-    );
-    let mut args = strings(&[
-        "rustc",
-        "--offline",
-        "--manifest-path",
-        manifest.to_str().unwrap(),
-        "-p",
+    let mut args = fixture_args(
+        &manifest,
         "catalogue-build-seed",
-        "--lib",
-        "--release",
-        "--crate-type",
-        "staticlib",
-        "--target",
-        host,
-        "--target-dir",
-        own.to_str().unwrap(),
+        &fixture_host().unwrap(),
+        &own,
+    );
+    args.extend(strings(&[
         "--config",
-        &override_config,
-    ]);
+        &format!(
+            "build.build-dir={}",
+            toml::Value::String(outside.display().to_string())
+        ),
+    ]));
     let mut seed = args.clone();
+    let external = outside.join("Cargo.lock");
+    seed.splice(1..1, strings(&["--config", &lockfile_config(&external)]));
     compile_archive(&root(), &mut seed, &inputs::compiler_loader(), None, &[]).unwrap();
+    assert!(directory.join("Cargo.lock").is_file());
+    assert!(!external.exists());
     assert!(
         outside.is_dir(),
         "Cargo ignored the external build directory seed"

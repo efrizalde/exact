@@ -71,7 +71,7 @@ impl Editor {
             if self.preview.take().is_some()
                 || buffer.text(&buffer.start_iter(), &buffer.end_iter(), true) != source
             {
-                buffer.set_text(source);
+                super::native::replace_text(view, source);
             } else if changed && !enabled {
                 buffer.remove_all_tags(&buffer.start_iter(), &buffer.end_iter());
             }

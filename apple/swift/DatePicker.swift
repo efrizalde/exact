@@ -1,7 +1,9 @@
 import UIKit
 
 final class SceneDatePicker: UIDatePicker {
-  private let iso = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()
+  private var iso: Date.ISO8601FormatStyle {
+    .init(timeZone: calendar.timeZone).year().month().day()
+  }
   private var applying = false
   private weak var host: SessionView?
 
@@ -9,18 +11,19 @@ final class SceneDatePicker: UIDatePicker {
     applying = true
     defer { applying = false }
     let isTime = snapshot.node(id)?.kind == SceneKind.time.rawValue
-    if host == nil || (datePickerMode == .time) != isTime {
+    let zone: TimeZone = isTime ? .gmt : .current
+    if host == nil || (datePickerMode == .time) != isTime || timeZone != zone {
       minimumDate = nil
       maximumDate = nil
       datePickerMode = isTime ? .time : .date
+      var gregorian = Calendar(identifier: .gregorian)
+      gregorian.timeZone = zone
+      calendar = gregorian
+      timeZone = zone
     }
     if host == nil {
       host = view
       preferredDatePickerStyle = .compact
-      var gregorian = Calendar(identifier: .gregorian)
-      gregorian.timeZone = .gmt
-      calendar = gregorian
-      timeZone = .gmt
       addAction(UIAction { [weak self] _ in self?.changed() }, for: .valueChanged)
     }
 
@@ -29,7 +32,11 @@ final class SceneDatePicker: UIDatePicker {
     let bounds: ExactSceneFormControl? = snapshot.row(id, .formcontrol)
     func bound(_ bit: UInt32, _ raw: Float?) -> Date? {
       guard let raw, let bounds, bounds.flags & bit != 0 else { return nil }
-      return Date(timeIntervalSince1970: Double(raw) * (isTime ? 60 : 86_400))
+      if isTime { return Date(timeIntervalSince1970: Double(raw) * 60) }
+      let day = Date(timeIntervalSince1970: Double(raw) * 86_400)
+      var utc = Calendar(identifier: .gregorian)
+      utc.timeZone = .gmt
+      return calendar.date(from: utc.dateComponents([.year, .month, .day], from: day))
     }
     let lower = bound(8, bounds?.min)
     var upper = bound(16, bounds?.max)
@@ -41,28 +48,18 @@ final class SceneDatePicker: UIDatePicker {
     }
 
     let value = snapshot.text(id)
-    let valid = isTime ? parseTime(value) : parseDay(value)
-    func localNow() -> Date? {
-      var local = Calendar(identifier: .gregorian)
-      local.timeZone = Calendar.current.timeZone
-      if isTime {
-        let now = Date()
-        return clock(local.component(.hour, from: now), local.component(.minute, from: now))
-      }
-      return calendar.date(from: local.dateComponents([.year, .month, .day], from: Date()))
+    let valid = parse(value).flatMap { display($0) == value ? $0 : nil }
+    func localNow() -> Date {
+      let now = Date()
+      guard isTime else { return calendar.startOfDay(for: now) }
+      let local = Calendar.current
+      return clock(local.component(.hour, from: now), local.component(.minute, from: now))
     }
-    guard var chosen = valid ?? localNow() else { return }
+    var chosen = valid ?? localNow()
     if let lower { chosen = max(chosen, lower) }
     if let upper { chosen = min(chosen, upper) }
     if date != chosen { setDate(chosen, animated: false) }
     accessibilityValue = valid == nil ? nil : display(chosen)
-  }
-
-  private func parseDay(_ value: String) -> Date? {
-    guard value.utf8.count == 10, !value.hasPrefix("0000"), let day = try? iso.parse(value),
-      iso.format(day) == value
-    else { return nil }
-    return day
   }
 
   // Anchor wall times and their bounds on the same UTC day, even across DST transitions.
@@ -70,12 +67,15 @@ final class SceneDatePicker: UIDatePicker {
     Date(timeIntervalSince1970: Double(hour * 60 + minute) * 60)
   }
 
-  private func parseTime(_ value: String) -> Date? {
+  private func parse(_ value: String) -> Date? {
+    if datePickerMode == .date {
+      guard value.utf8.count == 10, !value.hasPrefix("0000") else { return nil }
+      return try? iso.parse(value)
+    }
     guard value.utf8.count == 5, let h = Int(value.prefix(2)), let m = Int(value.suffix(2)),
       (0..<24).contains(h), (0..<60).contains(m)
     else { return nil }
-    let time = clock(h, m)
-    return display(time) == value ? time : nil
+    return clock(h, m)
   }
 
   private func display(_ value: Date) -> String {

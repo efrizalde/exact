@@ -199,6 +199,16 @@ pub struct PositioningContainer {
     pub writing: Writing,
 }
 impl Writing {
+    /// The physical sides, as indices into top, right, bottom, left, that bound a logical
+    /// axis: 0 is the inline axis and 1 the block axis.
+    pub fn axis_sides(self, axis: usize) -> [usize; 2] {
+        if axis == usize::from(self.mode.is_vertical()) {
+            [3, 1]
+        } else {
+            [0, 2]
+        }
+    }
+
     /// Whether each physical start side is the right or bottom side.
     pub fn reversed_physical_axes(self) -> [bool; 2] {
         let rtl = self.direction == Direction::Rtl;

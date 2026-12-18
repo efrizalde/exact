@@ -150,7 +150,7 @@ pub(super) fn unavailable<'p>(
     Ok(missing)
 }
 
-fn unavailable_fields<'p>(
+pub(super) fn unavailable_fields<'p>(
     p: &'p Plan,
     identity: Option<&Identity>,
     clock: bool,

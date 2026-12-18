@@ -17,7 +17,7 @@ function commitPick(parent,rows){
   const {render,selected,rebuild}=rows.pick;
   if(rebuild){
     patch(parent,rows,true);
-    render.accepted={nodes:Array.from(parent.children),selected};
+    render.accepted={nodes:Array.prototype.slice.call(parent.children),selected};
   }else{
     const last=render.accepted;
     for(const [id,row] of rows){

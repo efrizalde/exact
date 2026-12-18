@@ -122,7 +122,11 @@ pub(super) fn passive(plan: &Plan, expr: exact_plan::Code) -> Option<()> {
 }
 
 pub fn check_dataset(data: &str, gesture: bool) -> Result<(), String> {
-    if gesture && gesture_spec(data).is_some() {
+    check_dataset_for::<true>(data, gesture)
+}
+
+pub fn check_dataset_for<const MOTION: bool>(data: &str, gesture: bool) -> Result<(), String> {
+    if MOTION && gesture && gesture_spec(data).is_some() {
         return Ok(());
     }
     if !gesture

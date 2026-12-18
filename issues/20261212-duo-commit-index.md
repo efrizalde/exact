@@ -29,6 +29,15 @@ fixture items the selected title stays 16 points inside the detail after
 a fold and through close and reopen. The [measurement record](20261212-ios-duo-safe-area-parity.md)
 separates the Core cases from simulator sampling and native host tests.
 
+The [reference checks](20261212-ios-duo-safe-area-parity.md#the-15-reference-checks)
+map the safe-area observations to current Core tests. In particular, the
+geometry screen changes the route width while leaving the window fixed.
+Check both the route and the viewport values before assigning a mismatch
+to the native host. The keyboard and ignore cases share one Core test,
+`local_regions::duo_row_tracks_the_keyboard_and_the_trailing_strip_independently`.
+It reads the route and child frames while the keyboard and trailing strip
+change independently. Native focus and taps still need a device run.
+
 ## Treatment of each revision
 
 The last column gives the recommended use of the revision. These are

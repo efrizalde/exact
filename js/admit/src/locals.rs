@@ -2,7 +2,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
         AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
-        ForStatementInit, SimpleAssignmentTarget, UnaryOperator, VariableDeclarationKind,
+        ForStatementInit, SimpleAssignmentTarget, Statement, UnaryOperator,
+        VariableDeclarationKind,
     },
     AstKind,
 };
@@ -22,9 +23,19 @@ pub(crate) struct Locals {
 // before exempting any reference or member site in the segment.
 pub(crate) fn analyze(src: &str) -> Locals {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, src, SourceType::mjs()).parse();
+    let mut parsed = Parser::new(&allocator, src, SourceType::mjs()).parse();
     if !parsed.diagnostics.is_empty() {
         return Locals::default();
+    }
+    // A named export can refer to a declaration in another origin. Only
+    // browser names in the export list need a local binding proof here.
+    // Admission still checks every token in the original source.
+    for statement in &mut parsed.program.body {
+        if let Statement::ExportNamedDeclaration(export) = statement {
+            export
+                .specifiers
+                .retain(|spec| super::is_foreign_global(&spec.local.name()));
+        }
     }
     let built = SemanticBuilder::new()
         .with_build_nodes(true)

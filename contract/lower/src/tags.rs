@@ -428,7 +428,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
     let hint = crate::images::hint;
     #[cfg(test)]
     let hint = crate::images::tests::lookup(crate::images::tests::Caller::Attr, hint);
-    if let Some(prop) = hint(name) {
+    if let Some(prop) = hint(name).or_else(|| valued::insets(name)) {
         return Some(AttrTarget::Prop(prop));
     }
     if let Some(("active", row)) = contract_syntax::state::state_of(name) {

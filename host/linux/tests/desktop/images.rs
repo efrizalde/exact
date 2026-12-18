@@ -158,3 +158,175 @@ fn seeded_clipboard_writes_require_an_active_foreground_press() {
     schema.operations[0].requires_user_activation = false;
     assert!(codegen::generate_linux(&schema).is_err());
 }
+
+#[test]
+fn seeded_bundled_files_are_binary_ordered_and_bounded() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    let root = app("apple-images").0;
+    let plan = contract::compile(
+        "component App:\n  view:\n    row:\n      image \"symbol:bag-fill\"\n      image \"assets/sample.png\"\n",
+    ).unwrap();
+    let info = describe(&root, &plan, false).unwrap();
+    let files = &info.images.files;
+    let package = encode(&info, &plan).unwrap();
+    let (copy, _) = decode(&package).unwrap();
+    assert_eq!(&copy.images.files, files);
+    let mut parts = package[32..].splitn(2, |&b| b == b'\n');
+    let header: serde_json::Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
+    let body = parts.next().unwrap();
+    let png = &files["assets/sample.png"];
+    let glyph = &files["symbol:bag-fill"];
+    let expected = json!([
+        ["assets/sample.png", png.len()],
+        ["symbol:bag-fill", glyph.len()]
+    ]);
+    assert_eq!(header["files"], expected);
+    assert!(header["app"]["images"].get("files").is_none());
+    assert_eq!(
+        body,
+        [png.as_slice(), glyph.as_slice(), &plan.encode()].concat()
+    );
+
+    let mut damaged = package.clone();
+    damaged[package.len() - body.len()] ^= 1;
+    assert_eq!(decode(&damaged).err().unwrap(), "damaged Linux application");
+
+    let reject = |h: serde_json::Value, data: &[u8]| {
+        let mut body = serde_json::to_vec(&h).unwrap();
+        body.push(b'\n');
+        body.extend_from_slice(data);
+        let mut stamped = Sha256::digest(&body).to_vec();
+        stamped.extend(body);
+        decode(&stamped).err().unwrap()
+    };
+    let mut inline = header.clone();
+    inline["app"]["images"]["files"] = json!({"assets/sample.png": [1]});
+    reject(inline, body);
+    assert!(reject(header.clone(), &body[..png.len() - 1]).contains("truncated"));
+    let mut reversed = header.clone();
+    reversed["files"].as_array_mut().unwrap().reverse();
+    let swapped = [glyph.as_slice(), png.as_slice(), &plan.encode()].concat();
+    reject(reversed, &swapped);
+    let mut duplicate = header.clone();
+    duplicate["files"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, expected[0].clone());
+    reject(duplicate, &[png.as_slice(), body].concat());
+    let mut oversized = header.clone();
+    oversized["files"][0][1] = json!(8 * 1024 * 1024 + 1);
+    assert!(reject(oversized, body).contains("8 MiB"));
+    let mut excessive = header;
+    let limit = 8 * 1024 * 1024;
+    excessive["files"] = json!([["a", limit], ["b", limit], ["c", 1]]);
+    assert!(reject(excessive, body).contains("16 MiB"));
+}
+
+#[test]
+fn seeded_image_admission_reads_every_row_and_the_end_of_the_file() {
+    fn gray(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let encoder = png::Encoder::new(&mut bytes, width, height);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&vec![0; (width * height) as usize])
+            .unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    let root = app("apple-images").0;
+    let plan =
+        contract::compile("component App:\n  view:\n    image \"assets/sample.png\"\n").unwrap();
+    let mut info = describe(&root, &plan, false).unwrap();
+    let mut accepts = |bytes| {
+        info.images.files.insert("assets/sample.png".into(), bytes);
+        decode(&encode(&info, &plan).unwrap()).is_ok()
+    };
+    let complete = gray(2, 2);
+    assert!(accepts(complete.clone()));
+    // Keep the signature, IHDR and its checksum valid but supply only one row.
+    let mut short = gray(2, 1);
+    short[..33].copy_from_slice(&complete[..33]);
+    assert!(!accepts(short));
+    assert!(!accepts(complete[..complete.len() - 12].to_vec()));
+}
+
+#[test]
+fn seeded_image_budget_counts_pixels_even_for_an_unselected_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    let plan = contract::compile(
+        r#"component App:
+  state on = false
+  view:
+    column:
+      image "assets/a.png"
+      image (on ? "assets/b.png" : "assets/c.png")
+"#,
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 2048, 2048);
+    encoder.set_depth(png::BitDepth::One);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&vec![0; 2048 * 256]).unwrap();
+    writer.finish().unwrap();
+    for name in ["a.png", "b.png", "c.png"] {
+        std::fs::write(assets.join(name), &bytes).unwrap();
+    }
+    let error = describe(dir.path(), &plan, false).unwrap_err();
+    assert!(error.contains("8 megapixels"), "{error}");
+
+    // The unselected file has the same length as the first, but a corrupt signature.
+    bytes[0] ^= 1;
+    std::fs::write(assets.join("b.png"), bytes).unwrap();
+    let error = describe(dir.path(), &plan, false).unwrap_err();
+    assert!(error.contains("assets/b.png"), "{error}");
+}
+
+#[test]
+fn seeded_png_expansion_preserves_each_sample_and_alpha() {
+    use png::ColorType::*;
+    let colors = [1, 2, 3, 255, 4, 5, 6, 255];
+    for (format, input, expected) in [
+        (Rgb, &[1, 2, 3, 4, 5, 6][..], colors),
+        (Rgba, &[1, 2, 3, 0, 4, 5, 6, 7], [1, 2, 3, 0, 4, 5, 6, 7]),
+        (Grayscale, &[1, 5], [1, 1, 1, 255, 5, 5, 5, 255]),
+        (GrayscaleAlpha, &[1, 7, 5, 0], [1, 1, 1, 7, 5, 5, 5, 0]),
+    ] {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(format);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(input).unwrap();
+        writer.finish().unwrap();
+        let image = exact_linux_api::png(&bytes).unwrap();
+        assert_eq!(image.rgba, expected, "{format:?}");
+    }
+}
+
+#[test]
+fn seeded_png_expansion_keeps_row_and_pass_order() {
+    // Three by two grayscale pixels. The interlace passes deliver 1, 3, 2, 4, 5, 6.
+    let interlaced = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2, 8, 0,
+        0, 0, 1, 207, 24, 9, 80, 0, 0, 0, 18, 73, 68, 65, 84, 120, 218, 99, 96, 100, 96, 102, 96,
+        98, 96, 97, 101, 3, 0, 0, 78, 0, 22, 203, 83, 2, 208, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+        96, 130,
+    ];
+    let mut plain = Vec::new();
+    let mut writer = png::Encoder::new(&mut plain, 3, 2).write_header().unwrap();
+    writer.write_image_data(&[1, 2, 3, 4, 5, 6]).unwrap();
+    writer.finish().unwrap();
+    for file in [&plain[..], &interlaced[..]] {
+        let image = exact_linux_api::png(file).unwrap();
+        assert_eq!((image.width, image.height), (3, 2));
+        let expected: Vec<_> = (1..=6).flat_map(|v| [v, v, v, 255]).collect();
+        assert_eq!(image.rgba, expected);
+        assert!(exact_linux_api::png(&file[..file.len() - 12]).is_err());
+    }
+}

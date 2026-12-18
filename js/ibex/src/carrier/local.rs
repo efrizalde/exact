@@ -283,7 +283,7 @@ mod tests {
     use crate::CachedModule;
     use exact_js_api::EngineConfig;
     use exact_js_ibex_compile::compile_module;
-    use exact_plan::{builder::PlanBuilder, TypeKind};
+    use exact_plan::{builder::PlanBuilder, TypeKind, TypesId};
 
     /// A carrier for `source`, whose `run(id)` is the app call and whose plan declares one
     /// local operation, `local/probe#wait`.
@@ -294,8 +294,18 @@ mod tests {
     fn open_with(source: &str, config: EngineConfig) -> IbexAppCarrier {
         let mut b = PlanBuilder::new(0, 0);
         let num = b.primitive(TypeKind::Number);
+        open_probe(source, config, b, num)
+    }
+
+    fn open_probe(
+        source: &str,
+        config: EngineConfig,
+        mut b: PlanBuilder,
+        result: TypesId,
+    ) -> IbexAppCarrier {
+        let num = b.primitive(TypeKind::Number);
         b.source("run", &[num], num);
-        let wait = b.source("wait", &[], num);
+        let wait = b.source("wait", &[], result);
         b.module(
             wait,
             ("probe", "local/probe"),
@@ -362,6 +372,78 @@ mod tests {
         });
         carrier.local_cache.set(entry);
         kind
+    }
+
+    #[test]
+    fn local_replies_keep_null_options_and_require_every_record_key() {
+        let mut b = PlanBuilder::new(0, 0);
+        let num = b.primitive(TypeKind::Number);
+        let string = b.primitive(TypeKind::String);
+        let boolean = b.primitive(TypeKind::Bool);
+        let value = b.option(num);
+        let reading = b.record("Reading", &[("value", value)]);
+        let label = b.option(string);
+        let flag = b.option(boolean);
+        let nested = b.option(reading);
+        let list = b.list(num);
+        let samples = b.option(list);
+        let values = b.list(value);
+        let report = b.record(
+            "Report",
+            &[
+                ("id", string),
+                ("label", label),
+                ("flag", flag),
+                ("reading", nested),
+                ("samples", samples),
+                ("values", values),
+            ],
+        );
+        let source = r#"
+            let finish;
+            export function run(id: number) {
+                __exact_turn_host("local/probe#wait", "{}");
+                return new Promise(resolve => { finish = resolve; });
+            }
+            export function __exactLocalPump() {
+                const text = __exact_turn_host("poll", "");
+                if (!text) return false;
+                const r = JSON.parse(text.slice(3));
+                if (r.id !== "a" || r.flag !== null || r.label !== null ||
+                    r.samples !== null || r.values[0] !== 1 || r.values[1] !== null)
+                    throw Error("wrong report");
+                finish(r.reading === null ? -1 : r.reading.value === null ? 0 : r.reading.value);
+                return true;
+            }
+        "#;
+        let carrier = open_probe(source, EngineConfig::default(), b, report);
+        let shape = Shape::from_plan(&carrier.plan, report).unwrap();
+        for (reading, expected) in [
+            (r#"{"value":42}"#, 42.),
+            (r#"{"value":null}"#, 0.),
+            ("null", -1.),
+        ] {
+            let (mut call, request) = start_pending(&carrier, 1.);
+            let json = format!(
+                r#"{{"id":"a","label":null,"flag":null,"reading":{reading},"samples":null,"values":[1,null]}}"#
+            );
+            let value = from_json_text(&json, &shape).unwrap();
+            call.complete(request, Ok(value.to_bytes())).unwrap();
+            assert_eq!(call.take_reply(), number(expected));
+        }
+        let reading = Shape::from_plan(&carrier.plan, reading).unwrap();
+        assert_eq!(
+            from_json_text(r#"{"value":null}"#, &reading).unwrap(),
+            Value::record(vec![Value::Option(None)])
+        );
+        assert_eq!(
+            from_json_text("{}", &reading).unwrap_err(),
+            "field `value` is missing"
+        );
+        assert_eq!(
+            from_json_text("{}", &shape).unwrap_err(),
+            "field `id` is missing"
+        );
     }
 
     /// Every call writes a global, a module `Map` and a class prototype and freezes a module

@@ -560,7 +560,7 @@ impl Screen for MetalScreen {
         let entries = exact_gpu_manifest::decode_metal_manifest(manifest)?;
         self.device.register_shaders(entries)?;
         if let Some(path) = archive_cache_path(manifest) {
-            match self.device.install_binary_archive(Some(&path)) {
+            match self.device.install_pipeline_cache(&path) {
                 Ok(true) => self.archive_save = None,
                 Ok(false) => self.archive_save = Some(path),
                 Err(_) => {

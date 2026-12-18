@@ -3,8 +3,9 @@ use super::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Three command buffers in flight and one late drawable.
-pub(super) const LIMIT: usize = 4;
+/// At 120 Hz a display target can be five turns ahead of the sample.
+/// Retain those receipts and three more for callback delivery.
+pub(super) const LIMIT: usize = 8;
 const HANDLER_WAIT: Duration = Duration::from_secs(2);
 
 struct Entry {

@@ -460,10 +460,10 @@ impl Paragraph {
         let last = forced || end == length;
         let space = line.trailing_whitespace_width();
         let ink = advance - space;
-        let (mut used, trailing, retained) = match self.trailing {
-            Trailing::Keep => (advance, 0., 0.),
-            Trailing::Hang if last => (ink, space, space.min((width - ink).max(0.))),
-            _ => (ink, space, 0.),
+        let (mut used, trailing, retained, held) = match self.trailing {
+            Trailing::Keep => (advance, 0., 0., 0.),
+            Trailing::Hang if last => (ink, space, space.min((width - ink).max(0.)), space),
+            _ => (ink, space, 0., 0.),
         };
         // The first byte of the removed white space, which has no glyph.
         let spaces = flow.cells[cells.clone()]
@@ -792,6 +792,7 @@ impl Paragraph {
                     unit(hang_end, Rounding::Trunc),
                 ]
             }),
+            max_content_used: unit(used + held, Rounding::Ceil),
             shifted_baselines: false,
             selection_extension: None,
             text_ranges: intervals,

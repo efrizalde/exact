@@ -1353,3 +1353,33 @@ fn float_run_intrinsic_max_content_matches_chrome_across_all_child_classes() {
         );
     }
 }
+
+#[test]
+fn pre_wrap_conditionally_hanging_spaces_count_toward_max_content() {
+    for (text, white_space, min, max) in [
+        ("The ", WhiteSpace::PreWrap, 48, 64),
+        (" ", WhiteSpace::PreWrap, 0, 16),
+        ("a \nb  ", WhiteSpace::PreWrap, 16, 48),
+        ("The ", WhiteSpace::Normal, 48, 48),
+        ("The ", WhiteSpace::Pre, 64, 64),
+    ] {
+        let mut t = SimpleTree::default();
+        let root = t.insert(None, block());
+        t.set_text(root, text.into());
+        t.set_text_style(
+            root,
+            TextStyle {
+                white_space,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            ask_intrinsic(&t, root),
+            MinMaxSizes {
+                min_content: px(min),
+                max_content: px(max)
+            },
+            "{text:?} {white_space:?}"
+        );
+    }
+}

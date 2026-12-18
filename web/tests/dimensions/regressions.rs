@@ -28,6 +28,27 @@ fn unwritten_child_lengths_keep_their_publications() {
 }
 
 #[test]
+fn window_and_screen_keep_their_css_fallbacks() {
+    let source = r#"
+component App
+  view
+    column height="var(--exact-window-content-safe-area-inset-top, 1px)" width="var(--exact-screen-safe-area-inset-right, 9px)"
+"#;
+    for development in [false, true] {
+        let (dir, result) = publish(source, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let document = html(dir.path());
+        for (name, fallback) in [
+            ("window-content-safe-area-inset-top", 1),
+            ("screen-safe-area-inset-right", 9),
+        ] {
+            assert!(document.contains(&format!("var(--exact-{name}, {fallback}px)")));
+            assert!(!document.contains(&format!("--exact-{name}:")));
+        }
+    }
+}
+
+#[test]
 fn responsive_font_sizes_are_css_in_both_publications() {
     let size = "min(1rem, clamp(12px, 3vw, 22px))";
     let source = format!("component App:\n  view:\n    text \"Diary\" font-size=\"{size}\"\n");

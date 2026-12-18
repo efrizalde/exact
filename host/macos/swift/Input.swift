@@ -20,31 +20,35 @@ extension SessionView {
     return view
   }
 
-  // An explicitly focused negative rank has no link in the closed loop. Resume
-  // at its reading-order neighbour and let AppKit validate the destination.
-  func traversalOrigin(_ view: NSView, forward: Bool) -> NSView {
+  // AppKit inserts toolbar buttons around the content under Keyboard Navigation.
+  // Keep both ends of the active document or sheet in its own tab order.
+  func traverseContent(from view: NSView, forward: Bool) -> Bool {
     rebuildKeyViewLoopIfNeeded()
-    // The root points into the cycle but has no predecessor of its own.
-    if !forward, view === self || view === routeSheets.front?.contentView,
-      let first = view.nextKeyView
-    {
-      return first
+    guard let owner = macInputWindow(self) else { return false }
+    let first = forward ? firstContentStop : lastContentStop
+    let last = forward ? lastContentStop : firstContentStop
+    let wrap = view === self || view === routeSheets.front?.contentView || view === last
+    if wrap || (view is SceneControlView && view.nextKeyView != nil) {
+      let neighbor = forward ? view.nextKeyView : view.previousKeyView
+      guard let target = wrap ? first : neighbor, target.window === owner, target.canBecomeKeyView
+      else { return false }
+      return owner.makeFirstResponder(target)
     }
-    guard macHasTabRanks, let snapshot, let owner = macInputWindow(self),
-      let id = activeFocusedMacNodeId(),
+    // Explicitly focused negative ranks are outside the cycle.
+    guard macHasTabRanks, let snapshot, let id = activeFocusedMacNodeId(),
       (macTabRank(snapshot, id) ?? 0) < 0,
       view === owner.firstResponder || view === eligibleKeyView(id, in: snapshot, owner: owner)
-    else { return view }
+    else { return false }
     let order = snapshot.order
-    guard let current = order.firstIndex(of: id) else { return view }
+    guard let current = order.firstIndex(of: id) else { return false }
     for step in 1..<order.count {
       let other = order[(current + (forward ? step : order.count - step)) % order.count]
       guard let target = eligibleKeyView(other, in: snapshot, owner: owner),
         (macTabRank(snapshot, other) ?? 0) >= 0, target.canBecomeKeyView
       else { continue }
-      return (forward ? target.previousKeyView : target.nextKeyView) ?? view
+      return owner.makeFirstResponder(target)
     }
-    return view
+    return false
   }
 
   /// Rebuilds the closed `nextKeyView` cycle strictly when AppKit requests sequential focus
@@ -73,13 +77,10 @@ extension SessionView {
       ranked.sort { $0.rank < $1.rank }
       focusables.insert(contentsOf: ranked.map(\.view), at: 0)
     }
-    // Link the session before closing the ring to preserve Shift-Tab wraparound.
-    // A child window owns a separate ring with no path back into the document.
-    if owner === window {
-      nextKeyView = focusables.first
-    } else if owner === routeSheets.front {
-      owner.contentView?.nextKeyView = focusables.first
-    }
+    firstContentStop = focusables.first
+    lastContentStop = focusables.last
+    let root = owner === window ? self : owner.contentView
+    root?.nextKeyView = firstContentStop
     for (index, view) in focusables.enumerated() {
       view.nextKeyView = focusables[(index + 1) % focusables.count]
     }
@@ -107,8 +108,10 @@ extension SessionView {
 
   /// Resolves hover (`hover-enter = 7`, `hover-leave = 8`) and cursor from one root pointer
   /// coordinate without per-node `NSTrackingArea`s or `resetCursorRects()` overrides (`D3.2`).
-  func updatePointerTarget(windowPoint: NSPoint, motion: NSEvent? = nil) {
+  func updatePointerTarget(windowPoint: NSPoint, motion: NSEvent? = nil, resting: Bool = false) {
     let hit = contentHit(at: windowPoint)
+    // A list moving under a resting pointer hands hover to its row once it settles.
+    if resting, appDefersRestingPointer(hit) { return }
     if let motion { pointerInput.moved(self, motion, hit) }
     // A nested action owns the click and cursor. Its row can still own hover.
     updateHover(appHoverTarget(hit, self))
@@ -156,10 +159,8 @@ extension SessionView {
   }
 
   func refreshPointerTarget() {
-    guard let owner = pointerRoot.window, owner.isKeyWindow, !routeSheets.transitioning else {
-      return
-    }
-    updatePointerTarget(windowPoint: owner.mouseLocationOutsideOfEventStream)
+    guard let key = pointerRoot.window, key.isKeyWindow, !routeSheets.transitioning else { return }
+    updatePointerTarget(windowPoint: key.mouseLocationOutsideOfEventStream, resting: true)
   }
 
   private func tracksPointer(_ event: NSEvent) -> Bool {
@@ -266,6 +267,9 @@ extension SessionView {
     let modalOpen = macosHasDialogs && appOpenDialogsCount(self) > 0
     if modalOpen && (event.keyCode == 53 || event.charactersIgnoringModifiers == "\u{1B}") {
       requestCloseTopmostAppDialog(self)
+      return true
+    }
+    if !event.modifierFlags.contains(.command), dispatchAppMenuKeyEquivalent(self, event) {
       return true
     }
     if let node = keyListener(in: snapshot, modalOpen: modalOpen) {
@@ -461,16 +465,18 @@ func macKeyCodeToW3C(_ keyCode: UInt16) -> (String?, String) {
 }
 
 extension NSWindow {
-  func handleRootTab(_ event: NSEvent, _ host: SessionView, from root: NSView) -> Bool {
-    guard event.keyCode == 48, event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-      firstResponder === self || firstResponder === root, macInputWindow(host) === self
+  func handleContentTab(_ event: NSEvent, _ host: SessionView, from root: NSView) -> Bool {
+    guard event.type == .keyDown, event.keyCode == 48,
+      event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+      macInputWindow(host) === self
     else { return false }
-    // The document view has already offered Tab to the app when it is the responder.
-    if firstResponder === self && host.dispatchMacKeyEvent(event) { return true }
+    let atRoot = firstResponder === self || firstResponder === root
+    guard let origin = atRoot ? root : firstResponder as? SceneControlView else { return false }
+    if atRoot && host.dispatchMacKeyEvent(event) { return true }
     if event.modifierFlags.contains(.shift) {
-      selectKeyView(preceding: root)
+      selectKeyView(preceding: origin)
     } else {
-      selectKeyView(following: root)
+      selectKeyView(following: origin)
     }
     return true
   }
@@ -489,23 +495,18 @@ final class ExactWindow: NSWindow {
   }
 
   private var traversalRoot: SessionView? {
-    guard let host = sessionView, firstResponder === self || firstResponder === host,
-      macInputWindow(host) === self
-    else { return nil }
-    return host
-  }
-
-  override func keyDown(with event: NSEvent) {
-    if let host = sessionView, handleRootTab(event, host, from: host) { return }
-    super.keyDown(with: event)
+    guard let host = sessionView, macInputWindow(host) === self else { return nil }
+    return firstResponder === self || firstResponder === host ? host : nil
   }
 
   override func selectKeyView(following view: NSView) {
-    super.selectKeyView(following: sessionView?.traversalOrigin(view, forward: true) ?? view)
+    if sessionView?.traverseContent(from: view, forward: true) == true { return }
+    super.selectKeyView(following: view)
   }
 
   override func selectKeyView(preceding view: NSView) {
-    super.selectKeyView(preceding: sessionView?.traversalOrigin(view, forward: false) ?? view)
+    if sessionView?.traverseContent(from: view, forward: false) == true { return }
+    super.selectKeyView(preceding: view)
   }
 
   override func selectNextKeyView(_ sender: Any?) {

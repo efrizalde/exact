@@ -111,6 +111,7 @@ where
         paint_with::<HARDWARE>(
             &self.view(),
             &self.navigation,
+            Default::default(),
             None,
             pixels,
             native,
@@ -169,16 +170,7 @@ where
         quads: &mut Vec<crate::paint::Quad>,
         effect: impl Fn(u32) -> Effect,
     ) -> Painted {
-        paint_with::<HARDWARE>(
-            &self.view(),
-            &self.navigation,
-            None,
-            pixels,
-            &mut |_, _, _| false,
-            Some(quads),
-            &effect,
-            None,
-        )
+        self.stage_native_layers::<HARDWARE>(pixels, &mut |_, _, _| false, Some(quads), effect)
     }
 
     /// Hold the applied snapshot while a display owns the staged frame.
@@ -186,6 +178,29 @@ where
     pub fn hold_presentation(&mut self) {
         self.awaiting_display = true;
         self.stale = false;
+    }
+
+    /// A guarded reset can retire a hidden frame that GTK will never paint.
+    #[cfg(all(target_os = "linux", feature = "commands"))]
+    pub(crate) fn revoke_presentation(&mut self) -> Result<(), String> {
+        self.cancel_height()?;
+        self.presented = None;
+        self.editor = None;
+        self.blur = None;
+        self.scroll.clear();
+        self.typed.clear();
+        self.menus.dismiss(0);
+        self.focus = None;
+        // An applied revision may still be waiting for its first staging.
+        // Refuse that revision too. Its controls refer to the previous visit.
+        self.awaiting_display = false;
+        if let Some(revision) = self.unshown.take() {
+            if self.engine.refuse(self.acknowledgement(revision)) != Verdict::Accepted {
+                return Err("Unable to retire the guarded window revision".into());
+            }
+        }
+        self.settle()?;
+        Ok(())
     }
 
     pub(crate) fn view(&self) -> View<'_> {

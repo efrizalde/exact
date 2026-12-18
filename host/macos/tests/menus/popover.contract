@@ -1,0 +1,15 @@
+component App:
+  state expanded = false
+  action toggle:
+    expanded = !expanded
+  view:
+    column width="100%" height="100%":
+      button -exact-menu="status" commandfor="panel" command="toggle-popover" testId="tray":
+        text "Panel"
+      button popovertarget="panel" align-self="flex-start" width=80 testId="ordinary":
+        text "Details"
+      column id="panel" popover="auto" width=240 height=(expanded ? 180 : 100) testId="panel":
+        button appearance="none" press=toggle testId="resize":
+          text (expanded ? "Less" : "More")
+        button commandfor="panel" command="hide-popover" testId="close":
+          text "Close"

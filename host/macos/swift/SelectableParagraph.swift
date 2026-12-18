@@ -1,8 +1,13 @@
 import AppKit
 
-// Only the opted-in paragraph owns a field of selectable glyphs. AppKit
-// tracks the range, services and edit menu in this window's responder chain.
 @MainActor final class MacParagraph: NSTextView {
+  // Switching off editing after creation can start text input services on the main thread.
+  override var isEditable: Bool {
+    get { false }
+    set {}
+  }
+  override var inputContext: NSTextInputContext? { nil }
+
   private var acceptsPointer = true
 
   override func hitTest(_ point: NSPoint) -> NSView? {
@@ -39,16 +44,11 @@ import AppKit
     }
     let text = old ?? MacParagraph(frame: view.bounds)
     if old == nil {
-      text.isEditable = false
-      // AppKit can schedule spelling services even for read-only attributed text.
       text.enabledTextCheckingTypes = 0
       text.drawsBackground = false
-      text.isHorizontallyResizable = false
       text.isVerticallyResizable = false
       text.autoresizingMask = [.width, .height]
-      text.textContainerInset = .zero
       text.textContainer?.lineFragmentPadding = 0
-      text.textContainer?.widthTracksTextView = true
       text.textContainer?.heightTracksTextView = true
       view.addSubview(text)
       view.needsDisplay = true

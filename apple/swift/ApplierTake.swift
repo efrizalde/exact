@@ -98,6 +98,7 @@ extension SessionView {
         syncTestIdentifiers(session)
         // Equal padding can change which safe edge it pays for without moving a row.
         refreshUnpublishedPadding(self)
+        drainWorldCommands()
       }
       #if FIELD
         settleFields(queuedEdits)
@@ -267,6 +268,11 @@ extension SessionView {
         }
       #endif
       self.acknowledgement = nil
+      if accepted {
+        self.drainWorldCommands()
+        sampleScrollGeometry(self)
+        _ = sampleViewGeometry(self)
+      }
       completeModuleCommands(self, accepted)
       self.fieldCompletionAcknowledged(accepted)
       #if DIALOG_COMMANDS
@@ -434,13 +440,13 @@ extension SessionView {
         } else {
           drainHapticCommands(self)
           drainClipboardWrites(self)
+          if ready && accepted { self.drainWorldCommands() }
         }
         if accepted && publish && observeClose { self.recordListCloseWake() }
       #else
         self.take()
       #endif
       self.drainWindowIntents()
-      self.drainWorldCommands()
       reconcileRefreshHost(self, refreshTurn)
       completion?(ready && accepted && publish && self.session == session)
       #if FIELD
@@ -468,6 +474,7 @@ private func resumeImageLoadHost<T: UIView>(_: T) {}
 private func beginRefreshPostedTurnHook<T: UIView>(_: T) -> UInt64 { 0 }
 @MainActor @inline(__always)
 private func reconcileRefreshHost<T: UIView>(_: T, _: UInt64) {}
+@inline(__always) private func sampleScrollGeometry<T: UIView>(_: T) {}
 @inline(__always) private func applyListPlacementsHook<T: UIView>(_: T) {}
 
 @inline(__always) private func drainClipboardWrites<T: UIView>(_: T) {}
@@ -477,3 +484,5 @@ private func reconcileRefreshHost<T: UIView>(_: T, _: UInt64) {}
 @inline(__always) private func activateNativeModules<T: UIView>(_: T) {}
 
 @MainActor @inline(__always) private func syncWakelock<T: UIView>(_: T) {}
+
+@inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }

@@ -352,10 +352,15 @@ pub(super) fn link(
     } else {
         ("Drawing.lock", "vulkan-canvas", "installed_vulkan")
     };
-    let (lock, feature, launch) = if updates.is_some() {
+    let (lock, feature, launch) = if let Some((update, _)) = &updates {
+        let features = if update.live() {
+            format!(r#"{feature}","signed-network","signed-live"#)
+        } else {
+            format!(r#"{feature}","signed-network"#)
+        };
         (
             lock.replace(".lock", "Updates.lock"),
-            format!(r#"{feature}","signed-network"#),
+            features,
             "updated_vulkan",
         )
     } else {

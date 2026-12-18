@@ -68,6 +68,15 @@ const HARNESS: &str = r#"
 import CoreText
 import UIKit
 
+private var tokenizations = 0
+func countTokenization(
+  _ allocator: CFAllocator?, _ text: CFString, _ range: CFRange,
+  _ options: CFOptionFlags, _ locale: CFLocale?
+) -> CFStringTokenizer? {
+  tokenizations += 1
+  return CFStringTokenizerCreate(allocator, text, range, options, locale)
+}
+
 struct ExactSceneMetrics {
   var width: Float = 0
   var height: Float = 0
@@ -428,6 +437,15 @@ struct MultilineLineHeightMain {
 
   // Extra block height belongs below the paragraph. It must not center the ink.
   static func tallerBoxes() {
+    // Some runtimes leave the first caret at the top even when selection used
+    // the full label height. Check the final text rectangle request as well.
+    final class BoundsProbe: PlainTypographyLabel {
+      var requested: CGFloat = .infinity
+      override func textRect(forBounds bounds: CGRect, limitedToNumberOfLines lines: Int) -> CGRect {
+        requested = bounds.height
+        return super.textRect(forBounds: bounds, limitedToNumberOfLines: lines)
+      }
+    }
     let scale = UIScreen.main.scale
     func checkHeight(_ label: UILabel, _ description: String) {
       let text = label.attributedText ?? NSAttributedString(
@@ -439,10 +457,13 @@ struct MultilineLineHeightMain {
       check(expected > 0 && actual == expected,
         "extra height moved ink \(expected) to \(actual), \(description)")
       let caret = SelectionLayout(label, text).caret(0)
+      if let probe = label as? BoundsProbe {
+        check(probe.requested < label.bounds.height, "extra height moved caret layout, \(description)")
+      }
       check(!caret.isEmpty && !selection.isEmpty && abs(caret.minY - selection.minY) <= 1 / scale,
         "extra height moved caret \(selection) to \(caret), \(description)")
     }
-    for label in [PlainTypographyLabel(), TypographyLabel()] as [UILabel] {
+    for label in [BoundsProbe(), TypographyLabel()] as [UILabel] {
       let view = SessionView()
       label.font = .systemFont(ofSize: 17, weight: .medium)
       label.textColor = .black
@@ -645,6 +666,48 @@ struct MultilineLineHeightMain {
     check(fractional, "the advance cases must distinguish layout units from whole points")
   }
 
+  static func intrinsicWordBreaks() {
+    let font = UIFont.systemFont(ofSize: 15)
+    let bold = UIFont.boldSystemFont(ofSize: 20)
+    let plain = ["Message 42 on the timeline.", "00m ago", "123 456", "V8", "a  b", "  2  ",
+      "1234.", "a.", " ", "99m 10d"]
+    let complex = ["o\u{308} x", "a\u{a0}b", "a\u{200b}b", "हिन्दी", "日本語", "中文",
+      "สวัสดี", "مرحبا بكم", "🇯🇵 👨‍👩‍👧‍👦", "1.23", "abc-def", "a\tb", "a\nb", "a .", ".", "a/b", "12:45"]
+    for text in plain + complex {
+      let value = NSMutableAttributedString(string: text, attributes: [.font: font])
+      if text.hasPrefix("Message") {
+        value.addAttributes([.font: bold, .kern: 1.5], range: NSRange(location: 4, length: 7))
+      }
+      let tokens = CFStringTokenizerCreate(
+        nil, text as CFString, CFRange(location: 0, length: value.length),
+        kCFStringTokenizerUnitLineBreak, nil)!
+      let setter = CTTypesetterCreateWithAttributedString(value)
+      var widest = 0.0
+      while !CFStringTokenizerAdvanceToNextToken(tokens).isEmpty {
+        let line = CTTypesetterCreateLine(setter, CFStringTokenizerGetCurrentTokenRange(tokens))
+        let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+        widest = max(widest, width - CTLineGetTrailingWhitespaceWidth(line))
+      }
+      for wrap: UInt32 in [0, 1] {
+        let calls = tokenizations
+        let actual = fittingWidth(-0.0, value, wrap)
+        check(actual == layoutAdvance(widest), "line breaks for \(text)")
+        if plain.contains(text) {
+          check(calls == tokenizations, "simple words allocated a tokenizer")
+        } else {
+          check(calls + 1 == tokenizations, "native line breaks required for \(text)")
+        }
+        check(fittingWidth(237.5, value, wrap) == 237.5, "finite width changed")
+      }
+    }
+    let reuse = NSMutableAttributedString(string: "one two")
+    let narrow = fittingWidth(-0.0, reuse, 0)
+    reuse.mutableString.setString("one\u{a0}two")
+    check(fittingWidth(-0.0, reuse, 0) > narrow, "retained stale breaks after editing")
+    reuse.mutableString.setString("one two")
+    check(fittingWidth(-0.0, reuse, 0) == narrow, "retained the edited string")
+  }
+
   static func intrinsicWidths() {
     func metrics(_ text: String, _ width: Float, _ wrap: UInt32 = 0) -> ExactSceneMetrics {
       measure(text, fontSize: 28, lineHeight: 42, width: width, wrap: wrap)
@@ -737,6 +800,7 @@ struct MultilineLineHeightMain {
   }
 
   static func main() {
+    intrinsicWordBreaks()
     intrinsicWidths()
     // Stack a body and caption across many rows. Rounding each box changes the last baseline.
     for scale: CGFloat in [3, 2, 1, 3] {
@@ -845,6 +909,9 @@ struct MultilineLineHeightMain {
 #[ignore = "uses a dedicated iOS simulator for UIKit measurement and pixel readback"]
 fn multiline_line_height_measurement_matches_rendered_label() {
     let tm_src = fs::read_to_string(repo_root().join("apple/swift/TextMeasurement.swift")).unwrap();
+    // Observe the platform call only in the compiled test copy.
+    assert_eq!(tm_src.matches("CFStringTokenizerCreate(").count(), 1);
+    let tm_src = tm_src.replace("CFStringTokenizerCreate(", "countTokenization(");
     let tmt_src =
         fs::read_to_string(repo_root().join("apple/swift/TextMeasureTypography.swift")).unwrap();
     let typo_src = fs::read_to_string(repo_root().join("apple/swift/Typography.swift")).unwrap();
@@ -939,6 +1006,26 @@ fn multiline_line_height_measurement_matches_rendered_label() {
         .to_string();
     assert!(failure.contains("FAIL: explicit line"), "{failure}");
     fs::write(&typo_path, &typo_src).unwrap();
+
+    for (guard, expected) in [
+        ("false &&", "simple words allocated a tokenizer"),
+        ("true ||", "native line breaks required"),
+    ] {
+        let anchor = "else if (0..<text.length).allSatisfy";
+        let changed = tm_src.replace(
+            anchor,
+            &format!("else if {guard} (0..<text.length).allSatisfy"),
+        );
+        assert_ne!(changed, tm_src);
+        fs::write(&tm_path, changed).unwrap();
+        let breaks = tmp.path().join("changed_breaks");
+        compile_swift(
+            &[&tm_path, &tmt_path, &typo_path, &ts_path, &harness_path],
+            &breaks,
+        );
+        let message = run(&breaks).expect_err("changed line breaking").to_string();
+        assert!(message.contains(expected), "{message}");
+    }
 
     let folded = tm_src.replace("offer == 0 && offer.sign == .plus", "offer == 0");
     assert_ne!(folded, tm_src);

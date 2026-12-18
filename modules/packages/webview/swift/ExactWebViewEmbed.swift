@@ -100,7 +100,13 @@ import WebKit
         },
         asyncPolicyDecider: asyncPolicyDecider
       )
-      let view = WKWebView(frame: .zero, configuration: config)
+      #if os(iOS)
+        let view = ExactWebViewReader(frame: .zero, configuration: config)
+        gate.reader = view
+        view.scrollView.delegate = gate
+      #else
+        let view = WKWebView(frame: .zero, configuration: config)
+      #endif
       view.navigationDelegate = gate
       view.load(URLRequest(url: initialUrl))
 

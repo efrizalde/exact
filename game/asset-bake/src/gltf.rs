@@ -357,21 +357,21 @@ fn materials(json: &Json, path: &str) -> Result<(Vec<Material>, Vec<PictureSourc
             }
             let texture = json.get("textures").at(info.get("index").index()?)?;
             let image = json.get("images").at(texture.get("source").index()?)?;
+            let uri = image.get("uri");
+            if uri.absent() && !image.get("bufferView").absent() {
+                return Err("re-export the model with a relative PNG URI for the embedded image");
+            }
             let name = PictureSource {
-                path: picture_path(path, image.get("uri").text()?)?,
+                path: picture_path(path, uri.text()?)?,
                 srgb: slot == 0 || slot == 3,
             };
-            let index = match pictures.iter().position(|p| p == &name) {
-                Some(i) => i,
-                None => {
-                    pictures.push(name);
-                    pictures.len() - 1
-                }
-            };
-            let sampler = if texture.get("sampler").absent() {
-                &Json::Null
-            } else {
-                json.get("samplers").at(texture.get("sampler").index()?)?
+            let index = pictures.iter().position(|p| p == &name).unwrap_or_else(|| {
+                pictures.push(name);
+                pictures.len() - 1
+            });
+            let sampler = match texture.get("sampler") {
+                Json::Null => &Json::Null,
+                sampler => json.get("samplers").at(sampler.index()?)?,
             };
             let wrap = |name| -> Result<u32> {
                 match sampler.get(name).index_or(10497)? {

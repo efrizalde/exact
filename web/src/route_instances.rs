@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::{
     checked_route_hooks, commit_call, enabled, entry_frame, kept, route_frame, select_template,
-    visit_state, wrap_direct_handlers, InstanceSlots,
+    wrap_direct_handlers, InstanceSlots,
 };
 
 pub(crate) fn instances(
@@ -159,10 +159,7 @@ pub(crate) fn instances(
     }
     let runtime = select_template(&runtime, "ordinary-local", !own || slots.ordinary);
     head.push_str(&select_template(&runtime, "route-locals", locals));
-    let commit = format!(
-        "patch(r,prepared);{}",
-        commit_call(routed, visit_state(plan))
-    );
+    let commit = format!("patch(r,prepared);{}", commit_call(plan, routed));
     if snapshot {
         *tail = kept::wire(std::mem::take(tail), &commit, own)?;
     }

@@ -7,14 +7,21 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[cfg(all(
+    feature = "signed-network",
+    feature = "vulkan-canvas",
+    exact_canvas_draw
+))]
+pub(in crate::desktop) mod drawing;
+
 const CONTRACT: &str = "evolution.json";
 
 pub(super) fn embedded(
-    presenter: api::Provider,
+    target: &str,
     directory: &Path,
     mut assets: BTreeMap<String, Blob>,
 ) -> Result<BTreeMap<String, Blob>, String> {
-    if presenter == api::Provider::Live {
+    if package::live_target(target) {
         let receipt = package::blob(EVOLUTION);
         let file = fs::File::open(directory.join(CONTRACT)).map_err(detail)?;
         exact_delivery::verify_blob(file.take(receipt.bytes + 1), receipt).map_err(detail)?;
@@ -68,20 +75,20 @@ impl Installation {
     }
 }
 
-struct Retired {
-    host: Host,
-    app: api::App,
+struct Retired<A, H> {
+    host: H,
+    app: A,
     facts: DeliveryFacts,
     release: ActiveRelease,
     _pin: Generation,
 }
 
-struct Owner {
+struct Owner<A = api::App, H = Host> {
     install: Installation,
     session: HostSession,
-    app: api::App,
+    app: A,
     facts: DeliveryFacts,
-    retired: Option<Retired>,
+    retired: Option<Retired<A, H>>,
     offer: Option<ReleaseId>,
     check_pending: bool,
     first: Option<(u64, Instant)>,
@@ -172,9 +179,14 @@ impl Owner {
             host,
         ))
     }
+}
 
+impl<A, H> Owner<A, H> {
     fn painted(&mut self, receipt: u64, at: Instant) -> Result<(), String> {
-        if self.first.is_none() {
+        if let Some((id, _)) = &mut self.first {
+            // A drawing reload changes the receipt but keeps its signed boot.
+            *id = receipt;
+        } else {
             self.session.mark_first_pixel(0).map_err(detail)?;
             self.first = Some((receipt, at));
         }
@@ -198,7 +210,9 @@ impl Owner {
         self.stable = true;
         Ok(())
     }
+}
 
+impl Owner {
     fn show_offer(&mut self, host: &mut Host, offer: Option<ReleaseId>) -> Result<(), String> {
         self.offer = offer;
         if self.facts.staged == offer.is_some() {
@@ -237,6 +251,33 @@ impl Owner {
             self.show_offer(host, id)?;
         }
         Ok(())
+    }
+}
+
+trait Handoff<B> {
+    fn request(host: &mut B) -> Option<Request>;
+    fn ready(host: &mut B) -> Result<bool, String>;
+    fn observed(host: &B) -> bool;
+    fn check(&mut self, host: &mut B) -> Result<(), String>;
+    fn adopt(&mut self, host: &mut B) -> Result<bool, String>;
+    fn recover(&mut self, host: &mut B, at: Instant) -> Result<bool, String>;
+}
+
+impl Handoff<Host> for Owner {
+    fn request(host: &mut Host) -> Option<Request> {
+        host.delivery.take()
+    }
+
+    fn ready(_: &mut Host) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn observed(_: &Host) -> bool {
+        true
+    }
+
+    fn check(&mut self, host: &mut Host) -> Result<(), String> {
+        Owner::check(self, host)
     }
 
     fn adopt(&mut self, host: &mut Host) -> Result<bool, String> {
@@ -360,7 +401,7 @@ struct Boundary {
 
 impl Boundary {
     #[cfg(feature = "signed-network")]
-    fn discover(&mut self, owner: &Owner) {
+    fn discover<A, H>(&mut self, owner: &Owner<A, H>) {
         if let Some(tx) = self.notify.clone() {
             self.checks
                 .start(&owner.install, owner.session.active_release(), move |v| {
@@ -369,7 +410,15 @@ impl Boundary {
         }
     }
 
-    fn turn(&mut self, owner: &mut Owner, host: &mut Host, event: Event) -> Result<Step, String> {
+    fn turn<A, H, B>(
+        &mut self,
+        owner: &mut Owner<A, H>,
+        host: &mut B,
+        event: Event,
+    ) -> Result<Step, String>
+    where
+        Owner<A, H>: Handoff<B>,
+    {
         match event {
             #[cfg(feature = "signed-network")]
             Event::Download(response) => {
@@ -379,7 +428,13 @@ impl Boundary {
             }
             Event::Painted(step, id, at) => {
                 match step {
-                    Step::Start | Step::Replace => owner.painted(id, at)?,
+                    Step::Start | Step::Replace => {
+                        if Owner::<A, H>::observed(host) {
+                            owner.painted(id, at)?;
+                        } else {
+                            self.started = false;
+                        }
+                    }
                     Step::Freeze => self.frozen = true,
                     Step::Resume | Step::None => {}
                 }
@@ -400,18 +455,22 @@ impl Boundary {
                 self.replace = true;
             }
             Event::Idle if !self.waiting => {
-                let request = host.delivery.take();
-                let step = if !self.started {
+                let frozen = std::mem::take(&mut self.frozen);
+                if frozen {
+                    self.replace = owner.adopt(host)?;
+                }
+                let request = Owner::<A, H>::request(host);
+                let step = if self.replace {
+                    if !Owner::<A, H>::ready(host)? {
+                        return Ok(Step::None);
+                    }
+                    self.replace = false;
+                    Step::Replace
+                } else if frozen {
+                    Step::Resume
+                } else if !self.started && Owner::<A, H>::observed(host) {
                     self.started = true;
                     Step::Start
-                } else if std::mem::take(&mut self.replace) {
-                    Step::Replace
-                } else if std::mem::take(&mut self.frozen) {
-                    if owner.adopt(host)? {
-                        Step::Replace
-                    } else {
-                        Step::Resume
-                    }
                 } else if request == Some(Request::Activate) && owner.offer.is_some() {
                     Step::Freeze
                 } else {

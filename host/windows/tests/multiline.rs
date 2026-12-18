@@ -215,8 +215,9 @@ mod readback;
 use readback::pixels_across;
 
 #[test]
-#[ignore = "needs an interactive Windows desktop with color emoji"]
+#[ignore = "run alone on a signed-in Windows desktop with color emoji"]
 fn seeded_inverted_selection_loses_system_colors_and_emoji() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     let text = "█🦊    W line with enough words to wrap\nnext";
@@ -277,6 +278,79 @@ fn seeded_inverted_selection_loses_system_colors_and_emoji() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "run alone on a signed-in Windows desktop"]
+fn seeded_decorations_follow_selection_and_contrast() -> Result<()> {
+    use exact_windows_editor::tsf::Contrast;
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let store = Store::multiline(hwnd, Document::new(FIELD, 1, "█████").unwrap());
+    let binding = Binding::focus(&store)?;
+    let line = Line::decorated(|_, _| {
+        // The first two colors match the selection and contrast backgrounds.
+        vec![
+            Decoration {
+                range: 0..5,
+                italic: false,
+                rgba: unsafe { GetSysColor(COLOR_HIGHLIGHT) }.swap_bytes() | 255,
+                ..Decoration::default()
+            },
+            Decoration {
+                range: 2..5,
+                italic: true,
+                rgba: 0x000000ff,
+                ..Decoration::default()
+            },
+            Decoration {
+                range: 3..4,
+                italic: false,
+                rgba: 0xff000000,
+                ..Decoration::default()
+            },
+        ]
+    })?;
+    line.paint(&store, RECTANGLE, 96)?;
+    let screen = unsafe { binding.context().GetActiveView()?.GetScreenExt()? };
+    let indices = [0, 1, 2, 3, 4].map(|i| {
+        let b = query(&binding, i).unwrap().0;
+        let x = (b.left + b.right) / 2 - screen.left;
+        let y = (b.top + b.bottom) / 2 - screen.top;
+        (y * 96 + x) as usize
+    });
+    let read = || -> Result<_> {
+        assert_eq!(line.draw(&store, RECTANGLE, 96, 0)?, 0);
+        let pixels = sample(hwnd, RECTANGLE)?;
+        Ok(indices.map(|i| pixels[i]))
+    };
+    let authored = unsafe { GetSysColor(COLOR_HIGHLIGHT) };
+    let selected = unsafe { GetSysColor(COLOR_HIGHLIGHTTEXT) };
+    let original = read()?;
+    store.select_span(1..4)?;
+    let highlight = read()?;
+    let yellow = 0x00ffff;
+    line.set_contrast(Some(Contrast {
+        paper: COLORREF(0),
+        text: COLORREF(yellow),
+    }));
+    let contrast = read()?;
+    store.select_span(5..5)?;
+    let collapsed = read()?;
+    line.set_contrast(None);
+    assert_eq!(read()?, original);
+    assert_eq!(original, [authored, authored, 0, 0xffffff, 0]);
+    assert_eq!(
+        [highlight, contrast, collapsed],
+        [
+            [authored, selected, selected, authored, 0],
+            [yellow, selected, selected, authored, yellow],
+            [yellow, yellow, yellow, 0, yellow],
+        ]
+    );
+    Ok(())
+}
+
 fn file(lines: usize) -> String {
     let mut text = String::with_capacity(lines * 64);
     for i in 0..lines {
@@ -291,6 +365,7 @@ fn file(lines: usize) -> String {
 #[test]
 #[ignore = "measure in release mode on the dedicated Windows desktop"]
 fn seeded_whole_file_reshape_or_lost_decorations() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     unsafe {
@@ -312,11 +387,13 @@ fn seeded_whole_file_reshape_or_lost_decorations() -> Result<()> {
                 range: 0..6,
                 italic: false,
                 rgba: 0x1540f0ff,
+                ..Decoration::default()
             },
             Decoration {
                 range: 7..13,
                 italic: true,
                 rgba: 0x185359ff,
+                ..Decoration::default()
             },
         ]
     })?;

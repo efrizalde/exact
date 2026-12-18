@@ -8,13 +8,16 @@ final class AppViewport {
     let size: CGSize
     let font: Float
     let insets: NSEdgeInsets
+    let window: WindowSample
 
     static func == (a: Self, b: Self) -> Bool {
       a.size == b.size && a.font == b.font && NSEdgeInsetsEqual(a.insets, b.insets)
+        && a.window == b.window
     }
   }
 
   private var observation: NSKeyValueObservation?
+  private let source = WindowSource()
   private var last: Sample?
   private var fitting = false
   private(set) var opening = false
@@ -22,7 +25,8 @@ final class AppViewport {
   func start(_ view: SessionView, _ session: UnsafeMutableRawPointer) {
     opening = false
     last = Sample(
-      size: view.bounds.size, font: Float(NSFont.systemFontSize), insets: NSEdgeInsets())
+      size: view.bounds.size, font: Float(NSFont.systemFontSize), insets: NSEdgeInsets(),
+      window: WindowSample())
     fit(view, cover: openingViewportCover(session))
     observation = view.observe(\.safeAreaInsets) { view, _ in
       // Sample only the settled value in layout. Changing window style can
@@ -59,7 +63,9 @@ final class AppViewport {
     let size = view.bounds.size
     guard !fitting, size.width > 0, size.height > 0 else { return 0 }
     let safe = view.safeAreaInsets
-    let next = Sample(size: size, font: Float(NSFont.systemFontSize), insets: safe)
+    let next = Sample(
+      size: size, font: Float(NSFont.systemFontSize), insets: safe,
+      window: source.sample(view, safe: safe))
     let changed = next != last
     let result = changed ? report(next, session) : 0
     if result == -2 {
@@ -68,6 +74,7 @@ final class AppViewport {
       return 0
     }
     guard result >= 0 else { return result }
+    if changed && readsNativeChain { view.routeSheets.fitChanged() }
     if opening {
       // Opening can first reveal cover during this layout. Sample again
       // before returning because AppKit can clear needsLayout on exit.
@@ -86,7 +93,7 @@ final class AppViewport {
     let insets = ExactSafeAreaInsets(
       top: Float(safe.top), right: Float(safe.right),
       bottom: Float(safe.bottom), left: Float(safe.left))
-    let result = exact_session_resize_with_insets(
+    let result = next.window.report(
       session, Float(size.width), Float(size.height), next.font, insets)
     if result >= 0 { last = next }
     return result

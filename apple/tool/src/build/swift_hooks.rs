@@ -227,7 +227,7 @@ pub(super) struct SwiftHooks {
     pub captured_clock: bool,
     pub canvas: bool,
     pub worlds: bool,
-    pub world_surface: Option<String>,
+    pub world_selector: String,
     pub contact_surfaces: Vec<String>,
     pub sdui: bool,
     pub canvas_field_events: bool,
@@ -375,11 +375,23 @@ impl SwiftHooks {
         } else {
             base
         };
+        let base = if self.scroll
+            && !self.canvas
+            && (self.owner.scroll_geometry || self.resident || self.development)
+        {
+            let _ = writeln!(out, "typealias GeometryScrollBase = {base}");
+            out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
+            "GeometryScroll"
+        } else {
+            base
+        };
         let _ = writeln!(out, "typealias ReportingScrollBase = {base}");
         let scroll = if self.row_recycle
             && (self.owner.scroll_completion || self.development || self.resident)
         {
             "CompletionScroll"
+        } else if self.row_recycle && self.owner.scroll_changes {
+            "ReportingScroll"
         } else {
             base
         };

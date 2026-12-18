@@ -54,3 +54,13 @@ private func platformConfiguration(_ style: UInt32) -> UIButton.Configuration {
   default: return .plain()
   }
 }
+
+extension UIButton {
+  func applySceneConfiguration(_ face: UIButton.Configuration) {
+    // A legacy state title overrides later configuration titles on highlight.
+    if configuration == nil && title(for: .normal) != nil {
+      setTitle(nil, for: .normal)
+    }
+    configuration = face
+  }
+}

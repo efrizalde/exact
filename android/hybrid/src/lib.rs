@@ -13,9 +13,7 @@ use exact_loader::Loader;
 #[cfg(exact_native)]
 use exact_scene::{FieldHints, Gesture};
 use exact_scene::{Snapshot, Target};
-#[cfg(all(exact_native, exact_native_views))]
-use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod core_engine;
 #[cfg(any(not(exact_core_product), exact_clock))]
@@ -86,6 +84,10 @@ const _: () = assert!(
         && exact_scene::flag::IMAGELAZY == NODE_WIRE_FLAGS_MASK + 1
 );
 
+/// Wire flag bit (`1 << 17`, repurposing `AUTHOREDINERT`, which travels in `inert: u8`)
+/// forwarding `exact_scene::flag::FIELDBARE` onto Android `SceneNode.flags`.
+pub const FLAG_FIELD_BARE: u32 = 1 << 17;
+
 /// Wire flag bits (`20..=24`, `27..=31`) projecting `exact_scene::Authored::state` onto Android
 /// `SceneNode.flags` (`LLP 1209.005` D1/D3).
 pub const FLAG_AX_SELECTED: u32 = 1 << 20;
@@ -145,7 +147,7 @@ pub struct Session {
     pub(crate) snapshot: Snapshot,
     pub(crate) roots: Vec<u32>,
     pub(crate) cover_roots: BTreeSet<u32>,
-    pub(crate) prev_quiet: HashMap<u32, (u32, u32)>,
+    pub(crate) prev_quiet: BTreeMap<u32, (f32, f32, bool)>,
     pub(crate) sent_nodes: HashMap<u32, u32>,
     pub(crate) sent_children: HashMap<u32, Vec<u32>>,
     pub(crate) sent_inert: BTreeSet<u32>,
@@ -158,7 +160,6 @@ pub struct Session {
     pub(crate) prev_gesture_styles: HashMap<u32, (u8, [u32; 6])>,
     pub(crate) test_id_cursor: Option<(u64, u64)>,
     pub(crate) test_ids: HashMap<u32, String>,
-    scrollables: BTreeSet<u32>,
     pub(crate) delta_buf: Vec<u8>,
     dark: bool,
     pub(crate) pending_theme_refresh: bool,
@@ -346,7 +347,7 @@ impl Session {
             snapshot: Snapshot::default(),
             roots: Vec::new(),
             cover_roots: BTreeSet::new(),
-            prev_quiet: HashMap::new(),
+            prev_quiet: BTreeMap::new(),
             sent_nodes: HashMap::with_capacity(512),
             sent_children: HashMap::with_capacity(256),
             sent_inert: BTreeSet::new(),
@@ -359,7 +360,6 @@ impl Session {
             prev_gesture_styles: HashMap::new(),
             test_id_cursor: None,
             test_ids: HashMap::with_capacity(256),
-            scrollables: BTreeSet::new(),
             delta_buf: Vec::with_capacity(16 * 1024),
             dark: false,
             pending_theme_refresh: false,
@@ -707,20 +707,7 @@ impl Session {
                 request: 0,
                 value,
             };
-            let identity = self.shown_identity;
-            if exact_engine_api::ShownInputs::post_shown(
-                &mut self.engine,
-                identity,
-                revision,
-                generation,
-                exact_engine_api::ShownInput::from(ev),
-            ) != Verdict::Queued
-            {
-                return false;
-            }
-            let v = self.drain_engine();
-            self.pump_loader(now_ms);
-            matches!(v, Verdict::Accepted | Verdict::Idle)
+            self.run_displayed(revision, generation, ev.into(), now_ms, false)
         }
         #[cfg(not(exact_native))]
         {
@@ -730,10 +717,10 @@ impl Session {
     }
 
     /// Post and run a scroll offset update for a scroll or list container.
-    pub fn scroll(&mut self, node: u32, offset_y: f64, now_ms: u64) -> bool {
+    pub fn scroll(&mut self, node: u32, offset: f64, now_ms: u64) -> bool {
         let event = Event::Scroll {
             node,
-            motion: ScrollMotion::Offset(offset_y),
+            motion: ScrollMotion::Offset(offset),
             position: None,
         };
         if self.engine_mut().post(event) != Verdict::Queued {

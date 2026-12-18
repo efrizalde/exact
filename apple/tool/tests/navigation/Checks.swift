@@ -427,6 +427,28 @@ final class NavigationChecks {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
       return
     }
+    guard
+      let strip = host.views.values.compactMap({ $0 as? UIScrollView }).first(where: {
+        $0.bounds.width == 240 && $0.bounds.height == 40
+      })
+    else {
+      check(false, "missing strip")
+      finish()
+      return
+    }
+    let sides = strip.adjustedContentInset
+    let last = strip.contentSize.width - strip.bounds.width + sides.right
+    if stage == 2 {
+      strip.contentOffset.x = last
+      stage += 1
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
+      return
+    }
+    let label = snapshot.all.map { snapshot.text($0) }.first { $0.hasPrefix("across:") }
+    check(
+      last + sides.left == 80 && strip.contentOffset.x == last,
+      "strip extent \(strip.contentSize), insets \(sides), offset \(strip.contentOffset)")
+    check(label == "across:80:0:80", "inset-only travel reported \(label ?? "nothing")")
     let status = snapshot.all.map { snapshot.text($0) }.first { $0.hasPrefix("read:") }
     check(adjusted.top + adjusted.bottom > 0, "needs adjusted travel")
     check(abs(scroll.contentOffset.y - end) < 0.5, "did not reach the end")

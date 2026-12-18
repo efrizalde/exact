@@ -45,6 +45,7 @@ exact-filesystem = { path = "../../filesystem" }
 # `contract forma`: the design's own check, eval and IR (LLP 1121 D2).
 exact-forma = { path = "../../forma" }
 exact-core-eval = { path = "../../engine/core-eval" }
+exact-core-plan = { path = "../../engine/core-plan" }
 exact-core-route = { path = "../../engine/core-route" }
 exact-data-seam = { path = "../../data/seam" }
 exact-grants = { path = "../../grants" }
@@ -84,7 +85,6 @@ exact-data-crypto = { path = "../../data/crypto" }
 exact-motion = { path = "../../motion" }
 exact-core-engine = { path = "../../engine/core-engine", features = ["ssr"] }
 exact-core-link = { path = "../../engine/core-link" }
-exact-core-plan = { path = "../../engine/core-plan" }
 exact-engine-api = { path = "../../engine/api" }
 exact-origin-state = { path = "../../engine/origin-state" }
 exact-plan-observe = { path = "../../plan/observe" }

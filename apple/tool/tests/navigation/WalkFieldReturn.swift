@@ -2,6 +2,32 @@ import UIKit
 
 #if FIELD
   extension FrameObserver {
+    func editField(_ host: SessionView, named label: String = "Edit") -> UITextField? {
+      host.views.values.first { $0.accessibilityLabel == label } as? UITextField
+    }
+    func selection(_ field: UITextField) -> [Int] {
+      guard let range = field.selectedTextRange else { return [] }
+      return [
+        field.offset(from: field.beginningOfDocument, to: range.start),
+        field.offset(from: field.beginningOfDocument, to: range.end),
+      ]
+    }
+
+    func completeField(_ field: UITextField, _ host: SessionView, seed: String?) {
+      if seed == "omit" {
+        field.removeTarget(host, action: nil, for: .editingDidEnd)
+      }
+      #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+        if seed == "capture" {
+          let id = UInt32(clamping: field.tag)
+          let hadCapture = host.changeDrafts[id]?.capture.isSecure == true
+          walk[walk.count - 1]["completionCaptureSeed"] = hadCapture && !field.isSecureTextEntry
+          host.changeDrafts[id]?.capture = FieldCapture()
+        }
+      #endif
+      field.resignFirstResponder()
+    }
+
     func walkFieldReturn(_ name: String, _ step: [String: String], _ h: SessionView) throws {
       guard
         let field = h.views.values.compactMap({ $0 as? UITextField })

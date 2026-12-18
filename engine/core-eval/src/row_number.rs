@@ -14,21 +14,23 @@ pub fn row_number(wire: &[u8], steps: &[Step]) -> Option<RowNumber> {
     }
     let body = lower(wire).ok()?;
     if body.len() != steps.len()
+        || *wire.first()? != Opcode::LoadSlot as u8
         || body.iter().zip(steps).any(|(a, b)| {
             a.pc != b.pc || a.operand != b.operand || !core::ptr::fn_addr_eq(a.run, b.run)
         })
     {
         return None;
     }
-    let code = prepare(wire, &body)?;
+    let id = u32::try_from(body[0].operand).ok()?;
+    let pc = body[0].pc;
+    let mut bank = [0.; 8];
+    let code = prepare(wire, &body, &mut bank)?;
     Some(Box::new(move |plan, scope, item| {
-        let first = &body[0];
-        let id = u32::try_from(first.operand)
-            .ok()
-            .filter(|&i| (i as usize) < plan.slots.len())
-            .ok_or(Trap::Malformed { pc: first.pc })?;
-        let value = scope.slot(exact_plan::SlotsId(id), first.pc)?;
-        if let Some(n) = value.as_number().and_then(|x| evaluate(&code, x, item)) {
+        if id as usize >= plan.slots.len() {
+            return Err(Trap::Malformed { pc });
+        }
+        let value = scope.slot(exact_plan::SlotsId(id), pc)?;
+        if let Some(n) = value.as_number().and_then(|x| eval(&code, bank, x, item)) {
             return Ok(Value::Number(n));
         }
         // A nonnumeric field may be valid on another branch. Resume with the
@@ -61,7 +63,6 @@ enum Action {
     Eq,
     Jump(u16),
     Branch(u16),
-    Skip,
     Return,
 }
 
@@ -75,41 +76,34 @@ struct Shape {
 }
 impl Shape {
     fn push(&mut self, boolean: bool) -> Option<()> {
-        if self.depth >= 32 {
-            return None;
-        }
-        self.flags |= (boolean as u32) << self.depth;
+        self.flags |= (boolean as u32).checked_shl(self.depth.into())?;
         self.depth += 1;
         Some(())
     }
     fn pop(&mut self) -> Option<bool> {
-        if self.depth <= self.locals {
-            return None;
-        }
-        self.depth -= 1;
-        let bit = 1u32 << self.depth;
-        let boolean = self.flags & bit != 0;
-        self.flags &= !bit;
+        self.depth = self.depth.checked_sub(1).filter(|&i| i >= self.locals)?;
+        let boolean = self.flags >> self.depth != 0;
+        self.flags &= (1 << self.depth) - 1;
         Some(boolean)
     }
 }
 
-fn prepare(wire: &[u8], body: &[Step]) -> Option<Vec<(u8, Action)>> {
+fn prepare(wire: &[u8], body: &[Step], bank: &mut [f64]) -> Option<Vec<(u8, [u8; 2], Action)>> {
     use Action::*;
     let instruction = |i: usize| {
         let bytes = wire.get(body.get(i)?.pc..)?;
         super::instruction(&mut exact_plan::bytes::Reader::new(bytes)).ok()
     };
-    if instruction(0)?.0 != Opcode::LoadSlot {
-        return None;
-    }
+    let mut literals = (32..40).zip(bank);
     let mut shape = Shape::default();
     shape.push(false)?;
     let mut labels = vec![None; body.len()];
-    let mut code = vec![(0, Skip); body.len()];
+    let mut positions = vec![0u16; body.len()];
+    let mut code = Vec::with_capacity(body.len());
     let mut next = Some(shape);
     let mut i = 1;
     while i < body.len() {
+        positions[i] = code.len() as u16;
         let mut stack = next.or(labels[i])?;
         if labels[i].is_some_and(|k| k != stack) {
             return None;
@@ -117,10 +111,15 @@ fn prepare(wire: &[u8], body: &[Step]) -> Option<Vec<(u8, Action)>> {
         let (op, args) = instruction(i)?;
         let operand = body[i].operand;
         let mut dest = stack.depth;
+        let mut inputs = [0; 2];
         let action = match op {
             Opcode::Number => {
                 stack.push(false)?;
-                Constant(f64::from_bits(operand))
+                let value = f64::from_bits(operand);
+                literals.next().map_or(Constant(value), |(slot, literal)| {
+                    *literal = value;
+                    Copy(slot)
+                })
             }
             Opcode::LoadItem if operand == 0 && instruction(i + 1)?.0 == Opcode::Field => {
                 i += 1;
@@ -136,7 +135,9 @@ fn prepare(wire: &[u8], body: &[Step]) -> Option<Vec<(u8, Action)>> {
             }
             Opcode::BindLocal if stack.depth == stack.locals + 1 => {
                 stack.locals += 1;
-                Skip
+                i += 1;
+                next = Some(stack);
+                continue;
             }
             Opcode::DropLocal if stack.locals > 0 && stack.depth == stack.locals + 1 => {
                 stack.locals -= 1;
@@ -149,24 +150,16 @@ fn prepare(wire: &[u8], body: &[Step]) -> Option<Vec<(u8, Action)>> {
             Opcode::Jump | Opcode::JumpIfFalse => {
                 // Lowering resolved and checked the forward target.
                 let target = operand as usize;
-                if op == Opcode::JumpIfFalse {
-                    if !stack.pop()? {
-                        return None;
-                    }
-                    dest = stack.depth;
-                }
-                if labels
-                    .get_mut(target)?
-                    .replace(stack)
-                    .is_some_and(|v| v != stack)
-                {
+                if op == Opcode::JumpIfFalse && !stack.pop()? {
                     return None;
                 }
-                if op == Opcode::Jump {
-                    Jump(target as u16)
-                } else {
-                    Branch(target as u16)
+                dest = stack.depth;
+                let label = labels.get_mut(target)?;
+                if label.replace(stack).is_some_and(|v| v != stack) {
+                    return None;
                 }
+                let branch = if op == Opcode::Jump { Jump } else { Branch };
+                branch(target as u16)
             }
             Opcode::Return if i + 1 == body.len() && !stack.pop()? => {
                 dest = stack.depth;
@@ -196,30 +189,46 @@ fn prepare(wire: &[u8], body: &[Step]) -> Option<Vec<(u8, Action)>> {
                 if boolean && !matches!(math, Eq) {
                     return None;
                 }
-                if !matches!(math, Neg | Floor | Ceil) && stack.pop()? != boolean {
+                let arity = 1 + usize::from(!matches!(math, Neg | Floor | Ceil));
+                if arity == 2 && stack.pop()? != boolean {
                     return None;
                 }
                 dest = stack.depth;
                 stack.push(matches!(math, Eq | Lt | Gt))?;
+                inputs = [dest, dest + 1];
+                // Fold only adjacent copies on the same side of a branch target.
+                for (offset, k) in (0..arity).rev().enumerate() {
+                    let (None, Some((_, _, Copy(local)))) = (labels[i - offset], code.last())
+                    else {
+                        break;
+                    };
+                    inputs[k] = *local;
+                    code.pop();
+                }
                 math
             }
         };
-        code[i] = (dest, action);
+        code.push((dest, inputs, action));
         i += 1;
         next = (op != Opcode::Jump).then_some(stack);
     }
-    matches!(code.last()?.1, Return).then_some(code)
+    for (_, _, op) in &mut code {
+        if let Jump(target) | Branch(target) = op {
+            *target = positions[*target as usize];
+        }
+    }
+    matches!(code.last()?.2, Return).then_some(code)
 }
 
-fn evaluate(code: &[(u8, Action)], input: f64, item: &Value) -> Option<f64> {
+fn eval(code: &[(u8, [u8; 2], Action)], bank: [f64; 8], input: f64, item: &Value) -> Option<f64> {
     use Action::*;
-    let mut r = [0.0; 32];
+    let mut r = [0.; 40];
+    r[32..].copy_from_slice(&bank);
     r[0] = input;
-    let mut pc = 1;
+    let mut pc = 0;
     loop {
-        let (dst, op) = *code.get(pc)?;
+        let (dst, [lhs, rhs], op) = *code.get(pc)?;
         pc += 1;
-        let j = dst as usize;
         let value = match op {
             Field(index) => {
                 let Value::Record(fields) = item else {
@@ -229,38 +238,32 @@ fn evaluate(code: &[(u8, Action)], input: f64, item: &Value) -> Option<f64> {
             }
             Constant(c) => c,
             Copy(i) => r[i as usize],
-            Add => r[j] + r[j + 1],
-            Sub => r[j] - r[j + 1],
-            Mul => r[j] * r[j + 1],
-            Div => r[j] / r[j + 1],
-            Rem => super::expressions::rem_f64(r[j], r[j + 1]),
-            Neg => -r[j],
-            Max => exact_stdlib::number::js_max(r[j], r[j + 1]),
-            Min => exact_stdlib::number::js_min(r[j], r[j + 1]),
+            Add => r[lhs as usize] + r[rhs as usize],
+            Sub => r[lhs as usize] - r[rhs as usize],
+            Mul => r[lhs as usize] * r[rhs as usize],
+            Div => r[lhs as usize] / r[rhs as usize],
+            Rem => super::expressions::rem_f64(r[lhs as usize], r[rhs as usize]),
+            Neg => -r[lhs as usize],
+            Max => exact_stdlib::number::js_max(r[lhs as usize], r[rhs as usize]),
+            Min => exact_stdlib::number::js_min(r[lhs as usize], r[rhs as usize]),
             #[cfg(not(exact_core_no_std))]
-            Floor => r[j].floor(),
+            Floor => r[lhs as usize].floor(),
             #[cfg(exact_core_no_std)]
-            Floor => libm::floor(r[j]),
+            Floor => libm::floor(r[lhs as usize]),
             #[cfg(not(exact_core_no_std))]
-            Ceil => r[j].ceil(),
+            Ceil => r[lhs as usize].ceil(),
             #[cfg(exact_core_no_std)]
-            Ceil => libm::ceil(r[j]),
-            Eq => f64::from(r[j] == r[j + 1]),
-            Gt => f64::from(r[j] > r[j + 1]),
-            Lt => f64::from(r[j] < r[j + 1]),
-            Jump(next) => {
+            Ceil => libm::ceil(r[lhs as usize]),
+            Eq => f64::from(r[lhs as usize] == r[rhs as usize]),
+            Gt => f64::from(r[lhs as usize] > r[rhs as usize]),
+            Lt => f64::from(r[lhs as usize] < r[rhs as usize]),
+            Branch(_) if r[dst as usize] != 0. => continue,
+            Jump(next) | Branch(next) => {
                 pc = next as usize;
                 continue;
             }
-            Branch(next) => {
-                if r[j] == 0. {
-                    pc = next as usize;
-                }
-                continue;
-            }
-            Skip => continue,
-            Return => return Some(r[j]),
+            Return => return Some(r[dst as usize]),
         };
-        r[j] = value;
+        r[dst as usize] = value;
     }
 }

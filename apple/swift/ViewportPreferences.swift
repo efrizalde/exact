@@ -1,7 +1,7 @@
 import UIKit
 
 // The system preference is independent of a local colour-scheme override.
-// These are the low five bits of plan analysis's viewport Preferences.
+// Bits 0–16 are reserved by plan analysis. Bit 17 marks a known screen reader status and bit 18 means active.
 @MainActor
 func viewportPreferences(_ view: SessionView) -> UInt32 {
   let traits = view.window?.windowScene?.traitCollection ?? view.traitCollection
@@ -10,6 +10,8 @@ func viewportPreferences(_ view: SessionView) -> UInt32 {
   if UIAccessibility.isReduceTransparencyEnabled { bits |= 2 }
   if traits.accessibilityContrast == .high { bits |= 4 }
   if traits.userInterfaceStyle == .dark { bits |= 16 }
+  bits |= 1 << 17
+  if UIAccessibility.isVoiceOverRunning { bits |= 1 << 18 }
   return bits
 }
 
@@ -17,6 +19,7 @@ func viewportPreferences(_ view: SessionView) -> UInt32 {
 func observeViewportPreferences(_ view: SessionView, active: Bool) {
   let center = NotificationCenter.default
   for name in [
+    UIAccessibility.voiceOverStatusDidChangeNotification,
     UIAccessibility.reduceMotionStatusDidChangeNotification,
     UIAccessibility.reduceTransparencyStatusDidChangeNotification,
     UIAccessibility.darkerSystemColorsStatusDidChangeNotification,

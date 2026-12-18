@@ -739,7 +739,7 @@ impl<'a> Routes<'a> {
                     {
                         return Err(invalid_table(row.name));
                     }
-                } else if !identifier(segment) {
+                } else if !identifier(segment.strip_prefix('_').unwrap_or(segment)) {
                     return Err(invalid_table(row.name));
                 }
             }

@@ -38,6 +38,35 @@ final class KeyboardHost: NSObject {
     }
   }
 
+  #if FIELD && SCROLL
+    static func revealCaret(
+      in scroll: UIScrollView, owner: SessionView, previous: CGFloat?, clearance: CGFloat
+    ) {
+      guard previous != clearance, let window = scroll.window, window.isKeyWindow,
+        !window.isHidden, let screen = window.rootViewController as? ScreenController,
+        let input = attached(to: screen)?.activeEditor(in: window) as? (UIView & UITextInput),
+        input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input)
+      else { return }
+      reveal(input, in: scroll)
+    }
+
+    fileprivate static func reveal(_ input: UIView & UITextInput, in scroll: UIScrollView) {
+      guard scroll.isScrollEnabled, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
+        let end = input.selectedTextRange?.end
+      else { return }
+      let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+      let caret = input.convert(input.caretRect(for: end), to: scroll)
+      guard !visible.isEmpty, !caret.isEmpty, !visible.contains(caret) else { return }
+      // Show as much of the editor as fits around the live insertion point.
+      // Leave horizontal placement to the caret, even for a wide text view.
+      let field = input.convert(input.bounds, to: scroll)
+      let height = min(visible.height, field.height)
+      let top = min(max(field.minY, caret.midY - height / 2), field.maxY - height)
+      let target = CGRect(x: caret.minX, y: top, width: caret.width, height: height)
+      scroll.scrollRectToVisible(target, animated: false)
+    }
+  #endif
+
   private init(controller: ScreenController, onRest: ((SessionView) -> Void)?) {
     self.onRest = onRest
     self.controller = controller
@@ -246,3 +275,22 @@ final class KeyboardHost: NSObject {
     return overlap.isNull || overlap.isEmpty ? .zero : overlap
   }
 }
+
+#if FIELD && SCROLL && VIEWPORT
+  // The text view can scroll its caret into its own bounds while the keyboard
+  // still covers that part of the enclosing scroll view.
+  @MainActor func revealEditedCaret(_ area: UITextView, in owner: SessionView) {
+    guard area.isFirstResponder, let window = area.window, window.isKeyWindow, !window.isHidden,
+      let id = UInt32(exactly: area.tag), owner.views[id] === area
+    else { return }
+    var parent = area.superview
+    while let view = parent, view !== owner {
+      if let scroll = view as? UIScrollView, let id = UInt32(exactly: view.tag),
+        owner.scrollInsets.applied[id]?.keyboard == true, owner.views[id] === scroll
+      {
+        KeyboardHost.reveal(area, in: scroll)
+      }
+      parent = view.superview
+    }
+  }
+#endif

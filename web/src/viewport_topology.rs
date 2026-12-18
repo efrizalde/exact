@@ -14,21 +14,24 @@ pub(super) enum Field {
     ReducedTransparency,
     DisplayMode,
     KeyboardHeight,
-    SafeAreaBottom,
+    SafeArea(&'static str, &'static str),
     Posture,
     Horizontal,
     Vertical,
 }
 
 impl Field {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 13] = [
         Self::PixelRatio,
         Self::ColorScheme,
         Self::ReducedMotion,
         Self::ReducedTransparency,
         Self::DisplayMode,
         Self::KeyboardHeight,
-        Self::SafeAreaBottom,
+        Self::SafeArea("safeAreaTop", "top"),
+        Self::SafeArea("safeAreaRight", "right"),
+        Self::SafeArea("safeAreaBottom", "bottom"),
+        Self::SafeArea("safeAreaLeft", "left"),
         Self::Posture,
         Self::Horizontal,
         Self::Vertical,
@@ -46,7 +49,7 @@ impl Field {
             Self::ReducedTransparency => "prefersReducedTransparency",
             Self::DisplayMode => "displayMode",
             Self::KeyboardHeight => "keyboardHeight",
-            Self::SafeAreaBottom => "safeAreaBottom",
+            Self::SafeArea(name, _) => name,
             Self::Posture => "devicePosture",
             Self::Horizontal => "horizontalViewportSegments",
             Self::Vertical => "verticalViewportSegments",
@@ -61,7 +64,7 @@ impl Field {
             Self::ReducedTransparency => "platformReducedTransparency",
             Self::DisplayMode => "platformDisplayMode",
             Self::KeyboardHeight => "platformKeyboardHeight",
-            Self::SafeAreaBottom => "platformSafeAreaBottom",
+            Self::SafeArea(..) => "platformSafeArea",
             Self::Posture => "platformDevicePosture",
             Self::Horizontal => "platformHorizontalViewportSegments",
             Self::Vertical => "platformVerticalViewportSegments",
@@ -73,15 +76,13 @@ impl Field {
         match self {
             Self::ReducedTransparency | Self::ReducedMotion => format!("{watcher}.matches"),
             Self::ColorScheme => format!("({watcher}.matches?'dark':'light')"),
+            Self::SafeArea(_, edge) => format!("{watcher}.{edge}()"),
             _ => format!("{watcher}.read()"),
         }
     }
 
     fn window(self) -> bool {
-        matches!(
-            self,
-            Self::DisplayMode | Self::KeyboardHeight | Self::SafeAreaBottom
-        )
+        matches!(self, Self::DisplayMode | Self::KeyboardHeight)
     }
 
     fn media_query(self) -> Option<&'static str> {
@@ -108,7 +109,8 @@ impl Field {
             Self::ReducedTransparency | Self::ReducedMotion => {
                 format!("typeof {input}==='boolean'")
             }
-            Self::KeyboardHeight | Self::SafeAreaBottom => {
+            Self::SafeArea(..) => format!("(Number.isFinite({input})&&{input}>=0)"),
+            Self::KeyboardHeight => {
                 format!("(Number.isInteger({input})&&{input}>=0)")
             }
             Self::DisplayMode => format!("typeof {input}==='string'"),
@@ -136,6 +138,15 @@ impl Watches {
         self.0.is_empty()
     }
 
+    // All edges share a single observer and lifetime.
+    fn subscriptions(&self) -> impl Iterator<Item = Field> + '_ {
+        let mut seen = std::collections::BTreeSet::new();
+        self.0
+            .iter()
+            .copied()
+            .filter(move |field| seen.insert(field.watcher()))
+    }
+
     pub(super) fn install(&self, script: &mut String, changed: &str) {
         use std::fmt::Write;
         if self.0.iter().any(|f| f.window()) {
@@ -150,7 +161,7 @@ impl Watches {
         if self.0.iter().any(|f| f.axis().is_some()) {
             script.push_str(include_str!("viewport-segments.js"));
         }
-        for &field in &self.0 {
+        for field in self.subscriptions() {
             let watcher = field.watcher();
             if let Some(axis) = field.axis() {
                 write!(
@@ -160,6 +171,15 @@ impl Watches {
                 .unwrap();
             } else if let Some(query) = field.media_query() {
                 write!(script, "const {watcher}=matchMedia('{query}');{watcher}.addEventListener('change',{changed});").unwrap();
+            } else if matches!(field, Field::SafeArea(..)) {
+                script.push_str(include_str!("viewport-safe-area.js"));
+                write!(script, "const {watcher}=watchSafeArea({changed},{{").unwrap();
+                for &field in &self.0 {
+                    if let Field::SafeArea(_, edge) = field {
+                        write!(script, "{edge}:'env(safe-area-inset-{edge},0px)',").unwrap();
+                    }
+                }
+                script.push_str("});");
             } else if field.window() {
                 write!(
                     script,
@@ -181,7 +201,7 @@ impl Watches {
 
     pub(super) fn close(&self, script: &mut String, changed: &str) {
         use std::fmt::Write;
-        for &field in &self.0 {
+        for field in self.subscriptions() {
             let watcher = field.watcher();
             if field.media_query().is_some() {
                 write!(script, "{watcher}.removeEventListener('change',{changed});").unwrap();
@@ -193,8 +213,8 @@ impl Watches {
 
     pub(super) fn refresh(&self, script: &mut String) {
         use std::fmt::Write;
-        for &field in &self.0 {
-            if field.media_query().is_none() {
+        for field in self.subscriptions() {
+            if field.media_query().is_none() && !matches!(field, Field::SafeArea(..)) {
                 write!(script, "{}.refresh();", field.watcher()).unwrap();
             }
         }
@@ -276,7 +296,7 @@ pub(crate) fn paint_guard(
         let input = format!("v[{}]", inputs.len());
         inputs.push(field.read());
         write!(valid, "&&{}", field.valid(&input)).unwrap();
-        if matches!(field, Field::SafeAreaBottom) {
+        if matches!(field, Field::SafeArea(..)) {
             differences.push(format!("{input}!==0"));
         } else if let Some(comparisons) = reads.comparisons_for(field.name()) {
             for comparison in comparisons {

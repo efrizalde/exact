@@ -81,3 +81,31 @@ fn a_departure_leaves_room_for_the_next_card() {
     assert!(!card.advance(settle));
     assert!(visible(&card).is_none());
 }
+
+#[test]
+fn seeded_focused_card_stays_inside_the_linux_canvas() {
+    let mut card = Card::new(0);
+    let canvas = [320., 460.];
+    let size = [320., 116.];
+    card.retarget(Some(0), size[1], true, Focus::This);
+    assert!(!card.advance(Duration::from_secs(2)));
+
+    let inside = |m: [f32; 9]| {
+        [0., size[0]].into_iter().all(|x| {
+            [0., size[1]].into_iter().all(|y| {
+                let d = m[6] * x + m[7] * y + m[8];
+                (0..2).all(|i| {
+                    let j = 3 * i;
+                    let p = (m[j] * x + m[j + 1] * y + m[j + 2]) / d;
+                    (3.999..=canvas[i] - 3.999).contains(&p)
+                })
+            })
+        })
+    };
+    let raw = card.placement(canvas, size).unwrap();
+    assert!(!inside(raw.homography));
+    let fitted = card.fitted(canvas, size).unwrap();
+    assert!(inside(fitted.homography));
+    near(fitted.depth, raw.depth);
+    assert!(card.fitted([8., 460.], size).is_none());
+}

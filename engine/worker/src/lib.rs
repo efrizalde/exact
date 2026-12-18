@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 /// The sequence returned by an accepted enqueue, scoped to this worker.
 pub type Sequence = u64;
+type Enqueued = Result<Sequence, Verdict>;
 /// A posted call's result, or the terminal report after stop or panic.
 #[derive(Debug)]
 pub enum Notification {
@@ -50,9 +51,13 @@ pub enum WindowEvent {
         kept: bool,
         restores: u16,
     },
-    ResizeWithInsets(Viewport, SafeAreaInsets),
+    ResizeWithInsets(Viewport, SafeAreaInsets, Option<WindowInsets>),
     #[cfg(any(exact_host_appkit, test))]
     Owner(ContentOwnerId, Option<OwnerSample>),
+    #[cfg(any(exact_host_appkit, test))]
+    ScrollGeometry(u64, ContentOwnerId, Option<SafeAreaInsets>),
+    #[cfg(any(exact_host_appkit, test))]
+    Sheet(ContentOwnerId, OwnerSample, Box<SheetGeometry>),
     #[cfg(exact_host_appkit)]
     TextScale(f32),
     PresentedDialogs(Vec<Node>),
@@ -76,6 +81,7 @@ enum Admission {
     ReserveSettlement,
     CoalesceScroll,
     ReserveOrWake,
+    CoalescePointer,
 }
 
 impl<C> Call<C> {
@@ -96,6 +102,23 @@ impl<C> Call<C> {
             && held.node == next.node
             && held.node_generation == next.node_generation
             && held.revision <= next.revision
+    }
+
+    #[cfg(exact_native)]
+    fn moved_pointer(&self) -> Option<(u64, exact_scene::Target)> {
+        let Self::Post(event, _) = self else {
+            return None;
+        };
+        let Event::Shown {
+            revision, input, ..
+        } = event
+        else {
+            return None;
+        };
+        let Event::Native { target, kind, .. } = **input else {
+            return None;
+        };
+        (kind == exact_scene::NativeEvent::PointerMove).then_some((*revision, target))
     }
 }
 
@@ -455,17 +478,17 @@ where
     pub fn mailbox(&self) -> Mailbox<E::Capability> {
         self.mailbox.clone()
     }
-    fn enqueue(
+    fn enqueue(&self, call: Call<E::Capability>, admission: Admission) -> Enqueued {
+        self.enqueue_replacing(call, admission)
+            .map(|(sequence, _)| sequence)
+    }
+    fn enqueue_replacing(
         &self,
         mut call: Call<E::Capability>,
         admission: Admission,
-    ) -> Result<Sequence, Verdict> {
+    ) -> Result<(Sequence, bool), Verdict> {
         let synchronous = admission == Admission::Synchronous;
-        let coalescible = matches!(
-            admission,
-            Admission::CoalesceScroll | Admission::ReserveOrWake
-        );
-        let reserve = coalescible || admission == Admission::ReserveSettlement;
+        let reserve = !matches!(admission, Admission::Synchronous | Admission::Ordinary);
         let mut s = self.mailbox.shared.state.lock().unwrap();
         while synchronous && s.queue.len() >= s.capacity && !s.stopping {
             s = self.mailbox.shared.ready.wait(s).unwrap();
@@ -473,10 +496,21 @@ where
         if s.stopping {
             return Err(Verdict::Ended);
         }
-        let replace = coalescible
-            && s.queue
-                .back()
-                .is_some_and(|(_, tail)| call.follows_scroll(tail.changed_scroll()));
+        let replace = s.queue.back().is_some_and(|(_, tail)| match admission {
+            Admission::CoalesceScroll | Admission::ReserveOrWake => {
+                call.follows_scroll(tail.changed_scroll())
+            }
+            #[cfg(exact_native)]
+            Admission::CoalescePointer => tail
+                .moved_pointer()
+                .zip(call.moved_pointer())
+                .is_some_and(|((held, previous), (revision, next))| {
+                    previous.node == next.node
+                        && previous.generation == next.generation
+                        && held <= revision
+                }),
+            _ => false,
+        });
         if !synchronous && !replace && s.full(reserve) {
             // A resting offset cannot be superseded. Keep its sequence here so
             // later presses and acknowledgements cannot pass it during a drain.
@@ -507,7 +541,7 @@ where
             // Only replace after validating the clock. The queued call already has a wake.
             let (seq, tail) = s.queue.back_mut().unwrap();
             *tail = call;
-            return Ok(*seq);
+            return Ok((*seq, true));
         }
         #[cfg(test)]
         let seed = s.seed;
@@ -521,28 +555,33 @@ where
         if seed == tests::Seed::Wait && !synchronous {
             self.turns(0)?;
         }
-        Ok(sequence)
+        Ok((sequence, false))
     }
     /// Nonblocking admission. `QueueFull` enqueues nothing; retry after a host drain.
     /// The notification carries the eventual turn verdict, rather than `Queued`.
-    pub fn post(&self, event: Event) -> Result<Sequence, Verdict> {
+    pub fn post(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::Ordinary)
     }
     /// Admit input while reserving one queue slot for settlement, counting active work too.
-    pub fn post_reserving_slot(&self, event: Event) -> Result<Sequence, Verdict> {
+    pub fn post_reserving_slot(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveSettlement)
+    }
+    /// Like post_reserving_slot, but a pointer move replaces a move for the same
+    /// shown node at the queue's tail. True when it replaced that queued move.
+    pub fn post_pointer_coalesced(&self, event: Event) -> Result<(Sequence, bool), Verdict> {
+        self.enqueue_replacing(Call::Post(event, None), Admission::CoalescePointer)
     }
     /// Only the contiguous tail for the same scroll target may be replaced.
     /// A completion keeps its own sequence even under pressure (LLP 1250.001 D2).
-    pub fn post_scroll_coalesced(&self, event: Event) -> Result<Sequence, Verdict> {
+    pub fn post_scroll_coalesced(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::CoalesceScroll)
     }
     /// Like post_scroll_coalesced, but on QueueFull wake the host to sample
     /// the live view again when another input fits, even after a quiet turn.
-    pub fn post_scroll_or_wake(&self, event: Event) -> Result<Sequence, Verdict> {
+    pub fn post_scroll_or_wake(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveOrWake)
     }
-    pub fn deliver(&self, capability: E::Capability, reply: Reply) -> Result<Sequence, Verdict> {
+    pub fn deliver(&self, capability: E::Capability, reply: Reply) -> Enqueued {
         self.enqueue(Call::Deliver(capability, reply), Admission::Ordinary)
     }
     /// Move as many completed replies as fit without taking the settlement
@@ -569,69 +608,78 @@ where
         }
         Ok(())
     }
-    pub fn set_window_page(
-        &self,
-        focused: bool,
-        kept: bool,
-        restores: u16,
-    ) -> Result<Sequence, Verdict> {
-        self.enqueue(
-            Call::Window(WindowEvent::Page {
-                focused,
-                kept,
-                restores,
-            }),
-            Admission::Ordinary,
-        )
+    pub fn set_window_page(&self, focused: bool, kept: bool, restores: u16) -> Enqueued {
+        let page = WindowEvent::Page {
+            focused,
+            kept,
+            restores,
+        };
+        self.window(page, Admission::Ordinary)
     }
-    pub fn set_presented_dialogs(&self, open: Vec<Node>) -> Result<Sequence, Verdict> {
-        self.enqueue(
-            Call::Window(WindowEvent::PresentedDialogs(open)),
-            Admission::ReserveSettlement,
-        )
+    fn window(&self, event: WindowEvent, admission: Admission) -> Enqueued {
+        self.enqueue(Call::Window(event), admission)
+    }
+    pub fn set_presented_dialogs(&self, open: Vec<Node>) -> Enqueued {
+        let event = WindowEvent::PresentedDialogs(open);
+        self.window(event, Admission::ReserveSettlement)
     }
     #[cfg(exact_host_appkit)]
-    pub fn set_text_scale(&self, scale: f32) -> Result<Sequence, Verdict> {
-        self.enqueue(
-            Call::Window(WindowEvent::TextScale(scale)),
-            Admission::ReserveSettlement,
-        )
+    pub fn set_text_scale(&self, scale: f32) -> Enqueued {
+        self.window(WindowEvent::TextScale(scale), Admission::ReserveSettlement)
     }
 
     /// An owner can stop resizing after a refused report. Wake the host
     /// when it can retry without taking the settlement slot.
     #[cfg(any(exact_host_appkit, test))]
-    pub fn update_owner(
-        &self,
-        owner: ContentOwnerId,
-        sample: Option<OwnerSample>,
-    ) -> Result<Sequence, Verdict> {
-        self.enqueue(
-            Call::Window(WindowEvent::Owner(owner, sample)),
-            Admission::ReserveOrWake,
-        )
+    pub fn update_owner(&self, owner: ContentOwnerId, sample: Option<OwnerSample>) -> Enqueued {
+        self.window(WindowEvent::Owner(owner, sample), Admission::ReserveOrWake)
     }
 
-    pub fn resize_with_insets(
+    #[cfg(any(exact_host_appkit, test))]
+    pub fn update_scroll_geometry(
+        &self,
+        revision: u64,
+        owner: ContentOwnerId,
+        adjusted: Option<SafeAreaInsets>,
+    ) -> Enqueued {
+        let event = WindowEvent::ScrollGeometry(revision, owner, adjusted);
+        self.window(event, Admission::ReserveOrWake)
+    }
+
+    #[cfg(any(exact_host_appkit, test))]
+    pub fn update_sheet(
+        &self,
+        owner: ContentOwnerId,
+        sample: OwnerSample,
+        geometry: SheetGeometry,
+    ) -> Enqueued {
+        let event = WindowEvent::Sheet(owner, sample, Box::new(geometry));
+        self.window(event, Admission::ReserveOrWake)
+    }
+
+    pub fn resize_with_insets(&self, viewport: Viewport, insets: SafeAreaInsets) -> Enqueued {
+        self.resize_with_window_insets(viewport, insets, None)
+    }
+
+    pub fn resize_with_window_insets(
         &self,
         viewport: Viewport,
         insets: SafeAreaInsets,
-    ) -> Result<Sequence, Verdict> {
-        self.enqueue(
-            Call::Window(WindowEvent::ResizeWithInsets(viewport, insets)),
-            Admission::ReserveSettlement,
-        )
+        window: Option<WindowInsets>,
+    ) -> Enqueued {
+        let event = WindowEvent::ResizeWithInsets(viewport, insets, window);
+        self.window(event, Admission::ReserveSettlement)
     }
-    pub fn resize(&self, viewport: Viewport) -> Result<Sequence, Verdict> {
+    pub fn resize(&self, viewport: Viewport) -> Enqueued {
         self.enqueue(Call::Resize(viewport), Admission::Ordinary)
     }
-    pub fn acknowledge(&self, a: Acknowledgement) -> Result<Sequence, Verdict> {
+    pub fn acknowledge(&self, a: Acknowledgement) -> Enqueued {
         self.enqueue(Call::Acknowledge(a), Admission::Ordinary)
     }
-    pub fn refuse(&self, a: Acknowledgement) -> Result<Sequence, Verdict> {
+    pub fn refuse(&self, a: Acknowledgement) -> Enqueued {
         self.enqueue(Call::Refuse(a), Admission::Ordinary)
     }
-    pub fn open(&self, url: impl Into<String>) -> Result<Sequence, Verdict> {
+    pub fn open(&self, url: impl Into<String>) -> Enqueued {
         self.enqueue(Call::Open(url.into()), Admission::Ordinary)
     }
     /// Waits behind all earlier calls. Presenters must not call this on a thread that must stay live.
@@ -688,16 +736,9 @@ fn publish<E: Engine>(
             None
         };
         if through.is_some() {
-            if matches!(s.published.revision, Ok(None)) {
-                s.pending_revision = false;
-                through
-            } else {
-                s.pending_revision = true;
-                None
-            }
-        } else {
-            None
+            s.pending_revision = !matches!(s.published.revision, Ok(None));
         }
+        through.filter(|_| !s.pending_revision)
     };
     let revision = if take.is_some() {
         e.take_revision()

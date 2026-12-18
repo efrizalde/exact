@@ -67,9 +67,8 @@ component App:
 
 ## Publish gestures
 
-For a control with `gesture="tap(taps=2)"`, bind `dblclick` to the action that accepts the second tap. Each mounted control owns its pending taps, including inside `if` branches and keyed rows.
-
-A gesture build includes `exact-motion.mjs` and `motion.wasm`. From a checkout, install the `wasm32-unknown-unknown` Rust target so the publisher can build a missing runtime. With a standalone publisher, set `EXACT_WEB_MOTION_WASM` to the `exact_web_motion.wasm` built from the matching checkout.
+- Bind `dblclick` to a control with `gesture="tap(taps=2)"` to handle its second tap. Each mounted control tracks its own taps, including in `if` branches and keyed rows.
+- Gesture builds include `exact-motion.mjs` and `motion.wasm`. From a checkout, install the `wasm32-unknown-unknown` Rust target and fetch the locked crates first. The publisher builds missing WebAssembly offline. For a standalone publisher, set `EXACT_WEB_MOTION_WASM` to the path of `exact_web_motion.wasm` from the matching checkout.
 
 ## Mount a built game
 
@@ -164,17 +163,17 @@ The [web data guide](DATA.md) covers declared sources, porting TypeScript logic,
 
 Declare `resource clock = exactTime()` in a standalone page. In an action, `clock.epochAtZero + performanceNow()` gives the current Unix time in milliseconds. Each action reads one elapsed sample. The clock also provides the current UTC offset in minutes east of UTC, the language and time zone, and a random seed shared by the page’s clock declarations.
 
-Read the browser’s color preference with `exactViewport()`. Declare `prefersColorScheme: string` in its shape. It answers `"light"` or `"dark"` and updates when the preference changes. Declare `devicePixelRatio: number` to read the current display density. It can be fractional and can change while the viewport keeps the same CSS width. The viewport also reports `displayMode`, `prefersReducedTransparency`, `safeAreaBottom` and `keyboardHeight`. Both heights use CSS pixels. Without keyboard geometry, the browser estimates the covered area from the visual viewport at normal zoom.
+Read the browser’s color preference with `exactViewport()`. Declare `prefersColorScheme: string` in its shape. It answers `"light"` or `"dark"` and updates when the preference changes. Declare `devicePixelRatio: number` to read the current display density. It can be fractional and can change while the viewport keeps the same CSS width. The viewport also reports `displayMode`, `prefersReducedTransparency` and `keyboardHeight`. Keyboard height uses CSS pixels. Without keyboard geometry, the browser estimates the covered area from the visual viewport at normal zoom.
+
+Declare `safeAreaTop`, `safeAreaRight`, `safeAreaBottom` and `safeAreaLeft` as `number` fields of `exactViewport()` to read the document’s safe area in CSS pixels. Each field follows its CSS `env()` value even if the window size stays fixed. Inside a sheet, use `var(--exact-safe-area-inset-top)` and the corresponding variables for the other edges when you need the sheet’s own clearance.
 
 Use an unconditional `exactPage()` resource for `platform`, `navigationType`, `canShare`, `visibilityState`, `hasFocus` and `onLine`. The last three follow browser events. `onLine` cannot tell whether your service is reachable. Gate a read on `current(page)` to wait for the first browser sample. The same check works for the viewport and clock.
 
 ## When a page ships script
 
-A static page can ship without script in a release build. A tab list can add script for keyboard focus. Links and browser controls can work without app script. Measure delivered bytes with a release build. A build with `--dev` can add script for inspection.
-
-A region can display a value in text or a field and update it in response to a press. Exact puts the starting value in the HTML and updates the existing DOM after activation. The [counter example](../apps/web-fixture/counter) does this on `/counter` and leaves `/` static. The release counter page is 1,009 bytes before Brotli compression and 375 bytes after it. The script alone is 260 bytes before compression and 150 bytes after it.
-
-Routes with parameters, live URL bindings and actions that handle navigation use a browser session that tracks the route. Supported visit state, live resources and controls can also use that session. The app's bindings and actions determine which code Exact ships. Build errors point to the source when available. See [browser interactions](INTERACTIONS.md) for early input, editor shortcuts, dialog dismissal and [tooltips](INTERACTIONS.md#show-a-tooltip).
+- **Static pages.** Links and browser controls can work without app script. A tab list can still need script for keyboard focus. Measure a release build because `--dev` can add inspection code.
+- **Interactive regions.** Exact puts the initial text or field value in the HTML and updates the existing DOM after activation. In the [counter example](../apps/web-fixture/counter), a press updates `/counter` while `/` stays static. The release counter page is 1,009 bytes before Brotli compression and 375 bytes after. Its script accounts for 260 and 150 bytes respectively.
+- **Browser sessions.** Parameterized routes, live URL bindings and navigation actions use a session to track the route. Supported visit state, live resources and controls can share it. Bindings and actions determine which code ships. Build errors point to the source when available. See [browser interactions](INTERACTIONS.md) for early input, editor shortcuts, dialog dismissal and [tooltips](INTERACTIONS.md#show-a-tooltip).
 
 ## Elements and styles
 

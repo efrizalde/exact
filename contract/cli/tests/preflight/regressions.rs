@@ -1236,3 +1236,56 @@ fn local_view_ignores_unrelated_dependencies_in_parent_and_app_package_json() {
         pub_graph.consulted
     );
 }
+
+#[test]
+fn android_points_to_bundled_svg_images_before_packaging() {
+    let app = App::new();
+    app.manifest(&json!({"app":{"id":"example.images","name":"Images"}}));
+    let source = r#"use Logo from "./logo.contract"
+component App:
+  view:
+    Logo()
+"#;
+    app.write("app.contract", source);
+    let logo = r#"component Logo:
+  state active = false
+  view:
+    column:
+      image "assets/logo.svg" width=48 height=48
+      image (active ? "./assets/one.SVG" : "assets/two.svg") width=48 height=48
+"#;
+    app.write("logo.contract", logo);
+    let android = ["--target", "android"];
+    for command in [PREFLIGHT, BUILD] {
+        let errors = app.run(&[command, &android].concat(), 1);
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        for path in ["assets/logo.svg", "./assets/one.SVG", "assets/two.svg"] {
+            assert!(
+                errors.iter().any(|error| {
+                    error["file"]
+                        .as_str()
+                        .is_some_and(|f| f.ends_with("logo.contract"))
+                        && error["id"] == "android-svg-image"
+                        && error["message"].as_str().is_some_and(|m| m.contains(path))
+                }),
+                "{errors:?}"
+            );
+        }
+    }
+    assert!(!app.0.join("app.plan").exists());
+    app.run(&[BUILD, &["--target", "web"]].concat(), 0);
+    app.run(BUILD, 0);
+    let allowed = r##"component Logo:
+  state name = "assets/brand.svg"
+  view:
+    column:
+      image (name == "assets/logo.svg" ? "assets/logo.png" : "https://example.org/logo.svg") width=48 height=48
+      svg width=16 height=16 viewBox="0 0 16 16":
+        path d="M0 0 L8 8" stroke="#112233"
+component Unused:
+  view:
+    image "assets/spare.svg"
+"##;
+    app.write("logo.contract", allowed);
+    app.run(&[BUILD, &android].concat(), 0);
+}

@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
-    p: &Plan,
+    input: exact_plan::input::PlanView<'_>,
     lookup: impl Fn(&str) -> Option<Lower>,
     host: AdmissionHost,
     scan: &mut code::Scan,
@@ -11,10 +11,10 @@ pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
 ) -> Result<Admission, String> {
     const WITHOUT_PAGES: u128 =
         exact_plan::table_id::ALL_MASK & !exact_plan::table_id::PAGINATED_MASK;
-    if links.admits_pages::<SELECT>() {
-        p.validate()
+    let p = if links.admits_pages::<SELECT>() {
+        input.validated::<{ exact_plan::table_id::ALL_MASK }>()
     } else {
-        p.validate_admitted::<WITHOUT_PAGES>()
+        input.validated::<WITHOUT_PAGES>()
     }
     .map_err(|e| format!("invalid format-7 plan: {e}"))?;
     if p.kernel_schema_digest != catalog::KERNEL_DIGEST {
@@ -97,7 +97,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             let sampled_host = !sampled_surface
                 && host_facts.is_some()
                 && exact_core_data::host_facts::is_host_resource(p.str(r.source));
-            let sampled = sampled_viewport || sampled_surface || sampled_host;
+            let geometry = matches!(p.str(r.source), "exactGeometry" | "exactNativeChain");
+            if geometry
+                && state::geometry::checked(p, r, links.data.and_then(|d| d.geometry)).is_none()
+            {
+                missing_resource("resources.geometry-fields");
+            }
+            let sampled = geometry || sampled_viewport || sampled_surface || sampled_host;
             if sampled_viewport
                 && (r.args.len != 0
                     || r.each.len != 0
@@ -391,12 +397,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     {
         mapped("components.unlinked".into(), p.component_defs.len());
     }
+    let parent = p.layout_parents();
     if !p.regions.is_empty() || !p.component_uses.is_empty() {
         if links.regions.is_some_and(|r| r.kept.is_none())
-            && p.regions.iter().enumerate().any(|(i, r)| {
-                !p.is_component_region(exact_plan::RegionsId(i as u32))
-                    && r.kind == exact_plan::RegionKind::Each
-            })
+            && p.regions
+                .iter()
+                .zip(p.component_regions())
+                .any(|(r, skip)| !skip && r.kind == exact_plan::RegionKind::Each)
         {
             mapped("regions.kept-unlinked".into(), 1);
         }
@@ -888,7 +895,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let b = p.binding(*id);
                 b.kind == BindingKind::Style && b.id == exact_schema::StyleId::Filter as u16
             }) {
-                if !is_leaf(i) || !sites::foreground_text(p, exact_plan::NodesId(i as u32)) {
+                if !is_leaf(i)
+                    || (n.node_type != vocab::NodeType::Image as u8
+                        && !sites::foreground_text(p, exact_plan::NodesId(i as u32)))
+                {
                     let key = "value.style.filter";
                     site(AdmissionSite::Binding(id), key);
                     mapped(key.into(), 1);
@@ -1087,9 +1097,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 written: binding.written,
             }
         });
-        let parent = exact_core_regions::template::layout_parent;
-        let layout_parent = parent(p, &n);
-        let direct_child = layout_parent.is_none_or(|id| parent(p, &p.node(id)).is_none());
+        let layout_parent = parent(&n);
+        let direct_child = layout_parent.is_none_or(|id| parent(&p.node(id)).is_none());
         let mut box_style = BoxStyle::inspect(kind, direct_child, declarations, |key| {
             if regional_description && key == "style-binding.duplicate-computed" {
                 duplicate_layout = true;
@@ -1233,7 +1242,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && bindings[id.0 as usize].rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
                 && !(uikit && selectable_group(p, exact_plan::NodesId(i as u32), &b))
-                && !(host == AdmissionHost::AppKit && style_selection::outline_none(p, &b))
+                && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !(apple
                     && selection_binding(p, &b)
                     && selectable_text::<SELECT>(p, exact_plan::NodesId(i as u32))
@@ -1294,33 +1303,25 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 } else {
                     box_style.fixed_border_colours |= 1 << side;
                 }
-            } else if SELECT & BOUND_STYLE != 0
-                && computed
-                && b.kind == BindingKind::Style
-                && styles.is_some_and(|unit| {
-                    StyleId::from_bit(u32::from(b.id))
-                        .and_then(|sid| paint::field(sid.name()))
-                        .is_some_and(|f| {
-                            if let paint::PaintField::Border(side) = f {
-                                let all_explicit = code::guarded_values::<SELECT>(p, &b, |v| {
-                                    matches!(
-                                        (unit.parse)(p, &b, &v),
-                                        Some(Declaration::Paint(op))
-                                            if !matches!(op.value, paint::PaintValue::Current)
-                                    )
-                                    .then_some(())
-                                })
-                                .is_some();
-                                if all_explicit {
-                                    box_style.fixed_border_colours |= 1 << side;
-                                }
-                                all_explicit
-                            } else {
-                                false
-                            }
-                        })
-                })
-            {
+            } else if SELECT & BOUND_STYLE != 0 && computed && b.kind == BindingKind::Style {
+                if let Some((unit, paint::PaintField::Border(side))) = styles.zip(
+                    StyleId::from_bit(u32::from(b.id)).and_then(|sid| paint::field(sid.name())),
+                ) {
+                    let all_explicit = code::guarded_values::<SELECT>(p, &b, |v| {
+                        matches!(
+                            (unit.parse)(p, &b, &v),
+                            Some(Declaration::Paint(op))
+                                if !matches!(op.value, paint::PaintValue::Current)
+                        )
+                        .then_some(())
+                    })
+                    .is_some()
+                        || (code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_none()
+                            && unit.prepare(p, &b, true).is_some());
+                    if all_explicit {
+                        box_style.fixed_border_colours |= 1 << side;
+                    }
+                }
             }
             if SELECT & links.property_mask & HIDDEN_TEXT != 0 && visibility::declaration(&b) {
                 if !visibility::hidden_label(p, &n) || !is_leaf(i) {
@@ -1334,7 +1335,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     let layout_parent = |i: usize| {
         let n = p.node(exact_plan::NodesId(i as u32));
-        exact_core_regions::template::layout_parent(p, &n).map(|id| id.0 as usize)
+        parent(&n).map(|id| id.0 as usize)
     };
     let zero_minima = style_selection::positioned_gaps::<SELECT>(
         p,

@@ -87,11 +87,15 @@ fn spelled(plan: &Plan, router: &exact_route::Router) -> Option<String> {
 pub(super) fn viewport_geometry_from_fold(
     viewport: Constraints,
     fold: &exact_core::layout_seam::ViewportFold,
+    preferences: u32,
 ) -> exact_route::ViewportGeometry {
     let width_px = u32::try_from((viewport.width / 64).max(0)).unwrap_or(0);
     let dual_screen = fold.cols >= 2;
     if !dual_screen {
-        return exact_route::ViewportGeometry::new(width_px, false);
+        return exact_route::ViewportGeometry {
+            compact_split: preferences & (1 << 30) != 0,
+            ..exact_route::ViewportGeometry::new(width_px, false)
+        };
     }
     let vp_width = viewport.width as f32 / 64.0;
     if let Some((left_w, right_x, _right_w)) = fold.vertical_split_bounds(vp_width) {
@@ -391,6 +395,12 @@ fn set_router_refusal(plan: &Plan, router: Option<exact_route::Router>) {
         ))
     });
     LAST_ROUTER_REFUSAL.with(|slot| *slot.borrow_mut() = reason);
+}
+
+/// Check a router link, or drop it at compile time: a run-time drop keeps its tables linked.
+pub(super) fn link<const ROUTES: bool>(links: &mut Links) {
+    let check = |routes| if ROUTES { Some(checked(routes)) } else { None };
+    links.routes = links.routes.take().and_then(check);
 }
 
 /// The router link an engine's session runs: the product's, and beside its check the
