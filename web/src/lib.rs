@@ -1221,7 +1221,8 @@ fn prepare_inner(
             let selector = options.fragment.as_ref().map_or(":root", |_| ":scope");
             local_insets(&mut layout_css, selector, insets, !sheets.is_empty());
         }
-        let route_css = if page.covered && page.split_style.is_empty() {
+        let cover = page.covered || census.embed.is_some() && routes::joined(&plan);
+        let route_css = if cover && page.split_style.is_empty() {
             output::covering_css(output::plan_has_tabpanel(&plan))
         } else {
             &page.split_style

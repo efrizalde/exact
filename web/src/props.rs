@@ -213,6 +213,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::HeadStatus | P::HeadTitle => Metadata("document metadata needs its supported head field projection"),
         P::ViewportFit | P::InteractiveWidget => Elsewhere("the standalone document owns viewport metadata"),
         P::AlertPart => Elsewhere("alert parts supply the dialog label and description"),
+        P::TabBarMinimize => Inert("the browser draws the authored tabs without a native tab bar"),
         P::NavigationBar => Inert("the browser presents the author's header, not a platform navigation bar"),
         P::NavigationScroll => Inert("the browser scrolls the author's document; no platform bar follows this scroller"),
         P::DisabledStyled => Inert("authored CSS owns disabled paint; the web adds no native dimming overlay"),

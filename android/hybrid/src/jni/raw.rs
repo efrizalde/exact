@@ -1,7 +1,7 @@
 //! Exceptions and byte arrays at the JNI boundary. A call that leaves a Java exception
 //! pending ends the native method: nothing else reaches the VM until it returns.
 
-#[cfg(exact_dynamic_colours)]
+#[cfg(any(exact_dynamic_colours, exact_material_type))]
 use super::JIntArray;
 use super::{delete_local_ref, env_fn, JBoolean, JByte, JByteArray, JClass, JInt, JNIEnv, JSize};
 use std::ffi::{c_char, CString};
@@ -13,7 +13,7 @@ const FN_GET_ARRAY_LENGTH: usize = 171;
 const FN_NEW_BYTE_ARRAY: usize = 176;
 const FN_GET_BYTE_ARRAY_ELEMENTS: usize = 184;
 const FN_RELEASE_BYTE_ARRAY_ELEMENTS: usize = 192;
-#[cfg(exact_dynamic_colours)]
+#[cfg(any(exact_dynamic_colours, exact_material_type))]
 const FN_GET_INT_ARRAY_REGION: usize = 203;
 const FN_SET_BYTE_ARRAY_REGION: usize = 208;
 const FN_EXCEPTION_CHECK: usize = 228;
@@ -108,7 +108,7 @@ pub(super) unsafe fn new_byte_array(env: JNIEnv, data: &[u8]) -> JByteArray {
 
 /// Read an exact-length `int[]` into a fixed stack array, failing closed with `IllegalStateException`
 /// on null, wrong length, or pending VM exception (`P13`).
-#[cfg(exact_dynamic_colours)]
+#[cfg(any(exact_dynamic_colours, exact_material_type))]
 pub(super) unsafe fn read_int_array<const N: usize>(
     env: JNIEnv,
     arr: JIntArray,

@@ -163,8 +163,19 @@ impl Admission {
         let stretch_indefinite = matches!(alignment, AlignItems::Stretch | AlignItems::Normal)
             && s.size[1 - a] == LengthValue::Auto
             && !c.definite[1 - c.main];
-        let property = if !c.definite[1 - c.main] && s.size[1 - a].is_stretch() {
-            Some(SIZE[physical(1 - a, s.writing)])
+        let property = if s.max_size[a].is_intrinsic_keyword()
+            || (s.max_size[a].is_stretch() && basis[c.main].is_some())
+        {
+            Some(MAX[physical(a, s.writing)])
+        } else if !c.definite[1 - c.main] && s.uses_stretch(1 - a) {
+            let property = if s.size[1 - a].is_stretch() {
+                SIZE
+            } else if s.min_size[1 - a].is_stretch() {
+                MIN
+            } else {
+                MAX
+            };
+            Some(property[physical(1 - a, s.writing)])
         } else if s.order != 0
             || alignment == AlignItems::Baseline
             || auto_margin

@@ -1063,3 +1063,57 @@ fn intrinsic_flex_item_bounds_use_the_existing_item_visits() {
         }
     }
 }
+
+#[test]
+fn a_replaced_item_repeats_grid_tracks_only_when_its_contribution_changes() {
+    use std::rc::Rc;
+    use LengthValue::{Keyword, Percent, Px};
+
+    let operation = Operation::GridGrowthLimits;
+    for n in [8, 64] {
+        for limit in [Percent(1.), Keyword(SizeKeyword::Stretch)] {
+            let grid = move |row| BoxStyle {
+                display: Display::Grid,
+                grid: GridStyle {
+                    columns: vec![GridTrackSize::MaxContent; n as usize],
+                    rows: vec![GridTrackSize::Length(Px(row))],
+                },
+                justify_content: JustifyContent::Start,
+                ..block()
+            };
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, grid(40.));
+            let mut style = block();
+            style.leaf_sizing = LeafSizing::Replaced {
+                ratio_from_host: true,
+            };
+            style.max_size[1] = limit;
+            let leaf = tree.insert(Some(root), style);
+            let mut image = LeafMetrics::fixed([px(40), px(20)]);
+            image.ratio = Some(2.);
+            tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(image)))
+                .unwrap();
+            for _ in 1..n {
+                tree.insert(Some(root), sized(4., 4.));
+            }
+            let mut factories = registry();
+            factories.register_measured_leaves();
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, factories);
+            for (row, width, passes) in [(None, 40, 1), (Some(10.), 20, 2), (Some(20.), 40, 1)] {
+                if let Some(height) = row {
+                    assert_eq!(
+                        job.write(move |tree| tree.set_style(root, grid(height))),
+                        WriteDisposition::Applied
+                    );
+                }
+                let (id, reading) = measure(&mut job, root, Solver::Grid, 500, operation);
+                let fragment = job.arena().get(id);
+                assert_eq!(fragment.children.get(1).unwrap().offset.x, px(width));
+                // Each pass visits the growth limit of each column once.
+                assert_eq!(reading.visits, n * passes, "{limit:?} {row:?} {reading:?}");
+                assert!(reading.peak_visits <= SLICE);
+            }
+        }
+    }
+}

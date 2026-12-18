@@ -1050,7 +1050,7 @@ impl Rows {
             if let Some(old) = old {
                 let same = |(&id, node): (&SlotId, &Node<Value>)| {
                     matches!(
-                        turn.collection(parent).and_then(|c| c.row(id)).and_then(|r| r.fields().first()),
+                        turn.collection(parent).and_then(|c| c.row(id)).and_then(|r| r.key(0)),
                         Some(exact_core::keyed::Scalar::Utf8(key)) if *key == node.row.key
                     )
                 };
@@ -1362,7 +1362,7 @@ fn find(turn: &Turn<'_>, parent: SlotId, slots: &[SlotId], path: &str) -> Option
         let Some(exact_core::keyed::Scalar::Utf8(key)) = turn
             .collection(at)
             .and_then(|c| c.row(id))
-            .and_then(|r| r.fields().first())
+            .and_then(|r| r.key(0))
         else {
             continue;
         };

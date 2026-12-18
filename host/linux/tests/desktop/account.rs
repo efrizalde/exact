@@ -141,7 +141,7 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v3"));
+            .ends_with("/origin-commands-v5"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
     for source in [&source, &menu] {
@@ -154,8 +154,23 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v3"));
+            .ends_with("/origin-commands-v5"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    }
+    for dialog in [
+        r#"dialog id="question" cancel=done"#,
+        r#"dialog id="question" close=done"#,
+        r#"button "Confirm" commandfor="question" command="show-modal"
+        dialog id="question""#,
+    ] {
+        let (app, plan) =
+            compile(&source.replace(r#"button "Done" press=done testId="done""#, dialog)).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v5"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+        assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
     }
     let inert = menu.replace(
         "button \"Done\"",
@@ -163,4 +178,49 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         button "Done""#,
     );
     assert!(compile(&inert).is_err());
+}
+
+#[test]
+fn seeded_device_routes_keep_the_origin_boundary() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let compile = |detail: &str| {
+        let body = include_str!("../../../../apps/notes/fixtures/local/app.contract").replace(
+            "    column gap=8:",
+            &format!("    column gap=8:\n      if top(nav).name == \"note\":\n        {detail}"),
+        );
+        let path = dir.join("app.contract");
+        std::fs::write(
+            &path,
+            format!("routes nav:\n  home \"/\":\n    note \"/notes/:id\"\n{body}"),
+        )
+        .unwrap();
+        contract::compile_path_collection_mapped(&path)
+            .unwrap()
+            .envelope
+    };
+    let (mut app, plan) = origin::describe(dir, compile("text top(nav).params.id"), false).unwrap();
+    let bytes = encode(&app, &plan).unwrap();
+    let (_, selected) = origin::decode(&bytes).unwrap();
+    assert!(selected.plan().router.is_some());
+    assert!(decode(&bytes).is_err());
+
+    // Direct entry exposes links absent from the first frame.
+    for href in ["//elsewhere", "file:///tmp/a", "https://x@y.test"] {
+        let link = compile(&format!("link href=\"{href}\":\n          text \"Home\""));
+        assert!(origin::describe(dir, link.clone(), true).is_err(), "{href}");
+        app.payload = Some(Payload::Device(link));
+        assert!(origin::decode(&encode(&app, &plan).unwrap()).is_err());
+    }
+    let link = compile("link href=path(\"home\"):\n          text \"Home\"");
+    let (linked, routes) = origin::describe(dir, link.clone(), true).unwrap();
+    assert!(linked
+        .provider(&routes)
+        .protocol()
+        .ends_with("/origin-commands-v5"));
+    origin::decode(&encode(&linked, &routes).unwrap()).unwrap();
+    app.payload = Some(Payload::Device(link));
+    assert!(origin::decode(&encode(&app, &plan).unwrap()).is_err());
 }

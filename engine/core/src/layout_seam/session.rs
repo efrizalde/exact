@@ -31,6 +31,91 @@ impl StoredStyle {
     }
 }
 
+impl LayoutRow {
+    #[inline]
+    pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
+        Ok(Self {
+            text: self.text.clone(),
+            site: self.site.clone(),
+            state: self.state.try_copy()?,
+            style: self.style.clone(),
+            subscribers: self.subscribers.try_copy()?,
+            inline: self.inline.try_copy()?,
+            interior: self
+                .interior
+                .as_deref()
+                .map(|[v]| try_box(*v))
+                .transpose()?,
+            ..*self
+        })
+    }
+    pub(super) fn output(&self) -> LayoutOutput {
+        use crate::style_ir::StyleValue::{Auto, Length};
+        let style = &*self.style.get();
+        let sticky_top = style.position == 3
+            && matches!(style.insets, [Length(0), Auto, Auto, Auto])
+            && matches!(style.margin, [Length(0), _, Length(0), _]);
+        let pinned_bottom = cfg!(exact_native)
+            && style.position == 2
+            && style.insets[0] == Auto
+            && style.insets[2] != Auto;
+        LayoutOutput {
+            precise: None,
+            #[cfg(exact_typography)]
+            content_baseline: self.content_baseline,
+            text: style.text,
+            appearance: style.appearance
+                | (u8::from(style.appearance != 0 && style.written(StylePropId::APPEARANCE)) << 3)
+                | (u8::from(style.position == 3) << 4)
+                | (u8::from(sticky_top) << 5)
+                | if pinned_bottom {
+                    LayoutOutput::PINNED_BOTTOM
+                } else {
+                    0
+                },
+            relative: style.relative,
+            parent: self.parent,
+            rect: self.rect,
+            baseline: self.baseline,
+            color: style.color,
+            dark: style.dark,
+            font_size: style.font_size,
+            direction: style.direction,
+            display: style.display,
+        }
+    }
+    pub(super) fn extended(
+        &self,
+        borders: Option<BorderReader>,
+        body: BodyFont,
+    ) -> Option<Extended> {
+        let e = Extended {
+            paint_body: if self.reads_body {
+                body.points().to_bits()
+            } else {
+                0
+            },
+            border: borders.map_or_else(Default::default, |read| read(&self.style.get())),
+            #[cfg(exact_native)]
+            field_insets: match self.interior.as_deref() {
+                Some([LayoutInterior::FieldInsets(edges)]) => *edges,
+                _ => [0; 4],
+            },
+            scroll_bounds: match self.interior.as_deref() {
+                Some([LayoutInterior::Scroll(bounds)]) => *bounds,
+                _ => ScrollBounds::default(),
+            },
+            typography: self.style.get().typography(),
+            interactive: self.style.get().interactive(),
+            #[cfg(exact_typography)]
+            decoration: self.style.get().effective_decoration(),
+            snap: self.style.get().snap(),
+            scroll_flags: self.scroll_flags(),
+        };
+        (e.bits() != 0 || e.has_extra()).then_some(e)
+    }
+}
+
 /// Only replacing a winning inline pixel length by another preserves
 /// the cascade, including its authored bits and inheritance subscriptions.
 #[derive(Clone, Copy)]
@@ -90,6 +175,32 @@ impl LayoutSeam {
         self.edit(id, journal)?.style = ready;
         self.needs_flush = true;
         self.sync_paragraph_runs(id, None, driver)
+    }
+
+    /// Share identical non-empty inline declarations between a repeated row and its peer.
+    pub(crate) fn share_inline_style(&mut self, id: SlotId, peer: SlotId) {
+        if id == peer || id.slot == peer.slot {
+            return;
+        }
+        let equal = match (self.rows.get(id), self.rows.get(peer)) {
+            (Some(a), Some(b)) => !a.inline.is_empty() && a.inline == b.inline,
+            _ => false,
+        };
+        if !equal {
+            return;
+        }
+        let mut peer_inline = {
+            let Some((_, row)) = self.rows.rows.get_mut(peer.slot).and_then(Option::as_mut) else {
+                return;
+            };
+            core::mem::take(&mut row.inline)
+        };
+        if let Some((_, row)) = self.rows.rows.get_mut(id.slot).and_then(Option::as_mut) {
+            row.inline.share_with(&mut peer_inline);
+        }
+        if let Some((_, row)) = self.rows.rows.get_mut(peer.slot).and_then(Option::as_mut) {
+            row.inline = peer_inline;
+        }
     }
 
     /// Only a completed peer with the same cascade inputs can supply a result.
@@ -947,6 +1058,9 @@ impl Turn<'_> {
 
     fn restyle_box(&mut self, id: SlotId, peer: Option<SlotId>) -> Result<(), CoreFault> {
         self.stage(|s| {
+            if let Some(other) = peer {
+                s.layout.share_inline_style(id, other);
+            }
             let ready = peer.and_then(|other| s.layout.matching_style(id, other));
             s.layout.restyle_from(
                 id,
@@ -955,6 +1069,12 @@ impl Turn<'_> {
                 &mut s.layout_links.driver,
             )
         })
+    }
+
+    pub(crate) fn share_inline_style(&mut self, id: SlotId, peer: Option<SlotId>) {
+        if let Some(other) = peer {
+            self.session.layout.share_inline_style(id, other);
+        }
     }
 
     /// Bound declarations are validated and journaled in order. Only the

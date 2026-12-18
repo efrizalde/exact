@@ -1,6 +1,80 @@
 use super::*;
 
 #[test]
+fn clock_settle_runs_after_one_and_leaves_later_timers_pending() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state seen = 0
+  task check mount:
+    after(1, record)
+  task later mount:
+    after(3, record)
+  action record:
+    seen = seen + 1
+  view:
+    text "Sample"
+
+test "advance only to deadlines within one millisecond"
+  clock data
+  expect state seen == 0
+  clock settle
+  expect state seen == 1
+  clock settle
+  expect state seen == 1
+  clock +1.5
+  expect state seen == 1
+  clock settle
+  expect state seen == 2
+  clock settle
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "app.contract");
+    assert_eq!(out.text, "1 tests, 0 failed", "{:?}", out.findings);
+    assert_eq!(
+        out.result["tests"][0]["inputs"],
+        serde_json::json!(["open /", "clock +1", "clock +1.5", "clock +0.5"])
+    );
+}
+
+#[test]
+fn clock_settle_reports_only_work_left_after_sixteen_rounds() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state fires = 0
+  task pulse when fires < 17:
+    every(1, tick)
+  action tick:
+    fires = fires + 1
+  view:
+    text "Sample"
+
+test "sixteen remaining"
+  clock +1
+  clock settle
+  expect state fires == 17
+test "seventeen remaining"
+  clock settle
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "app.contract");
+    let ran = failures(&out);
+    assert_eq!(ran.len(), 2, "{out:?}");
+    assert!(ran[0].1.is_empty(), "{ran:?}");
+    assert_eq!(ran[1].1.len(), 1, "{ran:?}");
+    assert!(ran[1].1[0].contains("16 rounds"), "{ran:?}");
+    assert_eq!(
+        out.result["tests"][1]["inputs"].as_array().unwrap().len(),
+        17
+    );
+}
+
+#[test]
 fn the_clock_limit_counts_both_timers_and_resets_at_each_step() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(

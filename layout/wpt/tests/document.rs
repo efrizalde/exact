@@ -316,9 +316,14 @@ pub enum Child {
     Text(String),
 }
 
+pub fn form_control(name: &str) -> bool {
+    matches!(name, "input" | "textarea" | "button")
+}
+
 pub fn default_display(name: &str) -> Option<Display> {
     Some(match name {
         "head" | "style" | "script" | "title" | "meta" | "link" => Display::None,
+        _ if form_control(name) => Display::InlineBlock,
         "html" | "body" | "div" | "p" | "section" | "article" | "main" | "header" | "footer"
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" => Display::Block,
@@ -333,7 +338,7 @@ pub fn metadata(name: &str) -> bool {
     default_display(name) == Some(Display::None)
 }
 
-fn tag(element: ElementRef<'_>) -> Result<(), String> {
+fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), String> {
     let name = element.value().name();
     let ns = &*element.value().name.ns;
     if ns == "http://www.w3.org/2000/svg" {
@@ -396,6 +401,13 @@ fn tag(element: ElementRef<'_>) -> Result<(), String> {
             }
             ("meta", "charset" | "http-equiv") => (),
             (_, key) if key.starts_with("data-") => (),
+            ("div", key)
+                if value.is_empty()
+                    && mutations::guard_name(key)
+                    && marker.as_deref().is_none_or(|old| old == key) =>
+            {
+                marker.get_or_insert_with(|| key.to_owned());
+            }
             _ => return Err(format!("attribute {name}.{attribute}")),
         }
     }
@@ -501,6 +513,16 @@ fn redundant_body_start(html: &Html, source: &str) -> bool {
 }
 
 impl<'a> Document<'a> {
+    /// Before checking the first node the harness replaces an existing log's
+    /// contents or appends a log that can change sibling selectors.
+    pub fn stable_when_logging(&self) -> bool {
+        !self.rules.iter().any(Rule::reads_later_siblings)
+            && !self
+                .elements
+                .iter()
+                .any(|node| node.attrs.get("id").is_some_and(|id| id == "log"))
+    }
+
     pub fn parse(html: &'a Html, source: &str, path: &str, files: &Files) -> Result<Self, String> {
         if html.quirks_mode != Html::new_document().quirks_mode {
             return Err("quirks mode".into());
@@ -550,12 +572,13 @@ impl<'a> Document<'a> {
         let mut raw_inline_scripts: Vec<(usize, bool, String)> = Vec::new();
         let mut font_sheet = false;
         let mut inline_time = None;
+        let mut marker = None;
         for (index, node) in ordered.into_iter().enumerate() {
             let Some(element) = ElementRef::wrap(node) else {
                 continue;
             };
             let name = element.value().name();
-            tag(element)?;
+            tag(element, &mut marker)?;
             if let Some(value) = element.attr("onload") {
                 match parse_script(value) {
                     Ok((when, found, is_setup)) => {
@@ -694,6 +717,9 @@ impl<'a> Document<'a> {
                 }
                 (when, parsed)
             };
+            if marker.is_some() && marker != parsed.guard {
+                return Err("script".into());
+            }
             let check_count = parsed
                 .actions
                 .iter()
@@ -728,6 +754,9 @@ impl<'a> Document<'a> {
             result.calls = check_count;
             result.actions = parsed.actions;
             return Ok(result);
+        }
+        if let Some(name) = marker {
+            return Err(format!("attribute div.{name}"));
         }
         if onload_fn.is_some() {
             return Err("script".into());

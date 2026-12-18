@@ -29,6 +29,75 @@ impl SlotId {
     }
 }
 
+/// Reserve one value fallibly before boxing the exact allocation.
+pub(crate) fn try_box<T>(value: T) -> Result<Box<[T; 1]>, CoreFault> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(1)?;
+    v.push(value);
+    Ok(v.into_boxed_slice().try_into().ok().unwrap())
+}
+
+/// Packed `Option<SlotId>` using `u32::MAX` as the empty sentinel (`slot < SLOT_LIMIT`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CompactSlot {
+    slot: u32,
+    generation: u32,
+}
+
+impl Default for CompactSlot {
+    #[inline]
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl CompactSlot {
+    pub(crate) const NONE: Self = Self {
+        slot: u32::MAX,
+        generation: 0,
+    };
+
+    #[inline]
+    pub(crate) const fn some(id: SlotId) -> Self {
+        Self {
+            slot: id.slot,
+            generation: id.generation,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn from_option(id: Option<SlotId>) -> Self {
+        match id {
+            Some(id) => Self::some(id),
+            None => Self::NONE,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn get(self) -> Option<SlotId> {
+        if self.slot == u32::MAX {
+            None
+        } else {
+            Some(SlotId {
+                slot: self.slot,
+                generation: self.generation,
+            })
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn is_some(self) -> bool {
+        self.slot != u32::MAX
+    }
+
+    #[inline]
+    pub(crate) const fn is_none(self) -> bool {
+        self.slot == u32::MAX
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<CompactSlot>() == 8);
+
 /// Fixed pages keep rows in place. The directory grows by doubling up to
 /// the last page used, with one pointer per page for any row width.
 pub(crate) struct Pages<T, const WIDTH: usize = PAGE_SIZE> {
@@ -72,6 +141,12 @@ impl<T, const WIDTH: usize> Pages<T, WIDTH> {
             .and_then(Option::take)
             .ok_or(CoreFault::OutOfBounds)?;
         Ok(())
+    }
+    /// Release page storage grown by a bulk turn once no entry needs to survive.
+    pub(crate) fn release_if_bulk(&mut self) {
+        if self.pages.len() > 2 {
+            self.pages = Vec::new();
+        }
     }
 }
 impl<T: Default, const WIDTH: usize> Pages<T, WIDTH> {

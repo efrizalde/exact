@@ -829,7 +829,7 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
     rows.extend([
         ("entry-on-load", "function routeCommit(){", "function routeCommit(){if(!published)queueMicrotask(()=>{const s=current();history.pushState(null,'',location.pathname+location.search+location.hash);navigation.updateCurrentEntry({state:s});});"),
         ("body-on-back", "node?.focus({preventScroll:true});", "void node;"),
-        if subject==generate::NOTES {("painted-inactive","[data-route-pane][inert]{visibility:hidden}","[data-route-pane][inert]{visibility:visible}")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
+        if subject==generate::NOTES {("painted-inactive","@layer{:where([data-route-pane=\"\"][inert]){visibility:hidden}[data-route-pane]{transition-behavior:normal!important}[data-route-pane=\"\"][inert]{clip-path:polygon(0 0)!important}}","@layer{:where([data-route-pane=\"\"][inert]){visibility:visible}[data-route-pane]{transition-behavior:normal!important}[data-route-pane=\"\"][inert]{clip-path:none!important}}")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
     ]);
     if subject == generate::FIXTURE {
         rows.extend(

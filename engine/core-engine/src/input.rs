@@ -10,6 +10,8 @@ pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::
     use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
+        Dialog(input) if input.command.is_none() => EventKind::Cancel,
+        Dialog(_) => EventKind::Press,
         Control(exact_engine_api::ControlEdit::Adjust { commit: false, .. }) => EventKind::Input,
         Change(_) | Control(_) | Choose(_) | Files(_) => EventKind::Change,
         Blur => EventKind::Blur,
@@ -253,23 +255,25 @@ where
             feature = "form-controls",
             not(any(exact_core_no_std, exact_native, exact_core_product))
         ))]
-        if matches!(
-            input,
-            Event::Field {
-                action: exact_engine_api::FieldAction::Control(
-                    exact_engine_api::ControlEdit::Adjust { .. }
-                ),
-                ..
-            }
-        ) {
-            // A slider takes adjustments without becoming a press target.
+        if let Event::Field { action, .. } = input {
+            // A slider or dialog can receive input without being a press target.
+            use exact_engine_api::{ControlEdit, FieldAction};
+            let kind = match action {
+                FieldAction::Control(ControlEdit::Adjust { .. }) => Kind::Range,
+                FieldAction::Dialog(d) if d.command.is_none() => Kind::Box,
+                _ => {
+                    return self
+                        .displayed(target, exact_scene::Snapshot::accepts_target)
+                        .is_some()
+                }
+            };
             return self
                 .displayed(target, |scene, t| {
                     t.revision <= scene.header.revision
                         && scene.item(t.node).is_some_and(|item| {
                             let node = &item.node;
                             node.generation == t.generation
-                                && Kind::of(node.kind) == Some(Kind::Range)
+                                && Kind::of(node.kind) == Some(kind)
                                 && node.flags & exact_scene::flag::DISABLED == 0
                                 && !scene.inert(t.node)
                         })
@@ -299,7 +303,8 @@ where
             if self.view.last.is_some() {
                 let base = s.core().scene_base();
                 if !self.view.status.routed()
-                    && base.head == base.frozen.unwrap_or(base.acknowledged)
+                    && (base.head == base.frozen.unwrap_or(base.acknowledged)
+                        || self.pending_preserves_published_input(s, base.head))
                 {
                     return Some(id);
                 }

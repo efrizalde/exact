@@ -900,3 +900,152 @@ fn shown_texts_treats_field_controls_as_leaves_and_skips_child_options() {
         vec!["Done"]
     );
 }
+
+#[test]
+fn directed_bitmap_child_orders_published_rows_and_idle_release_preserve_scene_equivalence() {
+    use exact_core::layout_seam::{Constraints, LayoutKind};
+    use exact_core::scene_names::PublishedRows;
+    use exact_core::SlotId;
+
+    let mut session = exact_core::CoreSession::new(1);
+    session.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let (root, single, pair, wide, first_leaf, all_nodes) = session
+        .turn(|turn| {
+            let mut all = Vec::new();
+            let root = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(6400, 6400),
+                Default::default(),
+            )?;
+            all.push(root);
+            let single = turn.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            all.push(single);
+            let first_leaf = turn.layout_node(
+                "one",
+                Some(single),
+                LayoutKind::Text,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            all.push(first_leaf);
+            let pair = turn.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            all.push(pair);
+            for t in ["p0", "p1"] {
+                all.push(turn.layout_node(
+                    t,
+                    Some(pair),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?);
+            }
+            let wide = turn.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            all.push(wide);
+            for t in ["w0", "w1", "w2", "w3"] {
+                all.push(turn.layout_node(
+                    t,
+                    Some(wide),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?);
+            }
+            Ok((root, single, pair, wide, first_leaf, all))
+        })
+        .unwrap();
+
+    let rev = session.take_revision().unwrap();
+    session.release_records();
+    session.acknowledge(rev.epoch).unwrap();
+
+    let reader = session.reader();
+    assert_eq!(reader.child_order(single).len(), 1);
+    assert_eq!(reader.child_order(single).get(0), Some(first_leaf));
+    assert_eq!(reader.child_order(pair).len(), 2);
+    assert_eq!(reader.child_order(wide).len(), 4);
+    assert_eq!(reader.len(), 11);
+
+    let mut rows = PublishedRows::default();
+    let reused = SlotId {
+        slot: 3,
+        generation: 2,
+    };
+    rows.insert(root, 0);
+    rows.insert(first_leaf, 1);
+    rows.insert(reused, 2);
+    assert_eq!(rows.index(root), Some(0));
+    assert_eq!(rows.index(first_leaf), Some(1));
+    assert_eq!(rows.index(reused), Some(2));
+    assert!(rows.place(first_leaf, 5));
+    assert!(!rows.place(first_leaf, 5));
+    assert_eq!(rows.index(first_leaf), Some(5));
+    let snapshot = rows.clone();
+    rows.remove(first_leaf);
+    rows.remove(reused);
+    assert_eq!(rows.index(first_leaf), None);
+    assert_eq!(rows.index(reused), None);
+    assert_eq!(snapshot.index(first_leaf), Some(5));
+    assert_eq!(snapshot.index(reused), Some(2));
+    assert_eq!(
+        snapshot.image(),
+        vec![
+            (u64::from(root.slot), 0),
+            (u64::from(first_leaf.slot), 5),
+            (
+                (u64::from(reused.generation) << 32) | u64::from(reused.slot),
+                2
+            ),
+        ]
+    );
+
+    // Edit, teardown, and idle release after ack must leave a clean empty projection.
+    session
+        .turn(|turn| turn.set_text(first_leaf, "updated"))
+        .unwrap();
+    let rev2 = session.take_revision().unwrap();
+    session.release_records();
+    session.acknowledge(rev2.epoch).unwrap();
+    assert_eq!(
+        session
+            .reader()
+            .get(first_leaf)
+            .unwrap()
+            .text
+            .try_string()
+            .unwrap(),
+        "updated"
+    );
+
+    session
+        .turn(|turn| {
+            for &id in all_nodes.iter().rev() {
+                turn.remove(id)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let rev3 = session.take_revision().unwrap();
+    session.release_records();
+    session.acknowledge(rev3.epoch).unwrap();
+    assert!(session.reader().is_empty());
+}

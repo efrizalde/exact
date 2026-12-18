@@ -378,13 +378,17 @@ const checks = {
     assert.equal(await value(page), '0', 'the newer duplicate shares the initialized root value');
   },
   async 'toolbar-back-twice'({page}) {
+    await page.evaluate("void Object.assign(matrix.node('scroll'),{ariaHidden:'true',scrollTop:320})");
     await openDetail(page);
+    await page.evaluate("matrix.node('disabled-scroll').scrollTop=210");
     await click(page, 'alternate');
     assertFrame('second toolbar setup accepts its push', await read(page), {url:'/alternate', view:'/alternate'});
     await toolbar(page, -1);
     assertFrame('first Back returns to detail', await read(page), {url:'/detail', view:'/detail'});
+    assert.equal(await page.evaluate("matrix.node('disabled-scroll').disabled"), true);
+    assert.equal(await page.evaluate("matrix.node('disabled-scroll').scrollTop"), 210, 'first Back restores a disabled button');
     await toolbar(page, -1);
-    assertFrame('second Back returns to the list', await read(page), {url:'/', view:'/'});
+    assertFrame('second Back restores a visible list outside the accessibility tree', await read(page), {url:'/', view:'/', scroll:320});
     assert.deepEqual(await page.evaluate("matrix.navigates.findLast(([type])=>type==='traverse')"), ['traverse', false, '/'], 'second toolbar traversal is non-cancelable');
     await page.evaluate("void Object.assign(matrix.node('scroll'),{scrollTop:480,title:'Updated'})");
     await frame(page);

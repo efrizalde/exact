@@ -814,3 +814,87 @@ fn markdown_measurement_uses_the_displayed_lines() {
         assert_eq!(engine.run(), Verdict::Accepted);
     }
 }
+
+#[test]
+fn live_border_and_label_commit_together_on_press() {
+    use exact_core_plan::{Links, StyleColumn, StyleUnit};
+    use exact_engine_api::Event;
+    use exact_scene::Paint;
+
+    let plan = contract::compile(
+        r##"component App:
+  state ink = "#123456"
+  action change(next: string):
+    ink = next
+  view:
+    column:
+      view testId="box" width=40 height=40 color="#112233" border-width=1 border-style="solid" border-color=ink
+      text ink testId="label"
+      button "Blue" testId="blue" press=change("#0000FF")
+      button "Transparent" testId="clear" press=change("transparent")
+      button "RGBA" testId="rgba" press=change("rgba(0,0,0,0)")
+      button "Hex" testId="hex" press=change("#00000000")
+      button "Invalid" testId="bad" press=change("rgb(1,2)")
+"##,
+    )
+    .unwrap();
+    // Use the scalar link a generated product gets for an open colour slot.
+    const LINKS: Links = Links {
+        styles: Some(&StyleUnit {
+            parse: exact_core_plan::parse_scalar_open,
+            ..*exact_core_link::DYNAMIC.styles.unwrap()
+        }),
+        ..exact_core_link::DYNAMIC
+    };
+    let mut inputs = host(VIEWPORT);
+    inputs.column = StyleColumn::Ios;
+    let mut engine = exact_core_engine::CoreEngine::selected(plan, 1, inputs, LINKS).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let ack = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let frame = super::find(&mut engine, "box").unwrap();
+    let label = super::find(&mut engine, "label").unwrap();
+    let mut refused = Vec::new();
+    for (id, word, expected) in [
+        ("blue", "#0000FF", 0x0000ffff),
+        ("clear", "transparent", 0),
+        ("rgba", "rgba(0,0,0,0)", 0),
+        ("hex", "#00000000", 0),
+        ("bad", "rgb(1,2)", 0),
+        ("blue", "#0000FF", 0x0000ffff),
+    ] {
+        let node = super::find(&mut engine, id).unwrap();
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        let verdict = engine.run();
+        if id == "bad" {
+            assert_eq!(verdict, Verdict::CommitRefused);
+            assert!(engine.take_revision().unwrap().is_none());
+            continue;
+        }
+        if verdict != Verdict::Accepted {
+            refused.push((word, verdict));
+            continue;
+        }
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        assert_eq!(scene.row::<Text>(label).unwrap().1, word);
+        let paint = scene.row::<Paint>(frame).unwrap().0;
+        assert_eq!([paint.top, paint.right, paint.bottom, paint.left], [1.; 4]);
+        assert_eq!(
+            [
+                paint.top_light,
+                paint.right_light,
+                paint.bottom_light,
+                paint.left_light,
+                paint.top_dark,
+                paint.right_dark,
+                paint.bottom_dark,
+                paint.left_dark
+            ],
+            [expected; 8],
+            "{word}"
+        );
+    }
+    assert!(refused.is_empty(), "{refused:?}");
+}

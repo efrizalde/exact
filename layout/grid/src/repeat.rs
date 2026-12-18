@@ -53,7 +53,7 @@ impl RepeatPlan {
         if repeat.tracks.len() > room {
             return Err(placement::track_limit());
         }
-        let [min, max] = geometry.limits[axis];
+        let [min, max] = geometry.repeat_limits[axis];
         let ceiling = geometry.basis[axis].or((max != LayoutUnit::MAX).then_some(max));
         let limit = ceiling.or((min != LayoutUnit::ZERO).then_some(min));
         let gap = resolve_length(style.gap[axis], limit, calc)

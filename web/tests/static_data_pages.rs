@@ -716,8 +716,10 @@ component App:
     assert_eq!(tab_env.exit_code, 0, "{:?}", tab_env.findings);
     let tab_html = fs::read_to_string(tab_out.join("index.html")).unwrap();
     assert!(
-        tab_html.contains("[role=tabpanel]:has(>[data-route-pane][inert])"),
-        "tabpanel page must emit inactive tabpanel pointer-events:none covering CSS: {tab_html}"
+        tab_html.contains(
+            r#"[role=tabpanel]:has(>[data-route-pane=""][inert]):not(:has(>[data-route-pane]:not([data-route-pane=""][inert]))){pointer-events:none!important}"#
+        ),
+        "tabpanel page must emit the pointer rule for a fully covered tab panel: {tab_html}"
     );
 }
 

@@ -393,6 +393,51 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
     assert!(Opening::prepare(app.images.clone(), &plan, 1)
         .items
         .is_empty());
+    let fixed = contract::compile(
+        r#"component App:
+  state on = false
+  action change:
+    on = !on
+  view:
+    column:
+      button "Change" press=change testId="change"
+      column display=(on ? "none" : "flex"):
+        image "assets/a.png" width=96 height=96
+      image "assets/b.png" width=(on ? 192 : 96) height=96
+      image (on ? "assets/c.png" : "assets/d.png") width=96 height=96
+"#,
+    )
+    .unwrap();
+    let fixed_bytes = api::encode(&app, &fixed).unwrap();
+    for scale in [1, 2] {
+        let (app, plan) = api::open_window::<false, false>(&fixed_bytes).unwrap();
+        let opening = Opening::prepare(app.images, &plan, scale);
+        let mut cache = Cache::new(opening, mpsc::channel().0);
+        let mut host: crate::Host =
+            crate::Host::boot_product(plan, "/", (), (), (360, 480), api::desktop_links()).unwrap();
+        for active in [false, true, false] {
+            host.frame().unwrap();
+            let rows = host.engine.image_and_vector_rows().unwrap().0;
+            let (_, sizes) = cache.resolve(&(), host.snapshot(), &rows, 16.);
+            assert_eq!(sizes.len(), 3);
+            let changing = if active {
+                "assets/c.png"
+            } else {
+                "assets/d.png"
+            };
+            assert!(sizes.iter().any(|size| size.source == changing));
+            for path in ["assets/a.png", "assets/b.png"] {
+                assert_eq!(
+                    cache.inputs.files.contains_key(path),
+                    cfg!(feature = "commands")
+                );
+            }
+            for path in ["assets/c.png", "assets/d.png"] {
+                assert!(cache.inputs.files.contains_key(path));
+            }
+            host.press(host.find("change").unwrap()).unwrap();
+        }
+    }
     let original_bytes = app.images.files.remove("assets/a.png").unwrap();
     for size in [96, 88] {
         let opening = open(1);
@@ -401,6 +446,7 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         let path = "assets/a.png";
         cache.start(&(), path);
         assert!(cache.prepared.is_empty());
+        assert!(cache.inputs.files.contains_key(path));
         let State::Ready(Asset::Pixels(prepared)) = &cache.current[path] else {
             panic!("missing checked image");
         };
@@ -465,5 +511,59 @@ fn seeded_collection_files_ignore_retired_decodes_even_for_reused_handles() {
 impl Photo {
     pub(in crate::desktop) fn ready(&self) -> bool {
         self.asset.is_some()
+    }
+}
+
+#[test]
+fn seeded_checked_pngs_expand_opaque_pixels_in_window_order() {
+    use png::ColorType::{Rgb, Rgba};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    let paths = ["assets/opaque.png", "assets/alpha.png"];
+    let samples = [[17, 31, 89, 255], [200, 0, 100, 128]];
+    for (i, path) in paths.iter().enumerate() {
+        let file = std::fs::File::create(dir.path().join(path)).unwrap();
+        let mut encoder = png::Encoder::new(file, 512, 512);
+        encoder.set_color([Rgb, Rgba][i]);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&samples[i][..3 + i].repeat(512 * 512))
+            .unwrap();
+        writer.finish().unwrap();
+    }
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      image "assets/opaque.png" width=96 height=96
+      image "assets/alpha.png" width=96 height=96
+"#,
+    )
+    .unwrap();
+    let app = api::describe(dir.path(), &plan, false).unwrap();
+    let bytes = api::encode(&app, &plan).unwrap();
+    let (app, _) = api::open_window::<false, false>(&bytes).unwrap();
+    let mut images = app.images;
+    for (i, path) in paths.iter().enumerate() {
+        let mut copy = images.clone();
+        assert!(copy.take_initial(path).unwrap().rgba == samples[i].repeat(512 * 512));
+        let mut changed = images.clone();
+        changed.files.get_mut(*path).unwrap()[34] ^= 1;
+        assert!(changed.take_initial_pixels(path, None, prepare).is_none());
+        assert!(images
+            .take_initial_pixels(path, Some((256, 256)), prepare)
+            .is_none());
+        let mut converted = false;
+        let (w, h, data) = images
+            .take_initial_pixels(path, Some((96, 96)), |rgba| {
+                converted = true;
+                prepare(rgba)
+            })
+            .unwrap();
+        assert_eq!(converted, i == 1, "only rows with alpha need conversion");
+        assert_eq!((w, h), (512, 512));
+        let expected = [0xff111f59u32, 0x80640032][i].to_ne_bytes();
+        assert!(data == expected.repeat(512 * 512));
+        assert!(images.take_initial(path).is_none());
     }
 }

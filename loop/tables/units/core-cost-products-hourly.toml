@@ -9,6 +9,6 @@ platform = "macos"
 
 package = "exact-core-cost"
 
-paths = ["engine/core-cost", "engine/cost", "engine/core", "engine/core-data", "engine/core-engine", "engine/core-products", "engine/core-eval", "engine/core-fetch", "engine/core-http", "engine/core-layout", "engine/core-link", "engine/core-plan", "engine/core-regions", "engine/core-route", "engine/api", "apps/hello", "apps/notes", "contract", "plan", "kernel", "scene", "layout/api", "layout/block", "layout/flex", "layout/unit", "text/engine", "text/tables", "tools/browser/cargo.rs"]
+paths = ["engine/core-cost", "engine/cost", "engine/core", "engine/core-data", "engine/core-engine", "engine/core-products", "engine/core-eval", "engine/core-fetch", "engine/core-http", "engine/core-layout", "engine/core-link", "engine/core-plan", "engine/core-regions", "engine/core-route", "engine/api", "apps/hello", "apps/notes", "color/src/legacy.rs", "color/src/named.rs", "contract", "plan", "kernel", "scene", "layout/api", "layout/block", "layout/flex", "layout/unit", "text/engine", "text/tables", "tools/browser/cargo.rs"]
 
 reason = "Read each subject's peak footprint per size and Notes' heap by phase against its bound a note, and build Hello on both engines and the text-free container products as arm64 release executables for their stripped bytes, bytes by crate and launch to the first acknowledged frame."

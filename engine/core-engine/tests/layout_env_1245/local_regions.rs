@@ -642,7 +642,7 @@ component App
 fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     use exact_core_plan::NativeBand;
     use exact_engine_api::Event;
-    use exact_scene::ScrollPolicy;
+    use exact_scene::{ScrollPolicy, TabBar};
 
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
@@ -653,6 +653,8 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     sync_snapshot(&mut engine, &mut scene);
     let owner = mounted(&mut engine, &scene, "screen-sa-scroll-policies");
     let port = mounted(&mut engine, &scene, "sa-scroll-list");
+    let tabs = node_id(&mut engine, "tab-bar");
+    assert_eq!(scene.row::<TabBar>(tabs).unwrap().0.minimize, 2);
     let edge = |engine: &mut CoreEngine, scene: &Snapshot| {
         node_text(engine, scene, "sa-scroll-vertical-bar-edge")
     };

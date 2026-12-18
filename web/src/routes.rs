@@ -586,7 +586,7 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
 }
 pub(crate) fn pane_attr(plan: &Plan, site: usize, covered: &str) -> String {
     if crate::projection::props::has_prop(plan, site, exact_kernel_style::PropId::Inert) {
-        format!("'data-route-pane':({covered}?'':null)")
+        format!("'data-route-pane':({covered}?'':'0')")
     } else {
         "'data-route-pane':''".into()
     }

@@ -208,13 +208,13 @@ async function resizedAway(page) {
   await frames(page, 6);
   const after = await read(page, 'element');
   const writes = await page.evaluate(() => window.widthWrites);
-  const newWidth = await page.getByTestId('list').evaluate(node => {
+  const newWidth = await page.getByTestId('list').evaluate((node, row) => {
     const heights = window.listCapture.state(node).heights;
     return { actual: node.clientWidth, measured: heights.width,
       stale: [...heights.values()].filter(height => height === 128).length,
-      leading: node.querySelector('[data-testid=row-20]')?.getBoundingClientRect().height,
+      leading: node.querySelector(`[data-testid=${row}]`)?.getBoundingClientRect().height,
     };
-  });
+  }, before.row);
   console.log(JSON.stringify({ check: 'changed width', before, after, width, keptWidth, newWidth, writes }));
   expect(keptWidth, 'the closing table retains the width it measured').toBe(width);
   expect(newWidth.stale, 'remeasurement drops the old width heights outside the band').toBe(0);

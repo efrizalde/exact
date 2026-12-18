@@ -117,7 +117,7 @@ mod desktop {
                 row: session
                     .core()
                     .repeated_row(slot)
-                    .and_then(|row| row.fields().first())
+                    .and_then(|row| row.key(0))
                     .cloned(),
             })
         }

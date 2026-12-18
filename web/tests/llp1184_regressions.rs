@@ -869,6 +869,8 @@ component App:
     }
 }
 
+const PANE_CLIP: &str = r#"[data-route-pane=""][inert]{clip-path:polygon(0 0)!important}"#;
+
 #[test]
 fn r2_056_routed_apps_preserve_authored_inert_and_scope_covering_css() {
     let source = r#"routes nav:
@@ -911,12 +913,11 @@ component App:
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let detail = fs::read_to_string(request.out.join("detail/index.html")).unwrap();
     assert!(
-        detail.contains("[data-route-pane][inert]{visibility:hidden}"),
-        "covered route document must scope hiding to route panes: {detail}"
+        detail.contains(PANE_CLIP),
+        "covered route document must scope hiding and clip-path to inert route panes: {detail}"
     );
     assert!(
-        !detail.contains("<style>[inert]{visibility:hidden}")
-            && !detail.contains("}[inert]{visibility:hidden}"),
+        !detail.contains("<style>[inert]") && !detail.contains("}[inert]"),
         "covered route document must not inject unscoped [inert] hiding"
     );
     let covered_tag = detail
@@ -1035,7 +1036,10 @@ fn r2_063_transactional_set_tokens_leaves_no_wedged_offer_on_throw() {
 #[test]
 fn r2_066_style_trace_skips_cleared_declarations_on_self_and_ancestors() {
     let dev_js = include_str!("../src/host-dev.js");
-    let style_js = include_str!("../src/host-dev-style.js");
+    // The following inspect method contains mutually exclusive template branches.
+    let (style_js, _) = include_str!("../src/host-dev-style.js")
+        .split_once("  inspect(id){")
+        .expect("styleTrace precedes inspect");
     run_bun(&format!(
         r#"
         const makeNode = (site, testid, inlineStyle, computed, parent) => ({{
@@ -1165,7 +1169,8 @@ component App:
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let html = fs::read_to_string(request.out.join("sheet/index.html")).unwrap();
     assert!(
-        !html.contains("[data-route-pane][inert]{visibility:hidden}"),
+        !html.contains(PANE_CLIP)
+            && !html.contains("[data-route-pane][inert]{visibility:hidden}"),
         "split publication must rely on route_split paint sheet alone, never [data-route-pane][inert]: {html}"
     );
     assert!(
@@ -1209,8 +1214,7 @@ component App:
     assert_eq!(frag_built.exit_code, 0, "{:?}", frag_built.findings);
     let frag_html = fs::read_to_string(frag_req.out.join("index.html")).unwrap();
     assert!(
-        frag_html.contains("[data-route-pane][inert]{visibility:hidden}")
-            && frag_html.contains("data-route-pane"),
+        frag_html.contains(PANE_CLIP) && frag_html.contains("data-route-pane"),
         "stacked fragment publication must retain covering CSS and data-route-pane: {frag_html}"
     );
 }

@@ -505,3 +505,53 @@ fn authored_keyboard_preserves_the_viewport_and_order_and_cannot_drive_a_live_se
     assert_eq!(engine.run(), Verdict::AppRefused);
     assert_eq!(engine.viewport_sample(), sample);
 }
+
+#[test]
+fn unavailable_hosts_stay_unknown_beside_a_pass_and_a_failed_check() {
+    let dir = card_app(CARD);
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"test "side strip" on ios, macos
+  tap "title" at 3 5
+test "present"
+  expect tree has "title"
+test "absent"
+  expect tree missing "title"
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(out.text, "3 tests, 1 failed, 1 unknown");
+    let rows = &out.result["tests"];
+    assert_eq!(rows[0]["unknown"], "requires a host from ios, macos");
+    assert!(rows[0]["checkpoint"].is_null());
+    assert!(rows[0]["inputs"].as_array().unwrap().is_empty());
+    assert!(rows[1]["failures"].as_array().unwrap().is_empty());
+    assert!(rows[2]["failures"][0].is_string());
+    assert_eq!(out.findings[0].id, "verify.incomplete");
+    assert_eq!(out.findings[1].id, "verify.false");
+}
+
+#[test]
+fn a_hostless_pointer_step_cannot_earn_a_refusal_or_a_press() {
+    let dir = card_app(CARD);
+    let file = "app.test.contract";
+    for (input, kind) in [
+        ("at 1 2", "a press at a point"),
+        ("drop text \"text\" refused", "a drop"),
+        ("dragenter item \"x-exact/id\" \"42\"", "drag entry"),
+        ("drag 1 0 then -1 0", "a drag"),
+    ] {
+        std::fs::write(
+            dir.0.join(file),
+            format!("test \"pointer\"\n  tap \"title\" {input}\n"),
+        )
+        .unwrap();
+        let out = exact_test(&dir.0, file);
+        let row = &out.result["tests"][0];
+        assert_eq!(row["unknown"], format!("line 2 requires a host for {kind}"));
+        assert!(row["checkpoint"].is_null());
+        assert!(row["inputs"].as_array().unwrap().is_empty());
+        assert_eq!(out.findings[0].id, "verify.incomplete");
+    }
+}

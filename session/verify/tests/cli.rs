@@ -916,3 +916,25 @@ fn verify_reads_image_routes_and_names_unread_records_without_moving_the_session
 
 #[path = "support/typed_failures.rs"]
 mod typed_failures;
+
+#[test]
+fn a_host_requirement_survives_without_a_request_assertion() {
+    let app = Copy::of("../../apps/hello", "pointer-hosts");
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "side strip" on ios, macos
+  tap "title" at 3 5
+test "decline"
+  tap "title" drop text "text" refused
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    assert_eq!(receipt["exit_code"], 1);
+    assert_eq!(receipt["findings"][0]["id"], "verify.incomplete");
+    let properties = receipt["result"]["properties"].as_array().unwrap();
+    assert_eq!(properties.len(), 2);
+    assert!(properties.iter().all(|p| p["verdict"] == "unknown"));
+    assert_eq!(properties[0]["obligation"], "requires a host from ios, macos");
+    assert_eq!(properties[1]["obligation"], "line 4 requires a host for a drop");
+}

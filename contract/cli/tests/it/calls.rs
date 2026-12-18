@@ -1143,7 +1143,7 @@ component Leaf
     press(&mut r, "go");
     assert_eq!(text_of(&r, "last"), "Panel a");
     let idle = src.replace("press=go", "press=idle");
-    contract::compile(&idle).unwrap();
+    assert_eq!(contract::compile(&idle).unwrap().handlers[0].args.len, 0);
     let forwarded = idle.replace(
         r#"button "Go" press=idle testId="go""#,
         r#"Trigger(run=idle)
@@ -1153,10 +1153,20 @@ component Trigger(run: action):
   view:
     button "Go" press=tap"#,
     );
-    contract::compile(&forwarded).unwrap();
+    assert_eq!(
+        contract::compile(&forwarded).unwrap().handlers[0].args.len,
+        0
+    );
+    let unbound = src.replace(" press=go", "");
+    let then = unbound.replace(
+        "  state n = 0",
+        "  state n = 0\n  mutation saved as shape string then idle",
+    );
+    let plan = contract::compile(&then).unwrap();
+    let completion = plan.action(plan.mutations[0].then.unwrap());
+    assert_eq!(plan.str(completion.name), "idle#2");
     // Nothing binds or calls any of Leaf's actions: one refusal, at
     // `tell=note`, naming the first action that calls `tell`.
-    let unbound = src.replace(" press=go", "");
     let e = refused(&unbound);
     assert_eq!(e.id, "type-cannot-infer", "{e}");
     assert_eq!(

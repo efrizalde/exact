@@ -134,32 +134,15 @@ pub const READS: &SourceLinks = &SourceLinks {
     schedule: false,
 };
 pub const CALL_SENDS: &SourceLinks = &SourceLinks {
-    geometry: None,
-    viewport: None,
-    terminal_surface: None,
-    host_facts: None,
-    page: false,
-    accounts: false,
-    members: false,
-    paginated: false,
     lower: exact_core_data::SOURCES,
     sends: true,
     calls: true,
-    schedule: false,
+    ..*READS
 };
 pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
-    geometry: None,
-    viewport: None,
-    terminal_surface: None,
-    host_facts: None,
-    page: false,
-    accounts: false,
-    members: false,
-    paginated: false,
     lower: exact_core_data::HTTP_SENDS,
     sends: true,
-    calls: false,
-    schedule: false,
+    ..*READS
 };
 pub const SOURCES: &SourceLinks = &SourceLinks {
     schedule: true,
@@ -201,8 +184,8 @@ pub struct ThemeLink {
 pub const THEME: ThemeLink = ThemeLink {
     batch: None,
     colour: theme::colour,
-    rows: theme::rows,
-    themed: theme::themed,
+    rows: theme::rows::<false>,
+    themed: theme::themed::<false>,
     contextual: false,
 };
 

@@ -342,6 +342,7 @@ unsafe fn check_resize(
 enum Trial<'a> {
     Services(&'a [InputScope]),
     Submit,
+    Search,
     ReadOnly,
     Contrast,
     #[cfg(feature = "markdown")]
@@ -380,7 +381,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         Trial::Services(_) => {
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         }
-        Trial::Submit => (),
+        Trial::Submit | Trial::Search => (),
         _ => {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
@@ -405,6 +406,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     let page = form.stage().unwrap();
     show(&mut form, page, view, false);
     let scopes = match trial {
+        Trial::Search => return actions::check_search(&window),
         Trial::Submit => return actions::check_submit(&window, &mut form, &events),
         Trial::Spelling => return reflow::check_spelling(&window, &events),
         Trial::Scroll => return reflow::check_scroll(&window, &mut form, &events, reply),

@@ -158,11 +158,11 @@ fn the_first_revision_holds_what_its_rows_use() {
     assert!(one <= FIRST_REVISION_ONE_ROW, "{one} bytes at one row");
     assert!(a_row <= FIRST_REVISION_A_ROW, "{a_row} bytes a row");
 }
-/// The first revision holds 148,656 bytes in release and 149,536 in
+/// The first revision holds 148,177 bytes in release and 148,689 in
 /// development on arm64 macOS. Leave less than one full directory spare.
 const FIRST_REVISION_ONE_ROW: usize = 155_000;
-/// Each additional row costs 8,003 bytes in release and 8,153 in development.
-const FIRST_REVISION_A_ROW: usize = 8_316;
+/// Each additional row costs 6,202 bytes in release and 6,244 in development.
+const FIRST_REVISION_A_ROW: usize = 6_600;
 
 /// The bytes this thread holds: what the session it drives holds, above a floor read
 /// before the session was made.

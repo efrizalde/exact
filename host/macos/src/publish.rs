@@ -8,16 +8,26 @@ pub(super) fn template_workspace(
     workspace: &Path,
     output: &Path,
 ) -> Result<(PathBuf, PathBuf, fs::File), String> {
-    let open = |root: PathBuf| -> Result<_, String> {
-        let work = super::compiler_work_dir(&root)?;
-        let lock = fs::File::options()
-            .create(true)
-            .append(true)
-            .open(work.join(".mac-build.lock"))
-            .map_err(|e| format!("open build lock in {}: {e}", work.display()))?;
-        lock.lock().map_err(|e| e.to_string())?;
-        Ok((root, work, lock))
-    };
+    if let Some(root) = shared_root(workspace, output) {
+        if let Ok(shared) = locked_work(root.join("dynamic")) {
+            return Ok(shared);
+        }
+    }
+    locked_work(output.to_owned())
+}
+
+fn locked_work(root: PathBuf) -> Result<(PathBuf, PathBuf, fs::File), String> {
+    let work = super::compiler_work_dir(&root)?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(work.join(".mac-build.lock"))
+        .map_err(|e| format!("open build lock in {}: {e}", work.display()))?;
+    lock.lock().map_err(|e| e.to_string())?;
+    Ok((root, work, lock))
+}
+
+fn shared_root(workspace: &Path, output: &Path) -> Option<PathBuf> {
     let dev = workspace.join("target/dev-macos");
     // The CLI can serve an app in a different checkout. Keep its bundle
     // there, but validate and lock the template beside the CLI's sources.
@@ -31,13 +41,21 @@ pub(super) fn template_workspace(
         });
     let source_app = (output.ends_with(".exact/dev-macos") || checkout_app)
         && workspace.join("loop/tables/units.toml").is_file();
-    if output.starts_with(dev.join("apps")) || source_app {
-        // A source installation may be read-only to the app's developer.
-        if let Ok(shared) = open(dev.join("dynamic")) {
-            return Ok(shared);
-        }
-    }
-    open(output.to_owned())
+    (output.starts_with(dev.join("apps")) || source_app).then_some(dev)
+}
+
+pub(super) fn native_workspace(
+    workspace: &Path,
+    output: &Path,
+    links: &str,
+) -> Option<(PathBuf, PathBuf, fs::File)> {
+    let work = super::compiler_work_dir(&shared_root(workspace, output)?.join("native")).ok()?;
+    let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or(4);
+    super::reuse::core_slot(&work, links, slots).ok()
 }
 
 pub(super) fn directory_bytes(path: &Path) -> std::io::Result<u64> {

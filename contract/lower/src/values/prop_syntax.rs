@@ -34,6 +34,7 @@ pub(crate) fn prop_syntax(name: &str, prop: PropId) -> PropSyntax {
         return PropSyntax::Media(kind);
     }
     match prop {
+        PropId::TabBarMinimize => PropSyntax::Words(&["automatic", "never", "on-scroll-down", "on-scroll-up"], "`tab-bar-minimize` takes \"automatic\", \"never\", \"on-scroll-down\" or \"on-scroll-up\""),
         PropId::StatusBarAnimation => PropSyntax::Words(&["none", "fade"], "`status-bar-animation` takes \"none\" or \"fade\""),
         // @ref LLP 1115.000 D5.2 — no bar is something a route says, in one word.
         PropId::NavigationBar => PropSyntax::Words(&["none", "auto", "transparent"], "`navigationBar` takes \"none\" (this route shows no navigation bar: a full-bleed screen that draws its own way back), \"transparent\" (the bar drawn clear at the top of the route's scroller, whose content starts under it: a full-bleed picture) or \"auto\" (the platform's bar, the default)"),

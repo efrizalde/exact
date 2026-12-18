@@ -23,6 +23,14 @@ pub(crate) mod theme_batch;
 
 pub const DEFAULT_ALLOW_ROLES: bool = cfg!(not(any(target_os = "ios", exact_no_scene_colours)));
 
+pub(crate) fn line_height_reader(p: &Plan) -> &'static str {
+    if exact_core_plan::LineHeights::needs_theme(p) {
+        "Some(exact_core_plan::LineHeights::with_theme(exact_core_plan::themed_line_height))"
+    } else {
+        "Some(exact_core_plan::LineHeights::PLAIN)"
+    }
+}
+
 /// Parse represented fields with the same row setter as the current engine.
 /// A valid row with additional context or precision stays outside the admission domain,
 /// and so does a value a metric column decides: no column is given here.
@@ -609,11 +617,7 @@ fn set(
                     StyleValue::Factor(n.to_bits())
                 }
                 exact_kernel_style::LineHeight::Length(n) => {
-                    let units = f64::from(n) * 64.;
-                    if units != f64::from(units as i32) || units < 0. {
-                        return None;
-                    }
-                    StyleValue::Length(units as i32)
+                    exact_core::style_ir::literal::pixel_line_height(n)?
                 }
                 _ => return None,
             },
@@ -1016,13 +1020,35 @@ fn plan_theme_table(plan: &Plan) -> exact_kernel_style::style::theme::Table {
     )
 }
 
+// A calculation can keep its spelling when one of its theme inputs changes.
+fn height_inputs(p: &Plan, b: &BindingsRow, v: &Value) -> Option<String> {
+    use exact_kernel_style::style::theme;
+    // Record the names before the host column substitutes its own base lengths.
+    let (_, mut names) = theme::recorded(|| set(p, b, v, true));
+    let word = v.as_str()?.trim();
+    if names.is_empty() && word.bytes().all(|c| c.is_ascii_alphabetic()) && !word.is_empty() {
+        names.push(word.into());
+    }
+    let mut guard = String::new();
+    for name in names {
+        // A later theme may give a keyword or a base length a new meaning.
+        let scalar = exact_core_plan::theme_fixed_scalar(p, &name);
+        guard.push_str(&format!(
+            " && exact_core_plan::theme_fixed_scalar(p, {name:?}) == {scalar:?}"
+        ));
+    }
+    Some(guard)
+}
+
 // A token can resolve to another binding's literal. Sort aliases after all
 // authored values so the literal keeps its own declaration.
 pub(super) fn guards(
     p: &Plan,
-    id: exact_kernel_style::StyleId,
+    b: &BindingsRow,
     v: &Value,
+    reads_plan: &mut bool,
 ) -> Option<impl Iterator<Item = (bool, String)>> {
+    let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
     let mut alias = None;
     let guard = match v {
         Value::Option(None) => "matches!(v, exact_plan::Value::Option(None))".into(),
@@ -1030,6 +1056,12 @@ pub(super) fn guards(
             "matches!(v, exact_plan::Value::Number(n) if n.to_bits() == {})",
             n.to_bits()
         ),
+        s if id == exact_kernel_style::StyleId::LineHeight => {
+            let word = s.as_str()?.trim_ascii();
+            let inputs = height_inputs(p, b, v)?;
+            *reads_plan |= !inputs.is_empty();
+            format!("v.as_str().map(str::trim_ascii) == Some({word:?}){inputs}")
+        }
         s => {
             let raw = s.as_str()?;
             // Display consumes the keyword itself. A token's colour is never a display value.
@@ -1040,36 +1072,6 @@ pub(super) fn guards(
         }
     };
     Some(std::iter::once((false, guard)).chain(alias))
-}
-
-// Only rule out a percentage when the final value is known. A branch
-// could skip the last instruction and return a different unit.
-pub(super) fn may_return_percent(plan: &Plan, binding: &BindingsRow) -> bool {
-    use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
-    let mut reader = exact_plan::bytes::Reader::new(plan.code(binding.expr));
-    let mut possible = true;
-    let mut fixed_suffix = false;
-    while !reader.is_empty() {
-        let Ok((op, args)) = exact_core_eval::instruction(&mut reader) else {
-            return true;
-        };
-        let arg = args[0] as u32;
-        possible = match op {
-            Return => return possible,
-            Jump | JumpIfFalse | JumpIfNone | Map | Filter => return true,
-            Number | Add | Sub | Mul | Div | Rem | Neg | LoadIndex => false,
-            LoadSlot => plan.type_(plan.slot(SlotsId(arg)).ty).kind != TypeKind::Number,
-            LoadDerive => plan.type_(plan.derives[arg as usize].ty).kind != TypeKind::Number,
-            Concat => !fixed_suffix,
-            DropLocal => possible,
-            _ => true,
-        };
-        fixed_suffix = op == Str && {
-            let suffix = plan.str(StrId(arg)).trim_end();
-            !suffix.is_empty() && !suffix.ends_with('%')
-        };
-    }
-    true
 }
 
 /// A product needs the host reading even if a conditional overlay is absent
@@ -1223,48 +1225,6 @@ pub(super) fn open_padding(
         }
     }
     Some(())
-}
-
-/// A helper can construct a fixed CSS expression after lowering its arguments
-/// to locals. Evaluate only straight-line templates with the plan's own text
-/// conversions. The emitted guard still compares the entire runtime string.
-pub(super) fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<Value> {
-    use exact_core_eval::{Scope, Step, Trap};
-    use exact_plan::{Opcode, Stdlib};
-    struct Closed;
-    impl Scope for Closed {
-        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
-            Err(Trap::Malformed { pc })
-        }
-        fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
-            None
-        }
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            None
-        }
-    }
-    let code = p.code(b.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
-    let mut joined = false;
-    while !reader.is_empty() {
-        let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
-        match op {
-            Opcode::Number
-            | Opcode::Str
-            | Opcode::BindLocal
-            | Opcode::LoadLocal
-            | Opcode::DropLocal
-            | Opcode::Neg
-            | Opcode::Return => {}
-            Opcode::Call if args[0] == Stdlib::ToString as u64 => {}
-            Opcode::Concat => joined = true,
-            _ => return None,
-        }
-    }
-    if !joined {
-        return None;
-    }
-    exact_core_eval::run(&exact_core_eval::lower(code).ok()?, p, &mut Closed).ok()
 }
 
 #[cfg(test)]

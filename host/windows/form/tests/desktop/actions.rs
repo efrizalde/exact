@@ -209,3 +209,62 @@ unsafe fn inspect(button: HWND, pid: u32) -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone on Windows with the form window hidden"]
+fn seeded_search_finds_the_first_and_last_windows_text_ranges() -> Result<()> {
+    reflow::run(include_str!("../../letter.contract"), Trial::Search)
+}
+
+pub(super) unsafe fn check_search(window: &Window) -> Result<()> {
+    assert!(!IsWindowVisible(window.hwnd).as_bool());
+    window.activate(1);
+    let note = &window.children().fields[1];
+    let store = note.store();
+    let text: ITextProvider2 = note
+        .automation()
+        .GetPatternProvider(UIA_TextPattern2Id)?
+        .cast()?;
+    // The first block ends inside the first fox going forward and
+    // starts inside the last fox going backward.
+    let left = "a".repeat(4099);
+    let right = "b".repeat(4096);
+    let middle = "é🦊".repeat(4096);
+    let draft = format!("{left}🦊Oak{middle}🦊OAK{right}");
+    store.navigate(exact_windows_editor::tsf::Motion::SelectAll, false)?;
+    store.insert(&draft)?;
+    let full = text.DocumentRange()?;
+    let needle = "🦊oak".into();
+    assert!(full.FindText(&needle, false, false).is_err());
+    let first = full.FindText(&needle, false, true)?;
+    let last = full.FindText(&needle, true, true)?;
+    assert_eq!(first.GetText(-1)?.to_string(), "🦊Oak");
+    assert_eq!(last.GetText(-1)?.to_string(), "🦊OAK");
+    let inside = full.Clone()?;
+    inside.MoveEndpointByRange(
+        TextPatternRangeEndpoint_Start,
+        &first,
+        TextPatternRangeEndpoint_End,
+    )?;
+    inside.MoveEndpointByRange(
+        TextPatternRangeEndpoint_End,
+        &last,
+        TextPatternRangeEndpoint_Start,
+    )?;
+    assert!(inside.FindText(&needle, true, true).is_err());
+    let long = inside.FindText(&middle.as_str().into(), false, false)?;
+    assert_eq!(long.GetText(-1)?.to_string(), middle);
+    first.Select()?;
+    store.insert("elm")?;
+    assert_eq!(last.GetText(-1)?.to_string(), "🦊OAK");
+    assert!(full
+        .FindText(&needle, false, true)?
+        .Compare(&last)?
+        .as_bool());
+    assert!(store.undo()?);
+    assert!(full
+        .FindText(&needle, false, true)?
+        .Compare(&first)?
+        .as_bool());
+    Ok(())
+}

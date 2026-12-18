@@ -1,4 +1,6 @@
-import type { Token, Tokens } from 'marked';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { marked, type Token, type Tokens } from 'marked';
 
 export type AnchorTarget = { path: string; fragment: string };
 export type DocSection = { title: string; anchor: string; tokens: Token[] };
@@ -101,4 +103,75 @@ export function resolveAnchor(
   if (!dest) return { href: `${navPath}#${anchor}`, ok: false };
   if (split && skippedSections.has(anchor)) return { href: navPath, ok: true };
   return { href: dest.fragment ? `${dest.path}#${dest.fragment}` : dest.path, ok: true };
+}
+
+export function repoFileAnchors(
+  file: string,
+  plainText: (tokens: Token[] | undefined) => string,
+  cache?: Map<string, Set<string>>,
+): Set<string> {
+  const cached = cache?.get(file);
+  if (cached) return cached;
+  const text = readFileSync(file, 'utf8');
+  const slug = slugger();
+  const anchors = new Set<string>();
+  const tokens = marked.lexer(text, { gfm: true });
+  marked.walkTokens(tokens, token => {
+    if (token.type === 'heading') {
+      anchors.add(slug(plainText((token as Tokens.Heading).tokens)));
+    } else if (token.type === 'html') {
+      const html = token.raw.replace(/<!--[\s\S]*?-->/g, '');
+      for (const m of html.matchAll(/<[a-z][a-z0-9]*\b[^>]*\sid=(["'])([^"']+)\1/gi)) anchors.add(m[2]);
+      for (const m of html.matchAll(/<a\b[^>]*\sname=(["'])([^"']+)\1/gi)) anchors.add(m[2]);
+    }
+  });
+  cache?.set(file, anchors);
+  return anchors;
+}
+
+const LINE_ANCHOR = /^L(\d+)(?:-L(\d+))?$/;
+
+export function repoLinkResolves(
+  repoRoot: string,
+  repoPath: string,
+  anchor: string,
+  plainText: (tokens: Token[] | undefined) => string,
+  cache?: Map<string, Set<string>>,
+): boolean {
+  const file = resolve(repoRoot, repoPath);
+  const rel = relative(repoRoot, file);
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+  if (!existsSync(file)) return false;
+  const stat = statSync(file);
+  if (stat.isDirectory()) return !anchor;
+  if (!stat.isFile()) return false;
+  if (!anchor) return true;
+  const lines = LINE_ANCHOR.exec(anchor);
+  if (lines) {
+    const text = readFileSync(file, 'utf8');
+    const count = text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0;
+    const start = Number(lines[1]);
+    const end = Number(lines[2] ?? lines[1]);
+    return 1 <= start && start <= end && end <= count;
+  }
+  if (!file.toLowerCase().endsWith('.md')) return false;
+  return repoFileAnchors(file, plainText, cache).has(anchor);
+}
+
+export function repoLinkUrl(
+  repoRoot: string,
+  repoPath: string,
+  anchor: string,
+  sha: string,
+  base = 'https://github.com/expo/exact',
+): string {
+  const file = resolve(repoRoot, repoPath);
+  const rel = relative(repoRoot, file).split(sep).join('/');
+  const inside = rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel);
+  const isDir = inside && existsSync(file) && statSync(file).isDirectory();
+  const kind = isDir ? 'tree' : 'blob';
+  const targetPath = inside ? rel : repoPath;
+  const suffix = targetPath ? `/${targetPath}` : '';
+  const query = kind === 'blob' && targetPath.toLowerCase().endsWith('.md') && LINE_ANCHOR.test(anchor) ? '?plain=1' : '';
+  return `${base}/${kind}/${sha}${suffix}${query}${anchor ? `#${anchor}` : ''}`;
 }

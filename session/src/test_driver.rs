@@ -123,6 +123,30 @@ pub struct TestResult {
     pub carrier_asks: usize,
 }
 
+/// A hostless replay cannot substitute a press for a hit test or a transfer.
+pub fn host_requirement(test: &TestDecl) -> Option<String> {
+    if !test.hosts.is_empty() {
+        return Some(format!("requires a host from {}", test.hosts.join(", ")));
+    }
+    for step in &test.steps {
+        let input = match step {
+            Step::Tap { form, .. } | Step::TapRefusal { form, .. } => match form {
+                TapForm::PressAt(..) => "a press at a point",
+                TapForm::DragEnter(_) => "drag entry",
+                TapForm::Drop { .. } => "a drop",
+                _ => continue,
+            },
+            Step::Drag { .. } => "a drag",
+            _ => continue,
+        };
+        return Some(format!(
+            "line {} requires a host for {input}",
+            step.span().line
+        ));
+    }
+    None
+}
+
 pub fn run<T>(
     app: &Path,
     carrying: Carrying,
@@ -130,6 +154,9 @@ pub fn run<T>(
     mode: CompileMode,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
+    if let Some(reason) = host_requirement(test) {
+        return Err(reason);
+    }
     run_case(app, carrying, test, mode, None, read)
 }
 
@@ -214,12 +241,6 @@ pub(crate) fn run_case<T>(
     suite: Option<&crate::startup::SuitePlan>,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
-    if !test.hosts.is_empty() {
-        return Err(format!(
-            "{:?} names hosts; exact test drives a hostless session",
-            test.name
-        ));
-    }
     let dir = Dir::fresh()?;
     let case = Case {
         faults: Faults::default(),
@@ -808,7 +829,8 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
             Event::Text { node, text }
         }
         Step::Back { .. } => Event::Back,
-        Step::Clock { arg, .. } if arg == "data" || arg == "settle" => return settle(client),
+        Step::Clock { arg, .. } if arg == "data" => return settle(client),
+        Step::Clock { arg, .. } if arg == "settle" => return clock_settle(client, step),
         Step::Clock { arg, .. } if arg.starts_with("until ") => {
             return clock_until(client, arg);
         }
@@ -882,6 +904,27 @@ fn post(client: &Client, step: &Step, event: Event) -> Result<(), String> {
         ));
     }
     Err(refused())
+}
+
+fn clock_settle(client: &Client, step: &Step) -> Result<(), String> {
+    let mut rounds = 0;
+    loop {
+        settle(client)?;
+        let Answer::TestDeadline(next) = call(client, Op::TestDeadline)? else {
+            return Err("the session did not return its next deadline".into());
+        };
+        let Some(next) = next?.filter(|d| d.at_ms <= d.now_ms + 1.) else {
+            return Ok(());
+        };
+        if rounds == 16 {
+            return Err(format!(
+                "After {rounds} rounds of `clock settle`, work is still due within 1 ms. Use `clock +N` to advance explicitly."
+            ));
+        }
+        let by_ms = Some((next.at_ms - next.now_ms).max(0.));
+        post(client, step, Event::Clock { by_ms })?;
+        rounds += 1;
+    }
 }
 
 /// The parser writes the scalar as JSON. It can itself contain ` == ` or ` within `.

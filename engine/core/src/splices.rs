@@ -219,38 +219,124 @@ impl Rope {
     }
 }
 #[derive(Default, Clone)]
-pub struct ChildOrder(Rope);
+enum OrderRepr {
+    #[default]
+    Empty,
+    One(SlotId),
+    Two([SlotId; 2]),
+    Rope(Rope),
+}
+
+#[derive(Default, Clone)]
+pub struct ChildOrder(OrderRepr);
 impl ChildOrder {
+    fn from_rope(rope: Rope) -> Self {
+        match rope.len() {
+            0 => Self(OrderRepr::Empty),
+            1 => {
+                let mut a = SlotId::initial(0);
+                rope.visit(0, 1, &mut |s, i, _| {
+                    let Source::Children(ids) = &s.source else {
+                        unreachable!()
+                    };
+                    a = ids[(s.start + i) as usize];
+                });
+                Self(OrderRepr::One(a))
+            }
+            2 => {
+                let mut pair = [SlotId::initial(0); 2];
+                let mut at = 0usize;
+                rope.visit(0, 2, &mut |s, i, n| {
+                    let Source::Children(ids) = &s.source else {
+                        unreachable!()
+                    };
+                    let start = (s.start + i) as usize;
+                    for &id in &ids[start..start + n as usize] {
+                        pair[at] = id;
+                        at += 1;
+                    }
+                });
+                Self(OrderRepr::Two(pair))
+            }
+            _ => Self(OrderRepr::Rope(rope)),
+        }
+    }
+    fn to_rope(&self) -> Rope {
+        match &self.0 {
+            OrderRepr::Empty => Rope::default(),
+            OrderRepr::One(a) => Rope::leaf(Span {
+                source: Source::Children(Rc::from([*a])),
+                start: 0,
+                len: 1,
+            }),
+            OrderRepr::Two(pair) => Rope::leaf(Span {
+                source: Source::Children(Rc::from(*pair)),
+                start: 0,
+                len: 2,
+            }),
+            OrderRepr::Rope(r) => r.clone(),
+        }
+    }
     pub(crate) async fn drop_async(self) {
-        self.0.drop_async().await;
+        if let OrderRepr::Rope(rope) = self.0 {
+            rope.drop_async().await;
+        }
     }
     pub fn len(&self) -> u32 {
-        self.0.len()
+        match &self.0 {
+            OrderRepr::Empty => 0,
+            OrderRepr::One(_) => 1,
+            OrderRepr::Two(_) => 2,
+            OrderRepr::Rope(r) => r.len(),
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
     pub(crate) fn children(&self, start: u32, len: u32, out: &mut Vec<SlotId>) {
-        self.0.visit(start, len, &mut |s, i, n| {
-            let Source::Children(ids) = &s.source else {
-                unreachable!()
-            };
-            let i = (s.start + i) as usize;
-            out.extend_from_slice(&ids[i..i + n as usize]);
-        })
+        if len == 0 {
+            return;
+        }
+        match &self.0 {
+            OrderRepr::Empty => {}
+            OrderRepr::One(a) => {
+                if start == 0 && len >= 1 {
+                    out.push(*a);
+                }
+            }
+            OrderRepr::Two(pair) => {
+                let s = start as usize;
+                let e = (start + len) as usize;
+                out.extend_from_slice(&pair[s..e]);
+            }
+            OrderRepr::Rope(r) => r.visit(start, len, &mut |s, i, n| {
+                let Source::Children(ids) = &s.source else {
+                    unreachable!()
+                };
+                let i = (s.start + i) as usize;
+                out.extend_from_slice(&ids[i..i + n as usize]);
+            }),
+        }
     }
     pub fn get(&self, index: u32) -> Option<SlotId> {
-        if index >= self.len() {
-            return None;
+        match &self.0 {
+            OrderRepr::Empty => None,
+            OrderRepr::One(a) => (index == 0).then_some(*a),
+            OrderRepr::Two(pair) => pair.get(index as usize).copied(),
+            OrderRepr::Rope(r) => {
+                if index >= r.len() {
+                    return None;
+                }
+                let mut value = None;
+                r.visit(index, 1, &mut |s, i, _| {
+                    let Source::Children(ids) = &s.source else {
+                        unreachable!()
+                    };
+                    value = Some(ids[(s.start + i) as usize]);
+                });
+                value
+            }
         }
-        let mut value = None;
-        self.0.visit(index, 1, &mut |s, i, _| {
-            let Source::Children(ids) = &s.source else {
-                unreachable!()
-            };
-            value = Some(ids[(s.start + i) as usize]);
-        });
-        value
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,11 +513,21 @@ pub fn coalesce_splices(
         return Err(CoreFault::StaleBase);
     }
     let mut p = pending.clone();
+    let mut order_rope = p.order.to_rope();
     let mut next = 0;
     while let Some(edit) = turn.edits.get(next) {
         next += 1;
         if let SpliceEdit::Require { index, handle } = edit {
-            if p.order.get(*index) != Some(*handle) {
+            let mut found = None;
+            if *index < order_rope.len() {
+                order_rope.visit(*index, 1, &mut |s, i, _| {
+                    let Source::Children(ids) = &s.source else {
+                        unreachable!()
+                    };
+                    found = Some(ids[(s.start + i) as usize]);
+                });
+            }
+            if found != Some(*handle) {
                 return Err(CoreFault::StaleBase);
             }
             continue;
@@ -443,7 +539,7 @@ pub fn coalesce_splices(
         };
         if index
             .checked_add(count)
-            .is_none_or(|end| end > p.order.len())
+            .is_none_or(|end| end > order_rope.len())
         {
             return Err(CoreFault::StaleBase);
         }
@@ -474,7 +570,7 @@ pub fn coalesce_splices(
                 }
                 let insert: &[SlotId] = if joined { &run } else { insert };
                 let len = u32::try_from(insert.len()).map_err(|_| CoreFault::IntegerOverflow)?;
-                (p.order.len() - count)
+                (order_rope.len() - count)
                     .checked_add(len)
                     .ok_or(CoreFault::IntegerOverflow)?;
                 let new = Rope::leaf(Span {
@@ -482,7 +578,7 @@ pub fn coalesce_splices(
                     start: 0,
                     len,
                 });
-                p.order.0.replace(index, count, new);
+                order_rope.replace(index, count, new);
                 let insertion = Rope::leaf(Span {
                     source: Source::Insert,
                     start: 0,
@@ -497,7 +593,7 @@ pub fn coalesce_splices(
                 dest_after_removal: dest,
                 ..
             } => {
-                if *dest > p.order.len() - count {
+                if *dest > order_rope.len() - count {
                     return Err(CoreFault::StaleBase);
                 }
                 if *dest == index || count == 0 {
@@ -506,8 +602,8 @@ pub fn coalesce_splices(
                 let origins = p.moved.get_or_insert_with(|| p.spans.clone());
                 let carried = origins.replace(index, count, Rope::default());
                 origins.replace(*dest, 0, carried);
-                let cut = p.order.0.replace(index, count, Rope::default());
-                p.order.0.replace(*dest, 0, cut);
+                let cut = order_rope.replace(index, count, Rope::default());
+                order_rope.replace(*dest, 0, cut);
                 p.spans.replace(index, count, Rope::default());
                 p.spans.replace(
                     *dest,
@@ -521,6 +617,7 @@ pub fn coalesce_splices(
             }
         }
     }
+    p.order = ChildOrder::from_rope(order_rope);
     if p.moved
         .as_ref()
         .is_some_and(|r| r.0.as_ref().is_none_or(|n| n.monotone))

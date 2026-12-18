@@ -168,7 +168,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         .iter()
         .filter_map(|r| r.launch_refusal().map(String::from))
         .collect();
-    let lower = links.body;
+    let lower = links.body.lower;
     let evaluator = links.run.ok_or("link the evaluator for a stateful plan")?;
     let failure_readers = if DATA && used.contains_key("opcode.FailureResource") {
         data::failure_readers(p)

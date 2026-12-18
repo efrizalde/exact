@@ -81,6 +81,8 @@ const webmcpHash = createHash('sha256').update(webmcpSource).digest('hex').slice
 const webmcpFile = `webmcp-${webmcpHash}.js`;
 writeFileSync(join(DIST, webmcpFile), webmcpSource);
 
+const landingHead = `<style>${readFileSync(join(SITE, 'assets/landing.css'), 'utf8')}</style>`;
+
 const archivedById = new Map<string, ArchivedVersion>(archivedVersions.map(v => [v.id, v]));
 const versionOf = (p: Page) => p.version ?? LATEST_VERSION;
 const isArchived = (p: Page) => versionOf(p) !== LATEST_VERSION;
@@ -289,7 +291,7 @@ function headFor(p: Page | undefined): string {
   const forward = moved
     ? `<script>if(${json(moved.hashes)}.includes(location.hash))location.replace(${json(moved.path)}+location.search+location.hash)</script>`
     : '';
-  return `${forward}${INLINE_SITE_STYLE}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
+  return `${forward}${INLINE_SITE_STYLE}${p.path === '/' ? landingHead : ''}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
 }
 
 for (const p of pages) {

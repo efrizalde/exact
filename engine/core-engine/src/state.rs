@@ -111,6 +111,8 @@ pub(super) struct WindowState {
     pub(super) insets: [i32; 4],
     /// The host's body font, which the session's roots are styled at.
     pub(super) body: BodyFont,
+    #[cfg(exact_material_type)]
+    pub(super) next_font: Option<BodyFont>,
 }
 
 impl WindowState {
@@ -140,6 +142,8 @@ impl WindowState {
             points,
             insets: [0; 4],
             body,
+            #[cfg(exact_material_type)]
+            next_font: None,
         }
     }
 
@@ -170,6 +174,8 @@ impl WindowState {
             points: self.points,
             insets: self.insets,
             body: self.body,
+            #[cfg(exact_material_type)]
+            next_font: None,
         }
     }
 

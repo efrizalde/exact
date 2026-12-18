@@ -350,10 +350,10 @@ Android host classes. Apple release builds and some host combinations
 retain the full build. See [LLP 1172.008.002](../llp/1172.008.002-reusing-the-native-host.rfc.md)
 for the measured scope.
 
-The [Stocktake example](../apps/stocktake/) uses one shared Swift provider
-per module and two Android modules with the same external library. Change
-a file in `apple/` to rebuild both Apple targets. Put resources, frameworks
-and package dependencies under the appropriate platform directory.
+The [Stocktake example](../apps/stocktake/README.md) uses one shared Swift
+provider per module and two Android modules with the same external library.
+Change a file in `apple/` to rebuild both Apple targets. Put resources,
+frameworks and package dependencies under the appropriate platform directory.
 
 ## Check an update
 

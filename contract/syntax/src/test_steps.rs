@@ -146,7 +146,9 @@ pub enum Step {
         hold: Option<f64>,
         /// Quoted ops run while the finger is down, after the move, before
         /// the hold. Empty when the step names none.
-        during: Vec<String>,
+        during: Vec<DuringOp>,
+        /// Additional moves relative to the previous position, before release.
+        path: Vec<DragLeg>,
         /// Where.
         span: Span,
     },
@@ -674,4 +676,28 @@ impl Step {
             _ => None,
         }
     }
+}
+
+/// One move with the original pointer still down.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DragLeg {
+    /// Horizontal displacement in points.
+    pub dx: f64,
+    /// Vertical displacement in points.
+    pub dy: f64,
+    /// Move duration in milliseconds.
+    pub over: Option<f64>,
+    /// Delay before continuing in milliseconds.
+    pub hold: Option<f64>,
+    /// Observations at the end of the move.
+    pub during: Vec<DuringOp>,
+}
+
+/// A quoted operation while the pointer is down.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DuringOp {
+    /// A driver read or clock command.
+    Read(String),
+    /// A parsed assertion at the quoted command's source position.
+    Expect(Box<Step>),
 }

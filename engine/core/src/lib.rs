@@ -19,6 +19,8 @@ pub mod scene_delta;
 mod scene_delta_host;
 pub use scene_delta_host::HostPublication;
 pub mod scene_names;
+mod sha256;
+pub use sha256::sha256;
 mod shared;
 pub mod slot;
 pub mod splices;
@@ -678,6 +680,16 @@ impl Turn<'_> {
         self.fault = scoped.fault;
         self.style_run = scoped.style_run;
         result
+    }
+    /// The plan's typed declaration, including the current host's metric column.
+    pub fn baked_style(
+        &self,
+        declaration: Option<u32>,
+        property: style_ir::StylePropId,
+        written: bool,
+        value: style_ir::literal::Literal<'_>,
+    ) -> Option<style_ir::StyleValue> {
+        self.baked?.get(declaration, property, written, value)
     }
     pub fn table_work(&self) -> &table_work::TableWork {
         &self.session.table
