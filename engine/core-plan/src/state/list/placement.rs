@@ -22,6 +22,8 @@ pub(super) struct Placement {
     revealed: bool,
     /// A reveal ran since the last host report.
     directed: bool,
+    /// An element reveal may leave a prepared window ahead of the clip.
+    resume_at_clip: bool,
     /// The offset an acknowledgement observed: its echo starts nothing.
     echo: Option<f64>,
 }
@@ -44,6 +46,7 @@ impl Placement {
             published: None,
             revealed: false,
             directed: false,
+            resume_at_clip: false,
             echo: None,
         }
     }
@@ -81,6 +84,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let end = index.max_offset(height);
         let settled = list.port.is_some() && list.offset == end && end_measured(&index, height);
         (!settled).then(|| (end + index.leading()).max(0.))
+    }
+
+    /// A visible element can leave the clip still. Retire passive placement
+    /// now, even when the command is the only change in this turn.
+    pub fn reveal_list_ancestors(&mut self, mut target: SlotId, pixel: f64) {
+        while let Some(id) = self.core.layout_output(target).and_then(|row| row.parent) {
+            if let Some((list, _)) = self.window_mut(id) {
+                let placement = &mut list.placement;
+                placement.resume_at_clip |= placement.planner.gesture_epoch().is_some();
+                placement.reveal();
+                self.place_list(id, pixel);
+            }
+            target = id;
+        }
     }
 
     /// Run the list's planner over this turn's geometry and the reading row's
@@ -168,7 +185,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         placement.planner.set_pixel(pixel);
         // A gesture's epoch notice marks its reports as the reader's, though the
         // host suppressed the live ones.
-        let origin = if live || placement.planner.gesture() {
+        let origin = if live || placement.planner.gesture_epoch().is_some() {
             Origin::User
         } else if placement.echo == Some(offset) {
             placement.echo = None;
@@ -179,6 +196,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             Origin::Layout
         };
         placement.directed = false;
+        placement.resume_at_clip = false;
         placement.planner.report(Report {
             epoch: 0,
             offset,
@@ -190,21 +208,28 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// Record a host's answer to a request, or with sequence 0 the input epoch
-    /// a gesture began or ended in. Returns whether the outstanding request changed.
-    pub fn acknowledge_list(&mut self, id: SlotId, ack: Ack) -> bool {
+    /// a gesture began or ended in. Return whether the request changed and
+    /// the window offset to prepare when the reveal left the clip still.
+    pub fn acknowledge_list(&mut self, id: SlotId, ack: Ack) -> (bool, Option<f64>) {
         if const { !PLACES } {
-            return false;
+            return (false, None);
         }
         let Some((list, _)) = self.window_mut(id) else {
-            return false;
+            return (false, None);
         };
         let placement = &mut list.placement;
         let before = placement.planner.pending();
-        // Only an answer core records sets the offset its echo will carry.
-        if ack.sequence != 0 && placement.planner.accepts(&ack) {
+        if !placement.planner.accepts(&ack) {
+            return (false, None);
+        }
+        let resume = (ack.sequence == 0
+            && placement.planner.gesture_epoch() == Some(ack.epoch)
+            && core::mem::take(&mut placement.resume_at_clip))
+        .then(|| placement.planner.observed(ack.offset));
+        if ack.sequence != 0 {
             placement.echo = Some(ack.offset);
         }
         placement.planner.acknowledge(ack);
-        placement.planner.pending() != before
+        (placement.planner.pending() != before, resume)
     }
 }

@@ -1257,7 +1257,7 @@ where
         // any visible state. Mount it before testing whether a scene is due.
         #[cfg(not(exact_core_no_std))]
         if Self::HOST_REVEALS && !self.view.status.in_flight() {
-            self.collect_host_commands(None);
+            self.prepare_host_commands();
         }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         let dialog_ready = self.has_pending_dialog_commands() && !self.view.status.in_flight();

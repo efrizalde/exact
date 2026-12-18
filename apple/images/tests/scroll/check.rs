@@ -278,6 +278,7 @@ fn older_scroll_drops_when_the_same_list_replaces_its_rows() {
 
 #[test]
 fn core_also_drops_the_middle_offset_after_rows_are_replaced() {
+    #[cfg(not(target_os = "ios"))]
     use exact_apple_inputs::entries::exact_session_scrolled;
     use exact_apple_session::{exact_session_press, exact_session_run, Session as PlainSession};
     let mut base =
@@ -327,6 +328,15 @@ fn core_also_drops_the_middle_offset_after_rows_are_replaced() {
         current.item(first.node).unwrap().node.generation,
         first.generation
     );
+    // The plain reference entry is absent from the iOS image product.
+    #[cfg(target_os = "ios")]
+    {
+        let h = snapshot.header;
+        let (record, value) =
+            exact_engine_api::scroll_observation(h.session, h.generation, first, 115., 200., false);
+        assert!(base.post(Event::Observed { record, value }) && unsafe { exact_session_run(raw) });
+    }
+    #[cfg(not(target_os = "ios"))]
     assert!(unsafe {
         exact_session_scrolled(
             raw,

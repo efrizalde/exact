@@ -180,6 +180,66 @@ where
         }
     }
 
+    /// Mark mounted element targets before publishing any placement rows.
+    /// The host can apply the current snapshot at rest before it takes another.
+    pub(super) fn prepare_host_commands(&mut self) {
+        self.collect_host_commands(None);
+        #[cfg(exact_native)]
+        if const { exact_core_plan::PLACES && SELECT & exact_core_plan::WINDOWS != 0 } {
+            let Some(pixel) = self.view.places_lists else {
+                return;
+            };
+            let mut targets = None;
+            for command in &self.window.pending_host_commands {
+                let PendingHostCommand::Reveal(RevealTarget::Element(id), _) = command else {
+                    continue;
+                };
+                let targets = targets.get_or_insert_with(|| self.command_targets(None));
+                if let (Some(session), Some(&(_, slot))) = (self.session.as_mut(), targets.get(id))
+                {
+                    session.reveal_list_ancestors(slot, pixel);
+                }
+            }
+        }
+    }
+
+    fn command_targets(
+        &self,
+        mut ambiguous: Option<&mut alloc::collections::BTreeSet<String>>,
+    ) -> alloc::collections::BTreeMap<String, (u32, exact_core::SlotId)> {
+        let numbers = &self.view.numbers;
+        let mut map = alloc::collections::BTreeMap::new();
+        if let Some(session) = self.session.as_ref() {
+            let reader = session.reader();
+            let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
+            while let Some(slot) = stack.pop() {
+                if let Some(row) = reader.get(slot) {
+                    if let Ok(Some(id)) = row
+                        .properties
+                        .owned(exact_core::scene_delta::StringProperty::Id)
+                    {
+                        if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
+                            if let Some(duplicates) =
+                                ambiguous.as_deref_mut().filter(|_| map.contains_key(&id))
+                            {
+                                duplicates.insert(id);
+                            } else {
+                                map.entry(id).or_insert((node, slot));
+                            }
+                        }
+                    }
+                }
+                let order = reader.child_order(slot);
+                for i in (0..order.len()).rev() {
+                    if let Some(child) = order.get(i) {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        map
+    }
+
     // Read only the target and its scroll ancestors, from the same scene as the command.
     fn reveal_insets(&mut self, target: exact_core::SlotId) {
         let Some(session) = self.session.as_ref() else {
@@ -234,35 +294,7 @@ where
                 )
             });
         let by_id = if needs_ids {
-            let numbers = &self.view.numbers;
-            let mut map = alloc::collections::BTreeMap::new();
-            if let Some(session) = self.session.as_ref() {
-                let reader = session.reader();
-                let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-                while let Some(slot) = stack.pop() {
-                    if let Some(row) = reader.get(slot) {
-                        if let Ok(Some(id)) = row
-                            .properties
-                            .owned(exact_core::scene_delta::StringProperty::Id)
-                        {
-                            if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
-                                if pictures && map.contains_key(&id) {
-                                    ambiguous.insert(id);
-                                } else {
-                                    map.entry(id).or_insert((node, slot));
-                                }
-                            }
-                        }
-                    }
-                    let order = reader.child_order(slot);
-                    for i in (0..order.len()).rev() {
-                        if let Some(child) = order.get(i) {
-                            stack.push(child);
-                        }
-                    }
-                }
-            }
-            map
+            self.command_targets(pictures.then_some(&mut ambiguous))
         } else {
             alloc::collections::BTreeMap::new()
         };

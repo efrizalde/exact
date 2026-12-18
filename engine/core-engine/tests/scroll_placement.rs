@@ -60,7 +60,11 @@ impl Lab {
     /// `pixel` is the host's points per physical pixel, zero when unknown; a
     /// host that does not place lists passes none.
     fn boot_with(options: &str, count: usize, pixel: Option<f64>) -> Self {
-        let plan = contract::compile(&source(options, count)).unwrap();
+        Self::from_source(&source(options, count), pixel)
+    }
+
+    fn from_source(app: &str, pixel: Option<f64>) -> Self {
+        let plan = contract::compile(app).unwrap();
         assert!(exact_core_link::admit(&plan).unwrap().missing.is_empty());
         let host = HostInputs {
             viewport: Viewport {
@@ -82,6 +86,20 @@ impl Lab {
         lab.take();
         lab.list = lab.find("list");
         lab
+    }
+
+    #[cfg(target_os = "ios")]
+    fn commands(&mut self) -> Vec<exact_core_engine::HostCommand> {
+        let h = self.snapshot.header;
+        let mut commands = self
+            .engine
+            .take_acknowledged_host_commands(Acknowledgement::new(
+                h.session,
+                h.revision,
+                h.generation,
+            ));
+        commands.extend(self.engine.take_host_commands());
+        commands
     }
 
     fn find(&mut self, test_id: &str) -> u32 {
@@ -262,8 +280,7 @@ fn a_host_that_does_not_place_lists_receives_no_request() {
     assert_eq!(lab.row(), None);
 }
 
-/// A host without a placement consumer refuses `scroll-start="end"`; the
-/// hostless session here is one, so only the iOS admission accepts it.
+/// Check the portable host explicitly even when these tests run on iOS.
 #[test]
 fn only_ios_admits_a_list_that_starts_at_its_end() {
     let plan = contract::compile(&source(r#"scroll-start="end""#, 20)).unwrap();
@@ -271,11 +288,13 @@ fn only_ios_admits_a_list_that_starts_at_its_end() {
         .unwrap()
         .missing
         .is_empty());
-    let hostless = exact_core_link::admit(&plan).unwrap();
+    let portable = exact_core_link::DYNAMIC
+        .admit_on(exact_core_plan::AdmissionHost::Portable, &plan, |_, _| {})
+        .unwrap();
     assert!(
-        hostless.missing.contains_key("list.window-policy"),
+        portable.missing.contains_key("list.window-policy"),
         "{:?}",
-        hostless.missing
+        portable.missing
     );
 }
 
@@ -464,4 +483,134 @@ fn an_unechoed_answer_moves_the_readers_baseline() {
         Some(0),
         "a finger held at the end did not follow at rest"
     );
+}
+
+// A nearest reveal of a visible element leaves UIKit's offset unchanged.
+#[cfg(target_os = "ios")]
+#[test]
+fn an_element_reveal_during_a_drag_supersedes_only_its_lists_end() {
+    use exact_core_engine::{HostCommand, RevealPosition};
+
+    for (separate, outside, report_range) in [
+        (true, true, false),
+        (false, false, false),
+        (true, false, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
+        let target = if outside { "outside" } else { "target16" };
+        let append = if separate {
+            ""
+        } else {
+            "count = count + 1\n    "
+        };
+        let app = source("scrollFollowEnd=true", 20)
+            .replace("row testId=", "row id=`target${i}` testId=")
+            .replace(
+                "button testId=\"add\"",
+                "button id=\"outside\" testId=\"add\"",
+            )
+            .replace(
+                r#"scrollIntoView("feed", 0, block="start")"#,
+                &format!(
+                    r#"{append}scrollIntoView("{target}", block="nearest", behavior="instant")"#
+                ),
+            );
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(600., 600.);
+        lab.notice(1, 600.);
+        if separate {
+            lab.press("add");
+        }
+        lab.press("jump");
+        let commands = lab.commands();
+        let target = lab.find(if outside { "add" } else { "item-16" });
+        assert!(
+            matches!(commands.as_slice(), [HostCommand::Reveal(id, RevealPosition::Align { block: 3, .. })] if *id == target)
+        );
+        if report_range {
+            lab.scroll(600., 640.);
+        }
+        lab.notice(1, 600.);
+        assert_eq!(
+            lab.row().map(|r| r.kind),
+            outside.then_some(0),
+            "separate={separate}, outside={outside}, report_range={report_range}"
+        );
+        if !outside {
+            lab.press("add");
+            assert_eq!(lab.row(), None);
+            lab.press("prepend");
+            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+        }
+    }
+}
+
+// UIKit reads the current snapshot again at rest, before taking another frame.
+#[cfg(target_os = "ios")]
+#[test]
+fn an_element_reveal_retires_a_deferred_prepend_before_rest() {
+    for separate in [false, true] {
+        let prepend = if separate {
+            ""
+        } else {
+            "before = before + 2\n    "
+        };
+        let app = source("", 20)
+            .replace("row testId=", "row id=`target${i}` testId=")
+            .replace(
+                r#"scrollIntoView("feed", 0, block="start")"#,
+                &format!(
+                    r#"{prepend}scrollIntoView("target12", block="nearest", behavior="instant")"#
+                ),
+            );
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(400., 600.);
+        lab.notice(1, 400.);
+        if separate {
+            lab.press("prepend");
+            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+        }
+        lab.press("jump");
+        assert_eq!(
+            lab.row(),
+            None,
+            "published an obsolete shift, separate={separate}"
+        );
+        // A new drag can interrupt deceleration before the first rest notice.
+        lab.notice(2, 400.);
+        lab.notice(1, 480.);
+        lab.notice(2, 400.);
+        assert_eq!(lab.row(), None);
+        lab.press("prepend");
+        assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+    }
+}
+
+// A later prepend has already advanced core's reading row. UIKit still
+// reports its old offset when the finger lifts, before applying the shift.
+#[cfg(target_os = "ios")]
+#[test]
+fn rest_after_a_reveal_keeps_a_new_unapplied_prepend_in_the_window() {
+    let app = source("", 200)
+        .replace("row testId=", "row id=`target${i}` testId=")
+        .replace("before = before + 2", "before = before + 60")
+        .replace(
+            r#"scrollIntoView("feed", 0, block="start")"#,
+            r#"scrollIntoView("target102", block="nearest", behavior="instant")"#,
+        );
+    let mut lab = Lab::from_source(&app, Some(0.5));
+    lab.drag_to(4000., 7800.);
+    lab.notice(1, 4000.);
+    lab.press("jump");
+    assert_eq!(lab.commands().len(), 1);
+    lab.press("prepend");
+    let shift = lab.row().expect("the later prepend keeps its correction");
+    assert_eq!((shift.kind, shift.total), (1, 2400.));
+    lab.notice(1, 4000.);
+    assert_eq!(lab.row(), Some(shift));
+    assert!(lab.mounted("item-162"), "lost the shifted reading row");
+    assert!(!lab.mounted("item-102"), "prepared the old offset");
+    lab.answer(shift, 2400., 6400.);
+    assert_eq!(lab.row(), None);
 }

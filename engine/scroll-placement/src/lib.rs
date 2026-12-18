@@ -206,10 +206,9 @@ impl Planner {
         self.pinned
     }
 
-    /// Whether a gesture moves the list, or began and has not settled in a
-    /// report: the next report is the reader's.
-    pub fn gesture(&self) -> bool {
-        self.live || self.touched
+    /// The gesture moving the list or still waiting for its settled report.
+    pub fn gesture_epoch(&self) -> Option<u32> {
+        (self.live || self.touched).then_some(self.epoch)
     }
 
     /// An epoch notice can begin a newer gesture or settle the current one. Each issued

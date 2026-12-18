@@ -171,8 +171,16 @@ where
             return Verdict::Dropped;
         };
         let ack = ack.restore_scene_total(session.list_request(id));
-        if session.acknowledge_list(id, ack) {
+        let (changed, resume) = session.acknowledge_list(id, ack);
+        if changed || resume.is_some() {
             self.view.status.changed(false);
+        }
+        if let Some(offset) = resume {
+            if let Err(verdict) =
+                self.scroll_window(id, WindowTarget::Prepare, offset, &mut Vec::new())
+            {
+                return verdict;
+            }
         }
         Verdict::Accepted
     }
