@@ -101,6 +101,14 @@ fn seeded_collection_field_handlers_require_a_matching_presenter() {
         let unmarked = encode(&app, &plain).unwrap();
         assert!(origin::decode(&unmarked).is_err());
     }
+    for event in ["focusin", "focusout"] {
+        let listener = format!("column gap=8 {event}=done:");
+        let (app, plan) =
+            origin::describe(dir, compile("column gap=8:", &listener), false).unwrap();
+        assert!(origin::field_actions(&plan));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+        assert!(origin::decode(&encode(&app, &plain).unwrap()).is_err());
+    }
     let misplaced = compile("column gap=8:", "column gap=8 focus=done:");
     assert!(origin::describe(dir, misplaced, true).is_err());
 }

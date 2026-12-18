@@ -115,6 +115,8 @@ pub enum Seed {
     KeepsAnswered,
     /// A wait that missed reports its condition held.
     WaitsFalsely,
+    /// A second client waits for the walk to finish before the first gets its handle.
+    FinishVerifyBeforeReply,
     /// Back's turn reports no cancelled request.
     DropsCancelled,
     /// An open, once a request has been listed, reports that request released again.
@@ -380,6 +382,14 @@ fn relay(
         let Some(mut reply) = carry(&request) else {
             return;
         };
+        if seed == Seed::FinishVerifyBeforeReply && op.get("start_verify").is_some() {
+            let handle = reply["result"]["Ok"]["handle"]["handle"].as_str().unwrap();
+            let done = inject(Op::WaitHandle {
+                handle: handle.into(),
+                within_ms: 60_000,
+            });
+            assert!(matches!(done, Some(Answer::OpenDone(_))));
+        }
         if seed == Seed::ClockOutOfOrder && op["input"].get("Clock").is_some() {
             for id in ["late", "early"] {
                 if let Some(node) = target(id) {

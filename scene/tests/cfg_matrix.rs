@@ -52,6 +52,30 @@ fn exact_canvas_images_with_typography_compiles_cleanly() {
 }
 
 #[test]
+fn hosted_ios_scene_catalogues_compile_without_native_tables() {
+    let out = Command::new("cargo")
+        .current_dir(repo_root())
+        .args([
+            "check",
+            "--offline",
+            "--locked",
+            "--lib",
+            "--target",
+            "aarch64-apple-ios",
+            "-p",
+            "exact-scene",
+            "-p",
+            "exact-scene-images",
+            "--target-dir",
+        ])
+        .arg(check_target_dir("ios-hosted"))
+        .env("RUSTFLAGS", "-D warnings")
+        .output()
+        .expect("check hosted iOS scenes");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
 fn shipping_ios_no_std_session_and_apple_tool_compile_without_warnings() {
     let root = repo_root();
     let targets = Command::new("rustup")

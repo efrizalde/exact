@@ -58,28 +58,22 @@ where
         (!pending.is_empty()).then_some(pending)
     }
 
-    pub(super) fn settle_offline_images(&mut self) {
-        let Some(pending) = self.pending_images() else {
-            return;
-        };
-        // Complete the projecting input at its original journal index so that
-        // handler writes, issued requests and refusals stay with that input.
-        let mut turn = self.log.turns.pop().expect("recorded projection");
-        turn.verdict = self.report_images(pending, &mut turn.writes);
-        let effects = self.work_events();
-        turn.released.extend(effects.released);
-        turn.cancelled.extend(effects.cancelled);
-        turn.url.clone_from(&self.url);
-        self.log.turns.push(turn);
-    }
-
-    fn report_images(
+    pub(super) fn settle_offline_images(
         &mut self,
-        mut pending: Vec<(SlotId, Source)>,
         writes: &mut Vec<Write>,
+        rounds: &mut usize,
     ) -> Verdict {
-        // Bound chains of fallbacks independently of the number of images in a list.
-        for _ in 0..64 {
+        // A resize can mount another image. Count fallback rounds across the whole turn.
+        while let Some(pending) = self.pending_images() {
+            if *rounds == 64 {
+                let message =
+                    "Image fallback did not settle. Break the chain of remote error handlers.";
+                self.log
+                    .refused
+                    .push((self.recorded(), refusal::Reason::Message(message.into())));
+                return Verdict::CommitRefused;
+            }
+            *rounds += 1;
             for (id, expected) in pending {
                 // An earlier handler can retire or replace a later image.
                 let session = self.session.as_ref().expect("open test");
@@ -100,15 +94,7 @@ where
                     return verdict;
                 }
             }
-            let Some(next) = self.pending_images() else {
-                return Verdict::Accepted;
-            };
-            pending = next;
         }
-        let message = "Image fallback did not settle. Break the chain of remote error handlers.";
-        self.log
-            .refused
-            .push((self.recorded(), refusal::Reason::Message(message.into())));
-        Verdict::CommitRefused
+        Verdict::Accepted
     }
 }

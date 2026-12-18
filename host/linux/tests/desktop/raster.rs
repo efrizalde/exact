@@ -248,6 +248,44 @@ fn seeded_equal_files_share_pixels_but_keep_their_sources() {
 }
 
 #[test]
+fn seeded_thumbnail_matches_a_single_padded_draw_across_the_filter_threshold() {
+    for (width, height, w, h) in [
+        (128, 128, 31, 32),
+        (128, 128, 32, 32),
+        (512, 512, 64, 64),
+        (513, 447, 113, 79),
+        (983, 814, 93, 150),
+        (528, 576, 132, 144),
+        (256, 1088, 1, 68),
+    ] {
+        let image = Decoded::new(api::Raster {
+            width,
+            height,
+            rgba: (0..width * height)
+                .flat_map(|i| i.wrapping_mul(2654435761).to_le_bytes())
+                .collect(),
+        });
+        let pattern = Pattern::default();
+        let mut expected = ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+        let cr = cairo::Context::new(&expected).unwrap();
+        cr.scale(
+            f64::from(w) / f64::from(width),
+            f64::from(h) / f64::from(height),
+        );
+        let source = image.paint(&cr, &pattern).unwrap();
+        drop(cr);
+        let mut reduced = image.reduce(&pattern, w, h).unwrap();
+        assert_eq!(source.extend(), cairo::Extend::Pad);
+        let expected = expected.data().unwrap();
+        let actual = reduced.data().unwrap();
+        assert!(
+            expected[..] == actual[..],
+            "{width} × {height} to {w} × {h}"
+        );
+    }
+}
+
+#[test]
 fn seeded_thumbnail_reuses_only_an_exact_reduction_of_shared_pixels() {
     thumbnail(true);
 }

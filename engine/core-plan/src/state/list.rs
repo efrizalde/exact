@@ -493,12 +493,7 @@ impl List {
                 .parent
                 .ok_or(Trap::Malformed { pc: 0 })?,
             crate::AdmissionHost::CURRENT,
-            |wire| {
-                let authored = crate::lists::cells::authored(program.program);
-                crate::tabs::forest(authored)
-                    .map_err(|_| "list.follow-end")?
-                    .lower_body(wire)
-            },
+            crate::lists::Follow::Mount(program.bodies),
         )
         .map_err(|_| Trap::Malformed { pc: 0 })?;
         let index = SizeIndex::new(options.estimate).map_err(corrupt)?;

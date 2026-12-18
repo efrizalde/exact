@@ -361,9 +361,10 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
     entries: &mut Entries,
     covered: &covered::Covered,
 ) {
-    if ROUTES {
-        covered.clear();
+    if !ROUTES {
+        return;
     }
+    covered.clear();
     if let Some((next_url, mut next)) = projection::<DATA, ROUTES, SELECT>(plan, session, geom) {
         if let Some(held) = entries.inspector {
             let pair = session

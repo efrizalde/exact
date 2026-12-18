@@ -843,7 +843,7 @@ fn keyed_placement_reuses_the_edits_for_publication() {
   view
     column
       for i in range(16) key=i
-        text ""
+        text "same"
 "#;
     let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
     let mut s = crate::boot(&p, 1, Default::default()).unwrap();
@@ -860,7 +860,7 @@ fn keyed_placement_reuses_the_edits_for_publication() {
                 node: Node {
                     row: Row {
                         key: key.clone(),
-                        text: Some(Value::from("")),
+                        text: Some(Value::from("same")),
                         test_id: None,
                     },
                     declaration: s.core.declaration(id).unwrap(),
@@ -887,9 +887,87 @@ fn keyed_placement_reuses_the_edits_for_publication() {
                 )
                 .unwrap();
             });
-            // One receipt vector and at most one scalar vector per row.
-            assert!(allocations <= 17, "{allocations} allocations");
+            // The receipt borrows unchanged labels and keeps one buffer.
+            assert!(allocations <= 1, "{allocations} allocations");
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn keyed_label_updates_validate_the_batch_and_keep_duplicate_order() {
+    use exact_core::keyed::{text::Row, Scalar};
+    let source = r#"component App
+  view
+    column
+      for i in range(2) key=i
+        text "old"
+"#;
+    let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut s = crate::boot(&p, 1, Default::default()).unwrap();
+    let parent = s.reader().node_at(0).unwrap().id;
+    let rows = s.core.collection(parent).unwrap();
+    let base = rows.base();
+    let id = rows.iter().next().unwrap();
+    let Some(Scalar::Utf8(key)) = rows.row(id).unwrap().key(0).cloned() else {
+        panic!("row key");
+    };
+    let declaration = s.core.declaration(id).unwrap();
+    let edit = |key: &str, text: &'static str| Placed::Update {
+        id,
+        node: Node {
+            row: Row {
+                key: key.into(),
+                text: Some(Value::from(text)),
+                test_id: None,
+            },
+            declaration,
+            kind: exact_core::layout_seam::LayoutKind::Text,
+            fields: Vec::new(),
+            children: Vec::new(),
+        },
+    };
+    for (last, abort) in [
+        ("stale", false),
+        (key.as_str(), true),
+        (key.as_str(), false),
+    ] {
+        let stale = last != key;
+        let result = s.core.turn(|turn| {
+            let result = place(
+                turn,
+                parent,
+                vec![edit(&key, "a"), edit(last, "b")],
+                &Instances::default(),
+                &mut Instances::default(),
+                Value::text,
+                crate::held,
+                |_, _, _, _| unreachable!(),
+            );
+            if stale {
+                assert_eq!(result, Err(exact_core::CoreFault::StaleBase));
+                assert_eq!(turn.collection(parent).unwrap().base(), base);
+            } else {
+                result.unwrap();
+                assert_eq!(
+                    turn.collection(parent).unwrap().row(id).unwrap().fields()[1],
+                    Scalar::Utf8("b".into())
+                );
+            }
+            if abort {
+                return Err(exact_core::CoreFault::InvalidPlan);
+            }
+            Ok(())
+        });
+        let failed = stale || abort;
+        assert_eq!(result.is_err(), failed);
+        let rows = s.core.collection(parent).unwrap();
+        assert_eq!(rows.base().version, base.version + u64::from(!failed));
+        let expected = if failed { "old" } else { "b" };
+        assert_eq!(s.reader().node_at(1).unwrap().text, expected);
+        assert_eq!(
+            rows.row(id).unwrap().fields()[1],
+            Scalar::Utf8(expected.into())
+        );
+    }
 }

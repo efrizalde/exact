@@ -24,33 +24,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// End a recorded turn on the development state, and answer whether it keeps a detail
-    /// for the turn. A clock step ends each of its turns here while it still holds the
-    /// session, so a replay, which runs one turn at a time, ends them at the same places.
-    pub(crate) fn dev_turn(
-        inspect: &mut InspectionState,
-        session: &mut Session<DATA, SELECT>,
-        view: &mut PublicationState<SELECT>,
-        admitted: &Admitted<DATA, SELECT>,
-    ) -> bool {
-        let Some(dev) = inspect.dev.as_mut() else {
-            return false;
+    pub(super) fn apply_authored_offsets(&mut self) {
+        let Some(dev) = self.inspect.dev.as_mut() else {
+            return;
         };
         if let Some(held) = dev.scroll_requests.take() {
-            let (requests, moved) = Self::settle_scrollers(held, session, view);
+            let session = self.session.as_ref().expect("open test");
+            let (requests, moved) = Self::settle_scrollers(held, session, &mut self.view);
             dev.scroll_requests = Some(requests);
             if moved {
-                // A later firing in this batch must see the moved content.
-                view.forget_frames();
-                Self::refresh_frames(session, view, inspect, admitted);
+                self.view.forget_frames();
             }
-        }
-        true
-    }
-
-    pub(crate) fn apply_authored_offsets(&mut self) {
-        if let Some(session) = self.session.as_mut() {
-            Self::dev_turn(&mut self.inspect, session, &mut self.view, &self.admitted);
         }
     }
 

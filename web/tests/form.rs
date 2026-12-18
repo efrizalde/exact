@@ -202,14 +202,13 @@ fn cold_source(state: &Value) -> String {
 }
 
 fn retained_source(size: usize) -> String {
-    let rest = FORM_SOURCE.strip_prefix("component App\n").unwrap();
+    let (component, rest) = FORM_SOURCE.split_once('\n').unwrap();
     let mut source = format!(
-        r#"component App
+        r#"{component}
   state retained = "Kept"
-  action updateRetained
+  action updateRetained:
     retained = "Changed"
-{rest}      button press=updateRetained
-        text "Update retained values"
+{rest}      button "Update retained values" press=updateRetained
 "#
     );
     for id in 0..size {

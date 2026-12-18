@@ -31,6 +31,7 @@ component App:
   state city = "sf"
   state level = 2
   state cleared = false
+  state opens = 0
   resource calc = doubleVal(level) as shape Calc else empty(doubled=0, label="empty")
 
   action setCity(v: string):
@@ -41,7 +42,9 @@ component App:
     showModal("confirm")
   action doClear:
     cleared = true
+    close("confirm")
   action openDetail:
+    opens = opens + 1
     nav = push(nav, "detail")
 
   view:
@@ -89,11 +92,16 @@ component App:
   type "level" "7"
   expect text "calc-out" == "x2=14"
   tap "open-action-modal"
+  tap "go-detail" expect refusal
+  expect state opens == 0
+  tap "cancel-clear"
   tap "open-cmd-modal"
   tap "confirm-clear"
   expect text "cleared-out" == "cleared"
   tap "go-detail"
   expect text "detail-out" == "Detail sheet"
+  tap "go-detail" expect refusal
+  expect state opens == 1
 "#,
     )
     .unwrap();

@@ -269,7 +269,14 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let source = include_str!("../swift/Field.swift");
     let start = source.find("class SceneTextAreaView:").unwrap();
     let end = source.find("final class SceneTextAreaScroll:").unwrap();
-    run_swift(&[&source[start..end], include_str!("Replacement.swift")]);
+    run_swift(&[
+        &source[start..end],
+        include_str!("../../../apple/selection/TextReplacement.swift"),
+        include_str!("../swift/ReplaceText.swift"),
+        include_str!("Replacement.swift"),
+        include_str!("../swift/MarkdownImages.swift"),
+        include_str!("ImageReplacement.swift"),
+    ]);
 }
 
 #[test]

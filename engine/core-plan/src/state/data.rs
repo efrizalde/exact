@@ -196,10 +196,12 @@ pub(super) fn boot_question<const SELECT: u32>(
             state.graph.slots[index].value =
                 exact_core_data::Failure::option(data.cause(resource, &question));
         }
-        if matches!(
-            question,
-            Question::Sample(_) | Question::Baked { .. } | Question::Rejected { .. }
-        ) {
+        if !state.route_guards.is_empty()
+            && matches!(
+                question,
+                Question::Sample(_) | Question::Baked { .. } | Question::Rejected { .. }
+            )
+        {
             state.settled_guard_resources.insert(resource);
         }
         questions.insert(resource, question);
@@ -749,16 +751,33 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// resume with the fires already charged to the same advance.
     pub fn visit_clock_batch(
         &mut self,
+        through: f64,
+        limit_total: bool,
+        live: bool,
+        fires: usize,
+        visit: impl FnMut(&mut Self, f64, crate::Due, &mut f64) -> bool,
+    ) -> bool {
+        Self::visit_clock_batch_on(self, |s| s, through, limit_total, live, fires, visit)
+    }
+
+    /// Lend the caller its entire engine between firings so it can present
+    /// each turn and deliver the layout observations the next action reads.
+    pub fn visit_clock_batch_on<T>(
+        owner: &mut T,
+        session: impl Fn(&mut T) -> &mut Self,
         mut through: f64,
         limit_total: bool,
         live: bool,
         mut fires: usize,
-        mut visit: impl FnMut(&mut Self, f64, crate::Due, &mut f64) -> bool,
+        mut visit: impl FnMut(&mut T, f64, crate::Due, &mut f64) -> bool,
     ) -> bool {
         let mut deferred = Vec::new();
         let mut last_at = None;
         let mut exhausted = false;
-        while let Some((at, due)) = self.due_for_clock(live).filter(|(at, _)| *at <= through) {
+        while let Some((at, due)) = session(owner)
+            .due_for_clock(live)
+            .filter(|(at, _)| *at <= through)
+        {
             if !limit_total && last_at != Some(at.to_bits()) {
                 fires = 0;
                 last_at = Some(at.to_bits());
@@ -768,11 +787,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 break;
             }
             fires += 1;
-            if !visit(self, at, due, &mut through) {
+            if !visit(owner, at, due, &mut through) {
                 match due {
                     crate::Due::Queue(i) | crate::Due::Then(i) if DATA => {
-                        let book = self.state.as_mut().unwrap().data.as_mut().unwrap();
-                        if book.defer(i, true) {
+                        if session(owner).defer_due_mutation(i, true) {
                             deferred.push(i);
                         }
                     }
@@ -780,11 +798,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 }
             }
         }
-        if DATA && !deferred.is_empty() {
-            let book = self.state.as_mut().unwrap().data.as_mut().unwrap();
-            for i in deferred {
-                book.defer(i, false);
-            }
+        for i in deferred {
+            session(owner).defer_due_mutation(i, false);
         }
         !exhausted
     }

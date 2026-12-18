@@ -549,6 +549,18 @@ where
             None
         };
         if viewport_changed || published || self.session.is_none() || recorded.is_some() {
+            #[cfg(all(
+                feature = "development",
+                not(exact_core_no_std),
+                not(exact_core_product)
+            ))]
+            if DRAIN && !WITH_INSETS && self.session.is_some() {
+                // The viewport sample itself is replayed between recorded turns.
+                return (
+                    self.present_authored(Verdict::Accepted, &mut Vec::new()),
+                    arrival,
+                );
+            }
             (Verdict::Accepted, arrival)
         } else {
             (Verdict::Idle, None)

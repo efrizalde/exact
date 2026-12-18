@@ -108,6 +108,7 @@ fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
             "arrangementAvailable",
             "screenReader",
             "prefersColorScheme",
+            "prefersContrast",
             "prefersReducedMotion",
             "prefersReducedTransparency",
             "displayMode",
@@ -151,6 +152,7 @@ fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
         ("width", "number", "390"),
         ("height", "number", "844"),
         ("screenReader", "string", "unknown"),
+        ("prefersContrast", "string", "no-preference"),
     ]
     .into_iter()
     .chain(TOPOLOGY_FIELDS)
@@ -330,6 +332,7 @@ fn viewport_publication() {
         "presence",
         "style",
         "motion",
+        "contrast",
         "data",
         "gated",
         "refused",
@@ -509,7 +512,7 @@ fn safe_area_bands_are_selected_only_by_live_edge_reads() {
 #[test]
 fn viewport_without_reads_has_no_helper_or_listener() {
     let plain = "component App:\n  view:\n    text \"Hello\"\n";
-    let unused = "type Window = {\n  width: number,\n}\ncomponent App:\n  resource viewport = exactViewport() as shape Window\n  view:\n    text \"Hello\"\n";
+    let unused = "type Window = {\n  width: number,\n  prefersContrast: string,\n}\ncomponent App:\n  resource viewport = exactViewport() as shape Window\n  view:\n    text \"Hello\"\n";
     for roots in [1, 2] {
         let routes = format!(
             "routes nav:\n  home \"/\" render=build\n{}",

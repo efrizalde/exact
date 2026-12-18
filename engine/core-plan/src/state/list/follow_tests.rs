@@ -77,6 +77,11 @@ fn seeded_non_boolean_follow_reader_is_refused() {
     follow.expr = p.regions[0].subject;
     let gaps = crate::tests::DYNAMIC.admit_appkit(&p).unwrap().missing;
     assert_eq!(gaps.get("list.follow-end"), Some(&1));
+    let gaps = crate::tests::DYNAMIC
+        .admit_linked::<true, { !crate::COMPONENTS }>(&p)
+        .unwrap()
+        .missing;
+    assert_eq!(gaps.get("list.follow-end"), Some(&1));
 }
 
 const CONDITION: &str = "(pane == 1 && !finding && !folded)";
@@ -153,9 +158,23 @@ fn each_mounted_pane_owns_its_derived_policy() {
           for i in range(count) key=i:
             view height=20
 "#;
-    let mut s = crate::boot(&plan(source), 1, Constraints::new(120 * 64, 200 * 64)).unwrap();
+    let p = plan(source);
+    let admission = crate::tests::DYNAMIC
+        .admit_linked::<true, { !crate::COMPONENTS }>(&p)
+        .unwrap();
+    assert!(admission.missing.is_empty(), "{:?}", admission.missing);
+    let mut s = crate::boot(&p, 1, Constraints::new(120 * 64, 200 * 64)).unwrap();
     let a = s.target("pane-1").unwrap();
     let b = s.target("pane-2").unwrap();
+    let reader = |id| {
+        s.list(id)
+            .unwrap()
+            .options
+            .follow_reader
+            .as_deref()
+            .unwrap()
+    };
+    assert!(Rc::ptr_eq(&reader(a).body, &reader(b).body));
     for id in [a, b] {
         settle(&mut s, id, 60.);
     }

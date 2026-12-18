@@ -9,7 +9,9 @@ fn seeded_failed_termination_recompile_preserves_other_facts() {
     let path = app.join("app.contract");
     let source = include_str!("../tests/apps/termination-over-bound/app.contract");
     fs::write(&path, source).unwrap();
-    let compiled = Compiled::new(&path).unwrap();
+    let (plan, map) = contract::compile_path_for_verification(&path).unwrap();
+    let compiled = Compiled::mapped(plan, &map, &app).unwrap();
+    let suite = SuitePlan::verification(compiled.plan(), map, None, None);
     let run = || {
         walked(
             &app,
@@ -17,7 +19,7 @@ fn seeded_failed_termination_recompile_preserves_other_facts() {
             &Options { depth: 0, ..Options::default() },
             exact_session::built_carrier(),
             None,
-            vec![],
+            &suite,
         )
     };
     let control = run().unwrap();

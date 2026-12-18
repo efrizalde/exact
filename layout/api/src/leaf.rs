@@ -55,6 +55,10 @@ pub struct LeafMetrics {
 /// A read of immutable, already acquired host data. A changed source is installed
 /// through a tree write. A constrained answer must echo each known content size.
 pub trait MeasureLeaf {
+    /// The last measured first line from the content top, before the box clamps its baseline.
+    fn first_line(&self) -> i32 {
+        0
+    }
     /// At a fixed inline size the source has no ratio and both block contributions equal its natural height.
     /// Supplying the returned block size again preserves the size and baseline.
     fn natural_block_is_final(&self) -> bool {

@@ -539,6 +539,11 @@ extension ExactMacAppDelegate {
     let pair = picture + "🌊" + picture
     scratch.applyControlledValue(pair)
     precondition(scratch.string == "\u{FFFC}🌊\u{FFFC}" && scratch.editSource == pair)
+    let visible = NSRange(location: 1, length: 2)
+    var raw = visible
+    precondition(scratch.sourceForSelection(&raw) == pair && raw.location == picture.utf16.count)
+    precondition(scratch.editorRange(forSourceRange: raw) == visible)
+    precondition(scratch.editorRange(forSourceRange: NSRange(location: 3, length: 1)) == nil)
     scratch.setSelectedRange(NSRange(location: 3, length: 1))
     MacMarkdownEditor.configure(scratch, NSFont.systemFont(ofSize: 14), .labelColor, enabled: false)
     precondition(scratch.string == pair && scratch.selectedRange().length == picture.utf16.count)

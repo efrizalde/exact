@@ -107,7 +107,7 @@ fn notes_reaches_each_route_and_names_each_control() {
     assert_eq!(r.execution(), ExecutionOutcome::ZeroDefects);
     assert_eq!(r.coverage(), CoverageOutcome::Incomplete);
     assert!(!r.exit_ok());
-    assert_eq!(r.verdict(), "incomplete (hostless): 9 held, 0 false, 1 unknown");
+    assert_eq!(r.verdict(), "incomplete (hostless): 10 held, 0 false, 1 unknown");
     let line = r.claim(Fact::Reachability).to_string();
     for route in [
         "notes by `open /`",

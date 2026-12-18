@@ -144,8 +144,8 @@ step with a large budget | * | layout/api/src/job.rs:1174
 commit_txn with a large budget | * | layout/api/src/incremental/rollback.rs:28
 rollback_txn with a large budget | * | layout/api/src/incremental/rollback.rs:105
 LayoutReleases::step with a large budget | * | layout/api/src/retirement.rs:75
-core driver: commit_step with a large budget | * | engine/core-layout/src/lib.rs:376
-core driver: rollback_step with a large budget | * | engine/core-layout/src/lib.rs:413
+core driver: commit_step with a large budget | * | engine/core-layout/src/lib.rs:254
+core driver: rollback_step with a large budget | * | engine/core-layout/src/lib.rs:291
 paint_order | * | layout/api/src/paint.rs:54
 sticky_constraints | * | layout/api/src/sticky.rs:104
 state_text | * | layout/api/src/incremental/state.rs:22
@@ -204,14 +204,14 @@ core driver: unmount | depth | layout/api/src/incremental.rs:929
 core driver: unmount | roots | engine/core-layout/src/unmount.rs:52
 core driver: unmount | * | layout/api/src/style/order.rs:90
 core driver: place_before | * | layout/api/src/style/order.rs:90
-core driver: set_text | held | engine/core-layout/src/lib.rs:775
-core driver: set_text | chars lines | engine/core-layout/src/lib.rs:1232
-core driver: set_kind | * | engine/core-layout/src/lib.rs:1267
-core driver: mount | chars lines | engine/core-layout/src/lib.rs:961
+core driver: set_text | held | engine/core-layout/src/lib.rs:653
+core driver: set_text | chars lines | engine/core-layout/src/lib.rs:1110
+core driver: set_kind | * | engine/core-layout/src/lib.rs:1145
+core driver: mount | chars lines | engine/core-layout/src/lib.rs:839
 core driver: drop of a flush | held | engine/core-layout/src/flush.rs:176
 core driver: poll of a flush | chars lines shaping | engine/core/src/layout_seam.rs:234
 core driver: mount | depth | layout/api/src/incremental/children.rs:579
-core driver: mount | * | engine/core-layout/src/lib.rs:1061
+core driver: mount | * | engine/core-layout/src/lib.rs:939
 ";
 
 /// The lines of `SITES`: a call's name, the worlds and the site.

@@ -745,7 +745,7 @@ pub unsafe extern "C" fn exact_session_take_clipboard(
     }
 }
 
-/// The session's committed wake result, which a UIKit host reads after each take
+/// The session's committed wake result, which an Apple host reads after each take
 /// (LLP 1172.008.001 D2). `incarnation` and `revision` order deliveries, so the host can
 /// skip intermediate ones and drop stale or repeated ones.
 #[repr(C)]
@@ -754,6 +754,18 @@ pub struct WakeRecord {
     pub incarnation: u64,
     pub revision: u64,
     pub held: bool,
+}
+
+#[cfg(all(any(exact_wakelock, test), not(exact_apple_canvas)))]
+impl WakeRecord {
+    pub fn read(engine: &CoreEngine) -> Self {
+        let state = engine.wakelock();
+        Self {
+            incarnation: state.incarnation,
+            revision: state.revision,
+            held: state.held,
+        }
+    }
 }
 
 /// # Safety
@@ -766,12 +778,7 @@ pub unsafe extern "C" fn exact_session_wakelock(raw: *const Session, out: *mut W
     else {
         return false;
     };
-    let state = loaded.engine.wakelock();
-    *out = WakeRecord {
-        incarnation: state.incarnation,
-        revision: state.revision,
-        held: state.held,
-    };
+    *out = WakeRecord::read(&loaded.engine);
     true
 }
 

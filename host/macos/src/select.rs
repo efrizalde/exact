@@ -182,6 +182,7 @@ selection_flags! {
         ordered_keys: false,
         prepare_editor: false,
         select_text: true,
+        replace_text: true,
         context_menus: true,
         multi_window: true,
         host_commands: true,
@@ -225,6 +226,14 @@ selection_flags! {
 }
 
 impl SelectedPlan {
+    pub(crate) fn session_prefix(&self) -> &'static str {
+        if self.worker_engine {
+            "exact_worker_"
+        } else {
+            self.captured.map_or("exact_session_", |c| c.prefix())
+        }
+    }
+
     pub(crate) fn collects_menu_rows(&self) -> bool {
         self.native_hints && (self.context_menus || (self.status_items && self.dialogs))
     }
@@ -637,7 +646,7 @@ pub(crate) fn select_with_modules(
         app_modules,
         app_module_views: local_views,
         worker_haptics: false,
-        wakelock: false,
+        wakelock: exact_core_plan::wakelock_required(plan),
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bar_menus: false,
         arrangement: false,
@@ -681,7 +690,10 @@ pub(crate) fn select_with_modules(
             .any(|node| node.node_type == NodeType::TextInput as u8 && listens(&node));
     let select_text =
         host_commands && exact_core_plan::any_command(plan, |name, _| name == "selectText");
+    let replace_text =
+        field && exact_core_plan::any_command(plan, |name, _| name == "setRangeText");
     let can_focus = select_text
+        || replace_text
         || selection::autofocus(plan)
         || (host_commands
             && exact_core_plan::any_command(plan, |name, argc| name == "focus" && argc != 0));
@@ -700,7 +712,9 @@ pub(crate) fn select_with_modules(
                     .any(|n| n.arm.is_some())
             })
             || (host_commands
-                && exact_core_plan::any_command(plan, |name, _| matches!(name, "focus" | "blur"))));
+                && exact_core_plan::any_command(plan, |name, _| {
+                    matches!(name, "focus" | "blur" | "setRangeText")
+                })));
     archive_plan.mac_reader = worker_engine && webview;
     SelectedPlan {
         worker_engine,
@@ -796,6 +810,7 @@ pub(crate) fn select_with_modules(
         ordered_keys,
         prepare_editor,
         select_text,
+        replace_text,
         context_menus,
         multi_window,
         host_commands,

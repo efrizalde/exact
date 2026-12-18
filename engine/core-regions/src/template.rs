@@ -495,24 +495,6 @@ pub fn layout_parent(p: &Plan, n: &exact_plan::NodesRow) -> Option<NodesId> {
     p.layout_parent(n)
 }
 
-const CONTAINERS: &[LayoutKind] = &[
-    LayoutKind::Container,
-    LayoutKind::Scroll,
-    LayoutKind::Button,
-    LayoutKind::ButtonBox,
-    LayoutKind::Link,
-    LayoutKind::Table,
-    LayoutKind::TableCaption,
-    LayoutKind::TableHead,
-    LayoutKind::TableBody,
-    LayoutKind::TableFoot,
-    LayoutKind::TableRow,
-    LayoutKind::TableCell,
-    LayoutKind::Popover,
-    LayoutKind::Canvas,
-    LayoutKind::Svg,
-];
-
 fn build_topology(
     p: &Plan,
     scopes: &[ComponentScope],
@@ -526,7 +508,9 @@ fn build_topology(
         .ok_or("regions.container")?
         .map(|id| id.0);
     let root = p.node(NodesId(span.parent));
-    if root.arm.is_some() || !root_kind(&root).is_some_and(|k| CONTAINERS.contains(&k)) {
+    if root.arm.is_some()
+        || root_kind(&root).is_none_or(|k| k.is_leaf() || k == LayoutKind::Metadata)
+    {
         return Err("regions.container");
     }
     let place = |arm: Option<exact_plan::ArmsId>, parent: Option<NodesId>, order: u32| Place {

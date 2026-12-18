@@ -290,7 +290,7 @@ pub struct CoreEngine<
 
 pub use data::SurfaceMessage;
 #[cfg(not(exact_core_no_std))]
-pub use state::{HostCommand, RevealPosition, ShareRequest};
+pub use state::{HostCommand, ReplacementSelection, RevealPosition, ShareRequest, TextReplacement};
 
 /// Opt-in virtualized list row-pair matcher callback (`LLP 1251.000`, P9).
 /// Installed only by Apple list constructors so `CoreEngine` never statically references
@@ -723,8 +723,8 @@ where
         self.log.next_index()
     }
 
-    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) {
-        self.record_with_arrival(cause, verdict, writes, None);
+    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) -> Verdict {
+        self.record_with_arrival(cause, verdict, writes, None)
     }
 
     /// Sample Unix milliseconds and minutes east of UTC at the first elapsed
@@ -777,7 +777,7 @@ where
                     self.go(&canonical, &mut writes)
                 };
                 let turn = self.recorded();
-                self.record(Cause::Open(canonical), verdict, writes);
+                let verdict = self.record(Cause::Open(canonical), verdict, writes);
                 if verdict != Verdict::Accepted {
                     let refused = self.refusal(turn).and_then(LayoutRefusalKey::named);
                     return Err(refused.map_or_else(
@@ -883,9 +883,7 @@ where
             self.calls.reset();
             #[cfg(all(feature = "development", not(exact_core_product)))]
             if let Some(dev) = &mut self.inspect.dev {
-                dev.focused_field = None;
-                dev.tracks_context = false;
-                dev.open_menu = None;
+                dev.opened();
             }
             #[cfg(feature = "app-modules")]
             self.module_samples.clear();
@@ -897,40 +895,15 @@ where
         self.url = canonical.clone();
         self.sync_window_target();
         self.view.status.changed(false);
-        self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
-        Ok(canonical)
-    }
-
-    fn record_with_arrival(
-        &mut self,
-        cause: Cause,
-        verdict: Verdict,
-        writes: Vec<Write>,
-        arrival: Option<Arrival>,
-    ) {
-        let effects = self.work_events();
-        let index = self.recorded();
-        journal::record_with_arrival(
-            &mut self.log.turns,
-            index,
-            &self.url,
-            cause,
-            verdict,
-            writes,
-            effects,
-            arrival,
-        );
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.record_dev_detail(self.log.turns.len() - 1);
-        #[cfg(not(exact_core_no_std))]
-        if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
-            self.timing.arm.commit_arrival(arrival);
-            self.retire_clock_arm();
+        let verdict = self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
+        if verdict != Verdict::Accepted {
+            return Err(Refusal {
+                reason: Reason::Table,
+                detail: format!("opening viewport refused: {verdict:?}"),
+                fix: "check resize and scroll handlers",
+            });
         }
+        Ok(canonical)
     }
 }
 
@@ -1084,7 +1057,7 @@ where
         let arrival = queued.arrival;
         #[cfg(exact_core_no_std)]
         let arrival = None;
-        self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
+        let verdict = self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
         #[cfg(all(
             feature = "development",
             not(exact_core_no_std),
@@ -1095,7 +1068,7 @@ where
             let dev_secure = secure;
             #[cfg(not(exact_native))]
             let dev_secure = false;
-            self.patch_dev_detail(self.log.turns.len() - 1, target, handler, old, dev_secure);
+            self.describe_last_turn(target, handler, old, dev_secure);
         }
         if due_verdict != Verdict::Accepted {
             due_verdict
@@ -1118,14 +1091,13 @@ where
         }
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
         match question {
-            Question::Find { test_id } => session
-                .target(&test_id)
+            Question::Find { test_id } => self
+                .test_target(&test_id)
                 .map(|id| session.reader().number(id).ok_or(Verdict::AppRefused))
                 .transpose()
                 .map(Answered::Node),
             Question::Disabled { test_id } => Ok(Answered::Disabled(
-                session
-                    .target(&test_id)
+                self.test_target(&test_id)
                     .map(|id| self.view.slot_disabled(&session.reader(), id)),
             )),
             Question::Text { node } => self.texts(node).map(Answered::Texts),

@@ -1137,10 +1137,8 @@ fn inward(doc: &crate::Document, at: usize, forward: bool, crossing: bool) -> Op
     }
     let next = doc.adjacent(at, forward).ok()?;
     let units = next.abs_diff(at);
-    let mut outward = text.chars_at(i);
-    if !forward {
-        outward.reverse();
-    }
+    let chars = text.chars_at(i);
+    let outward = if forward { chars } else { chars.reversed() };
     if units != 0 && super::edge::rtl(outward, units, true) == Some(false) {
         return Some(next);
     }
@@ -1160,11 +1158,12 @@ impl Store {
         // cross a wrap. The opposite key may enter another row or run.
         let forward = !self.trailing.get();
         let next = doc.adjacent(at, forward).ok()?;
-        if next != at {
-            let i = doc.text.utf16_cu_to_char(at.min(next));
-            let c = doc.text.char(i);
-            if at.abs_diff(next) == c.len_utf16()
-                && super::edge::letter_rtl(c) == Some(right != forward)
+        let text = &doc.text;
+        let index = text.utf16_cu_to_char(at);
+        if (1..=64).contains(&at.abs_diff(next)) {
+            let other = text.utf16_cu_to_char(next);
+            let letter = text.slice(index.min(other)..index.max(other));
+            if super::edge::letter_rtl(letter.chars()) == Some(right != forward)
                 && doc.adjacent(next, !forward).ok() == Some(at)
                 && self.direction_known(&doc, at, true)
             {
@@ -1175,24 +1174,20 @@ impl Store {
             }
         }
         if self.multiline {
-            let next = inward(&doc, at, right, false)?;
+            let at = inward(&doc, at, right, false)?;
             return self.direction_known(&doc, at, false).then_some(Hit {
-                at: next,
+                at,
                 trailing: right,
             });
         }
-        let text = &doc.text;
-        let index = text.utf16_cu_to_char(at);
         let neighbor = |forward| {
             let next = doc.adjacent(at, forward).ok()?;
             if next == at {
                 // At the field edge, allow movement into LTR text only.
                 return (right != forward).then_some((at, false));
             }
-            let mut outward = text.chars_at(index);
-            if !forward {
-                outward.reverse();
-            }
+            let chars = text.chars_at(index);
+            let outward = if forward { chars } else { chars.reversed() };
             let rtl = super::edge::rtl(outward, next.abs_diff(at), false)?;
             Some((next, rtl))
         };

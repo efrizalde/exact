@@ -22,7 +22,7 @@ pub(super) mod startup;
 
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(|bytes| decode(bytes, provider))?;
@@ -573,6 +573,16 @@ impl Display {
             }
             #[cfg(feature = "commands")]
             Action::Link(t, request) => return self.follow(engine, t, request),
+            #[cfg(feature = "commands")]
+            Action::Hover(t, entered)
+                if self
+                    .companion
+                    .nodes
+                    .get(&t.node)
+                    .is_some_and(|m| m.has_hover && !m.pointer_ignored) =>
+            {
+                return self.field(engine, t, FieldAction::Hover(entered));
+            }
             Action::Press(t) => {
                 #[cfg(feature = "commands")]
                 if let Some(meta) = self

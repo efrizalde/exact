@@ -222,11 +222,11 @@ fn a_paint_order_row_raises_transparent_box_to_uikit_view_and_tracks_removal() {
         .split_once("var raising: [UInt32]")
         .expect("generated Swift must define SceneRevision.raising")
         .1
-        .lines()
-        .next()
-        .unwrap();
+        .split_once("return out")
+        .expect("generated raising scope must return the collected nodes")
+        .0;
     assert!(
-        raising_decl.contains("stacking.map { $0.node }")
+        raising_decl.contains("for r in stacking { out.append(r.node) }")
             && raising_decl.contains("SceneTable.paintorder.rawValue"),
         "SceneRevision.raising must include stacking upserts and removals: {raising_decl}"
     );

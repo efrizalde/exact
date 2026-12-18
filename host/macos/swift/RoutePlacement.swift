@@ -51,14 +51,14 @@ extension SessionView {
       keyViewLoopDirty = true
     }
     let grid = PixelGrid(scale: textScale)
-    _ = placeMacView(page, grid.snapRect(frame, origin: origin), id, snapshot)
+    _ = placeMacView(page, grid.snapRect(frame, origin: origin, in: parent), id, snapshot)
     let x = origin.x - oldOrigin.x
     let y = origin.y - oldOrigin.y
     guard grid.snap(x) != x || grid.snap(y) != y else { return }
     for child in snapshot.subtree(snapshot.children(id)) {
       guard let view = views[child] else { continue }
-      let (_, rect, point) = placement(child, in: snapshot)
-      _ = placeMacView(view, grid.snapRect(rect, origin: point), child, snapshot)
+      let (target, rect, point) = placement(child, in: snapshot)
+      _ = placeMacView(view, grid.snapRect(rect, origin: point, in: target), child, snapshot)
     }
   }
 }

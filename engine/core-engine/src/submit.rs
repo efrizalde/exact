@@ -1,11 +1,20 @@
 //! Captured Return and shown inputs address the published field and its live mount.
 use super::*;
 #[cfg(exact_native)]
-use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Operand, Value};
+use exact_plan::{BindingKind, NodesId, Opcode, Operand};
+use exact_plan::{EventKind, Value};
 #[cfg(exact_native)]
 use exact_scene::{flag, Text};
 #[cfg(exact_native)]
 use exact_schema::{NodeType, PropId};
+
+pub(super) fn focus_events(entering: bool) -> (EventKind, EventKind) {
+    if entering {
+        (EventKind::Focus, EventKind::Focusin)
+    } else {
+        (EventKind::Blur, EventKind::Focusout)
+    }
+}
 
 /// Classification of a shown press target against live session state for external `href` dispatch.
 #[cfg(exact_native)]
@@ -353,19 +362,44 @@ where
         Some(id)
     }
 
-    #[cfg(exact_native)]
+    // A native responder can report an unobserved transition. A shown
+    // field action must reach a listener to count as an accepted edit.
     pub(super) fn dispatch_focus(
         &mut self,
         id: exact_core::SlotId,
         entering: bool,
         writes: &mut Vec<Write>,
+        mut verdict: Verdict,
     ) -> Verdict {
-        use exact_core::scene_delta::StringProperty;
-        let (direct, bubble) = if entering {
-            (EventKind::Focus, EventKind::Focusin)
-        } else {
-            (EventKind::Blur, EventKind::Focusout)
+        let route = match self.focus_route(id, entering) {
+            Ok(route) => route,
+            Err(verdict) => return verdict,
         };
+        for (slot, kind, payload) in route {
+            if !self.focus_listener_live(slot) {
+                continue;
+            }
+            verdict = self.deliver_action(slot, kind, payload, writes);
+            if verdict != Verdict::Accepted {
+                return verdict;
+            }
+        }
+        verdict
+    }
+
+    pub(super) fn focus_listener_live(&self, slot: exact_core::SlotId) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.reader().get(slot).is_some())
+    }
+
+    pub(super) fn focus_route(
+        &self,
+        id: exact_core::SlotId,
+        entering: bool,
+    ) -> Result<impl Iterator<Item = (exact_core::SlotId, EventKind, Option<Value>)>, Verdict> {
+        use exact_core::scene_delta::StringProperty;
+        let (direct, bubble) = focus_events(entering);
         let session = self.session.as_ref().expect("mounted focus target");
         let mut route = Vec::new();
         // Capture the original path and id before a direct handler can edit the tree.
@@ -383,35 +417,21 @@ where
         let mut record = None;
         if route.iter().any(|(_, wants)| *wants) {
             let Some(row) = session.reader().get(id) else {
-                return Verdict::Dropped;
+                return Err(Verdict::Dropped);
             };
             let Ok(name) = row.properties.owned(StringProperty::Id) else {
-                return Verdict::AppRefused;
+                return Err(Verdict::AppRefused);
             };
             let target = Value::str(name.as_deref().unwrap_or(""));
             record = Some(Value::record(vec![target, Value::Option(None)]));
         }
-        if session.handler(id, direct).is_some() {
-            let verdict = self.deliver_action(id, direct, None, writes);
-            if verdict != Verdict::Accepted {
-                return verdict;
-            }
-        }
-        for (slot, wants) in route {
-            let live = self
-                .session
-                .as_ref()
-                .is_some_and(|s| s.reader().get(slot).is_some());
-            if !live {
-                continue;
-            }
-            let payload = if wants { record.clone() } else { None };
-            let verdict = self.deliver_action(slot, bubble, payload, writes);
-            if verdict != Verdict::Accepted {
-                return verdict;
-            }
-        }
-        Verdict::Accepted
+        let first = session.handler(id, direct).map(|_| (id, direct, None));
+        Ok(first
+            .into_iter()
+            .chain(route.into_iter().map(move |(slot, wants)| {
+                let payload = if wants { record.clone() } else { None };
+                (slot, bubble, payload)
+            })))
     }
 
     // A single shown event keeps password masking and worker completion tied to
@@ -960,5 +980,5 @@ fn field_event(_kind: exact_scene::NativeEvent) -> bool {
     false
 }
 
-#[cfg(all(test, exact_native))]
+#[cfg(all(test, any(exact_native, not(exact_core_product))))]
 mod focus_tests;

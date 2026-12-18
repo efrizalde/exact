@@ -248,9 +248,24 @@ where
             }
         }
         use exact_engine_api::FieldAction::*;
-        if matches!(action, Control(_) | Choose(_) | Files(_) | Dialog(_)) {
+        if matches!(
+            action,
+            Control(_) | Choose(_) | Files(_) | Dialog(_) | Hover(_)
+        ) {
             #[cfg(feature = "form-controls")]
             return match action {
+                Hover(entered) => {
+                    let kind = exact_plan::EventKind::Hover;
+                    if session.handler(id, kind).is_none()
+                        || session
+                            .core()
+                            .computed_style(id)
+                            .is_none_or(|style| style.interactive() == Some(false))
+                    {
+                        return Verdict::Dropped;
+                    }
+                    self.deliver_action(id, kind, Some(Value::Bool(*entered)), writes)
+                }
                 Dialog(input) => self.dispatch_dialog(id, input, writes),
                 _ => self.dispatch_shown_control(node, id, action, writes),
             };
@@ -262,6 +277,9 @@ where
             Some((Kind::Field, _))
         ) {
             return Verdict::Dropped;
+        }
+        if matches!(action, Focus | Blur) {
+            return self.dispatch_focus(id, matches!(action, Focus), writes, Verdict::Dropped);
         }
         let kind = super::field_kind(action);
         if session.handler(id, kind).is_none() {

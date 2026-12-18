@@ -11,6 +11,7 @@ scene_headers!(TYPOGRAPHY_C_HEADER, TYPOGRAPHY_SWIFT, "-images-typography");
 scene_headers!(C_HEADER, SWIFT, "-images");
 pub const ACCESSIBILITY_SWIFT: &str =
     include_str!(concat!(env!("OUT_DIR"), "/SceneAccessibility-images.swift"));
+#[cfg(any(exact_scene_admission, test))]
 use std::collections::BTreeMap;
 #[cfg(test)]
 #[path = "apply_work_tests.rs"]
@@ -26,6 +27,9 @@ pub mod row_pairs;
 #[cfg(test)]
 #[path = "row_pairs_tests.rs"]
 mod row_pairs_tests;
+#[cfg(any(test, exact_chunked_rows))]
+#[path = "rows.rs"]
+mod rows;
 #[path = "sides.rs"]
 mod sides;
 #[path = "snapshot.rs"]

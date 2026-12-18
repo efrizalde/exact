@@ -117,8 +117,7 @@ fn app_arrival_law(seed: Option<Seed>) -> Result<(), String> {
             walk::walk(&make, &mut World::new(Some(Box::new(answer))), &["/".into()], &ctx, &opts)?;
         let claim = walked.results.claim(
             &walked.walked,
-            &dir.0,
-            exact_session::built_carrier(),
+            TestApp::new(&dir.0, &exact_session::built_carrier()),
             &ctx,
             true,
         );
