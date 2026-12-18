@@ -47,7 +47,7 @@ def drive(app):
         while context.pending():
             context.iteration(False)
 
-    def drag(start, end, trail=None, preview=None, cancel=False):
+    def drag(start, end, trail=None, preview=None, cancel=False, revoke=False):
         x, y = start
         u, v = end
         send("mousemove", x, y, "mousedown", 1)
@@ -68,7 +68,10 @@ def drive(app):
             for step in range(1, 11):
                 send("mousemove", x + (u - x) * step // 10, y + (v - y) * step // 10)
                 pump()
-            if preview is not None:
+            if revoke:
+                # The receiver closes its own preview under a stationary pointer.
+                get("Trace " + preview + "PCcp")
+            elif preview is not None:
                 get("Trace " + preview + "PC")
                 get("Items 0")
             if cancel:
@@ -131,4 +134,10 @@ def drive(app):
         get("item-41")
     finally:
         peer.destroy()
+    click(get("Clear"))
+    get("Empty")
+    click(get("Revoke on entry"))
+    drag(origin, target, "SDESESDESESESDE", "PCDpPCDpPCcpPCDp", revoke=True)
+    get("Events SDESESDESESESDESE")
+    get("Empty")
     close(app, display.Display(), main)

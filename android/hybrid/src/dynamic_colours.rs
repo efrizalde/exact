@@ -7,7 +7,7 @@ use crate::delta::rgba_to_argb;
 use crate::Session;
 #[cfg(exact_native)]
 use exact_scene::Material;
-use exact_scene::{ColourRole, ColourRoles, Paint, Revision, Snapshot, Table};
+use exact_scene::{flag, ColourRole, ColourRoles, Kind, Paint, Revision, Snapshot, Table};
 #[cfg(all(exact_native, exact_scene_admission))]
 use exact_scene::{ColourScope, ScopeAccent};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -583,9 +583,9 @@ fn resolve_effective_accent_surface_argb(
             }
         }
         if (bg_argb >> 24) == 0
-            && snap
-                .item(id)
-                .is_some_and(|i| i.node.kind == exact_scene::Kind::Field as u32)
+            && snap.item(id).is_some_and(|i| {
+                i.node.kind == Kind::Field as u32 && i.node.flags & flag::FIELDBARE == 0
+            })
         {
             bg_argb = palette
                 .map(|pal| pal.role(MaterialRole::SurfaceContainerHighest, id_dark))

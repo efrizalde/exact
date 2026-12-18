@@ -48,6 +48,12 @@ pub(in super::super) const SLOTS: &[(&str, &str)] = &[("count", "board.passenger
 #[test]
 fn seeded_live_gtk_only_admits_declared_state_and_owned_commands() {
     package(SOURCE, SLOTS).unwrap();
+    package(
+        &SOURCE.replace("deliveryCheck()", r#"setScheme("light")"#),
+        SLOTS,
+    )
+    .unwrap();
+    assert!(package(&SOURCE.replace("deliveryCheck()", "setScheme()"), SLOTS).is_err());
     assert!(package(SOURCE, &[]).is_err());
     assert!(package(SOURCE, &[("count", "")]).is_err());
     assert!(package(

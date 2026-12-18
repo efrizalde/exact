@@ -497,9 +497,12 @@ impl Packages {
         let mut args = Vec::new();
         let mut search = Vec::new();
         if let Some(root) = &self.legacy_root {
+            graph.select(root)?;
             graph.frameworks(root, ctx.sdk_name)?;
         }
         if self.providers.is_empty() {
+            search.extend(graph.build(ctx, &self.lock, &mut args)?);
+            args.extend_from_slice(&search);
             graph.link(ctx.resources, ctx.triple, &mut args)?;
             return Ok((args, search));
         }
@@ -675,10 +678,49 @@ impl Packages {
         Ok(args)
     }
 }
+
+#[cfg(test)]
+const READING_TYPES: &str = "type Reading = { value: number? }
+type Report = {
+  id: string,
+  label: string?,
+  flag: bool?,
+  reading: Reading?,
+  samples: number[]?,
+  values: option<number>[],
+}
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn ios_encodes_every_field_of_records_with_options() {
+        let app = tempfile::tempdir().unwrap();
+        let root = app.path();
+        let dir = root.join("modules/meter");
+        fs::create_dir_all(dir.join("ios")).unwrap();
+        fs::write(dir.join("ios/Provider.swift"), "").unwrap();
+        fs::write(root.join("app.json"), r#"{"packages":["local/meter"]}"#).unwrap();
+        fs::write(
+            dir.join("module.contract"),
+            format!("{READING_TYPES}module:\n  async report() -> Report\n"),
+        )
+        .unwrap();
+        let schema = local::load(root, "local/meter", Target::Ios).unwrap();
+        let mut bindings = String::new();
+        super::super::calls::adapter(&schema, "LocalMeter", "Meter", &mut bindings);
+        for key in [
+            "value", "id", "label", "flag", "reading", "samples", "values",
+        ] {
+            assert!(
+                bindings.contains(&format!("encode(self.{key}, forKey: .{key})")),
+                "{bindings}"
+            );
+        }
+    }
 
     #[test]
     fn selects_a_live_provider_and_emits_an_ordered_subscription() {
@@ -899,7 +941,25 @@ let package = Package(name:"TwoReader", products:[.library(name:"TwoReader",targ
             format!("public func readLabel() -> String {{ \"{title}\" }}"),
         )
         .unwrap();
-        fs::write(dir.join("module.contract"),"module:\n  requires media.camera\n  requires auth.redirect\n  async read(label: string) -> string\n  async echo(value: bytes) -> bytes\n  stream progress: string latest-value\n  view tap-view:\n    prop label: string\n    event changed(value: string)\n    command focus() once\n").unwrap();
+        fs::write(
+            dir.join("module.contract"),
+            format!(
+                "{READING_TYPES}module:
+  requires media.camera
+  requires auth.redirect
+  async read(label: string) -> string
+  async echo(value: bytes) -> bytes
+  async reading(value: number?) -> Reading
+  async report(input: Report) -> Report
+  stream progress: string latest-value
+  view tap-view:
+    prop label: string
+    event changed(value: string)
+    command focus() once
+"
+            ),
+        )
+        .unwrap();
         fs::write(
             dir.join("macos/Provider.swift"),
             r#"import AppKit
@@ -925,6 +985,12 @@ final class NAMEModule: ExactModule {
         continuation.yield("last")
         continuation.finish()
       }
+    }
+    func reading(context: CallContext, args: LocalNAME_ReadingArgs) async throws -> Reading {
+      Reading(value: args.value)
+    }
+    func report(context: CallContext, args: LocalNAME_ReportArgs) async throws -> Report {
+      args.input
     }
     func echo(context: CallContext, args: LocalNAME_EchoArgs) async throws -> [UInt8] { args.value }
     func read(context: CallContext, args: LocalNAME_ReadArgs) async throws -> String {
@@ -992,6 +1058,24 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     let module = manager.module(LocalOneProvider())!
     let bytes = try await LocalOneInvoke(module, "read", context, Data(#"{"label":"!"}"#.utf8))
     precondition(String(decoding: bytes, as: UTF8.self) == #""One!""#)
+    func checkRecord(_ reply: Data, _ expected: Data) throws {
+      let actual = try JSONSerialization.jsonObject(with: reply) as! NSDictionary
+      let record = try JSONSerialization.jsonObject(with: expected) as! NSDictionary
+      precondition(actual == record)
+    }
+    for reading in [#"{"value":42}"#, #"{"value":null}"#] {
+      let input = Data(reading.utf8)
+      let reply = try await LocalOneInvoke(module, "reading", context, input)
+      try checkRecord(reply, input)
+    }
+    for report in [
+      #"{"id":"a","label":null,"flag":null,"reading":null,"samples":null,"values":[1,null]}"#,
+      #"{"id":"b","label":"","flag":false,"reading":{"value":null},"samples":[0],"values":[]}"#
+    ] {
+      let input = Data(#"{"input":\#(report)}"#.utf8)
+      let reply = try await LocalOneInvoke(module, "report", context, input)
+      try checkRecord(reply, Data(report.utf8))
+    }
     let echo = try await LocalOneInvoke(module, "echo", context, Data(#"{"value":"YWJj"}"#.utf8))
     precondition(String(decoding: echo, as: UTF8.self) == #""YWJj""#)
     do {

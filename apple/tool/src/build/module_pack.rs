@@ -239,32 +239,40 @@ fn compile_icon(
         "info":{"author":"xcode","version":1}
     });
     fs::write(icons.join("Contents.json"), metadata.to_string()).map_err(|e| e.to_string())?;
-    let mut args = strings(&[
-        "actool",
+    let mut args = icon_args(sdk, &plist.minimum_os, &plist.device_family);
+    args.extend(strings(&[
         &catalog.display().to_string(),
         "--compile",
         &bundle.display().to_string(),
-        "--platform",
-        sdk,
-        "--minimum-deployment-target",
-        &plist.minimum_os,
-        "--app-icon",
-        "AppIcon",
         "--output-partial-info-plist",
         &work.join("icons.plist").display().to_string(),
-    ]);
-    for family in &plist.device_family {
-        args.extend(strings(&[
-            "--target-device",
-            if *family == 2 { "ipad" } else { "iphone" },
-        ]));
-    }
+    ]));
     run_in(app, "xcrun", &args)?;
     if !bundle.join("Assets.car").is_file() {
         return Err("asset compiler did not produce an app icon catalogue".into());
     }
     plist.asset_icon = Some("AppIcon".into());
     Ok(())
+}
+
+fn icon_args(sdk: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
+    let mut args = strings(&[
+        "actool",
+        "--compress-pngs",
+        "--platform",
+        sdk,
+        "--minimum-deployment-target",
+        minimum_os,
+        "--app-icon",
+        "AppIcon",
+    ]);
+    for family in families {
+        args.extend(strings(&[
+            "--target-device",
+            if *family == 2 { "ipad" } else { "iphone" },
+        ]));
+    }
+    args
 }
 
 /// Keep the .app and the AppDrop payload from the same staged publication.
@@ -297,6 +305,17 @@ pub fn archive(bundle: &Path, output: &Path) -> std::result::Result<(), StampErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compress_standalone_icons_for_both_device_families() {
+        let args = icon_args("iphoneos", "17.0", &[1, 2]);
+        assert!(args.iter().any(|arg| arg == "--compress-pngs"));
+        for device in ["iphone", "ipad"] {
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["--target-device", device]));
+        }
+    }
 
     #[test]
     fn the_installed_kit_binds_sdk_target_revision_and_each_input() {

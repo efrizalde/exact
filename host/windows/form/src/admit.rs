@@ -303,6 +303,7 @@ fn field_slot(
     let mut value = None;
     let mut read_only = None;
     let mut multiline = false;
+    let mut markdown = false;
     for id in node.bindings.iter() {
         let b = plan.binding(id);
         let code = plan.code(b.expr);
@@ -331,6 +332,13 @@ fn field_slot(
             }
             Some(Placeholder) if field => {
                 direct(code, Opcode::Str).ok_or("use a constant placeholder")?;
+            }
+            Some(Markup) if cfg!(feature = "markdown") && field && !markdown => {
+                let id = direct(code, Opcode::Str).ok_or("use a constant markup mode")?;
+                if plan.str(exact_plan::StrId(id)) != "markdown" {
+                    return Err("use markdown for source highlighting".into());
+                }
+                markdown = true;
             }
             Some(Spellcheck) if field => {
                 if !constant_spellcheck(plan, code) {
@@ -368,6 +376,9 @@ fn field_slot(
     }
     let value = value.ok_or("give each field a value")?;
     let read_only = read_only.unwrap_or(false);
+    if markdown && (!multiline || read_only) {
+        return Err("use markdown on an editable textarea".into());
+    }
     if read_only {
         if !node.handlers.is_empty() {
             return Err("omit input and submit actions on a read-only field".into());

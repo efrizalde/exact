@@ -12,6 +12,8 @@ mod support;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "table/updates.rs"]
 mod updates;
+#[path = "table/vectors.rs"]
+mod vectors;
 
 use exact_cli::table::{BUDGET, OPERATIONS};
 use exact_op::{Envelope, Verdict};
@@ -920,32 +922,43 @@ fn native_computed_style_refusals_skip_admitted_bindings() {
 fn ios_check_locates_paint_without_a_product_reader() {
     let source = r##"component App:
   state ink = "#146428"
+  state scheme = "light"
   action change(next: string):
     ink = next
+    scheme = next
   view:
-    main accent-color=ink:
+    main accent-color=ink color-scheme=scheme:
       input type="text" aria-label="Filter" value=ink input=change
       text "Status"
 "##;
     let check = |text: &str| run("exact check ios", &[("app.contract", text.as_bytes())]).0;
-    for value in ["ink", r##"(ink == "" ? "#146428" : ink)"##] {
-        let text = source.replace("accent-color=ink", &format!("accent-color={value}"));
-        let out = check(&text);
+    let repair = r#"color-scheme=(scheme == "dark" ? "dark" : "light")"#;
+    for (accent, scheme) in [
+        ("ink", "scheme"),
+        (
+            r##"(ink == "" ? "#146428" : ink)"##,
+            r#"(scheme == "" ? "light" : scheme)"#,
+        ),
+    ] {
+        let text = source.replace("accent-color=ink", &format!("accent-color={accent}"));
+        let open = text.replace("color-scheme=scheme", &format!("color-scheme={scheme}"));
+        let out = check(&open);
         let finding = out
             .findings
             .iter()
             .find(|f| f.actual.as_deref() == Some("style-binding.computed"))
-            .expect("identify the accent binding the product cannot read");
+            .expect("identify the open scheme");
         let range = finding.range.as_ref().unwrap();
-        assert_eq!(&text[range.start..range.end], "accent-color");
-        assert!(finding
-            .expected
-            .as_deref()
-            .unwrap()
-            .contains("accent-color=(selected ?"));
+        assert_eq!(&open[range.start..range.end], "color-scheme");
+        assert!(finding.related.is_empty());
+        assert!(finding.expected.as_deref().unwrap().contains(repair));
+        assert_eq!(
+            check(&text.replace("color-scheme=scheme", repair)).exit_code,
+            0
+        );
     }
     let finite = source.replace(
-        "accent-color=ink",
+        "accent-color=ink color-scheme=scheme",
         r##"accent-color=(ink == "" ? "#146428" : "#ac3085")"##,
     );
     assert_eq!(check(&finite).exit_code, 0);

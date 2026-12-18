@@ -216,7 +216,6 @@ where
         }
         let (did_reset, opened_windows) =
             Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        let surface_messages = Self::collect_surface_messages(session);
         self.view.status.changed(false);
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
@@ -227,7 +226,6 @@ where
         ))]
         self.attach_write_sources(&mut writes[start_write..], &write_pcs);
         self.apply_window_commit(did_route_change, did_reset, opened_windows);
-        self.window.surface_messages.extend(surface_messages);
         Verdict::Accepted
     }
 

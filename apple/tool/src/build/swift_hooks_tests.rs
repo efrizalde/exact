@@ -156,7 +156,7 @@ fn ibex_carrier_hooks_are_empty_stubs_until_opted_in() {
     assert!(super::GESTURE_BRIDGE_C_HEADER.contains(
         "bool exact_gesture_reorder_sync_snapshot(void *, const void *, ExactReorderVisit, double, void *, ExactReorderListQuery, ExactReorderHandleEmit);"
     ));
-    let (image_header, image_swift) = crate::build::images::image_api().unwrap();
+    let (image_header, image_swift) = crate::build::images::image_api(false).unwrap();
     assert!(image_header.contains(
         "void exact_images_snapshot_visit_reorders(const void *, void *, ExactReorderRowEmit);"
     ));
@@ -381,7 +381,7 @@ fn fold_env_hooks_are_absent_by_default_and_emitted_when_selected_1245() {
     assert!(
         wired.contains("func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }")
     );
-    assert!(wired.contains("func foldSampleNeedsReport(_ view: SessionView) -> Bool"));
+    assert!(wired.contains("insets: insets, changed: changed)"));
     assert!(wired.contains("func sendViewportSample(_ view: SessionView"));
     assert!(wired.contains("func engineSplitColumnFrames(_ view: SessionView"));
     assert!(
@@ -439,26 +439,24 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
     .unwrap();
     assert!(crate::selection::fold_env(&split_plan));
 
-    let plain_viewport_pointer = contract::compile(
-        "type Viewport = {\n  pointer: string,\n}\ncomponent App:\n  resource vp = exactViewport() as shape Viewport\n  view:\n    text vp.pointer\n",
-    )
-    .unwrap();
-    assert!(!crate::selection::fold_env(&plain_viewport_pointer));
-    assert!(!crate::selection::viewport_preferences(
-        &plain_viewport_pointer
-    ));
-    for (name, ty) in [
-        ("prefersReducedMotion", "bool"),
-        ("prefersReducedTransparency", "bool"),
-        ("prefersContrast", "string"),
-        ("prefersColorScheme", "string"),
+    for (name, ty, selected) in [
+        ("pointer", "string", false),
+        ("prefersReducedMotion", "bool", true),
+        ("prefersReducedTransparency", "bool", true),
+        ("prefersContrast", "string", true),
+        ("prefersColorScheme", "string", true),
+        ("screenReader", "string", true),
     ] {
         let source = format!(
             "type V = {{ {name}: {ty} }}\ncomponent App:\n  resource v = exactViewport() as shape V\n  view:\n    text `${{v.{name}}}`\n"
         );
         let plan = contract::compile(&source).unwrap();
-        assert!(crate::selection::viewport_preferences(&plan), "{name}");
-        assert!(crate::selection::fold_env(&plan), "{name}");
+        assert_eq!(
+            crate::selection::viewport_preferences(&plan),
+            selected,
+            "{name}"
+        );
+        assert_eq!(crate::selection::fold_env(&plan), selected, "{name}");
     }
 }
 
@@ -1169,7 +1167,11 @@ fn scroll_indicator_settings_select_the_native_writer() {
 
 #[test]
 fn plain_scroll_selects_reports_only_with_a_listener() {
-    for attr in ["", " scroll=moved", " scrollend=settled"] {
+    for (attr, base) in [
+        ("", "UIScrollView"),
+        (" scroll=moved", "ReportingScroll"),
+        (" scrollend=settled", "CompletionScroll"),
+    ] {
         let plan = contract::compile(&format!(
             r#"component App
   state seen = 0
@@ -1191,10 +1193,8 @@ fn plain_scroll_selects_reports_only_with_a_listener() {
             ..Default::default()
         }
         .emit(&mut out);
-        assert_eq!(
-            out.contains("typealias PlatformScroll = CompletionScroll"),
-            attr.contains("scrollend")
-        );
+        let expected = format!("typealias PlatformScroll = {base}");
+        assert!(out.contains(&expected), "{attr}");
     }
 }
 

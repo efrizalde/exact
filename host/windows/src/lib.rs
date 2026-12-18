@@ -321,10 +321,10 @@ impl Display {
             .transpose()
             .map_err(|e| e.to_string())?;
         #[cfg(all(windows, feature = "directwrite"))]
-        let platform = labels
-            .as_ref()
-            .map(|labels| labels.platform())
-            .unwrap_or_else(|| Box::new(display::font::Measurer));
+        let platform: Box<dyn exact_scene::text::StyledPlatform> = match &labels {
+            Some(labels) => Box::new(labels.measure.clone()),
+            None => Box::new(display::font::Measurer),
+        };
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = Box::new(display::font::Measurer);
         let host = Host::boot_window_measured(
@@ -645,7 +645,7 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool>(
                     |id| effects.as_ref().map_or_else(Effect::default, |e| e.get(id)),
                 );
                 let pending = std::mem::take(&mut labels.pending);
-                labels.check()?;
+                labels.measure.check()?;
                 (
                     painted,
                     TextLayer {

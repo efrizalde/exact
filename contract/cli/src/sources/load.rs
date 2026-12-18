@@ -237,3 +237,16 @@ fn public_declaration(
     };
     message.replace(dir.to_string_lossy().as_ref(), &public)
 }
+
+#[test]
+fn entry_loading_keeps_the_manifest_and_its_source_together() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+    let root = root.canonicalize().unwrap();
+    let path = root.join("app.contract");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let (_, sources) = super::load(&path, &source, &root).unwrap();
+    let (expected, bytes) = crate::Manifest::read_with_source(&root).unwrap();
+    assert!(!bytes.is_empty());
+    assert_eq!(sources.manifest.unwrap().json, expected.json);
+    assert_eq!(sources.manifest_bytes, bytes);
+}

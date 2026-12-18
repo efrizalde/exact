@@ -53,14 +53,11 @@ struct MeasurementFont: Hashable {
         weight = .regular
       }
     #endif
-    let custom =
-      family >= 8
-      ? resolveCustomMeasureFontHook(
+    if family >= 8,
+      let custom = resolveCustomMeasureFontHook(
         StyledTextMeasurer.shared, family, points, self.weight, slant)
-      : nil
-    if let custom {
-      let resolved = resolveMeasurementFont(custom, 0, numeric, points)
-      return applyMeasurementTypography(resolved, self, points)
+    {
+      return applyMeasurementTypography(typographyFont(custom, 0, numeric), self, points)
     }
     let base: UIFont
     switch family {
@@ -72,8 +69,7 @@ struct MeasurementFont: Hashable {
         .map { UIFont(descriptor: $0, size: points) } ?? sys
     default: base = UIFont.systemFont(ofSize: points, weight: weight)
     }
-    return applyMeasurementTypography(
-      resolveMeasurementFont(base, slant, numeric, points), self, points)
+    return applyMeasurementTypography(typographyFont(base, slant, numeric), self, points)
   }
 }
 
@@ -152,8 +148,7 @@ private func applyMeasurementTypography(
 }
 
 private func parseFontTagEntries(_ css: String) -> [(String, String)] {
-  guard !css.isEmpty else { return [] }
-  return css.split(separator: ",").compactMap { raw in
+  css.split(separator: ",").compactMap { raw in
     let part = raw.trimmingCharacters(in: .whitespaces)
     guard let q = part.first, q == "\"" || q == "'",
       let end = part.dropFirst().firstIndex(of: q)
@@ -199,6 +194,20 @@ func fittingWidth(_ offer: Float, _ content: NSAttributedString, _ wrap: UInt32)
       measure(CFRange(location: range.location, length: range.length))
       offset = NSMaxRange(range)
     }
+  } else if (0..<text.length).allSatisfy({ offset in
+    let unit = text.character(at: offset)
+    return unit == 32 || (48...57).contains(unit) || (97...122).contains(unit | 32)
+      || (unit == 46 && offset + 1 == text.length && offset > 0
+        && text.character(at: offset - 1) != 32)
+  }) {
+    // ASCII words with an optional final period break after complete runs of spaces.
+    var start = 0
+    for end in 1..<text.length
+    where text.character(at: end - 1) == 32 && text.character(at: end) != 32 {
+      measure(CFRange(location: start, length: end - start))
+      start = end
+    }
+    measure(CFRange(location: start, length: text.length - start))
   } else {
     guard
       let tokens = CFStringTokenizerCreate(

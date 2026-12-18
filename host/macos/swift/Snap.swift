@@ -10,9 +10,9 @@ func snapshotSnapPortRow(_ snapshot: Snapshot, _ id: UInt32) -> ExactSceneSnapPo
   else { return proposed }
   let clip = scroll.contentView
   let inset = clip.contentInsets
-  let credit = scroll.scrollerInsets
-  // AppKit reports positions relative to the resting clip origin. Only the
-  // part paid by document padding is still missing from the leading edge.
+  let credit = scroll.documentCredit
+  // AppKit measures positions from the resting clip origin. Include the
+  // clearance paid by padding or removed by negative content margins.
   let visible = CGRect(
     x: credit.left, y: credit.top,
     width: max(0, clip.bounds.width - inset.left - inset.right - credit.left - credit.right),

@@ -248,6 +248,23 @@ impl Command {
     }
 }
 
+/// A Metal-only app can use the same entry as a development window.
+/// An explicit bundle takes precedence over the app's own resource.
+#[cfg(all(target_os = "macos", not(feature = "wgpu")))]
+pub fn run<G: Game<Args: Send>>(mut options: Options<G>) -> ExitCode {
+    if options.start.bundle().is_none() {
+        let bundle = std::env::current_exe()
+            .and_then(|exe| std::fs::read(exe.with_file_name("../Resources/game.shaders")));
+        match bundle {
+            Ok(bytes) => options.start = options.start.shaders(bytes),
+            Err(e) => return ended(Err(format!(
+                "cannot load Metal shaders ({e}); fix: supply Start::shaders or package Contents/Resources/game.shaders"
+            ))),
+        }
+    }
+    metal::run(options)
+}
+
 /// Runs a game in a window, offscreen, or held. On macOS and Linux a game
 /// that gives its shader bundle draws on the native device if it admits the
 /// game and accepts its target (LLP 1187 D1). Otherwise the game runs on wgpu.
@@ -375,6 +392,18 @@ fn offscreen_by<G: Game<Args: Send>>(
     report(note.ok_or("the world ended without a note")?, started)
 }
 
+fn drawable_sizes(times: &[Timed]) -> String {
+    use std::fmt::Write;
+    let mut sizes = String::new();
+    let mut frame = 1;
+    for run in times.chunk_by(|a, b| a.pixels == b.pixels) {
+        let [width, height] = run[0].pixels;
+        writeln!(sizes, "drawable {width}x{height} pixels from frame {frame}").unwrap();
+        frame += run.len();
+    }
+    sizes
+}
+
 /// Prints what a live run measured. A world that stopped has said why already.
 pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
     let Note::Closed(summary) = note else {
@@ -389,6 +418,7 @@ pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
         "{}\nframes {}, the first {first:.1} ms after start; turns {}, idle {}, at rest {}; display period {:.3} ms",
         s.display, s.frames, s.turns, s.idle, s.resting, s.period.as_secs_f64() * 1e3
     );
+    print!("{}", drawable_sizes(&s.times));
     let periods = |d: Duration| d.as_secs_f64() / summary.period.as_secs_f64();
     let names = [
         "turn start to present returned, periods",

@@ -72,6 +72,10 @@ impl Queries {
 
 impl Drop for Queries {
     fn drop(&mut self) {
+        #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+        if let Some(probe) = &self.0.probe {
+            probe.retire();
+        }
         self.0.requests.lock().unwrap().take();
         self.0.wake.notify_one();
     }
@@ -248,6 +252,7 @@ mod health {
         ready: Option<futures_channel::oneshot::Sender<()>>,
         drawn: bool,
         failed: bool,
+        retired: bool,
         close: Option<Close>,
     }
 
@@ -255,8 +260,17 @@ mod health {
     pub(crate) struct Probe(pub(super) Arc<Mutex<State>>);
 
     impl Probe {
+        pub(super) fn retire(&self) {
+            let mut state = self.0.lock().unwrap();
+            state.retired = true;
+            state.close.take();
+            state.ready.take();
+        }
         pub(crate) fn arm(&self, close: Close) {
             let mut state = self.0.lock().unwrap();
+            if state.retired {
+                return;
+            }
             state.close = Some(close);
             if state.failed {
                 Self::stop(&mut state)
@@ -276,7 +290,7 @@ mod health {
         }
         fn update(&self, record: impl FnOnce(&mut State)) {
             let mut state = self.0.lock().unwrap();
-            if state.failed {
+            if state.failed || state.retired {
                 return;
             }
             record(&mut state);
@@ -300,7 +314,7 @@ mod health {
         pub(crate) fn healthy(&self) -> bool {
             let mut state = self.0.lock().unwrap();
             state.close = None;
-            !state.failed && state.answered && state.drawn
+            !state.failed && !state.retired && state.answered && state.drawn
         }
     }
 }
@@ -313,6 +327,24 @@ mod tests {
     use crate::answer::{Mail, Mailbox};
     use exact_engine_carrier::Answered;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+    fn seeded_retired_query_worker_cannot_cancel_a_queued_reload() {
+        let probe = Probe::default();
+        let (close, mut rx) = futures_channel::mpsc::unbounded();
+        probe.arm(close.clone());
+        let (queries, thread) = Queries::observed("unused".into(), probe.clone()).unwrap();
+        let mut ready = probe.when_ready();
+        drop(queries);
+        thread.join().unwrap();
+        // The child can report EOF after the window has queued reload.
+        probe.fail();
+        probe.arm(close);
+        assert!(rx.try_recv().is_err());
+        assert!(ready.try_recv().is_err());
+        assert!(!probe.healthy());
+    }
 
     #[test]
     #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]

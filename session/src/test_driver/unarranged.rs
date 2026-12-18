@@ -1,4 +1,4 @@
-//! The failures a hostless test did not arrange, which `expect no failures` reads.
+//! Observed send refusals and unexpected failures have independent readers.
 use super::call;
 use crate::api::{Answer, Commit, Op, Range, TestFailure};
 use crate::client::Client;
@@ -8,14 +8,17 @@ use exact_engine_api::Reply;
 #[derive(Default)]
 pub(super) struct Unarranged {
     checkpoint: Option<String>,
+    last_refusal: Option<u64>,
     first_hit: usize,
     arrived: Vec<String>,
+    pub(super) refused: std::collections::BTreeSet<String>,
 }
 
 impl Unarranged {
     /// Turn and ticket numbers start over. Unreported failures belong to the whole test.
     pub(super) fn reload(&mut self, first_hit: usize) {
         self.checkpoint = None;
+        self.last_refusal = None;
         self.first_hit = first_hit;
     }
 
@@ -30,6 +33,10 @@ impl Unarranged {
                 self.arrived
                     .push(format!("{kind} {target} failed: {message}"));
             }
+            // A supplied error is expected, but still proves the send failed.
+            if failure.send {
+                self.refused.insert(failure.target);
+            }
         }
 
         let since = Range::Since(self.checkpoint.clone());
@@ -42,7 +49,9 @@ impl Unarranged {
                 turn.commit,
                 Commit::Refused { .. } | Commit::ReplyRefused { .. }
             );
-            if refusal {
+            // Refused inputs can share a checkpoint, so the range can repeat a turn.
+            if refusal && self.last_refusal.is_none_or(|seen| turn.turn > seen) {
+                self.last_refusal = Some(turn.turn);
                 let (index, input, commit) = (turn.turn, &turn.input, &turn.commit);
                 self.arrived
                     .push(format!("turn {index} (`{input}`): {commit}"));

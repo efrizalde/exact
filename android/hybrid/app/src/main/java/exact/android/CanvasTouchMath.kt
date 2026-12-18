@@ -323,13 +323,10 @@ internal fun drawBoxBorders(
     }
 }
 
-internal fun shouldWakeCanvasForScroll(
-    y: Float,
-    quietLo: Float,
-    quietHi: Float,
-    force: Boolean,
-): Boolean {
-    if (quietLo == Float.NEGATIVE_INFINITY && quietHi == Float.POSITIVE_INFINITY) return false
-    if (force) return true
-    return y < quietLo || y > quietHi
+// Core chooses the observed axis. A clipped child can overflow in both directions.
+internal fun SceneNode.moveScroll(x: Float, y: Float): Boolean {
+    val before = reportOffset
+    scrollX = x
+    scrollY = y
+    return reportOffset != before
 }

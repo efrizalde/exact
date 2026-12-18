@@ -1397,18 +1397,21 @@ fn llp_1258_000_macos_world_lifecycle_and_snapshot_links_hold() {
     assert!(world_swift.contains("screensDidWakeNotification"));
     assert!(world_swift.contains("window.occlusionState.contains(.visible)"));
 
-    // D3: Dev builds emit snapshot bridge + header; release builds emit zero snapshot symbols (`P9`).
-    let hello = contract::compile("component App:\n  view:\n    text \"hi\"\n").unwrap();
+    let app = contract::compile("component App:\n  view:\n    column:\n      canvas surface=one()\n      canvas surface=two() aria-label=\"one\"\n").unwrap();
     let cfg = MacosAppConfig::defaults_for("world");
-    let mut sel_dev = select_for_plan(&hello, &cfg, false);
+    let mut sel_dev = select_for_plan(&app, &cfg, false);
     sel_dev.worlds = true;
     let (h_dev, s_dev) = emit_links(&sel_dev);
     assert!(h_dev.contains("#include \"exact_world_snapshot.h\""));
+    assert!(s_dev.contains("worldSurface(snapshot.row(id, .site))"));
+    assert!(s_dev.contains(r#"case 1: return "one""#));
+    assert!(s_dev.contains(r#"case 2: return "two""#));
+    assert!(world_swift.contains("guard !surfaceName.isEmpty"));
     assert!(s_dev.contains("exact_world_enable_snapshot("));
     assert!(s_dev.contains("exact_world_take_snapshot("));
     assert!(s_dev.contains("func macWorldSnapshotSupported() -> Bool { true }"));
 
-    let mut sel_rel = select_for_plan(&hello, &cfg, true);
+    let mut sel_rel = select_for_plan(&app, &cfg, true);
     sel_rel.worlds = true;
     let (h_rel, s_rel) = emit_links(&sel_rel);
     assert!(!h_rel.contains("exact_world_snapshot.h"));

@@ -177,3 +177,16 @@ fn parameter_names_and_unbounded_text_round_trip() {
         assert_eq!(Routes::new(&rows).unwrap_err().reason, Reason::Table);
     }
 }
+
+#[test]
+fn internal_link_literals_round_trip() {
+    let mut link = root();
+    link.name = "incomingOrderLink";
+    link.pattern = "/_order-link";
+    let rows = [root(), link];
+    let table = Routes::new(&rows).unwrap();
+    assert_eq!(
+        table.url(&table.open("/_order-link").unwrap()).unwrap(),
+        "/_order-link"
+    );
+}

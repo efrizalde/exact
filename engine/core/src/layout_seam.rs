@@ -101,7 +101,7 @@ pub struct FontSize {
     pub weight: u16,
     pub direction: Direction,
     pub alignment: u8,
-    /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow, bit 5: single-line editor.
+    /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow, bit 5: single-line editor, bit 6: Markdown.
     flags: u8,
     /// A named style's leading times the size; `None` is normal.
     leading_bits: u32,
@@ -116,6 +116,10 @@ impl FontSize {
     }
     pub fn field(self) -> bool {
         self.flags & 1 != 0
+    }
+    pub fn with_markdown(mut self, enabled: bool) -> Self {
+        self.flags = (self.flags & !64) | (u8::from(enabled) << 6);
+        self
     }
     pub fn white_space(self) -> u8 {
         (self.flags >> 1) & 0x7
@@ -335,6 +339,10 @@ pub struct Extended {
     /// room for a frozen root size without growing the stored extension.
     scroll_flags: u8,
 }
+// The reporting axis can change at identical bounds. Keep it for change
+// detection beside snap state, outside the layout wire format.
+const HORIZONTAL_SCROLL: u8 = 1 << 7;
+
 impl Extended {
     /// Extra fields kept beside the wire row for change detection and native projection.
     pub(crate) fn has_extra(&self) -> bool {
@@ -346,13 +354,13 @@ impl Extended {
         if self.field_insets != [0; 4] {
             return true;
         }
-        self.snap != 0
+        self.snap != 0 || self.horizontal_scroll()
     }
     /// The nonempty sections, in wire order: border, scroll bounds, typography,
     /// pointer events and root paint. Indicator width occupies bits 4–5 with no payload.
     pub(crate) fn bits(&self) -> u8 {
         u8::from(self.border.painted())
-            | self.scroll_flags
+            | (self.scroll_flags & !HORIZONTAL_SCROLL)
             | u8::from(self.typography != Default::default()) << 2
             | u8::from(self.interactive.is_some()) << 3
             | u8::from(self.paint_body != 0) << 6

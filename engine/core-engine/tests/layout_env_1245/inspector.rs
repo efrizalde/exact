@@ -718,3 +718,46 @@ component App
         }
     }
 }
+
+#[test]
+fn compact_host_keeps_the_full_detail_without_overriding_authored_breakpoints() {
+    let landscape = sample_at(667., 375.);
+    let mut compact = landscape;
+    compact.preferences |= 1 << 30;
+    let mut divided = duo_poses().0;
+    divided.preferences |= 1 << 30;
+    for (source, expected) in [
+        (SOURCE.to_string(), 667.),
+        (
+            SOURCE
+                .replace(r#" navigationSplit="split""#, "")
+                .replace(r#"home "/":"#, r#"home "/" split minWidth=600:"#),
+            347.,
+        ),
+    ] {
+        let plan = compile(&source);
+        let mut engine = CoreEngine::new(&plan, 1, host(landscape.viewport())).unwrap();
+        engine.open("/detail").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let id = node_id(&mut engine, "detail");
+        for (sample, width) in [
+            (landscape, 347.),
+            (compact, expected),
+            (landscape, 347.),
+            (sample_at(375., 667.), 375.),
+            (compact, expected),
+            (divided, 455.),
+            (compact, expected),
+        ] {
+            assert!(matches!(
+                engine.resize_with_sample(sample),
+                Verdict::Accepted | Verdict::Idle
+            ));
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(node_id(&mut engine, "detail"), id);
+            assert_eq!(node_frame(&mut engine, &scene, "detail").2, width);
+            assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+        }
+    }
+}

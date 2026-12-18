@@ -18,6 +18,7 @@ enum Answer {
     Png(Box<dyn FnOnce(Option<exact_linux_api::Raster>) + Send>),
 }
 
+#[derive(Clone)]
 pub struct Reads(mpsc::SyncSender<Read>);
 
 impl Reads {

@@ -1,0 +1,26 @@
+routes nav:
+  home "/"
+component App:
+  state ready = false
+  state query = ""
+  action edit(value: string):
+    query = value
+  action enter:
+    ready = true
+  view:
+    main navigationBack="" width="100%" height="100%" navigationKey=`${top(nav).id}` viewport-fit="cover":
+      for e in stack(nav) key=e.id:
+        if !ready:
+          column navigationKey=`${e.id}` navigationBar="auto" navigationScroll="sign" position="absolute" inset=0 background-color="#ffffff":
+            header:
+              h2 "Welcome"
+            scroll id="sign" flex=1 width="100%":
+              button press=enter height=64 width="100%":
+                text "Continue"
+        else:
+          column navigationKey=`${e.id}` navigationScroll="places" navigationBar="auto" position="absolute" inset=0 background-color="#ffffff":
+            header:
+              h1 "Places"
+              input type="search" position="sticky" top=0 value=query input=edit aria-label="Search" placeholder="Search places"
+            scroll id="places" flex=1 min-height=0 width="100%":
+              text "First row" height=1200

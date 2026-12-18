@@ -105,11 +105,7 @@ pub(crate) fn mount_operands(
                 .map(|id| p.binding(id))
                 .filter(|b| b.kind == BindingKind::Style)
             {
-                let key = crate::binding_name(&b);
-                let Some(prop) = crate::support::lookup(&key)
-                    .or_else(|| crate::terminal_style(&key))
-                    .and_then(|r| r.style())
-                else {
+                let Some(prop) = crate::rule_of(&b, None).and_then(|r| r.style()) else {
                     continue;
                 };
                 if crate::literal_value(p, &b).is_none()
@@ -302,11 +298,7 @@ pub fn prepare_with<const SELECT: u32>(
             .map(|id| p.binding(id))
             .filter(|b| b.kind == BindingKind::Style)
         {
-            let key = crate::binding_name(&b);
-            let Some(prop) = crate::support::lookup(&key)
-                .or_else(|| crate::terminal_style(&key))
-                .and_then(|r| r.style())
-            else {
+            let Some(prop) = crate::rule_of(&b, None).and_then(|r| r.style()) else {
                 continue;
             };
             let declaration = translate::linked_declaration(p, &b, links);

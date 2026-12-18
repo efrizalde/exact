@@ -3,7 +3,7 @@
 mod bounds;
 mod caret;
 mod visible;
-use super::{prepare::Preparation, require, viewport::Layout, Motion, Reveal, Store, VIEW};
+use super::{prepare::Preparation, require, viewport::Layout, Decoration, Motion, Store, VIEW};
 use std::{
     cell::Cell,
     ops::Range,
@@ -22,14 +22,6 @@ use windows::Win32::{
 use windows_core::Result;
 use windows_numerics::Vector2;
 
-/// The range is relative to a hard paragraph, in UTF-16 units.
-#[derive(PartialEq)]
-pub struct Decoration {
-    pub range: Range<usize>,
-    pub rgba: u32,
-    pub italic: bool,
-}
-
 #[derive(PartialEq)]
 struct Composition {
     range: Range<usize>,
@@ -39,9 +31,8 @@ struct Composition {
 // Without a selection the field bitmap already holds the normal pixels.
 // Once highlighted, keep both sources so Shift can cross the anchor.
 enum Reuse {
-    Plain(ID2D1DCRenderTarget),
+    Plain,
     Layers {
-        target: ID2D1DCRenderTarget,
         normal: IDWriteBitmapRenderTarget,
         highlight: Highlight,
     },
@@ -70,6 +61,8 @@ unsafe fn copy(source: HDC, dest: HDC, rect: RECT) -> Result<()> {
 }
 
 struct Ink {
+    #[cfg(feature = "gpu-fields")]
+    hardware: Weak<Hardware>,
     reuse: Option<Reuse>,
     colored: bool,
     placeholder: bool,
@@ -98,19 +91,19 @@ fn color(value: u32) -> D2D1_COLOR_F {
 }
 
 #[cfg(feature = "gpu-fields")]
-#[derive(Default)]
-enum Device {
-    #[default]
-    Cold,
-    Ready(ID2D1DCRenderTarget, ID2D1SolidColorBrush),
-    Software,
+mod device;
+
+#[cfg(feature = "gpu-fields")]
+struct Hardware {
+    target: ID2D1DCRenderTarget,
+    brush: ID2D1SolidColorBrush,
 }
 
 /// One window thread can reuse the same drawing target across ordinary
 /// fields. Each field retains its own bitmap, caret and layout.
 #[cfg(feature = "gpu-fields")]
 #[derive(Default, Clone)]
-pub struct FieldDevice(Rc<std::cell::RefCell<Device>>);
+pub struct FieldDevice(Rc<std::cell::RefCell<device::Device<Hardware>>>);
 
 #[cfg(feature = "gpu-fields")]
 impl FieldDevice {
@@ -121,39 +114,28 @@ impl FieldDevice {
     }
 
     pub fn active(&self) -> bool {
-        self.0.try_borrow().is_ok_and(|state| match &*state {
-            Device::Ready(target, _) => unsafe {
-                target
-                    .IsSupported(&Line::properties(D2D1_RENDER_TARGET_TYPE_HARDWARE))
-                    .as_bool()
-            },
-            _ => false,
+        self.0.borrow().current().is_some_and(|hardware| unsafe {
+            hardware
+                .target
+                .IsSupported(&Line::properties(D2D1_RENDER_TARGET_TYPE_HARDWARE))
+                .as_bool()
         })
     }
 
-    fn paint(
-        &self,
-        draw: impl FnOnce(&ID2D1DCRenderTarget, &ID2D1SolidColorBrush) -> Result<bool>,
-    ) -> Option<bool> {
-        let mut state = self.0.try_borrow_mut().ok()?;
-        if matches!(*state, Device::Cold) {
-            let open = || -> Result<Device> {
-                let target = Line::target(D2D1_RENDER_TARGET_TYPE_HARDWARE)?;
-                let brush = unsafe { target.CreateSolidColorBrush(&color(0), None)? };
-                Ok(Device::Ready(target, brush))
-            };
-            *state = open().unwrap_or(Device::Software);
-        }
-        let Device::Ready(target, brush) = &*state else {
-            return None;
-        };
-        match draw(target, brush) {
-            Ok(colored) => Some(colored),
-            Err(_) => {
-                *state = Device::Software;
-                None
-            }
-        }
+    pub fn display_changed(&self) {
+        self.0.borrow_mut().display_changed();
+    }
+
+    pub fn session_changed(&self, connected: bool) {
+        self.0.borrow_mut().session_changed(connected);
+    }
+
+    fn acquire(&self) -> Weak<Hardware> {
+        self.0.borrow_mut().acquire(|| {
+            let target = Line::target(D2D1_RENDER_TARGET_TYPE_HARDWARE).ok()?;
+            let brush = unsafe { target.CreateSolidColorBrush(&color(0), None).ok()? };
+            Some(Hardware { target, brush })
+        })
     }
 }
 
@@ -344,21 +326,33 @@ impl Line {
             self.target.EndDraw(None, None)?;
             return Ok(false);
         }
-        let mut paint =
-            |target: &ID2D1DCRenderTarget, ink: &ID2D1SolidColorBrush| -> Result<bool> {
-                ink.SetColor(&color(foreground.0));
-                self.paint_text(target, ink, view, field, local, frame)
-            };
         #[cfg(feature = "gpu-fields")]
-        let hardware = self
-            .device
-            .as_ref()
-            .and_then(|device| device.paint(&mut paint));
+        let hardware = self.device.as_ref().and_then(|device| {
+            if frame.hardware.ptr_eq(&Weak::new()) {
+                return None;
+            }
+            let result = frame.hardware.upgrade().and_then(|h| {
+                self.paint_text(&h.target, &h.brush, view, field, local, frame)
+                    .ok()
+            });
+            if device
+                .0
+                .borrow_mut()
+                .finish(&frame.hardware, result.is_some())
+            {
+                return result;
+            }
+            // A failed draw may have overwritten only part of the bitmap.
+            frame.hardware = Weak::new();
+            frame.reuse = None;
+            local = field;
+            None
+        });
         #[cfg(not(feature = "gpu-fields"))]
         let hardware = None;
         let colored = match hardware {
             Some(colored) => colored,
-            None => paint(&self.target, &self.ink)?,
+            None => self.paint_text(&self.target, &self.ink, view, field, local, frame)?,
         };
         if let Some(mark) = &frame.marked {
             let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
@@ -397,7 +391,13 @@ impl Line {
                 height as u32,
             )
         };
-        let draw = |dc: HDC, brush: &ID2D1SolidColorBrush, paper, local| -> Result<bool> {
+        let draw = |dc: HDC, selected: Option<&Selection>, local| -> Result<bool> {
+            let (paper, tint) = match selected {
+                Some(s) => (s.background, Some(s.foreground)),
+                None => (self.paper(), self.contrast().map(|c| c.text.0)),
+            };
+            let tint = tint.map(color);
+            ink.SetColor(&tint.unwrap_or_else(|| color(0)));
             target.BindDC(dc, &local)?;
             target.BeginDraw();
             let mut visible_only = interactive;
@@ -413,7 +413,7 @@ impl Line {
                     if visible_only
                         && (local != field || row.height > height as f32 || row.x < -(width as f32))
                     {
-                        match visible::draw(target, brush, row, local) {
+                        match visible::draw(target, ink, row, local) {
                             Ok(color) => colored |= color,
                             Err(_) => {
                                 // A callback can fail after drawing. Clear
@@ -423,6 +423,13 @@ impl Line {
                             }
                         }
                     } else {
+                        // DirectWrite gives each span's brush precedence over the
+                        // default ink. Restore its authored color on a normal pass.
+                        for (span, brush) in row.effects() {
+                            if span.rgba as u8 != 0 {
+                                brush.SetColor(&tint.unwrap_or_else(|| span.color()));
+                            }
+                        }
                         // Only the run visitor can rule out color glyphs.
                         colored = true;
                         target.DrawTextLayout(
@@ -431,7 +438,7 @@ impl Line {
                                 Y: row.y - local.top as f32,
                             },
                             &row.layout,
-                            brush,
+                            ink,
                             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         );
                     }
@@ -448,12 +455,11 @@ impl Line {
         let mut normal = None;
         let mut overlay = None;
         let colored = match frame.reuse.take() {
-            Some(Reuse::Plain(owner)) if owner == *target => frame.colored,
+            Some(Reuse::Plain) => frame.colored,
             Some(Reuse::Layers {
-                target: owner,
                 normal: base,
                 highlight,
-            }) if owner == *target && copy(base.GetMemoryDC(), memory, field).is_ok() => {
+            }) if copy(base.GetMemoryDC(), memory, field).is_ok() => {
                 normal = Some(base);
                 if frame.selected.as_ref().is_none_or(|s| {
                     s.foreground == highlight.foreground && s.background == highlight.background
@@ -462,7 +468,7 @@ impl Line {
                 }
                 frame.colored
             }
-            _ => draw(memory, ink, self.paper(), local)?,
+            _ => draw(memory, None, local)?,
         };
         if let Some(selection) = &frame.selected {
             let mut boxes = view.boxes(selection.range.clone())?;
@@ -497,11 +503,10 @@ impl Line {
                 };
                 let source = layer.surface.GetMemoryDC();
                 if let Some(strip) = bounds::highlight(&mut layer.covered, requested, field) {
-                    let brush = target.CreateSolidColorBrush(&color(selection.foreground), None)?;
                     // Keep selected text grayscale without changing the next field.
                     let mode = target.GetTextAntialiasMode();
                     target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                    let result = draw(source, &brush, selection.background, strip);
+                    let result = draw(source, Some(selection), strip);
                     target.SetTextAntialiasMode(mode);
                     result?;
                 }
@@ -515,12 +520,8 @@ impl Line {
         }
         if cache {
             frame.reuse = match (normal, overlay) {
-                (Some(normal), Some(highlight)) => Some(Reuse::Layers {
-                    target: target.clone(),
-                    normal,
-                    highlight,
-                }),
-                _ if frame.selected.is_none() => Some(Reuse::Plain(target.clone())),
+                (Some(normal), Some(highlight)) => Some(Reuse::Layers { normal, highlight }),
+                _ if frame.selected.is_none() => Some(Reuse::Plain),
                 _ => None,
             };
         }
@@ -599,19 +600,23 @@ impl Line {
             }
             let cursor = caret_width(width)?;
             require(self.prepare.as_ref().is_none_or(|p| p.hwnd == store.hwnd))?;
-            let scroll = scroll.saturating_add(store.waiting.get().unwrap_or_default());
+            let mut turns = store.wheel.take();
             store.ready_rows.take();
             let view = match Layout::build(
                 self,
                 store,
                 (bounds, visible),
                 dpi,
-                scroll,
+                (&turns, scroll),
                 cursor,
                 navigation,
             ) {
                 Err(e) if e.code() == TS_E_NOLAYOUT => {
-                    store.waiting.set(Some(scroll));
+                    if scroll != 0 {
+                        turns.push(scroll);
+                    }
+                    store.wheel.set(turns);
+                    store.waiting.set(true);
                     store.clear_caret()?;
                     return Err(e);
                 }
@@ -639,6 +644,7 @@ impl Line {
                 store.ready_rows.replace(Some(view.clone()));
                 return Ok(view.shaped);
             }
+            let pin = view.pin(store.reveal.get(), scroll != 0 || !turns.is_empty())?;
             let focused = GetFocus() == store.hwnd;
             let caret = if focused && selection.is_empty() {
                 view.caret(store.active_end(&selection))?
@@ -650,11 +656,22 @@ impl Line {
                 background: GetSysColor(COLOR_HIGHLIGHT),
                 foreground: GetSysColor(COLOR_HIGHLIGHTTEXT),
             });
+            #[cfg(feature = "gpu-fields")]
+            let hardware = self
+                .device
+                .as_ref()
+                .filter(|_| placeholder.is_none())
+                .map(FieldDevice::acquire)
+                .unwrap_or_default();
             let previous = self
                 .rendered
                 .take()
                 .filter(|ink| ink.placeholder == placeholder.is_some() && ink.marked == marked);
+            #[cfg(feature = "gpu-fields")]
+            let previous = previous.filter(|ink| hardware.ptr_eq(&ink.hardware));
             let mut frame = Ink {
+                #[cfg(feature = "gpu-fields")]
+                hardware,
                 layout: Rc::downgrade(&view),
                 colored: false,
                 placeholder: placeholder.is_some(),
@@ -748,8 +765,8 @@ impl Line {
                 ReleaseDC(Some(store.hwnd), dc);
                 result
             })?;
-            store.reveal.set(Reveal::Pinned);
-            let resumed = store.waiting.take().is_some();
+            store.reveal.set(pin);
+            let resumed = store.waiting.take();
             store.moved.set(false);
             let previous = self.keep_layout(store, &view);
             if resumed || previous.is_none_or(|old| view.changed(&old)) {
@@ -810,7 +827,7 @@ impl Store {
     }
 
     pub fn preparing(&self) -> bool {
-        self.waiting.get().is_some()
+        self.waiting.get()
     }
 
     /// Position and size changes retire screen coordinates immediately.
@@ -826,7 +843,6 @@ impl Store {
         if let Some(history) = self.history.borrow_mut().as_mut() {
             history.saved = [None, None];
         }
-        self.waiting.take();
         self.ready_rows.take();
         self.layout.take();
     }

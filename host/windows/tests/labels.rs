@@ -109,6 +109,35 @@ mod native {
     }
 
     #[test]
+    fn seeded_same_text_keeps_its_own_style_alignment_and_bounds() {
+        let rows = [
+            ("Ticket", 20, "left", 220, "#000000"),
+            ("Ticket", 20, "right", 220, "#000000"),
+            ("Ticket", 28, "right", 220, "#000000"),
+            ("Ticket", 28, "right", 160, "#000000"),
+            ("Ticket", 28, "right", 160, "#ff0000"),
+            ("Guest", 28, "right", 160, "#ff0000"),
+        ];
+        let source = |first: usize| {
+            let mut s = String::from("component App:\n  view:\n    column:\n");
+            for &(text, size, align, width, color) in &rows[first..] {
+                s.push_str(&format!(
+                    "      text(\"{text}\", height=48, width={width}, font-size={size}, text-align=\"{align}\", color=\"{color}\")\n"
+                ));
+            }
+            s
+        };
+        let full = render(&source(0));
+        let line = 372 * 48;
+        for i in 1..rows.len() {
+            let fresh = render(&source(i));
+            let expected = &fresh.pixels[..line];
+            assert!(expected.iter().any(|&p| p != 0xffffffff));
+            assert!(expected == &full.pixels[i * line..][..line], "row {i}");
+        }
+    }
+
+    #[test]
     fn seeded_native_ink_respects_clip_opacity_and_paint_order() {
         let open = render(BLOCKS);
         let clipped = render(&BLOCKS.replace("border-radius=0", "border-radius=24"));
@@ -256,9 +285,11 @@ mod native {
     fn seeded_scaled_tiles_keep_their_origin_under_a_clip() {
         let source = BLOCKS
             .replace("border-radius=0", "border-radius=24")
-            .replace("width=360", "width=720");
+            .replace("width=360", "width=1440")
+            .replace("width=900", "width=1800")
+            .replace('█', "██");
         let program = compile(&source).with_directwrite();
-        let mut display = Display::open(&program, (1098, 480), 144, || {}).unwrap();
+        let mut display = Display::open(&program, (2196, 480), 144, || {}).unwrap();
         display
             .composed(
                 display.targets().capture(Expose),
@@ -269,7 +300,7 @@ mod native {
                     assert_eq!(frame.pixel(1, 1), Some(0xffffffff));
                     for x in [
                         137, 138, 170, 171, 254, 255, 256, 257, 510, 511, 512, 513, 1022, 1023,
-                        1024, 1025,
+                        1024, 1025, 2046, 2047, 2048, 2049,
                     ] {
                         let [_, r, g, b] = frame.pixel(x, 36).unwrap().to_be_bytes();
                         if (138..171).contains(&x) {

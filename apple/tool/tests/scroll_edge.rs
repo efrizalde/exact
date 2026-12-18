@@ -611,15 +611,15 @@ struct ScrollEdgeProbe {
     commit(revision: 6, whole: false, edges: [10])
     takeAndAck()
     checkUniform(scrollA, style: .hard, hidden: false, label: "before-departing-retire")
-    session.retireScrollEdge(10, scrollA, keepingDisplay: true)
+    retireScrollEdgeHook(session, 10, scrollA, true)
     require(
       ScrollEdgeHost.attached(to: session)?.isTracking(10) == false,
       "departing view must be removed from active"
     )
     checkUniform(scrollA, style: .hard, hidden: false, label: "departing-keeps-effect")
 
-    // 6. Row recycle (`resetRecycledScrollEdgeView`) restores defaults cleanly
-    session.resetRecycledScrollEdgeView(10, scrollA)
+    // 6. Row recycle restores defaults cleanly
+    resetRecycledScrollEdge(session, 10, scrollA)
     checkUniform(scrollA, style: .automatic, hidden: false, label: "after-recycle")
 
     // 7. Non-departing node removal via real ApplierApply -> retireScrollEdgeHook(..., false)
@@ -958,11 +958,7 @@ fn ios_scroll_edge_host_runtime_probe_on_simulator() {
     let prod_bin = compile_real_session_probe(tmp.path(), "ios_scroll_edge_probe", &prod_host);
 
     // W1 negative control: dropping the row-removal reset MUST fail the simulator probe.
-    let broken_src = host_src.replacen(
-        "      if active.remove(id) != nil {\n        Self.applyEffect(nil, to: scroll)\n      }",
-        "      active.remove(id)",
-        1,
-    );
+    let broken_src = host_src.replacen("      applyEffect(nil, to: scroll)", "", 1);
     assert_ne!(
         broken_src, host_src,
         "W1 anchor for row-removal reset must exist in ScrollEdgeHost.swift"

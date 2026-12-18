@@ -95,6 +95,33 @@ pub enum ScopeColor {
     Pair([u32; 2]),
 }
 
+/// Only declarations at this node. A pair is selected in the consuming view's scheme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColourScope {
+    pub dark: Option<bool>,
+    pub accent: ScopeColor,
+    pub caret: ScopeColor,
+}
+
+impl PaintInputs<'_> {
+    pub fn colour_scope(&self) -> Option<ColourScope> {
+        let dark = match self.color_scheme {
+            Some(1) => Some(false),
+            Some(2) => Some(true),
+            _ => None,
+        };
+        let accent = self.accent_color.unwrap_or(ScopeColor::Inherit);
+        let caret = self.caret_color.unwrap_or(ScopeColor::Inherit);
+        (dark.is_some() || accent != ScopeColor::Inherit || caret != ScopeColor::Inherit).then_some(
+            ColourScope {
+                dark,
+                accent,
+                caret,
+            },
+        )
+    }
+}
+
 /// One to three light/dark RGBA pairs and their optional one-based platform roles.
 /// The linked declaration owns the storage, shared by repeated mounts.
 pub type Palette = alloc::sync::Arc<[[u32; 3]]>;
@@ -142,6 +169,8 @@ pub struct PaintInputs<'a> {
     pub rotation: Option<Rotation>,
     /// An authored none cancels playback without discarding the latest pose.
     pub skip_transition: [bool; 2],
+    /// The duration a mount's layout choice selects, in seconds.
+    pub layout_duration: Option<f32>,
     /// Position of the authored pivot relative to the centre of the mounted box.
     pub scale_origin: Option<[f32; 2]>,
     pub color_scheme: Option<u8>,
@@ -442,6 +471,13 @@ impl PaintOp {
             apply: |out, [layout, _], _, _| out.skip_transition[usize::from(layout != 0)] = true,
         }
     }
+    pub fn layout_duration(bits: u32) -> Self {
+        Self {
+            field: PaintField::Transition,
+            value: PaintValue::Points(bits),
+            apply: |out, [bits, _], _, _| out.layout_duration = Some(f32::from_bits(bits)),
+        }
+    }
     pub fn accent_color(accent: ScopeColor) -> Self {
         let (value, apply): (PaintValue, Apply) = match accent {
             ScopeColor::Auto => (PaintValue::None, |p, _, _, _| {
@@ -690,6 +726,7 @@ pub struct PaintRows {
     pub(crate) link_body: Option<fn(&PaintRows, &mut CoreSession, &[exact_plan::NodesId])>,
     /// A clear bit proves that the declaration has no paint. Collisions use the map.
     declarations: u64,
+    scoped: bool,
     entries: HashMap<u32, Box<[Source]>>,
     regional: Option<Box<Regional>>,
     dynamic: Option<Box<DynamicPaint>>,
@@ -1255,6 +1292,14 @@ fn bind<const ROWS: u32>(
     Some(Box::new(choices::<ROWS>(p, b, parse)?.0))
 }
 
+fn dynamic_paint<const ROWS: u32>(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
+    use crate::support::Lower::{Paint, PlaceholderColour};
+    matches!(
+        crate::support::binding(b.kind, b.id),
+        Some(Paint(_) | PlaceholderColour)
+    ) && crate::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_none()
+}
+
 fn bind_dynamic<const ROWS: u32>(
     p: &Plan,
     b: &exact_plan::BindingsRow,
@@ -1263,16 +1308,7 @@ fn bind_dynamic<const ROWS: u32>(
     if let Some((keys, _)) = choices::<ROWS>(p, b, parse) {
         return Some(Box::new(keys));
     }
-    let is_open = crate::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_none();
-    let key = crate::binding_name(b);
-    let paint_rule = is_open
-        && crate::support::lookup(&key).is_some_and(|r| {
-            matches!(
-                r,
-                crate::support::Lower::Paint(_) | crate::support::Lower::PlaceholderColour
-            )
-        });
-    paint_rule.then(|| Box::new(DynamicChoice(*b)) as Box<dyn crate::BoundStyle>)
+    dynamic_paint::<ROWS>(p, b).then(|| Box::new(DynamicChoice(*b)) as Box<dyn crate::BoundStyle>)
 }
 
 /// Each declaration has one winning operand per physical field. Repeated mounts share
@@ -1288,6 +1324,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
     let mut rows = HashMap::new();
     let mut regional = None::<Box<Regional>>;
     let mut dynamic = None::<Box<DynamicPaint>>;
+    let mut scoped = false;
     for (i, node) in p.nodes.iter().enumerate() {
         let mut winners = BTreeMap::new();
         for id in node.bindings.iter() {
@@ -1297,6 +1334,8 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
             if b.kind != BindingKind::Style || crate::support::unread_style::<ROWS>(b.id) {
                 continue;
             }
+            scoped |= b.id == crate::vocab::StyleId::ColorScheme as u16
+                || b.id == crate::vocab::StyleId::AccentColor as u16;
             let source = if let Some(v) = crate::literal_value(p, &b) {
                 let resolved = v
                     .as_str()
@@ -1321,20 +1360,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
                         }
                     })
                     .or_else(|| {
-                        if !DYNAMIC
-                            || crate::code::guarded_values::<ROWS>(p, &b, |_| Some(())).is_some()
-                        {
-                            return None;
-                        }
-                        let key = crate::binding_name(&b);
-                        let is_paint = crate::support::lookup(&key).is_some_and(|r| {
-                            matches!(
-                                r,
-                                crate::support::Lower::Paint(_)
-                                    | crate::support::Lower::PlaceholderColour
-                            )
-                        });
-                        if !is_paint {
+                        if !DYNAMIC || !dynamic_paint::<ROWS>(p, &b) {
                             return None;
                         }
                         let dyn_paint = dynamic.get_or_insert_with(|| {
@@ -1373,6 +1399,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         } else {
             None
         },
+        scoped,
         declarations: rows.keys().fold(0, |bits, &id| bits | declaration_bit(id)),
         entries: rows,
         regional,
@@ -1395,6 +1422,10 @@ impl core::ops::Deref for Reader<'_> {
     }
 }
 impl<'a> Reader<'a> {
+    pub fn has_canvas_colour_scopes(&self) -> bool {
+        self.paint.is_some_and(|paint| paint.scoped)
+    }
+
     pub fn list_generation(&self, id: exact_core::SlotId) -> Option<u32> {
         self.windows?.generation(self.core, id)
     }

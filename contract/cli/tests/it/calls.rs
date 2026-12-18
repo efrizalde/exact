@@ -1391,3 +1391,27 @@ fn a_derive_named_like_an_app_fn_leaves_action_body_calls_alone() {
         }
     }
 }
+
+#[test]
+fn shared_dispatch_counts_bindings_separately() {
+    let body = "    record(1, 2)\n".repeat(512);
+    let at_limit = format!(
+        "component App
+  state result = 0
+  action record(a: number, b: number)
+    result = a + b
+  action triple(a: number, b: number, c: number)
+    result = a + b + c
+  action go
+{body}{BUTTON}"
+    );
+    contract::compile(&at_limit).unwrap_or_else(|e| panic!("{e}"));
+    let over = at_limit.replace("  view\n", "    result = 0\n  view\n");
+    assert_eq!(refused(&over).id, "syntax-call-size");
+    let wide = at_limit.replacen("record(1, 2)", "triple(1, 2, 3)", 1);
+    let err = refused(&wide);
+    assert_eq!(err.id, "syntax-call-size");
+    assert!(err.message.contains("1024 argument bindings"), "{err}");
+    let wrong = at_limit.replacen("record(1, 2)", "record(1, false)", 1);
+    assert_eq!(refused(&wrong).id, "type-argument");
+}

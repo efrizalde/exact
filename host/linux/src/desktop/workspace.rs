@@ -91,13 +91,14 @@ impl Widths {
             self.defaults = bindings.iter().map(|b| b.value).collect();
             self.preferred.clone_from(&self.defaults);
         }
+        let returning = self.bindings.is_empty();
         let enabled = self
             .bindings
             .iter()
             .zip(&bindings)
             .any(|(old, new)| !old.enabled && new.enabled);
         self.bindings = bindings;
-        if first || enabled || self.available != width {
+        if returning || enabled || self.available != width {
             self.available = width;
             self.apply();
         }
@@ -131,6 +132,10 @@ impl Actions {
 
     pub fn available(&self) -> bool {
         self.editor.upgrade().is_some_and(|w| w.is_sensitive())
+    }
+
+    pub fn active(&self) -> bool {
+        !self.widths.borrow().bindings.is_empty()
     }
 
     pub fn reset(&self) {
@@ -227,7 +232,11 @@ impl Workspace {
     }
 
     pub fn observe(&self, c: &Control, widget: &Widget) {
-        if c.meta.test_id.as_ref() == Some(&self.spec.document_field) && c.enabled && !c.hidden {
+        if !self.targets.is_empty()
+            && c.meta.test_id.as_ref() == Some(&self.spec.document_field)
+            && c.enabled
+            && !c.hidden
+        {
             let text: Widget =
                 native::editor(widget).map_or_else(|| widget.clone(), |e| e.upcast());
             self.actions.editor.set(Some(&text));
@@ -248,6 +257,18 @@ impl Workspace {
         };
         self.actions.editor.set(None);
         self.targets.clear();
+        // A login page can replace the entire workspace. A partial set of
+        // panes or dividers still has to fail the binding checks below.
+        if !controls.iter().any(|c| {
+            c.meta
+                .test_id
+                .as_ref()
+                .is_some_and(|id| self.spec.panes.contains(id) || self.spec.dividers.contains(id))
+        }) {
+            self.actions.widths.borrow_mut().bindings.clear();
+            self.splits[0].set_visible(false);
+            return Ok(controls);
+        }
         for name in &self.spec.panes {
             let pane = find(name)?;
             if pane.parent.is_some() || !pane.group {
@@ -272,6 +293,7 @@ impl Workspace {
         }
         let mut state = self.actions.widths.borrow_mut();
         state.display(bindings, width as i32);
+        self.splits[0].set_visible(true);
         self.splits[0].set_size_request(width as i32, height as i32);
         for (split, range) in self.splits.iter().zip(&state.bindings) {
             if split.position() != range.value - 1 {
@@ -299,4 +321,40 @@ fn seeded_small_windows_keep_editor_space_without_overwriting_user_widths() {
     let mut restored = preferred;
     fit(&mut restored, &[184, 214], 1160);
     assert_eq!(restored, preferred);
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_guarded_workspace_leaves_a_signed_out_screen_without_dividers() {
+    let settings = serde_json::from_value(serde_json::json!({
+        "window": {"width":900,"height":720,"minWidth":820,"minHeight":540},
+        "layout": {"panes":["left","right"],"dividers":["divider"],
+                   "documentField":"body","documentTitle":"title","rows":"rows"}
+    }))
+    .unwrap();
+    let mut workspace = Workspace::new(
+        &new_window("Workspace"),
+        &Fixed::new(),
+        mpsc::channel().0,
+        &settings,
+    );
+    let mut widths = workspace.actions.widths.borrow_mut();
+    widths.display(
+        vec![Binding {
+            target: Target {
+                visit: 1,
+                node: 1,
+                generation: 1,
+            },
+            value: 240,
+            min: 140,
+            max: 360,
+            enabled: true,
+        }],
+        900,
+    );
+    drop(widths);
+    workspace.arrange(Vec::new(), (900, 720), false).unwrap();
+    assert!(!workspace.splits[0].is_visible());
+    assert!(workspace.actions.widths.borrow().bindings.is_empty());
 }

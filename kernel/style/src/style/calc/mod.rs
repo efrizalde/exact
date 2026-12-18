@@ -139,6 +139,8 @@ pub enum EnvTerm {
     Local(Edge),
     /// The part of a controller layout region that reaches the reading box.
     LocalRegion(Region, Edge),
+    /// Document measurement (screen or window content), edge and fallback in f32 bits.
+    WindowInset(bool, Edge, Option<u32>),
     /// Transient owner operand. Only Core knows the reading box's keyboard overlap.
     KeyboardBottom,
 }
@@ -153,6 +155,7 @@ impl EnvTerm {
             EnvTerm::Region(region, edge) => Some(f64::from(env.region_inset(region, edge))),
             EnvTerm::TitleBar(var) => env.titlebar(var).map(f64::from),
             EnvTerm::Local(edge) => Some(f64::from(env.local_inset(edge))),
+            EnvTerm::WindowInset(_, _, fallback) => fallback.map(f32::from_bits).map(f64::from),
             EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) => None,
         }
     }
@@ -376,6 +379,7 @@ fn env_dimension(term: EnvTerm, plus: f32) -> Option<Dimension> {
         EnvTerm::Region(region, edge) => Dimension::Region(region, edge, plus),
         EnvTerm::TitleBar(_)
         | EnvTerm::Local(_)
+        | EnvTerm::WindowInset(..)
         | EnvTerm::LocalRegion(..)
         | EnvTerm::KeyboardBottom => return None,
     })
@@ -495,22 +499,28 @@ impl Comparison {
         }
     }
 
-    /// Parse the authored substitution for Core without interning a keyboard
-    /// operand in the kernel's persistent dimension trees.
+    /// Bind live operands for Core without changing the authored substitution
+    /// kept in the kernel's persistent dimension trees.
     pub fn owner_expression(&self) -> Option<Node> {
         let Entry::Text { text, .. } = &self.0.value else {
             return None;
         };
-        owner::expression(text, true)
+        parse::owner_tree(text, true)
     }
 
     /// Resolve document fallbacks for Core before binding the reading box.
     pub fn resolve_substituted(&self, env: &Env) -> Option<Dimension> {
         if let Entry::Text { text, row } = &self.0.value {
-            if text.contains(env::KEYBOARD_BOTTOM) || env::reads_local_region(text) {
+            if text.contains(env::KEYBOARD_BOTTOM)
+                || env::reads_local_region(text)
+                || env::reads_window_insets(text)
+            {
                 let resolved = substitute::substitute(text, env)?;
                 // Owner measurements stay live until Core knows the box's frame.
-                if resolved.contains(env::KEYBOARD_BOTTOM) || env::reads_local_region(&resolved) {
+                if resolved.contains(env::KEYBOARD_BOTTOM)
+                    || env::reads_local_region(&resolved)
+                    || env::reads_window_insets(&resolved)
+                {
                     return Some(Dimension::Compare(Self::substitution(&resolved, *row)));
                 }
             }

@@ -10,6 +10,8 @@ use exact_plan::{Opcode, TypeKind};
 type Checked<T> = Result<T, String>;
 
 const COLD_TRANSPORT_MIN_VIEW_ROWS: usize = 1200;
+pub(crate) const BIND_STYLE: &str =
+    "if(name==='style'){hostBindStyle(node,row.attrs['data-site'],value);continue;}";
 
 pub(crate) fn script(
     plan: &Plan,
@@ -884,10 +886,7 @@ pub(crate) fn script(
     row_hooks.retain_events = crate::viewport_list::retain_events(plan)
         && !(development && crate::window_mode::bare(plan).is_some());
     if development {
-        row_hooks.attrs.insert_str(
-            0,
-            "if(name==='style'){hostBindStyle(node,row.attrs['data-site'],value);continue;}",
-        );
+        row_hooks.attrs.insert_str(0, BIND_STYLE);
     }
     if drawing {
         row_hooks

@@ -141,6 +141,12 @@ impl Control {
             None
         };
         let document = Document::new(face.field, revision, &face.initial).map_err(|_| E_FAIL)?;
+        #[cfg(feature = "markdown")]
+        let document = if face.markdown {
+            document.with_markdown()
+        } else {
+            document
+        };
         let scope = face.keyboard.map(|mode| {
             use exact_windows_form::Keyboard;
             use windows::Win32::UI::TextServices::*;
@@ -160,6 +166,16 @@ impl Control {
             Store::open(hwnd, document, face.multiline, scope)
         };
         let access = (!face.secure).then(|| access::Access::new(hwnd, face, store.clone()));
+        // Decorations use the software target that owns their brushes.
+        let line = if face.secure || face.markdown {
+            Line::new()?
+        } else {
+            #[cfg(feature = "gpu-fields")]
+            let line = device.line(hwnd)?;
+            #[cfg(not(feature = "gpu-fields"))]
+            let line = Line::interactive(hwnd)?;
+            line
+        };
         Ok(Self {
             id: face.field,
             hwnd,
@@ -177,17 +193,9 @@ impl Control {
             drag_point: Cell::default(),
             drag_timer: Cell::default(),
             word_drag: Cell::default(),
-            line: if face.secure {
-                Line::new()?
-            } else {
-                #[cfg(feature = "gpu-fields")]
-                let line = device.line(hwnd)?;
-                #[cfg(not(feature = "gpu-fields"))]
-                let line = Line::interactive(hwnd)?;
-                match &face.placeholder {
-                    Some((text, color)) => line.with_placeholder(text, *color)?,
-                    None => line,
-                }
+            line: match &face.placeholder {
+                Some((text, color)) if !face.secure => line.with_placeholder(text, *color)?,
+                _ => line,
             },
         })
     }
@@ -298,8 +306,12 @@ impl Control {
                     return Ok(false);
                 }
                 if Self::try_move(&store, motion, extend, count)? {
-                    if request_rows {
+                    if request_rows || store.caret_in_last_view() {
                         self.paint()?;
+                    } else {
+                        // Let the next paint redirect the worker without
+                        // submitting intermediate positions in a key burst.
+                        InvalidateRect(Some(self.hwnd), None, false).ok()?;
                     }
                     return Ok(true);
                 }

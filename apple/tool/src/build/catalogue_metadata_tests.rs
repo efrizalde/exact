@@ -94,6 +94,15 @@ fn root_manifest_input_excludes_only_workspace_member_lists() {
     assert_ne!(project(&edited), baseline);
 }
 
+fn lock_fixture(manifest: &Path) -> Vec<String> {
+    let recipe = super::super::tests::fixture_manifest(manifest);
+    let mut lock = strings(&["generate-lockfile", "--offline"]);
+    lock.extend(recipe.clone());
+    run_catalogue_tool("cargo", &lock, &compiler_loader()).unwrap();
+    assert!(manifest.with_file_name("Cargo.lock").is_file());
+    recipe
+}
+
 /// Match the registry package Cargo resolved offline, including on a fresh host.
 fn local_itoa(directory: &Path, recipe: &[String]) -> String {
     let registry = cargo_metadata(recipe, &compiler_loader()).unwrap();
@@ -136,10 +145,7 @@ fn metadata_follows_recipe_override_and_classifies_its_local_source() {
         config_bypass(&fs::read(&config).unwrap(), [Path::new(""); 2], false),
         Some("Cargo configuration overrides dependency paths")
     );
-    let mut recipe = strings(&["--manifest-path", manifest.to_str().unwrap()]);
-    let mut lock = strings(&["generate-lockfile", "--offline"]);
-    lock.extend(recipe.clone());
-    run("cargo", &lock).unwrap();
+    let mut recipe = lock_fixture(&manifest);
     let version = local_itoa(&override_path, &recipe);
     recipe.extend(strings(&["--config", config.to_str().unwrap()]));
     let overridden = cargo_metadata(&recipe, &compiler_loader());
@@ -300,11 +306,7 @@ impl ResolutionFixture {
             format!("[workspace]\nresolver='2'\nmembers={members:?}\n{root_settings}"),
         )
         .unwrap();
-        let recipe = strings(&["--manifest-path", manifest.to_str().unwrap()]);
-        let mut lock = strings(&["generate-lockfile", "--offline"]);
-        lock.extend(recipe.clone());
-        run_catalogue_tool("cargo", &lock, &compiler_loader()).unwrap();
-        recipe
+        lock_fixture(&manifest)
     }
 
     fn reached_keys(&self, recipe: &[String]) -> [String; 2] {

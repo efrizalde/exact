@@ -491,17 +491,27 @@ test('dashboard uses the existing order and reconciles a changed suffix', async 
         const stable = step(2);
         const last = quotes.at(-1), previous = quotes.at(-2);
         parent.insertBefore(last, previous);
-        step(3);
+        const swapped = step(3);
         const restored = previous.nextElementSibling === last;
         previous.remove();
         step(4);
         const extra = parent.appendChild(last.cloneNode(true));
-        step(5);
-        return {seed, stable, restored, clean: !extra.isConnected, resumed: step(6),
+        const tail = parent.appendChild(extra.cloneNode(true));
+        let reads = 0;
+        const data = extra.dataset, get = extra.getAttribute.bind(extra);
+        Object.defineProperty(extra, 'dataset', {get() { reads++; return data; }});
+        extra.getAttribute = name => {
+          if (name === 'data-k') reads++;
+          return get(name);
+        };
+        const dropped = step(5);
+        return {seed, stable, swapped, restored, dropped, reads,
+          clean: !extra.isConnected && !tail.isConnected, resumed: step(6),
           focused: document.activeElement === feed, retained: quotes[0] === node('quote-0')};
       })()`);
       expect(result.seed).toBeGreaterThan(0);
-      expect(result).toMatchObject({stable: 0, resumed: 0, restored: true, clean: true,
+      expect(result).toMatchObject({stable: 0, swapped: 0, dropped: 0, reads: 0,
+        resumed: 0, restored: true, clean: true,
         focused: true, retained: true});
       return {quoteCount, ...result};
     }, {rowCount: quoteCount, entry: '/?ref=external#market'});
@@ -967,12 +977,19 @@ test('infinite canvas pans and pinches a 4096-object board and hits the displaye
     const retained = await page.evaluate(`(() => {
       const first = node('tile-0'), last = node('tile-4094');
       first.focus({preventScroll: true});
+      let reads = 0;
+      const data = last.dataset, get = last.getAttribute.bind(last);
+      Object.defineProperty(last, 'dataset', {get() { reads++; return data; }});
+      last.getAttribute = name => {
+        if (name === 'data-k') reads++;
+        return get(name);
+      };
       node('shrink').click();
       last.click();
-      return [node('tile-0') === first, document.activeElement === first, last.isConnected,
+      return [reads, node('tile-0') === first, document.activeElement === first, last.isConnected,
         first._row != null || first.firstElementChild._row != null];
     })()`);
-    expect(retained).toEqual([true, true, false, false]);
+    expect(retained).toEqual([0, true, true, false, false]);
     expect(await page.evaluate("text('selected')")).toBe('4095');
     const small = await measure(64);
     await page.evaluate("node('load').click()");

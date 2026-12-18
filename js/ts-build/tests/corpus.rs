@@ -845,7 +845,10 @@ export function countLetters(text:string) {
         &app,
         r#"
 import { forwarded } from "./helper";
-export async function countLetters(text:string) { return forwarded(text) }
+export async function countLetters(text:string) {
+  const top = Math.round(text.length);
+  return top > 0 ? top : forwarded(text);
+}
 "#,
         |req| {
             let bundle = build_with_hoisted_packages(&req).unwrap();
@@ -854,6 +857,7 @@ export async function countLetters(text:string) { return forwarded(text) }
                 .exports
                 .iter()
                 .any(|n| n == "__exactLocalPump"));
+            exact_js_ts_build::compile_to_ibc(&bundle).unwrap();
             fs::remove_file(&declaration).unwrap();
             assert!(build_with_hoisted_packages(&req).is_err());
         },

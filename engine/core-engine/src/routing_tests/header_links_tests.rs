@@ -606,3 +606,93 @@ component App:
         assert_eq!(items, 2);
     }
 }
+
+#[test]
+fn a_plain_back_action_releases_the_native_pop_only_while_enabled() {
+    let source = r#"routes nav:
+  home "/":
+    detail "/detail"
+
+component App:
+  state editing = true
+  action done:
+    editing = !editing
+  action leave:
+    nav = back(nav)
+  view:
+    main navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          if e.name == "home":
+            text "Home"
+          if e.name == "detail":
+            header:
+              button id="back" press=leave disabled=editing aria-label="Back" testId="previous":
+                image "symbol:back"
+              text "Edit" role="heading" aria-level=2
+              button "Done" press=done testId="done"
+"#;
+    for (case, src, intercepts) in [
+        ("plain", source.to_owned(), false),
+        (
+            "conditional",
+            source.replace(
+                "    nav = back(nav)",
+                "    if !editing:\n      nav = back(nav)",
+            ),
+            true,
+        ),
+        (
+            "write",
+            source.replace(
+                "    nav = back(nav)",
+                "    editing = true\n    nav = back(nav)",
+            ),
+            true,
+        ),
+        (
+            "sheet",
+            source.replace("detail \"/detail\"", "detail \"/detail\" modal"),
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&src).unwrap();
+        let mut inputs = crate::failure_tests::test_host(Viewport {
+            width: 390.0,
+            height: 844.0,
+            font: 16.0,
+        });
+        inputs.column = exact_core_plan::StyleColumn::Ios;
+        let mut h = Host {
+            engine: CoreEngine::new(&plan, 7, inputs).unwrap(),
+            scene: Default::default(),
+            last: None,
+        };
+        h.engine.select_back_guards().unwrap();
+        h.engine.open("/detail").unwrap();
+        for (step, editing) in [true, false, true, false].into_iter().enumerate() {
+            while h.apply(&Op::Present).starts_with("taken") {}
+            let detail = h
+                .scene
+                .entries()
+                .into_iter()
+                .max_by_key(|(e, _)| e.visit)
+                .unwrap()
+                .0;
+            assert_eq!(
+                detail.back_guarded(),
+                editing || intercepts,
+                "{case} editing={editing}"
+            );
+            assert_eq!(h.engine.url(), "/detail");
+            if editing {
+                assert_eq!(h.apply(&Op::Back), "(Queued, Dropped)");
+            }
+            if step < 3 {
+                assert_eq!(h.apply(&Op::Press("done")), "(Queued, Accepted)");
+            }
+        }
+        assert_eq!(h.apply(&Op::Back), "(Queued, Accepted)");
+        assert_eq!(h.engine.url(), "/");
+    }
+}

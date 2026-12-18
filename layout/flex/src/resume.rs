@@ -32,7 +32,7 @@ pub(crate) fn item(s: &BoxStyle, parent: &BoxStyle) -> bool {
         && s.writing == parent.writing
         && s.flex_outset.is_none()
         && s.margin == [LengthValue::Px(0.); 4]
-        && align(parent, s) != AlignItems::Baseline
+        && s.alignment_in(parent) != AlignItems::Baseline
 }
 
 /// With each child's visual overflow inside its own vertical band and the
@@ -142,7 +142,7 @@ impl Resuming for Resume {
                 let x = unit(
                     i64::from(c.metrics.padding.left.raw())
                         + i64::from(c.metrics.border.left.raw())
-                        + crate::alignment::cross_offset(align(parent, s), false, free),
+                        + crate::alignment::cross_offset(s.alignment_in(parent), false, free),
                 );
                 contained(f, s, x, c).then_some(x)
             })?;

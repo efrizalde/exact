@@ -1,3 +1,5 @@
+#[path = "reflow/composition.rs"]
+mod composition;
 #[path = "reflow/dense.rs"]
 mod dense;
 #[path = "reflow/jumps.rs"]
@@ -286,9 +288,9 @@ fn seeded_uncertain_arrows_still_require_layout() -> Result<()> {
         ("\u{202e}abc", 3..3, false),
         ("\u{202d}אב", 2..2, false),
         ("אב", 2..2, false),
-        ("tail", 2..3, false),
+        ("abאב", 2..3, false),
         ("tail", 2..2, true),
-        ("tail", 3..4, true),
+        ("abאב", 3..4, true),
         (marks.as_str(), 65..65, true),
         ("end \u{301}", 5..5, true),
         ("אב)", 3..3, true),

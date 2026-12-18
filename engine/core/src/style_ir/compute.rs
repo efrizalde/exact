@@ -480,6 +480,14 @@ mod tests {
 }
 
 impl ComputedStyle {
+    /// A single scrolling axis takes precedence over the layout of the children.
+    pub fn horizontal_scroll(&self) -> bool {
+        // Overflow codes 2 and 3 mean scroll and auto, 1 and 4 mean hidden and clip.
+        let row = self.display == Display::Flex && self.flex_direction == super::FlexDirection::Row;
+        matches!(self.overflow, [2 | 3, 0 | 1 | 4])
+            || (row && !matches!(self.overflow, [1 | 4, 2 | 3]))
+    }
+
     pub fn justify_items(&self) -> Option<u16> {
         match self.extension(StylePropId::JUSTIFY_ITEMS) {
             Some(StyleValue::Keyword(code)) => Some(code),

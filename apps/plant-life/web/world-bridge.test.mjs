@@ -527,9 +527,9 @@ describe('Plant Life Web single-source world bridge (LLP 1225.003, LLP 1241 D2)'
 });
 
 test('a canvas retired before activation stays retired and its queued commands expire', () => {
-  // Select the pending-surface path used when the app declares no web_worlds bundles.
+  // The pending canvases have no bundled game or pressed cursor.
   const runtime = readFileSync(join(ROOT, 'web/src/world.js'), 'utf8')
-    .replaceAll(/\/\*bundle\{\*\/.*?\/\*\}else\{\*\/(.*?)\/\*\}bundle\*\//gs, '$1');
+    .replaceAll(/\/\*(bundle|cursor)\{\*\/.*?\/\*\}else\{\*\/(.*?)\/\*\}\1\*\//gs, '$2');
   const session = exact => new Function('globalThis', runtime + '\nreturn {mount:worldMount,retire:worldUnmount,start:worldStart,post:worldPost};')({exact});
   const exact = {};
   const a = session(exact), b = session(exact);

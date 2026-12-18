@@ -1228,7 +1228,10 @@ pub fn bake_with_warnings<D: DataSource>(
     let dated = runner.resources_reading_clock();
     // A list member or page gets its request arguments at launch.
     for (i, row) in runner.plan().resources.iter().enumerate() {
-        if sources.get(i).is_some_and(|source| source.account_scoped())
+        if matches!(
+            runner.plan().str(row.source),
+            "exactGeometry" | "exactNativeChain"
+        ) || sources.get(i).is_some_and(|source| source.account_scoped())
             || !row.each.is_empty()
             || runner.plan().pagination(ResourcesId(i as u32)).is_some()
         {

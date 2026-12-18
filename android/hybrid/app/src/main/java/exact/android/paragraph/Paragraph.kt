@@ -90,7 +90,7 @@ internal fun CanvasPrimitives.drawParagraph(canvas: Canvas, scene: SceneState, n
                 run.fontSize, run.fontWeight, run.fontFamily, run.italic, run.tabularNums,
                 if (run.textColor != 0) run.textColor else color,
             )
-            text.append(run.text, InlineStyle(paint, (run.textFlags shr 2) and 3), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.append(node.layoutText(run.text), InlineStyle(paint, (run.textFlags shr 2) and 3), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         text
     }.draw(canvas)

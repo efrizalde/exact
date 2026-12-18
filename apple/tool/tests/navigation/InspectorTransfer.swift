@@ -20,6 +20,13 @@ extension SessionView {
     let primaryPage = sidebar.viewControllers[0]
     primaryPage.view.tag = Int(home.node)
     entryByNode[home.node] = home
+    traitOverrides.horizontalSizeClass = .compact
+    updateTraitsIfNeeded()
+    check(splitPreference(self) == 1 << 30, "missing compact split preference")
+    traitOverrides.horizontalSizeClass = .regular
+    updateTraitsIfNeeded()
+    check(splitPreference(self) == 0, "regular width retained compact split preference")
+    traitOverrides.remove(UITraitHorizontalSizeClass.self)
     parent.traitOverrides.horizontalSizeClass = .regular
     parent.view.layoutIfNeeded()
     reportedColumns = [leading, trailing]

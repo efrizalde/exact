@@ -36,31 +36,36 @@ pub const DEFAULT_WINDOW: WindowConfig = WindowConfig {
     min_width: 320.0,
     min_height: 240.0,
     keep_running: false,
+    compact_toolbar: false,
 };
 
-/// Window size and minimum constraints parsed from `app.json` (`host.macos.window`).
+/// Window options parsed from `app.json` (`host.macos.window`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowConfig {
     pub width: f64,
     pub height: f64,
-    #[serde(rename = "minWidth")]
     pub min_width: f64,
-    #[serde(rename = "minHeight")]
     pub min_height: f64,
-    #[serde(rename = "keepRunning", default)]
+    #[serde(default)]
     pub keep_running: bool,
+    #[serde(default)]
+    pub compact_toolbar: bool,
 }
 
 impl WindowConfig {
-    /// Validate that all window dimensions are finite and positive, and minimums do not exceed
-    /// initial bounds (`P13`).
-    pub fn validate(&self) -> Result<(), String> {
-        for (name, value) in [
+    fn dimensions(&self) -> [(&'static str, f64); 4] {
+        [
             ("width", self.width),
             ("height", self.height),
             ("minWidth", self.min_width),
             ("minHeight", self.min_height),
-        ] {
+        ]
+    }
+
+    /// Check the dimensions and minimum bounds (`P13`).
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in self.dimensions() {
             if !value.is_finite() || value <= 0.0 {
                 return Err(format!(
                     "host.macos.window.{name} must be finite and positive, got {value}; fix app.json"
@@ -245,20 +250,18 @@ impl MacosAppConfig {
                     );
                 }
             }
-            if let Some(enabled) = macos.get("prewarmReader") {
-                config.prewarm_reader = enabled
-                    .as_bool()
-                    .ok_or("host.macos.prewarmReader must be a boolean")?;
-            }
-            if let Some(enabled) = macos.get("workerEngine") {
-                config.worker_engine = enabled
-                    .as_bool()
-                    .ok_or("host.macos.workerEngine must be a boolean")?;
-            }
-            if let Some(enabled) = macos.get("store") {
-                config.store = enabled
-                    .as_bool()
-                    .ok_or("host.macos.store must be a boolean")?;
+            for (path, flag) in [
+                ("/prewarmReader", &mut config.prewarm_reader),
+                ("/workerEngine", &mut config.worker_engine),
+                ("/store", &mut config.store),
+                ("/window/keepRunning", &mut config.window.keep_running),
+                ("/window/compactToolbar", &mut config.window.compact_toolbar),
+            ] {
+                if let Some(value) = macos.pointer(path) {
+                    *flag = value.as_bool().ok_or_else(|| {
+                        format!("host.macos{} must be a boolean", path.replace('/', "."))
+                    })?;
+                }
             }
             if let Some(names) = macos.get("storeSources") {
                 config.store_sources = serde_json::from_value(names.clone())
@@ -274,25 +277,12 @@ impl MacosAppConfig {
                 );
             }
             if let Some(win) = macos.get("window") {
-                let mut w = config.window;
-                if let Some(v) = win.get("width").and_then(|v| v.as_f64()) {
-                    w.width = v;
-                }
-                if let Some(v) = win.get("height").and_then(|v| v.as_f64()) {
-                    w.height = v;
-                }
-                if let Some(v) = win.get("minWidth").and_then(|v| v.as_f64()) {
-                    w.min_width = v;
-                }
-                if let Some(v) = win.get("minHeight").and_then(|v| v.as_f64()) {
-                    w.min_height = v;
-                }
-                if let Some(value) = win.get("keepRunning") {
-                    w.keep_running = value
-                        .as_bool()
-                        .ok_or("host.macos.window.keepRunning must be true or false")?;
-                }
-                config.window = w;
+                let w = &mut config.window;
+                let size = |key: &str, fallback| win[key].as_f64().unwrap_or(fallback);
+                w.width = size("width", w.width);
+                w.height = size("height", w.height);
+                w.min_width = size("minWidth", w.min_width);
+                w.min_height = size("minHeight", w.min_height);
             }
         }
         config.validate()?;

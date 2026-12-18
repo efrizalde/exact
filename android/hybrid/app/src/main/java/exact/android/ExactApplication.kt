@@ -83,7 +83,9 @@ open class ExactApplication : Application(), ExactAppHost {
             val again = appHandle
             if (again != 0L) return again
             Native.ensureLoaded()
-            val created = try {
+            val created = if (ROOT_SETTINGS) {
+                createApp(planBytes, getSharedPreferences("exact.state", MODE_PRIVATE))
+            } else try {
                 Native.appCreate(planBytes)
             } catch (_: UnsatisfiedLinkError) {
                 0L

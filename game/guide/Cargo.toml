@@ -32,5 +32,6 @@ exact-game-web-sound = { path = "../web/sound" }
 
 [dev-dependencies]
 exact-game-3d.workspace = true
+exact-game-asset.workspace = true
 exact-game-physics-3d.workspace = true
 exact-game-post.workspace = true

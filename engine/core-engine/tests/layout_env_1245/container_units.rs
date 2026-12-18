@@ -434,3 +434,45 @@ fn split_readers_and_scroll_ports_use_the_displayed_column() {
         }
     }
 }
+
+#[test]
+fn duo_geometry_follows_the_route_while_the_screen_stays_fixed() {
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+component App
+  view
+    main width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId="owner"
+          column width="50cqw" height="10cqh" testId="box"
+          column width="50vw" height="10vh" testId="screen"
+"#,
+    );
+    let window = sample_at(402., 874.);
+    let mut engine = CoreEngine::new(&plan, 1, host(window.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let route = mounted(&mut engine, &scene, "owner");
+    for (width, half) in [(402., 201.), (300., 150.), (402., 201.)] {
+        let report = OwnerSample {
+            width,
+            height: 874.,
+            cover: 0,
+            safe_area: SafeAreaInsets {
+                top: 62.,
+                bottom: 34.,
+                ..Default::default()
+            },
+        };
+        assert_eq!(engine.update_owner(route, Some(report)), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        for (id, w, h) in [("box", half, 77.8), ("screen", 201., 87.4)] {
+            let (_, _, actual_w, actual_h) = node_frame(&mut engine, &scene, id);
+            assert_eq!(actual_w, w, "{id}");
+            assert!((actual_h - h).abs() < 1. / 64., "{id}: {actual_h}");
+        }
+    }
+}

@@ -670,7 +670,7 @@ pub(super) fn child_is_simple_inner(
         || cinfo.has_text
         || cinfo.deps.nan_lengths != 0
         || matches!(
-            align(parent, cs),
+            cs.alignment_in(parent),
             AlignItems::Baseline | AlignItems::LastBaseline
         )
     {

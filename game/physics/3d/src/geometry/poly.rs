@@ -125,6 +125,27 @@ impl Geometry {
             _ => unreachable!(),
         }
     }
+    /// A support polygon can be split among several sealed facets when
+    /// binary32 rounding lifts a corner. Compare each facet to the selected
+    /// plane in local space so a chain of small bends cannot turn a corner.
+    pub(super) fn facets(&self, face: usize) -> impl Iterator<Item = usize> + '_ {
+        let hull = match &self.kind {
+            Kind::Hull(h) => Some(h),
+            _ => None,
+        };
+        std::iter::once(face).chain(hull.into_iter().flat_map(move |h| {
+            let n = h.normals[face];
+            let origin = h.vertices[h.faces[face][0] as usize];
+            let eps = 1e-6 * (h.hi - h.lo).length();
+            (0..h.faces.len()).filter(move |&i| {
+                i != face
+                    && (h.normals[i] - n).length_squared() <= 1e-12
+                    && h.faces[i]
+                        .iter()
+                        .all(|&id| (h.vertices[id as usize] - origin).dot(n).abs() <= eps)
+            })
+        }))
+    }
     pub(super) fn normal(&self, i: usize) -> V {
         match &self.kind {
             Kind::Box(_) => self.axes[i / 2] * if i.is_multiple_of(2) { -1. } else { 1. },
@@ -209,6 +230,13 @@ impl Geometry {
     fn admits(&self, e: [u32; 4], n: V) -> bool {
         let [_, _, a, b] = e;
         let (u, v) = (self.normal(a as usize), self.normal(b as usize));
+        // The arc tests lose their scale when a face splits along a
+        // diagonal. Only a direction close to the short arc can qualify.
+        // Check the endpoint used for the gap against the actual support.
+        if (u - v).length_squared() <= 1e-6 {
+            return (n - u).length_squared() <= 4e-6
+                && (self.point(self.support(n)) - self.point(e[0])).dot(n) <= 0.;
+        }
         let axis = u.cross(v);
         axis.dot(u.cross(n)) >= -1e-6 && axis.dot(n.cross(v)) >= -1e-6 && (u + v).dot(n) >= 0.
     }

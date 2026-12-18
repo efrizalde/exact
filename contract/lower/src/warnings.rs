@@ -124,7 +124,8 @@ pub(crate) fn with_text_styles(
                 if route && !no_bar {
                     header_bar::route_header(children, &[], &mut out);
                     nested_header::nested_header(children, &mut out);
-                    fixed_beside::fixed_beside((tag, attrs), children, &mut out);
+                    let styles = &checked.file.styles;
+                    fixed_beside::fixed_beside((tag, attrs), children, styles, &mut out);
                 }
                 if let (true, Some(name)) = (route, back) {
                     drawn_back(attrs, children, name, &mut out);

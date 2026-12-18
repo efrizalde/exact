@@ -20,6 +20,7 @@ pub struct Face {
     pub spellcheck: bool,
     pub secure: bool,
     pub multiline: bool,
+    pub markdown: bool,
     pub submit: bool,
     pub max_length: Option<u32>,
     pub keyboard: Option<Keyboard>,
@@ -428,6 +429,7 @@ impl Form {
                                 .as_ref()
                                 .is_some_and(|p| !p.read_only && p.spellcheck == Some(true)),
                         secure: meta.secure,
+                        markdown: meta.markup_markdown,
                         submit: meta.has_submit,
                         max_length: meta.preferences.as_ref().and_then(|prefs| prefs.max_length),
                         multiline: snap.item(node).unwrap().node.flags & flag::FIELDMULTILINE != 0,

@@ -169,8 +169,10 @@ fn advance(
     count: i32,
     expand: bool,
 ) -> Result<(usize, i32)> {
-    if matches!(kind, SpanUnit::Character) {
-        return store.span_characters(point, count, expand);
+    match kind {
+        SpanUnit::Character => return store.span_characters(point, count, expand),
+        SpanUnit::Word => return store.span_words(point, count, expand),
+        _ => {}
     }
     let mut moved = 0;
     while moved != count {

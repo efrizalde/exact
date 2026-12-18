@@ -47,6 +47,7 @@ extension ExactMacAppDelegate {
       until("mount compact toolbar") { search()?.searchField.window === window }
     }
     guard let item = search(), let id = find("search") else { fatalError("search disappeared") }
+    check((window.toolbarStyle == .unifiedCompact) == expectsWorker)
     let field = item.searchField
     check(field.placeholderString == "Find mail" && field.isEnabled)
     check(!window.toolbar!.items.contains { $0.label == "Action" })
@@ -68,6 +69,9 @@ extension ExactMacAppDelegate {
     editor.setSelectedRange(NSRange(location: 1, length: 2))
     press("neighbor")
     until("neighbor") { window.toolbar?.items.contains { $0.label == "Hide" } == true }
+    let buttons = window.toolbar!.items
+    check(buttons.first { $0.label == "Folders" }?.isNavigational == true)
+    check(buttons.first { $0.label == "Hide" }?.isNavigational == false)
     check(search() === item && field.currentEditor() === editor)
     check(editor.selectedRange() == NSRange(location: 1, length: 2))
     check(host.activeFocusedMacNodeId() == id)
