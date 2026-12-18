@@ -515,10 +515,9 @@ final class SessionView: UIView {
     (bodyFont, typographyCache, inkCache) = (nil, nil, [:])
     for (id, view) in views {
       if let label = view as? UILabel {
+        label.font = platformFont(id)
         #if TYPOGRAPHY
-          applyLabel(label, id)
-        #else
-          label.font = platformFont(id)
+          styleText(label, id, text: snapshot?.text(id))
         #endif
       }
       controlFace(id)

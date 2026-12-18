@@ -2,8 +2,7 @@ import UIKit
 
 @MainActor
 func paragraphOwner(_ host: SessionView, _ id: UInt32) -> Bool {
-  guard let snapshot = host.snapshot else { return false }
-  return !paragraphChildren(snapshot, id).isEmpty
+  host.snapshot.map { !paragraphChildren($0, id).isEmpty } ?? false
 }
 
 @MainActor
@@ -98,9 +97,10 @@ func inlineParagraph(
       continue
     }
     let run = host.textStyle(child)
+    let spacing = CGFloat(run?.spacing ?? 0)
     var attributes = lineAttributes(
       host.platformFont(child), height, label.textAlignment, label.lineBreakMode,
-      CGFloat(run?.spacing ?? 0), direction, hyphenate: hyphenate)
+      spacing, direction, hyphenate: hyphenate)
     attributes.merge(textDecoration(run?.decoration ?? 0)) { _, new in new }
     attributes[.foregroundColor] = ink(child, linked)
     #if APPEARANCE
@@ -113,8 +113,7 @@ func inlineParagraph(
     if let control { attributes[inlineTarget] = NSNumber(value: control) }
     content.append(
       markdownText(
-        host, child, text, label, height, direction, hyphenate,
-        CGFloat(run?.spacing ?? 0), attributes)
+        host, child, text, label, height, direction, hyphenate, spacing, attributes)
         ?? NSAttributedString(string: text, attributes: attributes))
   }
   let final = paragraphText(content, white)
@@ -122,10 +121,8 @@ func inlineParagraph(
     exact_snapshot_row(snapshot.raw, SceneTable.label.rawValue, UInt64(id)) == nil
   {
     host.accessCustom.insert(id)
-    owner.accessibilityLabel =
-      spoken.map {
-        paragraphText(NSAttributedString(string: $0), white).string
-      } ?? final.string
+    let speech = spoken.map { NSAttributedString(string: $0) }
+    owner.accessibilityLabel = speech.map { paragraphText($0, white).string } ?? final.string
   }
   return final
 }

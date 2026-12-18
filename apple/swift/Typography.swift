@@ -59,14 +59,11 @@ func prewrappedLayout(
     defer { (before, previous) = (previous, unit) }
     guard (0x21...0x7E).contains(unit) else { continue }
     let hint: String
-    switch previous {
-    case 0x2F:
-      // Keep ASCII path segments together until they need an emergency break.
+    switch (previous, unit) {
+    case (0x2F, _), (0x3A, 0x2B):
+      // Keep ASCII path segments and option pairs such as :+ together.
       hint = "\u{2060}"
-    case 0x3A where unit == 0x2B:
-      // A colon and plus sign in an option such as -X:+trace stay together.
-      hint = "\u{2060}"
-    case 0x2D:
+    case (0x2D, _):
       // Permit a break in release-123, but leave a negative number whole.
       func letter(_ value: UInt16) -> Bool { (0x61...0x7A).contains(value | 0x20) }
       func digit(_ value: UInt16) -> Bool { (0x30...0x39).contains(value) }
@@ -284,15 +281,13 @@ extension SessionView {
       return true
     }
     if views[id] is TypographyLabel || !TextInsets(self, id).isEmpty { return true }
-    var at = snapshot?.parent(id) ?? -1
-    while at >= 0 {
-      if let k = snapshot?.node(at)?.kind,
-        k == SceneKind.button.rawValue || k == SceneKind.field.rawValue
-          || k == SceneKind.select.rawValue
-      {
-        return true
+    guard let snapshot else { return false }
+    var at = snapshot.parent(id)
+    while let node = snapshot.node(at) {
+      switch SceneKind(rawValue: node.kind) {
+      case .button, .field, .select: return true
+      default: at = snapshot.parent(at)
       }
-      at = snapshot?.parent(at) ?? -1
     }
     return false
   }
@@ -354,16 +349,14 @@ extension SessionView {
       label.text = text
       return
     }
-    let attributes =
-      cache.attrs[key]
-      ?? {
-        var built = lineAttributes(
-          label.font, height, label.textAlignment, mode, spacing, dir, hyphenate: hyphenate)
-        built.merge(textDecoration(dec)) { _, new in new }
-        if cache.attrs.count == 128 { cache.attrs.removeAll(keepingCapacity: true) }
-        cache.attrs[key] = built
-        return built
-      }()
+    var attributes = cache.attrs[key]
+    if attributes == nil {
+      attributes = lineAttributes(
+        label.font, height, label.textAlignment, mode, spacing, dir, hyphenate: hyphenate)
+      attributes?.merge(textDecoration(dec)) { _, new in new }
+      if cache.attrs.count == 128 { cache.attrs.removeAll(keepingCapacity: true) }
+      cache.attrs[key] = attributes
+    }
     let content = NSAttributedString(string: text, attributes: attributes)
     label.attributedText = paragraphText(content, white)
   }
