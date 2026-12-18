@@ -39,6 +39,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let shape = links.selected_regions::<SELECT>(p).map(|r| r.shape);
     let (styles, clips) = (links.styles, links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
+    let apple_commands = SELECT & HOST_COMMANDS != 0 && (uikit || host == AdmissionHost::AppKit);
     let mut a = Admission::default();
     let sources = DATA.then(|| Sources::new(p));
     let viewport = links.data.and_then(|data| data.viewport);
@@ -205,29 +206,16 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let name = p.str(i.string.unwrap());
                 // Named actions without a native host entry point contribute no host commands.
                 let copy = i.second == 1 && admits_clipboard(ClipboardSite::Command(name));
-                let name = match (name, i.second) {
-                    ("setSelectionRange", 4)
-                        if SELECT & HOST_COMMANDS != 0
-                            && (host == AdmissionHost::AppKit
-                                || native_tables::uikit_scene(host, links.style_column)) =>
-                    {
-                        "setSelectionRange.direction"
-                    }
-                    _ => name,
-                };
                 let dormant_copy = copy && !writer;
                 let name = if copy && writer { "copyText" } else { name };
                 if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
-                    // Apple hosts can open a URL but cannot yet send `opened`
-                    // or `failed` back to a named element.
-                    if SELECT & HOST_COMMANDS != 0
-                        && name == "openURL"
-                        && i.second == 2
-                        && (host == AdmissionHost::AppKit || uikit)
-                    {
-                        record("command.openURL.reply", count);
-                    } else {
-                        record(&format!("command.{name}"), count);
+                    // Apple hosts accept the simpler overloads without a reply or direction.
+                    match (name, i.second) {
+                        ("openURL", 2) if apple_commands => record("command.openURL.reply", count),
+                        ("setSelectionRange", 4) if apple_commands => {
+                            record("command.setSelectionRange.direction", count)
+                        }
+                        _ => record(&format!("command.{name}"), count),
                     }
                 }
             }
