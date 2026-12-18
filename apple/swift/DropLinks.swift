@@ -20,11 +20,7 @@ func bindLinkDestination(_ host: SessionView, _ view: UIView) {
     guard let box = view as? SceneBox, let host = box.host,
       LocalLinkTransfer.takesHit(host, UInt32(clamping: box.tag))
     else { return nil }
-    #if VISUAL_STYLE
-      return cssCanReceive(box)
-    #else
-      return true
-    #endif
+    return cssCanReceive(box)
   }
 #endif
 
