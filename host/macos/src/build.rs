@@ -33,6 +33,12 @@ use std::{
     process::Command,
 };
 
+fn host_frameworks() -> impl Iterator<Item = String> {
+    ["AppKit", "CoreText", "QuartzCore", "Security"]
+        .into_iter()
+        .flat_map(|name| ["-framework".to_owned(), name.to_owned()])
+}
+
 /// Swift files linked into every app, development host and signed window exercise.
 pub const HOST_SOURCES: &[&str] = &[
     "App.swift",
@@ -588,18 +594,13 @@ fn build_compiled(
     let stage_exec = macos_dir.join(&exec_name);
     let swift_dir = ws.join("host/macos/swift");
     let mut swift_sources: Vec<PathBuf> = HOST_SOURCES.iter().map(|f| swift_dir.join(f)).collect();
-    if selected.workspace
-        || selected.field
-        || selected.field_keys
-        || selected.dialogs
-        || selected.menus
-        || selected.shortcuts
-        || selected.context_menus
-        || selected.nav_chrome
+    let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
+    let chrome = selected.nav_chrome
         || selected.material
         || selected.router
         || selected.multi_window
-    {
+        || selected.workspace;
+    if chrome || menus || selected.field || selected.field_keys {
         swift_sources.push(swift_dir.join("WorkspaceRules.swift"));
     }
     if selected.native_views {
@@ -607,95 +608,71 @@ fn build_compiled(
     }
     swift_sources.extend(launch_sources);
     swift_sources.extend(delivery_sources);
-    if selected.workspace {
-        swift_sources.push(swift_dir.join("Workspace.swift"));
-        swift_sources.push(swift_dir.join("Documents.swift"));
-    }
-    if ibc.is_some() || config.store {
-        swift_sources.push(swift_dir.join("Calls.swift"));
-    }
-    if selected.scroll {
-        swift_sources.push(swift_dir.join("Scroll.swift"));
-        swift_sources.push(swift_dir.join("RowRecycle.swift"));
-    }
-    if selected.router {
-        swift_sources.push(swift_dir.join("Router.swift"));
-    }
-    if selected.dialogs {
-        swift_sources.push(swift_dir.join("Dialogs.swift"));
-    }
-    if selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus {
-        swift_sources.push(swift_dir.join("Menus.swift"));
-    }
-    if selected.segmented_controls() {
-        swift_sources.push(swift_dir.join("TabStrip.swift"));
-    }
-    if selected.form_controls && selected.native_hints {
-        swift_sources.push(swift_dir.join("FormControls.swift"));
-    }
-    if selected.box_shadow && selected.native_hints {
-        swift_sources.push(swift_dir.join("BoxShadow.swift"));
-        swift_sources.push(work_dir.join("ShadowWire.swift"));
-    }
-    if selected.nav_chrome
-        || selected.material
-        || selected.router
-        || selected.multi_window
-        || selected.workspace
-    {
-        swift_sources.push(swift_dir.join("Chrome.swift"));
-    }
-    if selected.field {
-        swift_sources.push(swift_dir.join("DragDrop.swift"));
-    }
-    if selected.origin {
-        swift_sources.push(swift_dir.join("OriginStartup.swift"));
-    }
-    if selected.worker_engine {
-        swift_sources.push(ws.join("apple/worker/CoreTextMeasure.swift"));
-    }
     if selected.webview {
         crate::reader::bundle(&documents, &resources_dir)?;
-        swift_sources.push(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
     }
-    if selected.video {
-        swift_sources.push(swift_dir.join("VideoView.swift"));
-    }
-    if selected.worlds {
-        swift_sources.push(ws.join("apple/world/swift/WorldAudio.swift"));
-        swift_sources.push(ws.join("apple/world/swift/WorldGamepads.swift"));
-        swift_sources.push(swift_dir.join("WorldView.swift"));
-    }
-    if selected.field {
-        swift_sources.push(swift_dir.join("Field.swift"));
-        if selected.recipient_fields {
-            swift_sources.push(swift_dir.join("Recipients.swift"));
+    let shadow = selected.box_shadow && selected.native_hints;
+    let controls = selected.form_controls && selected.native_hints;
+    let recipients = selected.field && selected.recipient_fields;
+    for (needed, dir, file) in [
+        (selected.workspace, &swift_dir, "Workspace.swift"),
+        (selected.workspace, &swift_dir, "Documents.swift"),
+        (ibc.is_some() || config.store, &swift_dir, "Calls.swift"),
+        (selected.scroll, &swift_dir, "Scroll.swift"),
+        (selected.scroll, &swift_dir, "RowRecycle.swift"),
+        (selected.router, &swift_dir, "Router.swift"),
+        (selected.dialogs, &swift_dir, "Dialogs.swift"),
+        (menus, &swift_dir, "Menus.swift"),
+        (selected.segmented_controls(), &swift_dir, "TabStrip.swift"),
+        (controls, &swift_dir, "FormControls.swift"),
+        (shadow, &swift_dir, "BoxShadow.swift"),
+        (shadow, &work_dir, "ShadowWire.swift"),
+        (chrome, &swift_dir, "Chrome.swift"),
+        (selected.field, &swift_dir, "DragDrop.swift"),
+        (selected.origin, &swift_dir, "OriginStartup.swift"),
+        (
+            selected.worker_engine,
+            &ws,
+            "apple/worker/CoreTextMeasure.swift",
+        ),
+        (
+            selected.webview,
+            &ws,
+            "modules/packages/webview/swift/ExactWebView.swift",
+        ),
+        (selected.video, &swift_dir, "VideoView.swift"),
+        (selected.worlds, &ws, "apple/world/swift/WorldAudio.swift"),
+        (
+            selected.worlds,
+            &ws,
+            "apple/world/swift/WorldGamepads.swift",
+        ),
+        (selected.worlds, &swift_dir, "WorldView.swift"),
+        (selected.field, &swift_dir, "Field.swift"),
+        (recipients, &swift_dir, "Recipients.swift"),
+        (selected.tier2, &ws, "apple/selection/GlyphLayout.swift"),
+        (selected.tier2, &swift_dir, "GlyphText.swift"),
+        (selected.tier2, &work_dir, "ExglWire.swift"),
+        (selected.archive_plan.images, &swift_dir, "Images.swift"),
+        (
+            selected.vectors,
+            &ws,
+            "apple/vectors/swift/VectorRecord.swift",
+        ),
+        (selected.vectors, &swift_dir, "Vectors.swift"),
+        (selected.transport, &ws, "apple/transport/Carrier.swift"),
+        (selected.transport, &swift_dir, "TransportHost.swift"),
+        (selected.clock, &swift_dir, "Wake.swift"),
+        (selected.custom_fonts, &swift_dir, "Fonts.swift"),
+        (
+            selected.archive_plan.development,
+            &swift_dir,
+            "ControlServer.swift",
+        ),
+    ] {
+        if needed {
+            swift_sources.push(dir.join(file));
         }
-    }
-    if selected.tier2 {
-        swift_sources.push(ws.join("apple/selection/GlyphLayout.swift"));
-        swift_sources.push(swift_dir.join("GlyphText.swift"));
-        swift_sources.push(work_dir.join("ExglWire.swift"));
-    }
-    if selected.archive_plan.images {
-        swift_sources.push(swift_dir.join("Images.swift"));
-    }
-    if selected.vectors {
-        swift_sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
-        swift_sources.push(swift_dir.join("Vectors.swift"));
-    }
-    if selected.transport {
-        swift_sources.push(ws.join("apple/transport/Carrier.swift"));
-        swift_sources.push(swift_dir.join("TransportHost.swift"));
-    }
-    if selected.clock {
-        swift_sources.push(swift_dir.join("Wake.swift"));
-    }
-    if selected.custom_fonts {
-        swift_sources.push(swift_dir.join("Fonts.swift"));
-    }
-    if selected.archive_plan.development {
-        swift_sources.push(swift_dir.join("ControlServer.swift"));
     }
     swift_sources.push(work_dir.join("Scene.swift"));
     swift_sources.push(work_dir.join("Links.swift"));
@@ -789,18 +766,8 @@ fn build_compiled(
         swift_args.extend(clipboard_args);
         swift_args.push(swift_obj.display().to_string());
     }
-    swift_args.extend(strings(&[
-        "-framework",
-        "AppKit",
-        "-framework",
-        "CoreText",
-        "-framework",
-        "QuartzCore",
-        "-framework",
-        "Security",
-        "-Xlinker",
-        "-dead_strip",
-    ]));
+    swift_args.extend(host_frameworks());
+    swift_args.extend(strings(&["-Xlinker", "-dead_strip"]));
     if selected.archive_plan.images {
         swift_args.extend(strings(&["-framework", "ImageIO"]));
     }
@@ -1294,19 +1261,14 @@ pub fn build_dev_generation_observing(
             work_dir.to_str().unwrap(),
             "-I",
             ws.join("apple/include").to_str().unwrap(),
-            "-framework",
-            "AppKit",
-            "-framework",
-            "CoreText",
-            "-framework",
-            "QuartzCore",
-            "-framework",
-            "Security",
+        ]);
+        args.extend(host_frameworks());
+        args.extend(strings(&[
             "-framework",
             "ImageIO",
             "-framework",
             "AVFoundation",
-        ]);
+        ]));
         for s in &sources {
             args.push(s.display().to_string());
         }
