@@ -587,7 +587,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(
         w,
-        "    pub fn decode_admitted_static<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {{ Self::decode_from_admitted::<ADMITTED>(bytes, Some(bytes), None, false) }}"
+        "    pub fn decode_admitted_static<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {{ Self::decode_from_admitted::<ADMITTED>(bytes, Some(crate::input::Lending::All(bytes)), None, false) }}"
     );
     let _ = writeln!(
         w,
@@ -599,7 +599,13 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
 
     w.push_str(
-        r#"    const SCHEMA_TABLES: u128 = (1 << table_id::TYPES) | (1 << table_id::FIELDS)
+        r#"    /// Borrow the byte and validated string pools while keeping the same hot
+    /// lookups as an owned plan. The mapping must live for the whole process.
+    pub(crate) fn decode_admitted_mapped<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {
+        Self::decode_from_admitted::<ADMITTED>(bytes, Some(crate::input::Lending::Pools(bytes)), None, false)
+    }
+
+    const SCHEMA_TABLES: u128 = (1 << table_id::TYPES) | (1 << table_id::FIELDS)
         | (1 << table_id::SOURCES) | (1 << table_id::SOURCE_PARAMS);
 
     /// Read a GUI plan's strings, type graph and source signatures for a store codec.
@@ -619,13 +625,19 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         })
     }
 
-    fn decode_from_admitted<const ADMITTED: u128>(bytes: &[u8], lent: Option<&'static [u8]>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
+    fn decode_from_admitted<const ADMITTED: u128>(bytes: &[u8], lent: Option<crate::input::Lending>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
         let plan = Self::read_tables::<ADMITTED, false>(bytes, lent, snapshot, terminal)?;
         plan.validate_admitted::<ADMITTED>()?;
         Ok(plan)
     }
 
-    fn read_tables<const ADMITTED: u128, const SCHEMA_ONLY: bool>(bytes: &[u8], lent: Option<&'static [u8]>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
+    fn read_tables<const ADMITTED: u128, const SCHEMA_ONLY: bool>(bytes: &[u8], lent: Option<crate::input::Lending>, snapshot: Option<&str>, terminal: bool) -> Result<Plan, PlanError> {
+        use crate::input::Lending;
+        let (pools, lent) = match lent {
+            Some(Lending::All(bytes)) => (Some(bytes), Some(bytes)),
+            Some(Lending::Pools(bytes)) => (Some(bytes), None),
+            None => (None, None),
+        };
 "#,
     );
     let _ = writeln!(w, "        let mut r = Reader::new(bytes);");
@@ -729,7 +741,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(
         w,
-        "        let strings = if (pool_mask & 1) != 0 {{ crate::pool::Strings::decode_nonempty(&mut r, bytes, lent)? }} else {{ crate::pool::Strings::default() }};"
+        "        let strings = if (pool_mask & 1) != 0 {{ crate::pool::Strings::decode_nonempty(&mut r, bytes, pools)? }} else {{ crate::pool::Strings::default() }};"
     );
     w.push_str(
         r#"        let mut pool = |bit| -> Result<alloc::borrow::Cow<'static, [u8]>, PlanError> {
@@ -738,7 +750,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             if n == 0 { return Err(PlanError::BadCount(0)); }
             let at = r.position();
             let bytes = r.bytes(n)?;
-            Ok(match lent {
+            Ok(match pools {
                 _ if SCHEMA_ONLY => alloc::borrow::Cow::Borrowed(&[]),
                 Some(lent) => alloc::borrow::Cow::Borrowed(&lent[at..at + n]),
                 None => alloc::borrow::Cow::Owned(bytes.to_vec()),
@@ -815,17 +827,97 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         if t.name == "bindings" {
             let _ = writeln!(w, "                    let mut decoded = rows::Bindings::new(if lent.is_none() {{ s.reserve(n, {row}) }} else {{ 0 }});");
         } else if lent {
-            let _ = writeln!(
-                w,
-                "                    if lent.is_none() {{ {}.to_mut().reserve_exact(s.reserve(n, {row})); }}",
-                t.name
-            );
+            // Only rows with no invalid scalar encodings can skip field decoding.
+            // References and ranges are checked by validate_rows in either storage.
+            assert!(t.fields.iter().all(|f| !matches!(
+                parse_codec(&f.codec),
+                Codec::Bool | Codec::Enum(_) | Codec::F64
+            )));
+            let _ = writeln!(w, "                    if s.skip_rows(n, {row}) {{");
+            let _ = writeln!(w, "                        let range = at..s.position();");
+            let _ = writeln!(w, "                        {} = match lent {{ Some(data) => Rows::lent(&data[range]), None => Rows::copied(&bytes[range]) }};", t.name);
+            let _ = writeln!(w, "                        continue;");
+            let _ = writeln!(w, "                    }}");
         } else {
             let _ = writeln!(
                 w,
                 "                    {}.reserve_exact(s.reserve(n, {row}));",
                 t.name
             );
+        }
+        const FAST_TABLES: &[&str] = &[
+            "regions", "arms", "handlers", "args", "actions", "derives", "slots",
+        ];
+        let fast = t.name == "bindings" || FAST_TABLES.contains(&t.name.as_str());
+        // Check discriminants up front on complete wire rows, avoiding per-field Sticky overhead.
+        if fast {
+            let mut checks = Vec::new();
+            let mut offset = 0;
+            for f in &t.fields {
+                let codec = parse_codec(&f.codec);
+                let invalid = match &codec {
+                    Codec::Bool => Some(format!("bytes[{offset}] > 1")),
+                    Codec::Enum(e) => Some(format!("{e}::from_wire(bytes[{offset}]).is_none()")),
+                    _ => None,
+                };
+                if let Some(test) = invalid {
+                    checks.push((f.name.as_str(), offset, test));
+                }
+                offset += super::codec_width(&codec);
+            }
+            let _ = writeln!(
+                w,
+                "                    if let Some(table) = s.table(n, {row}) {{"
+            );
+            if lent {
+                let _ = writeln!(w, "                        if lent.is_none() {{");
+                let _ = writeln!(
+                    w,
+                    "                            for bytes in table.chunks_exact({row}) {{"
+                );
+                for (fname, off, test) in &checks {
+                    let _ = writeln!(w, "                                if {test} {{ return Err(PlanError::UnknownEnum {{ table: \"{}\", field: \"{fname}\", value: bytes[{off}] }}); }}", t.name);
+                }
+                let _ = writeln!(
+                    w,
+                    "                                decoded.push(<{p}Row as rows::Row>::read(bytes));"
+                );
+                let _ = writeln!(w, "                            }}");
+                if !checks.is_empty() {
+                    let _ = writeln!(w, "                        }} else {{");
+                    let _ = writeln!(
+                        w,
+                        "                            for bytes in table.chunks_exact({row}) {{"
+                    );
+                    for (fname, off, test) in &checks {
+                        let _ = writeln!(w, "                                if {test} {{ return Err(PlanError::UnknownEnum {{ table: \"{}\", field: \"{fname}\", value: bytes[{off}] }}); }}", t.name);
+                    }
+                    let _ = writeln!(w, "                            }}");
+                }
+                let _ = writeln!(w, "                        }}");
+            } else {
+                let _ = writeln!(
+                    w,
+                    "                        for bytes in table.chunks_exact({row}) {{"
+                );
+                for (fname, off, test) in &checks {
+                    let _ = writeln!(w, "                            if {test} {{ return Err(PlanError::UnknownEnum {{ table: \"{}\", field: \"{fname}\", value: bytes[{off}] }}); }}", t.name);
+                }
+                let _ = writeln!(w, "                            {}.push({p}Row {{", t.name);
+                let mut offset = 0;
+                for f in &t.fields {
+                    let codec = parse_codec(&f.codec);
+                    let read = match icon_path(&t.name, &f.name) {
+                        true => super::read_at(&codec, offset).replacen("StrId(", "IconPathId(", 1),
+                        false => super::read_at(&codec, offset),
+                    };
+                    let _ = writeln!(w, "                                {}: {read},", f.name);
+                    offset += super::codec_width(&codec);
+                }
+                let _ = writeln!(w, "                            }});");
+                let _ = writeln!(w, "                        }}");
+            }
+            let _ = writeln!(w, "                    }} else {{");
         }
         let _ = writeln!(w, "                    for _ in 0..n {{");
         let _ = writeln!(w, "                        let row = {p}Row {{");
@@ -856,22 +948,20 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 "                        if lent.is_none() {{ decoded.push(row); }}"
             );
         } else if lent {
-            let _ = writeln!(
-                w,
-                "                        if lent.is_none() {{ {}.to_mut().push(row); }}",
-                t.name
-            );
+            // A truncated final row reaches here only to report its first short field.
+            let _ = writeln!(w, "                        let _ = row;");
         } else {
             let _ = writeln!(w, "                        {}.push(row);", t.name);
         }
         let _ = writeln!(w, "                    }}");
+        if fast {
+            let _ = writeln!(w, "                    }}");
+        }
         if t.name == "bindings" {
             let _ = writeln!(
                 w,
                 "                    if lent.is_none() {{ bindings = decoded.finish(); }}"
             );
-        }
-        if lent {
             let _ = writeln!(w, "                    if let Some(bytes) = lent {{ if !s.failed() {{ {} = Rows::lent(&bytes[at..s.position()]); }} }}", t.name);
         }
         let _ = writeln!(w, "                }}");
@@ -949,6 +1039,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         w,
         "    fn validate_rows<const ADMITTED: u128>(&self) -> Result<(), PlanError> {{"
     );
+    let _ = writeln!(w, "        let mut scratch = JumpChecks::default();");
     let _ = writeln!(w, "        let strings = self.strings.len() as u64; let code_len = self.code.len() as u64; let data_len = self.data.len() as u64;");
     let _ = writeln!(w, "        let _ = (strings, code_len, data_len);");
     for (i, t) in schema.tables.iter().enumerate() {
@@ -966,7 +1057,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 Codec::Idx(tt) => format!("if r.{f}.0 as usize >= self.{tt}.len() {{ return Err(at(\"{f}\")); }}", f = f.name),
                 Codec::Opt(tt) => format!("if let Some(v) = r.{f} {{ if v.0 as usize >= self.{tt}.len() {{ return Err(at(\"{f}\")); }} }}", f = f.name),
                 Codec::Range(tt) => format!("if r.{f}.start as u64 + r.{f}.len as u64 > self.{tt}.len() as u64 {{ return Err(at(\"{f}\")); }}", f = f.name),
-                Codec::Code => format!("if r.{f}.offset as u64 + r.{f}.len as u64 > code_len {{ return Err(at(\"{f}\")); }} self.check_code_admitted::<ADMITTED>(r.{f}).map_err(|e| e.at(\"{}\", i as u32, \"{f}\"))?;", t.name, f = f.name),
+                Codec::Code => format!("if r.{f}.offset as u64 + r.{f}.len as u64 > code_len {{ return Err(at(\"{f}\")); }} self.check_code_admitted::<ADMITTED>(r.{f}, &mut scratch).map_err(|e| e.at(\"{}\", i as u32, \"{f}\"))?;", t.name, f = f.name),
                 Codec::Bytes => format!("if r.{f}.offset as u64 + r.{f}.len as u64 > data_len {{ return Err(at(\"{f}\")); }}", f = f.name),
                 Codec::F64 => format!("if !r.{f}.is_finite() {{ return Err(at(\"{f}\")); }}", f = f.name),
                 _ => String::new(),

@@ -640,6 +640,27 @@ component Panel:
         }
 
         #[test]
+        fn photo_release_distinguishes_zero_rotation_from_an_unbound_angle() {
+            let (mut engine, scene) = open_ios(
+                r#"component App:
+  state size = 1
+  action released(x: number, y: number, s: number, vx: number, vy: number, vs: number):
+    size = s
+  view:
+    column:
+      view testId="free" gesture="photo-transform()" transformrelease=released scale=size
+      view testId="upright" gesture="photo-transform()" transformrelease=released scale=size rotate=0
+"#,
+            );
+            for (name, bound) in [("free", false), ("upright", true)] {
+                let id = find_by_test_id(&mut engine, name);
+                let row = scene.row::<exact_scene::Gesture>(id).unwrap().0;
+                assert_eq!(row.style_mask & 4 != 0, bound, "{name}");
+                assert_eq!(row.rotate, 0.);
+            }
+        }
+
+        #[test]
         fn uikit_rotation_selects_numeric_degrees_and_resets_a_gesture() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:

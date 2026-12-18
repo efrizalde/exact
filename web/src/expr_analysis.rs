@@ -1,6 +1,6 @@
 use super::{lower_checked, Entry, Scope};
 use crate::plan::Plan;
-use exact_plan::{Code, Opcode, Value};
+use exact_plan::{ArmsId, Code, Opcode, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Root writes already go through the turn journal. Private rows and the router write directly,
@@ -51,7 +51,9 @@ pub(crate) fn indexed(plan: &Plan) -> bool {
             .handlers
             .iter()
             .flat_map(|h| crate::active::handler_codes(plan, &h));
-        crate::active::walk(plan, bindings.chain(regions).chain(handlers).collect())
+        let args = crate::active::component_args(plan);
+        let codes = bindings.chain(regions).chain(handlers).chain(args);
+        crate::active::walk(plan, codes.collect())
             .iter()
             .any(|i| i.op == Opcode::LoadIndex)
     })
@@ -127,6 +129,8 @@ pub(crate) fn constant(plan: &Plan, code: Code, scope: &Scope) -> Option<Value> 
     let mut scope = scope.clone();
     scope.alternatives = true;
     scope.finite_items = true;
+    // A row subject shares its caller’s budget. An unproved guard keeps both arms.
+    scope.budget.get_or_insert_default();
     let lowered = lower_checked(plan, code, &scope, None, &mut false, None).ok()?;
     lowered.value
 }
@@ -161,37 +165,11 @@ pub(crate) fn constant_guards(plan: &Plan, arms: &mut BTreeMap<u32, usize>, pres
     }
 }
 
-#[cfg(test)]
-#[test]
-fn guard_scopes_reuse_match_classification_only_within_the_probe() {
-    let compiled = contract::compile(include_str!(
-        "../../apps/web-fixture/requests/scalar.contract"
-    ))
-    .unwrap();
-    let plan = Plan::new(&compiled);
-    let mut failures = vec![None; plan.regions.len()];
-    for (index, region) in plan.regions.iter().enumerate() {
-        if region.kind == exact_plan::RegionKind::Match {
-            for arm in region.arms.iter() {
-                let direct = Scope::at_arm(&plan, arm);
-                for _ in 0..2 {
-                    assert_eq!(
-                        Scope::with_arm_cache(&plan, arm, &mut failures).frames,
-                        direct.frames
-                    );
-                }
-            }
-            assert_eq!(failures[index], Some(true));
-        }
-    }
-    assert!(failures.contains(&Some(true)));
-}
-
 impl Scope {
-    pub fn at_arm(plan: &Plan, arm: exact_plan::ArmsId) -> Self {
+    pub fn at_arm(plan: &Plan, arm: ArmsId) -> Self {
         Self::with_arm_cache(plan, arm, &mut [])
     }
-    fn with_arm_cache(plan: &Plan, arm: exact_plan::ArmsId, failures: &mut [Option<bool>]) -> Self {
+    pub(crate) fn with_arm_cache(plan: &Plan, arm: ArmsId, failures: &mut [Option<bool>]) -> Self {
         let mut arms = vec![];
         let mut enclosing = Some(arm);
         while let Some(arm) = enclosing {
@@ -199,20 +177,66 @@ impl Scope {
             arms.push((arm, id));
             enclosing = crate::projection::enclosing_region_arm(plan, &plan.region(id));
         }
+        Self::default().with_arms(plan, arms, failures)
+    }
+
+    /// A slot fill runs in its caller's scope. Its carrier arm adds no
+    /// frame, so row and match operands keep their original depths.
+    pub(crate) fn at_use(plan: &Plan, caller: &exact_plan::ComponentUsesRow) -> Self {
+        let site = |u: &exact_plan::ComponentUsesRow| {
+            u.arm.or_else(|| {
+                u.parent
+                    .and_then(|n| crate::projection::enclosing_arm(plan, n))
+            })
+        };
+        let mut enclosing = site(caller);
+        let mut arms = Vec::new();
         let mut scope = Self::default();
+        while let Some(arm) = enclosing {
+            let id = plan.arm(arm).region;
+            enclosing = crate::projection::enclosing_region_arm(plan, plan.region(id));
+            if enclosing.is_none() {
+                if let Some(fill) = plan
+                    .component_use_frames
+                    .iter()
+                    .find(|f| f.slot_arm == Some(arm))
+                {
+                    enclosing = site(plan.component_use(fill.use_id));
+                    continue;
+                }
+                if let Some((i, d)) = plan
+                    .component_defs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, d)| d.arm == arm)
+                {
+                    scope.component_def = Some((i as u32, d.props.start, d.props.len, id.0));
+                }
+            }
+            arms.push((arm, id));
+        }
+        scope.with_arms(plan, arms, &mut [])
+    }
+
+    fn with_arms(
+        mut self,
+        plan: &Plan,
+        arms: Vec<(exact_plan::ArmsId, exact_plan::RegionsId)>,
+        failures: &mut [Option<bool>],
+    ) -> Self {
         for (arm, id) in arms.into_iter().rev() {
             let region = plan.region(id);
             // Only the first match arm can bind a failure record, as in resource::nested.
             let (value, index, failure) = match region.kind {
                 exact_plan::RegionKind::Each => {
-                    let v = scope.next(scope.uses_route_frames(plan));
+                    let v = self.next(self.uses_route_frames(plan));
                     let x = indexed(plan).then(|| format!("x{}", v.trim_start_matches('v')));
                     (Some(v), x, false)
                 }
                 exact_plan::RegionKind::Match if region.arms.iter().next() == Some(arm) => {
-                    let v = scope.next(scope.uses_route_frames(plan));
+                    let v = self.next(self.uses_route_frames(plan));
                     let classify = || {
-                        super::lower(plan, region.subject, &scope)
+                        super::lower(plan, region.subject, &self)
                             .is_ok_and(|v| v.ends_with(".failure"))
                     };
                     let failure = match failures.get_mut(id.0 as usize) {
@@ -223,9 +247,9 @@ impl Scope {
                 }
                 _ => (None, None, false),
             };
-            scope.frames.push((value, index, failure, Some(id.0)));
+            self.frames.push((value, index, failure, Some(id.0)));
         }
-        scope
+        self
     }
     pub(crate) fn frame_region(&self, depth: u64) -> Option<exact_plan::RegionsId> {
         self.frame(depth)?.3.map(exact_plan::RegionsId)

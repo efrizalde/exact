@@ -549,6 +549,25 @@ struct TextAreaProbeMain {
     }
     select(99)
     check(!single.isFirstResponder && !area.isFirstResponder, "missing field stole focus")
+    // Responder callbacks can retire a field before UIKit returns control.
+    final class RetiringField: UITextField {
+      override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        textInputHost?.views[1] = nil
+        return true
+      }
+    }
+    let retired = RetiringField(frame: single.frame)
+    retired.tag = 1
+    retired.text = "Old"
+    host.views[1] = retired
+    host.installField(retired)
+    host.addSubview(retired)
+    select(1)
+    check(retired.isFirstResponder && host.views[1] == nil && !covers(retired),
+      "selection reached a field retired during focus")
+    retired.removeFromSuperview()
+    host.views[1] = single
     select(1)
     check(covers(single), "selectText must focus and select the whole field")
     single.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
@@ -980,8 +999,14 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "let children = hostView.subviews\n      hostView.insertSubview(ev, at: 0)\n      for child in children { ev.contentView.addSubview(child) }",
     );
     let drifting = harness.replace("effect.frame = editor.bounds", "_ = effect");
+    let retired = harness.replace("views[id] === editor, ", "");
     let mut failures = Vec::new();
     for (name, source, reason) in [
+        (
+            "retired",
+            retired,
+            "selection reached a field retired during focus",
+        ),
         ("captured", captured, "material captured editor content"),
         (
             "drifting",

@@ -6,22 +6,18 @@
 //! with `JniMeasure::measure`.
 
 use exact_engine_api::Metrics;
+use exact_scene::text::ResolvedStyle;
 
 /// Minimal operations required to invoke `TextMeasurer.measure(...)` safely across JNI.
 pub(crate) trait MeasureOps {
     type JString;
     fn new_string(&mut self, text: &str) -> Option<Self::JString>;
-    #[allow(clippy::too_many_arguments)]
     fn invoke_measure(
         &mut self,
         jtext: &Self::JString,
-        font_size: f32,
-        font_weight: u16,
-        font_family: u16,
-        italic: bool,
-        line_height: f32,
-        tabular_nums: bool,
+        style: ResolvedStyle,
         max_width: f32,
+        max_lines: u32,
     );
     fn delete_local_ref(&mut self, jtext: Self::JString);
     fn exception_pending(&mut self) -> bool;
@@ -41,50 +37,32 @@ pub(crate) fn fallback_metrics(font_size: f32) -> Metrics {
 /// Invoke `TextMeasurer.measure` through `ops`, clearing any pending Java exception and
 /// returning deterministic fallback metrics without calling `GetFloatArrayRegion` when an
 /// exception is pending.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn guarded_measure<O: MeasureOps>(
     ops: &mut O,
     text: &str,
-    font_size: f32,
-    font_weight: u16,
-    font_family: u16,
-    italic: bool,
-    line_height: f32,
-    tabular_nums: bool,
+    style: ResolvedStyle,
     max_width: f32,
+    max_lines: u32,
 ) -> Metrics {
     let Some(jtext) = ops.new_string(text) else {
         if ops.exception_pending() {
             ops.clear_exception();
         }
-        return fallback_metrics(font_size);
+        return fallback_metrics(style.font_size);
     };
-    if ops.exception_pending() {
-        ops.clear_exception();
-        ops.delete_local_ref(jtext);
-        return fallback_metrics(font_size);
-    }
-    ops.invoke_measure(
-        &jtext,
-        font_size,
-        font_weight,
-        font_family,
-        italic,
-        line_height,
-        tabular_nums,
-        max_width,
-    );
-    if ops.exception_pending() {
-        ops.clear_exception();
-        ops.delete_local_ref(jtext);
-        return fallback_metrics(font_size);
+    if !ops.exception_pending() {
+        ops.invoke_measure(&jtext, style, max_width, max_lines);
     }
     ops.delete_local_ref(jtext);
+    if ops.exception_pending() {
+        ops.clear_exception();
+        return fallback_metrics(style.font_size);
+    }
     let mut out = [0.0f32; 3];
     ops.read_out_array(&mut out);
     if ops.exception_pending() {
         ops.clear_exception();
-        return fallback_metrics(font_size);
+        return fallback_metrics(style.font_size);
     }
     Metrics {
         width: out[0],
@@ -141,7 +119,9 @@ pub(crate) fn with_scoped_env<V: VmAttachOps, R>(
 mod tests {
     use super::*;
 
+    #[derive(Default)]
     struct FakeOps {
+        max_lines: u32,
         throw_on_new_string: bool,
         throw_on_invoke: bool,
         pending: bool,
@@ -164,14 +144,11 @@ mod tests {
         fn invoke_measure(
             &mut self,
             _jtext: &Self::JString,
-            _font_size: f32,
-            _font_weight: u16,
-            _font_family: u16,
-            _italic: bool,
-            _line_height: f32,
-            _tabular_nums: bool,
+            _style: ResolvedStyle,
             _max_width: f32,
+            max_lines: u32,
         ) {
+            self.max_lines = max_lines;
             if self.throw_on_invoke {
                 self.pending = true;
             }
@@ -198,19 +175,19 @@ mod tests {
 
     #[test]
     fn jni_measure_guard_clears_pending_exception_and_skips_array_read() {
+        let style = |font_size| ResolvedStyle {
+            font_size,
+            ..ResolvedStyle::initial()
+        };
+
         // 1. Java exception thrown inside `TextMeasurer.measure`: must clear exception,
         //    release local string ref, skip `GetFloatArrayRegion`, and return fallback metrics.
         let mut ops = FakeOps {
-            throw_on_new_string: false,
             throw_on_invoke: true,
-            pending: false,
-            cleared: 0,
-            deleted: 0,
-            array_reads: 0,
             panic_on_array_read: true,
-            result: [100.0, 20.0, 16.0],
+            ..FakeOps::default()
         };
-        let got = guarded_measure(&mut ops, "hello", 16.0, 400, 0, false, 0.0, false, 300.0);
+        let got = guarded_measure(&mut ops, "hello", style(16.0), 300.0, 2);
         assert_eq!(got, fallback_metrics(16.0));
         assert_eq!(ops.cleared, 1);
         assert_eq!(ops.deleted, 1);
@@ -220,26 +197,11 @@ mod tests {
         // 2. NewStringUTF OOM/null failure with pending exception clears cleanly.
         let mut oom_ops = FakeOps {
             throw_on_new_string: true,
-            throw_on_invoke: false,
-            pending: false,
-            cleared: 0,
-            deleted: 0,
-            array_reads: 0,
             panic_on_array_read: true,
-            result: [0.0; 3],
+            ..FakeOps::default()
         };
         assert_eq!(
-            guarded_measure(
-                &mut oom_ops,
-                "hello",
-                12.0,
-                400,
-                0,
-                false,
-                0.0,
-                false,
-                300.0
-            ),
+            guarded_measure(&mut oom_ops, "hello", style(12.0), 300.0, 2),
             fallback_metrics(12.0)
         );
         assert_eq!(oom_ops.cleared, 1);
@@ -247,17 +209,10 @@ mod tests {
 
         // 3. Normal non-throwing call reads the float array and returns measured metrics.
         let mut ok_ops = FakeOps {
-            throw_on_new_string: false,
-            throw_on_invoke: false,
-            pending: false,
-            cleared: 0,
-            deleted: 0,
-            array_reads: 0,
-            panic_on_array_read: false,
             result: [88.5, 22.0, 17.5],
+            ..FakeOps::default()
         };
-        let measured =
-            guarded_measure(&mut ok_ops, "hello", 16.0, 400, 0, false, 0.0, false, 300.0);
+        let measured = guarded_measure(&mut ok_ops, "hello", style(16.0), 300.0, 2);
         assert_eq!(
             measured,
             Metrics {
@@ -266,6 +221,7 @@ mod tests {
                 baseline: 17.5,
             }
         );
+        assert_eq!(ok_ops.max_lines, 2);
         assert_eq!(ok_ops.cleared, 0);
         assert_eq!(ok_ops.deleted, 1);
         assert_eq!(ok_ops.array_reads, 1);

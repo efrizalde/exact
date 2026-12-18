@@ -1,6 +1,6 @@
 use super::*;
 
-fn format(factory: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat> {
+pub(super) fn format(factory: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat> {
     family_format(factory, w!("Segoe UI"), scale)
 }
 
@@ -29,7 +29,7 @@ fn family_format(
     }
 }
 
-fn rows(layout: &IDWriteTextLayout) -> Result<Vec<DWRITE_LINE_METRICS>> {
+pub(super) fn rows(layout: &IDWriteTextLayout) -> Result<Vec<DWRITE_LINE_METRICS>> {
     unsafe {
         let mut metrics = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut metrics)?;
@@ -81,7 +81,7 @@ fn restart(text: &[u16], changed: &[u16], rows: &[DWRITE_LINE_METRICS]) -> Optio
 }
 
 // Compare draws in visual order on both sides of the restart.
-fn draws(layout: &IDWriteTextLayout, start: usize, top: f32) -> Result<Vec<Draw>> {
+pub(super) fn draws(layout: &IDWriteTextLayout, start: usize, top: f32) -> Result<Vec<Draw>> {
     let capture = capture(&[]);
     unsafe {
         layout.Draw(
@@ -98,7 +98,7 @@ fn draws(layout: &IDWriteTextLayout, start: usize, top: f32) -> Result<Vec<Draw>
     Ok(draws)
 }
 
-fn caret(
+pub(super) fn caret(
     layout: &IDWriteTextLayout,
     at: usize,
     trailing: bool,

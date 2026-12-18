@@ -710,3 +710,76 @@ component App:
         assert_eq!(h.engine.url(), "/");
     }
 }
+
+#[test]
+fn routed_header_passive_status_readouts_project_and_refuse_pointer_targets() {
+    let source = r#"
+routes nav:
+  home "/"
+
+component App:
+  state hits = 0
+  action runAction:
+    hits = hits + 1
+
+  view:
+    main width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationBar="auto":
+            header:
+              text "Live" role="status"
+              image "symbol:sf/wifi" role="status" aria-label="Online" width=18 height=18
+              h1 "Home"
+              progress role="status" aria-label="Loading"
+              text role="status" testId="inline-parent":
+                text "Inline "
+                text "Bold" font-weight=700
+              row role="status":
+                progress
+              button role="status":
+                text "PassiveBtn"
+              button press=runAction aria-label="Settings":
+                image "symbol:sf/gear" width=20 height=20
+            text "Body"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let (h, _) = host(&plan);
+    let rev = h.scene.header.revision;
+    let inline_parent = h
+        .scene
+        .all_reading_order()
+        .into_iter()
+        .find(|&id| {
+            h.scene.item(id).is_some_and(|item| {
+                item.node.kind == exact_scene::Kind::Text as u32 && !item.children.is_empty()
+            })
+        })
+        .expect("inline status text parent must exist in scene with child text runs");
+    assert!(
+        h.scene.row::<ChromeItem>(inline_parent).is_none(),
+        "inline status text parent with child runs must not project as a passive leaf readout"
+    );
+    let summary: Vec<_> = h
+        .scene
+        .all_reading_order()
+        .into_iter()
+        .filter_map(|id| {
+            h.scene.row::<ChromeItem>(id).map(|(row, spec)| {
+                let gen = h.scene.item(row.node).unwrap().node.generation;
+                let accepts = h.scene.accepts_target(&Target::new(rev, row.node, gen));
+                (row.flags, row.ordinal, spec.as_str(), accepts)
+            })
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (32, 0, "4:Live0:0:", false),
+            (32, 1, "0:4:wifi6:Online", false),
+            (33, 0, "0:0:7:Loading", false),
+            (1, 4, "0:4:gear8:Settings", true),
+        ],
+        "home header must emit leading text and image readouts, trailing progress readout, and trailing button while excluding container status nodes"
+    );
+}

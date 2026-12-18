@@ -1,5 +1,6 @@
 //! Collect the layout's native draws without asking the trial to segment text.
 use super::run::Glyph;
+use exact_windows_editor::Decoration;
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -524,6 +525,13 @@ mod local {
             "Name ᏣᎳᎩ Home ᎣᏏᏲ ",
             "Name ꆈꌠꉙ City ꆈꌠ ",
             "Name ꕙꔤ City ꕢꕎ ",
+            "City ܫܠܡܐ ",
+            "שלום ދިވެހި ",
+            "Name ࠀࠁࠂࠃ ",
+            "City ߞߊ߲ ",
+            "City ࡌࡀࡍࡃࡀ ",
+            "ܫܠܡܐ مرحبا ",
+            "ދިވެހި عربي ",
         ] {
             let mut text: Vec<_> = phrase.repeat(64).encode_utf16().collect();
             assert!(frequent(&text), "{phrase}");
@@ -537,6 +545,9 @@ mod local {
             "1\u{a0}東京 2\u{202f}新宿 3　品川 4-北区 ".repeat(64),
             "🔴 Red 🟢 Green 🟡 Yellow ".repeat(64),
             "1 𠀀𠀁 2 𠀂𠀃 ".repeat(64),
+            "ܫܠܡܐ ١٢ ܫܠܡܐ 34 ".repeat(64),
+            "1 ދިވެހި 2 ދިވެހި ".repeat(64),
+            "City \u{0750} ".repeat(96),
             (0..256)
                 .map(|i| format!("A {} ", char::from_u32(0x20000 + i).unwrap()))
                 .collect(),
@@ -560,6 +571,19 @@ mod local {
         let defer = |text: &[u16]| defer_layout(text.len(), text.iter().copied());
         assert!(!defer(&units[..1023]));
         assert!(defer(&units[..1024]));
+        for letter in ['ߞ', 'ࡌ'] {
+            let mut text = [u16::from(b' '); 1024];
+            text[..255].fill(letter as u16);
+            assert!(!defer(&text));
+            text[255] = letter as u16;
+            assert!(!defer(&text[..255]));
+            assert!(defer(&text[..256]));
+            assert!(defer(&text));
+            assert!(!dense_fallback(text.len(), text.iter().copied()));
+        }
+        let mixed: Vec<_> = "ߞ ࡌ ".repeat(128).encode_utf16().collect();
+        assert!(defer(&mixed));
+        assert!(!defer(&['ܫ' as u16; 4095]));
         for source in [65, 97, 48, 57] {
             for syllable in [0x4e00, 0xac00] {
                 let mut text = [source; 1024];
@@ -629,7 +653,7 @@ mod local {
             "עברית كتب ".repeat(2048),
             "١٢ مرحبا 42 ".repeat(2048),
             "\u{200e} עברית ".repeat(2048),
-            "ܫܠܡܐ مرحبا ".repeat(2048),
+            "اتجاهשלום".repeat(2048),
             (0..2048).map(|n| format!("К{n:04} עברית ")).collect(),
             "Notes on the platform ".repeat(1024),
             (0..2048).map(|n| format!("L{n:04} עברית كتب ")).collect(),
@@ -641,6 +665,12 @@ mod local {
             assert!(Table::for_text(&collect(&s), Some(&stop)).is_none());
         }
         compare_measured(&text, Some(&stop))?;
+        for phrase in ["ܫܠܡܐ مرحبا ", "ދިވެހި عربي "] {
+            let text = collect(&phrase.repeat(2048));
+            let table = Table::for_text(&text, Some(&stop)).expect(phrase);
+            assert!(table.reuse && Arc::ptr_eq(table.stop.as_ref().unwrap(), &stop));
+            compare_measured(&text, Some(&stop))?;
+        }
         for (phrase, count) in [
             ("Visit بيروت  ", 1500),
             ("Μόνο עברית ", 2048),
@@ -737,15 +767,21 @@ mod local {
                 .by_text
                 .lock()
                 .unwrap()
-                .get_mut(&[65u16][..])
+                .get_mut(&Lookup {
+                    text: Box::new([65]),
+                    weight: normal.0,
+                    style: DWRITE_FONT_STYLE_NORMAL.0,
+                })
                 .unwrap()
                 .scale = marker;
             assert_eq!(call("A", 0, 1, normal)?.2, marker);
             assert_ne!(call("A", 0, 1, DWRITE_FONT_WEIGHT_BOLD)?.2, marker);
+            assert_eq!(count(), 2, "bold and regular must both stay reusable");
+            assert_eq!(call("A", 0, 1, normal)?.2, marker);
             assert_ne!(call("AB", 0, 1, normal)?.2, marker);
             assert_ne!(call("BA", 1, 1, normal)?.2, marker);
             assert_ne!(call("き", 0, 1, normal)?.2, marker);
-            assert_eq!(count(), 2);
+            assert_eq!(count(), 3);
             for i in 0..1050 {
                 call(&i.to_string(), 0, i.to_string().len() as u32, normal)?;
             }
@@ -799,6 +835,31 @@ mod local {
                 "{insert:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn seeded_short_picture_searches_keep_local_carets() -> Result<()> {
+        for (phrase, repeats) in [
+            ("불🔥떡🍡호랑이🐯콩🌱", 55),
+            ("さ🍣な🍡か🦊", 64),
+            ("英🇬🇧日🇯🇵韓🇰🇷米🇺🇸", 40),
+            ("春夏🌱秋冬❄️", 90),
+            ("👍👍🏾👍🏻❤️🎶🤝", 32),
+        ] {
+            let mut text: Vec<_> = phrase.repeat(repeats).encode_utf16().collect();
+            for tail in ["", "W", "X"] {
+                text.extend(tail.encode_utf16());
+                assert!(
+                    Table::for_text(&text, None).is_some_and(|t| t.dense),
+                    "{phrase}"
+                );
+                assert!(!defer_layout(text.len(), text.iter().copied()));
+                compare_layout(&text)?;
+            }
+        }
+        let short = "🦊".repeat(255) + "X";
+        assert!(!dense_fallback(511, short.encode_utf16()));
         Ok(())
     }
 

@@ -1,5 +1,16 @@
 use std::{collections::BTreeMap, ffi::c_void, ptr};
 
+/// Literal names on fixed mounts keep both their slot and their host number.
+/// A region can replace a named row even when its name is a literal.
+pub fn fixed(plan: &exact_plan::Plan) -> bool {
+    plan.bindings.iter().all(|b| {
+        b.kind != exact_plan::BindingKind::Prop
+            || b.id != exact_schema::PropId::TestId as u16
+            || (plan.regions.is_empty()
+                && exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str).is_some())
+    })
+}
+
 #[derive(Default)]
 pub struct Cursor {
     since: Option<(u64, u64)>,

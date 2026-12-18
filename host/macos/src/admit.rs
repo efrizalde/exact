@@ -25,18 +25,13 @@ pub fn admit_collection(compiled: &contract::CompiledCollection) -> Result<(), S
         .map_err(|failure| failure.message())
 }
 
-fn opacity_keyframes(plan: &Plan, binding: &BindingsRow) -> bool {
+fn admitted_keyframes(plan: &Plan, binding: &BindingsRow) -> bool {
     use exact_core_plan::Declaration;
     let supported = |d: &Declaration| match d {
         Declaration::EmptyAnim(_) => true,
-        Declaration::KeyframeAnims(list) => list.entries().iter().all(|entry| {
-            entry.stops.iter().all(|s| {
-                s.translate.is_none()
-                    && s.scale.is_none()
-                    && s.rotate.is_none()
-                    && s.background.is_none()
-            })
-        }),
+        Declaration::KeyframeAnims(list) => (list.entries().iter())
+            .flat_map(|entry| entry.stops.iter())
+            .all(|s| s.scale.is_none() && s.background.is_none()),
         _ => false,
     };
     let parse = exact_core_link::parse_style;
@@ -75,12 +70,12 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
     );
     let animations = report(
         exact_core_link::animation_bindings(plan)
-            .filter(|id| !opacity_keyframes(plan, &plan.binding(*id)))
+            .filter(|id| !admitted_keyframes(plan, &plan.binding(*id)))
             .map(AdmissionSite::Binding)
             .collect(),
         "keyframe-animations",
-        "macOS native host supports only opacity tracks in CSS keyframe animations (`Table::KeyframeAnim`)",
-        "use opacity keyframes with fixed timing choices or target iOS",
+        "macOS native host supports only opacity, translate and planar rotate tracks in CSS keyframe animations (`Table::KeyframeAnim`)",
+        "use opacity, translate or rotate keyframes with fixed timing choices or target iOS",
     );
     if exact_core_link::plan_uses_vectors(plan) {
         let (_, issues) = exact_vector::lower::lower_catalogue(plan, None, false);

@@ -106,7 +106,7 @@ impl DevServer {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let run_id = format!("{}-{now_ms}", std::process::id());
-        let web_root = app.join(".exact/dev-web");
+        let web_root = super::dev_cache(&app, "dev-web");
         prune_stale_runs(&web_root);
         let run_root = web_root.join(format!("run-{run_id}"));
         fs::create_dir_all(&run_root).map_err(|e| format!("create {}: {e}", run_root.display()))?;

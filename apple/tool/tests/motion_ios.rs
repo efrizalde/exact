@@ -35,6 +35,9 @@ fn nm_symbols(binary: &Path) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+// Swift can abbreviate Motion in MotionWire and MotionHost when the module
+// name starts with Motion. Keep both names visible in nm and the link map.
+const MOTION_APP_NAME: &str = "press-keyframes";
 const MOTION_APP_SOURCE: &str = r##"keyframes onboardingIn
   from opacity=0 translate="0 12px"
   to opacity=1 translate="0 0"
@@ -122,7 +125,7 @@ fn applier_remove_captures_exit_motion_before_retiring_navigation_or_image() {
 
 #[test]
 fn ios_press_feedback_and_keyframes_app_compiles_with_motion_symbols() {
-    let obj = compile_contract("motion-press-keyframes", MOTION_APP_SOURCE).expect(
+    let obj = compile_contract(MOTION_APP_NAME, MOTION_APP_SOURCE).expect(
         "iOS app with press feedback, conditional keyframes, and exit animation must compile",
     );
     let syms = nm_symbols(&obj);
@@ -215,7 +218,7 @@ fn ios_linked_products_verify_p9_motion_symbol_isolation() {
 
     // 2. Linked release Mach-O product + ld64 link.map for a motion app MUST link MotionHost & MotionWire.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let app_dir = tmp.path().join("motion-linked");
+    let app_dir = tmp.path().join(MOTION_APP_NAME);
     fs::create_dir_all(&app_dir).unwrap();
     let motion_contract = app_dir.join("app.contract");
     fs::write(&motion_contract, MOTION_APP_SOURCE).unwrap();

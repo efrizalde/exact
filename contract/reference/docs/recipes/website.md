@@ -35,6 +35,7 @@ aria-labelledby` (a region), `h1`–`h6`, `table` with `caption`, `th scope` and
 `dl`, `select`, `input type="search"`, `link href` (an `a`), `image "src" alt=""` (an
 `img`). Use `list` for links or cards: it supplies the item roles and keeps each link's
 role. A field's label is a `text id=` the field names with `aria-labelledby`.
+For an inline link in a `text` paragraph, put `href` on the `text` run.
 Inspect the built HTML directly under `dist/`.
 An analytics script or site-wide JSON-LD goes in `app.json`'s `host.web.head`, which every
 page's `<head>` carries (see `web/AUTHORING.md`).

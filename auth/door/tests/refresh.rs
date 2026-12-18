@@ -667,6 +667,32 @@ fn a_request_cancelled_or_retired_while_it_waits_is_never_sent() {
 }
 
 #[test]
+fn seeded_a_held_reply_releases_one_refresh_then_one_retry() {
+    let world = World::new();
+    let (mut host, request, reply) = refused_once(&world);
+    let held = world.store.lease().unwrap();
+    assert_eq!(
+        host.door.deliver(request.capability(), reply),
+        Verdict::Queued
+    );
+    let waiting = host.door.take_outbound();
+    assert!(waiting.refresh.is_empty() && waiting.requests.is_empty());
+    assert!(host.door.deadline().is_some());
+    drop(held);
+
+    let ready = host.door.take_outbound();
+    assert!(ready.requests.is_empty());
+    let [step]: [_; 1] = ready.refresh.try_into().unwrap();
+    assert!(host.door.take_refresh().is_empty());
+    let done = step.refresh_with(&LoopbackHttpTransport);
+    assert_eq!(host.door.refreshed(step.ticket(), done), Verdict::Accepted);
+    let [retry]: [_; 1] = host.door.take_outbound().requests.try_into().unwrap();
+    assert_eq!(host.dispatch(&retry), Ok(Verdict::Accepted));
+    assert_eq!(profiles(&mut host, 1), ["alice"]);
+    assert!(host.door.take_work().is_empty());
+}
+
+#[test]
 fn a_credential_expired_before_it_leaves_waits_on_a_refresh() {
     let world = World::lasting(Duration::from_secs(1));
     let mut host = signed_in(&world);

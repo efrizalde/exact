@@ -541,8 +541,8 @@ component App:
   }
 }, 30000);
 
-async function publishedPage(app, site, browser) {
-  const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site]);
+async function publishedPage(app, site, browser, env = process.env) {
+  const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site], {env});
   expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -553,6 +553,49 @@ async function publishedPage(app, site, browser) {
   await page.goto('https://app.test/');
   return page;
 }
+
+test('a bundled app source loads its setting on demand and keeps state between calls', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'exact-app-sources-'));
+  const site = join(app, 'site');
+  let browser;
+  try {
+    writeFileSync(join(app, 'app.json'), JSON.stringify({
+      app: { id: 'org.exact.fixture.data', name: 'Letter count' },
+      modules: ['app-sources'], env: [{ name: 'TEST_LETTER', launch: true }, 'TEST_OFFSET'],
+    }));
+    writeFileSync(join(app, '.env'), 'TEST_LETTER=b\n');
+    writeFileSync(join(app, '.env.local'), 'TEST_LETTER="a"\nTEST_OFFSET=9\n');
+    writeFileSync(join(app, 'letter.ts'), 'export const letter = import.meta.env.TEST_LETTER ?? "c"');
+    writeFileSync(join(app, 'app.ts'), `let calls = 0
+export async function countLetters(text: string) {
+  const { letter } = await import('./letter.ts')
+  return text.split(letter).length - 1 + calls++ + Number(import.meta.env.TEST_OFFSET)
+}`);
+    writeFileSync(join(app, 'app.contract'), `component App:
+  resource answer = countLetters("aaaaaabc") as shape number
+  action again:
+    refresh answer
+  view:
+    column:
+      text answer testId="answer"
+      button "Again" press=again
+`);
+    browser = await suiteBrowser();
+    const env = { ...process.env, TEST_OFFSET: '0' };
+    delete env.TEST_LETTER;
+    const page = await publishedPage(app, site, browser, env);
+    const answer = page.getByTestId('answer');
+    await answer.filter({ hasText: /^6$/ }).waitFor();
+    await page.getByRole('button', { name: 'Again' }).click();
+    await answer.filter({ hasText: /^7$/ }).waitFor();
+    const chunks = await page.evaluate(() => performance.getEntriesByType('resource')
+      .filter(entry => entry.name.includes('/exact-app-modules/chunk-')).length);
+    expect(chunks).toBe(1);
+  } finally {
+    await browser?.close();
+    rmSync(app, { recursive: true, force: true });
+  }
+}, 30000);
 
 test('an app stream keeps its identity during refresh and retires on close', async () => {
   const app = mkdtempSync(join(tmpdir(), 'exact-stream-'));

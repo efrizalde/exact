@@ -3,6 +3,10 @@ use windows::Win32::{
     Graphics::DirectWrite::{DWRITE_FONT_METRICS1, DWRITE_GLYPH_OFFSET},
 };
 
+pub(super) fn can_sample(runs: usize, glyphs: usize, next: usize) -> bool {
+    runs < 512 && glyphs.saturating_add(next) <= 2048
+}
+
 /// Rows the run can touch, clipped to the field.
 pub(super) fn vertical(
     baseline: f32,
@@ -44,25 +48,45 @@ pub(super) fn first_change<T: PartialEq>(
     new: &[(T, RECT)],
     field: RECT,
     rise: i32,
-) -> RECT {
+) -> [RECT; 2] {
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let (old, new) = (&old[head..], &new[head..]);
     let backwards = old.iter().rev().zip(new.iter().rev());
     let tail = backwards.take_while(|(a, b)| a == b).count();
-    // Scrolling exposes the entire bottom strip even if all runs match.
-    let mut damage = (rise > 0).then_some(RECT {
-        top: field.bottom - rise,
-        ..field
-    });
+    // The newly exposed strip needs ink even if all runs match.
+    let exposed = match rise {
+        1.. => Some(RECT {
+            top: field.bottom - rise,
+            ..field
+        }),
+        ..0 => Some(RECT {
+            bottom: -rise,
+            ..field
+        }),
+        0 => None,
+    };
+    let mut damage = None;
     for runs in [old, new] {
         for (_, run) in &runs[..runs.len() - tail] {
             include(&mut damage, *run);
         }
     }
-    let mut area = damage.unwrap_or_default();
-    area.left = area.left.max(field.left);
-    area.right = area.right.min(field.right);
-    area
+    let clip = |r: RECT| RECT {
+        left: r.left.max(field.left),
+        right: r.right.min(field.right),
+        ..r
+    };
+    if let Some(edge) = exposed {
+        if let Some(ink) = damage {
+            // A second draw only pays for a wide gap between the two clips.
+            let gap = (ink.top - edge.bottom).max(edge.top - ink.bottom);
+            if gap >= rise.abs().saturating_mul(3) {
+                return [edge, clip(ink)];
+            }
+        }
+        include(&mut damage, edge);
+    }
+    [clip(damage.unwrap_or_default()), RECT::default()]
 }
 
 // Bound every pen position, including both ends of each advance.

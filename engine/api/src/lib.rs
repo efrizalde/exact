@@ -200,7 +200,49 @@ pub enum Event {
     KeyboardHeight {
         points: Option<f32>,
     },
+    /// A field action from a terminal presenter, addressed through post_shown.
+    Field {
+        node: Node,
+        action: FieldAction,
+    },
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FieldAction {
+    Focus,
+    Change(String),
+    Blur,
+    Submit,
+    Control(ControlEdit),
+    Choose(Box<FieldChoice>),
+    Files(Box<FileSelection>),
+}
+
+/// A shown file field's constraints and the session's Picked metadata.
+/// Only the presenting window can resolve the handles in this record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSelection {
+    pub accept: String,
+    pub multiple: bool,
+    pub wire: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ControlEdit {
+    Toggle,
+    Adjust { value: f64, commit: bool },
+}
+
+/// The displayed option. Equal titles or values need not identify the same child.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldChoice {
+    pub node: Node,
+    pub generation: u32,
+    pub title: String,
+    pub value: String,
+    pub enabled: bool,
+}
+
 /// Milliseconds on the session clock at input admission.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(try_from = "ArrivalRecord", into = "ArrivalRecord")]

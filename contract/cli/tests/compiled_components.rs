@@ -10,15 +10,17 @@
 
 #[path = "support/core_runner.rs"]
 pub(crate) mod exact_runner;
-use exact_runner::{Kernel, ViewId};
 use exact_kernel_style::{PropId, PropValue};
 use exact_plan::{EventKind, Plan, FORMAT_DIGEST};
 use exact_runner::{ControlValue, DataError, DataSource, Event, Runner, Value};
+use exact_runner::{Kernel, ViewId};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[path = "compiled_components/reviewed.rs"]
 mod reviewed;
+#[path = "compiled_components/svg_tint_and_selective.rs"]
+mod svg_tint_and_selective;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

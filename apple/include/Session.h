@@ -100,6 +100,7 @@ void *exact_session_create_styled_in_app(void *, uint64_t, bool, bool, float, fl
 
 #if defined(IMAGES)
 bool exact_images_sizes(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);
+void exact_images_ahead(void *, uint32_t, const ExactSceneTarget *, bool, void *, void (*)(void *, const uint8_t *, size_t));
 const uint8_t *exact_images_snapshot_source(const void *, uint32_t, size_t *);
 #endif
 

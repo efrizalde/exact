@@ -140,7 +140,6 @@ fn payload_region<'p, const COMPONENTS: bool>(
 }
 
 /// A scalar comparison needs one subject whose item or payload has a known type.
-#[cfg(not(exact_core_no_std))]
 pub(super) fn guard_source(
     p: &Plan,
     arm: Option<ArmsId>,

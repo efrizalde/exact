@@ -69,6 +69,19 @@ fn settle_composition() {
     while context.iteration(false) {}
 }
 
+fn wait_for_editor_frame(window: &Window) {
+    let clock = window.frame_clock().unwrap();
+    let frame = clock.frame_counter();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let wake = glib::timeout_add_local_once(Duration::from_secs(5), || {});
+    window.queue_draw();
+    while clock.frame_counter() == frame {
+        assert!(std::time::Instant::now() < deadline, "no frame after focus");
+        glib::MainContext::default().iteration(true);
+    }
+    wake.remove();
+}
+
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_composition_protects_the_native_editor_across_app_writes() {
@@ -198,6 +211,11 @@ fn seeded_composition_protects_the_native_editor_across_app_writes() {
         drop(native);
         settle_composition();
         assert!(rx.try_recv().is_err());
+        if !c.multiline {
+            let entry = window.child().and_downcast::<gtk4::Entry>().unwrap();
+            entry.emit_by_name::<()>("activate", &[]);
+            assert!(rx.try_recv().is_err());
+        }
         window.close();
     }
     assert_eq!(fields, 2);
@@ -353,16 +371,7 @@ fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
         settle_composition();
         check("focus");
         // GTK's focus animation can restore the old offset on its next tick.
-        let clock = window.frame_clock().unwrap();
-        let frame = clock.frame_counter();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let wake = glib::timeout_add_local_once(Duration::from_secs(5), || {});
-        window.queue_draw();
-        while clock.frame_counter() == frame {
-            assert!(std::time::Instant::now() < deadline, "no frame after focus");
-            glib::MainContext::default().iteration(true);
-        }
-        wake.remove();
+        wait_for_editor_frame(&window);
         check("focus after paint");
 
         heading.set_visible(false);
@@ -471,6 +480,33 @@ fn seeded_windowed_caret_tracks_the_displayed_rows_and_ignores_app_writes() {
     native.widget.set_size_request(540, 44);
     cover(970.);
     assert!(editor.width() > list.window.width());
+    editor.set_position(0);
+    layout();
+    check();
+
+    // Focusing a wide entry can animate the viewport towards its far
+    // edge while Home places the cursor in the part already on screen.
+    let x = list.window.hadjustment();
+    x.set_value(396.);
+    layout();
+    let viewport = list
+        .window
+        .child()
+        .and_downcast::<gtk4::Viewport>()
+        .unwrap();
+    viewport.scroll_to(&native.widget, None);
+    editor.set_position(1);
+    layout();
+    check();
+    let before = x.value();
+    wait_for_editor_frame(&window);
+    wait_for_editor_frame(&window);
+    assert_eq!(x.value(), before, "focus animation hid a visible cursor");
+    check();
+
+    // With animations disabled the offset changes before GTK lays
+    // out the new position of the entry inside its parent.
+    x.set_value(x.upper());
     editor.set_position(0);
     layout();
     check();

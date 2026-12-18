@@ -141,3 +141,166 @@ fn swift_reuses_unchanged_inputs_and_reads_changed_bindings() {
         assert_eq!(run.stdout, format!("{}\n", bound + label).as_bytes());
     }
 }
+
+#[test]
+fn source_apps_share_the_dynamic_template_only_when_writable() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path();
+    let template = |path: &str| {
+        super::publish::template_workspace(ws, &ws.join(path))
+            .unwrap()
+            .0
+    };
+    let shared = template("target/dev-macos/apps/hello/host");
+    assert_eq!(shared, template("target/dev-macos/apps/group/alerts/host"));
+    let local = "external/.exact/dev-macos";
+    assert_eq!(template(local), ws.join(local));
+    fs::create_dir_all(ws.join("loop/tables")).unwrap();
+    fs::write(ws.join("loop/tables/units.toml"), "").unwrap();
+    assert_eq!(template(local), shared);
+    let sibling = "linked/target/dev-macos/apps/group/alerts/host";
+    assert_eq!(template(sibling), ws.join(sibling));
+    for marker in ["loop/tables/units.toml", "cli/tables/operations.toml"] {
+        let file = ws.join("linked").join(marker);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "").unwrap();
+    }
+    assert_eq!(template(sibling), shared);
+    for path in [
+        "target/dev-macos/apps-copy",
+        "external/custom",
+        "linked/target/dev-macos/apps/group/custom",
+    ] {
+        assert_eq!(template(path), ws.join(path));
+    }
+    fs::remove_dir_all(&shared).unwrap();
+    fs::write(&shared, "occupied").unwrap();
+    assert_eq!(template(local), ws.join(local));
+    assert_eq!(fs::read_to_string(shared).unwrap(), "occupied");
+}
+
+#[test]
+fn compiled_plan_and_app_bindings_decide_reuse() {
+    use super::{compatibility::requirements, compile_presented_app, MacosAppConfig};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("app.contract"),
+        "component App:\n  view:\n    text \"Hello\"\n",
+    )
+    .unwrap();
+    let mut app = compile_presented_app(dir, None).unwrap();
+    let mut config = MacosAppConfig::defaults_for("hello");
+    let (compatible, report) = requirements(&app, &config, dir, false);
+    assert!(compatible, "{report}");
+    assert!(requirements(&app, &config, dir, true).1["missing"] == serde_json::json!(["worlds"]));
+    for file in ["app.ts", "delivery.json"] {
+        fs::write(dir.join(file), "").unwrap();
+        assert!(!requirements(&app, &config, dir, false).0);
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+    config.store = true;
+    config.launch.push("Launch.swift".into());
+    config.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "panes": ["a","b"], "dividers": ["d"], "rows": "r",
+            "documentField": "f", "documentTitle": "t"
+        }))
+        .unwrap(),
+    );
+    app.origin_envelope = Some(vec![]);
+    assert_eq!(
+        requirements(&app, &config, dir, false).1["missing"],
+        serde_json::json!(["launch", "origin", "store", "workspace_bindings"])
+    );
+}
+
+#[test]
+fn only_an_intact_template_with_the_same_native_inputs_is_reusable() {
+    use super::compatibility::{mismatch, seal};
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let exe = dir.join("host");
+    fs::write(&exe, b"host").unwrap();
+    let key = json!({"target":"mac", "minimum_os":"14", "plan_format":"a", "provided":["field"],
+        "sdk":"1", "swift":"2", "clang":"3", "builder":"b", "inputs":"c", "archive":"d"});
+    assert!(mismatch(dir, &exe, &key).is_some());
+    seal(dir, &exe, &key).unwrap();
+    assert_eq!(mismatch(dir, &exe, &key), None);
+    for field in key.as_object().unwrap().keys() {
+        let mut changed = key.clone();
+        changed[field] = json!("changed");
+        assert_eq!(mismatch(dir, &exe, &changed), Some(field.as_str()));
+    }
+    fs::write(&exe, b"edit").unwrap();
+    assert!(mismatch(dir, &exe, &key).is_some());
+    fs::write(dir.join(".host-key"), b"legacy").unwrap();
+    assert!(mismatch(dir, &exe, &key).is_some());
+}
+
+use crate::select::dynamic_dev_selection;
+
+#[test]
+fn missing_native_features_prevent_reuse() {
+    let host = dynamic_dev_selection("14.0");
+    let mut app = host.clone();
+    app.dialog_commands = false;
+    assert!(app.capabilities().is_subset(&host.capabilities()));
+    app.prepare_editor = true;
+    app.archive_plan.clipboard_writer = true;
+    let missing = app
+        .capabilities()
+        .difference(&host.capabilities())
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(missing, ["core.clipboard_writer", "prepare_editor"]);
+}
+
+#[test]
+fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
+    use super::compatibility::{archive_path, prepare_archive, rust_inputs};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join("lib.rs");
+    let archive = archive_path(root);
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    let deps = archive.with_extension("d");
+    use sha2::Digest;
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let read = || rust_inputs(&deps, root, later).map(|h| h.finalize());
+    assert!(read().is_none());
+    fs::write(&file, "one").unwrap();
+    fs::write(&deps, format!("host.a: {}\n", file.display())).unwrap();
+    let stamp = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    fs::File::open(&file).unwrap().set_modified(stamp).unwrap();
+    assert!(rust_inputs(&deps, root, std::time::UNIX_EPOCH).is_none());
+    let first = read().unwrap();
+    fs::write(root.join("Cargo.toml"), "changed").unwrap();
+    let second = read().unwrap();
+    assert_ne!(first, second);
+    fs::write(&archive, b"old").unwrap();
+    prepare_archive(root, root).unwrap();
+    assert!(archive.exists());
+    let replacement = root.join("replacement");
+    fs::write(&replacement, "two").unwrap();
+    fs::File::open(&replacement)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    fs::rename(&replacement, &file).unwrap();
+    assert_ne!(read().unwrap(), second);
+    // Keep the changed input strictly newer than the archive even on coarse clocks.
+    fs::File::open(&archive)
+        .unwrap()
+        .set_modified(stamp + std::time::Duration::from_secs(1))
+        .unwrap();
+    prepare_archive(root, root).unwrap();
+    assert!(!archive.exists(), "Cargo can reuse an older replacement");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&deps, format!("host.a: {}\n", file.display())).unwrap();
+    fs::remove_file(file).unwrap();
+    assert!(read().is_none());
+    fs::write(&deps, "broken").unwrap();
+    assert!(read().is_none());
+}

@@ -16,6 +16,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+#[cfg(all(target_os = "linux", feature = "linux-service"))]
+pub(crate) mod keyring;
+
 const OAUTH_DIR: &str = ".oauth~";
 const LEASE_FILE: &str = ".lease~";
 const LEASE_STAGE: &str = ".lease-next~";
@@ -35,6 +38,14 @@ struct DirectoryPin {
     identity: FileIdentity,
     // Keep the identity allocated with a descriptor independent of the lease lock.
     _directory: File,
+    #[cfg(all(target_os = "linux", feature = "linux-service"))]
+    ready: Option<keyring::Ready>,
+}
+
+enum Purpose {
+    Credentials,
+    #[cfg(all(target_os = "linux", feature = "linux-service"))]
+    Keyring,
 }
 
 impl LoggedFileBackend {
@@ -80,12 +91,13 @@ impl OAuthFileStore {
         sync: impl FnMut(&File) -> io::Result<()>,
     ) -> Result<FileLease<'_>, SecretError> {
         let deadline = Instant::now() + LEASE_WAIT;
-        self.lease_until(deadline, lock_file, open_root, sync)
+        self.lease_until(Purpose::Credentials, deadline, lock_file, open_root, sync)
     }
 
     /// The lease, waiting for another holder's until `deadline`.
     fn lease_until(
         &self,
+        purpose: Purpose,
         deadline: Instant,
         lock_file: impl FnOnce(&File, Instant) -> Result<(), SecretError>,
         open_root: impl FnOnce(&Path) -> io::Result<Directory>,
@@ -143,30 +155,58 @@ impl OAuthFileStore {
         #[cfg(not(unix))]
         lock_file(&marker, deadline)?;
 
-        directory.check_attachment(&path, identity, attachment)?;
-        // A matching marker also survives an unflushed detach and reattach.
-        confirm_ancestry(root, &parent, &mut sync)?;
-        if root.canonicalize()? != canonical_root {
-            return Err(moved().into());
-        }
-        directory.check_attachment(&path, identity, attachment)?;
         let mut binding = binding.into_bytes();
         binding.extend_from_slice(canonical_root.as_os_str().as_encoded_bytes());
         #[cfg(not(unix))]
         let marker = Some(marker);
-        let marker = record_attachment(&directory, marker, &binding, &mut sync)?;
 
-        // Even when the stage is absent, a previous unlink may be unconfirmed.
-        directory.remove(STAGING_FILE)?;
-        sync(directory.file())
-            .map_err(|error| SecretError::DurabilityUnknown(error.to_string()))?;
+        directory.check_attachment(&path, identity, attachment)?;
+        let reuse = match purpose {
+            Purpose::Credentials => false,
+            #[cfg(all(target_os = "linux", feature = "linux-service"))]
+            Purpose::Keyring => match pin.as_ref().and_then(|p| p.ready.as_ref()) {
+                Some(ready) => ready.matches(&parent, &directory, &binding)?,
+                None => false,
+            },
+        };
+        if reuse {
+            // Verify every attachment, including links followed on the way to the lock.
+            confirm_ancestry(root, &parent, &mut |_| Ok(()))?;
+        } else {
+            // An interrupted recovery can leave a matching marker and no visible stage.
+            #[cfg(all(target_os = "linux", feature = "linux-service"))]
+            if let Some(pin) = pin.as_mut() {
+                pin.ready = None;
+            }
+            confirm_ancestry(root, &parent, &mut sync)?;
+        }
+        if root.canonicalize()? != canonical_root {
+            return Err(moved().into());
+        }
+        directory.check_attachment(&path, identity, attachment)?;
+        let marker = if reuse {
+            marker.ok_or_else(moved)?
+        } else {
+            let marker = record_attachment(&directory, marker, &binding, &mut sync)?;
+            // Even when the stage is absent, a previous unlink may be unconfirmed.
+            directory.remove(STAGING_FILE)?;
+            sync(directory.file())
+                .map_err(|error| SecretError::DurabilityUnknown(error.to_string()))?;
+            marker
+        };
         #[cfg(unix)]
         directory.check_marker(LEASE_FILE, &marker, &binding)?;
         if pin.is_none() {
             *pin = Some(DirectoryPin {
                 identity,
                 _directory: directory.pin()?,
+                #[cfg(all(target_os = "linux", feature = "linux-service"))]
+                ready: None,
             });
+        }
+        #[cfg(all(target_os = "linux", feature = "linux-service"))]
+        if let (Purpose::Keyring, false, Some(pin)) = (purpose, reuse, pin.as_mut()) {
+            pin.ready = Some(keyring::Ready::new(&parent, &directory, &marker)?);
         }
         Ok(FileLease {
             directory,
@@ -239,7 +279,13 @@ impl LeasedBackend for OAuthFileStore {
     }
 
     fn try_lease(&self) -> Result<impl CredentialLease + '_, SecretError> {
-        self.lease_until(Instant::now(), lock_file, Directory::open, File::sync_all)
+        self.lease_until(
+            Purpose::Credentials,
+            Instant::now(),
+            lock_file,
+            Directory::open,
+            File::sync_all,
+        )
     }
 
     /// An exclusive lock on the flight's own verified file inside the pinned store root,
@@ -463,3 +509,6 @@ impl CredentialLease for FileLease<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux", feature = "linux-service"))]
+mod keyring_tests;

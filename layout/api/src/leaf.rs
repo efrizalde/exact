@@ -244,11 +244,11 @@ impl SimpleTree {
             return Err(LeafSuperseded);
         }
         let reads_d = |present: bool| SubtreeDeps {
-            available_block: u64::from(present),
+            available_block: u32::from(present),
             ..Default::default()
         };
         let reads_h = |present: bool, final_block: Option<bool>| SubtreeHints {
-            unproven_natural_height: u64::from(present && final_block != Some(true)),
+            unproven_natural_height: u32::from(present && final_block != Some(true)),
             ..Default::default()
         };
         let present = source.is_some();
@@ -301,11 +301,11 @@ impl SimpleTree {
             true
         } else {
             let reads_d = |on: bool| SubtreeDeps {
-                available_block: u64::from(on),
+                available_block: u32::from(on),
                 ..Default::default()
             };
             let reads_h = |unfinal: bool| SubtreeHints {
-                unproven_natural_height: u64::from(unfinal),
+                unproven_natural_height: u32::from(unfinal),
                 ..Default::default()
             };
             self.adjust(

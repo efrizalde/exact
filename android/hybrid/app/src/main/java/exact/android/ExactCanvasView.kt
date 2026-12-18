@@ -180,6 +180,12 @@ class ExactCanvasView(
 
     fun onSceneUpdated() {
         syncGesturesFromScene()
+        if (scene.wroteScroll(deferredScrollNodeId, deferredAcross)) deferredScrollNodeId = 0
+        if (scene.wroteScroll(lastReportedScrollNodeId, lastReportedAcross)) lastReportedScrollNodeId = 0
+        if (flinging && scene.wroteScroll(activeScrollId, activeScrollAxis == SCROLL_AXIS_X)) {
+            stopFling()
+            reportVelocity(0f)
+        }
         if (activeScrollId != 0 && downHit?.live(scene, activeScrollId) == false) {
             activeScrollId = 0
             activeScrollAxis = SCROLL_AXIS_NONE
@@ -213,9 +219,7 @@ class ExactCanvasView(
     internal fun cancelActiveInteractionForPredictiveBack() {
         cancelActivePress()
         if (flinging) {
-            flinging = false
-            scroller.abortAnimation()
-            removeCallbacks(flingRunnable)
+            stopFling()
             reportVelocity(0f)
             flushDeferredScroll()
         }
@@ -470,12 +474,16 @@ class ExactCanvasView(
         }
     }
 
-    private fun performAccessibilityScroll(node: SceneNode, step: ScrollStepResult) {
+    private fun stopFling() {
         if (flinging) {
             flinging = false
             scroller.abortAnimation()
             removeCallbacks(flingRunnable)
         }
+    }
+
+    private fun performAccessibilityScroll(node: SceneNode, step: ScrollStepResult) {
+        stopFling()
         val report = node.moveScroll(step.nextX, step.nextY)
         scrolledLocally(node)
         if (report) maybeReportScroll(node, force = true)

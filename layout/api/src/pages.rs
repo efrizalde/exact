@@ -36,11 +36,45 @@ impl PageKey for crate::SceneKey {
 
 const PAGES_PER_CHUNK: usize = 256;
 const ABSENT: u32 = u32::MAX;
+/// Page numbers below this threshold address primary dense-by-index pages (`slot as u32 >> 8`).
+/// Overflow pages for tag collisions or keys with bits >= 96 always have `number >= PRIMARY_LIMIT`.
+const PRIMARY_LIMIT: u128 = 1u128 << 24;
+
+#[inline(always)]
+fn split_primary(slot: u128) -> Option<(u128, usize, u64)> {
+    ((slot >> 96) == 0).then_some((
+        u128::from((slot as u32) >> 8),
+        (slot as usize) & 255,
+        (slot >> 32) as u64,
+    ))
+}
 
 struct Page<V> {
     number: u128,
     slots: Vec<Option<V>>,
+    /// Upper 64-bit tag (`slot >> 32`) per slot on primary pages that hold any nonzero tag.
+    /// Empty (zero allocation) when all keys on the page have `tag == 0`.
+    tags: Vec<u64>,
     live: usize,
+}
+
+impl<V> Page<V> {
+    #[inline(always)]
+    fn tag_at(&self, at: usize) -> u64 {
+        self.tags.get(at).copied().unwrap_or(0)
+    }
+
+    #[inline(always)]
+    fn set_tag(&mut self, at: usize, tag: u64) {
+        if tag != 0 {
+            if at >= self.tags.len() {
+                self.tags.resize(at + 1, 0);
+            }
+            self.tags[at] = tag;
+        } else if at < self.tags.len() {
+            self.tags[at] = 0;
+        }
+    }
 }
 
 /// A chunked table for the pages that have a live slot. Increasing page numbers
@@ -51,6 +85,8 @@ pub struct Pages<V> {
     chunks: Vec<Vec<Page<V>>>,
     pages: usize,
     live: usize,
+    /// Live entries on overflow pages (`number >= PRIMARY_LIMIT`).
+    overflow: usize,
 }
 
 impl<V> Default for Pages<V> {
@@ -60,6 +96,7 @@ impl<V> Default for Pages<V> {
             chunks: Vec::new(),
             pages: 0,
             live: 0,
+            overflow: 0,
         }
     }
 }
@@ -102,13 +139,39 @@ impl<V> Pages<V> {
 
     #[inline(always)]
     pub fn get(&self, key: &impl PageKey) -> Option<&V> {
-        let (i, at) = self.index.place(key.slot())?;
+        let slot = key.slot();
+        if let Some((pnum, at, tag)) = split_primary(slot) {
+            if let Some(i) = self.index.get(pnum) {
+                let page = self.page(i);
+                if let Some(Some(val)) = page.slots.get(at) {
+                    if page.tag_at(at) == tag {
+                        return Some(val);
+                    }
+                }
+            }
+            if tag == 0 || self.overflow == 0 {
+                return None;
+            }
+        }
+        let (i, at) = self.index.place(slot)?;
         self.page(i).slots.get(at)?.as_ref()
     }
 
     #[inline(always)]
     pub fn get_mut(&mut self, key: &impl PageKey) -> Option<&mut V> {
-        let (i, at) = self.index.place(key.slot())?;
+        let slot = key.slot();
+        if let Some((pnum, at, tag)) = split_primary(slot) {
+            if let Some(i) = self.index.get(pnum) {
+                let page = self.page(i);
+                if page.slots.get(at).is_some_and(Option::is_some) && page.tag_at(at) == tag {
+                    return self.page_mut(i).slots[at].as_mut();
+                }
+            }
+            if tag == 0 || self.overflow == 0 {
+                return None;
+            }
+        }
+        let (i, at) = self.index.place(slot)?;
         self.page_mut(i).slots.get_mut(at)?.as_mut()
     }
 
@@ -125,8 +188,10 @@ impl<V> Pages<V> {
         self.get_mut(key)
     }
 
-    fn entry(&mut self, slot: u128) -> &mut Option<V> {
+    #[inline(never)]
+    fn entry_overflow(&mut self, slot: u128) -> &mut Option<V> {
         let number = slot >> 8;
+        debug_assert!(number >= PRIMARY_LIMIT);
         let i = self
             .index
             .get(number)
@@ -139,15 +204,70 @@ impl<V> Pages<V> {
         if page.slots[at].is_none() {
             page.live += 1;
             self.live += 1;
+            self.overflow += 1;
         }
+        &mut page.slots[at]
+    }
+
+    fn entry(&mut self, slot: u128) -> &mut Option<V> {
+        let Some((pnum, at, tag)) = split_primary(slot) else {
+            return self.entry_overflow(slot);
+        };
+        if tag != 0 && self.overflow != 0 {
+            if let Some((oi, oat)) = self.index.place(slot) {
+                if self.page(oi).slots.get(oat).is_some_and(Option::is_some) {
+                    return &mut self.page_mut(oi).slots[oat];
+                }
+            }
+        }
+        let i = self.index.get(pnum).unwrap_or_else(|| self.push_page(pnum));
+        let occupied = {
+            let page = self.page(i);
+            (at < page.slots.len() && page.slots[at].is_some()).then(|| page.tag_at(at))
+        };
+        if let Some(stored) = occupied {
+            if stored == tag {
+                return &mut self.page_mut(i).slots[at];
+            }
+            if tag == 0 || (stored != 0 && tag > stored) {
+                let page = self.page_mut(i);
+                let evicted = page.slots[at].take().unwrap();
+                page.set_tag(at, tag);
+                let old_slot = (u128::from(stored) << 32) | u128::from(slot as u32);
+                *self.entry_overflow(old_slot) = Some(evicted);
+                return &mut self.page_mut(i).slots[at];
+            }
+            return self.entry_overflow(slot);
+        }
+        self.live += 1;
+        let page = &mut self.chunks[i / PAGES_PER_CHUNK][i % PAGES_PER_CHUNK];
+        if at >= page.slots.len() {
+            page.slots.resize_with(at + 1, || None);
+        }
+        page.set_tag(at, tag);
+        page.live += 1;
         &mut page.slots[at]
     }
 
     pub fn get_or_insert_with(&mut self, key: impl PageKey, make: impl FnOnce() -> V) -> &mut V {
         let slot = key.slot();
-        if let Some((i, at)) = self.index.place(slot) {
-            if self.page(i).slots.get(at).is_some_and(Option::is_some) {
-                return self.page_mut(i).slots[at].as_mut().unwrap();
+        if let Some((pnum, at, tag)) = split_primary(slot) {
+            if let Some(i) = self.index.get(pnum) {
+                let page = self.page(i);
+                if page.slots.get(at).is_some_and(Option::is_some) && page.tag_at(at) == tag {
+                    return self.page_mut(i).slots[at].as_mut().unwrap();
+                }
+            }
+            if tag != 0 && self.overflow != 0 {
+                if let Some((oi, oat)) = self.index.place(slot) {
+                    if self.page(oi).slots.get(oat).is_some_and(Option::is_some) {
+                        return self.page_mut(oi).slots[oat].as_mut().unwrap();
+                    }
+                }
+            }
+        } else if let Some((oi, oat)) = self.index.place(slot) {
+            if self.page(oi).slots.get(oat).is_some_and(Option::is_some) {
+                return self.page_mut(oi).slots[oat].as_mut().unwrap();
             }
         }
         let value = make();
@@ -170,27 +290,36 @@ impl<V> Pages<V> {
     #[inline]
     pub(crate) fn insert_fresh_with(&mut self, key: impl PageKey, make: impl FnOnce() -> V) {
         let slot = key.slot();
-        let number = slot >> 8;
-        let i = self
-            .index
-            .get(number)
-            .unwrap_or_else(|| self.push_page(number));
-        let page = &mut self.chunks[i / PAGES_PER_CHUNK][i % PAGES_PER_CHUNK];
-        let at = (slot & 255) as usize;
-        if at == page.slots.len() {
-            page.slots.push(Some(make()));
-            page.live += 1;
-            self.live += 1;
-        } else {
-            if at > page.slots.len() {
-                page.slots.resize_with(at + 1, || None);
-            }
-            if page.slots[at].is_none() {
+        if let Some((pnum, at, tag)) = split_primary(slot) {
+            let i = self.index.get(pnum).unwrap_or_else(|| self.push_page(pnum));
+            let page = &mut self.chunks[i / PAGES_PER_CHUNK][i % PAGES_PER_CHUNK];
+            if at == page.slots.len() {
+                page.slots.push(Some(make()));
+                page.set_tag(at, tag);
                 page.live += 1;
                 self.live += 1;
+                return;
             }
-            page.slots[at] = Some(make());
+            if at > page.slots.len() || page.slots[at].is_none() {
+                if at >= page.slots.len() {
+                    page.slots.resize_with(at + 1, || None);
+                }
+                page.slots[at] = Some(make());
+                page.set_tag(at, tag);
+                page.live += 1;
+                self.live += 1;
+                return;
+            }
+            let stored = page.tag_at(at);
+            if tag == 0 || (stored != 0 && tag > stored) {
+                let evicted = page.slots[at].replace(make()).unwrap();
+                page.set_tag(at, tag);
+                let old_slot = (u128::from(stored) << 32) | u128::from(slot as u32);
+                *self.entry_overflow(old_slot) = Some(evicted);
+                return;
+            }
         }
+        *self.entry_overflow(slot) = Some(make());
     }
 
     pub fn remove(&mut self, key: &impl PageKey) -> Option<V> {
@@ -204,10 +333,28 @@ impl<V> Pages<V> {
         predicate: impl FnOnce(&V) -> bool,
     ) -> Option<V> {
         let slot = key.slot();
+        if let Some((pnum, at, tag)) = split_primary(slot) {
+            if let Some(i) = self.index.get(pnum) {
+                let page = &mut self.chunks[i / PAGES_PER_CHUNK][i % PAGES_PER_CHUNK];
+                if page.slots.get(at).is_some_and(Option::is_some) && page.tag_at(at) == tag {
+                    let value = page.slots[at].take_if(|value| predicate(value))?;
+                    self.live -= 1;
+                    page.live -= 1;
+                    if page.live == 0 {
+                        self.remove_page(i, pnum);
+                    }
+                    return Some(value);
+                }
+            }
+            if tag == 0 || self.overflow == 0 {
+                return None;
+            }
+        }
         let (i, at) = self.index.place(slot)?;
         let page = &mut self.chunks[i / PAGES_PER_CHUNK][i % PAGES_PER_CHUNK];
         let value = page.slots.get_mut(at)?.take_if(|value| predicate(value))?;
         self.live -= 1;
+        self.overflow -= 1;
         page.live -= 1;
         if page.live == 0 {
             self.remove_page(i, slot >> 8);
@@ -222,7 +369,13 @@ impl<V> Pages<V> {
                 break value;
             }
         };
+        if page.tags.len() > page.slots.len() {
+            page.tags.truncate(page.slots.len());
+        }
         self.live -= 1;
+        if page.number >= PRIMARY_LIMIT {
+            self.overflow -= 1;
+        }
         page.live -= 1;
         if page.live == 0 {
             let number = page.number;
@@ -232,11 +385,17 @@ impl<V> Pages<V> {
     }
     pub fn iter(&self) -> impl Iterator<Item = (u128, &V)> {
         self.chunks.iter().flatten().flat_map(|page| {
-            let base = page.number * 256;
-            page.slots
-                .iter()
-                .enumerate()
-                .filter_map(move |(i, slot)| Some((base + i as u128, slot.as_ref()?)))
+            let base = page.number << 8;
+            let primary = page.number < PRIMARY_LIMIT;
+            page.slots.iter().enumerate().filter_map(move |(i, slot)| {
+                let val = slot.as_ref()?;
+                let key = if primary {
+                    (u128::from(page.tag_at(i)) << 32) | (base + i as u128)
+                } else {
+                    base + i as u128
+                };
+                Some((key, val))
+            })
         })
     }
     pub(crate) fn nodes(&self) -> impl Iterator<Item = (NodeKey, &V)> {
@@ -267,16 +426,25 @@ impl<V> Pages<V> {
     }
 }
 
-/// Membership marks for a turn. Sixty-four neighbouring keys share one leaf.
-/// The radix tree visits at most one branch per key bit and never rehashes.
+/// Membership marks for a turn. Low node indices use chunked generation-tagged pages
+/// so recycled generations stay O(1); colliding generations and high indices fall back
+/// to the chunked 64-bit radix tree without rehashing.
 #[derive(Default)]
 pub struct NodeMarks {
+    dense: Vec<Option<Box<MarkPage>>>,
+    touched: Vec<u8>,
     chunks: Vec<Vec<Mark>>,
     entries: usize,
     count: usize,
 }
 
 const MARKS_PER_CHUNK: usize = 256;
+const DENSE_MARK_PAGES: usize = 256;
+
+struct MarkPage {
+    bits: [u64; 4],
+    gens: [u32; 256],
+}
 
 #[derive(Clone, Copy)]
 enum Mark {
@@ -314,7 +482,40 @@ impl NodeMarks {
         }
     }
 
+    #[inline]
     pub fn insert(&mut self, key: NodeKey) -> bool {
+        let p = (key.index >> 8) as usize;
+        if p < DENSE_MARK_PAGES {
+            if p >= self.dense.len() {
+                self.dense.resize_with(p + 1, || None);
+            }
+            let page = self.dense[p].get_or_insert_with(|| {
+                Box::new(MarkPage {
+                    bits: [0; 4],
+                    gens: [0; 256],
+                })
+            });
+            let at = (key.index & 255) as usize;
+            let w = at >> 6;
+            let b = 1u64 << (at & 63);
+            if page.bits[w] & b == 0 {
+                if page.bits == [0; 4] {
+                    self.touched.push(p as u8);
+                }
+                page.bits[w] |= b;
+                page.gens[at] = key.generation;
+                self.count += 1;
+                return true;
+            }
+            if page.gens[at] == key.generation {
+                return false;
+            }
+        }
+        self.insert_sparse(key)
+    }
+
+    #[inline(never)]
+    fn insert_sparse(&mut self, key: NodeKey) -> bool {
         let slot = key.slot() as u64;
         let (word, bit) = (slot / 64, 1 << (slot % 64));
         let mark = Mark::Leaf { word, bits: bit };
@@ -368,7 +569,15 @@ impl NodeMarks {
         );
     }
 
+    #[inline]
     pub fn contains(&self, key: &NodeKey) -> bool {
+        let p = (key.index >> 8) as usize;
+        if let Some(Some(page)) = self.dense.get(p) {
+            let at = (key.index & 255) as usize;
+            if page.bits[at >> 6] & (1u64 << (at & 63)) != 0 && page.gens[at] == key.generation {
+                return true;
+            }
+        }
         if self.entries == 0 {
             return false;
         }
@@ -387,6 +596,15 @@ impl NodeMarks {
     pub fn clear(&mut self) {
         self.count = 0;
         self.entries = 0;
+        for p in self.touched.drain(..) {
+            if let Some(Some(page)) = self.dense.get_mut(usize::from(p)) {
+                page.bits = [0; 4];
+            }
+        }
+        if self.dense.len() > 8 {
+            self.dense.truncate(8);
+            self.dense.shrink_to(8);
+        }
         if self.chunks.capacity() > 8 {
             self.chunks = Vec::new();
         } else if let Some(first) = self.chunks.first_mut() {
@@ -397,6 +615,10 @@ impl NodeMarks {
 
     #[inline(never)]
     pub fn reclaim(&mut self, arena: &crate::FragmentArena) {
+        if self.dense.len() > 8 {
+            self.touched.clear();
+            arena.retire_values(core::mem::take(&mut self.dense));
+        }
         if self.chunks.len() > 8 {
             arena.retire_list(core::mem::take(&mut self.chunks));
         }
@@ -424,6 +646,7 @@ impl<V> Pages<V> {
         self.chunks.last_mut().unwrap().push(Page {
             number,
             slots,
+            tags: Vec::new(),
             live: 0,
         });
         self.pages += 1;
@@ -530,6 +753,9 @@ impl PageIndex {
                 }
             }
         }
+        if self.sparse.is_none() {
+            return None;
+        }
         self.get_sparse(number)
     }
 
@@ -558,24 +784,34 @@ impl PageIndex {
             chunk.slots[i % PAGES_PER_CHUNK] = slot;
             return;
         }
-        if number == self.dense_len as u128 {
-            let i = self.dense_len - self.dense_base * PAGES_PER_CHUNK;
-            if self.dense.len() == i / PAGES_PER_CHUNK {
-                if self.dense.len() == DENSE_CHUNKS {
-                    self.demote_first();
+        if number == self.dense_len as u128
+            || (number > self.dense_len as u128
+                && number <= (self.dense_len + 16) as u128
+                && self.dense.len() < DENSE_CHUNKS)
+        {
+            while (self.dense_len as u128) <= number {
+                let i = self.dense_len - self.dense_base * PAGES_PER_CHUNK;
+                if self.dense.len() == i / PAGES_PER_CHUNK {
+                    if self.dense.len() == DENSE_CHUNKS {
+                        self.demote_first();
+                    }
+                    let cap = if self.dense_len == 0 {
+                        4
+                    } else {
+                        PAGES_PER_CHUNK
+                    };
+                    let slots = Vec::with_capacity(cap);
+                    self.dense.push(DenseChunk { slots, live: 0 });
                 }
-                let cap = if self.dense_len == 0 {
-                    4
+                let chunk = self.dense.last_mut().unwrap();
+                if self.dense_len as u128 == number {
+                    chunk.slots.push(slot);
+                    chunk.live += 1;
                 } else {
-                    PAGES_PER_CHUNK
-                };
-                let slots = Vec::with_capacity(cap);
-                self.dense.push(DenseChunk { slots, live: 0 });
+                    chunk.slots.push(ABSENT);
+                }
+                self.dense_len += 1;
             }
-            let chunk = self.dense.last_mut().unwrap();
-            chunk.slots.push(slot);
-            chunk.live += 1;
-            self.dense_len += 1;
             return;
         }
         self.sparse
@@ -945,299 +1181,5 @@ impl SparseIndex {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sparse_branches_route_every_bit_after_relocation() {
-        assert!(core::mem::size_of::<DirNode>() <= 32);
-        let mut tree = SparseIndex::default();
-        tree.insert(0, 7);
-        for bit in (0..128).rev() {
-            tree.insert(1 << bit, bit);
-        }
-        for bit in 0..128 {
-            let number = 1 << bit;
-            assert_eq!(tree.get(number), Some(bit as usize));
-            assert_eq!(tree.get(!number), None);
-            tree.update(number, 128 + bit);
-            assert_eq!(tree.get(number), Some(128 + bit as usize));
-            tree.remove(number);
-            assert_eq!(tree.get(number), None);
-            assert_eq!(tree.get(0), Some(7));
-        }
-    }
-
-    #[test]
-    fn sparse_and_dense_pages_insert_remove_pop_and_reinsert() {
-        let mut pages: Pages<u64> = Pages::default();
-        // Dense sequential pages.
-        for i in 0..600u32 {
-            let key = NodeKey {
-                index: i,
-                generation: 0,
-            };
-            assert_eq!(pages.insert(key, u64::from(i)), None);
-        }
-        assert_eq!(pages.len(), 600);
-        // Remove middle dense page completely (256..512).
-        for i in 256..512u32 {
-            let key = NodeKey {
-                index: i,
-                generation: 0,
-            };
-            assert_eq!(pages.remove(&key), Some(u64::from(i)));
-        }
-        // Sparse out-of-order generations (distinct pages, reverse and scrambled).
-        for g in (1..=1000u32).rev() {
-            let key = NodeKey {
-                index: g % 7,
-                generation: g.wrapping_mul(2654435761) | 1,
-            };
-            pages.insert(key, u64::from(g));
-        }
-        assert_eq!(pages.len(), 600 - 256 + 1000);
-        for g in 1..=1000u32 {
-            let key = NodeKey {
-                index: g % 7,
-                generation: g.wrapping_mul(2654435761) | 1,
-            };
-            assert_eq!(pages.get(&key), Some(&u64::from(g)));
-        }
-        // Remove half the sparse keys and verify remaining dense + sparse keys.
-        for g in (1..=1000u32).step_by(2) {
-            let key = NodeKey {
-                index: g % 7,
-                generation: g.wrapping_mul(2654435761) | 1,
-            };
-            assert_eq!(pages.remove(&key), Some(u64::from(g)));
-            assert_eq!(pages.get(&key), None);
-        }
-        for i in (0..256u32).chain(512..600u32) {
-            let key = NodeKey {
-                index: i,
-                generation: 0,
-            };
-            assert_eq!(pages.get(&key), Some(&u64::from(i)));
-        }
-        for g in (2..=1000u32).step_by(2) {
-            let key = NodeKey {
-                index: g % 7,
-                generation: g.wrapping_mul(2654435761) | 1,
-            };
-            assert_eq!(pages.get(&key), Some(&u64::from(g)));
-        }
-        // Drain via pop().
-        let expected = pages.len();
-        let mut popped = 0;
-        while pages.pop().is_some() {
-            popped += 1;
-        }
-        assert_eq!(popped, expected);
-        assert!(pages.is_empty());
-        assert_eq!(pages.iter().count(), 0);
-        // Re-insert into previously drained dense & sparse slots.
-        let k1 = NodeKey {
-            index: 300,
-            generation: 0,
-        };
-        let k2 = NodeKey {
-            index: 1,
-            generation: 99,
-        };
-        assert_eq!(pages.insert(k1, 11), None);
-        assert_eq!(pages.insert(k2, 22), None);
-        assert_eq!(pages.get(&k1), Some(&11));
-        assert_eq!(pages.get(&k2), Some(&22));
-    }
-
-    /// One slot on each page, at the page's first key.
-    fn page_key(page: usize) -> NodeKey {
-        NodeKey {
-            index: u32::try_from(page * 256).unwrap(),
-            generation: 0,
-        }
-    }
-
-    #[test]
-    fn increasing_pages_keep_only_the_dense_chunks_that_hold_a_page() {
-        const WINDOW: usize = 300;
-        for chunks in [8, 64] {
-            let mut pages: Pages<usize> = Pages::default();
-            let mut most = 0;
-            for page in 0..chunks * PAGES_PER_CHUNK {
-                assert_eq!(pages.insert(page_key(page), page), None);
-                if let Some(gone) = page.checked_sub(WINDOW) {
-                    assert_eq!(pages.remove(&page_key(gone)), Some(gone));
-                    assert_eq!(pages.get(&page_key(gone)), None);
-                }
-                let first = page.saturating_sub(WINDOW - 1);
-                assert_eq!(pages.index.dense_base, first / PAGES_PER_CHUNK);
-                most = most.max(pages.index.dense.len());
-            }
-            let end = chunks * PAGES_PER_CHUNK;
-            for page in end - WINDOW..end {
-                assert_eq!(pages.get(&page_key(page)), Some(&page));
-            }
-            assert_eq!(pages.len(), WINDOW);
-            assert_eq!(most, 3, "{chunks} chunks of increasing pages");
-            assert!(pages.index.sparse.is_none());
-
-            // Emptied, the dense chunks keep the last one, partly filled, and go on.
-            let end = end + 10;
-            for page in end - 10..end {
-                assert_eq!(pages.insert(page_key(page), page), None);
-            }
-            for page in end - WINDOW - 10..end {
-                assert_eq!(pages.remove(&page_key(page)), Some(page));
-            }
-            assert!(pages.is_empty());
-            assert_eq!(pages.index.dense.len(), 1);
-            assert_eq!(pages.insert(page_key(end), end), None);
-            assert_eq!(pages.get(&page_key(end)), Some(&end));
-            assert!(pages.index.sparse.is_none());
-
-            // A page below the first dense chunk comes back through the sparse index.
-            assert_eq!(pages.insert(page_key(5), 5), None);
-            assert_eq!(pages.get(&page_key(5)), Some(&5));
-            assert!(pages.index.sparse.is_some());
-            assert_eq!(pages.remove(&page_key(5)), Some(5));
-            assert_eq!(pages.remove(&page_key(end)), Some(end));
-            assert!(pages.is_empty());
-        }
-    }
-
-    #[test]
-    fn a_page_that_stays_does_not_keep_the_emptied_chunks_after_it() {
-        const WINDOW: usize = 300;
-        for chunks in [8, 64] {
-            let mut pages: Pages<usize> = Pages::default();
-            let mut most = 0;
-            for page in 0..chunks * PAGES_PER_CHUNK {
-                assert_eq!(pages.insert(page_key(page), page), None);
-                if let Some(gone) = page.checked_sub(WINDOW).filter(|&gone| gone != 0) {
-                    assert_eq!(pages.remove(&page_key(gone)), Some(gone));
-                    assert!(pages.index.sparse.is_none(), "removing {gone} moved pages");
-                }
-                let held = pages.index.dense.iter().filter(|c| !c.slots.is_empty());
-                most = most.max(held.count());
-            }
-            assert_eq!(most, 4, "{chunks} chunks behind a page that stays");
-            assert_eq!(pages.len(), WINDOW + 1);
-            assert_eq!(pages.get(&page_key(0)), Some(&0));
-            let end = chunks * PAGES_PER_CHUNK;
-            for page in end - WINDOW..end {
-                assert_eq!(pages.get(&page_key(page)), Some(&page));
-            }
-            // A page put back in an emptied chunk takes its slots again.
-            assert_eq!(pages.get(&page_key(PAGES_PER_CHUNK)), None);
-            assert_eq!(pages.insert(page_key(PAGES_PER_CHUNK), 1), None);
-            assert_eq!(pages.get(&page_key(PAGES_PER_CHUNK)), Some(&1));
-            assert_eq!(pages.remove(&page_key(PAGES_PER_CHUNK)), Some(1));
-            assert_eq!(pages.remove(&page_key(0)), Some(0));
-            assert_eq!(pages.get(&page_key(0)), None);
-            let first = (end - WINDOW) / PAGES_PER_CHUNK;
-            assert_eq!(pages.index.dense_base, first, "{chunks} chunks");
-            assert!(pages.index.sparse.is_none());
-        }
-    }
-
-    #[test]
-    fn pages_that_stay_in_every_chunk_hold_at_most_the_dense_chunk_limit() {
-        for chunks in [72, 576] {
-            let mut pages: Pages<usize> = Pages::default();
-            let mut most = 0;
-            for page in 0..chunks * PAGES_PER_CHUNK {
-                assert_eq!(pages.insert(page_key(page), page), None);
-                if let Some(gone) = page
-                    .checked_sub(1)
-                    .filter(|gone| gone % PAGES_PER_CHUNK != 0)
-                {
-                    assert_eq!(pages.remove(&page_key(gone)), Some(gone));
-                }
-                most = most.max(pages.index.dense.len());
-            }
-            assert_eq!(most, DENSE_CHUNKS, "{chunks} chunks of pages that stay");
-            for chunk in 0..chunks {
-                let page = chunk * PAGES_PER_CHUNK;
-                assert_eq!(pages.get(&page_key(page)), Some(&page));
-            }
-            assert_eq!(pages.len(), chunks + 1);
-        }
-    }
-
-    #[test]
-    fn a_removed_out_of_order_page_lets_increasing_pages_go_on_densely() {
-        let mut pages: Pages<usize> = Pages::default();
-        assert_eq!(pages.insert(page_key(0), 0), None);
-        assert_eq!(pages.insert(page_key(1_000), 1_000), None);
-        assert_eq!(pages.remove(&page_key(1_000)), Some(1_000));
-        for page in 1..=600 {
-            assert_eq!(pages.insert(page_key(page), page), None);
-        }
-        assert_eq!(pages.index.dense_len, 601);
-        assert_eq!(pages.index.dense.len(), 3);
-        for page in 0..=600 {
-            assert_eq!(pages.get(&page_key(page)), Some(&page));
-        }
-        assert_eq!(pages.get(&page_key(1_000)), None);
-    }
-
-    #[test]
-    fn demoted_dense_chunks_release_directory_storage_when_drained() {
-        const TOTAL: usize = 256 * PAGES_PER_CHUNK; // 65,536 pages (256 chunks > 64 dense limit)
-
-        // Full drain in ascending order: both dense and sparse directories release all chunks.
-        let mut pages: Pages<usize> = Pages::default();
-        for page in 0..TOTAL {
-            assert_eq!(pages.insert(page_key(page), page), None);
-        }
-        assert_eq!(pages.index.dense.len(), DENSE_CHUNKS);
-        assert!(pages.index.sparse.as_deref().unwrap().chunks.len() > 64);
-        for page in 0..TOTAL {
-            assert_eq!(pages.remove(&page_key(page)), Some(page));
-        }
-        assert!(pages.is_empty());
-        assert_eq!(pages.index.dense.len(), 0);
-        assert!(pages.index.sparse.is_none());
-
-        // Drain leaving page 0 live (demoted into sparse): dense releases all chunks and
-        // sparse compacts down to a single live entry and one chunk.
-        let mut pages: Pages<usize> = Pages::default();
-        for page in 0..TOTAL {
-            assert_eq!(pages.insert(page_key(page), page), None);
-        }
-        for page in 1..TOTAL {
-            assert_eq!(pages.remove(&page_key(page)), Some(page));
-        }
-        assert_eq!(pages.len(), 1);
-        assert_eq!(pages.get(&page_key(0)), Some(&0));
-        assert_eq!(pages.index.dense.len(), 0);
-        let sparse = pages
-            .index
-            .sparse
-            .as_deref()
-            .expect("page 0 stays in sparse");
-        assert_eq!(sparse.entries, 1);
-        assert_eq!(sparse.chunks.len(), 1);
-        assert!(sparse.chunks.capacity() <= 8);
-
-        // Removing the last live page drops the sparse directory completely.
-        assert_eq!(pages.remove(&page_key(0)), Some(0));
-        assert!(pages.is_empty());
-        assert_eq!(pages.index.dense.len(), 0);
-        assert!(pages.index.sparse.is_none());
-
-        // Drain in descending order as well.
-        let mut pages: Pages<usize> = Pages::default();
-        for page in 0..TOTAL {
-            assert_eq!(pages.insert(page_key(page), page), None);
-        }
-        for page in (0..TOTAL).rev() {
-            assert_eq!(pages.remove(&page_key(page)), Some(page));
-        }
-        assert!(pages.is_empty());
-        assert_eq!(pages.index.dense.len(), 0);
-        assert!(pages.index.sparse.is_none());
-    }
-}
+#[path = "pages_tests.rs"]
+mod tests;

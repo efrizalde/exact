@@ -9,7 +9,7 @@ fn check(app: &exact_linux_api::App, plan: &exact_plan::Plan, name: &str) {
     assert_eq!(presenter.runner(), format!("exact-linux-{name}-motion"));
     assert!(presenter
         .protocol()
-        .ends_with(&format!("/{name}-motion-v2")));
+        .ends_with(&format!("/{name}-motion-v4")));
     let package = encode(app, plan).unwrap();
     assert!(decode_desktop::<false, true>(&package).is_err());
     let calls = matches!(name, "script" | "documents");

@@ -1,7 +1,8 @@
 //! Pay-for-use native-module web package bundling and runtime wiring (`LLP 1241` D3, P9, P12).
 //! Emits zero bytes and zero files when a plan reaches no native modules, views, or events.
 pub(crate) mod local;
-use crate::{plan::Plan, resource::quote};
+use crate::{plan::Plan, projection::props, resource::quote, ResolveInput};
+use exact_kernel_style::{NodeType, PropId};
 use exact_pkg_clipboard::PACKAGE_ID as CLIPBOARD;
 use exact_plan::{NodesRow, Opcode, ResourcesRow, StrId};
 use serde_json::Value;
@@ -64,32 +65,31 @@ impl Modules {
         app: &Path,
         census: &mut crate::census::Census,
         assets: &mut BTreeMap<String, Vec<u8>>,
+        resolve: &mut ResolveInput,
     ) -> Result<(), Box<exact_diag::Diagnostic>> {
         let has_native_views = plan
             .nodes
             .iter()
-            .any(|n| n.node_type == exact_kernel_style::NodeType::NativeView as u8);
+            .any(|n| n.node_type == NodeType::NativeView as u8);
         let copy_text = grant_lines(manifest)
             .any(|line| line.split_whitespace().next() == Some("clipboard.write"))
             && crate::commands::reaches_command(plan, "copyText")
-            && !plan
-                .modules
-                .iter()
-                .any(|m| plan.str(plan.sources[m.source.0 as usize].name) == "copyText");
+            && plan.module_named("copyText").is_none();
         if plan.modules.is_empty()
             && plan.views.is_empty()
             && plan.module_events.is_empty()
             && !has_native_views
             && !copy_text
             && app_web_entry(app).is_none()
+            && !app_sources(manifest)
         {
             return Ok(());
         }
-        let modules = Self::read(manifest, plan, map, app, assets, copy_text).map_err(|why| {
+        let modules = Self::read(manifest, plan, map, app, assets, copy_text, resolve).map_err(|why| {
             crate::diagnostic::refusal(
                 crate::diagnostic::INPUT,
                 why,
-                "Declare the package in app.json \"packages\" (or custom tag in \"modules\") and provide its web module under modules/web/index.js or modules/packages/",
+                "Check the module declaration in app.json and its implementation in app.ts, modules/web or modules/packages",
             )
         })?;
         plan.facts.modules = modules.clone();
@@ -104,6 +104,7 @@ impl Modules {
         app: &Path,
         assets: &mut BTreeMap<String, Vec<u8>>,
         copy_text: bool,
+        resolve: &mut ResolveInput,
     ) -> Result<Self, String> {
         let sdk_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -207,14 +208,46 @@ impl Modules {
             }
         }
 
-        let app_tags = collect_app_native_view_tags(plan, &views);
+        let trusted = app_sources(manifest);
+        let file_picker = trusted
+            && plan.view_nodes().any(|(site, node)| {
+                node.node_type == NodeType::Control as u8
+                    && props::literal(plan, site, PropId::Type).as_deref() == Some("file")
+            });
+
         if let Some(entry_rel) = app_web_entry(app) {
+            let app_tags: BTreeSet<_> = plan
+                .nodes
+                .iter()
+                .filter_map(|node| native_view_tag(plan, &node))
+                .filter(|tag| !views.contains_key(*tag))
+                .collect();
             if !app_tags.is_empty() || manifest.get("modules").is_some() {
                 bundle_app_web_dir(app, assets)?;
                 loaders.insert("app".to_owned(), format!("exact-app-modules/{entry_rel}"));
-                for tag in &app_tags {
-                    views.insert(tag.clone(), ("app".to_owned(), tag.clone()));
+                for tag in app_tags {
+                    views.insert(tag.to_owned(), ("app".to_owned(), tag.to_owned()));
                 }
+            }
+        } else if trusted && app.join("app.ts").is_file() {
+            let (text, names) = crate::app_data::types::signatures(plan, map)?;
+            if file_picker || !names.is_empty() {
+                let files = exact_js_ts_build::bundle_app_sources(
+                    app,
+                    manifest,
+                    &text,
+                    &names,
+                    file_picker,
+                    crate::commands::reaches_command(plan, "saveFile"),
+                    |path| {
+                        let _ = resolve(path);
+                    },
+                )
+                .map_err(|e| format!("app.ts [{}]: {e}", e.code()))?;
+                for (name, bytes) in files {
+                    assets.insert(format!("exact-app-modules/{name}"), bytes);
+                }
+                loaders.insert("app".into(), "exact-app-modules/index.mjs".into());
             }
         }
 
@@ -255,36 +288,21 @@ impl Modules {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let file_picker = loaders.contains_key("app")
-            && manifest["modules"]
-                .as_array()
-                .is_some_and(|tags| tags.iter().any(|t| t == "app-sources"))
-            && plan.view_nodes().any(|(site, node)| {
-                node.node_type == exact_kernel_style::NodeType::Control as u8
-                    && crate::projection::props::literal(
-                        plan,
-                        site,
-                        exact_kernel_style::PropId::Type,
-                    )
-                    .as_deref()
-                        == Some("file")
-            });
-
         Ok(Self {
+            file_picker: file_picker && loaders.contains_key("app"),
             loaders,
             configs,
             grants,
             ops,
             clipboard,
             needs_activation,
-            file_picker,
             views,
         })
     }
 
     pub(crate) fn admits_view(&self, plan: &Plan, node: &NodesRow) -> bool {
         self.enabled()
-            && node.node_type == exact_kernel_style::NodeType::NativeView as u8
+            && node.node_type == NodeType::NativeView as u8
             && native_view_tag(plan, node).is_some_and(|tag| self.views.contains_key(tag))
     }
 
@@ -494,9 +512,8 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
 }
 
 pub(crate) fn native_view_tag<'a>(plan: &'a exact_plan::Plan, node: &NodesRow) -> Option<&'a str> {
-    use exact_kernel_style::PropId;
     use exact_plan::{BindingKind, Opcode, StrId};
-    if node.node_type != exact_kernel_style::NodeType::NativeView as u8 {
+    if node.node_type != NodeType::NativeView as u8 {
         return None;
     }
     node.bindings.iter().find_map(|id| {
@@ -512,26 +529,17 @@ pub(crate) fn native_view_tag<'a>(plan: &'a exact_plan::Plan, node: &NodesRow) -
     })
 }
 
-fn collect_app_native_view_tags(
-    plan: &exact_plan::Plan,
-    package_views: &BTreeMap<String, (String, String)>,
-) -> BTreeSet<String> {
-    let mut tags = BTreeSet::new();
-    for node in plan.nodes.iter() {
-        if let Some(tag) = native_view_tag(plan, &node) {
-            if !package_views.contains_key(tag) {
-                tags.insert(tag.to_owned());
-            }
-        }
-    }
-    tags
-}
-
 fn app_web_entry(app: &Path) -> Option<&'static str> {
     let dir = app.join("modules/web");
     ["index.mjs", "index.js"]
         .into_iter()
         .find(|name| dir.join(name).is_file())
+}
+
+pub(crate) fn app_sources(manifest: &Value) -> bool {
+    manifest["modules"]
+        .as_array()
+        .is_some_and(|tags| tags.iter().any(|tag| tag == "app-sources"))
 }
 
 fn bundle_app_web_dir(app: &Path, assets: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {

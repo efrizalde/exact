@@ -398,6 +398,30 @@ fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
 }
 
 #[test]
+fn button_and_select_construct_only_their_own_system_controls() {
+    for (button, select_control) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut links = String::new();
+        SwiftHooks {
+            button,
+            select_control,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut links);
+        for (class, enabled) in [("Button", button), ("Select", select_control)] {
+            assert_eq!(
+                links.contains(&format!("return Scene{class}.self")),
+                enabled
+            );
+            assert_eq!(
+                links.contains(&format!("Scene{class}(type: .system)")),
+                enabled
+            );
+        }
+        assert!(!links.contains("isSystemPicker"));
+    }
+}
+
+#[test]
 fn only_a_product_with_a_switch_reaches_scene_switch() {
     use super::super::swift_hooks::SwiftHooks;
     let links = |hooks: SwiftHooks| {
@@ -410,7 +434,9 @@ fn only_a_product_with_a_switch_reaches_scene_switch() {
         switch_control: true,
         ..SwiftHooks::default()
     });
-    assert!(switch.contains("func makeSwitchViewHook") && switch.contains("syncSwitchFace(id)"));
+    assert!(
+        switch.contains("let control = SceneSwitch()") && switch.contains("syncSwitchFace(id)")
+    );
     assert!(!switch.contains(".colourscope"));
     let accented = links(SwiftHooks {
         switch_control: true,

@@ -85,6 +85,7 @@ fn dependencies(plan: &Plan, code: Code, selected: &mut Option<u32>) -> Option<(
 enum Rows {
     Selection(usize),
     Text(Vec<Code>),
+    Buttons(bool),
     Filtered,
     Compared(Vec<usize>),
     Display,
@@ -388,8 +389,11 @@ pub(super) fn root_text(plan: &Plan) -> bool {
 pub(crate) fn root_cache(plan: &Plan) -> bool {
     // Qualified DOM keys still name the rows. If every cache entry belongs
     // to the root, the turn has no per-instance state to snapshot or retire.
-    !plan.facts.view_each.get()
-        && !plan.facts.covered_regions.get()
+    !plan.facts.view_each.get() && root_data(plan)
+}
+
+fn root_data(plan: &Plan) -> bool {
+    !plan.facts.covered_regions.get()
         && !crate::commands::enabled(plan)
         && plan
             .regions
@@ -482,7 +486,26 @@ fn classify(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
     }
     let inputs = simple_inputs(plan, arm)?;
     if count.op == Opcode::Number {
-        let (_, node) = plan.nodes_at(None, Some(arm)).next()?;
+        let (index, node) = plan.nodes_at(None, Some(arm)).next()?;
+        if node.handlers.len == 1 && r.arm.is_none() {
+            sole_text(plan, NodesId(index as u32), &node)?;
+            let h = plan.handler(node.handlers.iter().next()?);
+            return (crate::list_hint::literal_range_count(plan, r.subject) >= Some(48)
+                && h.args.len == 0
+                && plan.action(h.action).params.len == 0
+                && plan.view_event_name(&h).is_none()
+                && !plan.facts.modules.enabled()
+                && root_data(plan)
+                && plan.component_uses.is_empty()
+                && plan.children(Some(parent), None) == (&[][..], &[id][..]))
+                .then(|| {
+                    let live = inputs
+                        .iter()
+                        .flat_map(|&c| instructions(plan.code(c)).flatten())
+                        .any(|i| matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive));
+                    (arm, Rows::Buttons(live))
+                });
+        }
         if node.node_type != NodeType::Text as u8 || node.handlers.len != 0 {
             return None;
         }
@@ -553,10 +576,19 @@ fn fixed_fields(plan: &Plan, arm: ArmsId) -> bool {
     })
 }
 
-pub(super) fn fields(scope: &Scope, id: usize, level: Option<usize>, attrs: &[String]) -> String {
+pub(super) fn fields(
+    census: &mut Census,
+    scope: &Scope,
+    id: usize,
+    level: Option<usize>,
+    attrs: &[String],
+) -> String {
     let key = level.map_or_else(|| format!("'n{id}'+k"), |i| format!("'n'+s[{i}]+k"));
     let attrs = attrs.join(",");
-    if scope.fixed_fields {
+    if scope.shared_press && attrs.is_empty() {
+        let empty = census.view_functions.constant("Object.freeze({})", None);
+        format!("key:{key},attrs:{empty}")
+    } else if scope.fixed_fields {
         format!("path:k,key:$prior?.key??{key},attrs:$prior?.attrs??{{{attrs}}}")
     } else {
         format!("key:{key},attrs:{{{attrs}}}")
@@ -593,20 +625,29 @@ pub(super) fn emit(
         };
         Ok(format!("{frame}return {body}[0]"))
     };
+    let helpers = &plan.facts.expr_helpers;
     let (key, inputs, body) = match range {
-        Rows::Selection(selected) => {
+        Rows::Selection(_) | Rows::Buttons(_) => {
             let Some(count) = subject
                 .strip_prefix("$range(")
                 .and_then(|s| s.strip_suffix(')'))
             else {
                 return Ok(None);
             };
+            inner.shared_press = matches!(range, Rows::Buttons(_));
             let body = numeric(census, &inner)?;
             let render = census.view_functions.declare("v", &body);
-            plan.facts.range_selection.set(true);
-            return Ok(Some(Output::Children(format!(
-                "pickRange({count},s{selected},{render})"
-            ))));
+            let rows = if let Rows::Selection(selected) = range {
+                plan.facts.range_selection.set(true);
+                format!("pickRange({count},s{selected},{render})")
+            } else {
+                let fixed = &plan.facts.fixed_buttons;
+                let live = matches!(range, Rows::Buttons(true));
+                fixed.set(Some(live || fixed.get() == Some(true)));
+                helpers.set(helpers.get().with_mapped_range());
+                format!("$range({count},{render})")
+            };
+            return Ok(Some(Output::Children(rows)));
         }
         Rows::Display => {
             let body = numeric(census, &inner)?;
@@ -629,7 +670,6 @@ pub(super) fn emit(
             inner.range_reads = Some(reads.clone());
             let body = numeric(census, &inner)?;
             plan.facts.fixed_text_range.set(true);
-            let helpers = &plan.facts.expr_helpers;
             helpers.set(helpers.get().with_mapped_range());
             let mut setup = String::new();
             // The first taken read fills its local for this mapping only.
@@ -711,6 +751,8 @@ pub(crate) const ATTRIBUTE_KEYS: (&str, &str) = (
     "for(const [name,value]of Object.entries(row.attrs)){",
     "for(const name of Object.keys(row.attrs)){const value=row.attrs[name];",
 );
+pub(crate) const PRESS: &str =
+    "node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';";
 pub(crate) const WRITE_KEY: (&str, &str) = (
     "node.dataset.k=row.key;",
     "node.setAttribute('data-k',row.key);",
@@ -788,11 +830,10 @@ pub(crate) fn unbound_dom(plan: &Plan, mut source: String) -> Checked<String> {
     }
     // Other door templates can install input or component listeners even
     // when the row has no press action.
-    let door =
-        "if(!node._door){node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';}";
-    if source.contains(door) {
+    let door = format!("if(!node._door){{{PRESS}}}");
+    if source.contains(&door) {
         let guarded = door.replacen("if(!node._door)", "if(row.press&&!node._door)", 1);
-        source = crate::active::events::replace_once(&source, door, &guarded)?;
+        source = crate::active::events::replace_once(&source, &door, &guarded)?;
     }
     Ok(source)
 }
@@ -1126,30 +1167,6 @@ mod tests {
             if stable {
                 assert!(!page.contains("items=[v]"));
                 assert!(!page.contains("items[0]"));
-            }
-        }
-    }
-
-    #[test]
-    fn seeded_fixed_text_ranges_skip_generic_key_enumeration() {
-        for size in [8, 64] {
-            let source = include_str!("../tests/workloads/dashboard.contract")
-                .replace("range(8)", &format!("range({size})"));
-            for (contract, direct) in [
-                (source.clone(), true),
-                (source.replace("key=i", "key=i + 1"), false),
-            ] {
-                let compiled = contract::compile(&contract).unwrap();
-                let plan = Plan::new(&compiled);
-                plan.facts.flat_view.set(true);
-                plan.facts.binding_graph.set(true);
-                let mut census = Census::default();
-                let view = crate::resource::view(&plan, None, None, &mut census, true).unwrap();
-                let code = view + &census.view_functions.take();
-                assert_eq!(!code.contains("each("), direct, "row count {size}");
-                assert_eq!(code.contains("range:0"), direct);
-                assert_eq!(code.contains(&format!("$range({size},")), direct);
-                assert_eq!(code.contains(&format!("$range({size})")), !direct);
             }
         }
     }

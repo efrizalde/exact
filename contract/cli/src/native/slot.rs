@@ -38,8 +38,10 @@ pub struct NativeSelection {
     /// The package that fills the slot, if one does.
     pub slot: Option<NativeSlot>,
     /// The app's `package.json`, each direct dependency's `package.json` and
-    /// its `exact.json`, or its directory where it has none, and the chosen
-    /// shim's root.
+    /// its `exact.json`, and the chosen shim's root. A dependency with no
+    /// `exact.json` has its directory here only outside a bake that manages
+    /// the package; such a bake tracks the missing declaration by existence
+    /// (`cargo:metadata=exact-optional-input`).
     pub watched: Vec<PathBuf>,
 }
 
@@ -48,9 +50,7 @@ pub struct NativeSelection {
 /// is one per app), when the declaration lacks what the bake writes, when a
 /// dependency is not installed (`bake-native-missing`), and when an
 /// `exact.json` that is there cannot be read or one its `exports` "." names
-/// is not there (`bake-native-declaration`). Cargo cannot watch a missing
-/// file without running the script on every build, so a dependency with no
-/// `exact.json` has its directory watched instead (below).
+/// is not there (`bake-native-declaration`).
 pub fn native_slot(app_root: &Path) -> Result<NativeSelection, String> {
     // Absolute, so the search walks past a relative root (`../../..`).
     let app_root =
@@ -84,12 +84,22 @@ pub fn native_slot(app_root: &Path) -> Result<NativeSelection, String> {
         let text = match std::fs::read_to_string(&declaration) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Cargo scans a watched directory for a newer file, so the
-                // declaration appearing there (`bun install` links it) asks
-                // for the choice again. The scan stats every file in the
-                // package on each build: a large package costs that walk, and
-                // an edit to any of its files reruns the bake.
-                watched.push(dir);
+                // Cargo reruns a script whose watched path is missing on every
+                // build, so the absence is recorded as an optional input, as the
+                // missing designs are (`rerun_if_changed`). A managed bake checks
+                // that the file exists, so the package's own build output
+                // (`target/`, `.exact/`) does not ask for the choice again.
+                // Direct Cargo has only the directory, which it scans recursively.
+                if std::env::var_os("OUT_DIR").is_some() {
+                    println!("cargo:rerun-if-env-changed=EXACT_BAKE_PACKAGE_DIR");
+                    println!(
+                        "cargo:metadata=exact-optional-input={}",
+                        declaration.display()
+                    );
+                }
+                if !crate::bake_manages_package() {
+                    watched.push(dir);
+                }
                 continue;
             }
             Err(e) => {

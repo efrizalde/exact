@@ -31,6 +31,11 @@ fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
         ),
     ] {
         let page = crate::expr_tests::build(&format!("{source}{extra}")).unwrap();
+        assert_eq!(page.contains("recentPush?.visit===id"), single, "{extra}");
+        assert!(
+            !page.contains("old.focusVisit===fields.focusVisit"),
+            "{extra}"
+        );
         assert_eq!(
             page.contains("routeScrollRestore(true,true);"),
             single,

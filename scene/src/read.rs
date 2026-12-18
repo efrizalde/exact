@@ -325,7 +325,8 @@ impl Snapshot {
                 {
                     let bar_visible = chrome.bar != 2 && chrome.header == item.header;
                     let enabled = item.flags & (1 << 1) == 0;
-                    if !bar_visible || !enabled {
+                    let readout = item.flags & (1 << 5) != 0;
+                    if !bar_visible || !enabled || readout {
                         return false;
                     }
                     if !self.modals.is_empty() && !self.modals.contains(&item.route) {

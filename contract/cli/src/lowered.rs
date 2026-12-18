@@ -795,6 +795,7 @@ fn compile_file_lowered_with_holes<'a>(
         keep_design_scan: cx.retention.is_some(),
         offered_design_scan: cx.retention.as_mut().and_then(|r| r.offered_scan.take()),
         observe_icon_paths: cx.observed_paths.is_some(),
+        capture_framing_census: false,
     };
     let mut capture_slot = (cx.retention.is_some() || cx.observed_paths.is_some())
         .then(contract_lower::LowerCapture::default);

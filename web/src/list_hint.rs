@@ -250,7 +250,7 @@ fn reads_any_resource(plan: &Plan, code: Code, visited: &mut BTreeSet<u32>) -> b
     false
 }
 
-fn literal_range_count(plan: &Plan, code: Code) -> Option<usize> {
+pub(crate) fn literal_range_count(plan: &Plan, code: Code) -> Option<usize> {
     let mut ops = instructions(plan.code(code));
     let (count, range, end) = (ops.next()?.ok()?, ops.next()?.ok()?, ops.next()?.ok()?);
     if count.op != Opcode::Number

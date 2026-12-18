@@ -3,9 +3,20 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) struct Port {
-    pub reader: CellId,
-    pub index: usize,
+struct Port(core::num::NonZeroUsize);
+impl Port {
+    // Each live reader has two input positions. Its index in Vec<Cell> is
+    // small enough to double, and zero leaves room for a missing link.
+    fn new(reader: CellId, index: usize) -> Self {
+        debug_assert!(index < 2);
+        Self(core::num::NonZeroUsize::new(2 * reader.0 + index + 1).unwrap())
+    }
+    fn reader(self) -> CellId {
+        CellId((self.0.get() - 1) / 2)
+    }
+    fn index(self) -> usize {
+        (self.0.get() - 1) % 2
+    }
 }
 #[derive(Clone, Copy)]
 struct Edge {
@@ -33,11 +44,11 @@ impl CellState {
 
 impl DemandGraph {
     fn edge(&self, port: Port) -> Result<Edge, CoreFault> {
-        self.get(port.reader)?
+        self.get(port.reader())?
             .state
             .links
             .inputs
-            .get(port.index)
+            .get(port.index())
             .copied()
             .flatten()
             .ok_or(CoreFault::InvalidPlan)
@@ -80,10 +91,10 @@ impl DemandGraph {
     }
 
     fn neighbour(&mut self, port: Port, journal: &mut TxnJournal) -> Result<&mut Edge, CoreFault> {
-        self.edit(port.reader, journal)?
+        self.edit(port.reader(), journal)?
             .links
             .inputs
-            .get_mut(port.index)
+            .get_mut(port.index())
             .and_then(Option::as_mut)
             .ok_or(CoreFault::InvalidPlan)
     }
@@ -96,10 +107,10 @@ impl DemandGraph {
     ) -> Result<(), CoreFault> {
         let head = self.get(input)?.state.links.head;
         *self
-            .edit(port.reader, journal)?
+            .edit(port.reader(), journal)?
             .links
             .inputs
-            .get_mut(port.index)
+            .get_mut(port.index())
             .ok_or(CoreFault::InvalidPlan)? = Some(Edge {
             input,
             prev: None,
@@ -109,7 +120,7 @@ impl DemandGraph {
             self.neighbour(old, journal)?.prev = Some(port);
         }
         self.edit(input, journal)?.links.head = Some(port);
-        if self.get(port.reader)?.state.links.proven != 0 && port.index == 0 {
+        if self.get(port.reader())?.state.links.proven != 0 && port.index() == 0 {
             self.proof(input, true, journal)?;
         }
         Ok(())
@@ -126,12 +137,12 @@ impl DemandGraph {
             self.neighbour(next, journal)?.prev = edge.prev;
         }
         *self
-            .edit(port.reader, journal)?
+            .edit(port.reader(), journal)?
             .links
             .inputs
-            .get_mut(port.index)
+            .get_mut(port.index())
             .ok_or(CoreFault::InvalidPlan)? = None;
-        if self.get(port.reader)?.state.links.proven != 0 && port.index == 0 {
+        if self.get(port.reader())?.state.links.proven != 0 && port.index() == 0 {
             self.proof(edge.input, false, journal)?;
         }
         #[cfg(debug_assertions)]
@@ -153,7 +164,7 @@ impl DemandGraph {
             self.edit(id, journal)?.committed = None;
             for (index, edge) in inputs.into_iter().enumerate() {
                 if edge.is_some() {
-                    let input = self.unlink(Port { reader: id, index }, journal)?;
+                    let input = self.unlink(Port::new(id, index), journal)?;
                     push(&mut work, input)?;
                 }
             }
@@ -198,23 +209,26 @@ impl DemandTurn {
             let (cell, next) = path.last_mut().ok_or(CoreFault::InvalidPlan)?;
             let mut live = false;
             if let Some(port) = *next {
-                let Some(reader_live) = self.known_live(graph, port.reader) else {
+                let Some(reader_live) = self.known_live(graph, port.reader()) else {
                     let reader = graph
                         .cells
-                        .get_mut(port.reader.0)
+                        .get_mut(port.reader().0)
                         .ok_or(CoreFault::OutOfBounds)?;
                     if reader.visiting == visiting {
                         return Err(CoreFault::CycleDetected);
                     }
                     reader.visiting = visiting;
-                    push(&mut path, (port.reader, reader.state.links.head))?;
+                    push(&mut path, (port.reader(), reader.state.links.head))?;
                     continue;
                 };
                 if reader_live {
-                    live = if port.index == 0 {
+                    live = if port.index() == 0 {
                         true
                     } else {
-                        let expr = graph.get(port.reader)?.expr.ok_or(CoreFault::InvalidPlan)?;
+                        let expr = graph
+                            .get(port.reader())?
+                            .expr
+                            .ok_or(CoreFault::InvalidPlan)?;
                         if expr.guarded() {
                             #[cfg(debug_assertions)]
                             {
@@ -260,7 +274,7 @@ impl DemandTurn {
     pub(super) fn readers(&mut self, graph: &mut DemandGraph, id: CellId) -> Result<(), CoreFault> {
         let mut port = graph.cells[id.0].state.links.head;
         while let Some(p) = port {
-            self.mark(graph, p.reader)?;
+            self.mark(graph, p.reader())?;
             port = graph.edge(p)?.next;
         }
         Ok(())
@@ -290,13 +304,7 @@ impl DemandTurn {
                 .enumerate()
             {
                 if edge.is_some_and(|e| Some(e.input) != read.map(|r| r.id)) {
-                    let input = graph.unlink(
-                        Port {
-                            reader: c.id,
-                            index,
-                        },
-                        journal,
-                    )?;
+                    let input = graph.unlink(Port::new(c.id, index), journal)?;
                     push(&mut detached, input)?;
                 }
             }
@@ -318,14 +326,7 @@ impl DemandTurn {
                     .ok_or(CoreFault::InvalidPlan)?
                     .is_none()
                 {
-                    graph.link(
-                        Port {
-                            reader: c.id,
-                            index,
-                        },
-                        read.id,
-                        journal,
-                    )?;
+                    graph.link(Port::new(c.id, index), read.id, journal)?;
                 }
             }
         }
@@ -340,6 +341,25 @@ impl DemandTurn {
 mod tests {
     use super::*;
     #[test]
+    fn either_operand_and_an_empty_link_each_fit_one_word() {
+        assert_eq!(
+            core::mem::size_of::<Option<Port>>(),
+            core::mem::size_of::<usize>()
+        );
+        for reader in [
+            0,
+            1,
+            65_535,
+            isize::MAX as usize / core::mem::size_of::<Cell>(),
+        ] {
+            for index in 0..2 {
+                let port = Port::new(CellId(reader), index);
+                assert_eq!((port.reader(), port.index()), (CellId(reader), index));
+            }
+        }
+    }
+
+    #[test]
     fn live_detects_reverse_cycles_and_can_retry_after_repair() {
         let mut s = crate::CoreSession::new(1);
         let a = s.derive(Expr::Read(CellId(1))).unwrap();
@@ -348,18 +368,12 @@ mod tests {
         s.scratch.journal.begin(turn.stamp);
         for (reader, input) in [(a, b), (b, a)] {
             s.demand
-                .link(Port { reader, index: 0 }, input, &mut s.scratch.journal)
+                .link(Port::new(reader, 0), input, &mut s.scratch.journal)
                 .unwrap();
         }
         assert_eq!(turn.live(&mut s.demand, a), Err(CoreFault::CycleDetected));
         s.demand
-            .unlink(
-                Port {
-                    reader: b,
-                    index: 0,
-                },
-                &mut s.scratch.journal,
-            )
+            .unlink(Port::new(b, 0), &mut s.scratch.journal)
             .unwrap();
         assert_eq!(turn.live(&mut s.demand, a), Ok(false));
     }

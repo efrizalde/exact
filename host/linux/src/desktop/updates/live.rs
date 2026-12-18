@@ -545,11 +545,11 @@ impl Installation {
                     notify: owner.install.online.then(|| channels.input.clone()),
                     ..Default::default()
                 };
-                let result = worker::controlled::<false, _>(
+                let result = worker::drive::<false, _>(
                     host,
                     worker::Interactions {
                         routed,
-                        reorder: false,
+                        ..Default::default()
                     },
                     catalogue,
                     images,

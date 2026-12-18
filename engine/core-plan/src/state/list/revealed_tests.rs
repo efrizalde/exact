@@ -27,7 +27,7 @@ fn settle(s: &mut Session, id: SlotId, mut at: f64) {
     panic!("rows did not settle");
 }
 
-fn mounted_rows(s: &Session, id: SlotId) -> Vec<usize> {
+pub(super) fn mounted_rows(s: &Session, id: SlotId) -> Vec<usize> {
     s.list(id)
         .unwrap()
         .mounted
@@ -513,7 +513,7 @@ fn mac_opening_reserve_counts_the_padding_at_both_edges() {
             for i in start / 36..(start + 728).div_ceil(36) {
                 assert!(rows.contains(&i), "missing row {i} at {edge}");
             }
-            assert_eq!(rows.len(), 43);
+            assert_eq!(rows.len(), if handler.is_empty() { 43 } else { 54 });
             if handler.is_empty() {
                 let (lo, hi) = s.window_quiet_interval(id).unwrap();
                 let quiet = if direction > 0. { hi - edge } else { edge - lo };
@@ -537,7 +537,7 @@ fn mac_continuous_scroll_covers_two_more_steps_after_the_first_report() {
         let mut s = continuous_mac_list();
         let id = s.target("window").unwrap();
         settle(&mut s, id, edge);
-        assert_eq!(mounted_rows(&s, id).len(), 41);
+        assert_eq!(mounted_rows(&s, id).len(), 58);
         // A second and third movement can arrive before the next reply.
         settle(&mut s, id, edge + direction * 83.);
         let rows = mounted_rows(&s, id);
@@ -555,7 +555,7 @@ fn mac_continuous_scroll_keeps_a_bounded_return_window() {
     let mut s = continuous_mac_list();
     let id = s.target("window").unwrap();
     settle(&mut s, id, 0.);
-    assert_eq!(mounted_rows(&s, id).len(), 41);
+    assert_eq!(mounted_rows(&s, id).len(), 58);
     for (edge, direction) in [(904., -1.), (0., 1.)] {
         let at = |distance: f64| edge + direction * distance;
         for n in (0..=36).rev() {

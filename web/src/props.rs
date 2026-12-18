@@ -8,7 +8,7 @@ pub(crate) mod destructive;
 #[path = "idref.rs"]
 pub(crate) mod idref;
 use idref::{instance_id, repeated_site};
-pub(crate) use idref::{site_scope, target_site, MountedIds};
+pub(crate) use idref::{site_scope, site_scope_cached, target_site, MountedIds};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {

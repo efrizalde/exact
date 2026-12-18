@@ -255,11 +255,6 @@ pub(crate) fn script(
     } else {
         Vec::new()
     };
-    let visit_bounds = if visit && !plan.list_maxima.is_empty() {
-        crate::list_maximum::visit(plan, reached, &excluded)
-    } else {
-        String::new()
-    };
     if visit {
         plan.facts.visit_restored_slots.replace(
             reached
@@ -388,14 +383,6 @@ pub(crate) fn script(
     let write_start = js.len();
     js.push_str(crate::tx_opt::apply_write(plan, development));
     let write_span = write_start..js.len();
-    if visit {
-        js.push_str(&crate::routes::visit_runtime(
-            &excluded,
-            reached.len(),
-            development,
-            &visit_bounds,
-        ));
-    }
     reply_source |=
         crate::tx_opt::emit_source_tables(plan, development, &reached, page, census, &mut js)?;
     if crate::routes::joined(plan) {
@@ -416,6 +403,7 @@ pub(crate) fn script(
     plan.facts.view_each.set(false);
     plan.facts.range_selection.set(false);
     plan.facts.fixed_text_range.set(false);
+    plan.facts.fixed_buttons.set(None);
     plan.facts.range_prior.set(false);
     plan.facts.filtered_text.set(false);
     plan.facts.compared_rows.borrow_mut().clear();
@@ -438,6 +426,7 @@ pub(crate) fn script(
     let mut view = view?;
     let direct_ranges = plan.facts.range_selection.get()
         || plan.facts.fixed_text_range.get()
+        || plan.facts.fixed_buttons.get().is_some()
         || plan.facts.filtered_text.get();
     let root_only = direct_ranges
         && (no_requests || crate::resource::sources::subscription_only(plan))
@@ -1060,6 +1049,7 @@ pub(crate) fn script(
     };
     let dom = crate::viewport_list::dom(plan, dom, &range_retire)?;
     let ordered = root_only
+        && plan.facts.fixed_buttons.get().is_none()
         && !mode_sheet
         && (!platform || plan.regions.len() == 1 && plan.facts.fixed_text_range.get());
     let mut dom = if ordered {
@@ -1089,6 +1079,7 @@ pub(crate) fn script(
             dom,
             crate::head::enabled(authored.unwrap_or(plan)),
             routed && !omit_dead_each,
+            plan.facts.fixed_buttons.get(),
             row_hooks.mount,
             row_hooks.placement(),
             &row_hooks.remove(),

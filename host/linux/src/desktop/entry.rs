@@ -68,6 +68,54 @@ impl<B: AsRef<[u8]>> Package<B> {
     }
 }
 
+impl Package {
+    pub(super) fn open<const MOTION: bool>(
+        self,
+        provider: api::Provider,
+        dev: bool,
+        entry: &LaunchUrl,
+    ) -> Result<(api::App, exact_plan::Plan), String> {
+        self.prepare(
+            |bytes| {
+                const DATA: bool = cfg!(any(feature = "reads", feature = "local"));
+                let (app, plan) = api::open_window::<MOTION, DATA>(bytes)?;
+                if provider != app.provider(&plan) || (dev && !app.dev) {
+                    return Err("wrong Linux host or launch mode".into());
+                }
+                entry.check(&plan)?;
+                Ok((app, plan))
+            },
+            || {
+                gtk4::init().map_err(|e| e.to_string())?;
+                // The first widget would otherwise wait for GTK to load the theme.
+                let _ = gtk4::Settings::default();
+                Ok(())
+            },
+        )
+    }
+
+    // Only the caller touches GTK. Leave small packages on the ordinary
+    // path where the first window initializes the display.
+    fn prepare<T: Send>(
+        self,
+        read: impl Fn(&[u8]) -> Result<T, String> + Sync,
+        init: impl FnOnce() -> Result<(), String>,
+    ) -> Result<T, String> {
+        if self.0.len() < 1024 * 1024 {
+            return self.decode(read);
+        }
+        std::thread::scope(|scope| {
+            let builder = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
+            let Ok(check) = builder.spawn_scoped(scope, || read(&self.0)) else {
+                return read(&self.0);
+            };
+            let display = init();
+            let app = check.join().unwrap()?;
+            display.map(|()| app)
+        })
+    }
+}
+
 pub(super) fn package(
     provider: api::Provider,
 ) -> Result<Option<(Package, bool, LaunchUrl)>, String> {
@@ -88,6 +136,11 @@ pub(super) fn package_for<const MOTION: bool>(
         .map_err(|e| e.to_string())?
         .with_file_name("app.exact");
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(feature = "origin")]
+    if provider.base() == api::Provider::Origin && args.len() == 1 && args[0] == "--verify" {
+        super::origin::decode(&bytes, provider)?;
+        return Ok(None);
+    }
     #[cfg(feature = "activities")]
     if provider == api::Provider::Activities && args.len() == 1 && args[0] == "--verify" {
         api::activity::decode(&bytes)?;

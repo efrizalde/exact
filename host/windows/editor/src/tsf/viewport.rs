@@ -1,15 +1,15 @@
 //! DirectWrite supplies the native wrapping reference until the kernel
 //! breaker qualifies on Windows. A hard break bounds shaping context.
-use super::{line::Navigation, prepare::Key, require, Decoration, Line, Motion, Reveal, Store};
+use super::{
+    line::Navigation,
+    prepare::{self, Effect, Effects, Key, Request},
+    require, Line, Motion, Reveal, Store,
+};
 use ropey::{Rope, RopeSlice};
 use std::{cell::OnceCell, collections::VecDeque, ops::Range, rc::Rc};
 use windows::Win32::{
     Foundation::*,
-    Graphics::{
-        Direct2D::{Common::D2D1_COLOR_F, ID2D1DCRenderTarget, ID2D1SolidColorBrush},
-        DirectWrite::*,
-        Gdi::*,
-    },
+    Graphics::{Direct2D::ID2D1DCRenderTarget, DirectWrite::*, Gdi::*},
     UI::TextServices::*,
 };
 use windows_core::{w, Result, BOOL};
@@ -61,16 +61,6 @@ pub(super) struct Hit {
     pub at: usize,
     pub trailing: bool,
 }
-
-impl Decoration {
-    pub(super) fn color(&self) -> D2D1_COLOR_F {
-        let [r, g, b, a] = self.rgba.to_be_bytes().map(|n| n as f32 / 255.);
-        D2D1_COLOR_F { r, g, b, a }
-    }
-}
-
-type Effect = (Decoration, ID2D1SolidColorBrush);
-type Effects = Option<Rc<[Effect]>>;
 
 pub(super) struct Paragraph {
     number: usize,
@@ -303,20 +293,22 @@ impl Builder<'_> {
         let whole = self.source.line(number);
         let next = start + whole.len_utf16_cu();
         let line = content(whole);
-        let (text, decorations) = if self.renderer.prepare.is_some() && background(line) {
-            (Text::Deferred(line.into()), Vec::new())
+        let text = if self.renderer.prepare.is_some() && background(line) {
+            Text::Deferred(line.into())
         } else {
-            let text: Vec<_> = line.chunks().flat_map(str::encode_utf16).collect();
-            let decorate = || (self.renderer.decorate)(number, &text);
-            #[cfg(feature = "markdown")]
-            let decorations = self
-                .markdown
-                .as_mut()
-                .map_or_else(decorate, |m| m.line(number));
-            #[cfg(not(feature = "markdown"))]
-            let decorations = decorate();
-            (Text::Local(text), decorations)
+            Text::Local(line.chunks().flat_map(str::encode_utf16).collect())
         };
+        let decorate = || match &text {
+            Text::Local(units) => (self.renderer.decorate)(number, units),
+            Text::Deferred(_) => Vec::new(),
+        };
+        #[cfg(feature = "markdown")]
+        let decorations = self
+            .markdown
+            .as_mut()
+            .map_or_else(decorate, |m| m.line(number));
+        #[cfg(not(feature = "markdown"))]
+        let decorations = decorate();
         let cached = self.cached(number, matches!(text, Text::Deferred(_)), |p, unchanged| {
             (unchanged || p.text == text)
                 && p.effects().iter().map(|(span, _)| span).eq(&decorations)
@@ -326,24 +318,36 @@ impl Builder<'_> {
             (p.layout.clone(), p.height, p.effects.clone())
         } else {
             self.shaped += 1;
+            let mut brushes = Vec::with_capacity(decorations.len());
+            for span in decorations {
+                let brush = self.renderer.brush(span.rgba)?;
+                brushes.push((span, brush));
+            }
+            let effects = (!brushes.is_empty()).then(|| brushes.into());
+            let factory = &self.renderer.factory;
+            let prepare = self.renderer.prepare.as_ref();
             match &text {
                 Text::Deferred(source) => {
-                    let (layout, height) = self
-                        .renderer
-                        .prepare
-                        .as_ref()
+                    let request = Request {
+                        key: self.key,
+                        number,
+                        text: source.clone(),
+                        format: self.format.clone(),
+                        effects,
+                    };
+                    prepare
                         .ok_or(E_UNEXPECTED)?
-                        .paragraph(
-                            self.key,
-                            number,
-                            source,
-                            &self.renderer.factory,
-                            &self.format,
-                            self.queued_span,
-                        )?;
-                    (layout, height, None)
+                        .paragraph(request, factory, self.queued_span)?
                 }
-                Text::Local(units) => self.local_layout(units, decorations)?,
+                Text::Local(units) => prepare::layout(
+                    factory,
+                    &self.format,
+                    self.width,
+                    units,
+                    effects,
+                    prepare.is_some(),
+                    None,
+                )?,
             }
         };
         Ok(Paragraph {
@@ -358,57 +362,6 @@ impl Builder<'_> {
             y: 0.,
             height,
         })
-    }
-
-    fn local_layout(
-        &self,
-        text: &[u16],
-        decorations: Vec<Decoration>,
-    ) -> Result<(IDWriteTextLayout, f32, Effects)> {
-        unsafe {
-            let layout =
-                self.renderer
-                    .factory
-                    .CreateTextLayout(text, &self.format, self.width, f32::MAX)?;
-            let mut effects = Vec::with_capacity(decorations.len());
-            for span in decorations {
-                let boundary =
-                    |i: usize| i <= text.len() && !matches!(text.get(i), Some(0xdc00..=0xdfff));
-                require(
-                    !span.range.is_empty()
-                        && boundary(span.range.start)
-                        && boundary(span.range.end),
-                )?;
-                let range = DWRITE_TEXT_RANGE {
-                    startPosition: span.range.start as u32,
-                    length: span.range.len() as u32,
-                };
-                let brush = self
-                    .renderer
-                    .target
-                    .CreateSolidColorBrush(&span.color(), None)?;
-                layout.SetDrawingEffect(&brush, range)?;
-                if span.bold {
-                    layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range)?;
-                }
-                if span.strike {
-                    layout.SetStrikethrough(true, range)?;
-                }
-                if span.italic {
-                    layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
-                }
-                effects.push((span, brush));
-            }
-            let plain = if self.renderer.prepare.is_some() {
-                text
-            } else {
-                &[]
-            };
-            let metrics = super::fallback::measure(&self.renderer.factory, &layout, plain, None)?;
-            require(metrics.height > 0.)?;
-            let effects = (!effects.is_empty()).then(|| effects.into());
-            Ok((layout, metrics.height, effects))
-        }
     }
 
     fn prepend(&mut self, rows: &mut VecDeque<Paragraph>, margin: f32) -> Result<()> {
@@ -520,6 +473,8 @@ impl Layout {
                     && l.revision == revision
                     && l.selection == selection
                     && l.trailing == trailing
+                    && (matches!(requested, Reveal::Reading { .. })
+                        || bounds.bottom - bounds.top >= l.bounds.bottom - l.bounds.top)
             })
             .and_then(|l| l.paragraphs.iter().find(|p| p.y + p.height > 0.));
         let number = match pinned {
@@ -1079,10 +1034,14 @@ impl Layout {
                     || next.paragraphs.iter().any(|q| q.layout == p.layout))
         };
         self.fits_with(None)
-            && self
-                .paragraphs
-                .iter()
-                .any(|p| matches!(p.text, Text::Deferred(_)) && !still_visible(p))
+            && self.paragraphs.iter().any(|p| {
+                (matches!(p.text, Text::Deferred(_)) && !still_visible(p))
+                    || (!moving
+                        && self.paragraphs.len() == 1
+                        && self.wrap_width.is_some()
+                        && p.height > (self.bounds.bottom - self.bounds.top) as f32
+                        && p.text.may_have_pictures())
+            })
     }
 
     pub fn fits_with(&self, other: Option<&Self>) -> bool {
@@ -1093,12 +1052,13 @@ impl Layout {
 
     // The bitmap can scroll only when one tall paragraph owns the view.
     // Otherwise exactly one layout can change and every origin must stay put.
-    pub fn edited_pair<'a>(
+    pub fn repaint_pair<'a>(
         &'a self,
         old: &'a Self,
         colored: bool,
     ) -> Option<(&'a Paragraph, &'a Paragraph)> {
-        if self.revision == old.revision
+        let scrolling = self.revision == old.revision;
+        if (scrolling && (!colored || self.paragraphs.len() != 1))
             || self.bounds != old.bounds
             || self.dpi != old.dpi
             || self.wrap_width != old.wrap_width
@@ -1125,6 +1085,9 @@ impl Layout {
         let (a, b) = (&old.paragraphs[0], &self.paragraphs[0]);
         let tall = self.wrap_width.is_some()
             && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32;
+        if scrolling {
+            return (tall && a.x == b.x && a.layout == b.layout).then_some((a, b));
+        }
         let fixed = || a.y == b.y && a.text.may_have_pictures() && b.text.may_have_pictures();
         (colored && a.x == b.x && (tall || fixed())).then_some((a, b))
     }

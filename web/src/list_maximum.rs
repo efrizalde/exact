@@ -177,20 +177,3 @@ pub(crate) fn without_carrier(
         ),
     )
 }
-
-pub(crate) fn visit(plan: &Plan, slots: &[u32], excluded: &[usize]) -> String {
-    slots
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !excluded.contains(i))
-        .filter_map(|(i, &slot)| {
-            let ty = plan.slots[slot as usize].ty;
-            let value = format!("v[{i}]");
-            contains(plan, ty).then(|| {
-                let name = plan.str(plan.slots[slot as usize].name);
-                let check = admit(plan, ty, value.clone(), name);
-                format!("try{{{check};}}catch{{{value}=routeInitial[{i}];}}")
-            })
-        })
-        .collect()
-}

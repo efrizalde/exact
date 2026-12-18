@@ -231,13 +231,10 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   }
 
   func applyAppSchemeToAllWindows(_ scheme: UInt8) {
-    let nextAp: NSAppearance? =
-      scheme == 2
-      ? NSAppearance(named: .darkAqua)
-      : (scheme == 1 ? NSAppearance(named: .aqua) : nil)
+    let appearance = macSchemeAppearance(UInt32(scheme))
     for win in windows.values {
-      win.appearance = nextAp
-      win.sessionView?.appearance = nextAp
+      win.appearance = appearance
+      win.sessionView?.appearance = appearance
       win.sessionView?.refreshAllAppearances()
     }
   }

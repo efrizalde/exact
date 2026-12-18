@@ -239,3 +239,68 @@ fn root_settings_keep_the_last_bounded_value_after_an_oversized_write() {
     store.save(&plan, id, &Value::str(&"ø".repeat(PERSIST_LIMIT / 2)));
     assert_eq!(store.load(&plan, id), Some(limit));
 }
+
+#[cfg(any(exact_wall_clock, not(exact_core_product)))]
+#[test]
+fn root_settings_and_clock_belong_to_the_opening_window() {
+    let plan = contract::compile(
+        r#"component App:
+  state count = 0 persist
+  resource wall = exactTime()
+  view:
+    text `${count} ${wall.timeZone} ${wall.utcOffset} ${wall.formatLocale} ${wall.epochAtZero}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut app = super::AndroidApp::from_bytes(&plan).unwrap();
+    let store = Store::default();
+    store.lock().unwrap().insert("count".into(), "2".into());
+    app.settings = Some(preferences(&store));
+    let clock = crate::WallClockSample {
+        epoch_ms: 1_765_883_820_000.0,
+        utc_offset_minutes: 480.0,
+        time_zone: "Asia/Singapore".into(),
+        locale: "en-SG".into(),
+        format_locale: "en-SG".into(),
+    };
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let inputs = || crate::BootInputs {
+        wall_clock: Some(clock.clone()),
+        ..Default::default()
+    };
+    let mut first = Session::new_in_app_with_hook(
+        &app,
+        1,
+        true,
+        false,
+        "/",
+        None,
+        inputs(),
+        viewport,
+        Default::default(),
+        crate::FixedMeasure,
+        || {},
+        |_| {
+            // A second open on this thread must not take the first window's refresh baseline.
+            let nested =
+                Session::boot(&plan, 2, viewport, Default::default(), crate::FixedMeasure)?;
+            assert_eq!(nested.wall_clock.time_zone, "UTC");
+            Ok(())
+        },
+    )
+    .unwrap();
+    first.take_and_acknowledge_delta().unwrap();
+    let texts = first.snapshot().tables().sides.texts;
+    assert!(
+        texts
+            .values()
+            .any(|(_, text)| text == "2 Asia/Singapore 480 en-SG 1765883820000"),
+        "{texts:?}"
+    );
+    assert!(!first.refresh_wall_clock(clock, 0));
+}
