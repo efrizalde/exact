@@ -9,7 +9,7 @@ lines for each. Standalone games and tests under `game/web/examples/` have their
 
 The delivery build compiles the wasm with the pinned nightly named once in
 `build.mjs` (`NIGHTLY`; a test holds the Miri unit and the root web build to it):
-`-Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size` and
+`-Zchecksum-freshness -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size` and
 `-Zunstable-options -Cpanic=immediate-abort -Zlocation-detail=none`, into
 `game/target/web-<toolchain>`. `--toolchain <name>` or `EXACT_GAME_WEB_TOOLCHAIN`
 (the flag wins) names another nightly, built the same way, or `stable`: the pin in

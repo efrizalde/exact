@@ -19,7 +19,7 @@ const { parseAst } = await import('rolldown/parseAst');
 const { minifySync } = await import('rolldown/utils');
 export const { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks, embedSource } = await import('./pages.mjs');
 export const NIGHTLY = 'nightly-2026-08-21';
-export const NIGHTLY_CARGO = ['-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
+export const NIGHTLY_CARGO = ['-Zchecksum-freshness', '-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
 export const NIGHTLY_RUSTC = ['-Zunstable-options', '-Cpanic=immediate-abort', '-Zlocation-detail=none'];
 export const sourcePathFlags = sysroot => [[homedir(), '/home'], [resolve('.'), '/src'], [sysroot, '/rust/sysroot']].map(([a, b]) => `--remap-path-prefix=${a}=${b}`);
 import { pageWasm } from '../scripts/artifact.mjs';

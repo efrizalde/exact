@@ -6,8 +6,9 @@
 // copy is made in a directory this check makes, and no other directory is removed.
 import { afterAll, describe, test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { NIGHTLY } from '../web/build.mjs';
 import { proofWasm } from '../scripts/artifact.mjs';
 import { BODIES, main, run } from '../dev/tool.mjs';
 import { ownManifest, scaffold, seedLock } from '../dev/new.mjs';
@@ -34,6 +35,23 @@ test.serial('a 3D copy takes the stable allowance for each quality', async () =>
   }
 });
 
+// The second shipment leaves the nightly module and its compiler cache warm.
+async function checkRestoredGlide(dir) {
+  const file = join(dir, 'src/lib.rs'), source = readFileSync(file, 'utf8');
+  const faster = source.replace('GLIDE: i32 = 4;', 'GLIDE: i32 = 6;');
+  assert.notEqual(faster, source, 'change the step without changing file size');
+  const wasm = () => readFileSync(join(dir, 'web/dist/fixture.wasm'));
+  const original = wasm();
+  const restore = async text => {
+    writeFileSync(file, text);
+    utimesSync(file, 1, 1);
+    await run([process.execPath, 'game/web/build.mjs', '--game', dir, '--toolchain', NIGHTLY], { cwd: ENGINE });
+    return wasm();
+  };
+  assert(!(await restore(faster)).equals(original), 'a restored edit must change the delivered game');
+  assert((await restore(source)).equals(original), 'restoring the source must restore the original game');
+}
+
 describe.skipIf(process.env.GAME_COPIES !== 'ship')('a copy of each starter ships with no file edited', () => {
   for (const kind of readdirSync(import.meta.dir).filter(kind => existsSync(join(import.meta.dir, kind, 'page.mjs'))).sort()) {
     const starter = join(import.meta.dir, kind);
@@ -52,12 +70,13 @@ describe.skipIf(process.env.GAME_COPIES !== 'ship')('a copy of each starter ship
       assert(existsSync(join(skiff, 'web/dist/index.html')), 'the directory to publish holds the page');
       await main(['--dir', skiff, 'ship'], { state, commands });
       assert.deepEqual(JSON.parse(read(skiff, 'page-records.json')), records, 'a second delivery is held to the first record and records nothing');
+      if (kind === '2d') await checkRestoredGlide(skiff);
       const manifest = read(skiff, 'Cargo.toml'), lock = read(skiff, 'Cargo.lock');
       await main(['--dir', skiff, 'engine', commit], { state, commands });
       assert.deepEqual([read(skiff, 'Cargo.toml'), read(skiff, 'Cargo.lock')], [manifest, lock], 'a move to the commit a game is at writes what `new` wrote');
       if (kind === '2d') {
-        // Reuse the copy's release build to check the compiler links with MSAA alone.
         const source = read(skiff, 'src/lib.rs');
+        // Reuse the stable build to check the compiler links with MSAA alone.
         const msaa = source.replace('renderer.add(', 'renderer.msaa(exact_game_render_core::SampleCount::Four);\n        renderer.add(');
         assert.notEqual(msaa, source, 'enable MSAA in the scratch game');
         writeFileSync(join(skiff, 'src/lib.rs'), msaa);
