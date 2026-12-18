@@ -11,7 +11,7 @@ fn units(px: f32) -> i32 {
     (px * SCALE).round() as i32
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Run {
     end: u32,
     face: ParagraphFacts,

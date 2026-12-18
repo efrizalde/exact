@@ -628,6 +628,20 @@ where
         self.admitted.set_root_settings(store);
     }
 
+    /// Install the platform's fitted switch frame before the first open.
+    #[cfg(exact_switch_control)]
+    pub fn set_switch_size(&mut self, width: f32, height: f32) -> Result<(), &'static str> {
+        use exact_core::layout_seam::point_units;
+        let dimension = |points| {
+            point_units(points)
+                .ok()
+                .filter(|&units| units > 0)
+                .ok_or("supply a positive, finite switch frame in points")
+        };
+        self.host.switch_size = Some([dimension(width)?, dimension(height)?]);
+        Ok(())
+    }
+
     /// Opt-in native button caption sizing policy (`LLP 1258.003` D1).
     pub fn set_native_button_sizing(&mut self, enabled: bool) {
         self.host.native_button_sizing = enabled;

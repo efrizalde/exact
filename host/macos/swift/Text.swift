@@ -91,10 +91,8 @@ func measureStyledTextMac(
   }
 
   func runText(_ run: ExactSceneMeasureRun) -> String {
-    let start = Int(run.text_offset)
-    let end = start + Int(run.text_count)
-    guard end <= arena.count else { return "" }
-    return String(decoding: arena[start..<end], as: UTF8.self)
+    let (start, end) = (Int(run.text_offset), Int(run.text_offset + run.text_count))
+    return end <= arena.count ? String(decoding: arena[start..<end], as: UTF8.self) : ""
   }
 
   if runBuf.count == 1 {

@@ -24,4 +24,4 @@ exact-plan = { path = "../../plan" }
 libc = "0.2"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_button_metrics)', 'cfg(exact_native)', 'cfg(exact_select_control)', 'cfg(exact_host_appkit)', 'cfg(exact_core_no_std)', 'cfg(exact_typography)', 'cfg(exact_tier2_text)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_button_metrics)', 'cfg(exact_switch_control)', 'cfg(exact_native)', 'cfg(exact_select_control)', 'cfg(exact_host_appkit)', 'cfg(exact_core_no_std)', 'cfg(exact_typography)', 'cfg(exact_tier2_text)'] }

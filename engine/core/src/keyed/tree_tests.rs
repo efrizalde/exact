@@ -262,8 +262,8 @@ fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
     session.set_layout_driver(Some(Box::new(
         crate::layout_seam::tests::MockDriver::default(),
     )));
-    let insert = |key: &str| Placed::Insert {
-        at: 0,
+    let insert = |at, key: &str| Placed::Insert {
+        at,
         node: Node {
             row: Row {
                 key: key.into(),
@@ -290,19 +290,25 @@ fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
             let ids = place(
                 turn,
                 parent,
-                vec![insert("first"), insert("second")],
+                vec![insert(0, "first"), insert(1, "next"), insert(0, "second")],
                 &Instances::default(),
                 &mut live,
                 String::as_str,
                 String::eq,
                 |_, _, _, _| Ok(()),
             )?;
+            let batch = turn.session.scratch.splices.last().unwrap();
+            assert_eq!(batch.parent, parent);
+            assert_eq!(batch.edits.len(), 2);
+            for (edit, run) in batch.edits.iter().zip([&ids[..2], &ids[2..]]) {
+                assert!(matches!(edit, SpliceEdit::Replace { index: 0, remove: 0, insert } if insert == run));
+            }
             Ok((parent, ids))
         })
         .unwrap();
     let order: Vec<_> = session.collection(parent).unwrap().iter().collect();
-    assert_eq!(ids, [order[1], order[0]]);
-    for (id, key) in ids.into_iter().zip(["first", "second"]) {
+    assert_eq!(ids, [order[1], order[2], order[0]]);
+    for (id, key) in ids.into_iter().zip(["first", "next", "second"]) {
         assert_eq!(live.fields(id), &[(Field::Role, Some(String::from(key)))]);
     }
 }

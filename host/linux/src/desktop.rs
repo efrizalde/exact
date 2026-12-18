@@ -384,7 +384,7 @@ impl WindowState {
         self.transfers.reset(frame.receipt.id);
         let ordering = !frame.parts.is_empty();
         let mut parts = frame.parts;
-        let mut old = std::mem::take(&mut self.widgets);
+        let mut old = native::refill(&mut self.widgets, frame.controls.len());
         let focused = old
             .iter()
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));

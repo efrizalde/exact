@@ -917,38 +917,14 @@ fn style_entries(
                         (F::Background, V::Pair(c)) => format!("background({c:?})"),
                         (F::Border(i), V::Pair(c)) => format!("border({i}, {c:?})"),
                         (F::Border(i), V::Current) => format!("border_current({i})"),
-                        (F::Fill, V::None) => {
-                            "fill(exact_core_plan::paint::VectorColor::None)".into()
+                        (F::Fill, c @ (V::None | V::Current | V::Pair(_) | V::Role(_))) => {
+                            format!("fill(exact_core_plan::paint::VectorColor::{c:?})")
                         }
-                        (F::Fill, V::Current) => {
-                            "fill(exact_core_plan::paint::VectorColor::Current)".into()
+                        (F::Stroke, c @ (V::None | V::Current | V::Pair(_) | V::Role(_))) => {
+                            format!("stroke(exact_core_plan::paint::VectorColor::{c:?})")
                         }
-                        (F::Fill, V::Pair(c)) => {
-                            format!("fill(exact_core_plan::paint::VectorColor::Pair({c:?}))")
-                        }
-                        (F::Fill, V::Role(r)) => {
-                            format!("fill(exact_core_plan::paint::VectorColor::Role({r}))")
-                        }
-                        (F::Stroke, V::None) => {
-                            "stroke(exact_core_plan::paint::VectorColor::None)".into()
-                        }
-                        (F::Stroke, V::Current) => {
-                            "stroke(exact_core_plan::paint::VectorColor::Current)".into()
-                        }
-                        (F::Stroke, V::Pair(c)) => {
-                            format!("stroke(exact_core_plan::paint::VectorColor::Pair({c:?}))")
-                        }
-                        (F::Stroke, V::Role(r)) => {
-                            format!("stroke(exact_core_plan::paint::VectorColor::Role({r}))")
-                        }
-                        (F::Tint, V::Current) => {
-                            "tint(exact_core_plan::paint::Tint::Current)".into()
-                        }
-                        (F::Tint, V::Role(r)) => {
-                            format!("tint(exact_core_plan::paint::Tint::Role({r}))")
-                        }
-                        (F::Tint, V::Pair(c)) => {
-                            format!("tint(exact_core_plan::paint::Tint::Pair({c:?}))")
+                        (F::Tint, c @ (V::Current | V::Pair(_) | V::Role(_))) => {
+                            format!("tint(exact_core_plan::paint::Tint::{c:?})")
                         }
                         (F::ZIndex, V::Index(z)) => format!("z_index({z:?})"),
                         (F::VectorMetric(i), V::Points(n)) => format!("vector_metric({i},{n})"),
@@ -1015,6 +991,9 @@ fn style_entries(
                     s.layers()
                 ),
                 Declaration::Palette(p) => format!("Palette(vec!{p:?}.into())"),
+                Declaration::Transition(list) => format!(
+                    "{{ use exact_core_plan::presentation::{{CssList, TransitionTiming}}; Transition(CssList(std::borrow::Cow::Borrowed(&{:?}))) }}", list.0
+                ),
                 Declaration::EmptyShadow => "EmptyShadow".into(),
                 Declaration::KeyframeAnims(a) => style::paint_values::render_anim_list(&a),
                 Declaration::EmptyAnim(is_exit) => format!("EmptyAnim({is_exit})"),

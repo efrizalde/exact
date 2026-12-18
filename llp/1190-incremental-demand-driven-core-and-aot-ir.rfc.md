@@ -277,6 +277,13 @@ the declarations. Two unnamed windows separated by a named sibling
 require four collection checks, including the parent. A nested identifier
 must leave and return with its row.
 
+A small order with one entry stores the handle and its rendered width
+inline. A collection with just one child and a parent with just its
+marker can each take a snapshot without allocating. Adding a second
+entry reserves a slice before changing the order. Removing either
+entry stores the survivor inline
+(`a_single_row_keeps_its_handle_and_width_without_allocating`).
+
 Check the requested index against the corresponding logical or rendered
 count before descending. Selection returns the handle and offset from
 the leaf it reaches. Removal uses one walk to find the entry and its
@@ -336,6 +343,11 @@ keeps its own slot. An edit under a surviving parent still checks the
 individual handle. A refusal restores the declared and rendered orders
 together.
 
+Stage consecutive insertions at the end of the same parent's last insertion
+as a single splice. This saves a separate buffer per handle. An insertion
+at the front starts a new splice and keeps its own bindings
+(`a_second_insert_at_the_front_keeps_each_binding_with_its_row`).
+
 Stage leading deletions in the mixed child order before retiring the
 subtrees. This keeps the surviving parent's edits together when nested
 rows have children of their own. Removing a row exposes its successor
@@ -346,6 +358,12 @@ Logical order, position bindings and retirement follow receipt order.
 The collection’s binding is fixed at mount. Read whether it uses position
 from the parent already opened for the edit. Recompute shifted labels only
 for such a binding (`only_real_position_readers_run_on_head_insert`).
+
+A removal records the entry for each ancestor during the rank walk.
+If the leaf still meets its minimum size, subtract the removed row's logical
+and rendered counts along that path. A leaf below the minimum still needs
+rebalancing, which recomputes counts after children change parents
+(`a_removal_that_keeps_its_leaf_full_enough_walks_only_the_rank_path`).
 
 Rank, select and anchor lookup take O(log N). Inserting or deleting an occurrence updates its path. A move edit supplies its destination index **after** removal of the moved span (including handles that exist only in the unsent suffix), removing and reinserting the same handle at that post-removal index. Prefix sums of **rendered** counts yield the exact LLP 1185.000 D2 `(parent, index, remove_count, inserted_slice)` at each step. Hidden occurrences can change logical order without emitting a child splice. No operation walks predecessors or shifts a suffix of stored ranks. The cost of materializing the inserted slice, notifying real position readers or returning changed geometry is counted separately from index lookup.
 
@@ -498,11 +516,16 @@ open values. A reversed row or column can sit inside the port.
 
 The driver publishes a leaf's first-line baseline even if its box baseline
 stays fixed. It reads the current source's measurement at flush and rolls
-back its published copy with the box (LLP 1186 §3.1).
+back its published copy with the box (LLP 1186 §3.1). A plain platform
+label keeps its unwrapped measurement and, when requested, the minimum
+width. A partial answer rules out reuse as a single fixed-width offer.
+Reservations, styled runs and custom measurers take the full query.
 
 The layout driver table in `exact-core-layout` defines each pair of measured and inline constructors and the names the link generator emits. A plan selects its flex mode (none, rows or full), grid and button support at build time. The product links only the selected constructor.
 
 A generated Tier-1 product with one unstyled literal text root can settle its frame without a block solver. The root fills the viewport width at the origin. The driver copies text in bounded steps and asks the same leaf measurer as block layout, with the same one-unit fitting allowance. It measures again when the width or font changes or the host invalidates text metrics. A refused turn restores the previous offer, font and published frame together. The generator and admission both check `plain_text_root` so a replacement plan cannot acquire children, style or state under these links. Terminal and Tier-2 products keep their own drivers. Measurement and publication reach the Markdown parser only in products with the column that carries markup.
+
+The driver keeps its single unmount cursor inline and moves the box’s record to the undo log once it has finished with the children. Rolling back restores the complete record.
 
 Removing a table restores the ordinary child links and styles of the parts
 that leave its grid. The driver restores up to eight parts per unmount call

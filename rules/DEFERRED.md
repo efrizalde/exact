@@ -173,6 +173,11 @@ Without one of the two, a reviewer refuses the change.
   LLP 1187.003). Each operation is a separate opt-in for the external OpenXR
   host. Exact owns the device and queue, and the host owns the presentation images.
 
+- **UIKit transition choices** (LLP 1207 D8, LLP 1172.012 E1), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The food-log voice control fixture selects a duration and easing for each
+  property or disables playback with `none`. Active lists share the same
+  properties and delays. Adding or removing properties stays deferred.
+
 - **UIKit press haptics and foreground blur** (owner waiver, LLP 1172.012).
   The diary port may request feedback at touch-down and blur the contents of a
   view. Ship press haptics first. Each capability is selected by the app.

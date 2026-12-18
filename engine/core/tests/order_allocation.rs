@@ -135,6 +135,7 @@ fn a_refused_order_reservation_preserves_the_turn() {
 fn order_edits_survive_each_allocation_refusal() {
     for (n, removal) in [
         (0, false),
+        (1, false),
         (4, false),
         (6, false),
         (32, false),
@@ -161,7 +162,7 @@ fn order_edits_survive_each_allocation_refusal() {
             let (result, reached) = refuse(0, at, || edit(&mut tree));
             if !reached {
                 assert_eq!(result, Ok(()));
-                assert!(at != 0, "each family exercised a refusal");
+                assert_eq!(at == 0, n == 0, "only a singleton needs no reservation");
                 break;
             }
             assert_eq!(
@@ -177,6 +178,38 @@ fn order_edits_survive_each_allocation_refusal() {
             }
             edit(&mut tree).unwrap();
         }
+    }
+}
+
+#[test]
+fn a_single_row_keeps_its_handle_and_width_without_allocating() {
+    let mut tree = CountedOrderTree::default();
+    let id = SlotId::initial(7);
+    for width in [0, 1, u32::MAX] {
+        let (result, requested) = refuse(0, 0, || {
+            let inserted = tree.insert_at(0, id, width)?;
+            let held = tree.clone();
+            let moved = tree.move_to_post_removal(id, 0)?;
+            let removed = tree.remove(id)?;
+            Ok::<_, CoreFault>((inserted, held, moved, removed))
+        });
+        assert!(!requested);
+        let (inserted, held, moved, removed) = result.unwrap();
+        assert_eq!(inserted, 0);
+        assert_eq!(moved, (0, 0, width));
+        assert_eq!(removed, (0, width));
+        assert!(tree.is_empty());
+        assert_eq!(held.iter().next(), Some(id));
+        assert_eq!(held.rendered_len(), width);
+    }
+    let marker = SlotId::initial(8);
+    for at in [0, 1] {
+        tree.insert_at(0, id, u32::MAX).unwrap();
+        tree.insert_at(at, marker, 0).unwrap();
+        tree.remove(marker).unwrap();
+        let (removed, requested) = refuse(0, 0, || tree.remove(id));
+        assert!(!requested);
+        assert_eq!(removed, Ok((0, u32::MAX)));
     }
 }
 

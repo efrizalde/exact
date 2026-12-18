@@ -159,7 +159,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             presentation: links
                 .native
                 .and_then(|n| n.presentation)
-                .map(|resolve| resolve(plan))
+                .map(|resolve| resolve(plan, links.styles.map(|s| s.parse)))
                 .unwrap_or_default(),
             authored,
             hidden_text,
@@ -782,15 +782,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 .owned(StringProperty::RoleTokens)
                 .map_err(fault)?
             {
-                let img_without_images = !cfg!(any(exact_canvas_images, exact_vectors))
-                    && tokens
-                        .split_ascii_whitespace()
-                        .any(|t| t.eq_ignore_ascii_case("img") || t.eq_ignore_ascii_case("image"));
-                if !img_without_images {
-                    return Err(format!(
-                        "role `{tokens}` is not in scene/tables/scene.json; add it there"
-                    ));
-                }
+                return Err(format!(
+                    "role `{tokens}` is not in scene/tables/scene.json; add it there"
+                ));
             }
         }
         let frame = core.host_frame(row);

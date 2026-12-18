@@ -113,14 +113,15 @@ pub(crate) fn script(
             crate::routes::expanded,
         );
     let instance_slots = crate::routes::InstanceSlots::select(plan, development, instances)?;
-    let flat = plan.facts.cold_region.is_none()
+    let flat = !cold
         && !crate::regions::eligible(plan)
         && ((plan.facts.tx_split && !plan.regions.is_empty())
-            || plan.regions.iter().any(|r| {
+            || plan.regions.iter().enumerate().any(|(id, r)| {
                 crate::regions::included(plan, r.parent, r.arm)
                     && (r.kind != exact_plan::RegionKind::When
                         || crate::routes::joined(plan)
-                        || plan.facts.binding_graph.get())
+                        || plan.facts.binding_graph.get()
+                        || census.data_regions && crate::regions::route_test(plan, id).is_some())
             }));
     plan.facts.flat_view.set(flat);
     let reached = slots(plan);

@@ -275,7 +275,8 @@ native_readers! {
     dialog: rows::Dialog = DIALOG => rows::dialog;
     dialog_part: rows::Part = DIALOG_PART => rows::part;
     snap: rows::Snap = SNAP => rows::snap;
-    presentation: fn(&Plan) -> crate::presentation::Policies = PRESENTATION => crate::presentation::resolve;
+    presentation: fn(&Plan, Option<crate::StyleLink>) -> crate::presentation::Policies
+        = PRESENTATION => crate::presentation::resolve_with;
 }
 
 impl NativeTables {

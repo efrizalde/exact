@@ -1521,12 +1521,43 @@ the median time from the final insertion through flush fell from
 Both builds rewrapped both paragraphs after the width change.
 
 Skip unmeasured paragraphs that qualify for the worker outside the clip.
-Exclude line endings from the count. Keep matching layouts across edits
-for scrolling. Even one visible pixel requires the full paragraph.
+Exclude line endings from the count. For scrolling, keep a measured
+neighbor only when both the text and every decoration match. Skip
+the style lookup for a hidden paragraph with no matching text.
+Even one visible pixel requires the full paragraph.
 When a key or a drag needs missing geometry, keep the selection
 intact until the host measures the row and retries. A drag can
 require synchronous layout. Clamping it to the last measured row
 loses the movement.
+
+An edit can turn a following paragraph into code without changing
+its text. [Edit a fence](../host/windows/form/tests/desktop/device.rs)
+above a measured paragraph of mixed Latin, Hebrew and Arabic text.
+With the field one row high, paint the edit without waiting for
+the hidden paragraph. Increase the height by one pixel. Withhold
+the caret until the worker returns the new layout. Reveal the whole
+second row and check that its pixels changed. Type a language name
+after the opening fence and repeat the reveal. The paragraph stays
+in code, so both paints must reuse its layout. Compare the caret,
+selection bounds, visible ranges and pixels with a fresh layout at
+96, 120, 144 and 192 DPI.
+
+[Keep the field fixed](../host/windows/form/tests/desktop/device.rs)
+and shrink the page until only the first row shows. For ordinary
+paint, a long paragraph below the page can wait if the document
+starts at the top of the field or the remaining hard lines must
+fill the field. Otherwise measure it. A short last paragraph can
+bring earlier rows back into view. Keep the full field height for
+navigation and the wrap width for layout.
+
+Repeat the fence edit and one-pixel reveal with the page clip at
+all four scales. Compare the visible text rectangles as well as the
+pixels. Start a scrolled field on its second paragraph. Give its
+last paragraph enough width to fit on one line. With room for two
+rows, defer the last paragraph until Down needs it. With room for
+another half row, measure it before paint and show the bottom half
+of the preceding row. Match a full layout for both caret positions
+and the selection after Down.
 
 At a hard break, Right from the measured row enters the next paragraph
 at its first visual position. Down from column zero does the same. Left

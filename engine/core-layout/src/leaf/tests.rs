@@ -782,3 +782,91 @@ fn text_offers_cannot_alias_saved_rows_across_flushes() {
         assert_eq!(driver.state_text(), before);
     }
 }
+
+#[test]
+fn a_fitting_flex_label_defers_its_minimum_until_shrink() {
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    let mut session = SessionInputs {
+        measure: Some(Rc::new(move |r: &TextRequest<'_>| {
+            seen.borrow_mut().push((r.min_content, r.width));
+            if r.text == "invalid" && r.min_content {
+                [f32::NAN, 40., 15.]
+            } else if r.min_content || r.width < 96. {
+                [48., 40., 15.]
+            } else {
+                [96., 20., 15.]
+            }
+        })),
+        ..SessionInputs::from(1)
+    }
+    .session();
+    session.set_layout_driver(Some(Box::new(crate::inspectable_driver())));
+    let mut row = SlotId::initial(0);
+    let mut text = row;
+    let width = |n: f32| Some(StyleOperand::Value(StyleValue::Points(n.to_bits())));
+    session
+        .turn(|t| {
+            row = t.layout_node(
+                "row",
+                None,
+                LayoutKind::ButtonBox,
+                Constraints::new(240 * 64, 80 * 64),
+                Default::default(),
+            )?;
+            t.set_style_value(
+                row,
+                StylePropId::DISPLAY,
+                Some(StyleOperand::Value(StyleValue::Display(
+                    exact_core::style_ir::Display::Flex,
+                ))),
+            )?;
+            t.set_style_value(row, StylePropId::WIDTH, width(200.))?;
+            text = t.layout_node(
+                "text",
+                Some(row),
+                LayoutKind::Text,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            t.set_text(text, "word word")
+        })
+        .unwrap();
+    assert_eq!(session.layout_output(text).unwrap().rect.width, 96 * 64);
+    assert_eq!(*requests.borrow(), [(false, f32::INFINITY)]);
+    session
+        .turn(|t| t.set_style_value(row, StylePropId::WIDTH, width(30.)))
+        .unwrap();
+    assert_eq!(session.layout_output(text).unwrap().rect.width, 48 * 64);
+    assert_eq!(session.layout_output(text).unwrap().rect.height, 40 * 64);
+    assert!(requests.borrow().iter().any(|request| request.0));
+    assert_eq!(
+        requests
+            .borrow()
+            .iter()
+            .filter(|request| request.1.is_infinite())
+            .count(),
+        1
+    );
+    session
+        .turn(|t| t.set_style_value(row, StylePropId::WIDTH, width(200.)))
+        .unwrap();
+    assert_eq!(session.layout_output(text).unwrap().rect.width, 96 * 64);
+    session
+        .turn(|t| t.set_style_value(text, StylePropId::MAX_WIDTH, width(70.)))
+        .unwrap();
+    assert_eq!(session.layout_output(text).unwrap().rect.width, 70 * 64);
+    session
+        .turn(|t| t.set_style_value(text, StylePropId::MIN_WIDTH, width(100.)))
+        .unwrap();
+    let prior = session.layout_output(text).unwrap();
+    assert_eq!(prior.rect.width, 100 * 64);
+    let result = session.turn(|t| {
+        t.set_style_value(text, StylePropId::MIN_WIDTH, None)?;
+        t.set_style_value(text, StylePropId::MAX_WIDTH, None)?;
+        t.set_style_value(row, StylePropId::WIDTH, width(30.))?;
+        t.set_text(text, "invalid")
+    });
+    assert!(result.is_err());
+    assert_eq!(session.layout_output(text).unwrap(), prior);
+}

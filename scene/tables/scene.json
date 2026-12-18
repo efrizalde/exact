@@ -131,10 +131,18 @@
       "aliases": [
         "img"
       ],
-      "uikit": "image",
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "image"
+        ],
+        "implicit": true,
+        "source": "https://developer.apple.com/documentation/uikit/uiaccessibilitytraits/image"
+      },
+      "appkit": "implicit",
       "name_from": "author",
-      "control": false,
-      "feature": "images"
+      "control": false
     },
     {
       "name": "alert",
@@ -5370,8 +5378,8 @@
       ]
     }
   ],
-  "core_version": 220,
-  "typography_version": 222,
+  "core_version": 241,
+  "typography_version": 242,
   "uikit_decoration": {
     "none": [],
     "underline": [
@@ -5385,8 +5393,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 237,
-  "admission_version": 238,
+  "native_version": 243,
+  "admission_version": 244,
   "field_traits": {
     "content": [
       [

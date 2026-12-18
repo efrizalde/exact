@@ -11,9 +11,8 @@ pub(super) fn mount_view_reader(
     node: u32,
     sides: &mut exact_scene::Sides,
 ) {
-    if core
-        .layout_driver()
-        .and_then(|d| d.view_regions())
+    let regions = core.layout_driver().and_then(|d| d.view_regions());
+    if regions
         .and_then(|v| v.get(&slot))
         .is_some_and(|r| r.edges != 0)
     {
@@ -81,20 +80,15 @@ pub(super) fn editor_flags(kind: Kind, row: &TextNode) -> u32 {
     if kind != Kind::Field {
         return 0;
     }
-    let mut flags = 0;
-    if row
+    let multiline = row
         .properties
         .string(StringProperty::SemanticTag)
-        .is_some_and(|tag| tag == "textarea")
-    {
-        flags |= exact_scene::flag::FIELDMULTILINE;
-    }
+        .is_some_and(|t| t == "textarea");
     // The low two bits hold the computed appearance, including an implied
     // none when an authored background or border resolves to transparent.
-    if row.layout.is_some_and(|layout| layout.appearance & 3 == 2) {
-        flags |= exact_scene::flag::FIELDBARE;
-    }
-    flags
+    let bare = row.layout.is_some_and(|layout| layout.appearance & 3 == 2);
+    (u32::from(multiline) * exact_scene::flag::FIELDMULTILINE)
+        | (u32::from(bare) * exact_scene::flag::FIELDBARE)
 }
 
 /// The rows a navigation entry is read from: each node with a back action, and each node
@@ -146,22 +140,21 @@ impl Keyed {
 
 /// Whether a row carries `navigationSplit="placeholder"` (`LLP 1212.003` D1).
 pub(crate) fn is_split_placeholder(row: &exact_core::scene_delta::TextNode) -> bool {
-    row.properties.carried().is_some_and(|set| {
-        matches!(
-            set.get(exact_core_plan::vocab::PropId::NavigationSplit as u16),
-            Some(exact_core::scene_delta::columns::Value::Str(text)) if *text == "placeholder"
-        )
+    let id = exact_core_plan::vocab::PropId::NavigationSplit as u16;
+    row.properties.carried().is_some_and(|s| {
+        matches!(s.get(id), Some(exact_core::scene_delta::columns::Value::Str(t)) if *t == "placeholder")
     })
 }
 
 /// Whether a row carries a navigation key, a back action, or a split placeholder.
 pub(crate) fn navigates(row: &exact_core::scene_delta::TextNode) -> bool {
-    [
-        StringProperty::NavigationKey,
-        StringProperty::NavigationBack,
-    ]
-    .iter()
-    .any(|&p| row.properties.string(p).is_some())
+    row.properties
+        .string(StringProperty::NavigationKey)
+        .is_some()
+        || row
+            .properties
+            .string(StringProperty::NavigationBack)
+            .is_some()
         || is_split_placeholder(row)
 }
 

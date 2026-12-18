@@ -4,16 +4,6 @@ use exact_schema::{NodeType, PropId, StyleId, SCHEMA_DIGEST};
 use serde_json::Value;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
-#[allow(dead_code)]
-#[path = "../../scene/vector_build.rs"]
-mod scene_vector_build;
-
-/// Stubs only referenced by `scene_vector_build::headers` (unused here).
-#[allow(dead_code)]
-fn omit(_: &mut Value, _: &[&str], _: &str) {}
-#[allow(dead_code)]
-fn add_typography(_: &mut Value) {}
-
 #[path = "src/paint_field.rs"]
 mod paint_field;
 /// The prelude `paint_field` names when the crate builds without `std`; this script, a
@@ -179,7 +169,6 @@ fn main() {
     names(&mut out, "NODES", nodes);
     let scene = "../../scene/tables/scene.json";
     println!("cargo:rerun-if-changed={scene}");
-    println!("cargo:rerun-if-changed=../../scene/vector_build.rs");
     let table: Value = serde_json::from_slice(&fs::read(scene).unwrap()).unwrap();
     let heading = rows(&table["tables"])
         .find(|r| r["name"] == "Heading")
@@ -220,9 +209,7 @@ fn main() {
         .collect();
     writeln!(out, "pub const KEYBOARDS: &[&str] = &{keyboards:?};").unwrap();
     out.push_str("pub const ROLES: &[(&str, u32)] = &[");
-    let roles_table = scene_vector_build::select(&table, vectors, 0);
-    let selected = |role: &&Value| images || role["feature"] != "images";
-    for (i, role) in rows(&roles_table["roles"]).filter(selected).enumerate() {
+    for (i, role) in rows(&table["roles"]).enumerate() {
         for token in
             std::iter::once(&role["name"]).chain(role["aliases"].as_array().into_iter().flatten())
         {

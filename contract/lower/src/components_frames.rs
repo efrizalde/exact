@@ -93,14 +93,6 @@ pub(crate) fn framed_candidate(
     if !(props_ok && states_ok && derives_ok && actions_ok) {
         return Err("incomplete-types-or-impure-action");
     }
-    // If a component has local actions, inline expansion captures every value prop in the
-    // lifted root action's call expression (evaluated at dispatch), so a prop that is never
-    // read by the component body would still be evaluated on tap if the caller passed a
-    // trapping expression (`handler-capture-evaluated-at-dispatch`). Keep components with
-    // unread value props alongside local actions inline so dispatch-time trap parity holds.
-    if !c.actions.is_empty() && !all_value_props_read(c, ct) {
-        return Err("unread-props-with-local-actions");
-    }
     // View root check (single element, optionally wrapped in `Node::WithStyle`).
     let Some(root_tag) = root_element_tag(&c.view) else {
         return Err("disallowed-view-root");
@@ -178,32 +170,6 @@ fn stmts_pure_local(stmts: &[Stmt]) -> bool {
         Stmt::MatchArms { arms, .. } => arms.iter().all(|a| stmts_pure_local(&a.body)),
         _ => false,
     })
-}
-
-/// Whether every non-action prop of `c` is actually read somewhere in `c`'s states, derives,
-/// actions, or view.
-fn all_value_props_read(c: &Component, ct: &ComponentTypes) -> bool {
-    let mut names = BTreeSet::new();
-    extra_framed_reads(c, &mut names);
-    for d in &c.derives {
-        collect_expr_idents(&d.expr, &mut names);
-    }
-    for n in Node::walk(&c.view) {
-        if let Node::Element { positional, .. } = n {
-            for e in positional {
-                collect_expr_idents(e, &mut names);
-            }
-        } else {
-            for e in n.exprs() {
-                collect_expr_idents(e, &mut names);
-            }
-        }
-    }
-    c.props
-        .iter()
-        .zip(&ct.props)
-        .filter(|(_, ty)| !matches!(ty, Ty::Action(_)))
-        .all(|(p, _)| names.contains(p.name.as_str()))
 }
 
 /// Whether `c` has any `Node::Children` slot yield site.

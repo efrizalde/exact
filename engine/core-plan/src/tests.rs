@@ -1061,28 +1061,8 @@ fn catalog_roles_match_scene_role_ordinals() {
             .map(|(_, i)| *i),
         Some(exact_scene::Role::Tabpanel as u32)
     );
-    #[cfg(any(exact_canvas_images, exact_vectors))]
-    {
-        assert_eq!(
-            catalog::ROLES
-                .iter()
-                .find(|(n, _)| *n == "image")
-                .map(|(_, i)| *i),
-            Some(exact_scene::Role::Image as u32)
-        );
-        assert_eq!(
-            catalog::ROLES
-                .iter()
-                .find(|(n, _)| *n == "img")
-                .map(|(_, i)| *i),
-            Some(exact_scene::Role::Image as u32)
-        );
-    }
-    #[cfg(not(any(exact_canvas_images, exact_vectors)))]
-    {
-        assert!(catalog::ROLES
-            .iter()
-            .all(|(n, _)| *n != "image" && *n != "img"));
+    for token in ["image", "img"] {
+        assert!(catalog::ROLES.contains(&(token, exact_scene::Role::Image as u32)));
     }
 }
 

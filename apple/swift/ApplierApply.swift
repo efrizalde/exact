@@ -856,8 +856,7 @@ extension SessionView {
       #if ALERTS
         adoptedPromptFields.remove(id)
       #endif
-      if let field = views[id] as? UITextField { retireField(id, field) }
-      if let view = views[id] { retireTextArea(self, id, view) }
+      if let input = views[id] as? TextInputView { retireField(id, input) }
     #endif
     #if ACCESSIBILITY
       if let element = accessObjects.removeValue(forKey: id)?.1 {
@@ -1314,7 +1313,6 @@ private func prepareRowRasterApply<T: UIView>(
 // Opt-in multiline textarea hooks (`LLP 1245.000` S2, `P9`); concrete `Links.swift`
 // overloads outrank these only when the plan contains a `textarea`.
 @inline(__always) private func installEditor<T: UIView>(_: T, _: UIView) {}
-@inline(__always) private func retireTextArea<T: UIView>(_: T, _: UInt32, _: UIView) {}
 @inline(__always)
 func applyTextAreaGate<T: UIView>(_: T, _: UIView, enabled: Bool, node: ExactSceneNode) {}
 @inline(__always)
