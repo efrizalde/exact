@@ -181,7 +181,7 @@ const DYNAMIC_LITERAL_COLOURS: Links = Links {
     property_mask: DYNAMIC.property_mask | exact_core_plan::LITERAL_COLOURS,
     styles: Some(&StyleUnit {
         metric: Some(style::metric_literal_colours),
-        parse: style::parse_literal_colours,
+        parse: style::ios_literal,
         ..DYNAMIC_STYLES
     }),
     ..DYNAMIC
@@ -1048,6 +1048,7 @@ fn style_entries(
                             format!("rotation({axis:?}, {degrees})")
                         }
                         (F::Transition, V::Fit(i)) => format!("skip_transition({})", i != 0),
+                        (F::Transition, V::Points(n)) => format!("layout_duration({n})"),
                         (F::TransformOrigin, V::Origin(pair, axes)) => {
                             format!("transform_origin({pair:?}, {axes})")
                         }

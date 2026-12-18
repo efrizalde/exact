@@ -508,6 +508,60 @@ pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_markdown_repaints_unchanged_text_after_a_fence_edit() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace("A walk by the river?", r"``\n\n*future*");
+    run(&source, Trial::Markdown)
+}
+
+#[cfg(feature = "markdown")]
+pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
+    let note = &window.children().fields[1];
+    window.activate(1);
+    let store = note.store();
+    let text: ITextProvider2 = note
+        .automation()
+        .GetPatternProvider(UIA_TextPattern2Id)?
+        .cast()?;
+    let row = |ticks: &str| -> Result<_> {
+        InvalidateRect(Some(note.hwnd), None, false).ok()?;
+        UpdateWindow(note.hwnd).ok()?;
+        let expected = format!("{ticks}\n\n*future*");
+        assert_eq!(store.value()?, expected);
+        assert_eq!(text.DocumentRange()?.GetText(-1)?.to_string(), expected);
+        let offset = ticks.len() + 2;
+        let rows = store.span_rects(offset..offset + 8)?;
+        assert_eq!(rows.len(), 1);
+        let mut area = RECT::default();
+        GetClientRect(note.hwnd, &mut area)?;
+        let mut origin = POINT::default();
+        ClientToScreen(note.hwnd, &mut origin).ok()?;
+        area.top = rows[0].top - origin.y;
+        area.bottom = rows[0].bottom - origin.y;
+        assert!(area.top >= 0 && area.bottom > area.top);
+        let pixels = readback::pixels_across(note.hwnd, area, area.right)?;
+        let width = area.right as usize;
+        assert!(pixels
+            .chunks_exact(width)
+            .any(|row| row[3..width - 3].iter().any(|&p| p != row[3])));
+        Ok(pixels)
+    };
+    store.select_span(2..2)?;
+    let before = row("``")?;
+    store.insert("`")?;
+    let code = row("```")?;
+    assert!(code != before, "stale emphasis after opening a fence");
+    assert!(store.undo()?);
+    assert!(row("``")? == before);
+    assert!(store.redo()?);
+    assert!(row("```")? == code);
+    Ok(())
+}
+
 fn run(source: &str, trial: Trial<'_>) -> Result<()> {
     let _desktop = isolated::enter()?;
     let plan = contract::compile(source).unwrap();
@@ -855,8 +909,8 @@ pub(super) unsafe fn check(
     }
     assert!(late.is_empty(), "Left waited for layout before {late:?}");
 
-    // A selection crossing a hard break has a known left and right end
-    // even when the paragraphs on either side contain reversed runs.
+    // Compare both active ends before and after layout, across a hard
+    // break and with one visible left-to-right endpoint on the same line.
     for (i, (key, reverse)) in [
         (VK_LEFT, false),
         (VK_RIGHT, false),
@@ -864,10 +918,16 @@ pub(super) unsafe fn check(
         (VK_RIGHT, true),
     ]
     .into_iter()
+    .cycle()
+    .take(8)
     .enumerate()
     {
         let body = "Latin עברית كتب ".repeat(256);
-        let text = format!("אבג{i}{body}\n🦊{body}{i} كتب");
+        let text = match i {
+            0..4 => format!("אבג{i}{body}\n🦊{body}{i} كتب"),
+            4 | 5 => format!("Αθήνα{i}{body} كتب"),
+            _ => format!("אבג{i}{body}東京"),
+        };
         let end = text.encode_utf16().count();
         let at = if key == VK_LEFT { 0 } else { end };
         paste(form, &text)?;
@@ -909,6 +969,51 @@ pub(super) unsafe fn check(
         note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
         assert_eq!(settle(hwnd)?, placed);
         assert_eq!(drain(form, None), [(at..at, "X".into())]);
+    }
+    // Jump back to a word, step into it, then select that letter
+    // from its other side. Replay with painted rows after Undo.
+    for (word, step, back) in [
+        ("draft", VK_RIGHT, VK_LEFT),
+        ("שלום", VK_LEFT, VK_RIGHT),
+        ("كتب", VK_LEFT, VK_RIGHT),
+    ] {
+        let text = format!("{}{word}", "Latin עברית كتب ".repeat(256));
+        let expected = text.encode_utf16().count() - word.encode_utf16().count();
+        paste(form, &text)?;
+        let replace = || -> Result<()> {
+            press(VK_LEFT, true, 1)?;
+            assert_eq!(note.store().selection(), expected..expected);
+            press(step, false, 1)?;
+            press_key(window, note, back, false, true, 1)?;
+            assert_eq!(note.store().selection(), expected..expected + 1);
+            note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+            Ok(())
+        };
+        replace()?;
+        assert!(note.store().preparing());
+        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
+        let placed = settle(hwnd)?;
+        assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        // Undo restores the selected letter, so there is no caret.
+        while note.store().preparing() {
+            paint(hwnd)?;
+        }
+        assert_eq!(
+            note.store().painted_selection().unwrap().0,
+            expected..expected + 1
+        );
+        assert_eq!(
+            drain(form, None),
+            [(
+                expected..expected + 1,
+                word.chars().next().unwrap().to_string()
+            )]
+        );
+        press(VK_END, true, 1)?;
+        settle(hwnd)?;
+        replace()?;
+        assert_eq!(settle(hwnd)?, placed);
+        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
     }
     // The break before a selected paragraph is outside the selection.
     // Its endpoints may be in visual order only after layout.

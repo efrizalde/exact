@@ -129,14 +129,14 @@ pub use exact_core_data::terminal_surface;
 pub use exact_core_data::viewport as viewport_data;
 pub use links::{
     bound_clips, keyed_regions_with, needs_layout, regions_with, BodyLink, ClipUnit, IntoPlan,
-    KeptLinks, LaunchRoute, PlanRef, Product, RegionOccurrence, RegionOccurrences, RegionRender,
-    RegionShape, Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink, BORDERS,
-    BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS, COMPONENTS,
-    CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT, HOST_COMMANDS,
-    HTTP_SENDS, IMAGES, KEYED_REGIONS, LAUNCH_ROOTED, LISTS, LITERAL_COLOURS, MOUNTED_STYLE,
-    NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS,
-    ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED,
-    TABS, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    KeptLinks, LaunchRoute, PlanInput, PlanRef, Product, RegionOccurrence, RegionOccurrences,
+    RegionRender, RegionShape, Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink,
+    BORDERS, BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS,
+    COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT,
+    HOST_COMMANDS, HTTP_SENDS, IMAGES, KEYED_REGIONS, LAUNCH_ROOTED, LISTS, LITERAL_COLOURS,
+    MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS,
+    REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL,
+    STYLED, TABS, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
@@ -278,8 +278,22 @@ impl Links {
         }
     }
 
-    fn admits_pages<const SELECT: u32>(&self) -> bool {
-        SELECT & self.property_mask & PAGINATED != 0 && self.data.is_some_and(|link| link.paginated)
+    pub const fn inspection_tables<const SELECT: u32>(&self) -> u128 {
+        if self.admits_pages::<SELECT>() {
+            exact_plan::table_id::ALL_MASK
+        } else {
+            exact_plan::table_id::ALL_MASK & !exact_plan::table_id::PAGINATED_MASK
+        }
+    }
+
+    const fn admits_pages<const SELECT: u32>(&self) -> bool {
+        SELECT & self.property_mask & PAGINATED != 0
+            && matches!(self.data, Some(link) if link.paginated)
+    }
+
+    /// Use the same presenter for scene publication and admission.
+    pub fn uikit_scene(self) -> bool {
+        native_tables::uikit_scene(self.admission_host(), self.style_column)
     }
 
     fn admission_host(self) -> AdmissionHost {
@@ -402,7 +416,7 @@ impl Links {
         site: impl FnMut(AdmissionSite, &str),
     ) -> Result<Admission, String> {
         inspect_selected::<true, { u32::MAX }>(
-            p,
+            p.into(),
             self.target_lookup::<{ u32::MAX }>(host),
             host,
             &mut code::Scan::default(),
@@ -442,8 +456,15 @@ impl Links {
         self,
         p: &Plan,
     ) -> Result<Admission, String> {
+        self.inspect_input::<DATA, SELECT>(p.into())
+    }
+
+    fn inspect_input<const DATA: bool, const SELECT: u32>(
+        self,
+        input: exact_plan::input::PlanView<'_>,
+    ) -> Result<Admission, String> {
         inspect_selected::<DATA, SELECT>(
-            p,
+            input,
             self.lookup::<SELECT>(),
             self.admission_host(),
             &mut code::Scan::default(),

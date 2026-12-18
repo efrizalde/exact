@@ -133,7 +133,17 @@ for entry in reply.entries key=entry.id:
       text entry.text
 ```
 
-Use a stable row field as the key. The reader formats only the selected text, so a user message like `**hello**` stays literal. Moving a reply leaves it formatted without parsing it again. Plain text siblings may show literals or row fields. An optional `column` or `row` can use numeric `gap` and `padding`. A sibling button can pass one row field to an action, as in `button "Review" press=choose(entry.id)`. Its label can be a literal or a row field. Keep one Markdown binding per row and avoid filters, nested loops, windowing and handlers on the Markdown text. A precomputed row still requires a single unconditional Markdown text with constant properties.
+Use a stable row field as the key. The reader formats only the selected text, so a user message like `**hello**` stays literal. Moving a reply preserves its formatting without parsing it again.
+
+A row can use a `column` or `row` with numeric `gap` and `padding`. Keep a single Markdown binding across all branches. Beside it or in either arm of a row condition, you can show plain text from a literal or row field, offer a button or list files. For example, a change card can use these children in the `else` arm when the app tracks a selected ID and each entry carries a list of files.
+
+```contract
+button (selected == entry.id ? "Hide" : "Review") press=choose(entry.id) aria-expanded=(selected == entry.id)
+for file in entry.files key=file.name:
+  text file.name
+```
+
+A button takes one row field as its action argument. Its label, `aria-expanded` and `disabled` can read state. Read a nested list directly from the row and key it by a field of its own items. Each item can show plain text from literals or its own fields. Keep handlers off the Markdown text and leave the outer list unfiltered and unwindowed. A precomputed row still requires a single unconditional Markdown text with constant properties.
 
 A client-routed page can read a transcript from a serving source, even with no buttons or editor. Use a resource gate to wait for startup. Keep event streams in a standalone entry. Snapshots, fragments and static page enumeration still exclude the live reader.
 

@@ -233,26 +233,14 @@ final class FoldHost {
       && sameSegment(a.segments.2, b.segments.2) && sameSegment(a.segments.3, b.segments.3)
   }
 
-  func needsReport(for view: SessionView) -> Bool {
-    guard let last else { return true }
-    let regions = Self.sampleRegions(of: view)
-    let fold = sampleFold(of: view)
-    let kb = Self.sampleKeyboardHeight(of: view)
-    let gap = Self.keyboardGap(of: view, height: kb)
-    return (viewportPreferences(view) | arrangementCapability(view) | splitPreference(view))
-      != last.sample.preferences
-      || !Self.sameRegions(regions, last.sample.regions) || !Self.sameFold(fold, last.sample.fold)
-      || kb != last.sample.keyboard_height || gap != last.keyboardGap
-      || documentBands(view, matching: lastDocument) != nil
-  }
-
   func sendSample(
     session: UnsafeMutableRawPointer,
     view: SessionView,
     size: CGSize,
     font: Float,
-    insets: ExactSafeAreaInsets
-  ) -> Int32 {
+    insets: ExactSafeAreaInsets,
+    changed: Bool
+  ) -> Int32? {
     let regions = Self.sampleRegions(of: view)
     let fold = sampleFold(of: view)
     let kb = Self.sampleKeyboardHeight(of: view)
@@ -267,7 +255,16 @@ final class FoldHost {
       fold: fold,
       preferences: viewportPreferences(view) | arrangementCapability(view) | splitPreference(view)
     )
-    let document = documentBands(view, matching: nil)
+    // Compare and publish the same native observations, including changes at fixed size.
+    let unchanged =
+      !changed
+      && last.map {
+        sample.preferences == $0.sample.preferences && kb == $0.sample.keyboard_height
+          && gap == $0.keyboardGap && Self.sameRegions(regions, $0.sample.regions)
+          && Self.sameFold(fold, $0.sample.fold)
+      } == true
+    let document = documentBands(view, matching: unchanged ? lastDocument : nil)
+    guard !unchanged || document != nil else { return nil }
     let result: Int32
     if let document {
       result = document.withUnsafeBufferPointer { entries in

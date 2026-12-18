@@ -8,7 +8,7 @@ where
     /// Requested UIKit view measurements. Bit zero selects layout regions,
     /// bit one selects the readable content guide.
     pub fn next_view_geometry(&self, cursor: &mut usize) -> Option<(ContentOwnerId, u8)> {
-        if !DATA || self.view.status.in_flight() || self.view.status.recovering() {
+        if self.view.status.in_flight() || self.view.status.recovering() {
             return None;
         }
         let session = self.session.as_ref()?;
@@ -106,6 +106,9 @@ where
         owner: ContentOwnerId,
         adjusted: Option<SafeAreaInsets>,
     ) -> Verdict {
+        if !DATA {
+            return Verdict::Idle;
+        }
         let edges = adjusted.map(|a| [a.top, a.right, a.bottom, a.left]);
         if edges.is_some_and(|values| !values.into_iter().all(f32::is_finite)) {
             return Verdict::AppRefused;
@@ -125,7 +128,7 @@ where
         flags: u32,
         apply: impl FnOnce(&mut exact_core_plan::Session<DATA, SELECT>, exact_core::SlotId) -> bool,
     ) -> Verdict {
-        if !DATA || revision == 0 || self.view.status.in_flight() || self.view.status.recovering() {
+        if revision == 0 || self.view.status.in_flight() || self.view.status.recovering() {
             return Verdict::Idle;
         }
         let snapshot = self.view.scene.snapshot();
@@ -312,16 +315,15 @@ where
             #[cfg(all(test, not(exact_native)))]
             &self.tests.entries_read,
         );
-        // A transparent bar lets its content scroll underneath it. The sheet
-        // still reserves the controller's sides and bottom independently.
+        // A transparent bar releases only the top edge of a bound scroller.
         #[cfg(exact_native)]
-        let sheet_bar = minimum.zip(modal_route).and_then(|_| {
+        let scroll_bar = minimum.and_then(|_| {
             let (bar, _) = snapshot.row::<exact_scene::Chrome>(owner.node)?;
-            crate::native::sheet_scroll_bar(bar)
+            crate::native::content_scroll_bar(bar)
         });
         #[cfg(not(exact_native))]
-        let sheet_bar = None;
-        let Ok(changed) = session.update_owner(slot, next, modal_route, resize_content, sheet_bar)
+        let scroll_bar = None;
+        let Ok(changed) = session.update_owner(slot, next, modal_route, resize_content, scroll_bar)
         else {
             return Verdict::CommitRefused;
         };

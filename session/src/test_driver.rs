@@ -4,7 +4,7 @@ use crate::client::Client;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
-use exact_engine_api::{Answered, Event, Question, Verdict};
+use exact_engine_api::{Answered, Event, Question, Reply, Verdict};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
 use std::path::{Path, PathBuf};
@@ -96,25 +96,20 @@ pub fn start_replay(
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
     let tests = contract::tests(source).map_err(|error| error.to_string())?;
-    if tests
-        .iter()
-        .flat_map(|test| &test.steps)
-        .any(|s| matches!(s, Step::FailCall { .. }))
-    {
-        let declared = mode.engine(app)?.own_app_sources();
-        for step in tests.iter().flat_map(|test| &test.steps) {
-            if let Step::FailCall { source, span, .. } = step {
-                if !declared.contains(source) {
-                    let allowed = if declared.is_empty() {
-                        "none".into()
-                    } else {
-                        declared.join(", ")
-                    };
-                    return Err(format!(
-                        "{span}: fail call names undeclared app source {source:?}; declared app sources: {allowed}"
-                    ));
-                }
-            }
+    let sources = std::cell::LazyCell::new(|| mode.engine(app).map(|e| e.own_app_sources()));
+    for step in tests.iter().flat_map(|test| &test.steps) {
+        let Step::FailCall { source, span, .. } = step else {
+            continue;
+        };
+        let declared = sources.as_ref().map_err(Clone::clone)?;
+        if !declared.contains(source) {
+            let allowed = match declared.as_slice() {
+                [] => "none".into(),
+                names => names.join(", "),
+            };
+            return Err(format!(
+                "{span}: fail call names undeclared app source {source:?}; declared app sources: {allowed}"
+            ));
         }
     }
     Ok(tests)
@@ -231,10 +226,12 @@ pub(crate) fn run_case<T>(
         settings: reloads(test).then(Arc::default),
         clock: launch_time(test)?,
     };
-    case.faults.lock().watch_failures = test
-        .steps
-        .iter()
-        .any(|step| matches!(step, Step::ExpectNoFailures { .. }));
+    case.faults.lock().watch_failures = test.steps.iter().any(|step| {
+        matches!(
+            step,
+            Step::ExpectNoFailures { .. } | Step::ExpectRefusal { .. }
+        )
+    });
     let mut warnings = Vec::new();
     let mut close = |handle: crate::Handle| -> Result<(), String> {
         let ended = crate::close(&dir.0).map_err(|refusal| refusal.message)?;
@@ -361,16 +358,9 @@ fn take_work_requests(
         .collect();
     // Injected HTTP requests have already left the session's pending-work queue.
     let table = faults.lock();
-    for hit in &table.hits[*observed_hits..] {
-        if matches!(
-            hit.reply,
-            exact_engine_api::Reply::Response { .. } | exact_engine_api::Reply::Failed { .. }
-        ) {
-            issued.push((
-                hit.work.method.clone(),
-                hit.work.url.clone(),
-                hit.work.body.clone(),
-            ));
+    for Hit { work, reply } in &table.hits[*observed_hits..] {
+        if matches!(reply, Reply::Response { .. } | Reply::Failed { .. }) {
+            issued.push((work.method.clone(), work.url.clone(), work.body.clone()));
         }
     }
     *observed_hits = table.hits.len();
@@ -629,6 +619,12 @@ fn run_lines(
                     assertions.push(format!(
                         "expected wakelock {want}, the session has it {got}"
                     ));
+                }
+            }
+            Step::ExpectRefusal { target, .. } => {
+                watch.observe(client, faults)?;
+                if !watch.refused.remove(target) {
+                    assertions.push(format!("expected a new refused send for {target:?}"));
                 }
             }
             Step::ExpectNoFailures { .. } => {

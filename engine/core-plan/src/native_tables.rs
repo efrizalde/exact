@@ -1,6 +1,33 @@
 //! Optional native scene readers selected from property and style declarations.
 use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, StrId};
 
+/// Ordinals of the lift background on a native DragOffer (LLP 1263.003).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum LiftBackground {
+    #[default]
+    Auto,
+    Transparent,
+    Background,
+    Grouped,
+    SecondaryGrouped,
+    TertiaryGrouped,
+}
+
+impl LiftBackground {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "auto" => Self::Auto,
+            "transparent" => Self::Transparent,
+            "-exact-background" => Self::Background,
+            "-exact-grouped-background" => Self::Grouped,
+            "-exact-secondary-grouped-background" => Self::SecondaryGrouped,
+            "-exact-tertiary-grouped-background" => Self::TertiaryGrouped,
+            _ => return None,
+        })
+    }
+}
+
 /// Asset paths must resolve inside the app bundle on every host.
 pub fn bundled_tab_icon(src: &str) -> bool {
     src.starts_with("assets/")
@@ -664,31 +691,61 @@ mod rows {
             exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
         }
         if let Some(set) = props.carried() {
-            // Columns are ordered by schema ordinal. Most viewport nodes have no
-            // scroll overrides, so skip all five lookups on the common path.
-            if set
-                .rows()
-                .last()
-                .is_some_and(|(key, _)| *key >= PropId::ScrollInsetAdjustment as u16)
-            {
-                use exact_schema::safe_area::{scroll_value, ScrollValue, SCROLL_PROPERTIES};
-                let values = SCROLL_PROPERTIES.map(|key| {
+            // Skip inset declarations for the common case without native inset overrides.
+            let last = set.rows().last().map_or(0, |(key, _)| *key);
+            if last >= PropId::ScrollInsetAdjustment as u16 {
+                use exact_schema::safe_area::{
+                    inset_value, InsetValue, MARGIN_PROPERTIES, SCROLL_PROPERTIES,
+                };
+                let read = |key: PropId| {
                     let Value::Str(text) = set.get(key as u16)? else {
                         return None;
                     };
-                    text.with_str(|value| scroll_value(key, value))
-                        .filter(|v| *v != ScrollValue::Unset)
-                });
+                    text.with_str(|value| inset_value(key, value))
+                };
+                let choice = |value| match value {
+                    Some(InsetValue::Policy(n)) => n,
+                    _ => 0,
+                };
+                let edges = |value| match value {
+                    Some(InsetValue::Edges(edges)) => edges,
+                    _ => [0.; 4],
+                };
+                if let Some(value) = read(PropId::RespectsSystemMinimumLayoutMargins) {
+                    let row = exact_scene::ControllerMargins::new(node, choice(Some(value)));
+                    exact_scene::ControllerMargins::of_mut(sides)
+                        .insert(row.key(), (row, String::new()));
+                }
+                if last >= PropId::LayoutMargins as u16 {
+                    let values = MARGIN_PROPERTIES.map(read);
+                    // Keep a declared unset on the view tier. UIKit's getters
+                    // already include the safe area after attachment.
+                    if values.iter().any(Option::is_some) {
+                        let [physical, directional, preserve, safe] = values;
+                        let (mode, margins) = match (physical, directional) {
+                            (Some(InsetValue::Edges(v)), _) => (1, v),
+                            (_, Some(InsetValue::Edges(v))) => (2, v),
+                            _ => (0, [0.; 4]),
+                        };
+                        let [top, first, bottom, second] = margins;
+                        let row = exact_scene::ViewMargins::new(
+                            node,
+                            mode,
+                            choice(preserve),
+                            choice(safe),
+                            top,
+                            first,
+                            bottom,
+                            second,
+                        );
+                        exact_scene::ViewMargins::of_mut(sides)
+                            .insert(row.key(), (row, String::new()));
+                    }
+                }
+                let values =
+                    SCROLL_PROPERTIES.map(|key| read(key).filter(|v| *v != InsetValue::Unset));
                 if values.iter().any(Option::is_some) {
                     let [mode, indicators, content, vertical, horizontal] = values;
-                    let choice = |value| match value {
-                        Some(ScrollValue::Policy(n)) => n,
-                        _ => 0,
-                    };
-                    let edges = |value| match value {
-                        Some(ScrollValue::Edges(edges)) => edges,
-                        _ => [0.; 4],
-                    };
                     let [ct, cr, cb, cl] = edges(content);
                     let [vt, vr, vb, vl] = edges(vertical);
                     let [ht, hr, hb, hl] = edges(horizontal);

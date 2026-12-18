@@ -102,6 +102,8 @@ impl LayoutJob {
         }
         self.state.txn.dirty_set.reclaim(&self.state.arena);
         let result: Result<(), LayoutRefusal> = async {
+            let mut questions = Vec::new();
+            let mut spare = Vec::new();
             while let Some((_, node)) = heap.pop() {
                 slices.charge().await;
                 if !self.tree.contains(node) {
@@ -192,15 +194,16 @@ impl LayoutJob {
                         || self.tree.has_unread_keywords(node);
                     (!refused).then_some(parent)
                 });
-                let parent_and_questions = match isolated {
+                let parent = match isolated {
                     Some(parent) if self.isolates(node, slices).await => {
                         let obs = self.state.caches.observation(&node);
-                        Some((parent, obs.expect("read above").questions.clone()))
+                        questions.clone_from(&obs.expect("read above").questions);
+                        Some(parent)
                     }
                     _ => None,
                 };
 
-                let Some((parent, questions)) = parent_and_questions else {
+                let Some(parent) = parent else {
                     let parent = self
                         .state
                         .caches
@@ -223,12 +226,12 @@ impl LayoutJob {
                 self.touch_local_with_undo(node);
                 out.nodes_revalidated += 1;
                 let node_epoch = self.tree.epoch(node);
-                let style = self.tree.style(node).clone();
                 let mut all_equal = true;
                 let mut updated = HeldAnswers {
                     arena: self.state.arena.clone(),
-                    answers: Vec::with_capacity(questions.len()),
+                    answers: core::mem::take(&mut spare),
                 };
+                updated.answers.reserve_exact(questions.len());
                 let mut layout_diff: Option<(FragmentId, FragmentId)> = None;
                 let mut layout_run_serial: u64 = 0;
                 for &(solver, ref ans) in &questions {
@@ -247,8 +250,8 @@ impl LayoutJob {
                     };
                     let new_ans = self
                         .run_isolated(node, solver, qkind, slices, &mut out)
-                        .await;
-                    let new_ans = new_ans?;
+                        .await?;
+                    let style = self.tree.style(node);
                     match (ans, new_ans) {
                         (
                             ObservedAnswer::Layout {
@@ -258,7 +261,7 @@ impl LayoutJob {
                             FrameAnswer::Layout(new_frag),
                         ) => {
                             let equal = self.state.arena.with_pair(*old_frag, new_frag, |a, b| {
-                                parent_summary_eq(&style, a, b)
+                                parent_summary_eq(style, a, b)
                             });
                             if !equal {
                                 let serial = self.state.last_root_run_serial;
@@ -288,7 +291,7 @@ impl LayoutJob {
                             FrameAnswer::Layout(new_frag),
                         ) => {
                             let equal = self.state.arena.with_pair(*old_frag, new_frag, |a, b| {
-                                parent_summary_eq(&style, a, b)
+                                parent_summary_eq(style, a, b)
                             });
                             if !equal {
                                 self.state.arena.release(new_frag);
@@ -368,7 +371,11 @@ impl LayoutJob {
                     let obs = self.state.caches.observation_mut(&node).unwrap();
                     let standing = obs.standing;
                     obs.clear_questions(&self.state.arena);
-                    obs.questions = core::mem::take(&mut updated.answers);
+                    // The old list owns no answers after clear_questions.
+                    spare = core::mem::replace(
+                        &mut obs.questions,
+                        core::mem::take(&mut updated.answers),
+                    );
                     obs.standing = standing;
                     if layout_run_serial != 0 {
                         obs.run_serial = layout_run_serial;

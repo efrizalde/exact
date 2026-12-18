@@ -344,3 +344,81 @@ fn direct_jump_survives_another_scrollers_completion() {
         false,
     );
 }
+
+#[test]
+#[ignore = "builds ARIA landmarks and widgets and reads their AppKit roles offscreen"]
+fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
+    let app = tempfile::tempdir().unwrap();
+    let mut view = String::from("component App:\n  view:\n    column width=\"100%\":\n");
+    let roles = [
+        "main",
+        "navigation",
+        "complementary",
+        "search",
+        "toolbar",
+        "searchbox",
+        "meter",
+        "article",
+        "note",
+        "tooltip",
+        "application",
+        "code",
+    ];
+    // A painted box keeps its own AppKit view, so each role has one to read.
+    let node = |indent: usize, kind: &str, role: &str, tail: &str| {
+        let pad = " ".repeat(indent);
+        format!("{pad}{kind} role=\"{role}\" aria-label=\"{role}\" testId=\"{role}\" background-color=\"#eee\"{tail}\n")
+    };
+    for role in roles {
+        view.push_str(&node(6, "box", role, " height=4"));
+    }
+    view.push_str(&node(6, "column", "tree", ":"));
+    view.push_str(&node(8, "box", "treeitem", " height=4"));
+    view.push_str(&node(6, "column", "table", ":"));
+    view.push_str(&node(8, "row", "row", ":"));
+    view.push_str(&node(10, "box", "columnheader", " height=4"));
+    view.push_str(&node(10, "box", "cell", " height=4"));
+    fs::write(app.path().join("app.contract"), view).unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-desktop-roles"),
+        "Roles",
+        r#"extension ExactMacAppDelegate {
+  @MainActor func exerciseWindow() {
+    applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    guard let window, let host = sessionView else { fatalError("no window") }
+    window.layoutIfNeeded()
+    var reads = 0
+    func named() -> Bool {
+      reads += 1
+      return false
+    }
+    precondition(mapAppKitRole(.button, pressable: true, named: named).0 == .button)
+    precondition(reads == 0, "a button role must not request its caption")
+    precondition(mapAppKitRole(.region, pressable: false, named: named).1 == nil && reads == 1)
+    precondition(mapAppKitRole(.region, pressable: false).1?.rawValue == "AXLandmarkRegion")
+    let expected: [(String, NSAccessibility.Role, String?)] = [
+      ("main", .group, "AXLandmarkMain"), ("navigation", .group, "AXLandmarkNavigation"),
+      ("complementary", .group, "AXLandmarkComplementary"), ("search", .group, "AXLandmarkSearch"),
+      ("toolbar", .toolbar, nil), ("searchbox", .textField, "AXSearchField"),
+      ("meter", .levelIndicator, "AXMeter"), ("article", .group, "AXDocumentArticle"),
+      ("note", .group, "AXDocumentNote"), ("tooltip", .group, "AXUserInterfaceTooltip"),
+      ("application", .group, "AXWebApplication"), ("code", .group, "AXCodeStyleGroup"),
+      ("tree", .outline, nil), ("treeitem", .row, "AXOutlineRow"), ("table", .table, nil),
+      ("row", .row, nil), ("columnheader", .cell, nil), ("cell", .cell, nil),
+    ]
+    for (name, role, subrole) in expected {
+      guard let id = host.testIds.first(where: { $0.value == name })?.key, let view = host.views[id]
+      else { fatalError("no view for \(name) \(host.sessionError())") }
+      guard view.accessibilityRole() == role, view.accessibilitySubrole()?.rawValue == subrole,
+        view.isAccessibilityElement(), view.accessibilityLabel() == name
+      else {
+        fatalError("\(name): \(String(describing: view.accessibilityRole())) \(String(describing: view.accessibilitySubrole()))")
+      }
+    }
+  }
+}
+"#,
+        false,
+    );
+}

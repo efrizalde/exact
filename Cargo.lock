@@ -1499,6 +1499,7 @@ dependencies = [
  "exact-trust",
  "exact-vector",
  "getrandom 0.3.4",
+ "png",
  "ring",
  "rustix",
  "serde",
@@ -2545,6 +2546,7 @@ dependencies = [
  "qrcodegen",
  "ring",
  "rustix",
+ "scraper",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -3867,6 +3869,7 @@ version = "0.1.0"
 dependencies = [
  "exact-layout",
  "exact-layout-unit",
+ "exact-markdown",
  "exact-text",
  "exact-text-tables",
  "ropey",

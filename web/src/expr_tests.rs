@@ -1225,6 +1225,41 @@ component App:
 }
 
 #[test]
+fn seeded_number_fallback_reads_the_successful_parse_once() {
+    use super::expr::{conditional, Helper};
+
+    let dashboard = include_str!("../tests/workloads/dashboard.contract");
+    let page = build(dashboard).unwrap();
+    assert_eq!(page.matches("$num(s0)").count(), 1);
+    assert!(page.contains("($num(s0)??(-1))"));
+    let expr = conditional("($num(read())!==null)", "$num(read())", "fallback()");
+    let probe = format!(
+        r#"{}
+for (const [input, expected] of [['-0', -0], ['0', 0], ['2e2', 200], ['bad', -1]]) {{
+    let reads = 0, misses = 0;
+    function read() {{ reads++; return input; }}
+    function fallback() {{ misses++; return -1; }}
+    const result = {expr};
+    if (!Object.is(result, expected) || reads !== 1 || misses !== Number(expected === -1))
+        throw Error(input);
+}}"#,
+        Helper::Number.source()
+    );
+    assert!(std::process::Command::new("bun")
+        .args(["-e", &probe])
+        .status()
+        .unwrap()
+        .success());
+    for (test, yes) in [
+        ("($num(a)!==null)", "$num(b)"),
+        ("($num(a)!==null)", "($num(a)+1)"),
+        ("(a!==null)", "a"),
+    ] {
+        assert_eq!(conditional(test, yes, "f()"), format!("({test}?{yes}:f())"));
+    }
+}
+
+#[test]
 fn seeded_mapped_range_builds_only_the_result() {
     let source = include_str!("../tests/workloads/sheet.contract");
     let page = build(source).unwrap();

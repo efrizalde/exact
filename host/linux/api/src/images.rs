@@ -8,6 +8,9 @@ const MIB: usize = 1024 * 1024;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Images {
+    #[cfg(feature = "transfers")]
+    #[serde(skip)]
+    pub photos: photos::Photos,
     /// Installed from the binary section before checking the plan.
     #[serde(skip)]
     pub files: BTreeMap<String, Vec<u8>>,
@@ -256,6 +259,10 @@ impl Images {
 
     pub(super) fn collect(root: &Path, plan: &Plan) -> Result<Self, String> {
         let mut images = Self::baked(plan)?;
+        #[cfg(feature = "transfers")]
+        {
+            images.photos = photos::Photos::collect(root, plan)?;
+        }
         if !images.files.is_empty() {
             let base = root.canonicalize().map_err(|e| e.to_string())?;
             let mut remaining = 16 * MIB;
@@ -298,6 +305,7 @@ impl Images {
         {
             return Err("image catalogue does not match the Linux plan".into());
         }
+        let mut checked = BTreeMap::new();
         let mut pixels = 8 * MIB;
         let mut remaining = 16 * MIB;
         for (name, data) in &self.files {
@@ -313,9 +321,19 @@ impl Images {
                 illustration(data).map_err(|e| format!("{name}: {e}"))?;
                 continue;
             }
-            let decoded = png(data).map_err(|e| format!("{name}: {e}"))?;
+            // Equal bytes prove the same rows, but every path spends its own pixel budget.
+            let key = (data.len(), data);
+            let count = if let Some(&count) = checked.get(&key) {
+                count
+            } else {
+                let count = check_png(data).map_err(|e| format!("{name}: {e}"))?;
+                if self.files.len() > 1 {
+                    checked.insert(key, count);
+                }
+                count
+            };
             pixels = pixels
-                .checked_sub(decoded.rgba.len() / 4)
+                .checked_sub(count)
                 .ok_or("bundled images exceed 8 megapixels")?;
         }
         Ok(())
@@ -399,42 +417,71 @@ fn valid_dimensions(width: u32, height: u32) -> bool {
     (1..=8192).contains(&width) && (1..=8192).contains(&height) && width * height <= 4 * MIB as u32
 }
 
-pub fn png(bytes: &[u8]) -> Result<Raster, String> {
-    use png::ColorType::*;
+type PngReader<'a> = png::Reader<std::io::Cursor<&'a [u8]>>;
+
+fn png_reader(bytes: &[u8]) -> Result<PngReader<'_>, String> {
     if bytes.len() > 8 * MIB {
         return Err("PNG exceeds 8 MiB".into());
     }
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_limits(png::Limits { bytes: 32 * MIB });
     decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let reader = decoder.read_info().map_err(|e| e.to_string())?;
     let info = reader.info();
     if info.animation_control.is_some() || !valid_dimensions(info.width, info.height) {
         return Err("expected a static PNG within 8192 pixels per side and 4 megapixels".into());
     }
-    let mut data = vec![0; reader.output_buffer_size().ok_or("invalid PNG size")?];
-    let frame = reader.next_frame(&mut data).map_err(|e| e.to_string())?;
+    Ok(reader)
+}
+
+fn check_png(bytes: &[u8]) -> Result<usize, String> {
+    let mut reader = png_reader(bytes)?;
+    let pixels = reader.info().width * reader.info().height;
+    // Admission must decompress every scanline, including all interlace passes.
+    while reader.next_row().map_err(|e| e.to_string())?.is_some() {}
     reader.finish().map_err(|e| e.to_string())?;
-    let rgba = match frame.color_type {
-        Rgba => data,
-        Rgb => data
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|&[r, g, b]| [r, g, b, 255])
-            .collect(),
-        Grayscale => data.into_iter().flat_map(|v| [v, v, v, 255]).collect(),
-        GrayscaleAlpha => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|&[gray, a]| [gray, gray, gray, a])
-            .collect(),
+    Ok(pixels as usize)
+}
+
+fn frame(reader: &mut PngReader<'_>) -> Result<Vec<u8>, String> {
+    let mut data = vec![0; reader.output_buffer_size().ok_or("invalid PNG size")?];
+    reader.next_frame(&mut data).map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
+fn expand<const N: usize>(
+    reader: &mut PngReader<'_>,
+    pixel: impl Fn([u8; N]) -> [u8; 4],
+) -> Result<Vec<u8>, String> {
+    let mut rgba = Vec::with_capacity((reader.info().width * reader.info().height) as usize);
+    let mut append = |bytes: &[u8]| {
+        rgba.extend(bytes.as_chunks::<N>().0.iter().copied().map(&pixel));
+    };
+    // Interlace passes scatter samples across rows. Let the decoder place them first.
+    if reader.info().interlaced {
+        append(&frame(reader)?);
+    } else {
+        while let Some(row) = reader.next_row().map_err(|e| e.to_string())? {
+            append(row.data());
+        }
+    }
+    Ok(rgba.into_flattened())
+}
+
+pub fn png(bytes: &[u8]) -> Result<Raster, String> {
+    use png::ColorType::*;
+    let mut reader = png_reader(bytes)?;
+    let rgba = match reader.output_color_type().0 {
+        Rgba => frame(&mut reader)?,
+        Rgb => expand(&mut reader, |[r, g, b]| [r, g, b, 255])?,
+        Grayscale => expand(&mut reader, |[v]| [v, v, v, 255])?,
+        GrayscaleAlpha => expand(&mut reader, |[v, a]| [v, v, v, a])?,
         Indexed => return Err("PNG palette was not expanded".into()),
     };
+    reader.finish().map_err(|e| e.to_string())?;
     Ok(Raster {
-        width: frame.width,
-        height: frame.height,
+        width: reader.info().width,
+        height: reader.info().height,
         rgba,
     })
 }

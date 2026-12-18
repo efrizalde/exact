@@ -43,7 +43,7 @@ pub(super) fn text_sources(
     typography: bool,
     plan: &exact_plan::Plan,
     reloadable: bool,
-) {
+) -> bool {
     if text_styles {
         sources.extend(
             ["TextStyle", "TextMeasurement"]
@@ -67,6 +67,29 @@ pub(super) fn text_sources(
             sources.push(root().join("apple/swift/TextBox.swift"));
         }
     }
+    let text = exact_schema::NodeType::Text as u8;
+    let controls = reloadable
+        || plan.nodes.iter().filter(|n| n.node_type == text).any(|n| {
+            let href = n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+                b.kind == exact_plan::BindingKind::Prop && b.id == exact_schema::PropId::Href as u16
+            });
+            let press = n
+                .handlers
+                .iter()
+                .any(|id| plan.handler(id).event == exact_plan::EventKind::Press);
+            (href || press)
+                && exact_core_plan::ancestor_nodes(plan, n.parent, n.arm)
+                    .iter()
+                    .any(|&id| plan.node(id).node_type == text)
+        });
+    if controls {
+        sources.push(root().join("apple/selection/InlineControls.swift"));
+        let layout = root().join("apple/swift/TextSelectionLayout.swift");
+        if !sources.contains(&layout) {
+            sources.push(layout);
+        }
+    }
+    controls
 }
 
 pub(super) const SLIDER_HOOKS: &str = "\
@@ -171,6 +194,7 @@ pub(super) fn select_opt_in_hosts(
         (slider, "apple/swift/Slider.swift"),
         (switch_control, "apple/swift/Switch.swift"),
         (file_picker, "apple/swift/FilePicker.swift"),
+        (date_picker, "apple/scene/PickerValue.swift"),
         (date_picker, "apple/swift/DatePicker.swift"),
     ] {
         if selected {

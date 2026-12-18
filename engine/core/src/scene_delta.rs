@@ -143,10 +143,10 @@ impl<T: Clone> Tree<T> {
             root: None,
         }
     }
-    fn read_row(&self, value: &Handle<T>) -> T {
+    fn read_row<'a>(&self, value: &'a Handle<T>) -> core::cell::Ref<'a, T> {
         #[cfg(debug_assertions)]
         self.row_reads.set(self.row_reads.get().saturating_add(1));
-        value.read(Clone::clone)
+        value.get()
     }
     fn len(&self) -> u32 {
         self.root.as_ref().map_or(0, |r| r.len)
@@ -188,7 +188,7 @@ impl<T: Clone> Tree<T> {
         }
     }
     fn get(&self, slot: u32) -> Option<T> {
-        self.at(slot, |r| self.read_row(r))
+        self.at(slot, |r| self.read_row(r).clone())
     }
     fn at<R>(&self, slot: u32, read: impl FnOnce(&Handle<T>) -> R) -> Option<R> {
         if slot >= SLOT_LIMIT {
@@ -340,6 +340,7 @@ impl<T: Clone> Tree<T> {
         match below {
             Err((len, _replaced)) => own.len = len,
             Ok((mut child, value)) => {
+                let siblings = own.len - child.as_ref().map_or(0, |c| c.len);
                 result = match shift.checked_sub(4) {
                     Some(shift) => self.write(
                         &mut child,
@@ -352,10 +353,11 @@ impl<T: Clone> Tree<T> {
                     None => Err(CoreFault::OutOfBounds),
                 };
                 // The place was emptied above, so nothing is released as the child returns.
+                let len = siblings + child.as_ref().map_or(0, |c| c.len);
                 own.len = own.page.write(|p| match p {
                     Page::Branch(b) => {
                         core::mem::forget(core::mem::replace(&mut b[i], child));
-                        b.iter().flatten().map(|c| c.len).sum()
+                        len
                     }
                     Page::Leaf { occupied, .. } => occupied.count_ones(),
                 });
@@ -397,7 +399,7 @@ impl<T: Clone> Tree<T> {
                 }
                 rows.get(remaining.trailing_zeros() as usize)?
                     .as_ref()
-                    .map(|r| self.read_row(r))
+                    .map(|r| self.read_row(r).clone())
             }
             _ => None,
         })
@@ -560,7 +562,7 @@ impl ReaderProjection {
         })
     }
     pub fn current(&self, slot: u32) -> Option<SlotId> {
-        self.nodes.get(slot).map(|n| n.id)
+        self.nodes.at(slot, |h| self.nodes.read_row(h).id)
     }
     /// The host node number assigned to `id` at mount time.
     pub fn number(&self, id: SlotId) -> Option<u32> {
@@ -816,7 +818,8 @@ impl Pending {
         directed: bool,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
-        let previous = self.edits.get(id.slot);
+        let record = self.edits.at(id.slot, Clone::clone);
+        let previous = record.as_ref().map(|r| self.edits.read_row(r));
         let was_update = previous
             .as_ref()
             .is_some_and(|r| matches!(r.edit, StoredEdit::Updated(_)));
@@ -830,7 +833,10 @@ impl Pending {
         let (original_extended, had) = match &previous {
             Some(r) if was_update => (None, r.extended & EditRecord::ORIGINAL != 0),
             Some(_) => (None, false),
-            None => (base.extended(id), base.extended(id).is_some()),
+            None => {
+                let initial = base.extended(id);
+                (initial, initial.is_some())
+            }
         };
         let old = original
             .as_ref()
@@ -844,14 +850,18 @@ impl Pending {
         };
         let promoted = old_directed && new.is_some() && !directed;
         let directed = directed || (old_directed && new.is_none());
-        let edit = match (old, new) {
-            (None, None) => None,
-            (Some(old), None) => Some(StoredEdit::Removed(old.id)),
-            (None, Some(new)) => Some(StoredEdit::Created(new)),
-            (Some(old), Some(new))
-                if new.read(|n| n != &old)
-                    || original_extended != extended
-                    || had && previous.is_some() =>
+        let changed = old
+            .as_ref()
+            .zip(new.as_ref())
+            .is_some_and(|(old, new)| new.read(|n| n != &**old));
+        let existed = old.is_some();
+        drop(old);
+        let edit = match (existed, new) {
+            (false, None) => None,
+            (true, None) => Some(StoredEdit::Removed(id)),
+            (false, Some(new)) => Some(StoredEdit::Created(new)),
+            (true, Some(new))
+                if changed || original_extended != extended || had && previous.is_some() =>
             {
                 Some(StoredEdit::Updated(new))
             }
@@ -877,9 +887,11 @@ impl Pending {
             promoted,
             extended,
         });
-        let bytes = (self.bytes - previous.as_ref().map_or(0, EditRecord::bytes))
+        let bytes = (self.bytes - previous.as_deref().map_or(0, EditRecord::bytes))
             .checked_add(edit.as_ref().map_or(0, EditRecord::bytes))
             .ok_or(CoreFault::AllocationRefused)?;
+        drop(previous);
+        drop(record);
         self.edits.set(
             id.slot,
             edit,
@@ -1340,6 +1352,67 @@ impl crate::CoreSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolving_a_reused_slot_leaves_the_text_pool_alone() {
+        let mut session = crate::CoreSession::new(1);
+        let first = session.turn(|t| t.create_text("first")).unwrap();
+        let held = session.reader();
+        let old = held.number(first).unwrap();
+        session.turn(|t| t.remove(first)).unwrap();
+        assert_eq!(session.reader().current(first.slot), None);
+        let next = session.turn(|t| t.create_text("next")).unwrap();
+        assert_eq!(next.slot, first.slot);
+        let current = session.reader();
+        let new = current.number(next).unwrap();
+        let scratch = session.texts.put(String::new()).unwrap();
+        scratch.write(|_| {
+            assert_eq!(held.resolve(old), Some(first));
+            assert_eq!(current.resolve(old), None);
+            assert_eq!(current.resolve(new), Some(next));
+        });
+    }
+
+    #[test]
+    fn inspecting_a_scene_row_does_not_retain_its_fields() {
+        use alloc::rc::Rc;
+        let text = Rc::new(7);
+        let tree = Tree::default();
+        let row = tree.values.put(text.clone()).unwrap();
+        let read = tree.read_row(&row);
+        assert_eq!(Rc::strong_count(&text), 2);
+        assert!(Rc::ptr_eq(&text, &read));
+    }
+
+    #[test]
+    fn changing_one_sparse_page_keeps_ranks_in_its_siblings() {
+        let mut tree = Tree::default();
+        let mut set = |slot, value| {
+            tree.set(
+                slot,
+                value,
+                #[cfg(debug_assertions)]
+                &mut CoreCounters::default(),
+            )
+            .unwrap();
+            tree.clone()
+        };
+        for slot in [0, 15, 16, 255, 256, 4095] {
+            set(slot, Some(slot));
+        }
+        let held = set(65535, Some(65535));
+        let edited = set(16, Some(22));
+        let removed = set(255, None);
+        let again = set(255, None);
+        for t in [&held, &edited] {
+            assert_eq!((t.len(), t.rank(4095), t.select(6)), (7, 5, Some(65535)));
+        }
+        for t in [&removed, &again] {
+            assert_eq!((t.len(), t.rank(4095), t.select(5)), (6, 4, Some(65535)));
+            assert_eq!((t.get(255), t.select(2)), (None, Some(22)));
+        }
+        assert_eq!((held.get(255), held.select(2)), (Some(255), Some(16)));
+    }
 
     #[test]
     fn originals_belong_only_to_unpublished_updates() {

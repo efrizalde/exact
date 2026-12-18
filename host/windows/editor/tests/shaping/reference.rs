@@ -22,11 +22,14 @@ pub struct Reference {
     pub lines: Vec<usize>,
 }
 
+#[derive(Debug, PartialEq)]
 struct Draw {
+    x: f32,
+    size: f32,
+    level: u32,
     baseline: f32,
     start: usize,
     face: IDWriteFontFace,
-    rtl: bool,
     glyphs: Vec<Glyph>,
     map: Vec<u16>,
 }
@@ -99,14 +102,15 @@ pub fn render(text: &[u16], width: Option<f32>) -> Result<Reference> {
         analyzer,
         face: first.face.clone(),
         script: capture.script.get().ok_or(E_UNEXPECTED)?,
-        rtl: first.rtl,
+        rtl: first.level % 2 == 1,
         glyphs: Vec::new(),
         map: Vec::new(),
         starts: draws.iter().map(|r| r.start).collect(),
     };
     for draw in draws {
+        assert_eq!(draw.size, 16.);
         assert_eq!(draw.start, result.map.len());
-        assert_eq!(draw.rtl, result.rtl);
+        assert_eq!(draw.level % 2 == 1, result.rtl);
         assert_eq!(draw.face, result.face);
         let base = result.glyphs.len();
         result
@@ -141,7 +145,7 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
     fn DrawGlyphRun(
         &self,
         _: *const c_void,
-        _: f32,
+        x: f32,
         baseline: f32,
         mode: DWRITE_MEASURING_MODE,
         run: *const DWRITE_GLYPH_RUN,
@@ -151,8 +155,7 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
         unsafe {
             let r = run.as_ref().ok_or(E_INVALIDARG)?;
             let d = description.as_ref().ok_or(E_INVALIDARG)?;
-            if r.fontEmSize != 16.
-                || mode != DWRITE_MEASURING_MODE_NATURAL
+            if mode != DWRITE_MEASURING_MODE_NATURAL
                 || r.isSideways.as_bool()
                 || d.clusterMap.is_null()
                 || r.glyphIndices.is_null()
@@ -172,10 +175,12 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
                 })
                 .collect();
             let draw = Draw {
+                x,
+                size: r.fontEmSize,
+                level: r.bidiLevel,
                 baseline,
                 start: d.textPosition as usize,
                 face: r.fontFace.as_ref().ok_or(E_UNEXPECTED)?.clone(),
-                rtl: r.bidiLevel % 2 == 1,
                 glyphs,
                 map: slice::from_raw_parts(d.clusterMap, d.stringLength as usize).to_vec(),
             };
@@ -395,6 +400,9 @@ fn field_format(factory: &IDWriteFactory) -> Result<IDWriteTextFormat> {
     }
 }
 
+#[path = "suffix.rs"]
+mod suffix;
+
 #[path = "worker.rs"]
 mod worker;
 
@@ -501,6 +509,47 @@ mod local {
     }
 
     #[test]
+    fn seeded_repeated_labels_use_whole_font_requests_across_scripts() -> Result<()> {
+        for phrase in [
+            "1\u{200b}東京 2\u{200b}新宿 3\u{200b}品川 ",
+            "1\u{2028}東京 2\u{2029}新宿 ",
+            "Name 𠀀𠀁 City 𠀂𠀃 ",
+            "Stop 金老 Place 樂金 ",
+            "Station ﾄｳｷｮｳ City ｼﾝｼﾞｭｸ ",
+            "Label ﾡﾢﾣ Code ﾤﾥﾦ ",
+            "Label ㄅㄆㄇㄈ Help ㄚㄛㄜ ",
+            "Name ⠝⠁⠍⠑ Code ⠉⠕⠙⠑ ",
+            "ከተማ City መንገድ Street ስም Name ",
+            "City ᐃᖃᓗᐃᑦ Name ᓄᓇᕗᑦ ",
+            "Name ᏣᎳᎩ Home ᎣᏏᏲ ",
+            "Name ꆈꌠꉙ City ꆈꌠ ",
+            "Name ꕙꔤ City ꕢꕎ ",
+        ] {
+            let mut text: Vec<_> = phrase.repeat(64).encode_utf16().collect();
+            assert!(frequent(&text), "{phrase}");
+            assert!(!frequent(&text[..511]));
+            compare_layout(&text)?;
+            let middle = text.len() / 2;
+            text.splice(middle..middle, "X🦊".encode_utf16());
+            compare_layout(&text)?;
+        }
+        for text in [
+            "1\u{a0}東京 2\u{202f}新宿 3　品川 4-北区 ".repeat(64),
+            "🔴 Red 🟢 Green 🟡 Yellow ".repeat(64),
+            "1 𠀀𠀁 2 𠀂𠀃 ".repeat(64),
+            (0..256)
+                .map(|i| format!("A {} ", char::from_u32(0x20000 + i).unwrap()))
+                .collect(),
+            (0..128)
+                .map(|i| format!("1\u{200b}北{} ", char::from_u32(0x4e00 + i).unwrap()))
+                .collect(),
+        ] {
+            assert!(!frequent(&text.encode_utf16().collect::<Vec<_>>()));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn seeded_worker_eligibility_is_independent_of_reuse() {
         let unique = (0..256)
             .map(|n| format!("Bus {n} 北{} ", char::from_u32(0x4e00 + n).unwrap()))
@@ -578,7 +627,10 @@ mod local {
         assert!(Table::for_text(&text[..16_383], Some(&stop)).is_none());
         for s in [
             "עברית كتب ".repeat(2048),
-            "Μόνο עברית ".repeat(2048),
+            "١٢ مرحبا 42 ".repeat(2048),
+            "\u{200e} עברית ".repeat(2048),
+            "ܫܠܡܐ مرحبا ".repeat(2048),
+            (0..2048).map(|n| format!("К{n:04} עברית ")).collect(),
             "Notes on the platform ".repeat(1024),
             (0..2048).map(|n| format!("L{n:04} עברית كتب ")).collect(),
             (0..4096)
@@ -589,9 +641,20 @@ mod local {
             assert!(Table::for_text(&collect(&s), Some(&stop)).is_none());
         }
         compare_measured(&text, Some(&stop))?;
-        let arabic = collect(&"Visit بيروت  ".repeat(1500));
-        assert!(Table::for_text(&arabic, Some(&stop)).is_some_and(|t| t.reuse));
-        compare_measured(&arabic, Some(&stop))
+        for (phrase, count) in [
+            ("Visit بيروت  ", 1500),
+            ("Μόνο עברית ", 2048),
+            ("Київ بيروت ", 1500),
+            ("𐐀 עברית ", 2048),
+            ("ქალაქი עיר ", 1500),
+        ] {
+            let text = collect(&phrase.repeat(count));
+            assert!(Table::for_text(&text, None).is_none());
+            let table = Table::for_text(&text, Some(&stop)).expect(phrase);
+            assert!(table.reuse && Arc::ptr_eq(table.stop.as_ref().unwrap(), &stop));
+            compare_measured(&text, Some(&stop))?;
+        }
+        Ok(())
     }
 
     fn compare_layout(text: &[u16]) -> Result<()> {

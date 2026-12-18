@@ -308,7 +308,7 @@ pub struct CoreLayoutDriver {
     dirty_buttons: BTreeSet<SlotId>,
     dirty_buttons_before: Option<BTreeSet<SlotId>>,
     /// An unmount some of whose box's children are still to be made roots.
-    unmounting: Option<Box<unmount::Unmounting>>,
+    unmounting: Option<unmount::Unmounting>,
     columns: Option<templates::Columns>,
     typography: Option<leaf::Typography>,
     late_shaper: Option<inline::LateShaperSlot>,
@@ -1182,7 +1182,7 @@ impl LayoutDriver for CoreLayoutDriver {
                         && meta.style.text_transform() != style.text_transform()
                 });
         self.save_meta(id);
-        let (shared, box_style) = self.styled_for(id, kind, style)?;
+        let (shared, box_style) = self.restyle_reader(id, kind, style)?;
         self.nodes.find_mut(&slot_key(id)).unwrap().style = shared.clone();
         self.update_button_registration(key, kind, &box_style);
         let display = self.job.tree().style(key).display;
@@ -1383,17 +1383,15 @@ impl LayoutDriver for CoreLayoutDriver {
         owner: Option<exact_core::layout_seam::OwnerBlock>,
         container: Option<(i32, Option<i32>)>,
     ) {
-        let state = Rc::make_mut(self.observations.get_or_insert_with(Default::default));
-        if let Some(size) = container {
-            state.containers.insert(id, size);
-        } else {
-            state.containers.remove(&id);
-        }
-        if let Some(report) = owner {
-            state.owners.insert(id, report);
-        } else {
-            state.owners.remove(&id);
-        }
+        self.record_owner(id, owner, container)
+    }
+    fn view_regions(
+        &self,
+    ) -> Option<&BTreeMap<SlotId, exact_core::layout_seam::driver::ViewRegions>> {
+        Some(&self.observations.as_ref()?.views)
+    }
+    fn set_view_regions(&mut self, id: SlotId, generation: u32, bands: Option<[[i32; 4]; 4]>) {
+        self.record_view_regions(id, generation, bands)
     }
 
     fn set_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {

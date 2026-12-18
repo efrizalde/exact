@@ -533,10 +533,6 @@ pub(crate) fn project_plan<'p>(
         page.part_style
             .push_str("[popover]:not(:popover-open):not(dialog[open]){display:none!important}");
     }
-    if context.census.embed.is_none() && context.census.fragment.is_none() {
-        page.part_style
-            .push_str(crate::routes::split::sheet_style(plan));
-    }
     context.census.local_insets |= plan.facts.local_insets.get();
     if split {
         page.split_style = crate::routes::split::style_for(plan, context.census.embed.is_some());

@@ -1416,3 +1416,40 @@ fn standalone_uikit_links_root_settings_only_for_persisted_slots() {
         assert_eq!(archive.uses_no_std(), !expected);
     }
 }
+
+#[test]
+fn inline_control_geometry_is_selected_only_for_interactive_paragraphs() {
+    for (body, expected) in [
+        (
+            "    text:\n      text \"go\" href=\"https://example.com/\"",
+            true,
+        ),
+        (
+            "    text:\n      text \"go\" press=go role=\"button\"",
+            true,
+        ),
+        ("    text \"Hello\"", false),
+        ("    text:\n      text \"plain\"", false),
+        ("    text \"go\" href=\"https://example.com/\"", false),
+        (
+            "    column:\n      text:\n        text \"plain\"\n      text \"go\" href=\"https://example.com/\"",
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state count = 0\n  action go:\n    count = count + 1\n  view:\n{body}\n"
+        ))
+        .unwrap();
+        for reloadable in [false, true] {
+            let mut sources = Vec::new();
+            swift_link::text_sources(&mut sources, true, true, &plan, reloadable);
+            for name in ["InlineControls.swift", "TextSelectionLayout.swift"] {
+                assert_eq!(
+                    sources.iter().filter(|path| path.ends_with(name)).count(),
+                    usize::from(expected || reloadable),
+                    "{name} for {body}"
+                );
+            }
+        }
+    }
+}

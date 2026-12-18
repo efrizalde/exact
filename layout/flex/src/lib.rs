@@ -30,7 +30,6 @@ mod simple_inline;
 
 use exact_layout::*;
 pub use fast_path::{diagnose_fast_path_exit, FastPathExitReason};
-pub use geometry::cross_alignment;
 
 enum State {
     Pooled(layout::FlexScratch),

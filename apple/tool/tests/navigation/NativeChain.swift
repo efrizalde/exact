@@ -1,5 +1,29 @@
 import UIKit
 
+enum ProbeTable { case viewmargins }
+enum SceneTable: UInt32 { case controllermargins }
+struct Revision {
+  var controller_margins: [ExactSceneControllerMargins] = []
+  var removals: [ExactSceneRemoval] = []
+}
+struct ProbeSnapshot {
+  var header = ExactSceneHeader()
+  var generation: UInt32 = 2
+  var minimum: ExactSceneControllerMargins?
+  func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneControllerMargins? {
+    id == minimum?.node ? minimum : nil
+  }
+  var margins: ExactSceneViewMargins?
+  func row(_ id: UInt32, _ table: ProbeTable) -> ExactSceneViewMargins? {
+    id == 93 ? margins : nil
+  }
+  func node(_ id: UInt32) -> ExactSceneNode? {
+    var node = ExactSceneNode()
+    node.generation = generation
+    return node
+  }
+}
+
 extension SessionView {
   var acknowledgement: UInt64? { nil }
 }
@@ -94,6 +118,7 @@ extension FoldHostProbeMain {
         && probe_band(3).insets.bottom == Float(window.safeAreaInsets.bottom)
         && probe_band(3).insets.top == Float(window.safeAreaInsets.top),
       "wrong document relations")
+    verifyViewMargins(host)
     verifyViewGeometry(host)
     let calls = probe_sample_calls()
     let top = probe_band(2).insets.top
@@ -143,5 +168,119 @@ extension FoldHostProbeMain {
     check(
       sampleViewGeometry(host) && !probe_view_regions().present && probe_guide().left == 0,
       "detached view retained its measurements")
+  }
+}
+
+@MainActor private final class MarginProbe: UIView {
+  var writes = 0
+  override var directionalLayoutMargins: NSDirectionalEdgeInsets {
+    didSet { writes += 1 }
+  }
+}
+
+extension FoldHostProbeMain {
+  // The first layout enqueues a report. Its take can enqueue a second one.
+  static func drainOwnerReports() {
+    var finished = false
+    DispatchQueue.main.async {
+      DispatchQueue.main.async { finished = true }
+    }
+    let deadline = Date(timeIntervalSinceNow: 2)
+    while !finished && Date() < deadline {
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    check(finished, "main queue failed to drain owner reports")
+  }
+
+  static func verifyControllerMinimum(_ host: SessionView, _ controller: UIViewController) {
+    var row = ExactSceneControllerMargins()
+    row.node = 93
+    row.minimum = 2
+    func apply() {
+      host.snapshot?.minimum = row
+      syncControllerMargins(host, Revision(controller_margins: [row]), false)
+    }
+    apply()
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "descendant changed controller")
+    row.node = 7
+    apply()
+    check(!controller.viewRespectsSystemMinimumLayoutMargins, "owner ignored minimum opt-out")
+    drainOwnerReports()
+    check(probe_min_left() == 0 && probe_min_right() == 0, "explicit zero minimums")
+    let calls = probe_owner_calls()
+    apply()
+    drainOwnerReports()
+    check(probe_owner_calls() == calls, "identical minimum policy resampled the controller")
+    row.minimum = 1
+    apply()
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "explicit minimum ignored")
+    row.minimum = 2
+    apply()
+    row.minimum = 0
+    apply()
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "unset did not restore minimums")
+    row.minimum = 2
+    apply()
+    host.snapshot?.minimum = nil
+    syncControllerMargins(host, Revision(), true)
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "retagged owner kept opt-out")
+    drainOwnerReports()
+  }
+
+  static func verifyViewMargins(_ host: SessionView) {
+    let parent = UIView(frame: CGRect(x: 8, y: 28, width: 210, height: 80))
+    parent.layoutMargins = UIEdgeInsets(top: 3, left: 37, bottom: 3, right: 21)
+    host.addSubview(parent)
+    defer { parent.removeFromSuperview() }
+    let card = MarginProbe(frame: parent.bounds)
+    let original = card.directionalLayoutMargins
+    let preserve = card.preservesSuperviewLayoutMargins
+    let inset = card.insetsLayoutMarginsFromSafeArea
+    var row = ExactSceneViewMargins()
+    func write() {
+      host.snapshot?.margins = row
+      applyViewMargins(host, card, 93)
+      card.layoutIfNeeded()
+    }
+    write()
+    parent.addSubview(card)
+    row.mode = 2
+    row.right_or_leading = 30
+    row.left_or_trailing = 5
+    row.from_safe_area = 2
+    row.preserve = 2
+    card.semanticContentAttribute = .forceLeftToRight
+    write()
+    check(
+      !card.insetsLayoutMarginsFromSafeArea && card.layoutMargins.left == 30
+        && card.layoutMargins.right == 5, "logical margins lost")
+    let writes = card.writes
+    write()
+    check(writes > 0 && card.writes == writes, "unchanged margins written")
+    card.semanticContentAttribute = .forceRightToLeft
+    check(card.layoutMargins.left == 5 && card.layoutMargins.right == 30, "logical margins frozen")
+    row.mode = 1
+    write()
+    card.semanticContentAttribute = .forceLeftToRight
+    check(
+      card.layoutMargins.left == 5 && card.layoutMargins.right == 30, "physical margins reversed")
+    row.preserve = 1
+    write()
+    check(
+      card.preservesSuperviewLayoutMargins && card.layoutMargins.left == 37
+        && card.layoutMargins.right == 30, "parent clearance added or ignored")
+    func restored() -> Bool {
+      card.directionalLayoutMargins == original && card.preservesSuperviewLayoutMargins == preserve
+        && card.insetsLayoutMarginsFromSafeArea == inset
+    }
+    row = ExactSceneViewMargins()
+    write()
+    check(restored(), "unset did not restore this view's margins")
+    row.mode = 2
+    row.right_or_leading = 21
+    write()
+    resetViewMargins(host, card)
+    check(restored(), "reused view retained margins")
+    host.snapshot?.margins = nil
   }
 }

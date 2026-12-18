@@ -180,7 +180,8 @@ private final class SelectionInput: UIView, UITextInput, UITextInteractionDelega
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
     guard super.point(inside: point, with: event) else { return false }
     return visit { label in
-      label.bounds.contains(label.convert(point, from: self))
+      let local = label.convert(point, from: self)
+      return label.bounds.contains(local) && !(label.hitTest(local, with: event) is UIControl)
     }
   }
 

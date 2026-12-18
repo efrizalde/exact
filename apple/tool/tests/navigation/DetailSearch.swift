@@ -13,16 +13,21 @@ struct ExactContentOwnerId {
   let generation: UInt32
 }
 
-struct ExactSceneChrome { let header: UInt32 = 11 }
+struct ExactSceneChrome {
+  let header: UInt32 = 11
+  let large: UInt32 = 0
+  let scroll: UInt32 = 0
+}
 struct ExactSceneChromeItem {
   let route: UInt32 = 10
-  let flags = 4
+  var flags: UInt32 = 4
   let results: UInt32
 }
 enum Table { case chrome, chromeitem }
 final class Snapshot {
   var entries = [ExactSceneEntry()]
   var target: UInt32 = 20
+  var searchFlags: UInt32 = 4
   var generation: UInt32 = 1
   func children(_ id: UInt32) -> [UInt32] { [12] }
   func node(_ id: UInt32) -> ExactContentOwnerId? {
@@ -30,7 +35,7 @@ final class Snapshot {
   }
   func row<T>(_ id: UInt32, _ table: Table) -> T? {
     if table == .chrome { return ExactSceneChrome() as? T }
-    return ExactSceneChromeItem(results: target) as? T
+    return ExactSceneChromeItem(flags: searchFlags, results: target) as? T
   }
 }
 
@@ -154,6 +159,23 @@ func checkSearchClear() {
   let bar = controller.searchBar
   let field = bar.searchTextField
   let events = bar.delegate!
+  let reference = UISearchController(searchResultsController: nil)
+  let native = reference.searchBar.searchTextField
+  func apply(_ flags: UInt32, _ keyboard: UIKeyboardType, _ correction: UITextAutocorrectionType) {
+    scene.searchFlags = 4 | flags
+    var layout = UIKeyboardType.webSearch
+    var correct = UITextAutocorrectionType.default
+    searchKeyboardDefaults(field, &layout, &correct)
+    field.keyboardType = layout
+    field.autocorrectionType = correct
+    precondition(field.keyboardType == keyboard, "search replaced the keyboard")
+    precondition(field.autocorrectionType == correction, "search replaced autocorrection")
+  }
+  apply(0, native.keyboardType, native.autocorrectionType)
+  apply(8, .webSearch, native.autocorrectionType)
+  apply(16, native.keyboardType, .default)
+  apply(24, .webSearch, .default)
+  apply(0, native.keyboardType, native.autocorrectionType)
   func enter(_ word: String) {
     field.text = word
     events.searchBar?(bar, textDidChange: word)

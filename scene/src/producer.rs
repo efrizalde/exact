@@ -5,6 +5,7 @@ use crate::no_std_prelude::*;
 use crate::sides::Diff;
 use crate::snapshot::IdMap;
 use crate::*;
+use alloc::borrow::Cow;
 
 /// Makes each revision against the last one its consumer acknowledged, and publishes nothing
 /// new while one is in flight: what changes meanwhile coalesces into one change, made when the
@@ -58,6 +59,16 @@ impl Producer {
         &mut self,
         projection: Option<&Tables>,
         tables: Tables,
+    ) -> Refused<Option<Revision>> {
+        self.walk_projection(projection, Cow::Owned(tables))
+    }
+
+    /// The caller keeps borrowed tables as the next comparison base. An owned
+    /// overlay can differ from that projection and stays with the producer.
+    pub fn walk_projection(
+        &mut self,
+        projection: Option<&Tables>,
+        tables: Cow<'_, Tables>,
     ) -> Refused<Option<Revision>> {
         self.offer_from(projection, tables)?;
         if let Some((_, _, Some(r))) = &self.out {
@@ -243,18 +254,24 @@ impl Producer {
     /// A fresh walk. With a revision in flight it waits for the acknowledgement; otherwise it
     /// is published, replacing a revision not taken. Nothing changed publishes nothing.
     pub fn offer(&mut self, tables: Tables) -> Refusal {
-        self.offer_from(None, tables)
+        self.offer_from(None, Cow::Owned(tables))
     }
 
-    fn offer_from(&mut self, projection: Option<&Tables>, tables: Tables) -> Refusal {
+    fn offer_from(&mut self, projection: Option<&Tables>, tables: Cow<'_, Tables>) -> Refusal {
+        fn retained(tables: Cow<'_, Tables>) -> Option<Tables> {
+            match tables {
+                Cow::Borrowed(_) => None,
+                Cow::Owned(tables) => Some(tables),
+            }
+        }
         match &mut self.out {
             Some((_, held, None)) => {
                 // The queued walk can outlive the caller's projection. Keep its base
                 // once, when the first walk arrives behind a projected change.
                 held.get_or_insert_with(|| self.walked.tables());
-                self.pending = Some(tables);
+                self.pending = Some(tables.into_owned());
             }
-            Some((_, Some(t), _)) if *t == tables => {}
+            Some((_, Some(t), _)) if t == tables.as_ref() => {}
             _ => {
                 let held = match &self.acknowledged {
                     None => None,
@@ -266,12 +283,15 @@ impl Producer {
                             .ok_or("supply the last projection for this walk")?,
                     )),
                 };
-                if held.is_some_and(|(_, t)| *t == tables) {
+                if let Some((base, _)) = held.filter(|(_, t)| *t == tables.as_ref()) {
+                    // Composition can hide an edit. Even without a revision the
+                    // caller replaces its projection, so keep any displayed overlay.
+                    self.acknowledged = Some((base, retained(tables)));
                     self.out = None;
                 } else {
                     let made = self.make(held, &tables)?;
                     self.revision = made.header.revision;
-                    self.out = Some((self.revision, Some(tables), Some(made)));
+                    self.out = Some((self.revision, retained(tables), Some(made)));
                 }
             }
         }

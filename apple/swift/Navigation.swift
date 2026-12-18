@@ -581,7 +581,16 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       nav.isModalInPresentation = guarded
       switch item.presentation {
       case .fullscreen:
-        nav.modalPresentationStyle = .fullScreen
+        if registered == nil {
+          // UIKit removes the presenting view for fullScreen. The route paints
+          // its own scrim, so the controller behind that paint must stay clear.
+          let overlay = item.entries.first.map { needsFullscreenBackdrop(self, $0.node) } ?? false
+          nav.modalPresentationStyle = overlay ? .overFullScreen : .fullScreen
+          if overlay, let content = stack.first?.view {
+            content.backgroundColor = .clear
+            content.isOpaque = false
+          }
+        }
       default:
         nav.modalPresentationStyle = .automatic
         if let sheet = nav.sheetPresentationController, registered == nil {
@@ -1340,6 +1349,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
 }
 @inline(__always)
+private func needsFullscreenBackdrop<T: UIView>(_: T, _: UInt32) -> Bool { false }
+@inline(__always)
 private func tabBarOwnsOutletHook<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always)
 private func layoutTabBarHostHook<T: UIView>(_: T) {}
@@ -1400,15 +1411,20 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
       updatePopGuard()
     }
 
+    // A replacement hides UIKit's Back button even while the bar is visible.
+    fileprivate var needsPopDelegate: Bool {
+      viewControllers.count > 1
+        && (isNavigationBarHidden || topViewController?.navigationItem.hidesBackButton == true)
+    }
+
     func updatePopGuard() {
       let guarded = topViewController?.navigationItem.routeBackAction != nil
-      // Keep the standard pop gestures available while the bar is hidden.
-      edge.hiddenStack = isNavigationBarHidden && viewControllers.count > 1 ? self : nil
-      edge.update(interactivePopGestureRecognizer, guarded: guarded || edge.hiddenStack != nil)
+      edge.stack = needsPopDelegate ? self : nil
+      edge.update(interactivePopGestureRecognizer, guarded: guarded || edge.stack != nil)
       if #available(iOS 26.0, *) {
-        content.hiddenStack = edge.hiddenStack
+        content.stack = edge.stack
         content.update(
-          interactiveContentPopGestureRecognizer, guarded: guarded || content.hiddenStack != nil)
+          interactiveContentPopGestureRecognizer, guarded: guarded || content.stack != nil)
       }
     }
   }
@@ -1427,12 +1443,13 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
       }
     }
 
-    weak var hiddenStack: UINavigationController?
+    weak var stack: GuardedNavigationController?
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-      guard let nav = hiddenStack, nav.isNavigationBarHidden, nav.viewControllers.count > 1,
+      guard let nav = stack, nav.needsPopDelegate,
         nav.transitionCoordinator == nil, nav.presentedViewController == nil,
-        nav.topViewController?.navigationItem.routeBackAction == nil
+        let item = nav.topViewController?.navigationItem, item.routeBackAction == nil,
+        !item.hidesBackButton || item.leftBarButtonItem?.isEnabled == true
       else { return false }
       if gestureRecognizer === nav.interactivePopGestureRecognizer { return true }
       guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else {

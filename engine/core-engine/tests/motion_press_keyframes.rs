@@ -290,6 +290,46 @@ mod native_projection {
         assert!(scene.row::<exact_scene::Transform>(still).is_none());
     }
 
+    #[cfg(exact_host_appkit)]
+    #[test]
+    fn appkit_closed_computed_rotation_follows_its_state() {
+        let plan = compile(
+            r#"component App:
+  state step = 0
+  action next:
+    step = step + 1
+  view:
+    column:
+      button "Next" press=next testId="next"
+      text "Chevron" testId="chevron" rotate=(step == 1 ? "0 0 -1 0.25turn" : step == 2 ? "none" : "0deg")
+"#,
+        );
+        let host = HostInputs {
+            viewport: exact_engine_api::DEFAULT_VIEWPORT,
+            platform: Box::new(FixedMeasure),
+            column: StyleColumn::Web,
+        };
+        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+        let mut scene = Snapshot::default();
+        engine.open("/").unwrap();
+        apply_next(&mut engine, &mut scene);
+        let [next, chevron] = ["next", "chevron"].map(|id| find_by_test_id(&mut engine, id));
+        let mut poses = Vec::new();
+        for press in 0..3 {
+            let row = scene.row::<exact_scene::Transform>(chevron);
+            poses.push(row.map(|(r, _)| [r.axis_x, r.axis_y, r.axis_z, r.angle]));
+            if press < 2 {
+                assert_eq!(engine.post(Event::Press { node: next }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+            }
+        }
+        assert_eq!(poses[1], Some([0., 0., -1., 90.]));
+        for still in [poses[0], poses[2]] {
+            assert!(still.is_none_or(|pose| pose[3] == 0.), "{poses:?}");
+        }
+    }
+
     #[cfg(not(exact_host_appkit))]
     mod rotations {
         use super::*;

@@ -1,6 +1,6 @@
 //! Saves a build of `main` wrote, continued here tick by tick. Each fixture
 //! holds the save at a boundary with a pending kinematic move, then for 120
-//! ticks the digest of the whole save and the digest of every placement. A
+//! ticks the uncompressed save digest and the digest of every placement. A
 //! scene's same-typed fields hold distinct values (two dampings, gravity
 //! scale, friction, restitution), so a reader that exchanged their meanings
 //! moves the bodies otherwise, which the placement digests show even where
@@ -51,7 +51,7 @@ pub(crate) fn scene_boundary() -> Sim {
 
 pub(crate) fn save_digest(sim: &Sim) -> u64 {
     let mut hash = Hasher::new();
-    hash.bytes(&sim.save());
+    hash.bytes(&sim.save_uncompressed());
     hash.finish()
 }
 
@@ -73,7 +73,7 @@ pub(crate) fn placement_digest(sim: &Sim) -> u64 {
 
 /// Prints a fixture from the build that runs it.
 pub(crate) fn record(mut sim: Sim) {
-    for chunk in sim.save().chunks(32) {
+    for chunk in sim.save_uncompressed().chunks(32) {
         let hex: String = chunk.iter().map(|b| format!("{b:02x}")).collect();
         println!("save {hex}");
     }
@@ -130,13 +130,16 @@ pub(crate) fn first_divergence(
     edit: Option<fn(&mut World)>,
 ) -> Option<(usize, &'static str)> {
     assert_eq!(
-        live.save(),
+        live.save_uncompressed(),
         fixture.save,
         "this build writes the earlier bytes"
     );
+    let compact = exact_game_core::compact_save(&fixture.save).unwrap();
+    assert_eq!(live.save(), compact, "compact encoding of the earlier save");
     let mut loaded = Sim::load::<Scene>(&fixture.save).unwrap();
+    assert_eq!(loaded.save(), compact, "compact encoding after loading");
     assert_eq!(
-        loaded.save(),
+        loaded.save_uncompressed(),
         fixture.save,
         "and writes them again after a load"
     );

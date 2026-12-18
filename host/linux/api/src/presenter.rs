@@ -22,34 +22,34 @@ impl MotionWindow {
         match self {
             Self::Commands => (
                 Provider::Commands,
-                "commands-motion-v1",
+                "commands-motion-v2",
                 "exact-linux-commands-motion",
             ),
             Self::Local => (
                 Provider::LocalCommands,
-                "local-motion-v1",
+                "local-motion-v2",
                 "exact-linux-local-motion",
             ),
             Self::Reads => (
                 Provider::ReadsCommands,
-                "reads-motion-v1",
+                "reads-motion-v2",
                 "exact-linux-reads-motion",
             ),
             Self::Sends => (
                 Provider::SendsCommands,
-                "sends-motion-v1",
+                "sends-motion-v2",
                 "exact-linux-sends-motion",
             ),
             #[cfg(feature = "script")]
             Self::Script => (
                 Provider::Script,
-                "script-motion-v1",
+                "script-motion-v2",
                 "exact-linux-script-motion",
             ),
             #[cfg(feature = "script")]
             Self::Documents => (
                 Provider::Documents,
-                "documents-motion-v1",
+                "documents-motion-v2",
                 "exact-linux-documents-motion",
             ),
         }
@@ -64,9 +64,54 @@ impl MotionWindow {
     }
 }
 
+/// A D15 window shares one service across its sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataWindow {
+    Local,
+    Reads,
+    Sends,
+}
+
+impl DataWindow {
+    fn identity(self) -> (MotionWindow, &'static str, &'static str) {
+        match self {
+            Self::Local => (
+                MotionWindow::Local,
+                "local-transfer-v1",
+                "exact-linux-local-transfer",
+            ),
+            Self::Reads => (
+                MotionWindow::Reads,
+                "reads-transfer-v1",
+                "exact-linux-reads-transfer",
+            ),
+            Self::Sends => (
+                MotionWindow::Sends,
+                "sends-transfer-v1",
+                "exact-linux-sends-transfer",
+            ),
+        }
+    }
+
+    pub fn presenter(self, motion: bool, transfer: bool) -> Provider {
+        if transfer && !motion {
+            Provider::DataTransfer(self)
+        } else {
+            self.identity().0.presenter(motion)
+        }
+    }
+}
+
 impl Provider {
+    #[cfg(feature = "transfers")]
+    pub(super) fn transfers(self) -> bool {
+        matches!(self, Self::Transfer | Self::DataTransfer(_))
+    }
+
     pub fn base(self) -> Self {
         match self {
+            Self::Transfer => Self::Commands,
+            Self::DataTransfer(window) => window.identity().0.presenter(false),
             Self::MotionWindow(window) => window.identity().0,
             provider => provider,
         }
@@ -133,19 +178,21 @@ impl Provider {
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
             #[cfg(feature = "script")]
-            Self::Script => "script-v4",
+            Self::Script => "script-v5",
             #[cfg(feature = "script")]
-            Self::Documents => "documents-v2",
+            Self::Documents => "documents-v3",
             Self::Motion => "motion-v3",
             Self::MotionWindow(window) => window.identity().1,
+            Self::Transfer => "transfer-v3",
+            Self::DataTransfer(window) => window.identity().1,
             Self::Plain => "plain-v2",
-            Self::Commands => "commands-v5",
+            Self::Commands => "commands-v6",
             Self::Local => "local-v1",
             Self::Reads => "reads-v1",
             Self::Sends => "sends-v1",
-            Self::LocalCommands => "local-commands-v2",
-            Self::ReadsCommands => "reads-commands-v2",
-            Self::SendsCommands => "sends-commands-v2",
+            Self::LocalCommands => "local-commands-v3",
+            Self::ReadsCommands => "reads-commands-v3",
+            Self::SendsCommands => "sends-commands-v3",
         };
         format!(
             "linux-x86_64/gtk4-v13/{}/{:016x}/{:016x}/{flavor}",
@@ -186,6 +233,8 @@ impl Provider {
             Self::Documents => "exact-linux-documents",
             Self::Motion => "exact-linux-motion",
             Self::MotionWindow(window) => window.identity().2,
+            Self::Transfer => "exact-linux-transfer",
+            Self::DataTransfer(window) => window.identity().2,
             Self::Plain => "exact-linux-desktop",
             Self::Commands => "exact-linux-commands",
             Self::Local => "exact-linux-local",
@@ -250,7 +299,11 @@ impl App {
                 _ => self_contained = false,
             }
         }
+        let transfer = super::transfers::requested(plan);
         if self_contained {
+            if !motion && transfer {
+                return Provider::Transfer;
+            }
             return if window {
                 MotionWindow::Commands.presenter(motion)
             } else if motion {
@@ -259,19 +312,19 @@ impl App {
                 Provider::Plain
             };
         }
-        let select = |base, service: MotionWindow| {
-            if window || viewport || motion {
-                service.presenter(motion)
+        let select = |base, service: DataWindow| {
+            if window || viewport || motion || transfer {
+                service.presenter(motion, transfer)
             } else {
                 base
             }
         };
         if self.binding.is_some() {
-            select(Provider::Local, MotionWindow::Local)
+            select(Provider::Local, DataWindow::Local)
         } else if plan.fetches.iter().any(|f| plan.str(f.method) != "GET") {
-            select(Provider::Sends, MotionWindow::Sends)
+            select(Provider::Sends, DataWindow::Sends)
         } else {
-            select(Provider::Reads, MotionWindow::Reads)
+            select(Provider::Reads, DataWindow::Reads)
         }
     }
 }

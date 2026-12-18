@@ -21,6 +21,7 @@ test "a repeat is refused and keeps its text; the list survives a relaunch"
 
 | Step | What it does |
 | --- | --- |
+| `expect refusal "saved"` | Checks that a send to the mutation `saved` failed since launch or the last check for that name. A successful retry leaves the failure available to this check. |
 | `tap "id"` (`… contextmenu`) | Presses (long-presses) it; `tap "Milk"`: by text or label. A refused or disabled tap fails unless `expect refusal` follows. |
 | `type "id" "text"`, `type "id" key "Enter"` | Sets a value (a `select`'s, a date `"2026-10-10"`, a checkbox `"true"`; add `expect refusal` when it must be refused or dropped); presses a key. |
 | `expect text "id" == "…"` | Its text, else its value, else its descendants' text. |

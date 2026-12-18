@@ -188,6 +188,7 @@ fn live_and_cold_paint_states_have_the_same_native_result() -> Result<()> {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    check_search_title_after_inline_header(&mut device)?;
     device.delete()
 }
 
@@ -295,4 +296,36 @@ fn paint_only_changes_reconcile_the_affected_outlet() -> Result<()> {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     device.delete()
+}
+
+fn check_search_title_after_inline_header(device: &mut Simulator) -> Result<()> {
+    let source = fixture("search-title", include_str!("search_title.contract"));
+    let product = build::build_app_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "search-title",
+        &source,
+    )?;
+    let record = walk(device, &product, "/", &[json!({"press":"Continue"})], "")?;
+    let top = |state: &Value, text: &str| {
+        assert_eq!(state["refusal"], "");
+        state["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["text"] == text && v["shown"] == true)
+            .unwrap()["frame"][1]
+            .as_f64()
+            .unwrap()
+    };
+    let inline = top(&record["walk"][0], "Continue");
+    let expanded = top(last(&record), "First row");
+    assert!(
+        expanded > inline + 20.,
+        "expected room for a large title above the list, got {expanded} after {inline}"
+    );
+    Ok(())
 }

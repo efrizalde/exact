@@ -10,7 +10,6 @@ mod organic;
 
 use crate::shapes::{sizes as check_positive, Shape, Vertex};
 use exact_game_core::math::{floor, sin_cos, sqrt, Vec3};
-use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
 /// Maximum vertex count permitted by [`Shape::try_heightfield_bounds`] (`<= u32::MAX`).
@@ -163,16 +162,22 @@ pub(crate) fn icosphere(detail: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     .collect();
 
     for _ in 0..detail {
-        let mut midpoints: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        // Subdivision keeps the five edges at each original vertex. Every new
+        // vertex has six, so one row holds all edges to higher-numbered neighbors.
+        let mut midpoints = vec![[(u32::MAX, 0); 6]; dirs.len()];
         let mut next = Vec::with_capacity(tris.len() * 4);
         let mut mid = |a: u32, b: u32| -> u32 {
-            let key = (a.min(b), a.max(b));
-            if let Some(&idx) = midpoints.get(&key) {
-                return idx;
+            let high = a.max(b);
+            let slot = midpoints[a.min(b) as usize]
+                .iter_mut()
+                .find(|(other, _)| *other == high || *other == u32::MAX)
+                .expect("an icosphere vertex has at most six neighbors");
+            if slot.0 == high {
+                return slot.1;
             }
             let idx = dirs.len() as u32;
             dirs.push((dirs[a as usize] + dirs[b as usize]).normalize_or_zero());
-            midpoints.insert(key, idx);
+            *slot = (high, idx);
             idx
         };
         for [a, b, c] in tris {

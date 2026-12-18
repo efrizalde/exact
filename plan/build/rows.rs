@@ -2,6 +2,9 @@ pub(super) fn write(w: &mut String) {
     w.push_str(
         r#"
 mod rows {
+    use super::BindingsRow;
+    use alloc::{boxed::Box, vec, vec::Vec};
+
     pub trait Row: Copy {
         const WIDTH: usize;
         fn read(bytes: &[u8]) -> Self;
@@ -9,8 +12,16 @@ mod rows {
 
     #[derive(Clone)]
     enum Storage<R> {
-        Owned(alloc::vec::Vec<R>),
+        Owned(Vec<R>),
         Lent(&'static [u8]),
+        Indexed(Box<Dictionary<R>>),
+    }
+
+    // Keep the extra pointers out of small plans and tables of nodes.
+    #[derive(Clone)]
+    struct Dictionary<R> {
+        values: Box<[R]>,
+        ids: Box<[u16]>,
     }
 
     /// Fixed-width rows, owned or read from validated static plan bytes.
@@ -21,7 +32,106 @@ mod rows {
 
     impl<R> Default for Rows<R> {
         fn default() -> Self {
-            Self { storage: Storage::Owned(alloc::vec::Vec::new()) }
+            Self { storage: Storage::Owned(Vec::new()) }
+        }
+    }
+
+    // Build the dictionary directly. Allocating the full table first can
+    // leave its dirty pages in the allocator even after it is freed.
+    pub(super) struct Bindings {
+        limit: usize,
+        values: Vec<BindingsRow>,
+        ids: Vec<u16>,
+        slots: Vec<u16>,
+    }
+
+    impl Bindings {
+        pub(super) fn new(count: usize) -> Self {
+            if count < 4096 {
+                return Self {
+                    limit: 0,
+                    values: Vec::with_capacity(count),
+                    ids: Vec::new(),
+                    slots: Vec::new(),
+                };
+            }
+            // At most half a row plus two bytes per id. Reserve u16::MAX
+            // for an empty slot in the temporary lookup table.
+            let limit = (count / 2).min(u16::MAX as usize);
+            Self {
+                limit,
+                values: Vec::with_capacity(limit),
+                ids: Vec::with_capacity(count),
+                slots: vec![u16::MAX; 4 * limit.next_power_of_two()],
+            }
+        }
+
+        pub(super) fn push(&mut self, row: BindingsRow) {
+            if !self.slots.is_empty() {
+                if let Some(id) = self.intern(row) {
+                    self.ids.push(id);
+                    return;
+                }
+                // Fall back once, preserving every id already handed out.
+                let mut flat = Vec::with_capacity(self.ids.capacity());
+                flat.extend(self.ids.iter().map(|&id| self.values[id as usize]));
+                self.values = flat;
+                self.ids = Vec::new();
+                self.slots = Vec::new();
+            }
+            self.values.push(row);
+        }
+
+        fn intern(&mut self, row: BindingsRow) -> Option<u16> {
+            let key = row.expr.offset
+                ^ row.expr.len.rotate_left(16)
+                ^ u32::from(row.id).rotate_left(8);
+            let hash = key.wrapping_mul(0x9e37_79b9) >> (32 - self.slots.len().ilog2());
+            let mask = self.slots.len() - 1;
+            // Bound work on colliding input. Only full row equality permits reuse.
+            for probe in 0..32 {
+                let slot = &mut self.slots[(hash as usize + probe) & mask];
+                if *slot == u16::MAX {
+                    if self.values.len() == self.limit {
+                        return None;
+                    }
+                    *slot = self.values.len() as u16;
+                    self.values.push(row);
+                    return Some(*slot);
+                }
+                if self.values[*slot as usize] == row {
+                    return Some(*slot);
+                }
+            }
+            None
+        }
+
+        pub(super) fn finish(self) -> Rows<BindingsRow> {
+            let storage = if self.slots.is_empty() {
+                Storage::Owned(self.values)
+            } else {
+                Storage::Indexed(Box::new(Dictionary {
+                    values: self.values.into_boxed_slice(),
+                    ids: self.ids.into_boxed_slice(),
+                }))
+            };
+            Rows { storage }
+        }
+    }
+
+    impl Rows<BindingsRow> {
+        // Each dictionary entry is checked at its first wire position.
+        // Equal rows have identical references under the same admission mask.
+        pub(super) fn validation_rows(&self) -> impl Iterator<Item = (usize, BindingsRow)> + '_ {
+            let mut next = 0;
+            self.iter().enumerate().filter(move |&(i, _)| {
+                let Storage::Indexed(table) = &self.storage else { return true };
+                if (table.ids[i] as usize) < next {
+                    return false;
+                }
+                next += 1;
+                true
+            })
         }
     }
 
@@ -37,6 +147,7 @@ mod rows {
             match &self.storage {
                 Storage::Owned(rows) => rows.len(),
                 Storage::Lent(bytes) => bytes.len() / R::WIDTH,
+                Storage::Indexed(table) => table.ids.len(),
             }
         }
 
@@ -51,6 +162,7 @@ mod rows {
         pub fn get(&self, i: usize) -> Option<R> {
             match &self.storage {
                 Storage::Owned(rows) => rows.get(i).copied(),
+                Storage::Indexed(table) => Some(table.values[*table.ids.get(i)? as usize]),
                 Storage::Lent(bytes) => {
                     let start = i.checked_mul(R::WIDTH)?;
                     bytes.get(start..start.checked_add(R::WIDTH)?).map(R::read)
@@ -64,17 +176,18 @@ mod rows {
             match &self.storage {
                 Storage::Owned(rows) => RowsIter::Owned(rows.iter()),
                 Storage::Lent(bytes) => RowsIter::Lent(bytes.chunks_exact(R::WIDTH)),
+                Storage::Indexed(table) => RowsIter::Indexed(&table.values, table.ids.iter()),
             }
         }
 
-        /// Copy lent rows on first mutation and return the owned vector.
-        pub fn to_mut(&mut self) -> &mut alloc::vec::Vec<R> {
-            if matches!(self.storage, Storage::Lent(_)) {
+        /// Materialize one row per id on first mutation.
+        pub fn to_mut(&mut self) -> &mut Vec<R> {
+            if !matches!(self.storage, Storage::Owned(_)) {
                 self.storage = Storage::Owned(self.iter().collect());
             }
             match &mut self.storage {
                 Storage::Owned(rows) => rows,
-                Storage::Lent(_) => unreachable!(),
+                _ => unreachable!(),
             }
         }
 
@@ -88,6 +201,7 @@ mod rows {
     pub enum RowsIter<'a, R> {
         Owned(core::slice::Iter<'a, R>),
         Lent(core::slice::ChunksExact<'a, u8>),
+        Indexed(&'a [R], core::slice::Iter<'a, u16>),
     }
 
     impl<R: Row> Iterator for RowsIter<'_, R> {
@@ -97,6 +211,7 @@ mod rows {
             match self {
                 RowsIter::Owned(rows) => rows.next().copied(),
                 RowsIter::Lent(rows) => rows.next().map(R::read),
+                RowsIter::Indexed(rows, ids) => ids.next().map(|&id| rows[id as usize]),
             }
         }
         #[inline]
@@ -104,6 +219,7 @@ mod rows {
             match self {
                 RowsIter::Owned(rows) => rows.size_hint(),
                 RowsIter::Lent(rows) => rows.size_hint(),
+                RowsIter::Indexed(_, ids) => ids.size_hint(),
             }
         }
     }
@@ -114,6 +230,7 @@ mod rows {
             match self {
                 RowsIter::Owned(rows) => rows.next_back().copied(),
                 RowsIter::Lent(rows) => rows.next_back().map(R::read),
+                RowsIter::Indexed(rows, ids) => ids.next_back().map(|&id| rows[id as usize]),
             }
         }
     }

@@ -609,8 +609,8 @@
         "skips-descendants"
       ],
       "infrastructure": false,
-      "find": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n      #if SCROLL || NOTES\n",
-      "replace": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n      if seeded(\"skips-descendants\") && !touched.contains(id) { continue }\n      #if SCROLL || NOTES\n"
+      "find": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n",
+      "replace": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n      if seeded(\"skips-descendants\") && !touched.contains(id) { continue }\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -1342,8 +1342,8 @@
         "field-compares-live-bytes"
       ],
       "infrastructure": false,
-      "find": "  private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) {\n    guard live != value else { return }\n    worked(\"field-write\", id)\n",
-      "replace": "  private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) {\n    guard\n      live != value || (seeded(\"field-compares-live-bytes\") && !live.utf8.elementsEqual(value.utf8))\n    else { return }\n    worked(\"field-write\", id)\n"
+      "find": "  func writeTextInput(_ id: UInt32, _ input: TextInputView, _ live: String, _ value: String) {\n    guard live != value else { return }\n    worked(\"field-write\", id)\n",
+      "replace": "  func writeTextInput(_ id: UInt32, _ input: TextInputView, _ live: String, _ value: String) {\n    guard\n      live != value || (seeded(\"field-compares-live-bytes\") && !live.utf8.elementsEqual(value.utf8))\n    else { return }\n    worked(\"field-write\", id)\n"
     },
     {
       "file": "Field.swift",
@@ -1362,7 +1362,7 @@
       ],
       "infrastructure": false,
       "find": "    guard acknowledgement == nil else { return }\n    for (id, delivered) in dirtyFields where !queued.contains(id) {\n",
-      "replace": "    guard acknowledgement == nil else { return }\n    #if DEVELOPMENT\n      if seeded(\"field-extra-work\") || seeded(\"field-erases-undelivered\") {\n        for (id, value) in fieldValues {\n          guard let field = views[id] as? UITextField else { continue }\n          if seeded(\"field-extra-work\") {\n            worked(\"field-answer\", id)\n            _ = readField(id, field)\n          } else if field.markedTextRange == nil {\n            writeField(id, field, readField(id, field), value)\n          }\n        }\n      }\n    #endif\n    for (id, delivered) in dirtyFields where !queued.contains(id) {\n"
+      "replace": "    guard acknowledgement == nil else { return }\n    #if DEVELOPMENT\n      if seeded(\"field-extra-work\") || seeded(\"field-erases-undelivered\") {\n        for (id, value) in fieldValues {\n          guard let field = views[id] as? UITextField else { continue }\n          if seeded(\"field-extra-work\") {\n            worked(\"field-answer\", id)\n            _ = readTextInput(id, field)\n          } else if field.markedTextRange == nil {\n            writeTextInput(id, field, readTextInput(id, field), value)\n          }\n        }\n      }\n    #endif\n    for (id, delivered) in dirtyFields where !queued.contains(id) {\n"
     },
     {
       "file": "Field.swift",
@@ -1371,8 +1371,8 @@
         "field-keeps-rejected"
       ],
       "infrastructure": false,
-      "find": "    settleFieldDelivery(id, field)\n    guard let value = fieldValues[id] else { return }\n    let live = readField(id, field)\n    guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }\n    writeField(id, field, live, value)\n",
-      "replace": "    settleFieldDelivery(id, field)\n    guard let value = fieldValues[id], !seeded(\"field-keeps-rejected\") || delivered == nil else {\n      return\n    }\n    let live = readField(id, field)\n    if seeded(\"field-erases-newer\") && live == value { dirtyFields[id] = .some(live) }\n    guard\n      delivered?.utf8.elementsEqual(live.utf8) != false\n        || seeded(\"field-erases-newer\")\n    else { return }\n    writeField(id, field, live, value)\n"
+      "find": "    if let field = field as? UITextField { settleFieldDelivery(id, field) }\n    guard let value = fieldValues[id] else { return }\n    let live = readTextInput(id, field)\n    guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }\n    writeTextInput(id, field, live, value)\n",
+      "replace": "    if let field = field as? UITextField { settleFieldDelivery(id, field) }\n    guard let value = fieldValues[id], !seeded(\"field-keeps-rejected\") || delivered == nil else {\n      return\n    }\n    let live = readTextInput(id, field)\n    if seeded(\"field-erases-newer\") && live == value { dirtyFields[id] = .some(live) }\n    guard\n      delivered?.utf8.elementsEqual(live.utf8) != false\n        || seeded(\"field-erases-newer\")\n    else { return }\n    writeTextInput(id, field, live, value)\n"
     },
     {
       "file": "Field.swift",
@@ -1417,8 +1417,8 @@
         "field-return"
       ],
       "infrastructure": false,
-      "find": "        }\n        field.autocapitalizationType = field_capitalization(r.capitalization)\n        field.inputView = r.keyboard == 1 ? UIView(frame: .zero) : nil\n        field.keyboardType = field_keyboard(r.keyboard)\n        field.returnKeyType = field_returnkey(r.returnkey)\n        field.textContentType = fieldContent(r.content)\n        field.autocorrectionType = r.correction_off != 0 ? .no : .default\n        field.spellCheckingType = r.spelling_off != 0 ? .no : .default\n",
-      "replace": "        }\n        field.autocapitalizationType =\n          seeded(\"field-capitalization\") ? .none : field_capitalization(r.capitalization)\n        field.inputView = r.keyboard == 1 ? UIView(frame: .zero) : nil\n        field.keyboardType = seeded(\"field-keyboard\") ? .phonePad : field_keyboard(r.keyboard)\n        field.returnKeyType = seeded(\"field-return\") ? .go : field_returnkey(r.returnkey)\n        field.textContentType = seeded(\"field-content\") ? .URL : fieldContent(r.content)\n        field.autocorrectionType =\n          r.correction_off != 0 && !seeded(\"field-correction\") ? .no : .default\n        field.spellCheckingType = r.spelling_off != 0 ? .no : .default\n"
+      "find": "        traitsChanged = field.textInputApplyTraits(\n          field_capitalization(r.capitalization),\n          r.keyboard == 1 ? UIView(frame: .zero) : nil, keyboard,\n          field_returnkey(r.returnkey), fieldContent(r.content),\n          correction, r.spelling_off != 0 ? .no : .default,\n          r.secure != 0)\n",
+      "replace": "        traitsChanged = field.textInputApplyTraits(\n          seeded(\"field-capitalization\") ? .none : field_capitalization(r.capitalization),\n          r.keyboard == 1 ? UIView(frame: .zero) : nil,\n          seeded(\"field-keyboard\") ? .phonePad : keyboard,\n          seeded(\"field-return\") ? .go : field_returnkey(r.returnkey),\n          seeded(\"field-content\") ? .URL : fieldContent(r.content),\n          seeded(\"field-correction\") ? .default : correction,\n          r.spelling_off != 0 ? .no : .default, r.secure != 0)\n"
     },
     {
       "file": "Field.swift",
@@ -1426,8 +1426,8 @@
         "field-drops-marked"
       ],
       "infrastructure": false,
-      "find": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n    var readsValue = true\n",
-      "replace": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n    if seeded(\"field-drops-marked\") { field.unmarkText() }\n    var readsValue = true\n"
+      "find": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n  }\n",
+      "replace": "    field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label\n    if seeded(\"field-drops-marked\") { field.unmarkText() }\n  }\n"
     },
     {
       "file": "Field.swift",
@@ -1435,8 +1435,8 @@
         "field-skips-bound-change"
       ],
       "infrastructure": false,
-      "find": "      let previous = fieldValues[id]\n      if previous?.utf8.elementsEqual(value.utf8) != true {\n        fieldValues[id] = value\n",
-      "replace": "      let previous = fieldValues[id]\n      if previous?.utf8.elementsEqual(value.utf8) != true\n        && !(previous != nil && seeded(\"field-skips-bound-change\"))\n      {\n        fieldValues[id] = value\n"
+      "find": "    guard fieldValues[id]?.utf8.elementsEqual(value.utf8) != true else { return }\n    fieldValues[id] = value\n",
+      "replace": "    guard fieldValues[id]?.utf8.elementsEqual(value.utf8) != true else { return }\n    if fieldValues[id] != nil && seeded(\"field-skips-bound-change\") { return }\n    fieldValues[id] = value\n"
     },
     {
       "file": "Field.swift",
@@ -1444,8 +1444,8 @@
         "field-drops-postponed"
       ],
       "infrastructure": false,
-      "find": "            composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n          if postponed {\n",
-      "replace": "            composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n            && !seeded(\"field-drops-postponed\")\n          if postponed {\n"
+      "find": "      let postponed = composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n      if postponed {\n",
+      "replace": "      let postponed = composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true\n        && !seeded(\"field-drops-postponed\")\n      if postponed {\n"
     },
     {
       "file": "Field.swift",
@@ -1454,8 +1454,8 @@
         "field-resets-selection"
       ],
       "infrastructure": false,
-      "find": "      }\n    }\n  }\n",
-      "replace": "      }\n    }\n    if seeded(\"field-resets-selection\") {\n      field.selectedTextRange = field.textRange(\n        from: field.beginningOfDocument, to: field.beginningOfDocument)\n    }\n    if seeded(\"field-loses-responder\") { field.resignFirstResponder() }\n  }\n"
+      "find": "    guard textInputReadsValue(node.flags) else { return }\n",
+      "replace": "    defer {\n      if seeded(\"field-resets-selection\") {\n        input.selectedTextRange = input.textRange(from: input.beginningOfDocument, to: input.beginningOfDocument)\n      }\n      if seeded(\"field-loses-responder\") { input.resignFirstResponder() }\n    }\n    guard textInputReadsValue(node.flags) else { return }\n"
     },
     {
       "file": "Field.swift",
@@ -1464,8 +1464,8 @@
         "field-target-generation-zero"
       ],
       "infrastructure": false,
-      "find": "    #endif\n    let target = ExactSceneTarget(\n      revision: snapshot.header.revision, node: id, generation: n.generation)\n    guard let session else {\n      #if DEVELOPMENT\n        if allowed { textSink?(target) }\n      #endif\n",
-      "replace": "    #endif\n    var target = ExactSceneTarget(\n      revision: snapshot.header.revision, node: id,\n      generation: seeded(\"field-target-generation-zero\") ? 0 : n.generation)\n    guard let session else {\n      #if DEVELOPMENT\n        if allowed && !seeded(\"field-receipt-needs-session\") { textSink?(target) }\n      #endif\n"
+      "find": "      && permitsEdit(n.flags)\n    let target = ExactSceneTarget(\n      revision: snapshot.header.revision, node: id, generation: n.generation)\n    guard let session else {\n      #if DEVELOPMENT\n        if allowed {\n",
+      "replace": "      && permitsEdit(n.flags)\n    var target = ExactSceneTarget(\n      revision: snapshot.header.revision, node: id,\n      generation: seeded(\"field-target-generation-zero\") ? 0 : n.generation)\n    guard let session else {\n      #if DEVELOPMENT\n        if allowed && !seeded(\"field-receipt-needs-session\") {\n"
     },
     {
       "file": "Field.swift",
@@ -1482,8 +1482,8 @@
         "field-repeats-composition-end"
       ],
       "infrastructure": false,
-      "find": "              if field.markedTextRange == nil { textFieldDidChangeSelection(field) }\n              return\n            } else {\n",
-      "replace": "              if field.markedTextRange == nil { textFieldDidChangeSelection(field) }\n              if !seeded(\"field-repeats-composition-end\") { return }\n            } else {\n"
+      "find": "          if input.markedTextRange == nil { textInputDidChangeSelection(input) }\n          return\n        }\n",
+      "replace": "          if input.markedTextRange == nil { textInputDidChangeSelection(input) }\n          if !seeded(\"field-repeats-composition-end\") { return }\n        }\n"
     },
     {
       "file": "Field.swift",
@@ -1491,8 +1491,8 @@
         "field-awaits-inactive-blur"
       ],
       "infrastructure": false,
-      "find": "          }\n          if n.flags & SceneFlag.fieldChange != 0 && !field.isEditing,\n            let owner = snapshot.shown(target)\n          {\n",
-      "replace": "          }\n          if n.flags & SceneFlag.fieldChange != 0 && !field.isEditing\n            && !seeded(\"field-awaits-inactive-blur\"), let owner = snapshot.shown(target)\n          {\n"
+      "find": "      if !input.textInputIsEditing, let owner = snapshot.shown(target) {\n",
+      "replace": "      if !input.textInputIsEditing && !seeded(\"field-awaits-inactive-blur\"), let owner = snapshot.shown(target) {\n"
     },
     {
       "file": "Field.swift",
@@ -1500,8 +1500,8 @@
         "field-repeats-composition-end"
       ],
       "infrastructure": false,
-      "find": "      if !marked { textFieldDidChangeSelection(field) }\n      if repeated { return }\n    }\n",
-      "replace": "      if !marked { textFieldDidChangeSelection(field) }\n      if repeated && !seeded(\"field-repeats-composition-end\") { return }\n    }\n"
+      "find": "      if !marked { textInputDidChangeSelection(input) }\n      if repeated { return }\n    }\n",
+      "replace": "      if !marked { textInputDidChangeSelection(input) }\n      if repeated && !seeded(\"field-repeats-composition-end\") { return }\n    }\n"
     },
     {
       "file": "FieldSubmit.swift",
@@ -1519,8 +1519,8 @@
         "field-accessory-without-submit"
       ],
       "infrastructure": false,
-      "find": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      pad, submits\n    else {\n",
-      "replace": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      pad || seeded(\"field-accessory-on-text\"), submits || seeded(\"field-accessory-without-submit\")\n    else {\n"
+      "find": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      field.textContentType != .oneTimeCode, pad, submits\n    else {\n",
+      "replace": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      field.textContentType != .oneTimeCode, pad || seeded(\"field-accessory-on-text\"), submits || seeded(\"field-accessory-without-submit\")\n    else {\n"
     },
     {
       "file": "FieldSubmit.swift",
@@ -2443,8 +2443,8 @@
         "safe-area-zero"
       ],
       "infrastructure": false,
-      "find": "    guard size != viewport || font != self.font || insets != viewportInsets else { return nil }\n    let sample = ExactSafeAreaInsets(\n      top: Float(insets.top), right: Float(insets.right),\n      bottom: Float(insets.bottom), left: Float(insets.left))\n    func send() -> Int32 {\n",
-      "replace": "    guard size != viewport || font != self.font || insets != viewportInsets else { return nil }\n    var sent = seeded(\"safe-area-zero\") ? UIEdgeInsets.zero : insets\n    #if DEVELOPMENT\n      if seeded(\"safe-area-invalid\"), !publish { sent.top = -1 }\n      if seeded(\"safe-area-mixed-rotation\"), publish,\n        (size.width > size.height) != (viewport.width > viewport.height)\n      {\n        sent = viewportInsets\n      }\n    #endif\n    let sample = ExactSafeAreaInsets(\n      top: Float(sent.top), right: Float(sent.right),\n      bottom: Float(sent.bottom), left: Float(sent.left))\n    func send() -> Int32 {\n"
+      "find": "    let changed = size != viewport || font != self.font || insets != viewportInsets\n    let sample = ExactSafeAreaInsets(\n      top: Float(insets.top), right: Float(insets.right),\n      bottom: Float(insets.bottom), left: Float(insets.left))\n    func send() -> Int32? {\n",
+      "replace": "    let changed = size != viewport || font != self.font || insets != viewportInsets\n    var sent = seeded(\"safe-area-zero\") ? UIEdgeInsets.zero : insets\n    #if DEVELOPMENT\n      if seeded(\"safe-area-invalid\"), !publish { sent.top = -1 }\n      if seeded(\"safe-area-mixed-rotation\"), publish,\n        (size.width > size.height) != (viewport.width > viewport.height)\n      {\n        sent = viewportInsets\n      }\n    #endif\n    let sample = ExactSafeAreaInsets(\n      top: Float(sent.top), right: Float(sent.right),\n      bottom: Float(sent.bottom), left: Float(sent.left))\n    func send() -> Int32? {\n"
     },
     {
       "file": "Viewport.swift",
@@ -2452,8 +2452,8 @@
         "safe-area-duplicate"
       ],
       "infrastructure": false,
-      "find": "    let result = send()\n    guard result >= 0 else { return sessionError() }\n",
-      "replace": "    let result = send()\n    #if DEVELOPMENT\n      if seeded(\"safe-area-duplicate\") && result > 0 {\n        _ = send()\n      }\n    #endif\n    guard result >= 0 else { return sessionError() }\n"
+      "find": "    guard let result = send() else { return nil }\n    guard result >= 0 else { return sessionError() }\n",
+      "replace": "    guard let result = send() else { return nil }\n    #if DEVELOPMENT\n      if seeded(\"safe-area-duplicate\") && result > 0 {\n        _ = send()\n      }\n    #endif\n    guard result >= 0 else { return sessionError() }\n"
     },
     {
       "file": "Wake.swift",

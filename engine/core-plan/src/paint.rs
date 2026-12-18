@@ -169,6 +169,8 @@ pub struct PaintInputs<'a> {
     pub rotation: Option<Rotation>,
     /// An authored none cancels playback without discarding the latest pose.
     pub skip_transition: [bool; 2],
+    /// The duration a mount's layout choice selects, in seconds.
+    pub layout_duration: Option<f32>,
     /// Position of the authored pivot relative to the centre of the mounted box.
     pub scale_origin: Option<[f32; 2]>,
     pub color_scheme: Option<u8>,
@@ -467,6 +469,13 @@ impl PaintOp {
             field: PaintField::Transition,
             value: PaintValue::Fit(layout.into()),
             apply: |out, [layout, _], _, _| out.skip_transition[usize::from(layout != 0)] = true,
+        }
+    }
+    pub fn layout_duration(bits: u32) -> Self {
+        Self {
+            field: PaintField::Transition,
+            value: PaintValue::Points(bits),
+            apply: |out, [bits, _], _, _| out.layout_duration = Some(f32::from_bits(bits)),
         }
     }
     pub fn accent_color(accent: ScopeColor) -> Self {
@@ -1283,6 +1292,14 @@ fn bind<const ROWS: u32>(
     Some(Box::new(choices::<ROWS>(p, b, parse)?.0))
 }
 
+fn dynamic_paint<const ROWS: u32>(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
+    use crate::support::Lower::{Paint, PlaceholderColour};
+    matches!(
+        crate::support::binding(b.kind, b.id),
+        Some(Paint(_) | PlaceholderColour)
+    ) && crate::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_none()
+}
+
 fn bind_dynamic<const ROWS: u32>(
     p: &Plan,
     b: &exact_plan::BindingsRow,
@@ -1291,16 +1308,7 @@ fn bind_dynamic<const ROWS: u32>(
     if let Some((keys, _)) = choices::<ROWS>(p, b, parse) {
         return Some(Box::new(keys));
     }
-    let is_open = crate::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_none();
-    let key = crate::binding_name(b);
-    let paint_rule = is_open
-        && crate::support::lookup(&key).is_some_and(|r| {
-            matches!(
-                r,
-                crate::support::Lower::Paint(_) | crate::support::Lower::PlaceholderColour
-            )
-        });
-    paint_rule.then(|| Box::new(DynamicChoice(*b)) as Box<dyn crate::BoundStyle>)
+    dynamic_paint::<ROWS>(p, b).then(|| Box::new(DynamicChoice(*b)) as Box<dyn crate::BoundStyle>)
 }
 
 /// Each declaration has one winning operand per physical field. Repeated mounts share
@@ -1352,20 +1360,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
                         }
                     })
                     .or_else(|| {
-                        if !DYNAMIC
-                            || crate::code::guarded_values::<ROWS>(p, &b, |_| Some(())).is_some()
-                        {
-                            return None;
-                        }
-                        let key = crate::binding_name(&b);
-                        let is_paint = crate::support::lookup(&key).is_some_and(|r| {
-                            matches!(
-                                r,
-                                crate::support::Lower::Paint(_)
-                                    | crate::support::Lower::PlaceholderColour
-                            )
-                        });
-                        if !is_paint {
+                        if !DYNAMIC || !dynamic_paint::<ROWS>(p, &b) {
                             return None;
                         }
                         let dyn_paint = dynamic.get_or_insert_with(|| {

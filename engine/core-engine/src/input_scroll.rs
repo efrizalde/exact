@@ -177,15 +177,6 @@ where
         Verdict::Accepted
     }
 
-    pub(crate) fn horizontal_scroll(style: &exact_core::style_ir::ComputedStyle) -> bool {
-        // A single scrolling axis takes precedence over the layout of its children.
-        // Overflow codes 2 and 3 mean scroll and auto, 1 and 4 mean hidden and clip.
-        let row = style.display == exact_core::style_ir::Display::Flex
-            && style.flex_direction == exact_core::style_ir::FlexDirection::Row;
-        matches!(style.overflow, [2 | 3, 0 | 1 | 4])
-            || (row && !matches!(style.overflow, [1 | 4, 2 | 3]))
-    }
-
     /// The axis of a scalar host observation (LLP 1172.002 E7). A measured
     /// list reports its vertical window even when a row overflows sideways.
     pub fn reports_scroll_x(&self, node: u32) -> bool {
@@ -199,7 +190,7 @@ where
             session.core().computed_style(id)
         };
         SELECT & exact_core_plan::SCROLL_ACTIONS != 0
-            && listener().is_some_and(|s| Self::horizontal_scroll(&s))
+            && listener().is_some_and(|s| s.horizontal_scroll())
     }
 
     pub(super) fn scroll_event(
@@ -437,7 +428,7 @@ where
         let extended = core.layout_extended(id);
         let port = layout.scroll_port(extended);
         let style = core.computed_style(id).ok_or(Verdict::AppRefused)?;
-        let horizontal = Self::horizontal_scroll(&style);
+        let horizontal = style.horizontal_scroll();
         // A host reports its adjusted range. For a command or an offset alone,
         // use the reachable overflow and end padding in the published document.
         let maximum = if let Some(maximum) = native_maximum {

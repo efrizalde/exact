@@ -230,6 +230,12 @@ and caret return. While measuring a paragraph, the editor can
 [reuse a font choice](editor/src/tsf/fallback.rs) when Windows asks
 the same question again. It drops the answers after measurement.
 
+Paste a list of stations with zero-width spaces between numbers and
+names. Type in the middle of a name, select across a line break and
+undo. Repeat with halfwidth katakana, or with a mix of English and
+Ethiopic labels. A zero-width space can affect wrapping. Check that
+the caret stays beside the letters you enter.
+
 Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
 or emoji fill most of the paragraph or ASCII letters or digits often
@@ -269,6 +275,18 @@ spaces and punctuation within left-to-right text. Try pasting a long
 line ending in “Hello!”, then press Left and type immediately. The new
 text goes before the exclamation point.
 
+In Notes, paste a long paragraph ending in “draft”. Press Ctrl+Left
+and then Right. Hold Shift and press Left to select the d. Type X and
+check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
+Left and Shift+Right to select the first letter. Undo after typing
+should restore the word in either case.
+
+In Notes, paste a long paragraph starting with a word in English.
+Press Ctrl+A, then Right and type X. The field can append X while
+the paragraph is still wrapping. Undo and try Left instead. X should
+appear at the start. If both ends read right to left, the arrow
+waits for Windows to order the selection on screen.
+
 In Notes, paste a long paragraph ending in `Done.`, press Left and
 immediately type X. The note should end in `DoneX.`. Press Ctrl+Z to
 restore the sentence. Repeat with `v2.0`, `(end)` and `東京。`. Look for
@@ -300,11 +318,12 @@ enough to hide the caret, then resize the window or change the text
 size in Windows. The passage at the top should stay in view. Type a
 letter to return to the insertion point. Press **Ctrl+Z** to undo.
 
-Try several quick wheel turns while a long note is wrapping. Each
-turn counts, even when the total passes a full screen. At the top
-of the note, scroll up and then down. The first downward turn should
-move the text. Click a word while the text wraps and type a letter.
-Check the insertion point and undo the edit.
+Scroll quickly while resizing a long note. Try a long run in one
+direction, then several quick reversals. The window should respond
+while the text wraps. Each turn counts, even across several screens.
+At the top, scroll up and then down. The first downward turn should
+move the text. Click a word while the text wraps, type a letter and
+undo. Check that the caret returns to the word you clicked.
 
 In Notes, separate two long paragraphs by several screens of short
 lines. Jump between them with **Ctrl+Home** and **Ctrl+End**. Try
@@ -501,6 +520,29 @@ to show fields and buttons as the route or a draft changes. Use a
 distinct string state for each field, even in mutually exclusive branches.
 The form preview rejects repeated rows, styled or disabled buttons,
 other controls, services and password fields in supplied plans.
+
+## Edit Markdown source
+
+In a copy of [Letter](form/letter.contract), add `markup="markdown"` to
+the editable `textarea`. Leave the value and input action in place.
+Save the copy as `target/Markdown.contract`.
+
+```powershell
+cargo run -p contract --bin contract -- build target/Markdown.contract --target windows -o target/Markdown.plan
+cargo run -p exact-windows-form --features apps,markdown,exact-windows/directwrite -- target/Markdown.plan
+```
+
+In **Message**, type `*future*` on the third line. Enter three backticks
+on the first line. The word changes from italics to code. Press Ctrl+Z
+to restore italics. All the punctuation stays visible and editable.
+Links are text and never open a browser. Markdown uses software drawing
+even with `gpu-fields`.
+
+Inside a code block, edit a word or split a line. Only the changed
+lines need a style check. Three consecutive backticks or tildes can
+close the block and change the meaning of everything below it. In
+ordinary text, keep blank lines between paragraphs to limit how far
+the editor looks for a missing link bracket or emphasis marker.
 
 ## Compare hardware and software field painting
 

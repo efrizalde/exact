@@ -13,7 +13,7 @@ use exact_schema::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn sheet_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
+pub(super) fn content_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
     (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
 }
 
@@ -355,7 +355,8 @@ impl Navigation {
                     // identifies the one header whose cover the native editor can cross.
                     if let Some(id) = shape.search {
                         let disabled = self.nodes[&id].disabled;
-                        let results = self.search_results(reader, numbers, id, r.node, header);
+                        let (flags, results) =
+                            self.search_item(reader, numbers, id, r.node, header);
                         insert(
                             sides,
                             exact_scene::ChromeItem::new(
@@ -363,8 +364,8 @@ impl Navigation {
                                 r.node,
                                 header,
                                 0,
-                                (u32::from(disabled) << 1) | (u32::from(results.is_some()) << 2),
-                                results.unwrap_or(0),
+                                (u32::from(disabled) << 1) | flags,
+                                results,
                             ),
                             encode_chrome_spec("", "", ""),
                         );
@@ -447,24 +448,34 @@ impl Navigation {
 
     // An unresolved relation still declares placement. Its controller may
     // already be active when the app first mounts the result list.
-    fn search_results(
+    fn search_item(
         &self,
         reader: &ReaderProjection,
         numbers: &NodeNumbers,
         field: u32,
         route: u32,
         header: u32,
-    ) -> Option<u32> {
-        let row = reader.get(numbers.resolve(reader, field)?)?;
-        let props = row.properties.carried()?;
+    ) -> (u32, u32) {
+        let Some(props) = numbers
+            .resolve(reader, field)
+            .and_then(|slot| reader.get(slot))
+            .and_then(|row| row.properties.carried())
+        else {
+            return (0, 0);
+        };
+        // The resolved field hints alone cannot distinguish inputmode="search"
+        // from the implicit keyboard of an ordinary search input.
+        let authored = |id: PropId| u32::from(matches!(props.get(id as u16), Some(Value::Str(_))));
+        let flags = (authored(PropId::InputMode) << 3) | (authored(PropId::Autocorrect) << 4);
         if !matches!(props.get(PropId::SearchResultsPlacement as u16), Some(Value::Str(s)) if *s == "detail")
         {
-            return None;
+            return (flags, 0);
         }
+        let flags = flags | 4;
         let Some(Value::Str(name)) = props.get(PropId::AccessibilityControls as u16) else {
-            return Some(0);
+            return (flags, 0);
         };
-        Some(name.with_str(|name| {
+        let results = name.with_str(|name| {
             let mut matches = self.nodes[&route].children.iter().copied().filter(|&id| {
                 id != header
                     && !name.is_empty()
@@ -475,7 +486,8 @@ impl Navigation {
                 (Some(id), None) if self.nodes[&id].facts & fact::HIDDEN == 0 => id,
                 _ => 0,
             }
-        }))
+        });
+        (flags, results)
     }
 
     fn find_back_control(&self, route: u32, back_name: &str) -> u32 {
@@ -569,7 +581,6 @@ pub(super) fn publish_drag_offer(
         ..
     }) = offer(props)?
     {
-        let columns = props.carried().expect("a transfer carries its properties");
         let (mut start, mut end) = (0, 0);
         if site.declaration != exact_core_plan::lists::VIEW {
             let declaration = plan.node(exact_plan::NodesId(site.declaration));
@@ -581,26 +592,8 @@ pub(super) fn publish_drag_offer(
                 }
             }
         }
-        let pixels = |key: PropId| match columns.get(key as u16) {
-            Some(Value::Float(bits)) => Some(f64::from_bits(*bits) as f32),
-            Some(Value::Int(value)) => Some(*value as f32),
-            _ => None,
-        };
-        let (shape, inset, radius) = match (pixels(PropId::LiftInset), pixels(PropId::LiftRadius)) {
-            (Some(i), Some(r)) if i.is_finite() && r.is_finite() && r >= 0. => (1, i, r),
-            _ => (0, 0., 0.),
-        };
-        let ground = match columns.get(PropId::LiftBackground as u16) {
-            Some(Value::Str(text)) => text.with_str(|s| match s {
-                "transparent" => 1,
-                "-exact-background" => 2,
-                "-exact-grouped-background" => 3,
-                "-exact-secondary-grouped-background" => 4,
-                "-exact-tertiary-grouped-background" => 5,
-                _ => 0,
-            }),
-            _ => 0,
-        };
+        let lift = crate::transfer::lift(props).unwrap_or_default();
+        let (inset, radius) = lift.shape.unwrap_or_default();
         insert(
             sides,
             exact_scene::DragOffer::new(
@@ -613,10 +606,10 @@ pub(super) fn publish_drag_offer(
                 u32::from(pictures),
                 start,
                 end,
-                shape,
+                u32::from(lift.shape.is_some()),
                 inset,
                 radius,
-                ground,
+                lift.background as u32,
             ),
             payload,
         );

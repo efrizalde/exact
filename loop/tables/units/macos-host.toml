@@ -28,6 +28,7 @@ paths = [
     "apple/swift/ImageLoad.swift",
     "apple/swift/LinkOffer.swift",
     "apple/swift/LocalDrop.swift",
+    "apple/scene/PickerValue.swift",
     "apple/swift/ShareRequest.swift",
     "apple/swift/SnapAreas.swift",
     "apple/swift/Clock.c",

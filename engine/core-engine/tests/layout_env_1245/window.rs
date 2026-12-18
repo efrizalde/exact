@@ -1198,3 +1198,59 @@ component App
         );
     }
 }
+
+#[test]
+fn controller_minimum_only_reaches_the_list_edges_left_exposed_by_the_bar() {
+    let plan = compile(
+        r#"
+type Edges = { left: number, right: number }
+type Observed = { systemMinimumLayoutMargins: Edges? }
+type Box = { observations: Observed? }
+fn edges(b: Box) -> string = match b.observations { case some(o) => match o.systemMinimumLayoutMargins { case some(m) => `${m.left} ${m.right}`, case none => "unmeasured" }, case none => "absent" }
+routes nav
+  home "/"
+component App
+  resource list = exactGeometry("list") as shape Box
+  resource full = exactGeometry("full") as shape Box
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId="owner"
+          scroll id="list" position="absolute" left=0 right=84 height=553 testId="port"
+          column id="full" position="absolute" inset=0
+          text `${edges(list)} / ${edges(full)}` testId="insets"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(951., 669.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    let sample = OwnerSample {
+        width: 951.,
+        height: 669.,
+        cover: 1,
+        safe_area: SafeAreaInsets {
+            right: 84.,
+            ..Default::default()
+        },
+    };
+    for (minimum, expected) in [
+        ([20., 20.], "20 0 / 20 20"),
+        ([0., 0.], "0 0 / 0 0"),
+        ([20., 20.], "20 0 / 20 20"),
+    ] {
+        assert_eq!(
+            engine.update_controller(owner, sample, None, minimum),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_frame(&mut engine, &scene, "port").2, 867.);
+        assert_eq!(node_text(&mut engine, &scene, "insets"), expected);
+        assert_eq!(
+            engine.update_controller(owner, sample, None, minimum),
+            Verdict::Idle
+        );
+        assert!(engine.take_revision().unwrap().is_none());
+    }
+}

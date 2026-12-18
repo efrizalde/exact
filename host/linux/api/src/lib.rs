@@ -12,6 +12,8 @@ mod images;
 mod metadata;
 #[cfg(feature = "bundled-page")]
 pub mod page;
+#[cfg(feature = "transfers")]
+pub mod photos;
 #[cfg(feature = "wall-clock")]
 pub mod services;
 pub use metadata::{check_dataset, check_dataset_for};
@@ -22,6 +24,7 @@ pub mod providers;
 pub mod regions;
 #[cfg(feature = "script")]
 pub mod script;
+mod transfers;
 pub mod workspace;
 mod world;
 pub use world::{Descriptor, World};
@@ -121,6 +124,8 @@ pub enum Provider {
     Documents,
     Regions,
     Plain,
+    Transfer,
+    DataTransfer(DataWindow),
     Commands,
     World(World),
     Origin,
@@ -183,7 +188,7 @@ fn presenter_interactions(plan: &Plan, drawing: bool) -> (bool, bool) {
     (motion, commands)
 }
 
-pub use presenter::MotionWindow;
+pub use presenter::{DataWindow, MotionWindow};
 mod presenter;
 
 #[derive(Deserialize)]
@@ -583,7 +588,20 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return Err("use a lowercase dotted app id and a single-line app name".into());
     }
     app.images.check(p)?;
+    #[cfg(feature = "transfers")]
+    app.images.photos.check(p)?;
     let presenter = app.provider(p);
+    if transfers::requested(p) {
+        #[cfg(not(feature = "transfers"))]
+        return Err("Linux transfers need a transfer presenter".into());
+        #[cfg(feature = "transfers")]
+        {
+            if !presenter.transfers() {
+                return Err("Linux transfers need a compatible window without gestures".into());
+            }
+            transfers::validate(p)?;
+        }
+    }
     #[cfg(feature = "drawing-activities")]
     let drawing = presenter.has_drawing();
     #[cfg(not(feature = "drawing-activities"))]
@@ -600,7 +618,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return Err("Linux application requires a data provider".into());
     }
     if commands || app.workspace.is_some() {
-        let opens = exact_core_link::plan_uses_open_window(p);
         match presenter.base() {
             Provider::Commands => {}
             provider if DATA && provider.data_commands() => {}
@@ -610,9 +627,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         }
         if let Some(workspace) = &app.workspace {
             workspace.validate(p)?;
-        }
-        if opens && !p.route_guards.is_empty() {
-            return Err("Linux cannot share guarded routes across windows yet".into());
         }
     }
     if let Some(world) = app.world {
@@ -1013,6 +1027,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                     }
                     continue;
                 }
+                #[cfg(feature = "transfers")]
+                if presenter.transfers() && transfers::property(prop) {
+                    continue;
+                }
                 if prop == BackgroundMaterial {
                     if exact_core_plan::binding_closed_values(p, &b, |v| {
                         matches!(v.as_str(), Some("glass" | "glass-clear" | "none")).then_some(())
@@ -1092,6 +1110,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | ImageSource
                         | Href
                         | Id
+                        | AccessibilityExpanded
                         | AccessibilitySelected
                         | AccessibilityChecked
                         | AccessibilityPressed
@@ -1290,6 +1309,9 @@ struct Header<A = App> {
     app: A,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<(String, usize)>,
+    #[cfg(feature = "transfers")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    photos: Vec<(String, usize)>,
 }
 
 pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
@@ -1304,6 +1326,8 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
                 .or_else(|| app.binding.as_ref().map(Binding::fingerprint)),
             app,
             files: app.images.index()?,
+            #[cfg(feature = "transfers")]
+            photos: app.images.photos.index(),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -1311,6 +1335,8 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
     for bytes in app.images.files.values() {
         body.extend_from_slice(bytes);
     }
+    #[cfg(feature = "transfers")]
+    app.images.photos.append(&mut body);
     match &app.payload {
         #[cfg(feature = "providers")]
         Some(Payload::Providers(id)) => {
@@ -1388,6 +1414,12 @@ fn unpack(bytes: &[u8]) -> Result<(Header, &[u8]), String> {
     let mut header: Header = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
     let files = std::mem::take(&mut header.files);
     let payload = header.app.images.install(files, &body[split + 1..])?;
+    #[cfg(feature = "transfers")]
+    let payload = header
+        .app
+        .images
+        .photos
+        .install(std::mem::take(&mut header.photos), payload)?;
     Ok((header, payload))
 }
 

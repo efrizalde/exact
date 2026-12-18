@@ -1,4 +1,5 @@
-use super::api;
+use super::{api, Action, Cell, Rc, Sender};
+use gtk4::prelude::*;
 use std::ffi::OsString;
 
 /// Immutable launch input. The running engine owns the current URL.
@@ -137,3 +138,47 @@ pub(super) fn package_for<const MOTION: bool>(
 #[cfg(test)]
 #[path = "../../tests/desktop/entry.rs"]
 mod tests;
+
+pub(super) fn new_window(name: &str) -> gtk4::Window {
+    gtk4::Window::builder()
+        .title(name)
+        .default_width(540)
+        .default_height(480)
+        .build()
+}
+
+// GTK needs the title bar before the window is realized. A later route
+// or dialog can need Back even if the first frame does not.
+pub(super) fn system_titlebar(plan: &exact_plan::Plan) -> bool {
+    plan.router.is_none()
+        && !plan.bindings.iter().any(|binding| {
+            binding.kind == exact_plan::BindingKind::Prop
+                && binding.id == exact_core_plan::vocab::PropId::SemanticTag as u16
+                && exact_core_plan::literal_value(plan, &binding)
+                    .as_ref()
+                    .and_then(|value| value.as_str())
+                    .is_none_or(|tag| tag == "dialog")
+        })
+}
+
+pub(super) fn back_button(
+    window: &gtk4::Window,
+    system_titlebar: bool,
+    input: Sender<Action>,
+    visit: Rc<Cell<Option<u64>>>,
+) -> Option<gtk4::Button> {
+    if system_titlebar {
+        return None;
+    }
+    let header = gtk4::HeaderBar::new();
+    let back = gtk4::Button::with_label("Back");
+    back.set_visible(false);
+    header.pack_start(&back);
+    window.set_titlebar(Some(&header));
+    back.connect_clicked(move |_| {
+        if let Some(v) = visit.get() {
+            let _ = input.send(Action::Back(v));
+        }
+    });
+    Some(back)
+}

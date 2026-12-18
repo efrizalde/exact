@@ -57,7 +57,7 @@ internal object ExactIbexBoot {
         savedNav: ByteArray?,
         plan: ByteArray,
         keptBytes: ByteArray?,
-        window: ExactActivity.WindowSample,
+        window: WindowSample,
         measurer: TextMeasurer,
         waker: AuthFenceWaker,
     ): Long {

@@ -12,12 +12,14 @@ mod scope;
 mod span;
 pub use span::{Span, SpanUnit};
 mod viewport;
+mod wheel;
 mod word;
+pub use crate::Decoration;
 use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
 #[cfg(feature = "gpu-fields")]
 pub use line::FieldDevice;
-pub use line::{field_offscreen, Contrast, Decoration, Line};
+pub use line::{field_offscreen, Contrast, Line};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -127,7 +129,7 @@ mod object {
         pub(super) trailing: Cell<bool>,
         pub(super) reveal: Cell<Reveal>,
         pub(super) waiting: Cell<bool>,
-        pub(super) wheel: Cell<Vec<i32>>,
+        pub(super) wheel: Cell<wheel::Wheel>,
         pub(super) ready_rows: RefCell<Option<Rc<viewport::Layout>>>,
         pub(super) moved: Cell<bool>,
         pub(super) font_epoch: Cell<u64>,
@@ -483,16 +485,22 @@ impl Store {
     }
 
     fn grant(&self, sink: &Subscription, flags: u32) -> HRESULT {
+        let write = flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0;
         let grant = || {
             self.lock.set(flags & !TS_LF_SYNC);
-            let result = unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
+            let callback = || unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
+            let result = if write {
+                self.with_service_history(callback)
+            } else {
+                callback()
+            };
             self.lock.set(0);
             if self.rejecting.replace(false) {
                 self.finish_composition()?;
             }
             result
         };
-        let result = if flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0 {
+        let result = if write {
             self.service_write(grant)
         } else {
             grant()
@@ -510,7 +518,7 @@ impl Store {
             .borrow()
             .as_ref()
             .map(|_| State::capture(self, &doc));
-        let change_text = self.composition_change(&doc, &at, text)?;
+        let removed = self.composed_part(&doc, &at).map(String::from);
         let edit = match doc.replace(at.clone(), text) {
             Err(Refused::TooLong) => return Ok(None),
             other => other.map_err(position)?,
@@ -520,6 +528,10 @@ impl Store {
             acpOldEnd: at.end as i32,
             acpNewEnd: doc.selection().end as i32,
         };
+        if edit.as_ref().is_some_and(|edit| edit.composing) {
+            let inserted = self.composed_part(&doc, &(at.start..doc.selection().end));
+            self.report_change(removed, inserted);
+        }
         if self.lock.get() == 0 {
             doc.align_caret();
         }
@@ -529,9 +541,6 @@ impl Store {
         self.reveal.set(Reveal::Caret);
         if let Some(edit) = edit {
             self.target.take();
-            if let Some(changed) = change_text {
-                self.report(CompositionEvent::Changed(changed));
-            }
             if let (Some(before), Some(history)) = (before, self.history.borrow_mut().as_mut()) {
                 history.record(
                     before,

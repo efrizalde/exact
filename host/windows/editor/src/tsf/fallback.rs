@@ -1,3 +1,4 @@
+use exact_text_tables::{bidi_class, script, BidiClass, Script};
 use std::{
     collections::HashMap,
     sync::{
@@ -405,7 +406,22 @@ fn han_or_hangul(c: u16) -> bool {
 }
 
 fn label_unit(c: u16) -> bool {
-    han_or_hangul(c) || matches!(c, 0x0900..=0x0eff | 0x1000..=0x109f)
+    han_or_hangul(c)
+        || matches!(c, 0x0900..=0x0eff | 0x1000..=0x109f | 0xff66..=0xffdc)
+        || (c >= 0x1200
+            && char::from_u32(u32::from(c)).is_some_and(|ch| {
+                matches!(
+                    script(ch),
+                    Script::Bopomofo
+                        | Script::Braille
+                        | Script::CanadianAboriginal
+                        | Script::Cherokee
+                        | Script::Ethiopic
+                        | Script::Han
+                        | Script::Vai
+                        | Script::Yi
+                )
+            }))
 }
 
 fn frequent(text: &[u16]) -> bool {
@@ -418,20 +434,26 @@ fn frequent(text: &[u16]) -> bool {
     let mut transitions = 0;
     let mut units = 0;
     let mut ideographs = 0;
+    let mut supplementary = 0;
     for w in text.windows(2) {
         transitions += usize::from(short(w[0]) != short(w[1]));
         units += usize::from(label_unit(w[1]));
         ideographs += usize::from(han(w[1]));
+        // Leading surrogates for planes 2 and 3. Check the actual
+        // character before counting a recurring Han label.
+        supplementary += usize::from(matches!(w[1], 0xd840..=0xd8bf));
     }
     let threshold = text.len() / 32;
     transitions >= text.len() / 8
         || (units > threshold && recurring_labels(text, Sample::Labels))
+        || (supplementary >= threshold && recurring_labels(text, Sample::Supplementary))
         // Han can alternate with another label script, even without spaces.
         || (ideographs > threshold && units > ideographs && recurring_labels(text, Sample::Han))
 }
 
 enum Sample {
     Labels,
+    Supplementary,
     Han,
     Pairs,
 }
@@ -441,16 +463,22 @@ enum Sample {
 fn recurring_labels(text: &[u16], sample: Sample) -> bool {
     let label: fn(u16) -> bool = match sample {
         Sample::Labels => label_unit,
+        Sample::Supplementary => |c| matches!(c, 0xd800..=0xdfff),
         Sample::Han => han,
         Sample::Pairs => |c| matches!(c, 0x0590..=0x06ff),
     };
     let paired = matches!(sample, Sample::Pairs);
-    let separates = |c| {
+    let separates = |run: &[u16]| {
         if paired {
-            ascii_letter(c)
-        } else {
-            c == u16::from(b'\t') || char::from_u32(u32::from(c)).is_some_and(char::is_alphabetic)
+            return run.len() <= 16
+                && char::decode_utf16(run.iter().copied()).any(|c| {
+                    c.is_ok_and(|ch| ch.is_alphabetic() && bidi_class(ch) == BidiClass::L)
+                });
         }
+        run.iter().any(|&c| {
+            matches!(c, 0x09 | 0x200b | 0x2028 | 0x2029)
+                || char::from_u32(u32::from(c)).is_some_and(char::is_alphabetic)
+        })
     };
     let mut saved = [(&[][..], &[][..]); 16];
     let mut next = 0;
@@ -458,9 +486,14 @@ fn recurring_labels(text: &[u16], sample: Sample) -> bool {
     let mut preceding = None;
     for run in text.chunk_by(|a, b| label(*a) == label(*b)) {
         if !label(run[0]) {
-            preceding = run.iter().copied().any(separates).then_some(run);
+            preceding = separates(run).then_some(run);
         } else if let Some(prefix) = preceding {
-            if run.len() > 16 || (paired && prefix.len() > 16) {
+            if run.len() > 16 {
+                continue;
+            }
+            if matches!(sample, Sample::Supplementary)
+                && !matches!(char::decode_utf16(run.iter().copied()).next(), Some(Ok(ch)) if script(ch)==Script::Han)
+            {
                 continue;
             }
             // Numbered Latin labels can make each adjacent request unique.

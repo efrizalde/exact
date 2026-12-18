@@ -6,6 +6,8 @@ use exact_plan::{ResourcesRow, TypeKind, TypesId};
 mod chain;
 pub use chain::NativeBand;
 
+pub(super) type PendingViews = BTreeMap<SlotId, (u32, Option<[[i32; 4]; 4]>)>;
+
 pub(crate) type Project = fn(&Plan, &ResourcesRow, Option<&Reading>) -> Option<Value>;
 
 #[derive(Default, Clone, PartialEq)]
@@ -309,6 +311,7 @@ pub(super) struct Samples {
     chain: bool,
     entries: BTreeMap<usize, Entry>,
     views: Vec<ViewRequest>,
+    view_targets: BTreeMap<SlotId, usize>,
     generation: u64,
 }
 
@@ -374,6 +377,7 @@ impl Samples {
                 project,
                 entries,
                 views,
+                view_targets: BTreeMap::new(),
                 safe,
                 keyboard: geometry_keyboard(plan),
                 chain,
@@ -458,13 +462,71 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .is_some_and(|g| g.safe)
     }
 
+    fn commit_view_regions(&mut self) -> Result<(), String> {
+        let mut pending = self.pending_views.take();
+        let Some(views) = self.core.layout_driver().and_then(|d| d.view_regions()) else {
+            return Ok(());
+        };
+        if views.is_empty() || (pending.is_none() && self.window_reader().is_none()) {
+            return Ok(());
+        }
+        let reader = self.reader();
+        let style = self.style_reader();
+        let stamp = |slot| {
+            style
+                .list_generation(slot)
+                .or_else(|| reader.get(slot).map(|node| node.mount_generation))
+        };
+        if let Some(reports) = pending.as_mut() {
+            reports.retain(|&slot, (generation, _)| {
+                views.contains_key(&slot) && stamp(slot) == Some(*generation)
+            });
+        }
+        // A collection can reuse a slot for a different mounted view.
+        if self.window_reader().is_some() {
+            for (&slot, view) in views {
+                if view.measured.is_some() && stamp(slot) != Some(view.generation) {
+                    pending
+                        .get_or_insert_with(Default::default)
+                        .entry(slot)
+                        .or_insert((0, None));
+                }
+            }
+        }
+        let Some(reports) = pending.filter(|p| !p.is_empty()) else {
+            return Ok(());
+        };
+        self.core
+            .turn(|turn| {
+                for (&slot, &(generation, bands)) in reports.iter() {
+                    turn.set_view_regions(slot, generation, bands)?;
+                }
+                Ok(())
+            })
+            .map_err(|e| format!("view region commit refused: {e:?}"))
+    }
+
     /// Combine readers of the same element before sampling its native view.
     pub fn next_view_target(&self, cursor: &mut usize) -> Option<(SlotId, u8)> {
-        let samples = self.state.as_ref()?.geometry.as_ref()?;
-        while let Some(request) = samples.views.get(*cursor) {
-            *cursor += 1;
-            if let Some(slot) = samples.entries.get(&request.first)?.target {
-                return Some((slot, request.fields));
+        let resources = self.state.as_ref().and_then(|s| s.geometry.as_deref());
+        let views = self.core.layout_driver().and_then(|d| d.view_regions());
+        let count = resources.map_or(0, |s| s.views.len());
+        if let Some(samples) = resources {
+            while let Some(request) = samples.views.get(*cursor) {
+                *cursor += 1;
+                if let Some(slot) = samples.entries.get(&request.first)?.target {
+                    let layout = views
+                        .and_then(|v| v.get(&slot))
+                        .is_some_and(|r| r.edges != 0);
+                    return Some((slot, request.fields | u8::from(layout)));
+                }
+            }
+        }
+        let start = SlotId::initial(u32::try_from(*cursor - count).ok()?);
+        for (&slot, reader) in views?.range(start..) {
+            *cursor = count + slot.slot as usize + 1;
+            if reader.edges != 0 && !resources.is_some_and(|s| s.view_targets.contains_key(&slot)) {
+                return Some((slot, 1));
             }
         }
         None
@@ -477,16 +539,34 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         regions: Option<[[i32; 4]; 5]>,
         guide: Option<[i32; 4]>,
     ) -> bool {
+        let mut changed = false;
+        if let Some(reader) = self
+            .core
+            .layout_driver()
+            .and_then(|d| d.view_regions())
+            .and_then(|views| views.get(&slot))
+            .filter(|r| r.edges != 0)
+        {
+            let local = regions.map(|[_, a, b, c, d]| [a, b, c, d]);
+            let pending = self.pending_views.as_ref().and_then(|p| p.get(&slot));
+            let (stamp, old) = match pending {
+                Some((stamp, old)) => (*stamp, old.as_ref()),
+                None => (reader.generation, reader.measured.as_deref()),
+            };
+            if (stamp != generation && old.is_some()) || reader.changed(old, local.as_ref()) {
+                self.pending_views
+                    .get_or_insert_with(Default::default)
+                    .insert(slot, (generation, local));
+                changed = true;
+            }
+        }
         let Some(samples) = self.state.as_mut().and_then(|s| s.geometry.as_mut()) else {
-            return false;
+            return changed;
         };
-        let Some(view) = samples
-            .views
-            .iter_mut()
-            .find(|v| samples.entries[&v.first].target == Some(slot))
-        else {
-            return false;
+        let Some(&index) = samples.view_targets.get(&slot) else {
+            return changed;
         };
+        let view = &mut samples.views[index];
         let regions = regions.filter(|_| view.fields & 1 != 0);
         let guide = guide.filter(|_| view.fields & 2 != 0);
         let next = (regions.is_some() || guide.is_some()).then_some(ViewMeasurement {
@@ -496,7 +576,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             guide,
         });
         if view.measured == next {
-            return false;
+            return changed;
         }
         view.measured = next;
         true
@@ -579,7 +659,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             bool,
         ),
     ) -> Result<(), String> {
-        if !DATA || !host.dirty() || host.in_flight() || !self.reads_geometry() {
+        if !host.dirty() || host.in_flight() {
+            return Ok(());
+        }
+        // A single native layout can report several views. Commit them together
+        // before projecting geometry, even for a plan without data resources.
+        self.commit_view_regions()?;
+        if !DATA || !self.reads_geometry() {
             return Ok(());
         }
         let (env, bands, measured_keyboard) = environment();
@@ -709,6 +795,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         && prior.target != samples.entries[&index].target
                     {
                         samples.views[view].measured = None;
+                        if let Some(slot) = prior.target {
+                            if samples.view_targets.get(&slot) == Some(&view) {
+                                samples.view_targets.remove(&slot);
+                            }
+                        }
+                        if let Some(slot) = samples.entries[&index].target {
+                            samples.view_targets.insert(slot, view);
+                        }
                     }
                 }
             }

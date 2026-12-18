@@ -557,10 +557,20 @@ fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
 }
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
 pub fn appearance(plan: &exact_plan::Plan) -> bool {
-    selects_style(plan, |style, field| {
-        style["layout"] != true
-            || field.starts_with("border_")
-            || ["overflow_x", "overflow_y"].contains(&field)
+    view_region_styles(plan)
+        || native_property(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
+        || selects_style(plan, |style, field| {
+            style["layout"] != true
+                || field.starts_with("border_")
+                || ["overflow_x", "overflow_y"].contains(&field)
+        })
+}
+
+// These styles need a view even if the box has no other presentation.
+pub(crate) fn view_region_styles(plan: &exact_plan::Plan) -> bool {
+    style_reads(plan, |_, _, text| {
+        (text.contains("--exact-layout-margins-") || text.contains("--exact-readable-content-"))
+            && exact_kernel_style::style::env::reads_local_region(text)
     })
 }
 
@@ -664,8 +674,8 @@ pub(crate) fn file_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: b
     !canvas && (all_controls || native(plan, "File"))
 }
 
-/// Whether this UIKit product links the shared date and time picker.
-pub(crate) fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+/// Whether this Apple product links the date and time picker.
+pub fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || native(plan, "Date") || native(plan, "Time"))
 }
 
@@ -1302,7 +1312,17 @@ pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
 }
 
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::ViewportFit]) || geometry_observations(plan, false)
+    native_property(plan, &[PropId::ViewportFit])
+        || geometry_observations(plan, false)
+        || reads_viewport(
+            plan,
+            &[
+                "safeAreaTop",
+                "safeAreaRight",
+                "safeAreaBottom",
+                "safeAreaLeft",
+            ],
+        )
 }
 
 pub(crate) fn reads_local_safe_area(text: &str) -> bool {
@@ -1385,10 +1405,6 @@ pub fn fold_env(plan: &exact_plan::Plan) -> bool {
             "horizontalViewportSegments",
             "verticalViewportSegments",
             "segments",
-            "safeAreaTop",
-            "safeAreaRight",
-            "safeAreaBottom",
-            "safeAreaLeft",
             "keyboardHeight",
         ],
     ) {

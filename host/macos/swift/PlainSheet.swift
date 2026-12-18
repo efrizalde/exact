@@ -7,6 +7,6 @@ private struct SheetSource {
       exact_session_update_owner(session, id, report)
     }
   }
-  func sample(_ pane: AppRoutePane, _ host: SessionView) -> Sample? { Sample() }
+  func sample(_ pane: AppRoutePane, _ host: SessionView, safe: NSEdgeInsets) -> Sample? { Sample() }
   func changed(_ pane: AppRoutePane, _ host: SessionView) {}
 }

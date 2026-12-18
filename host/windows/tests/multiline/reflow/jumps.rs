@@ -991,8 +991,13 @@ fn seeded_wheel_burst_is_bounded_and_yields_to_typing() -> Result<()> {
         );
     }
     store.invalidate_geometry();
-    line.draw(&store, area, 96, 1)?;
-    assert!(!store.preparing());
+    assert_eq!(
+        line.draw(&store, area, 96, 1).unwrap_err().code(),
+        TS_E_NOLAYOUT
+    );
+    assert!(store.preparing());
+    assert!(store.painted_selection().is_none());
+    finish(hwnd, &line, &store, area, 96)?;
     let rows = store.visible_spans()?;
     store.select_span(2..2)?;
     line.paint(&store, area, 96)?;
@@ -1011,5 +1016,96 @@ fn seeded_wheel_burst_is_bounded_and_yields_to_typing() -> Result<()> {
     assert!(store.value()?.starts_with("WoXrd0 "));
     assert!(store.owned_caret()?.is_some());
     assert_eq!(store.visible_spans()?[0].start, 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_long_wheel_reversals_wait_for_the_new_width() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text: String = (0..1400).map(|i| format!("Word{i} ")).collect();
+    let area = RECT {
+        right: 300,
+        ..RECTANGLE
+    };
+    for (pattern, dpi) in [
+        (&[1][..], 96),
+        (&[-3, 3][..], 120),
+        (&[2, 2, -2, -2, 2, 2][..], 96),
+        (&[i32::MAX, -i32::MAX, i32::MAX][..], 144),
+    ] {
+        let (store, binding, line) = shown(hwnd, &text)?;
+        store.invalidate_layout();
+        let turns = || pattern.iter().copied().cycle().take(144);
+        for (i, turn) in turns().enumerate() {
+            let rect = RECT {
+                right: area.right + 143 - i as i32,
+                ..area
+            };
+            store.invalidate_geometry();
+            assert_eq!(
+                line.draw(&store, rect, dpi, turn).unwrap_err().code(),
+                TS_E_NOLAYOUT,
+                "turn {i} of {pattern:?}"
+            );
+        }
+        assert!(store.painted_selection().is_none());
+        finish(hwnd, &line, &store, area, dpi)?;
+        assert_eq!(store.selection(), 2..2);
+        let rows = store.visible_spans()?;
+        assert!(rows[0].start > 2);
+        let hit = query(&binding, rows[0].start as i32)?;
+        let pixels = pixels_across(hwnd, area, area.right - area.left)?;
+        store.select_span(2..2)?;
+        line.paint(&store, area, dpi)?;
+        for turn in turns() {
+            line.draw(&store, area, dpi, turn)?;
+        }
+        assert_eq!(store.visible_spans()?, rows, "{pattern:?} at {dpi}");
+        assert_eq!(query(&binding, rows[0].start as i32)?, hit);
+        assert!(pixels_across(hwnd, area, area.right - area.left)? == pixels);
+        assert!(store.take_edits().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_distinct_turns_keep_the_pending_queue_bounded() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text: String = (0..700).map(|i| format!("Word{i} ")).collect();
+    let (store, _binding, line) = shown(hwnd, &text)?;
+    let area = RECT {
+        right: 300,
+        ..RECTANGLE
+    };
+    let turns = || (1..=65).map(|i| if i % 2 == 0 { -i } else { i });
+    for (i, turn) in turns().enumerate() {
+        let rect = RECT {
+            right: area.right + 64 - i as i32,
+            ..area
+        };
+        store.invalidate_geometry();
+        let result = line.draw(&store, rect, 96, turn);
+        if i < 64 {
+            assert_eq!(result.unwrap_err().code(), TS_E_NOLAYOUT);
+        } else {
+            result?;
+        }
+    }
+    assert!(!store.preparing());
+    let rows = store.visible_spans()?;
+    store.select_span(2..2)?;
+    line.paint(&store, area, 96)?;
+    for turn in turns() {
+        line.draw(&store, area, 96, turn)?;
+    }
+    assert_eq!(store.visible_spans()?, rows);
     Ok(())
 }

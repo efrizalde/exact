@@ -39,6 +39,10 @@ pub(super) trait Backend {
     }
     #[cfg(feature = "commands")]
     fn report(&mut self, _: &mut windows::Port) {}
+    #[cfg(feature = "commands")]
+    fn revoke(&mut self) -> Result<(), String> {
+        Err("Guarded windows require a desktop session".into())
+    }
     #[cfg(feature = "account")]
     fn screen(&self) -> account::Screen {
         account::Screen::Fixed
@@ -72,7 +76,7 @@ pub(super) trait Backend {
     }
     fn settle(&mut self) -> Result<(), String>;
     fn input(&mut self, action: Action) -> Result<(), String>;
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, _: &mut drag::Session, _: drag::Event) -> Result<(), String> {
         Ok(())
     }
@@ -95,7 +99,11 @@ pub(super) trait Backend {
     fn close(&mut self) -> Result<(), String> {
         Ok(())
     }
-    fn finish(self, _events: &std::sync::mpsc::Receiver<Action>) -> Result<(), String>
+    fn finish(
+        self,
+        _events: &std::sync::mpsc::Receiver<Action>,
+        #[cfg(feature = "commands")] _: &windows::Ticket,
+    ) -> Result<(), String>
     where
         Self: Sized,
     {
@@ -104,10 +112,21 @@ pub(super) trait Backend {
 }
 
 impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
-    fn finish(mut self, events: &std::sync::mpsc::Receiver<Action>) -> Result<(), String> {
+    fn finish(
+        mut self,
+        events: &std::sync::mpsc::Receiver<Action>,
+        #[cfg(feature = "commands")] ticket: &windows::Ticket,
+    ) -> Result<(), String> {
         // Deliver outstanding saves and any checkpoints their replies release.
         while C::durable() && self.unanswered() != 0 {
-            self.settle()?;
+            {
+                #[cfg(feature = "commands")]
+                let Some(_turn) = ticket.enter()?
+                else {
+                    break;
+                };
+                self.settle()?;
+            }
             if self.unanswered() != 0 {
                 events
                     .recv()
@@ -117,6 +136,10 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         Ok(())
     }
 
+    #[cfg(feature = "commands")]
+    fn revoke(&mut self) -> Result<(), String> {
+        self.revoke_presentation()
+    }
     #[cfg(feature = "commands")]
     fn report(&mut self, port: &mut windows::Port) {
         port.report(self.url(), self.engine.take_window_intents());
@@ -153,10 +176,13 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn settle(&mut self) -> Result<(), String> {
         self.settle()
     }
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, session: &mut drag::Session, event: drag::Event) -> Result<(), String> {
-        session.apply(&mut self.engine, event)?;
-        self.settle()
+        if let Some(link) = session.apply(&mut self.engine, event)? {
+            self.finish_link(link.path().split_once('#').map(|(_, part)| part.to_owned()))
+        } else {
+            self.settle()
+        }
     }
     fn advance_height(&mut self, ms: f64) -> Result<(), String> {
         self.advance_height(ms)
@@ -185,7 +211,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             #[cfg(feature = "commands")]
-            Action::Open(url) => {
+            Action::Open(_, url) => {
                 use exact_engine_api::Engine;
                 self.engine.open(&url).map_err(|e| format!("{e:?}"))?;
                 self.settle()

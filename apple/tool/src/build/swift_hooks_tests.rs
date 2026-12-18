@@ -381,7 +381,7 @@ fn fold_env_hooks_are_absent_by_default_and_emitted_when_selected_1245() {
     assert!(
         wired.contains("func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }")
     );
-    assert!(wired.contains("func foldSampleNeedsReport(_ view: SessionView) -> Bool"));
+    assert!(wired.contains("insets: insets, changed: changed)"));
     assert!(wired.contains("func sendViewportSample(_ view: SessionView"));
     assert!(wired.contains("func engineSplitColumnFrames(_ view: SessionView"));
     assert!(
@@ -648,17 +648,14 @@ component App
             "{attribute}"
         );
         assert!(!out.contains("refreshUnpublishedPadding"), "{attribute}");
-        assert_eq!(out.contains("scheduleOwnerReport"), enabled, "{attribute}");
-        assert_eq!(
-            out.contains("view.applyReportedInsets(within: owner)"),
-            enabled,
-            "{attribute}"
-        );
-        assert_eq!(
-            out.contains("exact_session_scroll_terms"),
-            enabled,
-            "{attribute}"
-        );
+        for hook in [
+            "scheduleOwnerReport",
+            "refreshMountedOwners",
+            "view.applyReportedInsets(within: owner)",
+            "exact_session_scroll_terms",
+        ] {
+            assert_eq!(out.contains(hook), enabled, "{attribute} selects {hook}");
+        }
         assert_eq!(out.contains("keepsViewportHeight"), keeps, "{attribute}");
     }
 }
@@ -1167,7 +1164,11 @@ fn scroll_indicator_settings_select_the_native_writer() {
 
 #[test]
 fn plain_scroll_selects_reports_only_with_a_listener() {
-    for attr in ["", " scroll=moved", " scrollend=settled"] {
+    for (attr, base) in [
+        ("", "UIScrollView"),
+        (" scroll=moved", "ReportingScroll"),
+        (" scrollend=settled", "CompletionScroll"),
+    ] {
         let plan = contract::compile(&format!(
             r#"component App
   state seen = 0
@@ -1189,10 +1190,8 @@ fn plain_scroll_selects_reports_only_with_a_listener() {
             ..Default::default()
         }
         .emit(&mut out);
-        assert_eq!(
-            out.contains("typealias PlatformScroll = CompletionScroll"),
-            attr.contains("scrollend")
-        );
+        let expected = format!("typealias PlatformScroll = {base}");
+        assert!(out.contains(&expected), "{attr}");
     }
 }
 

@@ -321,8 +321,8 @@ internal class ExactDialogHost(
     private var pendingThemeRebuild: Boolean = false
 
     fun onThemeChanged(darkMode: Boolean) {
-        // Mark alerts for rebuild on the next `sync(darkMode)` so open native `AlertDialog`s pick
-        // up both light/dark transitions and wallpaper palette updates.
+        // Insets and local scroll can run before sync rebuilds the alerts.
+        lastDarkMode = darkMode
         pendingThemeRebuild = true
         for ((id, held) in presented) {
             if (held.isAlert) continue

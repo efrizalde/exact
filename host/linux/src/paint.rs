@@ -6,7 +6,7 @@
 //! one pixel frame, and the control the keys are on shown with ink and ground swapped.
 
 use crate::font;
-use crate::frame::{faded, inner, Clip, Frame, Grid, Picture, Radii, Rect, SQUARE};
+use crate::frame::{faded, inner, pixel, Clip, Frame, Grid, Picture, Radii, Rect, SQUARE};
 use crate::navigation::Navigation;
 use exact_core_engine::{TerminalCompanion, TerminalNodeMeta};
 use exact_scene::text::WhiteSpace;
@@ -430,9 +430,19 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             .unwrap_or(INK),
         alpha: 255,
     };
+    // Paint order often matches the side table. Leave a mismatched row
+    // for a later node and use the ordinary lookup for the current node.
+    let mut fills = view.snapshot.rows::<Paint>().iter().peekable();
+    let sample = &mut |id| {
+        let paint = fills
+            .next_if(|(&key, _)| key == u64::from(id))
+            .map(|(_, row)| row)
+            .or_else(|| view.snapshot.row::<Paint>(id));
+        (effect(id), paint.map(|r| &r.0))
+    };
     for &root in view.snapshot.roots() {
         node::<HARDWARE>(
-            view, &mut out, root, whole, false, navigation, native, &mut batch, effect, previous,
+            view, &mut out, root, whole, false, navigation, native, &mut batch, sample, previous,
         );
     }
     for dialog in open_dialogs(view) {
@@ -463,7 +473,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             navigation,
             native,
             &mut batch,
-            effect,
+            sample,
             None,
         );
     }
@@ -500,7 +510,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             navigation,
             native,
             &mut batch,
-            effect,
+            sample,
             None,
         );
     }
@@ -530,13 +540,9 @@ fn open_dialogs(view: &View<'_>) -> Vec<u32> {
         .collect()
 }
 
-fn is_dialog(meta: Option<&TerminalNodeMeta>) -> bool {
-    meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"))
-}
-
 #[allow(clippy::too_many_arguments)]
-fn node<const HARDWARE: bool>(
-    view: &View<'_>,
+fn node<'scene, const HARDWARE: bool>(
+    view: &View<'scene>,
     out: &mut Painted,
     id: u32,
     from: Inherited,
@@ -544,7 +550,7 @@ fn node<const HARDWARE: bool>(
     navigation: &Navigation,
     native: &mut impl Native,
     batch: &mut Option<&mut Vec<Quad>>,
-    effect: &impl Fn(u32) -> Effect,
+    sample: &mut impl FnMut(u32) -> (Effect, Option<&'scene Paint>),
     previous: Option<&Painted>,
 ) {
     let snapshot = view.snapshot;
@@ -552,46 +558,42 @@ fn node<const HARDWARE: bool>(
         return;
     };
     let meta = view.companion.nodes.get(&id);
-    // A covered entry is under the one shown; a dialog is painted when open, above the rest.
-    if navigation.covered(snapshot, id)
-        || (!top_root && (is_dialog(meta) || view.companion.menu_root(id)))
-    {
+    let menu = meta.is_some_and(|m| m.popover.is_some()) && view.companion.menu_root(id);
+    let dialog = meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"));
+    if navigation.covered(snapshot, id) || (!top_root && (dialog || menu)) {
         return;
     }
     out.visited += 1;
     let record = item.node;
-    let sample = effect(id);
+    let (change, fill) = sample(id);
     let origin = (
-        from.origin.0 + record.x + f32::from(sample.dx),
-        from.origin.1 + record.y + f32::from(sample.dy),
+        from.origin.0 + record.x + f32::from(change.dx),
+        from.origin.1 + record.y + f32::from(change.dy),
     );
     let rect = Rect::snap(origin.0, origin.1, record.width, record.height);
     let alpha =
         (from.alpha as f32 * meta.map_or(1.0, |m| m.opacity.clamp(0.0, 1.0))).round() as u32;
     let kind = Kind::of(record.kind).unwrap_or(Kind::Box);
     let palette = from.palette.enter(view.companion, id);
-    let own_ink = palette.text_ink(snapshot, id);
-    let ink = own_ink.unwrap_or(from.ink);
+    let ink = || palette.text_ink(snapshot, id).unwrap_or(from.ink);
     let delegated = native.delegate_scoped(id, kind, rect, palette);
     let grid = native.grid();
     // GTK composes the controls over a canvas and moves a gesture subtree.
     // Baking the same backgrounds underneath would double their opacity.
     let moving = from.moving
         || (delegated
-            && (view.companion.menu_root(id)
+            && (menu
                 || matches!(kind, Kind::Canvas | Kind::Pressable)
                 || meta.is_some_and(|m| m.has_gesture || m.height_owner)));
     // The corners of the node's own shape, and its padding edge if it has a border.
-    let (mut radii, mut padding) = (SQUARE, (rect, SQUARE));
-    if let Some(mut paint) = palette
-        .box_paint(snapshot, id)
-        .filter(|_| !moving && !navigation.transparent(id))
-    {
+    let (mut radii, mut widths) = (SQUARE, [0; 4]);
+    if let Some(p) = fill.filter(|_| !moving && !navigation.transparent(id)) {
+        let mut paint = palette.resolve(snapshot, id, *p);
         radii = corners(&paint);
-        if let Some(background) = sample.background {
+        if let Some(background) = change.background {
             paint.background_light = background;
         }
-        padding = boxed::<HARDWARE>(
+        widths = boxed::<HARDWARE>(
             &mut out.frame,
             &paint,
             (rect, radii),
@@ -626,7 +628,7 @@ fn node<const HARDWARE: bool>(
                 text,
                 rect,
                 clip: from.clip,
-                ink: faded(ink, alpha),
+                ink: faded(ink(), alpha),
                 button: false,
                 white_space: white_space(view.companion.nodes.get(&id)),
             };
@@ -643,12 +645,12 @@ fn node<const HARDWARE: bool>(
             clip: from.clip.rect,
         });
     }
-    if !kind.drawn_by_role() {
+    if !kind.drawn_by_role() && (!item.children.is_empty() || record.flags & flag::SCROLLS != 0) {
         let mut below = Inherited {
             palette,
             moving,
             origin,
-            ink,
+            ink: ink(),
             alpha,
             ..from
         };
@@ -661,6 +663,7 @@ fn node<const HARDWARE: bool>(
             );
             below.clip = from.clip.within(port);
             // Rounded corners clip at the padding edge they round.
+            let padding = inner(rect, radii, widths);
             if padding.1 != SQUARE {
                 below.clip.round = Some(padding);
             }
@@ -711,14 +714,14 @@ fn node<const HARDWARE: bool>(
                     out.controls.push(target);
                 } else {
                     node::<HARDWARE>(
-                        view, out, child, below, false, navigation, native, batch, effect, None,
+                        view, out, child, below, false, navigation, native, batch, sample, None,
                     );
                 }
             }
         } else {
             for &child in children.iter() {
                 node::<HARDWARE>(
-                    view, out, child, below, false, navigation, native, batch, effect, None,
+                    view, out, child, below, false, navigation, native, batch, sample, None,
                 );
             }
         }
@@ -799,7 +802,12 @@ impl Palette {
     }
 
     pub fn box_paint(self, scene: &Snapshot, id: u32) -> Option<Paint> {
-        let mut p = scene.row::<Paint>(id)?.0;
+        Some(self.resolve(scene, id, scene.row::<Paint>(id)?.0))
+    }
+    fn resolve(self, scene: &Snapshot, id: u32, mut p: Paint) -> Paint {
+        if !self.dark && scene.rows::<exact_scene::ColourRoles>().is_empty() {
+            return p;
+        }
         let roles = scene
             .row::<exact_scene::ColourRoles>(id)
             .map(|(r, _)| *r)
@@ -811,7 +819,7 @@ impl Palette {
         p.right_light = color(p.right_light, p.right_dark, roles.right);
         p.bottom_light = color(p.bottom_light, p.bottom_dark, roles.bottom);
         p.left_light = color(p.left_light, p.left_dark, roles.left);
-        Some(p)
+        p
     }
 }
 
@@ -822,7 +830,7 @@ fn corners(paint: &Paint) -> Radii {
         (paint.bottom_right_x, paint.bottom_right_y),
         (paint.bottom_left_x, paint.bottom_left_y),
     ]
-    .map(|(rx, ry)| (rx.round() as i32, ry.round() as i32))
+    .map(|(rx, ry)| (pixel(rx), pixel(ry)))
 }
 
 fn solid(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32) -> bool {
@@ -844,7 +852,8 @@ fn solid(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32)
         clip: seen,
         rgba,
         glyph: None,
-        radius: crate::frame::fitted(rect, radii)[0].0 as u16,
+        // All eight radii are equal. The shorter side bounds their diameter.
+        radius: radii[0].0.clamp(0, rect.w.min(rect.h) / 2) as u16,
     });
     true
 }
@@ -940,7 +949,7 @@ fn control_inset(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rg
     true
 }
 
-/// An authored background and border. Returns the box's padding edge.
+/// Return border widths so only clipping parents have to fit their padding edge.
 fn boxed<const HARDWARE: bool>(
     frame: &mut Frame,
     paint: &Paint,
@@ -949,13 +958,13 @@ fn boxed<const HARDWARE: bool>(
     alpha: u32,
     batch: &mut Option<&mut Vec<Quad>>,
     native: &mut impl Native,
-) -> (Rect, Radii) {
+) -> [i32; 4] {
     let grid = native.grid();
     let area = grid.rect(rect);
     let corners = grid.radii(radii);
     let clip = grid.clip(clip);
     let rgba = faded(paint.background_light, alpha);
-    let widths = [paint.top, paint.right, paint.bottom, paint.left].map(|w| w.round() as i32);
+    let widths = [paint.top, paint.right, paint.bottom, paint.left].map(pixel);
     if let Some(quads) = batch {
         let handled = if widths == [0; 4] {
             rgba & 255 == 0 || solid(quads, area, corners, clip, rgba)
@@ -963,7 +972,7 @@ fn boxed<const HARDWARE: bool>(
             area.intersect(clip.rect).is_empty()
         };
         if handled {
-            return inner(rect, radii, widths);
+            return widths;
         }
         finish::<HARDWARE>(frame, batch, native);
     }
@@ -978,7 +987,7 @@ fn boxed<const HARDWARE: bool>(
         .map(|colour| faded(colour, alpha));
         frame.border(area, corners, grid.widths(rect, widths), colours, clip);
     }
-    inner(rect, radii, widths)
+    widths
 }
 
 /// A control the scene leaves to its host, drawn plainly (above). Returns the

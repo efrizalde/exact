@@ -30,6 +30,8 @@ mod reader;
 mod regions;
 #[path = "desktop/scroll.rs"]
 mod scroll;
+#[path = "desktop/transfers.rs"]
+mod transfers;
 
 #[test]
 fn seeded_script_packages_verify_the_export_on_every_load() {

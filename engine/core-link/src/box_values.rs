@@ -59,15 +59,13 @@ pub(super) fn lower(
     original: &exact_plan::Value,
 ) -> Option<V> {
     if let Some((unit, n)) = patch.relative.get(k) {
-        if unit == exact_kernel_style::style::relative::Unit::Hairline
-            && p.border_width_side().is_some()
-        {
-            return Some(V::Hairline);
-        }
-        return (unit == exact_kernel_style::style::relative::Unit::Em
-            && p.font_relative_length()
-            && n.is_finite())
-        .then(|| V::Em(n.to_bits()));
+        use exact_kernel_style::style::relative::Unit;
+        return match unit {
+            Unit::Hairline if p.border_width_side().is_some() => Some(V::Hairline),
+            Unit::Em if p.accepts_font_relative(n) => Some(V::Em(n.to_bits())),
+            Unit::Rem if p.accepts_font_relative(n) => Some(V::Rem(n.to_bits())),
+            _ => None,
+        };
     }
     Some(match patch.get(k) {
         RowValue::Dimension(d) => match d {

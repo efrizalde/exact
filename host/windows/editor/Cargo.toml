@@ -12,9 +12,11 @@ test = false
 bench = false
 
 [features]
+markdown = ["dep:exact-markdown"]
 gpu-fields = []
 
 [dependencies]
+exact-markdown = { path = "../../../markdown", optional = true }
 exact-text = { path = "../../../text/engine" }
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 

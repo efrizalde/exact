@@ -5,6 +5,11 @@ func hasMacStatusItems(_ host: SessionView) -> Bool {
   return macAccessory ? status.reachable : !status.items.isEmpty
 }
 
+func macStatusButton(_ host: SessionView, _ id: UInt32) -> NSStatusBarButton? {
+  let status = (host.menuHostStorage as? MacMenuHost)?.statusStorage as? MacStatusItems
+  return status?.items[id]?.button
+}
+
 func retireMacStatusItems(_ host: SessionView) {
   guard let menus = host.menuHostStorage as? MacMenuHost,
     let status = menus.statusStorage as? MacStatusItems

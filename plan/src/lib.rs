@@ -41,6 +41,7 @@ pub mod bytecode;
 pub mod bytes;
 mod entry;
 pub mod i18n;
+pub mod input;
 pub mod page;
 pub mod pool;
 pub mod units;
@@ -81,6 +82,8 @@ pub const HAPTIC_KINDS: [&str; 10] = [
     "error",
 ];
 
+mod schema;
+pub use schema::TypeSchema;
 pub mod shared;
 pub mod strings;
 pub mod surface_arguments;
@@ -400,17 +403,6 @@ impl CodeError {
 }
 
 impl Plan {
-    /// This plan's bytes through the decoder of its own surface's hosts
-    /// (LLP 1101.003 D9): how a tool that reads a plan of either surface, a
-    /// type generator, checks one a caller built.
-    pub fn redecode(&self) -> Result<Plan, PlanError> {
-        let bytes = self.encode();
-        match self.surface.as_str() {
-            "terminal" => Plan::decode_terminal(&bytes),
-            _ => Plan::decode(&bytes),
-        }
-    }
-
     /// The declared list maximum, when the type has one.
     pub fn list_maximum(&self, ty: TypesId) -> Option<core::num::NonZeroU32> {
         core::num::NonZeroU32::new(self.list_maxima.get(ty.0 as usize)?.maximum)
@@ -934,45 +926,6 @@ impl Plan {
                     return Err(refuse(s));
                 }
                 depth[s] = below;
-            }
-        }
-        Ok(())
-    }
-
-    /// No type reaches itself through an element or a field.
-    fn validate_acyclic_types(&self) -> Result<(), PlanError> {
-        // 0 unvisited, 1 on the path, 2 done; an explicit stack of (type, next edge).
-        let mut state = vec![0u8; self.types.len()];
-        for start in 0..self.types.len() {
-            if state[start] != 0 {
-                continue;
-            }
-            let mut stack = vec![(start, 0usize)];
-            state[start] = 1;
-            while let Some((ty, edge)) = stack.last_mut() {
-                let row = &self.types[*ty];
-                let edges = row.elem.map_or(0, |_| 1) + row.fields.len as usize;
-                if *edge == edges {
-                    state[*ty] = 2;
-                    stack.pop();
-                    continue;
-                }
-                let next = match (row.elem, *edge) {
-                    (Some(elem), 0) => elem.0 as usize,
-                    (elem, e) => {
-                        let field = row.fields.start as usize + e - usize::from(elem.is_some());
-                        self.fields[field].ty.0 as usize
-                    }
-                };
-                *edge += 1;
-                match state[next] {
-                    0 => {
-                        state[next] = 1;
-                        stack.push((next, 0));
-                    }
-                    1 => return Err(PlanError::TypeCycle { ty: next as u32 }),
-                    _ => {}
-                }
             }
         }
         Ok(())

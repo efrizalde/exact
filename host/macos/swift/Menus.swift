@@ -257,7 +257,8 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     let chords: [MacKeyChord]
   }
 
-  var commands = MacProjectionIndex<Command>()
+  // Apply already includes every descendant affected by inertness or a cover.
+  var commands = MacProjectionIndex<Command>(inheritedChangesIncluded: true)
   var statusStorage: AnyObject?
   private(set) var shortcutIndex: [MacKeyChord: [UInt32]] = [:]
   private(set) var projectedItems: [MacProjectedMenuItem] = []
@@ -524,8 +525,6 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     setProjectedMenuItems(items)
   }
 
-  /// O(1) root `performKeyEquivalent` lookup. Returns `false` if no active command owns the chord
-  /// so standard AppKit Edit / Window menu equivalents run unimpeded.
   func dispatchKeyEquivalent(_ event: NSEvent) -> Bool {
     guard let host, host.isWindowKey, event.window == nil || event.window === host.window,
       let chord = MacKeyChord.from(event)
@@ -669,42 +668,36 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
 
 /// Only the current native popover may report a transient dismissal.
 final class MacPopoverHost: NSObject, NSPopoverDelegate {
-  private var popovers: [UInt32: NSPopover] = [:]
-  private var onClose: [UInt32: (UInt32) -> Void] = [:]
+  private var active: [UInt32: (popover: NSPopover, onClose: (UInt32) -> Void)] = [:]
 
-  func show(
-    nodeId: UInt32, contentView: NSView, relativeTo rect: NSRect,
-    of positioningView: NSView, edge: NSRectEdge = .maxY,
-    onClose closed: ((UInt32) -> Void)? = nil
-  ) {
-    close(nodeId)
-    contentView.removeFromSuperview()
+  func show(_ id: UInt32, content: NSView, anchor: NSView, onClose: @escaping (UInt32) -> Void) {
+    close(id)
+    content.removeFromSuperview()
     let vc = NSViewController()
-    vc.view = contentView
+    vc.view = content
     let pop = NSPopover()
     pop.behavior = .transient
     pop.delegate = self
     pop.contentViewController = vc
-    pop.contentSize = contentView.frame.size
-    popovers[nodeId] = pop
-    if let closed { onClose[nodeId] = closed }
-    pop.show(relativeTo: rect, of: positioningView, preferredEdge: edge)
+    active[id] = (pop, onClose)
+    pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
   }
 
-  func close(_ nodeId: UInt32) {
-    onClose.removeValue(forKey: nodeId)
-    if let pop = popovers.removeValue(forKey: nodeId) {
-      pop.performClose(nil)
-    }
+  func resize(_ id: UInt32, to size: NSSize) {
+    guard let pop = active[id]?.popover, size.width > 0, size.height > 0,
+      pop.contentSize != size
+    else { return }
+    pop.contentSize = size
+  }
+
+  func close(_ id: UInt32) {
+    active.removeValue(forKey: id)?.popover.performClose(nil)
   }
 
   func popoverDidClose(_ notification: Notification) {
-    guard let pop = notification.object as? NSPopover else { return }
-    let closedIds = popovers.compactMap { $0.value === pop ? $0.key : nil }
-    for id in closedIds {
-      popovers.removeValue(forKey: id)
-      let cb = onClose.removeValue(forKey: id)
-      cb?(id)
-    }
+    guard let pop = notification.object as? NSPopover,
+      let id = active.first(where: { $0.value.popover === pop })?.key
+    else { return }
+    active.removeValue(forKey: id)?.onClose(id)
   }
 }

@@ -120,7 +120,7 @@ where
             }
             let horizontal = core
                 .computed_style(id)
-                .is_some_and(|style| Self::horizontal_scroll(&style));
+                .is_some_and(|style| style.horizontal_scroll());
             let (axis, maximum) = match (horizontal, bounds.travel()) {
                 (true, (across, _)) => (0, across),
                 (false, (_, down)) => (1, down),

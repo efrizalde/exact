@@ -59,14 +59,13 @@ pub fn delivers(p: &Plan) -> bool {
 #[inline]
 fn kept(p: &Plan) -> Vec<u32> {
     let keyed = |r: u32| p.regions[r as usize].kind == RegionKind::Each;
-    let outer: Vec<u32> = (0..p.regions.len() as u32)
-        .filter(|&r| {
-            p.regions[r as usize].arm.is_none() && !p.is_component_region(exact_plan::RegionsId(r))
-        })
-        .collect();
     if p.component_uses.iter().any(|u| u.arm.is_none()) {
         return Vec::new();
     }
+    let skip = p.component_regions();
+    let outer: Vec<u32> = (0..p.regions.len() as u32)
+        .filter(|&r| p.regions[r as usize].arm.is_none() && !skip[r as usize])
+        .collect();
     let &[root] = &outer[..] else {
         return Vec::new();
     };

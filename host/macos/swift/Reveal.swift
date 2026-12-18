@@ -72,8 +72,8 @@ struct MacReveal {
       let clip = scroll.contentView
       let range = clip.scrollRange
       let current = clip.scrollPosition
-      // Logical zero already includes the clip's leading inset. The
-      // remaining obstruction is the part paid by document padding.
+      // Logical zero includes the clip's leading inset. A negative margin
+      // can remove part of that clearance even without document padding.
       let inset = clip.contentInsets
       let credit = scroll.documentCredit
       let port = CGSize(
@@ -99,6 +99,7 @@ struct MacReveal {
       }
       next.x = min(range.width, max(0, next.x))
       next.y = min(range.height, max(0, next.y))
+      scroll.discardDeferredPlacement()
       if next != current {
         // A distant virtual window has no intermediate rows to animate through.
         if smooth && abs(current.y - next.y) < port.height && abs(current.x - next.x) < port.width {

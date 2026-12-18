@@ -414,15 +414,6 @@ struct ProbeEntry {
   var route: UInt32 = 1
   var visit: UInt64 = 42
 }
-struct ProbeSnapshot {
-  var header = ExactSceneHeader()
-  var generation: UInt32 = 2
-  func node(_ id: UInt32) -> ExactSceneNode? {
-    var node = ExactSceneNode()
-    node.generation = generation
-    return node
-  }
-}
 @MainActor func observedKeyboardOverlap(_ host: UIView) -> CGRect? {
   (host.subviews.first { $0 is SessionView } as? SessionView)?.observed
 }
@@ -514,18 +505,16 @@ final class SessionView: UIView {
 
 // Concrete Links.swift hooks matching apple/tool/src/build/swift_hooks.rs when fold_env == true.
 @MainActor func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }
-@MainActor func foldSampleNeedsReport(_ view: SessionView) -> Bool {
-  FoldHost.ensure(on: view).needsReport(for: view)
-}
 @MainActor func sendViewportSample(
   _ view: SessionView,
   _ session: UnsafeMutableRawPointer,
   _ size: CGSize,
   _ font: Float,
-  _ insets: ExactSafeAreaInsets
-) -> Int32 {
+  _ insets: ExactSafeAreaInsets,
+  _ changed: Bool
+) -> Int32? {
   FoldHost.ensure(on: view).sendSample(
-    session: session, view: view, size: size, font: font, insets: insets)
+    session: session, view: view, size: size, font: font, insets: insets, changed: changed)
 }
 @MainActor func engineSplitColumnFrames(
   _ view: SessionView, activeCols: [UInt32], height: CGFloat
@@ -719,7 +708,7 @@ struct FoldHostProbeMain {
     check(err2 == nil, "second prepareOpeningViewport failed: \(String(describing: err2))")
     check(probe_sample_calls() == 1, "unchanged geometry/fold/regions must not re-send sample; got \(probe_sample_calls())")
 
-    // Changing layoutMargins at fixed 951x669 size MUST trigger foldSampleNeedsReport -> second sample!
+    // A margin change at a fixed size still sends exactly one fresh sample.
     view.layoutMargins = UIEdgeInsets(top: 24, left: 20, bottom: 22, right: 20)
     view.layoutIfNeeded()
     if #available(iOS 26.0, *) {
@@ -796,10 +785,7 @@ struct FoldHostProbeMain {
     let rtl = content.effectiveUserInterfaceLayoutDirection == .rightToLeft
     check(probe_min_left() == Float(rtl ? minimum.trailing : minimum.leading) &&
       probe_min_right() == Float(rtl ? minimum.leading : minimum.trailing), "controller minimums")
-    controller.viewRespectsSystemMinimumLayoutMargins = false
-    content.layoutMarginsDidChange()
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-    check(probe_min_left() == 0 && probe_min_right() == 0, "explicit zero minimums")
+    verifyControllerMinimum(view, controller)
     verifyNativeChain(view, content)
     verifyDocumentChain()
     let beforeBurst = probe_owner_calls()
@@ -832,9 +818,9 @@ struct FoldHostProbeMain {
       content.safeAreaInsetsDidChange()
     }
     content.layoutSubviews()
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    drainOwnerReports()
     check(probe_owner_calls() == beforeNext + 2 && probe_owner().safe_area.top == 106,
-      "applying the first report suppressed the next layout")
+      "expected two owner reports ending at 106, got \(probe_owner_calls() - beforeNext) at \(probe_owner().safe_area.top)")
 
     sheetInsets()
 
@@ -1177,6 +1163,7 @@ struct FoldHostProbeMain {
     cards.applyReportedInsets()
     sampleList()
     check(g[4] == 154 && g[5] == 704 && g[8] == 0, "lost native travel after padding switched")
+    exerciseSignedClearance(cards, list)
     // The nested port owns its own clearance, even under the scrolled list.
     let inner = SessionView(frame: CGRect(x: 80, y: 180, width: 180, height: 120))
     list.addSubview(inner)
@@ -1295,7 +1282,9 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let hooks = include_str!("../src/build/window_hooks.rs");
     let clip = &hooks[hooks.find("@MainActor func stripClipWidth").unwrap()
         ..hooks.find("@MainActor func scrollPaddingHook").unwrap()];
-    let axis = format!("{clip}\n{axis}");
+    let completion = &reports[..reports.find("struct ScrollReport").unwrap()];
+    let axis =
+        format!("typealias ReportingScrollBase = UIScrollView\n{completion}\n{clip}\n{axis}");
     let backing = axis.replace("stripClipWidth(s as UIView, port.width)", "port.width");
     assert_ne!(backing, axis);
     let sheets = include_str!("navigation/SheetInsets.swift");
@@ -1339,6 +1328,8 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
                 &root.join("apple/swift/SessionChain.swift"),
                 &root.join("apple/swift/NativeChain.swift"),
                 &root.join("apple/swift/ViewGeometry.swift"),
+                &root.join("apple/swift/ViewMargins.swift"),
+                &root.join("apple/swift/ControllerMargins.swift"),
                 &harness_path,
             ],
             out,
@@ -1373,6 +1364,11 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     );
     let late_bin = viewport_seed("late_strip", "rememberStripReader(.init(self))", "");
     let lost_bin = viewport_seed("clamped_strip", "port.stripPosition(sides, &returning)", "");
+    let compact_bin = viewport_seed(
+        "compact_strip",
+        "guard moved else { return }",
+        "_ = moved\n          return",
+    );
     let replay_bin = viewport_seed(
         "replayed_strip",
         "abs(contentOffset.x + inset.left - saved.expected) <= 0.5",
@@ -1482,6 +1478,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         ),
         (late_bin, "a simultaneous width change lost the reader"),
         (replay_bin, "a new scroll lost to an earlier position"),
+        (compact_bin, "compact strip lost the reader"),
         (backing_bin, "the wider backing hid horizontal travel"),
         (window_bin, "wrong controller regions"),
         (depth_bin, "keyboard depth outside sheet coordinates"),
