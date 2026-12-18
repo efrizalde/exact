@@ -1328,7 +1328,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some((level, size, weight)) = fields.heading {
             side(sides, exact_scene::Heading::new(node, level, size, weight));
         }
-        let is_markdown = kind == Kind::Text && crate::carried::markdown(&row.properties);
+        let is_markdown = kind == Kind::Text && crate::carried::markdown::<SELECT>(&row.properties);
         if let Some(mut text) = fields.text {
             if kind == Kind::Text {
                 let transform = computed_style.as_deref().map_or(0, |s| s.text_transform());

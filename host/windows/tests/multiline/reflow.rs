@@ -1333,6 +1333,7 @@ fn seeded_visible_edit_does_not_wait_for_an_offscreen_paragraph() -> Result<()> 
 #[test]
 #[ignore = "needs an interactive Windows desktop"]
 fn seeded_movement_can_enter_an_unmeasured_neighbor() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     show(hwnd)?;
@@ -1341,23 +1342,20 @@ fn seeded_movement_can_enter_an_unmeasured_neighbor() -> Result<()> {
         y: RECTANGLE.top,
     };
     unsafe { ClientToScreen(hwnd, &mut origin).ok()? };
-    let short = "abc\ndef\nghi\njkl\nmno";
-    // Down from column zero can enter the next paragraph before layout
-    // when the bracket leads into Latin text. Hebrew needs a visual hit.
-    for (above, prefix, early) in [
-        (true, "(W", false),
-        (false, "(W", true),
-        (false, "(א", false),
+    let plain = "abc\ndef\nghi\njkl\nmno";
+    // Down from column zero needs the direction at the destination.
+    for (above, short, prefix, early) in [
+        (true, plain, "(W", false),
+        (false, plain, "(W", true),
+        (false, plain, "(א", false),
+        (false, "\u{202e}abc\ndef\nghi\njkl\nmno", "(W", true),
+        (false, plain, "(W\u{202e}", false),
     ] {
+        let count = short.encode_utf16().count();
         let long = format!("{prefix}{}", "W".repeat(8190));
         let units = long.encode_utf16().count();
         let (text, at, arrow, y) = if above {
-            (
-                format!("{long}\n{short}"),
-                units + short.len(),
-                Motion::Up,
-                -11,
-            )
+            (format!("{long}\n{short}"), units + count, Motion::Up, -11)
         } else {
             (format!("{short}\n{long}"), 0, Motion::Down, 121)
         };
@@ -1403,7 +1401,7 @@ fn seeded_movement_can_enter_an_unmeasured_neighbor() -> Result<()> {
             assert!(if above {
                 selected.start < units
             } else {
-                selected.end > short.len()
+                selected.end > count
             });
         }
     }

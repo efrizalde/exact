@@ -204,11 +204,11 @@ impl Provider {
             Self::Regions => "private-regions-v1",
             Self::World(world) => &world.protocol(),
             Self::Origin => "origin-v1",
-            Self::OriginCommands => "origin-commands-v5",
+            Self::OriginCommands => "origin-commands-v6",
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
             #[cfg(feature = "account")]
-            Self::AccountCommands => "account-commands-v5",
+            Self::AccountCommands => "account-commands-v6",
             #[cfg(feature = "script")]
             Self::Script => "script-v7",
             #[cfg(feature = "script")]

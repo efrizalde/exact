@@ -103,8 +103,8 @@ pub fn viewport_seeds(
         ),
         (
             "inspector_extent",
-            "chrome(route)?.scroll == id, positions[id] == nil",
-            "chrome(route)?.scroll == id",
+            "guard positions[id] == nil else { return }",
+            "",
             "an append during resize restored the previous reader",
         ),
         (

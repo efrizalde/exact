@@ -299,6 +299,74 @@ fn seeded_wrapped_edge_arrows_match_the_painted_selection() -> Result<()> {
 
 #[test]
 #[ignore = "run on a signed-in Windows desktop"]
+fn seeded_pending_arrows_check_the_active_paragraph() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let reference = Line::new()?;
+    let body = "Latin עברית كتب ".repeat(256);
+    for (nl, dpi) in [("\n", 96), ("\r\n", 120), ("\n", 144), ("\r\n", 192)] {
+        let first = format!("\u{202e}🦊{body}X");
+        let prefix = format!("{first}{nl}{body}");
+        let word = prefix.encode_utf16().count();
+        let middle = format!("{prefix}draft🦊");
+        let end = middle.encode_utf16().count();
+        let text = format!("{middle}{nl}\u{2067}{body}Z");
+        for (range, motion, extend) in [
+            (word..word, Motion::Right, true),
+            (end..end, Motion::Left, false),
+            (word..word + 5, Motion::Left, false),
+            (word..word + 5, Motion::Right, false),
+        ] {
+            let store = || {
+                let mut doc = Document::new(FIELD, 1, &text).unwrap();
+                doc.select(range.clone()).unwrap();
+                Store::multiline(hwnd, doc)
+            };
+            let actual = store();
+            let expected = store();
+            let line = Line::interactive(hwnd)?;
+            assert_eq!(
+                line.paint(&actual, RECTANGLE, dpi).unwrap_err().code(),
+                TS_E_NOLAYOUT
+            );
+            reference.paint(&expected, RECTANGLE, dpi)?;
+            expected.navigate(motion, extend)?;
+            actual
+                .navigate(motion, extend)
+                .unwrap_or_else(|e| panic!("pending movement at {range:?}, {dpi} DPI: {e:?}"));
+            assert!(actual.edit_target() == expected.edit_target());
+            assert_eq!(actual.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
+
+            // Moving the caret changes paragraphs without changing the revision.
+            for stop in [first.encode_utf16().count(), text.encode_utf16().count()] {
+                for selection in [stop..stop, stop - 1..stop] {
+                    actual.select_span(selection)?;
+                    let target = actual.edit_target();
+                    assert_eq!(
+                        actual.navigate(Motion::Left, false).unwrap_err().code(),
+                        TS_E_NOLAYOUT
+                    );
+                    assert!(actual.edit_target() == target);
+                }
+            }
+
+            actual.select_span(word..word)?;
+            actual.insert("\u{202e}")?;
+            let target = actual.edit_target();
+            assert_eq!(
+                actual.navigate(Motion::Right, false).unwrap_err().code(),
+                TS_E_NOLAYOUT
+            );
+            assert!(actual.edit_target() == target);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run on a signed-in Windows desktop"]
 fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
     let _desktop = isolated::enter()?;
     let window = window()?;
@@ -320,6 +388,14 @@ fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
         ("a(", "א", true),
         ("A", "كتب", true),
         ("ب", "لا", true),
+        ("\u{2067}123\u{2069}", "draft", false),
+        ("\u{2066}🦊\u{2069} ", "שלום", true),
+        ("\u{2068}", "كتب\u{2069}", true),
+        ("\u{2067}", "AB!", false),
+        ("\u{2066}X\u{2067}", "𠮷い\u{2069}\u{2069}", false),
+        ("\u{2067}אב", "cd", false),
+        ("\u{202b}", "AB\u{202c}", false),
+        ("\u{202a}", "בית\u{202c}", true),
     ] {
         let text = format!("{body}{prefix}{word}");
         let start = body.encode_utf16().count() + prefix.encode_utf16().count();
@@ -373,6 +449,18 @@ fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
                     assert_eq!(actual.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
                 }
                 assert_eq!(actual.selection(), start..start);
+                if word == "AB!" {
+                    // The cached answer for A cannot resolve ! or order AB.
+                    for range in [start + 3..start + 3, start..start + 2] {
+                        actual.select_span(range)?;
+                        let target = actual.edit_target();
+                        assert_eq!(
+                            actual.navigate(Motion::Left, false).unwrap_err().code(),
+                            TS_E_NOLAYOUT
+                        );
+                        assert!(actual.edit_target() == target);
+                    }
+                }
             }
         }
     }

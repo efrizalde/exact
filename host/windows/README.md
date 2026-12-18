@@ -297,6 +297,18 @@ check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
 Left and Shift+Right to select the first letter. Undo after typing
 should restore the word in either case.
 
+Repeat with a separate first paragraph containing a direction
+override. The edit can still go through while the word wraps.
+If the override is in the same paragraph as the word, the arrows
+wait for Windows to place the letters.
+
+An isolate keeps a passage from changing the direction of the text
+around it. For example, a pasted price can carry an isolate in a
+paragraph that mixes Hebrew and English. You can still step into
+the first letter of a word and select it as above while Windows
+wraps the paragraph. Moving past punctuation or collapsing a
+selection can require the new layout.
+
 In Notes, paste a long paragraph starting with a word in English.
 Press Ctrl+A, then Right and type X. The field can append X while
 the paragraph is still wrapping. Undo and try Left instead. X should

@@ -74,7 +74,7 @@ pub use exact_session_api as api;
 
 use api::{send, Code, Op, Refused, Reply, Request};
 use exact_core_engine::{Compiled, CoreEngine};
-use exact_engine_api::{Arrival, Call, Calls, Engine, Event, Verdict};
+use exact_engine_api::{Arrival, Call, Calls, Engine, Event, TestClock, Verdict};
 use exact_scene::{Side, Tables, TextColour};
 use exact_style::StyleRead;
 use std::collections::BTreeMap;
@@ -155,6 +155,7 @@ pub trait Carries: Engine {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
     /// Dispatch a development carrier's typing and report the accepting field's policy.
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict>;
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String>;
     /// Execute an ordinary journaled event and restore its original recording.
     fn replay_event(
         &mut self,
@@ -217,6 +218,10 @@ pub trait Carries: Engine {
 }
 
 impl Carries for CoreEngine {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        CoreEngine::test_clock(self, step)
+    }
+
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
         self.type_from_host(test_id, text)
     }

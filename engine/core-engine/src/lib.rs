@@ -441,7 +441,7 @@ where
                     .then_some([host.viewport.width, host.viewport.height]);
                 WindowState::new(sample.0, sample.1, points)
             },
-            HostConfig::new(viewport::measure_points(host.platform), column),
+            HostConfig::new(viewport::measure_points::<SELECT>(host.platform), column),
         )
     }
 
@@ -456,7 +456,7 @@ where
         let used = admitted.used();
         // The location table refuses a routes table it cannot open, as the current engine's
         // constructor does; a product without a router links neither.
-        if links.routes.is_some() && plan.router.is_some() {
+        if ROUTES && links.routes.is_some() && plan.router.is_some() {
             exact_core_route::canonical_url(plan, None).map_err(|e| e.to_string())?;
         }
         // Each construction has its own document generation, so no receipt, observation or

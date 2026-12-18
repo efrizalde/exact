@@ -39,6 +39,14 @@ pub(super) fn presentation(envelope: &CollectionPlan) -> Result<(), String> {
                 .and_then(|b| exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str))
                 .is_some_and(|s| p.str(exact_plan::StrId(s)) == name)
         };
+        if field && prop(PropId::Markup).is_some() {
+            if !tag("textarea") {
+                return Err("Collection markup needs a multiline text field.".into());
+            }
+            if !cfg!(feature = "commands") {
+                return Err("Use a collection command presenter for Markdown editing.".into());
+            }
+        }
         if !cfg!(feature = "commands") && prop(PropId::Command).is_some() {
             return Err("Use a collection command presenter for dialog commands.".into());
         }

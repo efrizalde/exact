@@ -67,6 +67,10 @@ impl Engine for Panics {
 }
 
 impl exact_session::Carries for Panics {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        self.0.test_clock(step)
+    }
+
     fn dispatch_type(
         &mut self,
         _: &str,

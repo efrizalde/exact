@@ -463,25 +463,20 @@ impl Decoded {
         let image = Self::native(p);
         let source = Pattern::default();
         let small = image.reduce(&source, w, h).ok()?;
-        let full: cairo::ImageSurface = source
-            .original
-            .into_inner()?
-            .ok()?
-            .surface()
-            .ok()?
-            .try_into()
-            .ok()?;
+        let pattern = source.original.into_inner()?.ok()?;
+        let full: cairo::ImageSurface = pattern.surface().ok()?.try_into().ok()?;
+        drop(pattern);
         *image.ready.lock().unwrap() = Some((full.take_data().ok()?, small.take_data().ok()?));
         Some(image)
     }
 
     fn pattern(&self) -> Rc<Pattern> {
-        let source = Rc::new(Pattern::default());
+        let source = Pattern::default();
         if let Some((full, small)) = self.ready.lock().unwrap().take() {
             let _ = source.original.set(padded(&full.into_inner()));
             source.preview.set(Some(small.into_inner()));
         }
-        source
+        Rc::new(source)
     }
 
     fn reduce(
@@ -517,23 +512,33 @@ impl Decoded {
         {
             return false;
         }
-        let Ok(small) = source.small.get_or_init(|| {
-            if let Some(preview) = source.preview.take() {
-                if (preview.width(), preview.height()) == (w, h) {
-                    return Ok(preview);
+        // A temporary allocation can precede the authored size. Both
+        // reductions together must fit the original thumbnail budget.
+        let fits = |s: &cairo::ImageSurface| (s.width(), s.height()) == (w, h);
+        let first = source.small.get_or_init(|| {
+            if let Some(image) = source.preview.take() {
+                if fits(&image) {
+                    return Ok(image);
+                }
+                let pixels = image.width() * image.height() + w * h;
+                if pixels as u32 <= self.width * self.height / 16 {
+                    source.preview.set(Some(image));
                 }
             }
             self.reduce(source, w, h)
-        }) else {
-            return false;
-        };
-        // A resize or a second size always samples the original.
-        small.width() == w
-            && small.height() == h
-            && cr
-                .set_source_surface(small, 0., 0.)
+        });
+        let paint = |s: &cairo::ImageSurface| {
+            cr.set_source_surface(s, 0., 0.)
                 .and_then(|_| cr.paint())
                 .is_ok()
+        };
+        if let Some(small) = first.iter().find(|s| fits(s)) {
+            return paint(small);
+        }
+        let preview = source.preview.take();
+        let painted = preview.as_ref().is_some_and(|s| fits(s) && paint(s));
+        source.preview.set(preview);
+        painted
     }
 
     fn paint(&self, cr: &cairo::Context, source: &Pattern) -> Result<(), cairo::Error> {
@@ -634,7 +639,6 @@ impl Photo {
                 {
                     return;
                 }
-                source.preview.take();
             }
             let [left, top, width, height] = bounds;
             cr.translate(left, top);

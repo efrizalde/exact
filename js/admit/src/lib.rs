@@ -15,6 +15,7 @@ use analysis::{
     is_provably_numeric_bracket, is_safe_math_member, static_member_after, ConstStrEval,
 };
 use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
+use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleOrigin {
@@ -72,13 +73,65 @@ impl AdmissionReport {
     }
 }
 
+/// Origin boundaries in an emitted module can separate a binding from its uses.
+pub struct Bundle<'a> {
+    src: &'a str,
+    locals: OnceCell<locals::Locals>,
+}
+
+impl<'a> Bundle<'a> {
+    pub fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            locals: OnceCell::new(),
+        }
+    }
+
+    fn locals(&self) -> &locals::Locals {
+        self.locals
+            .get_or_init(|| locals::analyze(self.src, locals::Scope::Module))
+    }
+
+    /// Findings and trap offsets are relative to the segment.
+    pub fn admit_segment(
+        &self,
+        range: Range<usize>,
+        origin: ModuleOrigin,
+        grants: GrantedCapabilities,
+    ) -> Result<(Cow<'a, str>, AdmissionReport), AdmissionReport> {
+        let report = inspect(self, range.clone(), origin, grants);
+        if !report.passed_after_trap_rewrite() {
+            return Err(report);
+        }
+        Ok((rewrite(&self.src[range], &report), report))
+    }
+}
+
 /// Inspects JS/TS source under the total `(origin × position × guard)` table.
 pub fn admit_source(
     src: &str,
     origin: ModuleOrigin,
     grants: GrantedCapabilities,
 ) -> AdmissionReport {
-    let locals = std::cell::LazyCell::new(|| locals::analyze(src));
+    inspect(&Bundle::new(src), 0..src.len(), origin, grants)
+}
+
+fn inspect(
+    bundle: &Bundle<'_>,
+    range: Range<usize>,
+    origin: ModuleOrigin,
+    grants: GrantedCapabilities,
+) -> AdmissionReport {
+    let base = range.start;
+    let src = &bundle.src[range];
+    let segment = OnceCell::new();
+    let locals = || {
+        if src.len() == bundle.src.len() {
+            bundle.locals()
+        } else {
+            segment.get_or_init(|| locals::analyze(src, locals::Scope::Segment))
+        }
+    };
     let mut report = AdmissionReport {
         findings: Vec::new(),
         admitted_traps: Vec::new(),
@@ -288,7 +341,7 @@ pub fn admit_source(
                             last_rbrace_was_expr,
                         ) || is_computed_prop_key)
                             && !is_provably_numeric_bracket(&tokens, i, close)
-                            && !locals.numeric_members.contains(&tokens[close].end)
+                            && !locals().numeric_members.contains(&tokens[close].end)
                         {
                             report.findings.push(Finding {
                                 symbol: "[<dynamic>]".into(),
@@ -672,7 +725,12 @@ pub fn admit_source(
             let static_mem = static_member_after(&tokens, i);
             let bare_assign_lhs = is_assignment_target(&tokens, i, i + 1);
 
-            if name == "crypto" {
+            if name == "crypto"
+                && !bundle
+                    .locals()
+                    .names
+                    .contains(&(base + tok.start, base + tok.end))
+            {
                 let digest = static_mem
                     .as_ref()
                     .filter(|(m, _, _)| m == "subtle")
@@ -856,7 +914,7 @@ pub fn admit_source(
                 continue;
             }
 
-            if (is_foreign_global(name) && !locals.browser_names.contains(&(tok.start, tok.end)))
+            if (is_foreign_global(name) && !locals().names.contains(&(tok.start, tok.end)))
                 || is_nondeterministic_global(name)
             {
                 record_ungranted(
@@ -887,12 +945,14 @@ pub fn admit_and_rewrite_traps(
     origin: ModuleOrigin,
     grants: GrantedCapabilities,
 ) -> Result<(String, AdmissionReport), AdmissionReport> {
-    let report = admit_source(src, origin, grants);
-    if !report.passed_after_trap_rewrite() {
-        return Err(report);
-    }
+    Bundle::new(src)
+        .admit_segment(0..src.len(), origin, grants)
+        .map(|(text, report)| (text.into_owned(), report))
+}
+
+fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
     if report.admitted_traps.is_empty() {
-        return Ok((src.to_string(), report));
+        return Cow::Borrowed(src);
     }
     let mut rewritten = src.to_string();
     let mut traps = report.admitted_traps.clone();
@@ -908,7 +968,7 @@ pub fn admit_and_rewrite_traps(
         };
         rewritten.replace_range(trap.byte_start..trap.byte_end, &replacement);
     }
-    Ok((rewritten, report))
+    Cow::Owned(rewritten)
 }
 
 #[allow(clippy::too_many_arguments)]

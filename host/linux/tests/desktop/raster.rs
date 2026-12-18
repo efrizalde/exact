@@ -439,7 +439,7 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         }
     }
     let original_bytes = app.images.files.remove("assets/a.png").unwrap();
-    for size in [96, 88] {
+    for size in [96, 80, 88] {
         let opening = open(1);
         assert_eq!(opening.items.len(), 1);
         let mut cache = Cache::new(opening, mpsc::channel().0);
@@ -454,7 +454,7 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         let preview = source.preview.take().unwrap();
         assert_eq!((preview.width(), preview.height()), (96, 96));
         let first = preview.to_raw_none();
-        source.preview.set(Some(preview));
+        source.preview.replace(Some(preview));
         let paint = |image: &Decoded, pattern: &Pattern, n| {
             let mut target = cairo::ImageSurface::create(cairo::Format::ARgb32, n, n).unwrap();
             let cr = cairo::Context::new(&target).unwrap();
@@ -475,9 +475,23 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         let small = source.small.get().unwrap().as_ref().unwrap();
         assert_eq!(small.width(), size);
         if size == 96 {
-            assert_eq!(first, small.to_raw_none());
+            assert_eq!(small.to_raw_none(), first);
+        } else if size == 80 {
+            let preview = source.preview.take().unwrap();
+            assert_eq!(preview.to_raw_none(), first);
+            source.preview.set(Some(preview));
+        } else {
+            // The two reductions together would exceed one sixteenth of 512 x 512.
+            assert!(source.preview.take().is_none());
+            continue;
         }
-        assert!(source.preview.take().is_none());
+        let target = cairo::ImageSurface::create(cairo::Format::ARgb32, 96, 96).unwrap();
+        let cr = cairo::Context::new(&target).unwrap();
+        assert!(prepared.thumbnail(&source, &cr, (96, 96), [0., 0., 96., 96.]));
+        assert_eq!(
+            paint(prepared, &source, 96),
+            paint(&reference, &original, 96)
+        );
     }
 }
 

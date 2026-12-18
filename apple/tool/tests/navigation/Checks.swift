@@ -294,7 +294,10 @@ final class NavigationChecks {
       finish()
       return
     }
-    if h.snapshot == nil || h.acknowledgement != nil || h.barsMoving() {
+    let pushedList = argument("--pushed-list") != nil
+    if h.snapshot == nil || h.acknowledgement != nil || h.barsMoving()
+      || (pushedList && stage == 1 && url() != "/detail")
+    {
       ticks += 1
       if ticks > 140 {
         check(false, "did not settle: \(h.failure?.text ?? "no failure")")
@@ -305,6 +308,36 @@ final class NavigationChecks {
       return
     }
     ticks = 0
+    if pushedList {
+      if stage == 0 {
+        stage = 1
+        press("Show peaks")
+        DispatchQueue.main.async { self.next() }
+        return
+      }
+      defer { finish() }
+      guard let window = h.window, let nav = h.navigation.values.first,
+        let page = nav.topViewController?.view,
+        let list = h.views.values.compactMap({ $0 as? UIScrollView }).first(where: {
+          $0.isDescendant(of: page)
+        }),
+        let heading = h.views.values.compactMap({ $0 as? UILabel }).first(where: {
+          $0.text == "Peaks" && $0.isDescendant(of: list)
+        })
+      else {
+        check(false, "missing pushed list or first heading")
+        return
+      }
+      let bar = nav.navigationBar
+      geometry.append([
+        "window": window.bounds.height, "port": list.bounds.height,
+        "height": list.contentSize.height,
+        "offset": list.contentOffset.y + list.adjustedContentInset.top,
+        "heading": heading.convert(heading.bounds, to: window).minY,
+        "bar": bar.convert(bar.bounds, to: window).maxY,
+      ])
+      return
+    }
     if argument("--automatic-route-insets") != nil {
       automaticRouteInsets(h)
       return

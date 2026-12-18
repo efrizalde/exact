@@ -39,6 +39,37 @@
 # Mobile producer and signed update refusals (LLP 1209.002.000).
 ids = 63
 
+# The reference page's sections, in order. A section lists the ids that start
+# with each of its prefixes, in prefix order then table order. Every id matches
+# exactly one prefix. Each title becomes a /docs/reference/diagnostics/<slug>
+# route on exact.expo.dev: add a description in
+# docs/site/constants/navigation.ts (and run bun tools/gen.ts) for a new
+# section, and add a redirect in docs/site/constants/redirects.ts if renamed.
+
+[[section]]
+title = "Command line"
+prefixes = ["cli.", "explain.", "governs.", "feedback."]
+
+[[section]]
+title = "Compiler"
+prefixes = ["analyze-", "lower-", "forma."]
+
+[[section]]
+title = "Checks and fixes"
+prefixes = ["check.", "fmt.", "fix.", "verify."]
+
+[[section]]
+title = "Sessions"
+prefixes = ["session."]
+
+[[section]]
+title = "Studio boards"
+prefixes = ["studio."]
+
+[[section]]
+title = "Development and delivery"
+prefixes = ["dev.", "build.", "push."]
+
 [[diagnostic]]
 id = "cli.missing-verb"
 layer = "cli"

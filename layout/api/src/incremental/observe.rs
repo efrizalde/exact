@@ -176,14 +176,6 @@ impl ObservedQuestions {
             }
         }
     }
-    pub(crate) fn set_from_vec(&mut self, list: Vec<ObservedEntry>) -> Vec<ObservedEntry> {
-        let old = match core::mem::take(self) {
-            Self::Many(v) => v,
-            Self::Empty | Self::One(_) | Self::Two(_) => Vec::new(),
-        };
-        *self = Self::from_vec(list);
-        old
-    }
 }
 
 #[derive(Clone)]

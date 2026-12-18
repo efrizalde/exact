@@ -237,32 +237,8 @@ impl SimpleTree {
         if measured_at != self.epoch(node) {
             return Err(LeafSuperseded);
         }
-        let reads_d = |present: bool| SubtreeDeps {
-            available_block: u32::from(present),
-            ..Default::default()
-        };
-        let reads_h = |present: bool, final_block: Option<bool>| SubtreeHints {
-            unproven_natural_height: u32::from(present && final_block != Some(true)),
-            ..Default::default()
-        };
-        let present = source.is_some();
         let old_final = current.and_then(|c| c.as_ref().map(|s| s.natural_block_is_final()));
-        let new_final = source.as_ref().map(|s| s.natural_block_is_final());
-        self.leaves
-            .get_or_insert_with(|| Box::<MeasuredLeaves>::default())
-            .set(node, source.map(Some));
-        self.set_node_has_leaf(node, present);
-        self.refresh_node_flags(node, None);
-        if was != present || old_final != new_final {
-            self.bump_natural_gen();
-        }
-        self.adjust(
-            Some(node),
-            reads_d(was),
-            reads_d(present),
-            reads_h(was, old_final),
-            reads_h(present, new_final),
-        );
+        self.install_leaf(node, source, was, old_final);
         self.touch(node);
         Ok(())
     }
@@ -277,23 +253,34 @@ impl SimpleTree {
         if same_source(current, source.as_ref()) {
             return true;
         }
-        let present = source.is_some();
         let old_final = current.and_then(|c| c.as_ref().map(|s| s.natural_block_is_final()));
+        let local = self.install_leaf(node, source, was, old_final);
+        self.touch_local(node);
+        local
+    }
+
+    fn install_leaf(
+        &mut self,
+        node: NodeKey,
+        source: Option<Source>,
+        was: bool,
+        old_final: Option<bool>,
+    ) -> bool {
+        let present = source.is_some();
         let new_final = source.as_ref().map(|s| s.natural_block_is_final());
         let was_unfinal = was && old_final != Some(true);
         let now_unfinal = present && new_final != Some(true);
         self.leaves
             .get_or_insert_with(|| Box::<MeasuredLeaves>::default())
             .set(node, source.map(Some));
-        self.set_node_has_leaf(node, present);
-        self.refresh_node_flags(node, None);
+        if was != present {
+            self.set_node_has_leaf(node, present);
+            self.refresh_node_flags(node, None);
+        }
         if was != present || old_final != new_final {
             self.bump_natural_gen();
         }
-        if was == present && was_unfinal == now_unfinal {
-            self.touch_local(node);
-            true
-        } else {
+        if was != present || was_unfinal != now_unfinal {
             let reads_d = |on: bool| SubtreeDeps {
                 available_block: u32::from(on),
                 ..Default::default()
@@ -309,9 +296,8 @@ impl SimpleTree {
                 reads_h(was_unfinal),
                 reads_h(now_unfinal),
             );
-            self.touch_local(node);
-            was == present
         }
+        was == present
     }
 
     /// The source posted for `node`'s current inputs, if any.

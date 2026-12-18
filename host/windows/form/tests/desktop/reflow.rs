@@ -972,12 +972,17 @@ pub(super) unsafe fn check(
     }
     // Jump back to a word, step into it, then select that letter
     // from its other side. Replay with painted rows after Undo.
-    for (word, step, back) in [
-        ("draft", VK_RIGHT, VK_LEFT),
-        ("שלום", VK_LEFT, VK_RIGHT),
-        ("كتب", VK_LEFT, VK_RIGHT),
+    for (prefix, word, step, back) in [
+        ("", "draft", VK_RIGHT, VK_LEFT),
+        ("", "שלום", VK_LEFT, VK_RIGHT),
+        ("", "كتب", VK_LEFT, VK_RIGHT),
+        ("\u{202e}ABC\r\n", "hello", VK_RIGHT, VK_LEFT),
+        ("\u{2067}ABC\n", "עברית", VK_LEFT, VK_RIGHT),
+        ("\u{2067}123\u{2069} ", "draft", VK_RIGHT, VK_LEFT),
+        ("\u{2066}", "ירושלים", VK_LEFT, VK_RIGHT),
+        ("\u{202b}", "draft", VK_RIGHT, VK_LEFT),
     ] {
-        let text = format!("{}{word}", "Latin עברית كتب ".repeat(256));
+        let text = format!("{prefix}{}{word}", "Latin עברית كتب ".repeat(256));
         let expected = text.encode_utf16().count() - word.encode_utf16().count();
         paste(form, &text)?;
         let replace = || -> Result<()> {

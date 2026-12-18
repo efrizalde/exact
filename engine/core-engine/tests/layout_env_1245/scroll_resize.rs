@@ -2,33 +2,51 @@ use super::*;
 
 #[test]
 fn contained_header_moves_a_long_document_without_visiting_the_rows() {
-    check_header(false);
+    check_header(false, "flex=1", false);
+    check_header(false, FULL_PORT, false);
 }
 
 #[test]
 fn safe_area_padding_translates_fixed_rows_without_measuring_text() {
-    check_header(true);
+    check_header(true, "flex=1", false);
+    check_header(true, FULL_PORT, false);
+    check_header(true, FULL_PORT, true);
 }
 
-fn check_header(padded: bool) {
+const FULL_PORT: &str = r#"width="100%" height="100%" box-sizing="border-box""#;
+
+fn check_header(padded: bool, size: &str, grouped: bool) {
     let padding = if padded {
         r#"padding-top="max(96px, var(--exact-safe-area-inset-top, 0px))" padding-bottom="var(--exact-safe-area-inset-bottom, 0px)""#
     } else {
         ""
     };
-    let plan = compile(&r#"
+    let mut rows = vec![
+        r#"text "A row whose text must wrap when its available width becomes narrower." testId="row""#,
+    ];
+    rows.extend(std::iter::repeat_n("column height=44", 512));
+    rows.push(r#"column height=24 testId="last""#);
+    let body = if grouped {
+        format!(
+            "column testId=\"body\"\n              {}",
+            rows.join("\n              ")
+        )
+    } else {
+        rows.join("\n            ")
+    };
+    let plan = compile(&format!(
+        r#"
 routes nav
   home "/"
 component App
   view
     main width="100%" height="100%"
       for e in stack(nav) key=e.id
-        column navigationKey=`${e.id}` width="100%" height=180 testId="owner"
-          scroll flex=1 testId="list" PADDING
-            text "A row whose text must wrap when its available width becomes narrower." testId="row"
-ROWS
-            column height=24 testId="last"
-"#.replace("PADDING", padding).replace("ROWS", &"            column height=44\n".repeat(512)));
+        column navigationKey=`${{e.id}}` width="100%" height=180 testId="owner"
+          scroll {size} testId="list" {padding}
+            {body}
+"#
+    ));
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -70,7 +88,20 @@ ROWS
             assert_eq!(work.solver_work, 0);
         }
         worst = worst.max(work.child_visits);
-        sync_snapshot(&mut engine, &mut scene);
+        if grouped && !unchanged {
+            let body = node_id(&mut engine, "body");
+            let revision = engine.take_revision().unwrap().unwrap();
+            assert_eq!(revision.nodes.len(), 1);
+            assert_eq!(revision.nodes[0].node, body);
+            let h = &revision.header;
+            scene.apply(&revision).unwrap();
+            assert_eq!(
+                engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+                Verdict::Accepted
+            );
+        } else {
+            sync_snapshot(&mut engine, &mut scene);
+        }
         let owner = if padded {
             (0., 0., 466., 678.)
         } else {
@@ -79,7 +110,9 @@ ROWS
         assert_eq!(node_frame(&mut engine, &scene, "owner"), owner);
         assert_eq!(node_frame(&mut engine, &scene, "list").3, owner.3);
         let mut expected = last;
-        if padded {
+        if grouped {
+            assert_eq!(node_frame(&mut engine, &scene, "body").1, top.max(96.));
+        } else if padded {
             expected.1 += top.max(96.) - 106.;
         }
         assert_eq!(node_frame(&mut engine, &scene, "last"), expected);

@@ -203,6 +203,33 @@ fn put_intrinsic(slots: &mut [Option<CompactIntrinsicEntry>], entry: CompactIntr
     slots[0] = Some(entry);
 }
 
+// Keep the most recent answers first across inline and overflow slots.
+// Inserting at the front must use a vacant slot before evicting a live one.
+fn retain_slots<T>(head: &mut [Option<T>], tail: &mut [Option<T>], keep: impl Fn(&T) -> bool) {
+    let mut next = 0;
+    for i in 0..head.len() + tail.len() {
+        let slot = if i < head.len() {
+            &mut head[i]
+        } else {
+            &mut tail[i - head.len()]
+        };
+        let Some(entry) = slot.as_ref() else { continue };
+        if !keep(entry) {
+            *slot = None;
+            continue;
+        }
+        if next < i {
+            let entry = slot.take();
+            if next < head.len() {
+                head[next] = entry;
+            } else {
+                tail[next - head.len()] = entry;
+            }
+        }
+        next += 1;
+    }
+}
+
 impl NodeCache {
     pub fn new(arena: &FragmentArena, node: NodeKey) -> Self {
         Self {
@@ -214,47 +241,47 @@ impl NodeCache {
             intrinsics: None,
         }
     }
-    /// Evict cached entries from strictly older epochs once those epochs can never be
-    /// rolled back to, so removed subtrees are released immediately instead of being
-    /// pinned by stale cache slots.
-    #[cold]
-    #[inline(never)]
     pub(crate) fn evict_older_epochs(&mut self, epoch: Epoch) {
-        if epoch.0 == 0 {
-            return;
-        }
-        let evict = |slots: &mut [Option<CacheEntry>], arena: &FragmentArena| {
-            for slot in slots {
-                if slot.is_some_and(|e| e.epoch < epoch) {
-                    if let Some(e) = slot.take() {
-                        arena.release(e.fragment);
-                    }
-                }
+        self.evict_epochs(epoch, core::cmp::Ordering::Less);
+    }
+
+    /// A commit makes older epochs unreachable. A rollback makes epochs
+    /// newer than the restored one unreachable, even if more undo records follow.
+    #[inline(never)]
+    pub(crate) fn evict_epochs(&mut self, epoch: Epoch, order: core::cmp::Ordering) {
+        let live = |e: Epoch| e.cmp(&epoch) != order;
+        let keep = |e: &CacheEntry| {
+            if live(e.epoch) {
+                return true;
             }
+            self.arena.release(e.fragment);
+            false
         };
-        evict(&mut self.layouts, &self.arena);
         if let Some(over) = self.overflow.as_deref_mut() {
-            evict(core::slice::from_mut(&mut over.measure0), &self.arena);
-            if let Some(full) = over.full.as_deref_mut() {
-                evict(&mut full.layouts, &self.arena);
-                evict(&mut full.measures, &self.arena);
-            }
+            let (layouts, measures) = over
+                .full
+                .as_deref_mut()
+                .map(|full| (full.layouts.as_mut_slice(), full.measures.as_mut_slice()))
+                .unwrap_or_default();
+            retain_slots(&mut self.layouts, layouts, keep);
+            retain_slots(core::slice::from_mut(&mut over.measure0), measures, keep);
+        } else {
+            retain_slots(&mut self.layouts, &mut [], keep);
         }
-        if let Some(intrinsics) = self.intrinsics.as_deref_mut() {
-            if intrinsics
-                .indefinite0
-                .as_ref()
-                .is_some_and(|e| e.key.epoch() < epoch)
-            {
-                intrinsics.indefinite0 = None;
-            }
-            if let Some(over) = intrinsics.overflow.as_deref_mut() {
-                for slot in over.indefinite.iter_mut().chain(over.definite.iter_mut()) {
-                    if slot.as_ref().is_some_and(|e| e.key.epoch() < epoch) {
-                        *slot = None;
-                    }
+        if let Some(cache) = self.intrinsics.as_deref_mut() {
+            let keep = |e: &CompactIntrinsicEntry| live(e.key.epoch());
+            let indefinite = match cache.overflow.as_deref_mut() {
+                Some(over) => {
+                    retain_slots(&mut over.definite, &mut [], keep);
+                    over.indefinite.as_mut_slice()
                 }
-            }
+                None => &mut [],
+            };
+            retain_slots(
+                core::slice::from_mut(&mut cache.indefinite0),
+                indefinite,
+                keep,
+            );
         }
     }
     #[cold]

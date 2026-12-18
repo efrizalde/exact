@@ -1155,8 +1155,13 @@ pub(super) fn markdown_text(text: &str) -> String {
         .collect()
 }
 
-pub(super) fn markdown(properties: &exact_core::scene_delta::Properties) -> bool {
+pub(super) fn markdown<const SELECT: u32>(
+    properties: &exact_core::scene_delta::Properties,
+) -> bool {
     use exact_core::scene_delta::columns::Value;
+    if SELECT & exact_core_plan::CARRIED == 0 {
+        return false;
+    }
     properties
         .carried()
         .and_then(|set| match set.get(exact_schema::PropId::Markup as u16)? {

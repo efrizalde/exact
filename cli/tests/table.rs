@@ -8,6 +8,8 @@ mod authored;
 mod macos;
 #[path = "support/mobile.rs"]
 mod mobile;
+#[path = "table/reference.rs"]
+mod reference;
 mod support;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "table/updates.rs"]
@@ -352,11 +354,57 @@ fn verbs_and_help_bytes_are_within_their_budget() {
 }
 
 #[test]
+fn every_verb_is_in_one_section() {
+    use exact_diag::catalog::reference_anchor;
+    let mut anchors = std::collections::BTreeSet::from(
+        ["exact", "Build for the web", "Verbs by section"].map(reference_anchor),
+    );
+    for (title, verbs) in exact_cli::table::SECTIONS {
+        assert!(
+            !title.trim().is_empty(),
+            "a `[[section]]` of cli/tables/operations.toml has an empty title"
+        );
+        let anchor = reference_anchor(title);
+        assert!(
+            !anchor.is_empty() && anchors.insert(anchor),
+            "section `{title}` of cli/tables/operations.toml needs a unique heading anchor"
+        );
+        assert!(
+            !verbs.is_empty(),
+            "section `{title}` of cli/tables/operations.toml names no verb"
+        );
+    }
+    let listed: Vec<&str> = exact_cli::table::SECTIONS
+        .iter()
+        .flat_map(|(_, verbs)| verbs.iter().copied())
+        .collect();
+    for op in OPERATIONS {
+        assert!(
+            anchors.insert(reference_anchor(op.verb)),
+            "verb `{}` shares an anchor with another heading in cli/REFERENCE.md",
+            op.verb
+        );
+        let sections = listed.iter().filter(|verb| **verb == op.verb).count();
+        assert_eq!(
+            sections, 1,
+            "`{}` is in {sections} `[[section]]`s of cli/tables/operations.toml; list it in exactly one",
+            op.verb
+        );
+    }
+    assert_eq!(
+        listed.len(),
+        OPERATIONS.len(),
+        "a `[[section]]` of cli/tables/operations.toml lists a verb that is no operation"
+    );
+}
+
+#[test]
 fn the_reference_page_is_current() {
+    every_verb_is_in_one_section();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("REFERENCE.md");
     generated(
         &path,
-        &exact_cli::reference::page(),
+        &reference::page(),
         "cargo test -p exact-cli --test table",
     );
 }

@@ -18,6 +18,10 @@ use exact_core_plan::{
 mod development;
 mod fonts;
 mod grid;
+mod layout;
+pub(crate) use exact_core_plan::literal_value;
+use layout::driver;
+pub use layout::layout_link;
 mod native;
 use exact_core_plan::AdmissionHost;
 pub use native::{
@@ -366,59 +370,6 @@ pub fn boot_at_with_facts(
     admitted.boot_with_facts(inputs, space, location, now, host_facts)
 }
 
-/// The layout driver a plan's product links, as the path the generated links name.
-/// Each solver is linked where a display form names it: a literal's keyword, or a
-/// closed alternative of a computed binding. An open domain names them all.
-pub fn layout_link(p: &Plan) -> &'static str {
-    let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
-    let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
-    driver(p, flex, grid, buttons, false)
-}
-
-/// Of the flex solver's drivers the plan takes one whose frames lay a column out again from
-/// the layout it kept only where a container of it may be a column.
-fn driver(p: &Plan, flex: bool, grid: bool, buttons: bool, tier2: bool) -> &'static str {
-    if !exact_core_plan::needs_layout(p) {
-        return "None";
-    }
-    if flex && !exact_core_plan::flex_columns(p) {
-        return match (tier2, grid, buttons) {
-            (false, true, true) => {
-                "Some(exact_core_layout::driver_grid_rows_buttons_without_inline)"
-            }
-            (false, true, false) => "Some(exact_core_layout::driver_grid_rows_without_inline)",
-            (false, false, true) => "Some(exact_core_layout::driver_rows_buttons_without_inline)",
-            (false, false, false) => "Some(exact_core_layout::driver_rows_without_inline)",
-            (true, true, true) => "Some(exact_core_layout::driver_grid_rows_buttons_tier2)",
-            (true, true, false) => "Some(exact_core_layout::driver_grid_rows_tier2)",
-            (true, false, true) => "Some(exact_core_layout::driver_rows_buttons_tier2)",
-            (true, false, false) => "Some(exact_core_layout::driver_rows_tier2)",
-        };
-    }
-    match (tier2, grid, flex, buttons) {
-        (false, true, true, true) => "Some(exact_core_layout::driver_all_without_inline)",
-        (false, true, true, false) => "Some(exact_core_layout::driver_grid_flex_without_inline)",
-        (false, true, false, true) => "Some(exact_core_layout::driver_grid_buttons_without_inline)",
-        (false, true, false, false) => "Some(exact_core_layout::driver_grid_without_inline)",
-        (false, false, true, true) => "Some(exact_core_layout::driver_flex_buttons_without_inline)",
-        (false, false, true, false) => "Some(exact_core_layout::driver_flex_without_inline)",
-        (false, false, false, true) => {
-            "Some(exact_core_layout::driver_block_buttons_without_inline)"
-        }
-        (false, false, false, false) => "Some(exact_core_layout::driver_block_without_inline)",
-        (true, true, true, true) => "Some(exact_core_layout::driver_all_tier2)",
-        (true, true, true, false) => "Some(exact_core_layout::driver_grid_flex_tier2)",
-        (true, true, false, true) => "Some(exact_core_layout::driver_grid_buttons_tier2)",
-        (true, true, false, false) => "Some(exact_core_layout::driver_grid_tier2)",
-        (true, false, true, true) => "Some(exact_core_layout::driver_flex_buttons_tier2)",
-        (true, false, true, false) => "Some(exact_core_layout::driver_flex_tier2)",
-        (true, false, false, true) => "Some(exact_core_layout::driver_block_buttons_tier2)",
-        (true, false, false, false) => "Some(exact_core_layout::driver_block_tier2)",
-    }
-}
-
-pub(crate) use exact_core_plan::literal_value;
-
 // The Android build uses the general emitters. Its compiled configuration
 // selects the canvas tables. An explicit terminal or Apple target takes precedence.
 fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Result<String, String> {
@@ -545,8 +496,8 @@ fn emit_for_with_sites(
     let mut out = native::body_links(p, session, module_development)?;
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
-    let layout = if terminal_surface {
-        "Some(exact_core_layout::driver_terminal)"
+    let (layout, layout_mask) = if terminal_surface {
+        ("Some(exact_core_layout::driver_terminal)", 0)
     } else {
         driver(p, flex, grid, buttons, tier2)
     };
@@ -768,7 +719,7 @@ fn emit_for_with_sites(
     };
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    let mut property_mask = choices & DISPLAY_CHOICES;
+    let mut property_mask = layout_mask | (choices & DISPLAY_CHOICES);
     if clipboard_writer {
         property_mask |= exact_core_plan::CLIPBOARD_WRITER;
     }
