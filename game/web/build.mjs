@@ -333,11 +333,12 @@ export function assertMinifiedJs(file, code, emitted = [file]) {
   // The import scanner reports literal paths only. A computed path has no target we can verify.
   const literal = ({ source }) => typeof source.value === 'string' || (source.type === 'TemplateLiteral' && !source.expressions.length);
   const checkImport = node => assert(literal(node), `${file} contains a computed import; fix: use a literal path to a bundled module`);
-  new Visitor({ ImportExpression: checkImport }).visit(parseAst(code));
   for (const { path: spec } of new Bun.Transpiler({ loader: 'js' }).scanImports(code)) {
     const target = normId('./' + file, spec)?.slice(2);
     assert(target && graph.has(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
   }
+  const browserCall = ({ callee }) => assert((callee.object ?? callee).name !== 'require', `${file} calls require; fix: bundle the dependency as a browser module`);
+  new Visitor({ ImportExpression: checkImport, CallExpression: browserCall }).visit(parseAst(code));
   const shrunk = minifySync(file, code, { module: true }).code;
   assert(code.length <= shrunk.length + 16, `${file} is not minified (${code.length} bytes vs ${shrunk.length} minified); fix: minify delivery JavaScript through rolldown`);
 }

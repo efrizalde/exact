@@ -925,6 +925,13 @@ describe('delivery JavaScript bundling and minification', () => {
     // A field in an emitted game shape can have the same name as a keyword.
     assertMinifiedJs('entry.mjs', 'export const a=["from",{record:[["x",1]]}];');
     assertMinifiedJs('entry.mjs', 'export const a=()=>import(`./sound.mjs`);', ['entry.mjs', 'sound.mjs']);
+    const request = 'export const a=e=>require(e);';
+    const bundled = await bundleJs('./entry.mjs', { './entry.mjs': request });
+    for (const code of [request, bundled.main.code]) {
+      assert.throws(() => assertMinifiedJs('entry.mjs', code), /require/);
+    }
+    const local = await bundleJs('./entry.mjs', { './entry.mjs': 'export const a=(require,e)=>require(e);' });
+    assertMinifiedJs('entry.mjs', local.main.code);
     for (const [code, missing] of [
       ['export const a=e=>import("external-pkg/"+e);', /computed import/],
       ['export const a=e=>import(`./${e}.mjs`);', /computed import/],
