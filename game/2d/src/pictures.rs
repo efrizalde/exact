@@ -325,7 +325,7 @@ impl crate::SyncState<'_> {
                 layers.place(region, flip, pivot)
             }
             _ => {
-                let (uv, sample) = self.atlas.region_uv_and_colour(region, flip);
+                let (uv, sample) = self.atlas.sample_region(region, flip);
                 Some((uv, sample, 0))
             }
         }

@@ -661,7 +661,7 @@ impl Producer for ScreenHud {
         r.shader_part(1, &[1]);
         exact_game_render_core::shader_baked_or!(r, HUD_WGSL);
         r.payload(PAYLOAD);
-        r.texture(1, self.atlas.size, self.atlas.rgba.clone());
+        r.texture(1, self.atlas.size, std::mem::take(&mut self.atlas.rgba));
         r.sampler(2, Filter::Nearest);
         r.texture(3, font::ASCII_ATLAS_SIZE, font::ascii_atlas_rgba());
         let layout = [VertexFormat::Float32x2];
@@ -721,7 +721,7 @@ impl Producer for ScreenHud {
         }
         for (owner, sprite) in changes.of::<HudSprite>() {
             let item = sprite.map(|s| {
-                let (uv_rect, _) = self.atlas.region_uv_and_colour(s.region, s.flip);
+                let uv_rect = uv(self.atlas.region_rect(s.region), self.atlas.size, s.flip);
                 (
                     [s.position.x, s.position.y, s.size.x, s.size.y],
                     uv_rect,
@@ -840,3 +840,7 @@ impl Producer for ScreenHud {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/fields/hud.rs"]
+mod tests;

@@ -206,24 +206,25 @@ impl Atlas {
         self.rgba[at..at + 4].try_into().expect("rgba pixel")
     }
 
-    pub(crate) fn region_uv_and_colour(
-        &self,
-        region: Region,
-        flip: [bool; 2],
-    ) -> ([f32; 4], [u8; 4]) {
+    pub(crate) fn sample_region(&self, region: Region, flip: [bool; 2]) -> ([f32; 4], [u8; 4]) {
+        let rect = self.region_rect(region);
+        (uv(rect, self.size, flip), self.pixel(rect[0], rect[1]))
+    }
+
+    pub(crate) fn region_rect(&self, region: Region) -> [u32; 4] {
         let [aw, ah] = self.size;
-        let (x, y, w, h) = match region {
+        match region {
             Region::Cell(c) => {
                 if (c as u32) >= self.cells() {
                     refusal::cell(c, self.cells());
                 }
                 let (sw, sh) = (aw / self.grid[0], ah / self.grid[1]);
-                (
+                [
                     (c as u32 % self.grid[0]) * sw,
                     (c as u32 / self.grid[0]) * sh,
                     sw,
                     sh,
-                )
+                ]
             }
             Region::Rect {
                 x,
@@ -238,7 +239,7 @@ impl Atlas {
                 {
                     refusal::region(x, y, width, height, aw, ah);
                 }
-                (x, y, width, height)
+                [x, y, width, height]
             }
             // Sprites that asked for no layers, or for no pictures, have no picture for it.
             Region::Layer { rect, .. } => refusal::region(rect[0], rect[1], rect[2], rect[3], 0, 0),
@@ -248,7 +249,6 @@ impl Atlas {
                 #[allow(unreachable_code)]
                 refusal::region(0, 0, 0, 0, 0, 0)
             }
-        };
-        (uv([x, y, w, h], self.size, flip), self.pixel(x, y))
+        }
     }
 }
