@@ -216,10 +216,11 @@ fn each_names_the_position_and_a_moved_row_reads_its_new_one() {
     )
     .unwrap();
     let text = |r: &Runner<Keys>, id: &str| {
-        let k = r.kernel();
-        let node = k.node_by_key(k.find_by_test_id(id)[0]).unwrap();
+        let snapshot = r.snapshot();
+        let row = snapshot.find_by_test_id(id).expect("mounted row");
+        let node = snapshot.node(row).unwrap();
         (
-            node.key,
+            row,
             node.props
                 .str(exact_kernel_style::PropId::Text)
                 .unwrap()
@@ -326,13 +327,9 @@ fn a_keyframe_takes_light_dark_through_a_palette_function() {
         "/",
     )
     .unwrap();
-    let k = r.kernel();
-    let row = k
-        .node_by_key(k.find_by_test_id("w-there")[0])
-        .unwrap()
-        .style
-        .animation
-        .clone();
+    let snapshot = r.snapshot();
+    let word = snapshot.find_by_test_id("w-there").expect("mounted word");
+    let row = &snapshot.node(word).unwrap().style.animation;
     let a = &row.0[0];
     assert!((a.delay - 0.12).abs() < 1e-6);
     let unit = |c: u8| c as f64 / 255.0;

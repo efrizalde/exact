@@ -14,7 +14,7 @@ pub fn reads_elapsed_clock(opened: &CollectionPlan) -> bool {
     let plan = opened.plan();
     let mut clock = false;
     opened.each_unit(&mut |code| {
-        clock |= exact_plan::bytecode::instructions(plan.code(code)).any(|instruction| {
+        clock |= exact_plan::bytecode::instructions(&plan.code_at(code)).any(|instruction| {
             let instruction = instruction.expect("the admitted plan reads each instruction");
             instruction.op == Opcode::Call
                 && Stdlib::from_wire(instruction.args[0] as u8) == Some(Stdlib::PerformanceNow)

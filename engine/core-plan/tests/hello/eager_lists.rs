@@ -1,5 +1,73 @@
 use super::{admit, compile};
 
+const TRACK: &str = r#"component App:
+  state items = ["a", "b"]
+  view:
+    list:
+      for item in items key=item:
+        column height=6:
+          column height="100%" width="50%" background-color="AccentColor"
+"#;
+
+#[test]
+fn eager_column_fill_matches_the_literal_height_on_ios() {
+    use exact_core::layout_seam::Constraints;
+    use exact_core_plan::StyleColumn;
+    let frames = |source: &str| {
+        let plan = compile(source);
+        exact_core_link::admit_ios(&plan, false).unwrap();
+        let session = super::boot(
+            &plan,
+            1,
+            Constraints::new(320 * 64, 640 * 64),
+            StyleColumn::Ios,
+        )
+        .unwrap();
+        let scene = session.reader();
+        (0..scene.len())
+            .map(|i| scene.node_at(i).unwrap().layout.unwrap().rect)
+            .collect::<Vec<_>>()
+    };
+    let literal = frames(&TRACK.replace(r#""100%""#, "6"));
+    assert_eq!(literal.len(), 5);
+    assert_eq!(literal[0].height, 12 * 64);
+    assert!(literal[1..].iter().all(|rect| rect.height == 6 * 64));
+    assert_eq!(frames(TRACK), literal);
+}
+
+#[test]
+fn eager_column_fill_needs_a_single_child_and_a_definite_track() {
+    for (from, to) in [
+        ("height=6", ""),
+        ("height=6", r#"height=(item == "a" ? "6px" : "auto")"#),
+        ("height=6", "height=6.01"),
+        ("height=6", "height=6 max-height=4"),
+        ("height=6", "height=6 padding-top=1"),
+        ("height=6", "height=6 padding-left=1"),
+        ("height=6", r#"height=6 border-bottom-style="solid""#),
+        ("height=6:", "height=6:\n          view height=1"),
+        (
+            "height=6:",
+            "height=6:\n          if item == \"a\":\n            view height=1",
+        ),
+        ("column height=6", "row height=6"),
+        ("100%", "50%"),
+        (r#""100%""#, r#"(item == "a" ? "100%" : "50%")"#),
+        ("height=\"100%\"", "min-height=\"100%\""),
+        ("width=", "flex-basis=3 width="),
+        ("width=", r#"position="absolute" width="#),
+        ("AccentColor\"", "AccentColor\":\n            view height=1"),
+    ] {
+        let source = TRACK.replace(from, to);
+        let gaps = admit(&compile(&source)).unwrap().missing;
+        assert_eq!(
+            gaps.get("list.row-percentage-height"),
+            Some(&1),
+            "{source}: {gaps:?}"
+        );
+    }
+}
+
 #[test]
 fn eager_percentage_height_needs_an_exact_block_basis() {
     let missing = |parent: &str, child: &str| {
@@ -507,4 +575,94 @@ fn eager_percentage_height_reads_only_the_enclosing_item() {
     let wire = Plan::decode(&plan.encode()).unwrap();
     let gaps = admit(&wire).unwrap().missing;
     assert_eq!(gaps.get("list.row-percentage-height"), Some(&1), "{gaps:?}");
+}
+
+#[test]
+fn eager_flex_width_requires_room_for_every_item() {
+    let source = r#"component App:
+  state wide = true
+  view:
+    row width=120:
+      list listStyle="none" flex=1 min-width=0 height=40:
+        view height=80
+      view width=80
+"#;
+    let reject = |s: &str| {
+        let gaps = admit(&compile(s)).unwrap().missing;
+        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{s}: {gaps:?}");
+    };
+    for s in [source.to_owned(), source.replace(" min-width=0", "")] {
+        assert!(admit(&compile(&s)).unwrap().missing.is_empty(), "{s}");
+    }
+    for row in [
+        "width=0",
+        "width=80",
+        "width=(wide ? 120 : 0)",
+        "width=120 max-width=80",
+        "width=120 padding-left=40",
+        "width=120 gap=40",
+        "width=120 border-left-style=\"solid\" border-left-width=40",
+    ] {
+        reject(&source.replace("width=120", row));
+    }
+    for list in [
+        "flex=0",
+        "flex=1 width=0",
+        "flex=1 max-width=0",
+        "flex=1 margin-right=40",
+        "flex=1 position=\"absolute\"",
+        "flex-grow=(wide ? 1 : 0) flex-basis=0",
+    ] {
+        reject(&source.replace("flex=1", list));
+    }
+    for sibling in [
+        "view",
+        "view width=(wide ? 80 : 120)",
+        "view width=80 min-width=120",
+        "view flex=1",
+        "view flex=1 min-width=0 flex-basis=120",
+        "if wide:\n        view width=120",
+        "for i in range(2) key=i:\n        view width=60",
+    ] {
+        reject(&source.replace("view width=80", sibling));
+    }
+    let pair = source.replace("view width=80", "view flex=1 min-width=0");
+    reject(&pair.replace("width=120", "width=0.015625"));
+    reject(&pair.replace("row width=120", "row"));
+    reject(
+        r#"component App:
+  view:
+    view width=0:
+      row:
+        list listStyle="none" flex=1 min-width=0 height=40:
+          view height=80
+"#,
+    );
+}
+
+#[test]
+fn eager_flex_width_excludes_component_siblings_and_themed_sizes() {
+    let source = r#"component App:
+  view:
+    row width="120px":
+      list listStyle="none" flex=1 min-width=0 height=40:
+        view height=80
+"#;
+    let plan = compile(source);
+    assert!(admit(&plan).unwrap().missing.is_empty());
+    let mut themed = exact_plan::builder::PlanBuilder::from_plan(plan);
+    themed.theme_token("120px", "", "0px", 1, &[]);
+    let calls = compile(&format!(
+        r#"{source}      Extra(n=1)
+      Extra(n=2)
+component Extra(n: number):
+  view:
+    text `item ${{n}}`
+"#
+    ));
+    assert_eq!(calls.component_uses.len(), 2);
+    for p in [calls, themed.finish().unwrap()] {
+        let gaps = admit(&p).unwrap().missing;
+        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{gaps:?}");
+    }
 }

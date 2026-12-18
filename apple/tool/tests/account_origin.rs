@@ -39,13 +39,12 @@ fn product(name: &str, contract: &str, manifest: Option<&Path>) -> build::Produc
 #[ignore = "builds two Simulator apps; the hourly unit runs it"]
 fn an_account_app_links_one_origin_archive_and_hello_links_none_of_it() {
     let fixture = root().join("contract/tests/fixtures/account");
-    // An origin product qualifies only with styled text, so its rows' titles take a weight.
-    // It takes a field the session's own entries carry: a value with one `input` handler.
+    // Exercise styled rows and a field whose edits go through the account view.
     let contract = std::fs::read_to_string(fixture.join("app.contract")).unwrap();
     let edits = [
         ("text note.title\n", "text note.title font-weight=500\n"),
-        ("component Notebook\n", "component Notebook\n  state draft = \"\"\n"),
-        ("  action signIn\n", "  action typeTitle(v: string)\n    draft = v\n  action signIn\n"),
+        ("component Notebook:\n", "component Notebook:\n  state draft = \"\"\n"),
+        ("  action signIn:\n", "  action typeTitle(v: string):\n    draft = v\n  action signIn:\n"),
         (
             "      button \"Sign in\" press=signIn\n",
             "      input value=draft input=typeTitle aria-label=\"Title\"\n      button \"Sign in\" press=signIn\n",

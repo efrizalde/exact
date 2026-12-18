@@ -304,6 +304,35 @@ unsafe fn target(raw: *mut c_void, revision: &Revision, test_id: &str) -> Target
     Target::new(revision.header.revision, node, mounted.generation)
 }
 
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn appkit_click_count_reaches_the_displayed_collection_button() {
+    let app = timed_view(
+        "  state clicks = 0\n  action pick(e: MouseEvent)\n    clicks = e.detail\n",
+        "      button \"Pick\" press=pick testId=\"pick\"\n",
+    );
+    let (raw, _directory) = mounted(&app);
+    host_clock!(now, 0., 0.);
+    unsafe {
+        assert!(exact_origin_view_live_clock(raw, now));
+        open(raw, true);
+        let revision = Box::from_raw(exact_origin_view_take(raw).cast::<Revision>());
+        let pick = target(raw, &revision, "pick");
+        let click = b"0,0,0,2";
+        assert!(exact_origin_view_native(
+            raw,
+            &pick,
+            exact_scene::NativeEvent::Activate as u32,
+            0,
+            click.as_ptr(),
+            click.len(),
+        ));
+        assert!(exact_origin_view_run(raw));
+        assert_eq!(slot(raw, "clicks"), Some(Value::Number(2.)));
+        exact_origin_view_free(raw);
+    }
+}
+
 /// A timer due at 5 ms and a press that closes its gate arriving at 8 ms, before the host's
 /// wake for 5 ms has fired. `ordered` posts the press through the product's entry; otherwise
 /// it is posted as the entry posted it before arrivals were ordered (the seed).

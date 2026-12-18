@@ -1,0 +1,27 @@
+check = "cargo test -p exact-store-file-host --test defect_store_durability_ios_simulator -- --ignored --exact host_runner::ios_sim_store_survives_sigkill_and_catches_omitted_flush_seed --nocapture"
+hourly_seconds = 320.0
+
+# Exits 77 when xcrun/simctl, iphonesimulator SDK, aarch64-apple-ios-sim stdlib, or the pinned simulator runtime is absent on the host.
+unavailable_exit = 77
+
+gate = false
+# defects-ios-simulator runs this unit each hour.
+daily = true
+platform = "macos"
+
+package = "exact-store-file-host"
+builds = "Cross-compile exact-store-file-host test binaries for aarch64-apple-ios-sim and execute Format 2 NativeDirectory SIGKILL and omitted-flush crash-cut checks inside a booted iOS Simulator."
+exclusive = ["simulator"]
+simulator_slots = 1
+
+paths = [
+    "store/file-host",
+    "store/api",
+    "store/files",
+    "store/reader",
+    "store/web",
+    "store/faults",
+    "apple/tool/simulator-pin.json",
+]
+
+reason = "Cross-compile exact-store-file-host for aarch64-apple-ios-sim, execute Format 2 NativeDirectory SIGKILL crash-cut recovery and omitted-flush power-cut seeds inside a booted iOS Simulator, and verify every acknowledged strict commit survives reopen."

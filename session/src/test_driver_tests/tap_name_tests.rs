@@ -297,6 +297,51 @@ fn a_name_is_read_on_the_dialog_and_menu_a_person_sees() {
 }
 
 #[test]
+fn a_dialog_button_runs_its_press_before_its_command() {
+    let app = r#"component App:
+  state log = ""
+  state n = 0.5
+  action ask:
+    showModal("confirm")
+  action refuse:
+    log = range(n).join(",")
+  action record(event: string):
+    log = log + event
+  action stay:
+    log = log + "stay "
+    preventDefault()
+  action reopen:
+    log = log + "reopen "
+    close("confirm")
+    showModal("confirm")
+  view:
+    column:
+      button "Ask" press=ask
+      button "Open" press=record("open ") commandfor="confirm" command="show-modal"
+      dialog id="confirm" aria-label="Sure?" cancel=record("cancel ") close=record("close "):
+        button "Yes" press=record("yes ") commandfor="confirm" command="close" testId="yes"
+        button "Stay" press=stay commandfor="confirm" command="close"
+        button "Refuse" press=refuse commandfor="confirm" command="close"
+        button "Reopen" press=reopen commandfor="confirm" command="close"
+        button "Leave" press=record("leave ") commandfor="confirm" command="request-close"
+"#;
+    let steps = r#"  tap "Ask"
+  tap "yes"
+  tap "Ask"
+  tap "Stay"
+  tap "Refuse" expect refusal
+  tap "Reopen"
+  tap "Leave"
+  tap "Open"
+  tap "Yes"
+"#;
+    assert_eq!(
+        pressed(app, steps),
+        "yes close stay reopen leave cancel close open yes close "
+    );
+}
+
+#[test]
 fn a_tap_presses_a_box_its_role_makes_a_control() {
     let steps = "  tap \"Card\"\n  tap \"Line\"\n";
     assert_eq!(pressed(ROLES, steps), "card line ");

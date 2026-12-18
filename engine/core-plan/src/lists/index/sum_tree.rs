@@ -78,12 +78,15 @@ impl SumTree {
     fn set_epoch(&mut self, index: usize, epoch: u64) {
         self.set_epoch_raw(self.head + index, epoch);
     }
-    fn set_epoch_raw(&mut self, raw: usize, epoch: u64) {
+    fn set_epoch_raw(&mut self, raw: usize, mut epoch: u64) {
         let mut node = self.base + raw;
-        self.measured[node] = epoch;
-        while node > 1 {
+        while self.measured[node] != epoch {
+            self.measured[node] = epoch;
+            if node == 1 {
+                break;
+            }
             node /= 2;
-            self.measured[node] = self.measured[node * 2].min(self.measured[node * 2 + 1]);
+            epoch = self.measured[node * 2].min(self.measured[node * 2 + 1]);
         }
     }
     fn capacity(len: usize) -> Result<usize, IndexError> {

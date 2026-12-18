@@ -23,6 +23,30 @@ fn boot() -> (Plan, CoreEngine, Snapshot) {
 }
 
 fn boot_with_dimensions(dimensions: &str) -> (Plan, CoreEngine, Snapshot) {
+    boot_with_source(&r#"use read as sample, mark, Sample, meter-view as app-meter from "local/meter"
+
+component App:
+  mutation result as shape string
+  state status = ""
+  action start:
+    send result = sample(value="first", count=2)
+  action both:
+    send result = sample(value="first", count=2)
+    mark()
+    mark()
+  action clear:
+    status = "empty"
+  action accept(item: Sample):
+    status = item.code
+  view:
+    column:
+      app-meter id="mounted" testId="meter" status=status changed=accept cleared=clear width=200 height=100
+      button "Both" testId="both" press=both
+      button "Start" testId="start" press=start
+"#.replace("width=200 height=100", dimensions))
+}
+
+fn boot_with_source(contract: &str) -> (Plan, CoreEngine, Snapshot) {
     let app = tempfile::tempdir().unwrap();
     let root = app.path();
     let module = root.join("modules/meter");
@@ -54,31 +78,7 @@ module:
     )
     .unwrap();
     let source = root.join("app.contract");
-    fs::write(
-        &source,
-        r#"use read as sample, mark, Sample, meter-view as app-meter from "local/meter"
-
-component App:
-  mutation result as shape string
-  state status = ""
-  action start:
-    send result = sample(value="first", count=2)
-  action both:
-    send result = sample(value="first", count=2)
-    mark()
-    mark()
-  action clear:
-    status = "empty"
-  action accept(item: Sample):
-    status = item.code
-  view:
-    column:
-      app-meter id="mounted" testId="meter" status=status changed=accept cleared=clear width=200 height=100
-      button "Both" testId="both" press=both
-      button "Start" testId="start" press=start
-"#.replace("width=200 height=100", dimensions),
-    )
-    .unwrap();
+    fs::write(&source, contract).unwrap();
     let plan = contract::compile_path(&source).unwrap();
     let plan = Plan::decode(&plan.encode()).unwrap();
     let mut engine = CoreEngine::new(
@@ -253,6 +253,68 @@ fn local_event_decodes_a_record_and_updates_only_the_mounted_view() {
     present(&mut engine, &mut snapshot);
     let (_, payload) = snapshot.row::<NativeViewData>(node).unwrap();
     assert!(payload.contains(r#""status":"empty""#));
+}
+
+#[test]
+fn typed_view_events_bind_the_mounted_child_and_its_current_props() {
+    let (_, mut engine, mut scene) = boot_with_source(
+        r#"use Sample, meter-view from "local/meter"
+component App:
+  state prefix = "before"
+  action rename:
+    prefix = "after"
+  view:
+    column:
+      Meter(name="first", prefix="other")
+      Meter(name="second", prefix=prefix)
+      button prefix testId="rename" press=rename
+component Meter(name: string, prefix: string):
+  state status = "ready"
+  action accept(item: Sample):
+    status = prefix + item.code
+  action clear:
+    status = "cleared"
+  view:
+    meter-view(testId=name, status=status, cleared=clear, changed=accept, width=100, height=50)
+"#,
+    );
+    let first = find(&mut engine, "first");
+    let second = find(&mut engine, "second");
+    let node = find(&mut engine, "rename");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    present(&mut engine, &mut scene);
+    for (value, status) in [
+        (
+            r#"{"exact:event":"changed","args":[{"code":"!"}]}"#,
+            "after!",
+        ),
+        (r#"{"exact:event":"cleared","args":[]}"#, "cleared"),
+    ] {
+        let target = Target::new(
+            scene.header.revision,
+            second,
+            scene.item(second).unwrap().node.generation,
+        );
+        assert_eq!(
+            engine.post(Event::Native {
+                target,
+                kind: NativeEvent::Message,
+                request: 0,
+                value: value.into(),
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        present(&mut engine, &mut scene);
+        for (node, expected) in [(first, "ready"), (second, status)] {
+            let (_, props) = scene.row::<NativeViewData>(node).unwrap();
+            assert!(
+                props.contains(&format!(r#""status":"{expected}""#)),
+                "{props}"
+            );
+        }
+    }
 }
 
 #[test]

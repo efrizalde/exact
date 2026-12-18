@@ -31,6 +31,30 @@ fn refused(request: &Build, feature: &str) -> Diagnostic {
 }
 
 #[test]
+fn badge_selects_only_custom_contrast() {
+    let badge = r#"use Badge from "exact:content"
+component App:
+  view:
+    Badge(label="Full", tint=some("-exact-system-orange"))
+"#;
+    let html = crate::expr_tests::build(badge).unwrap();
+    assert!(html.contains(">Full<"));
+    assert!(html.contains("(prefers-contrast: custom)"));
+    assert!(!html.contains("(prefers-contrast: more)"));
+    assert!(!html.contains("(prefers-contrast: less)"));
+
+    let source = include_str!("../tests/fixtures/viewport/contrast.contract");
+    let wrong = source.replace("prefersContrast: string", "prefersContrast: number");
+    let (_temp, request) = fixture(&wrong);
+    refused(&request, "declare viewport.prefersContrast as string");
+
+    let motion = include_str!("../tests/fixtures/viewport/motion.contract");
+    let html = crate::expr_tests::build(motion).unwrap();
+    assert!(html.contains("prefers-reduced-motion"));
+    assert!(!html.contains("prefers-contrast"));
+}
+
+#[test]
 fn resource_used_by_later_node_names_its_declaration() {
     let source = "component App\n  resource answer = load() as shape string\n  view\n    column\n      text \"First\"\n      text answer\n";
     let (_temp, request) = fixture(source);
@@ -141,6 +165,42 @@ component App:
     assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
     assert!(!quiet.out.join("exact-pkg").exists());
     assert!(!quiet.out.join("exact-modules.mjs").exists());
+}
+
+#[test]
+fn sign_in_publishes_only_the_selected_client_id() {
+    let package = format!("{}/sign-in", "@exact");
+    let apple = "dev.example.notes";
+    let google = "notes.apps.googleusercontent.com";
+    for (provider, selected, unused) in [("Apple", apple, google), ("Google", google, apple)] {
+        let (_temp, request) = fixture(&format!(
+            r#"use signInWith{provider}, SignInCredential from "{package}"
+component App:
+  mutation result as shape SignInCredential
+  action signIn:
+    send result = signInWith{provider}(nonce="sign-in-test-12345678")
+  view:
+    button "Sign in" press=signIn
+"#
+        ));
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.test", "name": "Test"},
+            "packages": [package],
+            "grants": [format!("signin.{}", provider.to_lowercase())],
+            "config": { (package.clone()): {
+                "apple.clientId": apple, "google.serverClientId": google
+            }},
+        });
+        std::fs::write(request.app.join("app.json"), manifest.to_string()).unwrap();
+        let result = build(&request);
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+        let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+        assert!(html.contains(selected), "missing {provider} client ID");
+        assert!(
+            !html.contains(unused),
+            "published unused client ID {unused}"
+        );
+    }
 }
 
 #[test]

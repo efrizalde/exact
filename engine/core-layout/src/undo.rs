@@ -11,6 +11,11 @@ pub(super) enum DriverUndo {
         was_root: bool,
         was_abs: bool,
     },
+    Text {
+        slot: SlotId,
+        text: super::DriverText,
+        stale: bool,
+    },
     Meta {
         slot: SlotId,
         old: Box<NodeMeta>,

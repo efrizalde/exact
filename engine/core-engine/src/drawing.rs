@@ -496,16 +496,14 @@ where
                     {
                         return false;
                     }
-                    let [op, b0, b1, b2, b3, ret] =
-                        engine.plan.read_code(engine.plan.code(b.expr)).0
-                    else {
+                    let [op, b0, b1, b2, b3, ret] = *engine.plan.read_code_at(b.expr).0 else {
                         return false;
                     };
-                    *op == exact_plan::Opcode::Str as u8
-                        && *ret == exact_plan::Opcode::Return as u8
+                    op == exact_plan::Opcode::Str as u8
+                        && ret == exact_plan::Opcode::Return as u8
                         && engine
                             .plan
-                            .str(exact_plan::StrId(u32::from_le_bytes([*b0, *b1, *b2, *b3])))
+                            .str(exact_plan::StrId(u32::from_le_bytes([b0, b1, b2, b3])))
                             == "display-p3"
                 })
             });

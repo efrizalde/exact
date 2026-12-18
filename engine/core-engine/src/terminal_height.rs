@@ -67,7 +67,8 @@ where
                 {
                     return None;
                 }
-                let id = exact_core_plan::direct(self.plan.code(b.expr), exact_plan::Opcode::Str)?;
+                let id =
+                    exact_core_plan::direct(&self.plan.code_at(b.expr), exact_plan::Opcode::Str)?;
                 Some(self.plan.str(exact_plan::StrId(id)).to_owned())
             });
         Some(Binding {

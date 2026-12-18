@@ -245,8 +245,9 @@ pub(crate) struct Contribution {
     pub fixed_max: Option<LayoutUnit>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub(crate) enum IntrinsicStage {
+    #[default]
     Minimum,
     MinContent,
     MaxAuto,

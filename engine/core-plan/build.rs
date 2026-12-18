@@ -24,7 +24,22 @@ mod vocab {
 }
 
 macro_rules! admission {
-    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_readers { $(($bit:literal, [$($reader:ident),*]),)* } scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* } native_tables { $($shown:ident,)* } scene_nodes { $($node:ident => $kind:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } plain_text_none { $($none:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
+    (
+        lowered { $($prop:ident => $rule:expr,)* }
+        refused { $($no:ident,)* }
+        native_readers { $(($bit:literal, [$($reader:ident),*]),)* }
+        scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* }
+        native_tables { $($shown:ident,)* }
+        scene_nodes { $($node:ident => $kind:ident,)* }
+        constructs { $(($key:literal, $lower:expr),)* }
+        unread { $($unread:ident,)* }
+        plain_text_none { $($none:ident $(=> uikit($uikit_node:ident))?,)* }
+        guards { $(($guarded:ident, $call:ident),)* }
+        lists { $(($list:literal, $list_rule:expr),)* }
+        mutation_work { $($mutation:literal,)* }
+        native { $($native:literal,)* }
+        field_events { $($field:literal,)* }
+    ) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool, metadata: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
             let mut keys = Vec::new();
@@ -122,6 +137,10 @@ macro_rules! admission {
             }
             out.push_str("];\n");
             unread(&mut out, &[$(StyleId::$unread),*], &[$(StyleId::$none),*]);
+            let uikit_none: &[(u8, u16)] = &[
+                $($( (NodeType::$uikit_node as u8, StyleId::$none as u16), )?)*
+            ];
+            writeln!(out, "pub(crate) const UIKIT_NONE: &[(u8, u16)] = &{uikit_none:?};").unwrap();
             out.push_str("pub(crate) const GUARD_CALLS: &[(u16, exact_plan::Stdlib)] = &[\n");
             $(writeln!(out, "({}, exact_plan::Stdlib::{}),", StyleId::$guarded as u16, stringify!($call)).unwrap();)*
             out.push_str("];\n");
@@ -153,6 +172,9 @@ fn main() {
     let format: Value = serde_json::from_slice(&fs::read(schema).unwrap()).unwrap();
     assert_eq!(format["formatVersion"], 7);
     let mut out = format!("pub const KERNEL_DIGEST: u64 = {SCHEMA_DIGEST};\n");
+    // Only names are needed at admission. The links already carry each column's values.
+    let bases: Vec<_> = exact_schema::SCALE.iter().map(|row| row.name).collect();
+    writeln!(out, "pub const BASE_LENGTHS: &[&str] = &{bases:?};").unwrap();
     let nodes = NodeType::ALL.map(|v| (v as u16, v.name()));
     names(&mut out, "NODES", nodes);
     let scene = "../../scene/tables/scene.json";

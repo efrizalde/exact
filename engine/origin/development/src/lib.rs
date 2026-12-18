@@ -56,7 +56,7 @@ impl Development for Collecting {
         origin: Origin,
         selection: SelectedCollection,
     ) -> Result<Self, String> {
-        compiled_with_application(app, session, origin, selection, false)
+        compiled_with_application(app, session, origin, selection, false, false)
     }
 
     fn style_trace(&mut self, node: Node, property: &str) -> Result<StyleTrace, String> {
@@ -71,12 +71,21 @@ pub fn compiled_with_application(
     origin: Origin,
     selection: SelectedCollection,
     authored: bool,
+    offline_images: bool,
 ) -> Result<Collecting, String> {
     let directory = app.directory.clone();
     let inner = |plan, opened: &CollectionPlan| {
         let compiled = Compiled::mapped(plan, &app.map, directory)?;
         if authored {
-            CoreEngine::compiled_for_test(&compiled, session, opened.needs_account_classification())
+            let mut engine = CoreEngine::compiled_for_test(
+                &compiled,
+                session,
+                opened.needs_account_classification(),
+            )?;
+            if offline_images {
+                engine.test_offline_images();
+            }
+            Ok(engine)
         } else if opened.needs_account_classification() {
             CoreEngine::compiled_with_accounts(&compiled, session)
         } else {

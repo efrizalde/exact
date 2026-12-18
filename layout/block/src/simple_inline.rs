@@ -13,20 +13,11 @@ use patch::try_patch_prev_block;
 const MAX_BLOCK_INLINE_DEPTH: u8 = 12;
 
 #[inline]
-fn simple_pos(s: &BoxStyle) -> bool {
-    s.position == Position::Static || s.position == Position::Relative
-}
-
-#[inline]
 fn reusable_child_style_ok(cs: &BoxStyle, info: &NodeInfo<'_>) -> bool {
-    simple_pos(cs)
-        && cs.float == FloatSide::None
-        && cs.clear == ClearSide::None
-        && cs.writing == Writing::default()
+    matches!(cs.position, Position::Static | Position::Relative)
+        && plain_placement(cs)
         && cs.columns.is_none()
-        && plain_align(cs.grid_item.justify_self)
         && !info.has_text
-        && cs.margin.iter().all(|m| *m != LengthValue::Auto)
         && info.deps.nan_lengths == 0
         && matches!(
             cs.display,
@@ -45,20 +36,10 @@ fn simple_child_ok(
     allow_leaf: bool,
 ) -> bool {
     let cs = info.style;
-    if !simple_pos(cs)
-        || cs.float != FloatSide::None
-        || cs.clear != ClearSide::None
-        || cs.writing != Writing::default()
-        || cs.columns.is_some()
-        || !plain_align(cs.grid_item.justify_self)
-        || info.has_text
-        || cs.margin.iter().any(|m| *m == LengthValue::Auto)
-        || cs.uses_intrinsic_keyword(0)
-        || info.deps.nan_lengths != 0
-    {
+    if !reusable_child_style_ok(cs, info) || cs.uses_intrinsic_keyword(0) {
         return false;
     }
-    match cs.display {
+    let supported = match cs.display {
         Display::Block => {
             if cs.aspect_ratio.is_some()
                 || cs.is_scroll_container()
@@ -74,36 +55,25 @@ fn simple_child_ok(
                     && plain_align(cs.grid_container.justify_items)
                     && !content_alignment::Alignment::new(cs).is_active();
             }
-            if info.has_leaf {
-                allow_leaf
+            return !info.has_leaf
+                || allow_leaf
                     && !cs.leaf_sizing.is_replaced()
                     && !matches!(cs.leaf_sizing, LeafSizing::Block { .. })
                     && tree
                         .leaf_source(ch)
                         .flatten()
-                        .is_some_and(|src| src.natural_block_is_final())
-            } else {
-                true
-            }
+                        .is_some_and(|src| src.natural_block_is_final());
         }
-        Display::Flex => {
-            allow_flex
-                && depth < MAX_BLOCK_INLINE_DEPTH
-                && !info.has_leaf
-                && !info.children.is_empty()
-                && !cs.is_scroll_container()
-                && cs.aspect_ratio.is_none()
-        }
-        Display::Grid | Display::GridLanes => {
-            allow_grid
-                && depth < MAX_BLOCK_INLINE_DEPTH
-                && !info.has_leaf
-                && !info.children.is_empty()
-                && !cs.is_scroll_container()
-                && cs.aspect_ratio.is_none()
-        }
+        Display::Flex => allow_flex,
+        Display::Grid | Display::GridLanes => allow_grid,
         _ => false,
-    }
+    };
+    supported
+        && depth < MAX_BLOCK_INLINE_DEPTH
+        && !info.has_leaf
+        && !info.children.is_empty()
+        && !cs.is_scroll_container()
+        && cs.aspect_ratio.is_none()
 }
 
 #[inline]

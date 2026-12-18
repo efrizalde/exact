@@ -1,6 +1,6 @@
 //! A session shares a decoded image among the nodes that currently name it.
 use super::*;
-use cairo::{Context, Error, Format, ImageSurface, SurfacePattern};
+use cairo::{Context, Error, Format, ImageSurface, ImageSurfaceDataOwned, SurfacePattern};
 use exact_core_engine::ImageNodeRow;
 use exact_image_api::ImageSize;
 use std::cell::OnceCell;
@@ -50,15 +50,33 @@ pub(super) fn deliver(
 
 pub(super) struct Opening {
     fixed_tree: bool,
+    aliases: HashMap<String, String>,
     pub(super) inputs: api::Images,
     items: HashMap<String, Arc<Decoded>>,
 }
 
 impl From<api::Images> for Opening {
-    fn from(images: api::Images) -> Self {
+    fn from(mut inputs: api::Images) -> Self {
+        let mut aliases = HashMap::new();
+        if inputs.files.len() > 1 {
+            let mut originals = std::collections::BTreeMap::new();
+            for (path, bytes) in &inputs.files {
+                if path.starts_with("symbol:") || path.ends_with(".svg") {
+                    continue;
+                }
+                let first = originals.entry((bytes.len(), bytes)).or_insert(path);
+                if *first != path {
+                    aliases.insert(path.clone(), (*first).clone());
+                }
+            }
+            for path in aliases.keys() {
+                inputs.files.remove(path);
+            }
+        }
         Self {
             fixed_tree: false,
-            inputs: images,
+            inputs,
+            aliases,
             items: HashMap::new(),
         }
     }
@@ -66,57 +84,57 @@ impl From<api::Images> for Opening {
 
 impl Opening {
     pub(super) fn prepare(images: api::Images, plan: &exact_plan::Plan, scale: i32) -> Self {
-        use exact_plan::{BindingKind, Opcode, Value};
+        use exact_core_plan::{direct, literal_value};
+        use exact_plan::{BindingKind, BindingsRow, Opcode, StrId};
         use exact_schema::{PropId, StyleId};
 
         let mut opening = Self::from(images);
         // Admission already excludes routes and component instances.
         // A command window can revoke its entire cache and restart.
         opening.fixed_tree = !cfg!(feature = "commands") && plan.regions.is_empty();
-        if scale != 1 || !opening.inputs.has_initial() {
+        let inputs = &mut opening.inputs;
+        if scale != 1 || !inputs.has_initial() {
             return opening;
         }
-        // Literal dimensions are hints. The paint can still get a different
-        // allocation, device scale, transform or fit.
-        for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
+        // A second use can need the original at another size immediately.
+        let image =
+            |b: &BindingsRow| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16;
+        let path = |b: BindingsRow| Some(plan.str(StrId(direct(plan.code(b.expr), Opcode::Str)?)));
+        let mut seen = std::collections::HashSet::new();
+        let unique =
+            opening.fixed_tree
+                && opening.aliases.is_empty()
+                && plan.bindings.iter().filter(image).all(|b| {
+                    path(b).is_some_and(|p| inputs.files.contains_key(p) && seen.insert(p))
+                });
+
+        // The paint can still get a different allocation, scale, transform or fit.
+        let thumbnail = |node: exact_plan::NodesRow| {
             let bindings = || node.bindings.iter().map(|id| plan.binding(id));
-            let Some(id) = bindings()
-                .find(|b| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16)
-                .and_then(|b| exact_core_plan::direct(plan.code(b.expr), Opcode::Str))
-            else {
-                continue;
-            };
+            let path = path(bindings().find(image)?)?;
             let side = |key: StyleId| {
                 let b = bindings().find(|b| b.kind == BindingKind::Style && b.id == key as u16)?;
-                let Value::Number(n) = exact_core_plan::literal_value(plan, &b)? else {
-                    return None;
-                };
+                let n = literal_value(plan, &b)?.as_number()?;
                 (n > 0. && n.fract() == 0.).then_some(n as u32)
             };
-            let (Some(w), Some(h)) = (side(StyleId::Width), side(StyleId::Height)) else {
-                continue;
-            };
-            let path = plan.str(exact_plan::StrId(id));
-            if let Some(image) = opening
-                .inputs
-                .take_initial_pixels(path, Some((w, h)), prepare)
-                .and_then(|p| Decoded::reduced(p, w as i32, h as i32))
-            {
-                opening.items.insert(path.to_owned(), image);
-            }
-        }
+            let (w, h) = (side(StyleId::Width)?, side(StyleId::Height)?);
+            let pixels = inputs.take_initial_pixels(path, Some((w, h)), prepare)?;
+            let plain = unique && bindings().filter(|b| b.kind == BindingKind::Style).count() == 2;
+            let png = plain && inputs.files[path].len() < pixels.2.len() / 2;
+            let item = Decoded::reduced(pixels, w as i32, h as i32, png)?;
+            Some((path.to_owned(), item))
+        };
+        let nodes = plan.nodes.iter().filter(|n| n.arm.is_none());
+        opening.items = nodes.filter_map(thumbnail).collect();
         opening
     }
 }
 
 pub(super) struct Cache {
-    fixed_tree: bool,
-    prepared: HashMap<String, Arc<Decoded>>,
+    opening: Opening,
     notified: HashMap<u32, Outcome>,
     #[cfg(feature = "commands")]
     imports: forms::files::Store,
-    inputs: api::Images,
-    aliases: HashMap<String, String>,
     current: HashMap<String, State>,
     displayed: HashMap<(u32, u32), String>,
     events: Sender<Action>,
@@ -137,34 +155,10 @@ fn raster_key<'a>(aliases: &'a HashMap<String, String>, source: &'a str) -> &'a 
 
 impl Cache {
     pub fn new(inputs: impl Into<Opening>, events: Sender<Action>) -> Self {
-        let Opening {
-            fixed_tree,
-            mut inputs,
-            items: prepared,
-        } = inputs.into();
-        let mut aliases = HashMap::new();
-        if inputs.files.len() > 1 {
-            let mut originals = std::collections::BTreeMap::new();
-            for (path, bytes) in &inputs.files {
-                if path.starts_with("symbol:") || path.ends_with(".svg") {
-                    continue;
-                }
-                let first = originals.entry((bytes.len(), bytes)).or_insert(path);
-                if *first != path {
-                    aliases.insert(path.clone(), (*first).clone());
-                }
-            }
-            for path in aliases.keys() {
-                inputs.files.remove(path);
-            }
-        }
         Self {
             #[cfg(feature = "commands")]
             imports: Default::default(),
-            fixed_tree,
-            prepared,
-            aliases,
-            inputs,
+            opening: inputs.into(),
             notified: HashMap::new(),
             current: HashMap::new(),
             displayed: HashMap::new(),
@@ -209,7 +203,8 @@ impl Cache {
             let loaded = if row.kind == 2 {
                 drawings.contains_key(&row.node)
             } else {
-                match self.current.get(raster_key(&self.aliases, &row.source)) {
+                let source = raster_key(&self.opening.aliases, &row.source);
+                match self.current.get(source) {
                     Some(State::Ready(_)) => true,
                     Some(State::Failed) => false,
                     _ => continue,
@@ -261,26 +256,30 @@ impl Cache {
         if url.starts_with("app:/") {
             return self.imports.previews.contains_key(url);
         }
-        self.inputs.permits(url)
+        self.opening.inputs.permits(url)
     }
 
     fn start(&mut self, http: &impl Http, url: &str) {
-        let url = raster_key(&self.aliases, url);
+        let url = raster_key(&self.opening.aliases, url);
         if self.current.contains_key(url) {
             return;
         }
-        let initial = self.prepared.remove(url).or_else(|| {
-            self.inputs
+        let initial = self.opening.items.remove(url).or_else(|| {
+            self.opening
+                .inputs
                 .take_initial_pixels(url, None, prepare)
                 .map(Decoded::native)
         });
         let state = if let Some(image) = initial {
             let state = self.decoded(Some(image));
-            if self.fixed_tree && matches!(state, State::Ready(_)) {
-                self.inputs.files.remove(url);
+            if let (true, State::Ready(Asset::Pixels(p))) = (self.opening.fixed_tree, &state) {
+                let bytes = self.opening.inputs.files.remove(url);
+                if matches!(*p.ready.lock().unwrap(), Some((None, _))) {
+                    *p.pixels.lock().unwrap() = bytes;
+                }
             }
             state
-        } else if let Some(data) = self.inputs.files.get(url) {
+        } else if let Some(data) = self.opening.inputs.files.get(url) {
             if url.ends_with(".svg") {
                 match api::illustration(data) {
                     Ok((size, record)) => State::Ready(Asset::Illustration(
@@ -337,7 +336,7 @@ impl Cache {
     ) -> (HashMap<u32, Photo>, Vec<ImageSize>) {
         let mut held = rows
             .iter()
-            .map(|r| raster_key(&self.aliases, &r.source))
+            .map(|r| raster_key(&self.opening.aliases, &r.source))
             .collect::<std::collections::HashSet<_>>();
         self.displayed.retain(|&(node, generation), _| {
             scene
@@ -357,7 +356,7 @@ impl Cache {
                 (symbol, symbol)
             } else {
                 self.start(http, &row.source);
-                let source = raster_key(&self.aliases, &row.source);
+                let source = raster_key(&self.opening.aliases, &row.source);
                 let state = self.current.get(source);
                 let key = (row.node, item.node.generation);
                 // Keep the last good picture while its replacement is pending
@@ -397,8 +396,8 @@ impl Cache {
                 height,
             });
         }
-        self.inputs.finish_initial();
-        self.prepared = HashMap::new();
+        self.opening.inputs.finish_initial();
+        self.opening.items = HashMap::new();
         self.displayed = displayed;
         (photos, sizes)
     }
@@ -428,12 +427,14 @@ fn prepare(mut data: Vec<u8>) -> Vec<u8> {
     data
 }
 
+type Prepared = (Option<ImageSurfaceDataOwned>, ImageSurfaceDataOwned);
+
 struct Decoded {
     width: u32,
     height: u32,
     bytes: usize,
     pixels: Mutex<Option<Vec<u8>>>,
-    ready: Mutex<Option<(cairo::ImageSurfaceDataOwned, cairo::ImageSurfaceDataOwned)>>,
+    ready: Mutex<Option<Prepared>>,
 }
 
 #[derive(Default)]
@@ -460,20 +461,26 @@ impl Decoded {
 
     // Only exclusively owned buffers cross threads. A failed preparation leaves
     // the encoded file in the catalogue for normal decoding.
-    fn reduced(p: (u32, u32, Vec<u8>), w: i32, h: i32) -> Option<Arc<Self>> {
+    fn reduced(p: (u32, u32, Vec<u8>), w: i32, h: i32, png: bool) -> Option<Arc<Self>> {
         let image = Self::native(p);
         let source = Pattern::default();
-        let small = image.reduce(&source, w, h).ok()?;
-        let original = source.original.into_inner()?.ok()?.surface().ok()?;
-        let full: ImageSurface = original.try_into().ok()?;
-        *image.ready.lock().unwrap() = Some((full.take_data().ok()?, small.take_data().ok()?));
+        let small = image.reduce(&source, w, h).ok()?.take_data().ok()?;
+        let full = if png {
+            None
+        } else {
+            let original = source.original.into_inner()?.ok()?.surface().ok()?;
+            Some(ImageSurface::try_from(original).ok()?.take_data().ok()?)
+        };
+        *image.ready.lock().unwrap() = Some((full, small));
         Some(image)
     }
 
     fn pattern(&self) -> Rc<Pattern> {
         let source = Pattern::default();
         if let Some((full, small)) = self.ready.lock().unwrap().take() {
-            let _ = source.original.set(padded(&full.into_inner()));
+            if let Some(full) = full {
+                let _ = source.original.set(padded(&full.into_inner()));
+            }
             source.preview.set(Some(small.into_inner()));
         }
         Rc::new(source)
@@ -526,36 +533,34 @@ impl Decoded {
         let room = |s: &ImageSurface| {
             (s.width() * s.height() + w * h) as u32 <= self.width * self.height / 16
         };
+        let mut second = source.preview.take();
         let first = source.small.get_or_init(|| {
-            if let Some(image) = source.preview.take() {
-                if fits(&image) {
-                    return Ok(image);
-                }
-                if room(&image) {
-                    source.preview.set(Some(image));
-                }
+            if let Some(image) = second.take_if(|s| fits(s)) {
+                return Ok(image);
             }
+            second.take_if(|s| !room(s));
             self.reduce(source, w, h)
         });
+        if second.is_none() && first.as_ref().is_ok_and(|s| !fits(s) && room(s)) {
+            second = self.reduce(source, w, h).ok();
+        }
         let paint = |s: &ImageSurface| cr.set_source_surface(s, 0., 0.).and_then(|_| cr.paint());
-        if let Some(small) = first.iter().find(|s| fits(s)) {
-            return paint(small).is_ok();
-        }
-        let mut preview = source.preview.take();
-        if preview.is_none() && first.as_ref().is_ok_and(room) {
-            preview = self.reduce(source, w, h).ok();
-        }
-        let painted = preview
-            .as_ref()
-            .is_some_and(|s| fits(s) && paint(s).is_ok());
-        source.preview.set(preview);
+        let hit = first.iter().chain(second.iter()).find(|s| fits(s));
+        let painted = hit.is_some_and(|s| paint(s).is_ok());
+        source.preview.set(second);
         painted
     }
 
     fn paint<'a>(&self, cr: &Context, source: &'a Pattern) -> Result<&'a SurfacePattern, Error> {
         paint_pixels(cr, source, self.width, self.height, || {
-            let mut pixels = self.pixels.lock().unwrap();
-            pixels.take().expect("one source per decoded image")
+            let bytes = self.pixels.lock().unwrap().take().unwrap();
+            // Only a checked PNG shorter than half the pixel buffer can replace it.
+            if bytes.len() == self.bytes {
+                return bytes;
+            }
+            api::png_pixels(&bytes, api::Raster::opaque_pixel, prepare)
+                .expect("checked installed PNG")
+                .2
         })
     }
 }

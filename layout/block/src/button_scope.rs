@@ -90,10 +90,9 @@ fn check<'a>(
     if !has_label {
         return Ok(());
     }
-    let fixed = !columns
-        && !button.is_scroll_container()
-        && matches!(button.position, Position::Static | Position::Relative)
-        && button.size.iter().all(|s| matches!(s, LengthValue::Px(_)));
+    let in_flow = |s: &BoxStyle| matches!(s.position, Position::Static | Position::Relative);
+    let flow_button = in_flow(button) && !button.is_scroll_container();
+    let fixed = flow_button && matches!(button.size, [LengthValue::Px(_), LengthValue::Px(_)]);
     let mut stack = vec![(
         owner,
         0,
@@ -112,34 +111,34 @@ fn check<'a>(
         }
         let direct = *parent == owner;
         let auto = style.size == [LengthValue::Auto; 2];
-        // A direct text leaf can use the final inner width without affecting
-        // an intrinsic button offer. Absolute offsets also need this button
-        // to establish the containing block, or adjacent tiles share an origin.
+        let has_text = !tree.text(node).is_empty();
+        // A pixel width contributes to the button's intrinsic size. Percentages
+        // need its final width, and absolute offsets need the button itself
+        // to establish the containing block.
         if tier2_labels
-            && direct
-            && fixed
+            && has_text
+            && flow_button
             && *compound
             && !*fragmented
-            && button.display == Display::Block
             && style.display == Display::Block
             && style.size[1] == LengthValue::Auto
             && !style.is_scroll_container()
-            && tree.children(node).is_empty()
-            && !tree.text(node).is_empty()
         {
+            let fixed_parent = direct && fixed && button.display == Display::Block;
+            let pixels = matches!(style.size[0], LengthValue::Px(_));
             let percent = style.size[0].is_percentage();
-            let inset_label = style.position == Position::Absolute
+            let sized_label = in_flow(style) && (pixels || fixed_parent && percent);
+            let inset_label = fixed_parent
+                && style.position == Position::Absolute
                 && button.position == Position::Relative
-                && (auto || percent || matches!(style.size[0], LengthValue::Px(_)))
+                && (auto || percent || pixels)
                 && matches!(style.inset[0], LengthValue::Px(_))
                 && matches!(style.inset[3], LengthValue::Px(_));
-            if inset_label
-                || percent && matches!(style.position, Position::Static | Position::Relative)
-            {
+            if (sized_label || inset_label) && tree.children(node).is_empty() {
                 continue;
             }
         }
-        if (!tree.text(node).is_empty() || crate::is_inline(style))
+        if (has_text || crate::is_inline(style))
             && (*fragmented
                 || !*compound && !(direct && style.display == Display::Block && auto)
                 || !(style.display == Display::Block
@@ -150,7 +149,7 @@ fn check<'a>(
                     || items(style)
                         && !button.is_scroll_container()
                         && !(direct && button.size[1].is_percentage()))
-                || !matches!(style.position, Position::Static | Position::Relative)
+                || !in_flow(style)
                 || !(auto
                     || fixed
                         && style

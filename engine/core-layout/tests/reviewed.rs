@@ -1040,6 +1040,49 @@ fn sticky_position_preserves_sticky_style_insets_and_constraints_without_relativ
 }
 
 #[test]
+fn tier2_reveals_an_auto_sized_button_with_a_fixed_width_label() {
+    use exact_core_plan::{Admitted, StyleColumn};
+    use exact_plan::EventKind;
+
+    let plan = contract::compile(
+        r#"component App:
+  state show = false
+  action reveal:
+    show = true
+  view:
+    column:
+      text "Heading" overflow-wrap="anywhere"
+      button "Reveal" press=reveal testId="reveal"
+      if show:
+        button appearance="none" display="flex" testId="card":
+          row:
+            text "Item" flex=1
+            text "A" width=18 testId="tag"
+"#,
+    )
+    .unwrap();
+    assert!(exact_core_link::plan_needs_tier2_text(&plan));
+    let mut links = exact_core_link::dynamic(StyleColumn::Web);
+    links.layout = Some(|| {
+        let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
+        exact_core_layout::attach_shaper(exact_core_layout::driver_flex_buttons_tier2(), shaper)
+            .unwrap()
+    });
+    let mut session = Admitted::<true, { u32::MAX }>::new(plan, links)
+        .unwrap()
+        .boot(1, Constraints::new(390 * 64, 844 * 64), "/", 0.0)
+        .unwrap();
+    assert!(session.target("card").is_none());
+    let reveal = session.target("reveal").unwrap();
+    session.dispatch(reveal, EventKind::Press, None).unwrap();
+    let card = rect(session.core(), session.target("card").unwrap());
+    let tag = session.target("tag").unwrap();
+    assert!(card.width > 0 && card.height > 0);
+    assert_eq!(rect(session.core(), tag).width, 18 * 64);
+    assert!(session.core().glyph_lines(tag).is_some());
+}
+
+#[test]
 fn tile_caption_uses_its_own_positioned_button_in_a_row() {
     let mut s = CoreSession::new(1);
     let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));

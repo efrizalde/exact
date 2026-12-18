@@ -113,7 +113,7 @@ fn lower_guards(
 ) -> Result<BTreeSet<usize>, String> {
     let mut all = BTreeSet::new();
     for g in &p.route_guards {
-        let steps = lower(p.code(g.predicate))?;
+        let steps = lower(&p.code_at(g.predicate))?;
         let resources: Vec<usize> = p
             .route_guard_resources(g)
             .into_iter()

@@ -268,64 +268,10 @@ fn a_holder_no_longer_mounted_holds_nothing() {
     not(exact_core_product)
 ))]
 mod engine {
-    use crate::{Compiled, CoreEngine};
-    use exact_engine_api::{Acknowledgement, Answered, Engine, Event, Question, Verdict, Wakelock};
-
-    struct App {
-        _dir: tempfile::TempDir,
-        engine: CoreEngine,
-    }
+    use crate::screen_tests::App;
+    use exact_engine_api::{Answered, Engine, Event, Question, Verdict, Wakelock};
 
     impl App {
-        fn new(source: &str) -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let entry = dir.path().join("app.contract");
-            std::fs::write(&entry, source).unwrap();
-            let app = Compiled::new(&entry).unwrap();
-            let mut engine = CoreEngine::compiled(&app, 1).unwrap();
-            engine.open("/").unwrap();
-            let mut app = Self { _dir: dir, engine };
-            app.present();
-            app
-        }
-
-        /// Take and acknowledge the next revision, as a host that shows it does.
-        fn present(&mut self) {
-            if let Some(revision) = self.engine.take_revision().unwrap() {
-                let h = revision.header;
-                let shown = Acknowledgement::new(h.session, h.revision, h.generation);
-                assert_eq!(self.engine.acknowledge(shown), Verdict::Accepted);
-            }
-        }
-
-        /// Take the next revision and refuse it, as a host that cannot show it does: the
-        /// revision after is published whole.
-        fn refuse(&mut self) {
-            let revision = self.engine.take_revision().unwrap().expect("a revision");
-            let h = revision.header;
-            let shown = Acknowledgement::new(h.session, h.revision, h.generation);
-            assert_eq!(self.engine.refuse(shown), Verdict::Accepted);
-        }
-
-        fn node(&mut self, id: &str) -> u32 {
-            let found = self.engine.sync(Question::Find { test_id: id.into() });
-            let Ok(Answered::Node(Some(node))) = found else {
-                panic!("no node {id}: {found:?}");
-            };
-            node
-        }
-
-        fn post(&mut self, event: Event) -> Verdict {
-            assert_eq!(self.engine.post(event), Verdict::Queued);
-            self.engine.run()
-        }
-
-        fn press(&mut self, id: &str) {
-            let node = self.node(id);
-            assert_eq!(self.post(Event::Press { node }), Verdict::Accepted, "{id}");
-            self.present();
-        }
-
         fn wake(&mut self) -> Wakelock {
             match self.engine.sync(Question::Wakelock) {
                 Ok(Answered::Wakelock(state)) => state,

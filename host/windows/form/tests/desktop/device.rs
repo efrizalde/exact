@@ -173,13 +173,13 @@ fn seeded_long_markdown_keeps_fresh_pixels_across_a_fence() -> Result<()> {
         "東京の電車と駅 ".repeat(512),
         "春🌱夏🌞秋🍁冬❄️".repeat(96),
     ] {
-        check_fence(hwnd, &paragraph)?;
+        check_fence(hwnd, "", &paragraph)?;
     }
-    Ok(())
+    check_fence(hwnd, "~~~rust\nraw\n", &"Latin עברית كتب ".repeat(384))
 }
 
 #[cfg(feature = "markdown")]
-fn check_fence(hwnd: HWND, paragraph: &str) -> Result<()> {
+fn check_fence(hwnd: HWND, prefix: &str, paragraph: &str) -> Result<()> {
     use exact_windows_editor::tsf::Binding;
     use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
 
@@ -188,7 +188,8 @@ fn check_fence(hwnd: HWND, paragraph: &str) -> Result<()> {
         generation: 1,
         node: 2,
     };
-    let source = format!("~~\n\n{paragraph}**bold** *italic* ~~gone עברית~~ 🦊");
+    let marker = prefix.len() + 2;
+    let source = format!("{prefix}~~\n\n{paragraph}**bold** *italic* ~~gone עברית~~ 🦊");
     let end = source.encode_utf16().count();
     let create =
         |text: &str| Store::multiline(hwnd, Document::new(field, 1, text).unwrap().with_markdown());
@@ -200,12 +201,12 @@ fn check_fence(hwnd: HWND, paragraph: &str) -> Result<()> {
         store.invalidate_layout();
         store.select_span(end..end)?;
         let request = || line.paint(&store, AREA, dpi);
-        // Submit the emphasized line, then open a fence before accepting
-        // the answer. The paragraph text and wrap width do not change.
+        // Change an opening or closing fence with a layout in flight.
+        // The paragraph text and wrap width do not change.
         for _ in 0..2 {
             assert_eq!(request().unwrap_err().code(), TS_E_NOLAYOUT);
         }
-        store.select_span(2..2)?;
+        store.select_span(marker..marker)?;
         store.insert("~")?;
         let compare = |at: usize| -> Result<()> {
             store.select_span(at..at)?;
@@ -245,10 +246,10 @@ fn check_fence(hwnd: HWND, paragraph: &str) -> Result<()> {
             }
             Ok(())
         };
-        for fenced in [true, false, true] {
-            let at = end + usize::from(fenced);
+        for inserted in [true, false, true] {
+            let at = end + usize::from(inserted);
             compare(at)?;
-            if fenced {
+            if inserted {
                 assert!(store.undo()?);
             } else {
                 assert!(store.redo()?);
@@ -306,6 +307,34 @@ fn seeded_checklist_keeps_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_headings_keep_unfinished_markdown_edits_local() -> Result<()> {
+    markdown_edit("## Museum visits")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_indented_blanks_keep_unfinished_markdown_edits_local() -> Result<()> {
+    markdown_edit("Status *pending")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_inline_backticks_leave_markdown_headings_independent() -> Result<()> {
+    markdown_edit("## Visiting ```the museum```")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_closed_fences_keep_markdown_edits_local() -> Result<()> {
+    markdown_edit("## Code examples")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
@@ -338,6 +367,9 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
+    let examples = first_row == "## Code examples";
+    let sections = first_row.starts_with("## ");
+    let indented = first_row == "Status *pending";
     let fenced = first_row.starts_with("~~~");
     let prefix = if first_row.starts_with("- [ ] ") {
         "- [ ] "
@@ -346,17 +378,40 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let row = format!("{prefix}*Report* on visits to the museum");
     for i in 1..16384 {
-        if fenced && i == 16383 {
+        // Leave an outline after the last example to check that parsing
+        // can restart there even without a separating blank line.
+        let sample = examples && i < 16384 - 128;
+        if (fenced && i == 16383) || (sample && i % 4 == 3) {
             writeln!(source, "{:<63}", "~~~").unwrap();
-            break;
+            continue;
         }
-        writeln!(source, "{row:<58}{i:05}").unwrap();
+        if indented && i % 8 == 7 {
+            writeln!(source, "{:62}\r", "").unwrap();
+            continue;
+        }
+        let text = match i % 8 {
+            0 | 4 if sample => &row,
+            1 | 5 if sample => "~~~rust",
+            2 | 6 if sample => "let name = 7;",
+            6 if indented => first_row,
+            0 if sections => first_row,
+            7 if sections => "Status *pending",
+            _ => &row,
+        };
+        writeln!(source, "{text:<58}{i:05}").unwrap();
     }
     assert_eq!(source.len(), 1 << 20);
-    let point = 8192 * 64 + prefix.len() + 2;
+    let edited = 8192 + usize::from(sections && !examples);
+    let point = edited * 64 + prefix.len() + 2;
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
+    if examples {
+        assert_eq!(view.context(16321), 16320..16328);
+        assert_eq!(view.context(edited), 8192..8194);
+    } else if sections || indented {
+        assert_eq!(view.context(edited), 8192..8200);
+    }
     let store = Store::multiline(hwnd, doc);
     store.enable_history();
     let _binding = Binding::focus(&store)?;
@@ -398,14 +453,14 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     store.invalidate_layout();
     assert_eq!(line.draw(&store, area, 96, 0)?, first);
     assert!(before == pixels()?);
-    let runs = view.line(8192);
+    let runs = view.line(edited);
     if fenced {
-        assert_eq!(view.context(8192), 8192..8193);
+        assert_eq!(view.context(edited), 8192..8193);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 0..63);
         assert_eq!(runs[0].rgba, 0x126553ff);
     } else {
-        assert!(view.context(8192).len() <= 64);
+        assert!(view.context(edited).len() <= 64);
         let start = prefix.len() + 1;
         assert_eq!(
             runs.iter().find(|s| s.italic).unwrap().range,

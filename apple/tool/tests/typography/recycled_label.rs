@@ -202,6 +202,8 @@ func textDecoration(_ dec: UInt32) -> [NSAttributedString.Key: Any] {
 func drawsItsOwnText(_ view: UIView) -> Bool { view is UIButton }
 
 typealias PlatformLabel = TypographyLabel
+typealias SceneControlBase = UIControl
+typealias SceneButtonBase = UIButton
 final class SessionView: UIView {
   var recyclePool: AnyObject?
   var typographyCache: AnyObject?

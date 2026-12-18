@@ -1,7 +1,8 @@
 //! `contract forma check | eval | ir` (LLP 1121 D2): an app's design on its
 //! own, found where the compiler finds it.
 
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Output};
 
 const DESIGN: &str = "forma t\n\naxes\n  dark-style = black | dim  under scheme=dark\n\ntheme\n  surface.card = light-dark(#ffffff, #000000)\n    when dark-style=dim: light-dark(#ffffff, #15202b)\n  brand = #c8102e\n";
 
@@ -28,6 +29,18 @@ fn contract(args: &[&str]) -> (bool, String, String) {
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+fn import_css(dir: &Path, stylesheet: &str) -> Output {
+    let css = dir.join("tokens.css");
+    std::fs::write(&css, stylesheet).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_contract"))
+        .args(["forma", "import", "css"])
+        .arg(css)
+        .arg("--app")
+        .arg(dir)
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -73,33 +86,56 @@ fn family_stack_check_and_css_import_report_the_refused_value() {
     assert!(!ok && error.contains("app.forma:4:17:"), "{error}");
     assert!(error.contains("cursive"), "{error}");
 
-    std::fs::write(dir.join("app.forma"), "forma t\n").unwrap();
-    let css = dir.join("tokens.css");
-    std::fs::write(
-        &css,
+    let file = dir.join("app.forma");
+    std::fs::write(&file, "forma t\n").unwrap();
+    let accepted = import_css(&dir, ":root { --ink: #222222; }");
+    assert!(accepted.status.success(), "{accepted:?}");
+    let before = std::fs::read_to_string(&file).unwrap();
+    assert!(before.contains("ink = #222222  scheme=fixed"), "{before}");
+    exact_forma::check(&before, &contract_lower::forma_vocab()).unwrap();
+
+    let output = import_css(
+        &dir,
         ":root { --hand: \"Comic Sans MS\", cursive; --empty: ''; --ink: #111111; }",
-    )
-    .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_contract"))
-        .args(["forma", "import", "css", css.to_str().unwrap(), "--app", at])
-        .output()
-        .unwrap();
-    let report = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    let report = String::from_utf8_lossy(&output.stderr);
     assert!(
-        report.contains("--hand") && report.contains("--empty"),
+        report.contains("--hand") && report.contains("cursive") && report.contains("--empty"),
         "{report}"
     );
-    let written = std::fs::read_to_string(dir.join("app.forma")).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_refused_dark_scope_does_not_create_a_design() {
+    let dir = app("css-scope", DESIGN);
+    let file = dir.join("app.forma");
+    std::fs::remove_file(&file).unwrap();
+    let output = import_css(&dir, ":root { --ink: #111111; } .dark { --ink: #eeeeee; }");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(!file.try_exists().unwrap());
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let report = String::from_utf8_lossy(&output.stderr);
     assert!(
-        written.contains("ink =") && !written.contains("hand =") && !written.contains("empty ="),
+        report.contains("--ink")
+            && report.contains(".dark")
+            && report.contains("nothing written")
+            && report.contains("@media (prefers-color-scheme: dark)"),
+        "{report}"
+    );
+
+    let corrected = import_css(
+        &dir,
+        ":root { --ink: #111111; } @media (prefers-color-scheme: dark) { :root { --ink: #eeeeee; } }",
+    );
+    assert!(corrected.status.success(), "{corrected:?}");
+    let written = std::fs::read_to_string(file).unwrap();
+    assert!(
+        written.contains("ink = light-dark(#111111, #eeeeee)"),
         "{written}"
     );
-    exact_forma::check(&written, &contract_lower::forma_vocab()).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 

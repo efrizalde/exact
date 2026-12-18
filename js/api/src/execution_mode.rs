@@ -17,7 +17,8 @@ pub enum ExecutionMode {
 /// Access policy for one global identifier in a given [`ExecutionMode`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GlobalAccess {
-    /// Always available in this mode.
+    /// The mode allows access without a grant. Builds must still check that
+    /// the target supplies the built-in (LLP 1172.005 E14).
     Allowed,
     /// Available through a marked host door; any read taints `BuildBake` (`render=build` refuses).
     MarkedTaintsBuild,
@@ -142,6 +143,7 @@ pub const EXECUTION_MODE_GLOBALS: &[GlobalRule] = &[
         driven_verify_stateless: Allowed,
         driven_verify_actor: Allowed,
     },
+    // Native app bytecode needs an Intl provider for more than a feature probe.
     GlobalRule {
         name: "Intl",
         stateless: Allowed,

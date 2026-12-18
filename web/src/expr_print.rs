@@ -225,27 +225,26 @@ pub(crate) fn event_arguments(
     site: &str,
     body: String,
 ) -> String {
-    if plan.view_event_name(handler).is_some() {
-        let params = plan
-            .action(handler.action)
-            .params
-            .iter()
+    let action = plan.action(handler.action);
+    let (args, body) = if let Some((_, bound)) = plan.view_event(handler) {
+        let payload = (bound.len..action.params.len)
             .enumerate()
-            .map(|(i, _)| format!("const p{i}=e.args[{i}];"))
+            .map(|(i, param)| format!("const p{param}=e.args[{i}];"))
             .collect::<String>();
-        return params + &body;
-    }
-    let authored = handler.args.len as usize;
+        (bound, payload + &body)
+    } else {
+        (handler.args, body)
+    };
+    let authored = args.len as usize;
     if authored == 0 {
         return body;
     }
-    let action = plan.action(handler.action);
     let mut scope = scope.clone();
     scope.ordered = true;
     let mut parameters = Vec::with_capacity(authored);
     let mut values = Vec::with_capacity(authored);
     let mut checks = String::new();
-    for (index, (arg, param)) in handler.args.iter().zip(action.params.iter()).enumerate() {
+    for (index, (arg, param)) in args.iter().zip(action.params.iter()).enumerate() {
         let code = plan.arg(arg).expr;
         let param = plan.param(param);
         let name = plan.str(param.name);
@@ -498,10 +497,6 @@ pub(super) fn call(
                 option,
                 ..entry(print(form, &args), !option && !lists.contains(&f))
             })
-        }
-        Disposition::Elsewhere(_) if f == Stdlib::FormatDate => {
-            Helper::Date.require(plan);
-            Ok(entry(print("$date({0},{1},{2})", &args), true))
         }
         Disposition::Elsewhere(_) if f == Stdlib::QuerySelectorAll => {
             Helper::SelectIds.require(plan);

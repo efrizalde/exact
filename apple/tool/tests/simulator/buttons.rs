@@ -139,6 +139,7 @@ fn typography_label_suppresses_drawing_inside_controls() -> Result<()> {
     fs::write(bundle.join("Info.plist"), plist).map_err(|e| e.to_string())?;
 
     let stub_swift = r#"import UIKit
+typealias SceneButtonBase = UIButton
 final class Snapshot {
     func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { nil }
     func subtree(_ roots: [UInt32]) -> [UInt32] { [] }

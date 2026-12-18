@@ -170,7 +170,7 @@ component App:
   expect no failures
 "#,
     );
-    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), items);
+    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), ITEMS);
     let rows = failures(&outcome);
     assert_eq!(rows.len(), 1, "{:?}", outcome.findings);
     let read = each(&rows[0]);
@@ -180,6 +180,11 @@ component App:
 }
 
 /// Builds the app module of a test here from its `items.ts`.
+const ITEMS: crate::cli::AppBuilder = crate::cli::AppBuilder {
+    typescript: items,
+    rust: |_, _| Ok(None),
+};
+
 fn items(app: &Path, _: &str, _: &[String]) -> Result<Vec<u8>, String> {
     let source = std::fs::read_to_string(app.join("items.ts")).map_err(|_| "missing items.ts")?;
     Ok(exact_js_ibex_compile::compile_module("items.ts", &source)
@@ -309,7 +314,7 @@ test "the module's failure"
   expect no failures
 "#,
     );
-    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), items);
+    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), ITEMS);
     let rows = failures(&outcome);
     assert_eq!(rows.len(), 2, "{:?}", outcome.findings);
     assert!(rows[0].1.is_empty(), "{rows:?}");

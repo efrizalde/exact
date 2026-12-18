@@ -1042,6 +1042,19 @@ component App:
             &mut String::new(),
         )
         .unwrap();
+        let shared = Selected::of(&BuildAction::Link);
+        for (product, archive, worker, entry) in [
+            (&own, None, false, "exact_session_"),
+            (&own, None, true, "exact_worker_"),
+            (&shared, ordinary, false, "exact_session_"),
+        ] {
+            let (mut header, mut registry) = (String::new(), String::new());
+            product.emit_wall_clock(archive, worker, &mut header, &mut registry);
+            let symbol = format!("{entry}refresh_wall_clock");
+            assert_eq!(header.contains(&symbol), selected);
+            assert_eq!(registry.contains(&symbol), selected);
+            assert_eq!(registry.contains("observeWallClock"), selected);
+        }
         for piece in ["session", "inputs"] {
             let plan = own.ios_plan(false, ("rust", "aarch64-apple-ios", piece), false);
             let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
@@ -1087,27 +1100,6 @@ fn only_ios_products_with_a_select_measure_option_labels() {
     }
     let dev = dynamic_recipe("out", "aarch64-apple-ios", "rust-native", "inputs", &[]);
     assert!(dev.iter().any(|a| a.contains("exact_select_control")));
-}
-
-/// P9 (LLP 1172.008.001): only an archive whose plan binds `wakelock` compiles the holders.
-#[test]
-fn only_products_that_bind_wakelock_compile_the_holders() {
-    let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
-    let player = contract::compile(
-        "component App\n  view\n    column wakelock=\"screen\"\n      text \"a\"\n",
-    )
-    .unwrap();
-    for (app, enabled) in [(&hello, false), (&player, true)] {
-        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
-        own.select_app_providers(app, &serde_json::Value::Null, true)
-            .unwrap();
-        let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
-        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
-        assert_eq!(
-            args.iter().any(|arg| arg.contains("exact_wakelock")),
-            enabled
-        );
-    }
 }
 
 fn button_plan(attributes: &str) -> exact_plan::Plan {

@@ -709,6 +709,30 @@ component App
 }
 
 #[test]
+fn only_a_returned_font_calculation_links_the_pixel_input() {
+    for (size, needed) in [
+        ("`calc(50% - ${n}px)`", true),
+        ("`max(${n}px, 0px)`", true),
+        ("n", false),
+        ("`${n}px`", false),
+        ("`min(1rem, ${n}px)` == label ? n : 16", false),
+    ] {
+        let source = format!(
+            r#"component App:
+  state n = 2
+  state label = ""
+  view:
+    text "Today" font-size=({size})
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        assert_eq!(links.contains("Op::InputPx"), needed, "{size}");
+        assert_eq!(links.contains("font_math: Some("), needed, "{size}");
+    }
+}
+
+#[test]
 fn pull_offset_preserves_the_selected_container_and_window_math() {
     let plan = contract::compile(
         r#"

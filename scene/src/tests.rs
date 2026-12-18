@@ -111,6 +111,17 @@ fn ack(revision: u64) -> Acknowledgement {
     Acknowledgement { session: 1, generation: 1, revision }
 }
 
+#[test]
+fn an_unchanged_walk_needs_no_revision_number() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.revision = u64::MAX - 1;
+    producer.walked(text("held")).unwrap().unwrap();
+    producer.acknowledge(&ack(u64::MAX)).unwrap();
+    assert!(producer.walked(text("held")).unwrap().is_none());
+    assert!(producer.walked(text("changed")).unwrap_err().contains("sequence exhausted"));
+    assert!(producer.based());
+}
+
 /// Hold 1, take 2 and apply it, change twice, acknowledge 2: one change follows, against 2.
 /// Seeded, the producer forgets what is in flight, and so publishes while it is.
 fn in_flight(seeded: bool) -> Refusal {

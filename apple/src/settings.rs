@@ -11,6 +11,9 @@ use exact_plan::{Plan, SlotsId, Value};
 use exact_plan_observe::{decode, encode, PERSIST_LIMIT};
 use std::sync::Arc;
 
+#[cfg(all(exact_host_appkit, exact_root_settings))]
+mod probe;
+
 pub(super) fn install(engine: &mut crate::CoreEngine) {
     // SAFETY: Get returns a borrowed reference. Retain it only for conversion.
     let bundle = unsafe {
@@ -24,7 +27,13 @@ pub(super) fn install(engine: &mut crate::CoreEngine) {
         }
         CFString::wrap_under_get_rule(id).to_string()
     };
-    engine.set_root_settings(Arc::new(Preferences { bundle }));
+    let preferences = Preferences { bundle };
+    #[cfg(all(exact_host_appkit, exact_root_settings))]
+    if let Some(directory) = probe::directory() {
+        engine.set_root_settings(Arc::new(probe::Probe(preferences, directory)));
+        return;
+    }
+    engine.set_root_settings(Arc::new(preferences));
 }
 
 struct Preferences {

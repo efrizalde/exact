@@ -178,6 +178,12 @@ path = "src/account_main.rs"
 required-features = ["account"]
 
 [[bin]]
+name = "exact-linux-account-script"
+path = "src/account_script_main.rs"
+required-features = ["account", "script"]
+test = false
+
+[[bin]]
 name = "exact-linux-account-commands"
 path = "src/account_commands_main.rs"
 required-features = ["account", "commands"]
@@ -227,6 +233,12 @@ required-features = ["region-provider"]
 name = "exact-linux-origin"
 path = "src/origin_main.rs"
 required-features = ["origin"]
+
+[[bin]]
+name = "exact-linux-origin-script"
+path = "src/origin_script_main.rs"
+required-features = ["origin", "script"]
+test = false
 
 [[bin]]
 name = "exact-linux-origin-commands"

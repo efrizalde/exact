@@ -413,3 +413,63 @@ export function implementation({storage}) {
     rmSync(app, {recursive: true, force: true});
   }
 }, 30000);
+
+test("published sign-in passes each configured client ID to its browser SDK", async () => {
+  const exact = tool(ROOT, "exact", ["-p", "exact-cli", "--bin", "exact"]);
+  const browser = await suiteBrowser();
+  const app = mkdtempSync(join(tmpdir(), "exact-published-sign-in-"));
+  const site = join(app, "site");
+  const apple = "dev.example.notes", google = "notes.apps.googleusercontent.com";
+  try {
+    writeFileSync(join(app, "app.json"), JSON.stringify({
+      app: {id: "dev.exact.notes", name: "Notes"},
+      packages: ["@exact/sign-in"],
+      grants: ["signin.apple", "signin.google"],
+      config: {"@exact/sign-in": {"apple.clientId": apple, "google.serverClientId": google}},
+    }));
+    writeFileSync(join(app, "app.contract"), `use signInWithApple, signInWithGoogle, SignInCredential from "@exact/sign-in"
+component App:
+  mutation apple as shape SignInCredential
+  mutation google as shape SignInCredential
+  action openApple:
+    send apple = signInWithApple(nonce="apple-test-12345678")
+  action openGoogle:
+    send google = signInWithGoogle(nonce="google-test-12345678")
+  view:
+    column:
+      button "Apple" press=openApple
+      text (match apple { case some(x) => x.userId, case none => match failure(apple) { case some(e) => e.code, case none => "" } }) testId="Apple"
+      button "Google" press=openGoogle
+      text (match google { case some(x) => x.userId, case none => match failure(google) { case some(e) => e.code, case none => "" } }) testId="Google"
+`);
+    const build = Bun.spawnSync([exact, "--static-web", "build", app, "--out", site, "--json"], {cwd: ROOT});
+    expect(build.exitCode, build.stdout.toString()).toBe(0);
+    writeFileSync(site + ".json", build.stdout);
+    await withStaticHandler(site, async origin => {
+      const page = await browser.newPage();
+      await page.addInitScript(() => {
+        // Echo the ID from the SDK request in the subject the app displays.
+        const token = (sub, nonce) => "e30." + btoa(JSON.stringify({sub, nonce})) + ".sig";
+        window.AppleID = {auth: {
+          signIn: ({clientId, nonce}) => ({authorization: {id_token: token(clientId, nonce)}}),
+        }};
+        let request;
+        window.google = {accounts: {id: {
+          initialize(options) { request = options; },
+          prompt() { request.callback({credential: token(request.client_id, request.nonce)}); },
+        }}};
+      });
+      await page.goto(origin);
+      const replies = [];
+      for (const provider of ["Apple", "Google"]) {
+        await page.getByRole("button", {name: provider}).click();
+        replies.push(await page.getByTestId(provider).filter({hasText: /\S/}).textContent());
+      }
+      await page.close();
+      expect(replies).toEqual([apple, google]);
+    });
+  } finally {
+    await browser.close();
+    rmSync(app, {recursive: true, force: true});
+  }
+}, 30000);

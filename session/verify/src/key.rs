@@ -40,7 +40,7 @@ pub struct Observed {
     pub unread: Option<String>,
 }
 
-/// The plan selects the reader once for every fork of the walk.
+/// The plan selects one reader for the walk and its fresh-session replays.
 #[derive(Clone, Copy)]
 pub enum Schema {
     Core,
@@ -59,11 +59,19 @@ impl Schema {
     pub fn read(self, engine: &mut CoreEngine) -> Result<Snapshot, String> {
         let tables = engine.walk()?.ok_or("the app has no root")?;
         let revision = core::Producer::new(1, 1)?.next(tables)?;
+        self.snapshot(revision, || Ok(engine.image_nodes()))
+    }
+
+    pub fn snapshot(
+        self,
+        revision: Option<core::Revision>,
+        images: impl FnOnce() -> Result<Vec<u32>, String>,
+    ) -> Result<Snapshot, String> {
         let mut shown = core::Snapshot::default();
         shown.apply(&revision.ok_or("the scene published nothing")?)?;
         Ok(match self {
             Self::Core => Snapshot::Core(shown),
-            Self::Images => Snapshot::Images(shown, engine.image_nodes().into_iter().collect()),
+            Self::Images => Snapshot::Images(shown, images()?.into_iter().collect()),
         })
     }
 }
@@ -191,17 +199,6 @@ pub(crate) fn digest(bytes: &[u8]) -> u64 {
 }
 
 pub fn observe(
-    url: String,
-    shown: Result<Snapshot, String>,
-    writes: impl Iterator<Item = (String, String)>,
-    work: Work,
-    router: &str,
-    scrollable: Vec<u32>,
-) -> Result<Observed, String> {
-    observe_with_provider(url, shown, writes, work, None, router, scrollable)
-}
-
-pub fn observe_with_provider(
     url: String,
     shown: Result<Snapshot, String>,
     writes: impl Iterator<Item = (String, String)>,

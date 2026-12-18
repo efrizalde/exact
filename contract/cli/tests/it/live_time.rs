@@ -105,6 +105,18 @@ fn prop(r: &Runner<NoData>, id: &str, p: PropId) -> String {
         .into()
 }
 
+fn presented_width(r: &Runner<NoData>, id: &str) -> f32 {
+    let scene = r.engine.project_tables().unwrap().unwrap();
+    let node = r.core_node(r.kernel().find_by_test_id(id)[0]);
+    scene
+        .items
+        .iter()
+        .find(|i| i.node.node == node)
+        .unwrap()
+        .node
+        .width
+}
+
 #[test]
 fn duration_reservations_keep_the_initial_fields_and_grow_at_hour_digits() {
     let source = "component App\n  view\n    row\n      time datetime=0 format=\"timer\" testId=\"timer\"\n      time datetime=7200000 format=\"countdown\" testId=\"countdown\"\n";
@@ -116,6 +128,9 @@ fn duration_reservations_keep_the_initial_fields_and_grow_at_hour_digits() {
         "/",
     )
     .unwrap();
+    let initial_width = presented_width(&r, "timer");
+    let countdown_width = presented_width(&r, "countdown");
+    assert!(initial_width > 0.0 && countdown_width > 0.0);
     let initial = prop(&r, "timer", PropId::TextReservation);
     assert_eq!(initial.lines().count(), 11);
     assert!(initial.lines().all(|s| s.len() == 7), "{initial}");
@@ -125,14 +140,44 @@ fn duration_reservations_keep_the_initial_fields_and_grow_at_hour_digits() {
     assert_eq!(prop(&r, "timer", PropId::TextReservation), initial);
     r.advance(3599000.).unwrap();
     assert_eq!(prop(&r, "timer", PropId::TextReservation), initial);
+    assert_eq!(presented_width(&r, "timer"), initial_width);
     r.advance(3600000.).unwrap();
+    let hour_width = presented_width(&r, "timer");
+    assert!(hour_width > initial_width);
     let hour = prop(&r, "timer", PropId::TextReservation);
     assert!(hour.lines().all(|s| s.len() == 8), "{hour}");
-    r.advance(36000000.).unwrap();
+    assert_eq!(r.advance(36000000.).unwrap().len(), 1);
+    assert!(presented_width(&r, "timer") > hour_width);
+    assert_eq!(presented_width(&r, "countdown"), countdown_width);
     let ten = prop(&r, "timer", PropId::TextReservation);
     assert!(ten.lines().all(|s| s.len() == 9), "{ten}");
     assert_eq!(prop(&r, "countdown", PropId::TextReservation), countdown);
     assert_eq!(text(&r, "countdown"), "00:00");
+}
+
+#[test]
+fn a_seek_samples_the_timer_without_skipping_app_deadlines() {
+    let source = r#"component App
+  state observed = 0
+  action tick
+    observed = observed + performanceNow()
+  task ticks mount
+    every(3500, tick)
+  view
+    time datetime=0 format="timer" testId="elapsed"
+"#;
+    let mut r = Runner::boot(
+        contract::compile(source).unwrap(),
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    r.advance(9900.).unwrap();
+    assert_eq!(r.slot("observed"), Some(&Value::Number(10500.)));
+    assert_eq!(text(&r, "elapsed"), "00:09");
+    assert_eq!(r.timer_due_ms(), Some(10000.));
 }
 
 #[test]
@@ -150,6 +195,7 @@ fn relative_zero_is_now_at_the_instant_and_thirty_seconds_afterward() {
     .unwrap();
     assert_eq!(text(&r, "time"), "now");
     assert!(r.advance(30000.).unwrap().is_empty());
+    assert!(!r.journal().any(|line| line.contains("advance →")));
     assert_eq!(text(&r, "time"), "now");
     r.advance(60000.).unwrap();
     assert_eq!(text(&r, "time"), "1 min. ago");
@@ -255,6 +301,12 @@ fn a_runtime_inverted_interval_has_no_range_and_can_recover() {
         assert_eq!(props.get(PropId::Start).is_some(), valid);
         assert_eq!(props.get(PropId::End).is_some(), valid);
         assert_eq!(props.get(PropId::Value).is_some(), valid);
+        assert_eq!(props.get(PropId::Max).is_some(), valid);
+        let columns = r.engine.carried(r.core_node(bar));
+        for prop in [PropId::Start, PropId::End, PropId::Max] {
+            assert_eq!(columns.iter().any(|(id, _)| *id == prop as u16), valid);
+        }
+        assert_eq!(r.timer_due_ms(), valid.then_some(1000.));
     }
 }
 
@@ -292,10 +344,86 @@ fn a_formatted_live_time_is_as_wide_without_its_fallback() {
             .frame
             .width
     };
+    let reserved = presented_width(&r, "without");
+    assert!(reserved > 0.);
+    assert_eq!(presented_width(&r, "with"), reserved);
     assert!(width("without") > 0.0);
+    assert_eq!(width("without"), reserved);
     assert_eq!(
         width("with"),
         width("without"),
         "the fallback is not laid out beside the formatted text"
     );
+}
+
+#[test]
+fn fallback_runs_return_when_the_bound_instant_cannot_be_formatted() {
+    let source = r#"component App
+  state instant = 0
+  action invalidate
+    instant = 253402300800000
+  action restore
+    instant = 0
+  view
+    column align-items="flex-start"
+      time datetime=instant format="timer" testId="time"
+        text "Waiting for a valid instant"
+"#;
+    let mut r = Runner::boot(
+        contract::compile(source).unwrap(),
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let initial = presented_width(&r, "time");
+    r.act("invalidate", vec![]).unwrap();
+    assert_eq!(r.timer_due_ms(), None);
+    assert!(presented_width(&r, "time") > initial);
+    r.act("restore", vec![]).unwrap();
+    assert_eq!(presented_width(&r, "time"), initial);
+    assert_eq!(text(&r, "time"), "00:00");
+}
+
+#[test]
+fn progress_alone_schedules_the_interval_and_stops_at_its_end() {
+    let source = r#"component App
+  view
+    column
+      progress start=500 end=3000 testId="timed"
+      progress value=1 max=2 testId="fixed"
+      progress testId="spinner"
+"#;
+    let mut r = Runner::boot(
+        contract::compile(source).unwrap(),
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    assert_eq!(r.timer_due_ms(), Some(500.));
+    assert_eq!(prop(&r, "timed", PropId::Value), "0");
+    for (at, value, due) in [
+        (500., "0", Some(1500.)),
+        (1500., "0.4", Some(2500.)),
+        (2500., "0.8", Some(3000.)),
+        (4000., "1", None),
+    ] {
+        r.advance(at).unwrap();
+        assert_eq!(prop(&r, "timed", PropId::Value), value);
+        assert_eq!(prop(&r, "timed", PropId::Max), "1");
+        assert_eq!(r.timer_due_ms(), due);
+    }
+    assert_eq!(prop(&r, "fixed", PropId::Value), "1");
+    assert_eq!(prop(&r, "fixed", PropId::Max), "2");
+    let spinner = r.kernel().find_by_test_id("spinner")[0];
+    assert!(r
+        .kernel()
+        .node(spinner)
+        .unwrap()
+        .props
+        .get(PropId::Value)
+        .is_none());
 }

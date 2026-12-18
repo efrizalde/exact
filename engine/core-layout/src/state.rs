@@ -35,6 +35,7 @@ impl CoreLayoutDriver {
             releafed,
             undo,
             meta_saved,
+            text_saved,
             styled,
             styled_before,
             intrinsic,
@@ -127,9 +128,10 @@ impl CoreLayoutDriver {
         rules.sort_by_key(|(key, _)| *key);
         let _ = writeln!(
             out,
-            "roots {roots:?}\noutside parent {abs_nodes:?}\nbuttons {rules:?}\nslots {slots:?}\nturn {txn_active} releafed {releafed:?} undo {} saved {}",
+            "roots {roots:?}\noutside parent {abs_nodes:?}\nbuttons {rules:?}\nslots {slots:?}\nturn {txn_active} releafed {releafed:?} undo {} saved {} labels {}",
             undo.len(),
             meta_saved.len(),
+            text_saved.len(),
         );
         let _ = writeln!(
             out,

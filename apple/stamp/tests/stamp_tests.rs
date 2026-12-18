@@ -19,8 +19,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+#[path = "stamp_tests/fields.rs"]
+mod fields;
 #[path = "stamp_tests/fresh_entry.rs"]
 mod fresh_entry;
+#[path = "stamp_tests/popovers.rs"]
+mod popovers;
 #[path = "stamp_tests/rotation.rs"]
 mod rotation;
 
@@ -316,6 +320,11 @@ fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
         for (start, extra, refusal) in [
             ("start", "", None),
             ("end", "", Some("list_placement_unlinked")),
+            (
+                "start",
+                r#"orientationlock="current""#,
+                Some("orientationlock_unlinked"),
+            ),
             (
                 "start",
                 r#"-exact-respects-system-minimum-layout-margins="false""#,

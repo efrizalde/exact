@@ -16,6 +16,32 @@ pub const ROUTE_TAB_VAR: &str = "@t";
 /// (`LLP 1212.001` D2).
 pub const ROUTE_HOLD_SLOT: &str = "@route_hold";
 
+/// Routes for which lowering supplies the root and visit navigation keys.
+pub fn declared_router(file: &File) -> Option<&RoutesDecl> {
+    let routes = file.routes.as_ref()?;
+    let declared = routes
+        .fields
+        .iter()
+        .any(|f| f.name == "shell" || (f.name == "back" && matches!(f.value, Expr::Str(..))))
+        || routes.rows.iter().any(|row| {
+            row.component.is_some()
+                || row.presentation.is_some()
+                || row.fields.iter().any(|f| f.name == "scroll")
+        });
+    declared.then_some(routes)
+}
+
+/// A stack walk over the router or one of its tabs.
+pub fn is_stack_list(list: &Expr, slot: &str) -> bool {
+    match list {
+        Expr::Call(f, args, _) => {
+            f == "stack" && matches!(args.as_slice(), [Expr::Ident(name, _)] if name == slot)
+        }
+        Expr::Member(_, field, _) => field == "stack",
+        _ => false,
+    }
+}
+
 /// Collect every identifier referenced by `expr` (excluding shadowed arrow/match/let bindings).
 pub fn collect_expr_idents(expr: &Expr, bound: &mut BTreeSet<String>, out: &mut BTreeSet<String>) {
     match expr {

@@ -16,7 +16,7 @@ use ibex_vm::typed_array::{
     alloc_array_buffer_from_box, is_typed_array_detached, typed_array_effective_byte_len,
 };
 use ibex_vm::{Vm, VmError};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -192,7 +192,7 @@ mod tests {
 pub(crate) struct CallHostState {
     crypto: Arc<Mutex<SessionCrypto>>,
     entropy_draws: Arc<AtomicU64>,
-    pub(crate) clock_reads: Rc<Cell<u64>>,
+    pub(crate) clock_reads: Arc<AtomicU64>,
     pub(crate) console_lines: Vec<String>,
     console_left: Option<usize>,
 }
@@ -202,7 +202,7 @@ impl CallHostState {
         Self {
             crypto,
             entropy_draws: Arc::new(AtomicU64::new(0)),
-            clock_reads: Rc::default(),
+            clock_reads: Arc::default(),
             console_lines: Vec::new(),
             console_left: Some(CONSOLE_BYTES_PER_CALL - CONSOLE_TRUNCATED.len()),
         }

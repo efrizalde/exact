@@ -593,8 +593,9 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         })
         .map(|r| r.name.as_str())
         .collect();
-    let has_tab_contexts =
-        tab_contexts.len() >= 2 && spec.routes.iter().any(|r| !r.notfound && !r.tab);
+    let destinations = spec.routes.iter().filter(|r| !r.notfound && !r.tab).count();
+    let has_tab_contexts = tab_contexts.len() >= 2 && destinations > 0;
+    let share_contexts = has_tab_contexts && destinations > 1;
     let ancestor_tab = |start: usize| -> Option<&str> {
         let mut current = spec.routes.get(start)?.parent;
         for _ in 0..spec.routes.len() {
@@ -642,9 +643,12 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
                 row["notfound"] = json!(r.notfound);
             }
             if has_tab_contexts && !r.notfound && !r.tab {
-                row["contexts"] = json!(tab_contexts);
-                if let Some(def_ctx) = ancestor_tab(idx) {
-                    row["defaultContext"] = json!(def_ctx);
+                if !share_contexts {
+                    row["contexts"] = json!(tab_contexts);
+                }
+                let default = ancestor_tab(idx);
+                if share_contexts || default.is_some() {
+                    row["defaultContext"] = json!(default);
                 }
             }
             match r.presentation {
@@ -965,7 +969,18 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     }
 
     if has_tab_contexts {
-        js.push_str("let ctxUrl,ctxParsed;if(context!==undefined){const child=routeURL(context);if(!row.contexts||!row.contexts.includes(child.row.name))urlRefuse('Placement',child.row.name,'choose a context allowed by the destination');if(!(child.row.name===row.defaultContext&&!child.url.includes('?'))){ctxUrl=child.url;ctxParsed=child;}}");
+        js.push_str(
+            "let ctxUrl,ctxParsed;if(context!==undefined){const child=routeURL(context);if(",
+        );
+        if share_contexts {
+            js.push_str("row.defaultContext===undefined||!");
+            js.push_str(&crate::sanitize::escape_inline_script(
+                &json!(tab_contexts).to_string(),
+            ));
+        } else {
+            js.push_str("!row.contexts||!row.contexts");
+        }
+        js.push_str(".includes(child.row.name))urlRefuse('Placement',child.row.name,'choose a context allowed by the destination');if(!(child.row.name===row.defaultContext&&!child.url.includes('?'))){ctxUrl=child.url;ctxParsed=child;}}");
     } else {
         js.push_str("if(context!==undefined)urlRefuse('Placement',routeURL(context).row.name,'choose a context allowed by the destination');");
     }

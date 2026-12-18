@@ -11,7 +11,7 @@ use exact_core::{CoreFault, SlotId, Turn};
 use exact_plan::{BindingKind, BindingsRow, NodesId, NodesRow, Opcode, Plan, RegionKind, StrId};
 
 fn literal<'p>(p: &'p Plan, b: &BindingsRow) -> Option<&'p str> {
-    crate::direct(p.code(b.expr), Opcode::Str).map(|id| p.str(StrId(id)))
+    crate::direct(&p.code_at(b.expr), Opcode::Str).map(|id| p.str(StrId(id)))
 }
 
 fn tags<'a>(p: &'a Plan, n: &'a NodesRow) -> impl Iterator<Item = BindingsRow> + 'a {
@@ -78,7 +78,7 @@ fn known_margin(p: &Plan, b: &BindingsRow) -> bool {
         return fixed(v);
     }
     if let Some(slot) = crate::code::value_expr(p, b)
-        .and_then(|expr| crate::direct(p.code(expr), Opcode::LoadSlot))
+        .and_then(|expr| crate::direct(&p.code_at(expr), Opcode::LoadSlot))
         .map(exact_plan::SlotsId)
     {
         if crate::code::external_slot(p, slot) || p.route_hold_slot() == Some(slot) {

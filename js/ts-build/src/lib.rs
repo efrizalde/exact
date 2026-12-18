@@ -12,6 +12,7 @@ mod web;
 pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause};
 pub use collected::check_collected;
 pub use define::{define_args, PublicEnv};
+pub use exact_js_admit::check_app_grants;
 pub use local::bundle_local_esm;
 pub use snapshot::watch_hoisted_inputs;
 pub use web::bundle_app_sources;
@@ -347,6 +348,9 @@ pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, B
 
 /// Compile an admitted [`BuiltBundle`] into verified `ibex3` `.ibc` bytecode (`LLP 1208` S1).
 pub fn compile_to_ibc(built: &BuiltBundle) -> Result<Vec<u8>, BuildError> {
+    if let Some(err) = &built.bundle_mjs.native_error {
+        return Err(err.clone());
+    }
     let compiled = if let Some(export) = built.bundle_mjs.export() {
         let input = exact_js_ibex_compile::BundleInput::admit(
             &built.bundle_mjs,

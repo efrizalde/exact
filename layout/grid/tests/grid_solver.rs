@@ -76,6 +76,10 @@ fn run(job: &mut LayoutJob, root: NodeKey, budget: u32) -> (FragmentId, u64, u32
         ..Default::default()
     };
     job.start(root, space, Solver::Grid).unwrap();
+    finish(job, budget)
+}
+
+fn finish(job: &mut LayoutJob, budget: u32) -> (FragmentId, u64, u32) {
     let mut total = 0;
     let mut max = 0;
     loop {
@@ -1472,20 +1476,8 @@ fn a_block_min_content_offer_keeps_flexible_rows_at_their_bases() {
             Solver::Grid,
         )
         .unwrap();
-        loop {
-            match job.step(&mut Budget::new(128)) {
-                Poll::Done(result) => {
-                    assert_eq!(
-                        job.arena().get(result.root).size.height,
-                        px(expected),
-                        "{offer:?}"
-                    );
-                    break;
-                }
-                Poll::Yielded => (),
-                _ => panic!("expected grid layout"),
-            }
-        }
+        let (id, _, _) = finish(&mut job, 128);
+        assert_eq!(job.arena().get(id).size.height, px(expected), "{offer:?}");
     }
 }
 
@@ -1497,3 +1489,5 @@ mod fractional_tracks;
 mod incremental_patch;
 #[path = "grid_solver/repeated_lines.rs"]
 mod repeated_lines;
+#[path = "grid_solver/table.rs"]
+mod table;

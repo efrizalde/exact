@@ -390,13 +390,7 @@ impl Delivery {
     }
 
     pub fn crash_marker(&self, id: BootId) -> Result<CrashMarker> {
-        let (_lock, mut boot, _) = self.lock_boot(None)?;
-        let first_pixel_ms = match self.owned_attempt(&mut boot, id)?.stage {
-            BootStage::PreFirstPixel { .. } => None,
-            BootStage::PostFirstPixel { first_pixel_ms, .. } => Some(first_pixel_ms),
-            BootStage::Closed => return Err(Error::BootStage),
-        };
-        self.open_crash_marker_file(id, first_pixel_ms)
+        self.open_crash_marker_if_open(id)?.ok_or(Error::BootStage)
     }
 
     pub(crate) fn open_crash_marker_if_open(&self, id: BootId) -> Result<Option<CrashMarker>> {
@@ -564,24 +558,25 @@ impl Delivery {
         schema_version: u32,
         now_ms: u64,
     ) -> Result<ActiveRelease> {
-        self.report_unhealthy_launch(id, reason, schema_version, now_ms, false)
+        self.report_unhealthy_launch(id, reason, schema_version, Some(now_ms), false)
             .map(|launch| launch.active)
     }
 
-    /// Demotes as [`Self::report_unhealthy`] does and returns the recovered launch with the
-    /// boot record's new activation epoch, so a later suspension resumes against it.
+    /// A constructor refusal has no pixel clock. Only the owner of an armed
+    /// attempt can report it. Timed reports retain the live mount and health rules.
     pub(crate) fn report_unhealthy_launch(
         &mut self,
         id: BootId,
         reason: &str,
         schema_version: u32,
-        now_ms: u64,
+        now_ms: Option<u64>,
         live: bool,
     ) -> Result<Launch> {
-        let (_lock, mut boot, _) = self.lock_boot(None)?;
+        let (lock, mut boot, _) = self.lock_boot(None)?;
         match self.owned_attempt(&mut boot, id)?.stage {
-            BootStage::PreFirstPixel { armed: true, .. } if live => {}
+            BootStage::PreFirstPixel { armed: true, .. } if live || now_ms.is_none() => {}
             BootStage::PostFirstPixel { first_pixel_ms, .. } => {
+                let now_ms = now_ms.ok_or(Error::BootStage)?;
                 if !inside_window(first_pixel_ms, now_ms) {
                     return Err(Error::BootTime);
                 }
@@ -592,6 +587,11 @@ impl Delivery {
             .demote(&mut boot, reason, schema_version)?
             .ok_or(Error::Schema("recovery cannot read on-disk state"))?;
         record::write(&self.quarantine_path(boot.quarantine), &quarantine)?;
+        // A refused session never opened. The fallback must pass the same check
+        // under its own lease before the host can present a frame.
+        if now_ms.is_none() && boot.active.is_some() {
+            return self.begin_launch_locked(lock, boot, schema_version, PriorTermination::Unknown);
+        }
         self.write_boot(&boot)?;
         self.launch_owner = None;
         Ok(Launch {

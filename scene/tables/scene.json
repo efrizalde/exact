@@ -916,6 +916,11 @@
       "word": "vertical",
       "uikit": "",
       "source": "A vertical separator moves left and right. A horizontal separator moves up and down."
+    },
+    {
+      "name": "customRadioGroup",
+      "uikit": "",
+      "source": "A radio group with appearance: none keeps its individual buttons even when each button has a platform face."
     }
   ],
   "relations": [
@@ -1284,7 +1289,7 @@
       "from": [
         "Control:File"
       ],
-      "role": "none",
+      "role": "button",
       "drawn_by_role": true,
       "flags": [
         "pressable",
@@ -1741,8 +1746,8 @@
         [
           "grouped_edges",
           "u32",
-          [0, 15],
-          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image."
+          [0, 31],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image. Bit 4 marks a generated swipe to delete."
         ]
       ],
       "key": [
@@ -1870,6 +1875,10 @@
       "name": "PaintOrder",
       "rows": "stacking",
       "presented": true,
+      "raises_unless": {
+        "rank": 1,
+        "isolated": 0
+      },
       "key": [
         "node"
       ],
@@ -4213,6 +4222,9 @@
       "rows": "text_selections",
       "feature": "native",
       "presented": true,
+      "raises_unless": {
+        "enabled": 0
+      },
       "key": [
         "node"
       ],

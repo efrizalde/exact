@@ -1,8 +1,9 @@
 use crate::Result;
 use exact_apple_stamp::classify::{container_nodes, has_heading};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
+use exact_plan::bytecode::instructions_of;
 use exact_plan::collection::{Admission, CollectionPlan};
-use exact_schema::{NodeType, PropId};
+use exact_schema::{NodeType, PropId, StyleId, StyleMask};
 include!("../../link_table.rs");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,7 +87,7 @@ fn scan_required_links(
     needs_account: impl FnOnce() -> bool,
     each_unit: impl FnOnce(&mut dyn FnMut(exact_plan::Code)),
 ) -> RequiredLinks {
-    use exact_plan::{bytes::Reader, BindingKind, Opcode, Operand, Stdlib, StrId};
+    use exact_plan::{BindingKind, Opcode, Stdlib, StrId};
 
     let node = |kind: NodeType| plan.nodes.iter().any(|n| n.node_type == kind as u8);
     let mut format = plan.format.is_some();
@@ -100,38 +101,11 @@ fn scan_required_links(
         surface_answer |= name == "exactSurface";
     }
     each_unit(&mut |code| {
-        let (bytes, _) = plan.read_code(plan.code(code));
-        let mut reader = Reader::new(bytes);
-        while !reader.is_empty() {
-            let Some(op) = reader.u8().ok().and_then(Opcode::from_wire) else {
-                break;
-            };
-            let mut args = [0u64; 3];
-            let mut ok = true;
-            for (arg, operand) in args.iter_mut().zip(op.operands()) {
-                let parsed = match operand {
-                    Operand::U8 | Operand::Enum(_) => reader.u8().map(u64::from),
-                    Operand::U16 => reader.u16().map(u64::from),
-                    Operand::U32 | Operand::Idx(_) | Operand::Str => reader.u32().map(u64::from),
-                    Operand::F64 => reader.f64().map(f64::to_bits),
-                };
-                match parsed {
-                    Ok(value) => *arg = value,
-                    Err(_) => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if !ok {
-                break;
-            }
-            match op {
+        for instruction in instructions_of(plan.read_code_at(code).0).flatten() {
+            let args = instruction.args;
+            match instruction.op {
                 Opcode::Command => {
-                    let name = plan.str(StrId(args[0] as u32));
-                    if name == "scrollIntoView" && args[1] == 7 {
-                        seek = true;
-                    }
+                    seek |= args[1] == 7 && plan.str(StrId(args[0] as u32)) == "scrollIntoView";
                 }
                 Opcode::Call => {
                     if let Some(f) = Stdlib::from_wire(args[0] as u8) {
@@ -168,21 +142,11 @@ fn scan_required_links(
         }
         seek = group && handle;
     }
-    let requests = if origin {
-        let answered = |name| plan.str(name) == "exactTime";
-        !plan.fetches.is_empty()
-            || !plan.mutations.is_empty()
-            || plan.sources.iter().any(|source| !answered(source.name))
-            || plan
-                .resources
-                .iter()
-                .any(|resource| !answered(resource.source))
-    } else {
-        !plan.sources.is_empty()
-            || !plan.fetches.is_empty()
-            || !plan.mutations.is_empty()
-            || !plan.resources.is_empty()
-    };
+    let external = |name| !origin || plan.str(name) != "exactTime";
+    let requests = !plan.fetches.is_empty()
+        || !plan.mutations.is_empty()
+        || plan.sources.iter().any(|s| external(s.name))
+        || plan.resources.iter().any(|r| external(r.source));
     let components = !plan.component_defs.is_empty()
         || !plan.route_params.is_empty()
         || !plan.redirects.is_empty()
@@ -194,7 +158,7 @@ fn scan_required_links(
         transport: transport.then_some(()),
         router: plan.router.is_some().then_some(()),
         settings: (!origin && plan.root_settings_required()).then_some(()),
-        lists: lists.then_some(ListFlag(seek && lists)),
+        lists: lists.then_some(ListFlag(seek)),
         canvas: node(NodeType::Canvas).then_some(()),
         format: format.then_some(()),
         geometry: geometry.then_some(()),
@@ -228,13 +192,8 @@ pub(crate) use canvas::{app_canvas, app_drawers_requested, resident_canvas, Canv
 
 pub fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&str> {
     use exact_plan::{Opcode, StrId};
-    let [op, index @ .., ret] = plan.read_code(plan.code(expr)).0 else {
-        return None;
-    };
-    if *op != Opcode::Str as u8 || *ret != Opcode::Return as u8 {
-        return None;
-    }
-    Some(plan.str(StrId(u32::from_le_bytes(index.try_into().ok()?))))
+    let id = exact_core_plan::direct(&plan.read_code_at(expr).0, Opcode::Str)?;
+    Some(plan.str(StrId(id)))
 }
 
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
@@ -299,15 +258,32 @@ pub(crate) enum OriginCollection {
     Notebook,
 }
 
-impl OriginCollection {
-    /// The selection for an admitted envelope, checked against its declaration.
+/// The envelope reader and the owned code representation compiled into its archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OriginArchive {
+    pub collection: OriginCollection,
+    pub paged_code: bool,
+}
+
+impl OriginArchive {
     pub(crate) fn for_envelope(envelope: &[u8]) -> Result<Self> {
         let opened =
             CollectionPlan::decode_with_account(envelope, Admission::Open, CollectionPlan::decode)
                 .map_err(|e| e.to_string())?;
-        Self::for_plan(&opened).check(opened)
+        let paged_code = opened.plan().needs_code_paging();
+        Ok(Self {
+            collection: OriginCollection::for_plan(&opened).check(opened)?,
+            paged_code,
+        })
     }
 
+    pub(crate) fn with_updates(mut self, updates: bool) -> Self {
+        self.paged_code |= updates;
+        self
+    }
+}
+
+impl OriginCollection {
     fn for_plan(opened: &CollectionPlan) -> Self {
         if notebook_write_stamps(opened) {
             Self::Notebook
@@ -518,30 +494,20 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
 }
 
 fn authored_native_hints(plan: &exact_plan::Plan) -> bool {
-    let scene: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
-    let kernel: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json")).unwrap();
-    plan.bindings.iter().any(|b| match b.kind {
-        exact_plan::BindingKind::Prop => kernel["props"].as_array().unwrap().iter().any(|p| {
-            p["id"] == b.id
-                && scene["native_props"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&p["name"])
-        }),
-        exact_plan::BindingKind::Style => kernel["styles"].as_array().unwrap().iter().any(|p| {
-            p["bit"] == b.id
-                && scene["native_style_groups"][p["field"].as_str().unwrap()] == "fields"
-        }),
-    })
+    plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && PropId::from_wire(b.id)
+                .is_some_and(|p| exact_scene::NATIVE_PROPS.contains(&p.name()))
+    }) || native_style_group(plan, "fields")
 }
+
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
 pub fn appearance(plan: &exact_plan::Plan) -> bool {
     view_region_styles(plan)
         || native_property(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
-        || selects_style(plan, |style, field| {
-            style["layout"] != true
+        || selects_style(plan, |style| {
+            let field = style.name();
+            !StyleMask::LAYOUT.has(style)
                 || field.starts_with("border_")
                 || ["overflow_x", "overflow_y"].contains(&field)
         })
@@ -556,25 +522,18 @@ pub(crate) fn view_region_styles(plan: &exact_plan::Plan) -> bool {
 }
 
 pub(crate) fn emits_paint(plan: &exact_plan::Plan) -> bool {
-    selects_style(plan, |_, field| {
+    selects_style(plan, |style| {
+        let field = style.name();
         matches!(field, "background_color" | "background_image") || field.starts_with("border_")
     })
 }
 
-fn selects_style(
-    plan: &exact_plan::Plan,
-    selects: impl Fn(&serde_json::Value, &str) -> bool,
-) -> bool {
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
-            .expect("kernel schema");
+fn selects_style(plan: &exact_plan::Plan, selects: impl Fn(StyleId) -> bool) -> bool {
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
             && !exact_core_plan::visibility::declaration(&b)
-            && schema["styles"].as_array().unwrap().iter().any(|s| {
-                let field = s["field"].as_str().unwrap();
-                s["bit"].as_u64() == Some(u64::from(b.id)) && selects(s, field)
-            })
+            && (b.id != StyleId::UserSelect as u16 || exact_core_plan::selection_binding(plan, &b))
+            && StyleId::from_bit(b.id.into()).is_some_and(&selects)
     })
 }
 
@@ -685,7 +644,6 @@ pub(crate) struct KindRefusal {
 }
 
 pub(crate) fn kind_refusals(plan: &exact_plan::Plan, draws: bool) -> Vec<KindRefusal> {
-    let scene = scene_table();
     let mut sites = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (index, node) in plan.nodes.iter().enumerate() {
         if let Some(kind) =
@@ -697,6 +655,10 @@ pub(crate) fn kind_refusals(plan: &exact_plan::Plan, draws: bool) -> Vec<KindRef
                 .push(exact_plan::NodesId(index as u32));
         }
     }
+    if sites.is_empty() {
+        return Vec::new();
+    }
+    let scene = scene_table();
     scene["kinds"]
         .as_array()
         .unwrap()
@@ -808,7 +770,7 @@ pub(crate) fn style_refusals_for_product(
                             StyleId::from_bit(b.id.into()),
                             Some(StyleId::OverflowWrap | StyleId::TextAlign)
                         )
-                        && exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
+                        && exact_core_plan::direct(&plan.code_at(b.expr), exact_plan::Opcode::Str)
                             .is_none()
                 })
             {
@@ -959,28 +921,39 @@ pub fn status_role(plan: &exact_plan::Plan) -> bool {
     })
 }
 
-fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
-    let scene: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
-            .expect("scene schema");
-    let kernel: serde_json::Value =
-        serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
-            .expect("kernel schema");
-    let id = |name: &str| {
-        kernel["props"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"] == name)
-            .and_then(|p| p["id"].as_u64())
+pub(crate) fn radio_segments(plan: &exact_plan::Plan) -> bool {
+    use exact_scene::Role;
+    let has = |role: Role| {
+        let roles = [role.name().to_owned()];
+        plan.nodes.iter().any(|node| {
+            crate::admit::last_prop(plan, &node, PropId::AccessibilityRole)
+                .is_some_and(|b| names_role(plan, b.expr, &roles))
+                && !node.bindings.iter().any(|id| {
+                    let b = plan.binding(id);
+                    b.kind == exact_plan::BindingKind::Style
+                        && b.id == StyleId::Appearance as u16
+                        && literal_string(plan, b.expr) == Some("none")
+                })
+                && (role == Role::Radiogroup
+                    || native_kind(plan, &node) == Some(exact_scene_images::Kind::Button))
+        })
     };
-    let rows = |key: &str| scene[key].as_array().unwrap().clone();
-    let props: Vec<u64> = rows("states")
+    native_property(plan, &[PropId::AccessibilityChecked])
+        && has(Role::Radiogroup)
+        && has(Role::Radio)
+}
+
+fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
+    if flag.is_some() && !native_property(plan, &[PropId::AccessibilityRole]) {
+        return false;
+    }
+    let scene = scene_table();
+    let rows = |key: &str| scene[key].as_array().unwrap();
+    let props: Vec<_> = rows("states")
         .iter()
         .filter(|_| flag.is_none())
-        .filter_map(|s| s["prop"].as_str().and_then(id))
+        .filter_map(|s| s["prop"].as_str().and_then(PropId::from_name))
         .collect();
-    let role = id("accessibilityRole").expect("role property");
     let mut names = vec![];
     for r in rows("roles")
         .iter()
@@ -996,56 +969,30 @@ fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
                 .map(|a| a.as_str().unwrap().to_string()),
         );
     }
-    plan.bindings
-        .iter()
-        .filter(|b| b.kind == exact_plan::BindingKind::Prop)
-        .any(|b| {
-            props.contains(&u64::from(b.id))
-                || (!names.is_empty()
-                    && u64::from(b.id) == role
-                    && names_role(plan, b.expr, &names))
-        })
+    native_property(plan, &props)
+        || (!names.is_empty()
+            && plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == PropId::AccessibilityRole as u16
+                    && names_role(plan, b.expr, &names)
+            }))
 }
 
 /// Whether a role binding's code can name one of `roles`: a string it pushes has one as a
 /// token, or it reads anything but constants.
 fn names_role(plan: &exact_plan::Plan, code: exact_plan::Code, roles: &[String]) -> bool {
-    use exact_plan::{Opcode, Operand};
-    let bytes = &plan.code[code.offset as usize..(code.offset + code.len) as usize];
-    let mut at = 0;
-    while at < bytes.len() {
-        let Some(op) = Opcode::from_wire(bytes[at]) else {
-            return true;
-        };
-        at += 1;
-        for operand in op.operands() {
-            let width = match operand {
-                Operand::U8 | Operand::Enum(_) => 1,
-                Operand::U16 => 2,
-                Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-                Operand::F64 => 8,
-            };
-            if let (Operand::Str, Some(word)) = (operand, bytes.get(at..at + 4)) {
-                let text = plan.str(exact_plan::StrId(u32::from_le_bytes(
-                    word.try_into().unwrap(),
-                )));
-                if text
-                    .split_ascii_whitespace()
-                    .any(|t| roles.iter().any(|r| r.eq_ignore_ascii_case(t)))
-                {
-                    return true;
-                }
-            }
-            at += width;
+    use exact_plan::{Opcode, StrId};
+    instructions_of(plan.code_at(code)).any(|decoded| {
+        let Ok(i) = decoded else { return true };
+        match i.op {
+            Opcode::Str => plan
+                .str(StrId(i.args[0] as u32))
+                .split_ascii_whitespace()
+                .any(|token| roles.iter().any(|r| r.eq_ignore_ascii_case(token))),
+            Opcode::Number | Opcode::Bool | Opcode::Return => false,
+            _ => true,
         }
-        if !matches!(
-            op,
-            Opcode::Str | Opcode::Number | Opcode::Bool | Opcode::Return
-        ) {
-            return true;
-        }
-    }
-    false
+    })
 }
 
 /// The worker does not use the label's hyphenation or trim its line boxes.
@@ -1061,9 +1008,6 @@ pub fn requires_label_breaks(plan: &exact_plan::Plan) -> bool {
 
 /// Optional typography fields select a separate catalogue; unused styles change no core records.
 pub fn typography(plan: &exact_plan::Plan) -> bool {
-    let table: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
-            .expect("scene schema");
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
             if n.node_type == NodeType::Text as u8
@@ -1076,11 +1020,7 @@ pub fn typography(plan: &exact_plan::Plan) -> bool {
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
                     !(r.2 && !b.written && has_heading(plan, &n))
-                        && table["uikit_styles"]["typography"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|name| name == r.0)
+                        && exact_scene::TYPOGRAPHY_STYLES.contains(&r.0)
                 })
         })
     })
@@ -1122,12 +1062,10 @@ pub(crate) fn prompt_fields(plan: &exact_plan::Plan) -> bool {
 }
 
 fn native_style_group(plan: &exact_plan::Plan, group: &str) -> bool {
-    let scene: serde_json::Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Style
             && exact_scene::uikit_style(b.id.into())
-                .is_some_and(|r| scene["native_style_groups"][r.0] == group)
+                .is_some_and(|r| exact_scene::NATIVE_STYLE_GROUPS.contains(&(r.0, group)))
     })
 }
 pub fn colour_scopes(plan: &exact_plan::Plan) -> bool {
@@ -1162,7 +1100,8 @@ pub fn appearance_effects(plan: &exact_plan::Plan) -> bool {
     visual_effects(plan) || snap(plan)
 }
 
-pub(crate) fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
+/// Whether the plan binds any of these native properties.
+pub fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
     })
@@ -1263,14 +1202,7 @@ pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool)
 }
 
 pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
-    plan.resources.iter().any(|row| {
-        plan.str(row.source) == "exactGeometry"
-            && plan
-                .type_(row.ty)
-                .fields
-                .iter()
-                .any(|i| plan.str(plan.field(i).name) == "scroll")
-    })
+    reads_resource(plan, "exactGeometry", &["scroll"])
 }
 
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
@@ -1335,9 +1267,13 @@ pub fn keyboard_geometry(plan: &exact_plan::Plan) -> bool {
 }
 
 fn reads_viewport(plan: &exact_plan::Plan, names: &[&str]) -> bool {
+    reads_resource(plan, "exactViewport", names)
+}
+
+pub fn reads_resource(plan: &exact_plan::Plan, source: &str, names: &[&str]) -> bool {
     plan.resources.iter().any(|res| {
         let reads = |id| names.contains(&plan.str(plan.field(id).name));
-        plan.str(res.source) == "exactViewport" && plan.type_(res.ty).fields.iter().any(reads)
+        plan.str(res.source) == source && plan.type_(res.ty).fields.iter().any(reads)
     })
 }
 
@@ -1383,40 +1319,19 @@ pub(crate) fn style_reads(
     plan: &exact_plan::Plan,
     reads: impl Fn(u16, exact_plan::Code, &str) -> bool,
 ) -> bool {
+    use exact_plan::{BindingKind, Operand, StrId};
     plan.bindings
         .iter()
-        .filter(|b| b.kind == exact_plan::BindingKind::Style)
+        .filter(|b| b.kind == BindingKind::Style)
         .any(|b| {
-            let code = b.expr;
-            use exact_plan::{Opcode, Operand};
-            let bytes = &plan.code[code.offset as usize..(code.offset + code.len) as usize];
-            let mut at = 0;
-            while at < bytes.len() {
-                let Some(op) = Opcode::from_wire(bytes[at]) else {
-                    return false;
-                };
-                at += 1;
-                for operand in op.operands() {
-                    let width = match operand {
-                        Operand::U8 | Operand::Enum(_) => 1,
-                        Operand::U16 => 2,
-                        Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-                        Operand::F64 => 8,
-                    };
-                    if let (Operand::Str, Some(word)) = (operand, bytes.get(at..at + 4)) {
-                        let text = plan.str(exact_plan::StrId(u32::from_le_bytes(
-                            word.try_into().unwrap(),
-                        )));
-                        if reads(b.id, code, text) {
-                            return true;
-                        }
-                    }
-                    at = at.saturating_add(width);
-                }
-            }
-            false
+            instructions_of(plan.code_at(b.expr)).flatten().any(|i| {
+                i.op.operands().iter().zip(i.args).any(|(kind, arg)| {
+                    matches!(kind, Operand::Str) && reads(b.id, b.expr, plan.str(StrId(arg as u32)))
+                })
+            })
         })
 }
+
 /// SVG admission belongs to the build-time lowering, including every descendant's bindings.
 pub fn vector_sites(plan: &exact_plan::Plan) -> std::collections::BTreeSet<u32> {
     exact_apple_stamp::classify::vector_sites(plan)

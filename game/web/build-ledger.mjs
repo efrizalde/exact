@@ -83,7 +83,7 @@ export function compareLedger(now, before, kind, command = 'the page\'s build wi
   return { total: now.total - before.total, rows };
 }
 
-/** A delivery uses the shared engine index for every ordered map. */
+export const orderedMapHint = 'fix: use the shared engine index via exact_game_core::data::OrderedMap';
 export function assertNoOrderedMap(functions) {
-  assert(!functions.some(f => f.name.includes('alloc::collections::btree')), 'delivery retains a standard ordered map; fix: use the shared engine index');
+  assert(!functions.some(f => f.name.includes('alloc::collections::btree')), `delivery retains a standard ordered map; ${orderedMapHint}`);
 }

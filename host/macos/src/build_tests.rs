@@ -216,6 +216,33 @@ fn compiled_plan_and_app_bindings_decide_reuse() {
 }
 
 #[test]
+fn wakelock_requires_a_standalone_window_in_check_and_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let source = "component App:\n  view:\n    column wakelock=\"screen\":\n      text \"Play\"\n";
+    fs::write(app.join("app.contract"), source).unwrap();
+    let compiled = super::compile_presented_app(app, None).unwrap();
+    let plan = &compiled.plan;
+    crate::admit_plan(plan, app, false).unwrap();
+    let config = super::MacosAppConfig::defaults_for("Wake");
+    let (compatible, report) = super::compatibility::requirements(&compiled, &config, app, false);
+    assert!(!compatible, "{report}");
+    assert_eq!(report["missing"], serde_json::json!(["core.wakelock"]));
+
+    let origin = crate::admit_plan(plan, app, true).unwrap_err();
+    assert_eq!(origin[0].key.as_deref(), Some("prop.wakelock"));
+
+    fs::write(app.join("app.json"), r#"{"app":{"id":"dev.exact.wake","name":"Wake"},"worlds":{"world":"exact-game-vector-swarm"}}"#).unwrap();
+    let check = crate::admit_plan(plan, app, false).unwrap_err();
+    let Err(super::BuildError::Presentation(build)) = super::compile_presented_app(app, None)
+    else {
+        panic!("a world has no wake reader");
+    };
+    assert_eq!(check, build.refusals);
+    assert_eq!(check, origin);
+}
+
+#[test]
 fn only_an_intact_template_with_the_same_native_inputs_is_reusable() {
     use super::compatibility::{mismatch, seal};
     use serde_json::json;

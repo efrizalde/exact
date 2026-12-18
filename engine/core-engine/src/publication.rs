@@ -49,6 +49,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub native_views: bool,
     #[cfg(exact_native)]
     pub field_policy: bool,
+    #[cfg(exact_native)]
+    pub selectable_paragraphs: bool,
     #[cfg(not(exact_core_no_std))]
     pub focus_bubbles: bool,
     #[cfg(exact_native)]
@@ -184,6 +186,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             submit: false,
             #[cfg(exact_native)]
             native_views: has("node.NativeView"),
+            #[cfg(exact_native)]
+            selectable_paragraphs: links.publishes_selectable_text::<SELECT>(plan, _uses),
             #[cfg(not(exact_core_no_std))]
             focus_bubbles,
             #[cfg(exact_native)]
@@ -247,15 +251,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         let control = if ty != NodeType::Control {
             None
         } else if SELECT & exact_core_plan::PROPERTY_WORDS != 0 {
-            let role = row
-                .map(|r| r.properties.owned(RoleTokens))
-                .transpose()?
-                .flatten();
-            let has_value = row
-                .map(|r| r.properties.owned(Value))
-                .transpose()?
-                .flatten()
-                .is_some();
+            let property = |field| row.map_or(Ok(None), |r| r.properties.owned(field));
+            let role = property(RoleTokens)?;
+            let has_value = property(Value)?.is_some();
             exact_schema::ControlKind::from_parts(ty, s.control(plan), role.as_deref(), has_value)
         } else {
             Some(UNNAMED_CONTROL)
@@ -926,6 +924,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
+            core,
             sides,
             [width, height],
             node,
@@ -1243,6 +1242,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         // A node with a state and no authored role has its kind's role in the row.
         if role.is_some() || state.0 != 0 {
             let role = role.unwrap_or(kind.role() as u32);
+            if helpers::custom_radio_group::<SELECT>(role, row) {
+                state.0 |= exact_scene::state::CUSTOMRADIOGROUP;
+            }
             side(
                 sides,
                 exact_scene::Authored::new(node, role, state.0, state.1),

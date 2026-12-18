@@ -12,9 +12,27 @@ mod alignment;
 mod baselines;
 mod sizing;
 mod stretch;
+mod tables;
+mod track_pairs;
 
 const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
+
+pub(crate) const INLINE_IMAGES: &str = r#"<div id="t">
+    <div style="position:relative" data-expected-height="18">
+        <img width="12" height="1" data-offset-y="13"></div>
+    <div style="position:relative" data-expected-height="24">
+        <img width="12" height="20" data-offset-y="0"></div>
+    <div style="position:relative;line-height:17px" data-expected-height="17">
+        <img width="12" height="1" style="font-size:0;margin-bottom:2px" data-offset-y="11"></div>
+    <div style="position:relative;font:16px Ahem" data-expected-height="16">
+        <img width="12" height="1" data-offset-y="12"></div>
+    </div>"#;
+
+#[test]
+fn inline_images_share_the_parent_font_baseline_without_text() {
+    admit(&format!("{AHEM}{INLINE_IMAGES}"), READY);
+}
 
 pub(crate) const VERTICAL_SCROLLPORT: &str = r#"<div id="t" style="overflow:auto;width:200px;height:180px;border:3px solid"
         data-expected-client-width="200" data-expected-client-height="180">
@@ -1009,10 +1027,12 @@ fn floated_grid_checks_use_local_offsets_after_a_paragraph() {
         matches!(wrong.outcome, Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "30")
     );
 
+    admit(&page.replace("float:left", "float:none"), CHECK);
     for bad in [
         page.replace("position:relative", "position:static"),
         page.replace("grid-row:3", "grid-row:3;position:absolute"),
-        page.replace("float:left", "float:none"),
+        page.replace("float:left", "float:none;position:sticky;top:60px")
+            .replace("position:relative;", ""),
         page.replace("width:40px", "width:auto"),
         page.replace("<p>", r#"<p style="margin:0">"#),
         page.replace("</p>", "</p><div></div>"),

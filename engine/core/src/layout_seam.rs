@@ -482,6 +482,7 @@ impl core::fmt::Debug for Shared {
 pub(crate) struct LayoutRow {
     #[cfg(exact_mac_markdown)]
     markdown: bool,
+    formatted_time: bool,
     reads_body: bool,
     kind: LayoutKind,
     text: Text,
@@ -756,6 +757,10 @@ impl LayoutSeam {
         }
         Ok(())
     }
+    pub(crate) fn is_progress(&self, id: SlotId) -> bool {
+        self.row(id)
+            .is_ok_and(|r| matches!(r.kind, LayoutKind::Progress | LayoutKind::ProgressBar))
+    }
     pub(crate) fn is_text_paragraph(&self, id: SlotId) -> bool {
         self.row(id)
             .is_ok_and(|r| matches!(r.kind, LayoutKind::Text | LayoutKind::AbsentText))
@@ -879,6 +884,7 @@ impl LayoutSeam {
         let row = LayoutRow {
             #[cfg(exact_mac_markdown)]
             markdown: false,
+            formatted_time: false,
             reads_body: false,
             kind,
             text,

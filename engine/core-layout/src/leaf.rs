@@ -32,6 +32,7 @@ pub(crate) struct CoreLeaf {
     measurer: Rc<RefCell<TextSource>>,
     asked: Rc<Cell<u64>>,
     at_width: Cell<Option<(i32, Measurement)>>,
+    multiple_widths: Cell<bool>,
     intrinsic: Cell<Option<(Measurement, Measurement)>>,
     /// The first line's baseline from the content top as the host last measured it,
     /// which the box's own baseline (held inside its height) does not state.
@@ -77,6 +78,7 @@ impl CoreLeaf {
             measurer,
             asked,
             at_width: Cell::new(None),
+            multiple_widths: Cell::new(false),
             intrinsic: Cell::new(None),
             first_line: Cell::default(),
         }
@@ -280,7 +282,9 @@ impl CoreLeaf {
                 let m = text_at_width(&self.text, &measurer, font, w.raw(), || {
                     self.reservation_bounds(&measurer, font)
                 })?;
-                self.at_width.set(Some((w.raw(), m)));
+                if self.at_width.replace(Some((w.raw(), m))).is_some() {
+                    self.multiple_widths.set(true);
+                }
                 m
             };
             self.first_line.set(m.baseline);
@@ -366,6 +370,29 @@ pub(super) fn text_at_width(
 }
 
 impl MeasureLeaf for CoreLeaf {
+    fn text_offer(
+        &self,
+        width: Option<LayoutUnit>,
+    ) -> Result<Option<[LayoutUnit; 3]>, LeafFailure> {
+        if self.kind != LayoutKind::Text
+            || self.multiple_widths.get()
+            || self.intrinsic.get().is_some()
+            || self.extras.is_some()
+            || !self.natural_block_is_final()
+        {
+            return Ok(None);
+        }
+        // At a known width only the natural height and unclamped baseline can
+        // vary with the label. They determine the answer at every block cap.
+        if let Some(w) = width {
+            self.measure([Some(w), None])?;
+        }
+        Ok(self
+            .at_width
+            .get()
+            .map(|(w, m)| [w, m.height, m.baseline].map(LayoutUnit::from_raw)))
+    }
+
     fn first_line(&self) -> i32 {
         self.first_line.get()
     }
@@ -716,8 +743,17 @@ impl super::CoreLayoutDriver {
         if meta.is_caption {
             self.mark_button_dirty(id);
         }
-        self.save_meta(id);
-        let meta = self.nodes.find_mut(&super::slot_key(id)).unwrap();
+        let slot = super::slot_key(id);
+        let meta = self.nodes.find_mut(&slot).unwrap();
+        // A later box edit gets its own record. Rollback restores that box
+        // before restoring its original label.
+        if self.txn_active && !self.meta_saved.contains(&slot) && self.text_saved.insert(slot) {
+            self.undo.push(super::DriverUndo::Text {
+                slot: id,
+                text: core::mem::take(&mut meta.text),
+                stale: meta.leaf_stale,
+            });
+        }
         meta.text = changed;
         if let Some((key, leaf)) = leaf {
             self.job.txn_set_leaf(key, Some(leaf));

@@ -520,6 +520,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                     writing: self.tree.style(rec.child).writing,
                     env: space.env,
                     percent_basis: space.percent_basis,
+                    orthogonal_flow: space.orthogonal_flow,
                     epoch: child_epoch,
                     ..Default::default()
                 };

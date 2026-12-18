@@ -59,29 +59,37 @@ def module(raw, work, dest, meta, icon):
     proto = work / "resources.apk"
     run(aapt, "link", "--proto-format", "-I", framework, "--manifest", xml,
         "-A", raw / "assets", "-o", proto, *resources)
+    write_module(raw, proto, dest, meta)
+
+
+def write_module(raw, proto, dest, meta):
+    world = meta.get("world")
     with ZipFile(dest / "base.zip", "x", ZIP_DEFLATED) as base, ZipFile(proto) as apk:
         for name in apk.namelist():
             path = "manifest/" + name if name == "AndroidManifest.xml" else name
             add_bytes(base, path, apk.read(name))
-        for path in sorted((raw / "dex").glob("classes*.dex")) + [raw / release.LIB]:
+        for path in sorted((raw / "dex").glob("classes*.dex")):
             add_bytes(base, path.relative_to(raw).as_posix(), path.read_bytes())
-    symbol = dest / release.SYMBOL
-    symbol.parent.mkdir(parents=True)
-    shutil.copyfile(raw / "unstripped/libexact_android.so", symbol)
+        for lib in release.android_libraries(world).values():
+            add_bytes(base, lib, (raw / lib).read_bytes())
+            symbol = dest / release.symbol_path(lib)
+            symbol.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(raw / "unstripped" / symbol.name, symbol)
     mapping = raw / "unstripped/mapping.txt"
     if mapping.exists():
         shutil.copyfile(mapping, dest / "symbols/mapping.txt")
-    meta["native"], meta["plan"] = release.android_input(dest)
+    meta.update(release.android_input(dest, world))
 
 
 def android(app, work, dest, meta, icon):
-    check("-" not in meta["id"], "invalid Android application ID")
     check(meta["rehearsal"] or icon, "supply --icon with a PNG for distribution")
+    world = release.android_world(app)
+    if world:
+        meta["world"] = world
     raw = work / "raw"
     subprocess.run([ROOT / "android/hybrid/build.sh", app, "--profile", "release", "--core",
                     "--name", "Exact", "--out", work / "unused.apk", "--play-input", raw],
-                   cwd=ROOT, stdout=sys.stderr, check=True,
-                   env=dict(os.environ, CARGO_PROFILE_RELEASE_DEBUG="line-tables-only"))
+                   cwd=ROOT, stdout=sys.stderr, check=True)
     module(raw, work, dest, meta, icon)
 
 
@@ -231,11 +239,12 @@ def prepare(args):
     out = args.out.absolute()
     check(not out.resolve().is_relative_to(app.resolve()), "use an output outside the app")
     release.version_check(args.version, args.build_number)
-    identifier, label = release.identity(app)
+    platform = args.kind.split("-")[0]
+    identifier, label = release.identity(app, platform)
     check(args.rehearsal or args.kind == "ios-payload" or not identifier.startswith("com.example."),
           "example IDs require --rehearsal")
     meta = dict(id=identifier, name=label, version=args.version, build=args.build_number,
-                platform=args.kind.split("-")[0], product=args.kind,
+                platform=platform, product=args.kind,
                 source=release.source_id(app), rehearsal=args.rehearsal or args.kind == "ios-payload",
                 compiler=run("git", "-C", ROOT, "rev-parse", "HEAD").strip())
     with release.publish(out) as dest, tempfile.TemporaryDirectory() as tmp:

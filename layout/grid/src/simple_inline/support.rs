@@ -112,10 +112,7 @@ pub(crate) fn prepare_grid_frame_for_pool(f: &mut GridFrame) -> bool {
     f.axes = [None, None];
     f.refs.arena = None;
     f.children = ChildList::default();
-    f.baselines.shared[0].clear();
-    f.baselines.shared[1].clear();
-    f.baselines.shared_last[0].clear();
-    f.baselines.shared_last[1].clear();
+    f.baselines = Default::default();
     f.inline_contributions.clear();
     if f.inline_contributions.capacity() > 64 {
         f.inline_contributions.shrink_to(64);
@@ -154,8 +151,6 @@ pub(crate) fn recycle_grid_frame(f: &mut GridFrame, kind: &QuestionKind) -> bool
     f.repeated_for_intrinsic = false;
     f.index = 0;
     f.laid_out_held_from = 0;
-    f.baselines.first = None;
-    f.baselines.last = None;
     f.overflow = LayoutRect::default();
     f.scroll_content = None;
     f.measured_block = true;

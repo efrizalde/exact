@@ -58,45 +58,7 @@ impl Lowerer<'_> {
                 a.span,
             );
         }
-        let (name, args): (&str, &[Expr]) = match &a.value {
-            Expr::Ident(n, _) => (n, &[]),
-            Expr::Call(n, args, _) => (n, args),
-            _ => {
-                return err(
-                    "lower-handler",
-                    "a handler is an action name or `action(args)`",
-                    a.span,
-                )
-            }
-        };
-        let Some(ai) = self.action_names.get(name).copied() else {
-            return err(
-                "lower-unknown-action",
-                format!("`{name}` is not an action of the root"),
-                a.span,
-            );
-        };
-        let active_ci = self.components.active_component;
-        let action_param_tys: &[Ty] = if ai < self.types.components[active_ci].actions.len() {
-            &self.types.components[active_ci].actions[ai]
-        } else if let Some(prop_idx) = self.components.active_action_prop_types.get(&ai).copied() {
-            match &self.types.components[active_ci].props[prop_idx] {
-                Ty::Action(Some(params)) => params.as_slice(),
-                _ => {
-                    return err(
-                        "lower-unknown-action",
-                        format!("`{name}` is not a typed action prop"),
-                        a.span,
-                    );
-                }
-            }
-        } else {
-            return err(
-                "lower-unknown-action",
-                format!("`{name}` is not an action of the component"),
-                a.span,
-            );
-        };
+        let (name, args, ai, action_param_tys) = self.handler_target(a)?;
         // The view is inlined, so a handler behind a child's `action`
         // prop names the real action here: its arity is checked now,
         // not at dispatch (LLP 1006 §8's circle-back; LLP 1017 P1b).
@@ -161,12 +123,58 @@ impl Lowerer<'_> {
                 a.span,
             );
         }
-        let mut codes = Vec::new();
-        for arg in args {
-            codes.push(self.expr_code(arg, scope, locals)?);
-        }
+        let codes = self.handler_args(args, scope, locals)?;
         let kind = EventKind::from_name(event).expect("tag table admitted an unknown handler");
         handlers.push((kind, self.actions[ai], codes));
         Ok(())
+    }
+
+    pub(crate) fn handler_target<'a>(
+        &self,
+        a: &'a Attr,
+    ) -> Result<(&'a str, &'a [Expr], usize, &[Ty]), LowerError> {
+        let Some((name, args)) = crate::components_frames::split_action_arg(&a.value) else {
+            return err(
+                "lower-handler",
+                "a handler is an action name or `action(args)`",
+                a.span,
+            );
+        };
+        let unknown = || LowerError {
+            id: "lower-unknown-action",
+            message: format!("`{name}` is not an action of the component"),
+            span: a.span,
+        };
+        let &ai = self.action_names.get(name).ok_or_else(unknown)?;
+        let component = &self.types.components[self.components.active_component];
+        let params = if let Some(params) = component.actions.get(ai) {
+            params
+        } else {
+            let &prop = self
+                .components
+                .active_action_prop_types
+                .get(&ai)
+                .ok_or_else(unknown)?;
+            let Ty::Action(Some(params)) = &component.props[prop] else {
+                return err(
+                    "lower-unknown-action",
+                    format!("`{name}` is not a typed action prop"),
+                    a.span,
+                );
+            };
+            params
+        };
+        Ok((name, args, ai, params))
+    }
+
+    pub(crate) fn handler_args(
+        &mut self,
+        args: &[Expr],
+        scope: &Scope,
+        locals: u16,
+    ) -> Result<Vec<Code>, LowerError> {
+        args.iter()
+            .map(|arg| self.expr_code(arg, scope, locals))
+            .collect()
     }
 }

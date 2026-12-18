@@ -36,6 +36,23 @@ app.contract: ready for `contract migrate`.
 - **`app.json`.** Each line names a field by its JSON pointer and says what Exact 3 expects there.
 - **Contract files.** A file marked `ready for contract migrate` uses spellings that Exact 3 retired. A line that gives a line and column needs a manual edit.
 
+## Check Siri and Shortcuts metadata on iOS
+
+Exact 3 has no manifest equivalent for a custom Siri question when a value is missing or an offer to open the app on failure. For a tool named `addItem`, the migration checklist identifies both fields.
+
+```text
+app.json#/intents/tools/addItem/apple/openOnFailure: Remove unknown key `openOnFailure`.
+app.json#/intents/tools/addItem/parameters/name/prompt: Remove unknown key `prompt`.
+```
+
+Remove the parameter's `prompt` and the tool's `apple.openOnFailure`, along with `apple.systemImage` and `apple.tool` if present. For these keys, `exact check` reports `[app-manifest]` and `exact build ios --plan` stops with `build.stamp-refused`.
+
+If you keep a [tool descriptor](../../@main/contract/reference/APP-JSON.md#system-integration), each entry in `intents.tools` needs a `title`. Explain inputs with parameter `title` and `description`. String parameters can name an `entity` and numbers can specify `"type": "integer"`. The only Apple settings are `apple.phrases` (each phrase includes `${applicationName}`) and `apple.authentication` (`required`, `local` or `always`).
+
+The prebuilt iOS host cannot run these tools through Siri or Shortcuts. Run `exact build ios --plan --json` in the app directory. Even with a valid descriptor, the plan reports `stampable: false` with `/intents` and `table.tools` in `native_reasons`. Removing `intents` alone leaves `table.tools`.
+
+To use that host, remove both `intents` and the Contract `tool` declarations. Keep the actions and call them from the app's controls. Ask for missing values and let the user correct an error and retry in the app.
+
 ## Update Contract files
 
 `contract migrate` rewrites one file in place, so run it on a copy or a committed file for each `.contract` file the checklist marks ready. From `exact3`, run the following command.
@@ -68,6 +85,23 @@ cargo run --locked -p exact-cli --bin exact -- check ../my-app/app.contract
 ```
 
 Exact 3 has 13 `@exact/*` packages: `auth-session`, `background`, `clipboard`, `device`, `keyboard`, `local-auth`, `local-server`, `media`, `notifications`, `oauth`, `photos`, `sign-in` and `webview`.
+
+## Migrate an SVG chart to iOS
+
+UIKit can update a path's `d` value, but the build fixes the number of shapes in each `svg`. If `exact check ios` reports `host.ios.vector` for a loop of independent paths, move the loop outside the `svg`. Give each series a stable ID so it keeps its identity when paths change or coincide.
+
+```contract
+type Series = { id: string, d: string }
+component App:
+  state series = [Series(id="sales", d="M0 0L10 10"), Series(id="costs", d="M0 10L10 0")]
+  view:
+    column width=20 height=20 position="relative":
+      for s in series key=s.id:
+        svg position="absolute" inset=0 width=20 height=20 viewBox="0 0 20 20":
+          path d=s.d stroke="#127654" fill="none"
+```
+
+The column keeps the chart's size even when the list is empty. Give every SVG the original dimensions, `viewBox` and `preserveAspectRatio` so the paths line up in list order. Keep paths that share a clip, blending or group opacity in one drawing. Splitting them can change how overlaps look.
 
 ## Move app logic and data
 

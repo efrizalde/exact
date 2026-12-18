@@ -151,7 +151,7 @@ pub fn find(core: &CoreSession, parent: SlotId, test_id: &str) -> Option<SlotId>
 }
 
 impl Turn<'_> {
-    pub(super) fn stage_row_name(
+    pub(super) fn stage_row_name<const FRESH: bool>(
         &mut self,
         id: SlotId,
         fields: &[Scalar],
@@ -168,6 +168,7 @@ impl Turn<'_> {
             [_, _, Scalar::Bool(true), Scalar::Utf8(name), _, ..] => {
                 self.set_string_property(id, TestId, name)
             }
+            [_, _, Scalar::Bool(false), _, _, ..] if FRESH => Ok(()),
             [_, _, Scalar::Bool(false), _, _, ..] => self.clear_string_property(id, TestId),
             _ => Err(CoreFault::TypeMismatch),
         }

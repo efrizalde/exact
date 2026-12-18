@@ -38,7 +38,7 @@ func includeMacOwners(
     var foundButton = false
     while at >= 0 {
       let aid = UInt32(at)
-      // Each path needs only its nearest button but every enclosing scroll and select.
+      // Each path needs only its nearest native button but every enclosing scroll and select.
       // A sibling can reach this ancestor without passing through the same button.
       if shared,
         foundButton ? !aboveButton.insert(aid).inserted : !seekingButton.insert(aid).inserted
@@ -51,6 +51,8 @@ func includeMacOwners(
         if isFormControlSceneKind(pn.kind) && pn.kind == SceneKind.select.rawValue {
           set.insert(aid)
         }
+        // Custom buttons and links can take their accessible name from descendant text.
+        if pn.kind == SceneKind.pressable.rawValue { set.insert(aid) }
         if !foundButton && pn.kind == SceneKind.button.rawValue {
           set.insert(aid)
           foundButton = true
@@ -350,6 +352,7 @@ extension SessionView {
     }
     restoreMacCovers(self, snapshot, revision, &inertRoots)
     restoreMacScaleVisibility(self, snapshot, revision)
+    let positions = ScrollPositionWrites(revision, snapshot)
     accessibilityRoots += try snapshot.apply(revision)
     fades.retire(self, snapshot, removed, whole) { appRowRecycleContainsOld(recyclePlan, $0) }
     let changedRoots = routeRoots.update(self, snapshot, revision)
@@ -641,6 +644,7 @@ extension SessionView {
     }
     syncMacTabs(self, snapshot, placementIds)
     syncMacWorkspace(self, snapshot, whole, touched, removed, revision)
+    positions.apply(self, revision, touched)
     drainMacWorldCommands(self)
 
     for id in newlyMountedIds {

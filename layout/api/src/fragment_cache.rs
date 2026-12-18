@@ -75,6 +75,7 @@ pub(crate) enum CompactIntrinsicKey {
         definite_block: i32,
         writing: Writing,
         flags: u8,
+        orthogonal_flow: bool,
     },
     Stretch(crate::Solver, Box<IntrinsicInput>),
 }
@@ -97,6 +98,7 @@ impl CompactIntrinsicKey {
             percent_basis: key.percent_basis.map(|v| v.map_or(0, LayoutUnit::raw)),
             definite_block: key.definite_block.map_or(0, LayoutUnit::raw),
             writing: key.writing,
+            orthogonal_flow: key.orthogonal_flow,
             flags,
         }
     }
@@ -122,6 +124,7 @@ impl CompactIntrinsicKey {
             Self::Stretch(_, ref input) => **input,
             Self::Inline {
                 writing,
+                orthogonal_flow,
                 epoch,
                 env,
                 percent_basis,
@@ -129,6 +132,7 @@ impl CompactIntrinsicKey {
                 flags,
             } => IntrinsicInput {
                 writing,
+                orthogonal_flow,
                 epoch,
                 env,
                 percent_basis: [

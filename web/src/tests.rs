@@ -59,6 +59,45 @@ fn source_to_document_and_provenance() {
 }
 
 #[test]
+fn icons_and_install_manifest_publish_with_or_without_an_empty_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let request = options(app, &app.join("site"));
+    std::fs::copy(hello().join("app.contract"), app.join("app.contract")).unwrap();
+    std::fs::create_dir(app.join("assets")).unwrap();
+    let icon = br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    std::fs::write(app.join("assets/icon.svg"), icon).unwrap();
+    let publish = |web: serde_json::Value| {
+        let manifest = json!({
+            "app": {"id": "dev.exact.test", "name": "Test"},
+            "start_url": "/",
+            "icons": [{"src": "assets/icon.svg"}],
+            "host": {"web": web},
+        });
+        std::fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        prepare(&request).unwrap().files
+    };
+    let files = publish(json!({}));
+    let empty = publish(json!({"head": []}));
+    assert!(
+        files == empty,
+        "omitted head produced {:?}, empty head produced {:?}",
+        files.keys(),
+        empty.keys()
+    );
+
+    let html = std::str::from_utf8(&files["index.html"]).unwrap();
+    let href = |rel: &str| {
+        let prefix = format!(r#"rel="{rel}" href="/"#);
+        let (_, url) = html.split_once(&prefix).unwrap();
+        url.split_once('"').unwrap().0
+    };
+    assert_eq!(files[href("icon")], icon);
+    let install: serde_json::Value = serde_json::from_slice(&files[href("manifest")]).unwrap();
+    assert_eq!(install["icons"][0]["src"], format!("/{}", href("icon")));
+}
+
+#[test]
 fn handler_refusal_names_command_range_and_fix_and_preserves_output() {
     let temp = tempfile::tempdir().unwrap();
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/active");
@@ -179,4 +218,50 @@ fn an_app_name_titles_a_package_free_publication() {
             .unwrap()
             .contains("<title>Nested title</title>"));
     }
+}
+
+#[test]
+fn counter_closure_ratchet() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let app = recorded::root().join("apps/web-fixture/counter");
+    let site = temp.path().join("site");
+    let result = build(&options(&app, &site));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    recorded::assert_script_free(&std::fs::read(site.join("index.html")).unwrap());
+    let html = std::fs::read_to_string(site.join("counter/index.html")).unwrap();
+    assert_eq!(html.matches("<script>").count(), 2);
+    let script = recorded::inline_scripts(&html);
+    let limits = &recorded::ratchets()["counter"];
+    for (raw, brotli, source, bound) in [
+        ("raw", "brotli", &html, 3072),
+        ("script", "script_brotli", &script, 1024),
+    ] {
+        let mut compressed = Vec::new();
+        brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
+            .write_all(source.as_bytes())
+            .unwrap();
+        for (key, count) in [(raw, source.len()), (brotli, compressed.len())] {
+            let limit = limits[key].as_integer().unwrap() as usize;
+            println!("counter.{key} = {count}");
+            assert!(count <= limit, "counter.{key} = {count} exceeds {limit}");
+        }
+        assert!(compressed.len() < bound);
+    }
+}
+
+#[test]
+fn read_only_bindings_omit_unused_transaction_helpers() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = recorded::root().join("apps/web-fixture/state-inputs");
+    let site = temp.path().join("site");
+    let result = build_unmeasured(&options(&app, &site));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(html.contains("function deliver(") && html.contains("function derived("));
+    let dead = ["function region(", "function schedule(", "const equal="]
+        .into_iter()
+        .filter(|helper| html.contains(helper))
+        .collect::<Vec<_>>();
+    assert!(dead.is_empty(), "unused helpers {dead:?}");
 }

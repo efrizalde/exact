@@ -521,6 +521,36 @@ fn fixture_tools(dir: &Path) -> Tools {
 }
 
 #[test]
+fn seeded_sqlite_grant_stops_native_and_standalone_builds() {
+    let source = r#"export const grants = "sqlite.open app:/data/probe.db";
+export function probe() { return "ready"; }"#;
+    let app = tempfile::tempdir().unwrap();
+    fs::write(app.path().join("app.ts"), source).unwrap();
+    let tool_dir = tempfile::tempdir().unwrap();
+    let tools = fixture_tools(tool_dir.path());
+    let request = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "",
+        expected_sources: &["probe".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let error = build_with_output(&tools, &request, &|_| {
+        panic!("ran a tool before checking grants")
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), "contract-ts-grants");
+    assert!(error.message.contains("sqlite.open"));
+    let standalone = exact_js_ibex_compile::compile_app_entry(source).unwrap_err();
+    assert!(
+        standalone.to_string().contains(&error.message),
+        "{standalone}"
+    );
+}
+
+#[test]
 fn seeded_build_passes_define_args_and_preserves_typeof_process_undefined() {
     let app = tempfile::tempdir().unwrap();
     fs::write(

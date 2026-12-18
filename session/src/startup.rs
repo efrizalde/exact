@@ -157,7 +157,8 @@ fn start_process(
     let clock = case.as_ref().and_then(|test| test.clock.as_ref());
     let (plan, map) = match plan {
         AppPlan::Ordinary(plan, map) => (plan, map),
-        AppPlan::Collection(prepared) => {
+        AppPlan::Collection(mut prepared) => {
+            prepared.offline_images = build.offline_images;
             if let Some(start) = carriers.origin {
                 let boot = || start(begun, ready, &app, prepared, carriers.process);
                 if let Some((time, zone)) = clock {
@@ -192,6 +193,9 @@ fn start_process(
         Ok(engine) => engine,
         Err(e) => return ready.send(Err(e)).unwrap_or(()),
     };
+    if build.offline_images {
+        engine.test_offline_images();
+    }
     if let Some((time, zone)) = clock {
         engine.update_host_facts(|facts| {
             facts.epoch_at_zero = time.epoch_at_zero;
@@ -207,16 +211,12 @@ fn start_process(
     }
     let carried = if !calls(&engine, &app) {
         None
-    } else if build.selected(&app) {
-        match build
-            .worker(&app, compiled.plan(), &map)
-            .and_then(|worker| carried::inline_ibex_carrier(&app, worker, begun.tell.clone()))
-        {
-            Ok(carrier) => Some(carrier),
+    } else {
+        match build.worker(&app, compiled.plan(), &map) {
+            Ok(Some(worker)) => Some(carried::inline_carrier(worker, begun.tell.clone())),
+            Ok(None) => Some(carry((carriers.process)(&app), begun.tell.clone())),
             Err(why) => return drop(ready.send(Err(why))),
         }
-    } else {
-        Some(carry((carriers.process)(&app), begun.tell.clone()))
     };
     drop(map);
     drop(compiled);
@@ -240,6 +240,11 @@ enum Source<'a> {
 }
 
 impl<'a> SuitePlan<'a> {
+    pub fn with_offline_images(mut self, offline: bool) -> Self {
+        self.build.offline_images = offline;
+        self
+    }
+
     fn compiled(&self) -> Option<(&exact_plan::Plan, &contract::SourceMap)> {
         match &self.source {
             Source::Single => None,
@@ -259,21 +264,16 @@ impl<'a> SuitePlan<'a> {
             source: Source::Verified(plan, map),
             build: SuiteBuild {
                 host,
+                offline_images: false,
                 bundle: build,
                 cache: Some(Default::default()),
             },
         }
     }
 
-    pub fn module_worker(
-        &self,
-        app: &Path,
-    ) -> Result<Option<exact_js_ibex::IbexCarrierWorker>, String> {
-        if !self.build.selected(app) {
-            return Ok(None);
-        }
+    pub fn module_worker(&self, app: &Path) -> Result<Option<carried::ModuleWorker>, String> {
         let (plan, map) = self.compiled().ok_or("missing suite plan")?;
-        self.build.worker(app, plan, map).map(Some)
+        self.build.worker(app, plan, map)
     }
 
     pub(super) fn new(shared: bool, build: Option<crate::cli::AppBuilder>) -> Self {
@@ -285,6 +285,7 @@ impl<'a> SuitePlan<'a> {
             },
             build: SuiteBuild {
                 host: None,
+                offline_images: false,
                 bundle: build,
                 cache: shared.then(Default::default),
             },
@@ -295,16 +296,9 @@ impl<'a> SuitePlan<'a> {
 #[derive(Clone, Default)]
 pub(super) struct SuiteBuild {
     host: Option<HostEngine>,
+    offline_images: bool,
     pub bundle: Option<crate::cli::AppBuilder>,
-    pub cache: Option<std::sync::Arc<std::sync::OnceLock<Result<Vec<u8>, String>>>>,
-}
-
-impl SuiteBuild {
-    fn selected(&self, app: &Path) -> bool {
-        // The suite keeps its first compilation, including a build diagnostic, across edits.
-        self.cache.as_ref().is_some_and(|cell| cell.get().is_some())
-            || (app.join("app.ts").is_file() && !app.join("data/Cargo.toml").is_file())
-    }
+    pub cache: Option<Arc<std::sync::OnceLock<Result<carried::Module, String>>>>,
 }
 
 type Chosen<'a> = (

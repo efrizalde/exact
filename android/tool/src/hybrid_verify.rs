@@ -11,12 +11,14 @@
 
 mod jni;
 use crate::build::linked_symbols;
-use crate::game::{self, GAME_MANIFEST, PLATFORM};
+use crate::game::{self, PLATFORM};
 use crate::sdk::{run, Sdk};
 use crate::verify::{
     self, directory_in_range, elf, entry, half, launchable, native_extraction, signature,
 };
-use crate::world_table::parse_app_worlds;
+use crate::world_table::{
+    parse_worlds_value, resolve_world, world_stem, Baker, WorldPackage, WorldSpec,
+};
 use crate::{Result, TARGET_SDK};
 use std::collections::HashSet;
 use std::fs;
@@ -72,46 +74,13 @@ const HYBRID_ACTIVITY: &str = "exact.android.ExactActivity";
 const HYBRID_MIN_SDK: u32 = 29;
 const WORLD_MIN_SDK: u32 = 33;
 
-struct BuiltInWorld {
-    stem: &'static str,
-    crate_package: &'static str,
-    symbol_prefix: &'static str,
-    uses_world_bake_example: bool,
-}
-
-/// Single authoritative table of all in-tree embedded Android worlds (`P11`, `P15`), shared
-/// between shader-bundle verification and cross-world symbol-isolation checks.
-const BUILT_IN_WORLDS: [BuiltInWorld; 5] = [
-    BuiltInWorld {
-        stem: "plant-life",
-        crate_package: "exact-game-plant-life",
-        symbol_prefix: "exact_game_plant_life::",
-        uses_world_bake_example: true,
-    },
-    BuiltInWorld {
-        stem: "vector-swarm",
-        crate_package: "exact-game-vector-swarm",
-        symbol_prefix: "exact_game_vector_swarm::",
-        uses_world_bake_example: true,
-    },
-    BuiltInWorld {
-        stem: "chronobounce",
-        crate_package: "chronobounce",
-        symbol_prefix: "chronobounce::",
-        uses_world_bake_example: true,
-    },
-    BuiltInWorld {
-        stem: "drift",
-        crate_package: "exact-game-drift",
-        symbol_prefix: "exact_game_drift::",
-        uses_world_bake_example: false,
-    },
-    BuiltInWorld {
-        stem: "greybox",
-        crate_package: "exact-game-greybox",
-        symbol_prefix: "exact_game_greybox::",
-        uses_world_bake_example: false,
-    },
+// In-tree worlds whose symbols reveal a second world in the surface library.
+const BUILT_IN_WORLDS: [&str; 5] = [
+    "exact-game-plant-life",
+    "exact-game-vector-swarm",
+    "chronobounce",
+    "exact-game-drift",
+    "exact-game-greybox",
 ];
 
 /// Options for [`verify_hybrid_apk`].
@@ -146,7 +115,7 @@ pub struct HybridSizes {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HybridExpectation {
     pub package: String,
-    pub world: Option<String>,
+    pub world: Option<WorldPackage>,
     pub min_sdk: u32,
     pub allow_cleartext: bool,
 }
@@ -158,16 +127,13 @@ pub(crate) trait HybridTools {
     fn exported(&self, entry_name: &str, library: &[u8]) -> Result<String>;
     fn dynamic_symbols(&self, entry_name: &str, library: &[u8]) -> Result<String>;
     fn unstripped_symbols(&self, label: &str, path: &Path) -> Result<String>;
-    fn verify_shader_bundle(&self, world: &str, entry_name: &str, bytes: &[u8]) -> Result<()>;
-    fn verify_shader_bundle_with_assets(
+    fn verify_shader_bundle(
         &self,
-        world: &str,
+        world: &WorldPackage,
         entry_name: &str,
         bytes: &[u8],
-        _assets: Option<(&str, &[u8])>,
-    ) -> Result<()> {
-        self.verify_shader_bundle(world, entry_name, bytes)
-    }
+        assets: Option<(&str, &[u8])>,
+    ) -> Result<()>;
 }
 
 struct LiveTools<'a> {
@@ -227,13 +193,9 @@ impl HybridTools for LiveTools<'_> {
         linked_symbols(self.sdk, path)
     }
 
-    fn verify_shader_bundle(&self, world: &str, entry_name: &str, bytes: &[u8]) -> Result<()> {
-        self.verify_shader_bundle_with_assets(world, entry_name, bytes, None)
-    }
-
-    fn verify_shader_bundle_with_assets(
+    fn verify_shader_bundle(
         &self,
-        world: &str,
+        world: &WorldPackage,
         entry_name: &str,
         bytes: &[u8],
         assets: Option<(&str, &[u8])>,
@@ -242,43 +204,15 @@ impl HybridTools for LiveTools<'_> {
             .workspace
             .ok_or("world verification needs a source checkout")?;
         let path = self.extract(entry_name, bytes)?;
-        if let Some(spec) = BUILT_IN_WORLDS
-            .iter()
-            .find(|spec| spec.stem == world && spec.uses_world_bake_example)
-        {
-            let pkg = spec.crate_package;
-            let assets_path = match assets {
-                Some((aname, abytes)) => Some(self.extract(aname, abytes)?),
-                None => None,
-            };
-            let mut cmd = crate::build::cargo(workspace, self.sdk);
-            cmd.current_dir(workspace)
-                .args([
-                    "run",
-                    "--offline",
-                    "--locked",
-                    "--manifest-path",
-                    GAME_MANIFEST,
-                    "-p",
-                    pkg,
-                    "--example",
-                    "bake_shaders",
-                    "--",
-                    "--verify",
-                    "vulkan",
-                ])
-                .arg(&path);
-            if let Some(apath) = &assets_path {
-                cmd.arg("--assets").arg(apath);
-            }
-            run(
-                &mut cmd,
-                &format!("verify {world} Vulkan shader bundle and SPIR-V modules"),
-            )?;
-            Ok(())
-        } else {
-            game::verify_bundles_with(workspace, self.sdk, &[path])
+        if world.baker == Baker::Standalone {
+            return game::verify_bundles_with(workspace, self.sdk, &[path]);
         }
+        let assets = assets
+            .map(|(name, bytes)| self.extract(name, bytes))
+            .transpose()?;
+        let mut cmd = crate::build::cargo(workspace, self.sdk);
+        world.verify_command(&mut cmd, &path, assets.as_deref());
+        run(&mut cmd, "verify Vulkan shader bundle and SPIR-V modules").map(drop)
     }
 }
 
@@ -296,22 +230,12 @@ pub(crate) fn normalize_package(raw: &str) -> Result<String> {
     Ok(folded)
 }
 
-/// Map a declared `worlds.world` crate name to its canonical Android world/shader stem.
-#[cfg(test)]
-pub(crate) fn map_world_crate(crate_name: &str) -> Result<Option<String>> {
-    let trimmed = crate_name.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(crate::world_table::world_stem(trimmed)?))
-}
-
 /// Derive expected package ID and expected world non-circularly from `<app-dir>/app.json`,
 /// applying explicit `--package` override to package only without altering world detection.
 /// Uses the canonical fail-closed single-`"world"` parser (`LLP 1225.001` D2).
 pub(crate) fn resolve_expectations(options: &HybridVerifyOptions) -> Result<HybridExpectation> {
     let mut app_pkg: Option<String> = None;
-    let mut app_world: Option<String> = None;
+    let mut app_world = None;
     if let Some(app_dir) = &options.app_dir {
         if !app_dir.is_dir() {
             return Err(format!(
@@ -340,9 +264,7 @@ pub(crate) fn resolve_expectations(options: &HybridVerifyOptions) -> Result<Hybr
             if let Some(id) = id {
                 app_pkg = Some(normalize_package(id)?);
             }
-            if let Some(spec) = parse_app_worlds(app_dir)? {
-                app_world = Some(spec.stem);
-            }
+            app_world = parse_worlds_value(&value)?;
         }
     }
     let package = match &options.package_override {
@@ -350,9 +272,21 @@ pub(crate) fn resolve_expectations(options: &HybridVerifyOptions) -> Result<Hybr
         None => app_pkg.unwrap_or_else(|| "org.exact.app".into()),
     };
     let world = match &options.world_override {
-        Some(explicit) => explicit.clone(),
-        None => app_world,
-    };
+        Some(None) => None,
+        Some(Some(stem)) if app_world.as_ref().map(|w| &w.stem) != Some(stem) => {
+            let package = BUILT_IN_WORLDS
+                .into_iter()
+                .find(|name| world_stem(name).is_ok_and(|s| s == *stem))
+                .ok_or_else(|| format!("declare world {stem:?} in app.json and pass --app-dir"))?;
+            Some(WorldSpec {
+                package: package.to_owned(),
+                stem: stem.clone(),
+            })
+        }
+        _ => app_world,
+    }
+    .map(|spec| resolve_world(&crate::workspace()?, options.app_dir.as_deref(), spec))
+    .transpose()?;
     let min_sdk = if world.is_some() {
         WORLD_MIN_SDK
     } else {
@@ -378,18 +312,28 @@ const SURFACE_DEV_GUARDS: [&str; 5] = [
 
 /// Verify that an app-specific `libexact_surface.so` does not leak unrelated in-tree
 /// worlds or `exact_apple_world` (LLP 1225.001 D1/D2).
-pub(crate) fn check_surface_world_isolation(expected_world: &str, symbols: &str) -> Result<()> {
+pub(crate) fn check_surface_world_isolation(
+    package: &str,
+    dependencies: &[String],
+    symbols: &str,
+) -> Result<()> {
     if symbols.contains("exact_apple_world::") {
         return Err(
             "libexact_surface.so leaked exact_apple_world symbols into an Android build (LLP 1225.001 D1)"
                 .into(),
         );
     }
-    for spec in &BUILT_IN_WORLDS {
-        if spec.stem != expected_world && symbols.contains(spec.symbol_prefix) {
+    // A wrapper can re-export one directly linked world's hosted_world.
+    let mut can_wrap = !BUILT_IN_WORLDS.contains(&package);
+    for name in BUILT_IN_WORLDS {
+        let prefix = format!("{}::", name.replace('-', "_"));
+        if name != package && symbols.contains(&prefix) {
+            if can_wrap && dependencies.iter().any(|dep| dep == name) {
+                can_wrap = false;
+                continue;
+            }
             return Err(format!(
-                "libexact_surface.so for world {expected_world:?} leaked unrelated world symbol prefix {} (violates P9 per-app world table isolation, LLP 1225.001 D2)",
-                spec.symbol_prefix
+                "libexact_surface.so for {package} leaked unrelated world symbol prefix {prefix} (LLP 1225.001 D2)"
             ));
         }
     }
@@ -728,12 +672,12 @@ pub(crate) fn verify_hybrid_with(
         check_dynamic_colour_symbols(options.expect_dynamic_colours, &symbols)?;
         unstripped_android_symbols = Some(symbols);
     }
-    if let Some(world) = expected.world.as_deref() {
+    if let Some(world) = &expected.world {
         if let Some(unstripped_surface) = &options.unstripped_surface {
             let symbols = tools.unstripped_symbols(SURFACE_LIB, unstripped_surface)?;
             no_surface_driver_symbols(&symbols)?;
             no_naga_symbols(&symbols)?;
-            check_surface_world_isolation(world, &symbols)?;
+            check_surface_world_isolation(&world.spec.package, &world.dependencies, &symbols)?;
         }
     } else if options.unstripped_surface.is_some() {
         return Err(
@@ -774,11 +718,11 @@ pub(crate) fn verify_hybrid_with(
     let expected_shader_path = expected
         .world
         .as_ref()
-        .map(|w| format!("assets/{w}.shaders"));
+        .map(|w| format!("assets/{}.shaders", w.spec.stem));
     let expected_asset_path = expected
         .world
         .as_ref()
-        .map(|w| format!("assets/{w}.assets"));
+        .map(|w| format!("assets/{}.assets", w.spec.stem));
 
     for _ in 0..count {
         let central = bytes
@@ -1383,7 +1327,9 @@ pub(crate) fn verify_hybrid_with(
         }
     }
 
-    if let Some(world) = &expected.world {
+    if let Some(source) = &expected.world {
+        let world = &source.spec.stem;
+        let package = &source.spec.package;
         let surf =
             surface_lib.ok_or_else(|| format!("world app {world:?} is missing {SURFACE_LIB}"))?;
         let surf_dyn = tools.needed(SURFACE_LIB, surf)?;
@@ -1398,13 +1344,20 @@ pub(crate) fn verify_hybrid_with(
                 "{WORLD_NAME_ASSET} contains {actual_world:?}, expected {world:?}"
             ));
         }
-        let (shader_name, shader_bytes) = shader_entry
-            .ok_or_else(|| format!("world app {world:?} is missing assets/{world}.shaders"))?;
-        game::shader_bundle(shader_name, shader_bytes)?;
+        let (shader_name, shader_bytes) =
+            shader_entry.ok_or_else(|| format!("{package} is missing assets/{world}.shaders"))?;
+        game::shader_bundle(shader_name, shader_bytes).map_err(|e| format!("{package}: {e}"))?;
+        if (source.baker == Baker::Assets) != asset_entry.is_some() {
+            return Err(format!(
+                "{package}: assets/{world}.assets must match [package.metadata.exact.world].assets"
+            ));
+        }
         if let Some((asset_name, asset_bytes)) = asset_entry {
             game::asset_bundle(asset_name, asset_bytes)?;
         }
-        tools.verify_shader_bundle_with_assets(world, shader_name, shader_bytes, asset_entry)?;
+        tools
+            .verify_shader_bundle(source, shader_name, shader_bytes, asset_entry)
+            .map_err(|e| format!("{package}: {e}"))?;
         if !has_world_surface_class {
             return Err(format!(
                 "world app {world:?} DEX is missing {WORLD_SURFACE_CLASS}"

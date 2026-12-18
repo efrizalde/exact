@@ -1,0 +1,43 @@
+component App:
+  state tools = ["Bold", "Italic", "Underline", "Code"]
+  state active = 0
+  state removed = false
+  state blocked = false
+  state choice = "red"
+  action move(key: string):
+    if key == "End" || key == "ArrowRight":
+      preventDefault()
+      let next = key == "End" ? tools.length - 1 : min(active + 1, tools.length - 1)
+      active = next
+      match tools.at(next):
+        case some(name):
+          focus(name)
+        case none:
+          active = 0
+  action cut:
+    tools = tools.filter((_, i) => i != active)
+  action remove:
+    removed = true
+  action disable:
+    blocked = true
+  action choose:
+    choice = "blue"
+  view:
+    main:
+      button "Before" testId="before"
+      row role="toolbar" aria-label="Tools" keydown=move:
+        for name, i in tools key=name:
+          button name id=name testId=name tabindex=(i == active ? 0 : -1) press=cut
+      row role="tablist" aria-label="Views":
+        button "One" role="tab" aria-selected=true testId="one"
+        if !removed:
+          button "Two" role="tab" press=remove testId="two"
+        button "Skip" role="tab" disabled=true testId="skip"
+        button "Three" role="tab" disabled=blocked press=disable testId="three"
+      row role="radiogroup" aria-label="Color":
+        button "Red" role="radio" aria-checked=(choice == "red") testId="red"
+        button "Blue" role="radio" aria-checked=(choice == "blue") press=choose testId="blue"
+      column role="menu" aria-label="File":
+        button "Open" role="menuitem" testId="open"
+        button "Save" role="menuitem" testId="save"
+      button "After" testId="after"

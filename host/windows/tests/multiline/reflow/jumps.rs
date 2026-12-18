@@ -1291,3 +1291,39 @@ fn seeded_color_views_restore_pixels_without_painting_again() -> Result<()> {
     assert!(picture(420)? == end);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires an interactive Windows desktop with TSF"]
+fn seeded_long_field_hits_and_clicks_follow_the_visible_letter() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let prefix = "The quick brown fox jumps over the lazy dog. ".repeat(3000);
+    let text = format!("{} {}", &prefix[..131_072], "e\u{301}w".repeat(6));
+    let end = text.encode_utf16().count();
+    let mut doc = Document::new(FIELD, 1, &text).unwrap();
+    doc.select(end..end).unwrap();
+    let store = Store::new(hwnd, doc);
+    let binding = Binding::focus(&store)?;
+    Line::new()?.paint(&store, RECTANGLE, 120)?;
+    for at in (end - 18..end).step_by(3) {
+        let (rect, clipped, _) = geometry::query_span(&binding, at as i32, 2)?;
+        assert!(!clipped);
+        let next = at as i32 + 2;
+        assert_eq!(query(&binding, next)?.2, Some(next));
+        for (x, offset) in [
+            (rect.left + 2, at),
+            (rect.right - 2, at + 2),
+            (rect.right, at + 2),
+        ] {
+            let point = POINT {
+                x,
+                y: (rect.top + rect.bottom) / 2,
+            };
+            store.navigate(Motion::ScreenPoint(point), false)?;
+            assert_eq!(store.selection(), offset..offset);
+        }
+    }
+    Ok(())
+}

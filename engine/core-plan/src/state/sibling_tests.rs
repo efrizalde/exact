@@ -445,7 +445,11 @@ component App:
         ));
         for n in 1..=3 {
             if n > 1 {
-                assert_eq!(action(&mut sessions, 0), if sole { 0 } else { 3 });
+                let existing = n - 1;
+                assert_eq!(
+                    action(&mut sessions, 0),
+                    if sole { 0 } else { 3 + existing }
+                );
             }
             let skipped = saved_nodes(&mut sessions, |s| {
                 let [call] = s.take_calls().try_into().ok().expect("one page");
@@ -489,7 +493,7 @@ fn indexed_member_answers_revisit_only_the_family_and_its_rows() {
                 s.settle_work(calls.next().unwrap().capability, Some(Value::Number(n)))
                     .unwrap();
             });
-            assert_eq!(skipped, if sole { untouched } else { 3 });
+            assert_eq!(skipped, untouched + if sole { 0 } else { 3 });
         }
         let saved = action(&mut sessions, 0);
         if !sole {
@@ -879,4 +883,185 @@ fn two_windows_in_one_branch_keep_their_own_readers_and_scroll_positions() {
         action(&mut sessions, id);
     }
     refill(&mut sessions, 0.);
+}
+
+#[test]
+fn selection_reuses_unchanged_items_beside_a_conditional_header() {
+    let p = contract::compile(
+        r#"component App:
+  state selected = 0
+  derive flags = range(91).map(i => i == selected)
+  action select:
+    selected = 1 - selected
+  view:
+    column:
+      if selected == 1:
+        text "Next" testId="next"
+      column:
+        for active, i in flags key=i:
+          row:
+            text i.toString()
+            text (active ? "here" : "other") testId=`label-${i}`
+"#,
+    )
+    .unwrap();
+    let mut sessions = pair(&p, crate::DYNAMIC);
+    let ids = (0..91)
+        .map(|i| sessions[0].target(&format!("label-{i}")).unwrap())
+        .collect::<Vec<_>>();
+    for selected in [1, 0, 1, 0] {
+        for s in &mut sessions {
+            assert!(matches!(
+                work_tests::abort_action(s, ActionsId(0)),
+                ActionError::Core(_)
+            ));
+        }
+        compare(&mut sessions);
+        let saved = action(&mut sessions, 0);
+        let s = &sessions[0];
+        assert_eq!(s.target("next").is_some(), selected == 1);
+        for (i, &id) in ids.iter().enumerate() {
+            assert_eq!(s.target(&format!("label-{i}")), Some(id));
+            assert_eq!(
+                s.reader().get(id).unwrap().text,
+                if i == selected { "here" } else { "other" }
+            );
+        }
+        assert_eq!(saved, 89 * 3);
+    }
+}
+
+#[test]
+fn landing_reuses_empty_pages_outside_the_preview_band() {
+    let source = r#"component App:
+  state current = 0
+  state target = 0
+  action position(x: number, y: number):
+    target = round(x / 360)
+  action commit:
+    current = target
+  view:
+    column:
+      text `Page ${current}` testId="title"
+      scroll width=360 height=440 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory" scroll=position scrollend=commit:
+        row width=32760 flex-shrink=0:
+          for i in range(91) key=i:
+            column width=360 flex-shrink=0 scroll-snap-align="start":
+              if i >= current - 1 && i <= current + 1:
+                for j in range(16) key=j:
+                  text `Page ${i} row ${j}` testId=`row-${i}-${j}`
+"#;
+    let mixed = source.replace(
+        "      scroll width",
+        "      if current == 1:\n        text \"Next\"\n      scroll width",
+    );
+    for app in [source, mixed.as_str()] {
+        let mut p = contract::compile(app).unwrap();
+        p.code_mut().resize(64 * 1024, 0);
+        let p = Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&p.encode()).unwrap();
+        assert!(p.is_code_paged());
+        let mut sessions = pair(&p, crate::DYNAMIC);
+        let mut previous = 0i32;
+        for page in [1i32, 2, 90, 0] {
+            saved_nodes(&mut sessions, |s| {
+                s.action(
+                    ActionsId(0),
+                    &[Value::Number(f64::from(page * 360)), Value::Number(0.)],
+                )
+                .unwrap();
+            });
+            let saved = action(&mut sessions, 1);
+            let s = &sessions[0];
+            let title = s.target("title").unwrap();
+            assert_eq!(
+                s.reader().get(title).unwrap().text,
+                format!("Page {page}").as_str()
+            );
+            let mut empty = 0;
+            for i in 0..91 {
+                let mounted = (page - i).abs() <= 1;
+                assert_eq!(s.target(&format!("row-{i}-15")).is_some(), mounted);
+                empty += usize::from(!mounted && (previous - i).abs() > 1);
+            }
+            assert!(saved >= empty, "saved {saved} of {empty} empty pages");
+            previous = page;
+        }
+        assert!(!p.is_code_materialized());
+    }
+}
+
+#[test]
+fn keyed_siblings_retain_local_writes_across_insertions_and_key_changes() {
+    let p = contract::compile_at_tier(
+        r#"component App:
+  state open = false
+  state names = ["a", "a:/", "a:/0"]
+  action toggle:
+    open = !open
+  action move:
+    names = ["a:/0", "a", "a:/"]
+  action shrink:
+    names = ["a:/", "a"]
+  view:
+    column:
+      if open:
+        text "heading"
+      for name, i in names key=name:
+        Counter(label=name)
+        if i == 1 && open:
+          text "detail"
+      if open:
+        text "footer"
+component Counter(label: string):
+  state count = 0
+  action hit:
+    count = count + 1
+  view:
+    button press=hit testId=label:
+      text `${label} ${count}` testId=`count-${label}`
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    let mut sessions = pair(&p, FRAMES);
+    let slot = sessions[0].target("count-a:/").unwrap();
+    for (turn, id) in [0, 1, 0, 2, 0].into_iter().enumerate() {
+        action(&mut sessions, id);
+        let saved = saved_nodes(&mut sessions, |s| {
+            let button = s.target("a:/").unwrap();
+            s.dispatch(button, EventKind::Press, None).unwrap();
+            assert_eq!(s.target("count-a:/"), Some(slot));
+            assert_eq!(
+                s.reader().get(slot).unwrap().text,
+                format!("a:/ {}", turn + 1).as_str()
+            );
+        });
+        assert!(saved >= 2);
+    }
+}
+
+#[test]
+fn an_empty_page_can_start_reading_a_second_condition() {
+    let source = r#"component App:
+  state enabled = false
+  state visible = false
+  action enable:
+    enabled = !enabled
+  action show:
+    visible = !visible
+  view:
+    column:
+      for i in range(3) key=i:
+        column:
+          if enabled && visible:
+            text "visible" testId=`page-${i}`
+"#;
+    for tail in ["", "      if enabled:\n        text \"heading\"\n"] {
+        let p = contract::compile(&format!("{source}{tail}")).unwrap();
+        let mut sessions = pair(&p, crate::DYNAMIC);
+        for (id, visible) in [(0, false), (1, true), (0, false), (0, true)] {
+            action(&mut sessions, id);
+            assert_eq!(sessions[0].target("page-2").is_some(), visible);
+        }
+    }
 }

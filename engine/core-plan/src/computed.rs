@@ -134,7 +134,7 @@ impl StyleUnit {
         match value {
             StyleValue::Rem(_) if self.named.is_none() => Some("style.body-unlinked"),
             StyleValue::Inset(_) if self.insets.is_none() => Some("style.inset-unlinked"),
-            StyleValue::Math(_)
+            StyleValue::Math(_) | StyleValue::MathPx(..)
                 if prop.font_math() && (self.font_math.is_none() || self.insets.is_none()) =>
             {
                 Some("style.font-calculation-unlinked")
@@ -340,7 +340,8 @@ fn dynamic_style(
 /// complete a unit begun in the variable part of a concatenation.
 pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
     use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
-    let mut reader = exact_plan::bytes::Reader::new(plan.code(binding.expr));
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut possible = true;
     let mut fixed_suffix = false;
     while !reader.is_empty() {
@@ -1107,7 +1108,7 @@ fn node_display<const SELECT: u32>(
         }) {
             continue;
         }
-        match crate::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+        match crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str) {
             Some(id) => {
                 word(p.str(exact_plan::StrId(id)));
             }
@@ -1122,7 +1123,7 @@ fn node_display<const SELECT: u32>(
 
 /// The typed literal a generated style link answers for, including numeric paint rows.
 pub fn literal_value(p: &Plan, b: &BindingsRow) -> Option<Value> {
-    Some(match crate::code::Scan::scalar(p.code(b.expr))? {
+    Some(match crate::code::Scan::scalar(&p.code_at(b.expr))? {
         crate::code::Value::Number(n) => Value::Number(n),
         crate::code::Value::Bool(v) => Value::Bool(v),
         crate::code::Value::Str(s) => Value::str(p.str(s)),

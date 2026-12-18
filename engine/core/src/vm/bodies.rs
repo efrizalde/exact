@@ -21,9 +21,9 @@ pub struct Index {
 
 /// Equal-length bodies often vary only in one operand. Store that window
 /// directly when it is no wider than a digest. Keep the common ends once.
-pub fn encode(bodies: &BTreeSet<&[u8]>) -> Result<Index, &'static str> {
+pub fn encode(bodies: &BTreeSet<impl core::borrow::Borrow<[u8]>>) -> Result<Index, &'static str> {
     // A stable sort keeps the binary-search order within each length.
-    let mut sorted: Vec<_> = bodies.iter().copied().collect();
+    let mut sorted: Vec<_> = bodies.iter().map(|body| body.borrow()).collect();
     sorted.sort_by_key(|w| w.len());
     let mut hashed = false;
     let mut directory = Vec::new();

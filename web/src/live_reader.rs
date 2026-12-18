@@ -120,7 +120,7 @@ pub extern "C" fn tables() -> *const u8 {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return std::ptr::null();
         };
-        let parts = exact_markdown::segments(text, 0);
+        let parts = exact_markdown::table_segments(text);
         if !parts.iter().any(|p| matches!(p, Segment::Table { .. })) {
             return std::ptr::null();
         }

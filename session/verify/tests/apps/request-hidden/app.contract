@@ -9,6 +9,7 @@ component Request:
   resource item = load() as shape Item else empty(title="Loading")
   view:
     column:
+      image "symbol:home" width=24 height=16 aria-label="Station"
       text item.title testId="status"
       if item.title == "Loaded":
         if failed(item):

@@ -142,6 +142,7 @@ pub struct CoreLayoutDriver {
     undo: UndoLog,
     text_edit: Option<TextEdit>,
     meta_saved: NodeMarks,
+    text_saved: NodeMarks,
     /// The styles of the boxes most recently styled, most recent last.
     styled: Vec<(LayoutKind, Rc<ComputedStyle>, Rc<BoxStyle>)>,
     /// Those styles as the turn found them, once it first changed them: a style the
@@ -227,6 +228,7 @@ impl CoreLayoutDriver {
         core::mem::take(&mut self.undo).retire(arena);
         arena.retire_values(core::mem::take(&mut self.abs_nodes));
         self.meta_saved.reclaim(arena);
+        self.text_saved.reclaim(arena);
         if let Some(edit) = self.text_edit.take() {
             edit.retire(arena);
         }
@@ -267,6 +269,7 @@ impl CoreLayoutDriver {
         self.dirty_buttons_before = None;
         self.commit_inline();
         self.meta_saved.reclaim(self.job.arena());
+        self.text_saved.reclaim(self.job.arena());
         self.undo.settle();
         self.poll_releases();
         true
@@ -290,6 +293,7 @@ impl CoreLayoutDriver {
         self.txn_active = false;
         self.observations = self.observations_before.take();
         self.meta_saved.reclaim(self.job.arena());
+        self.text_saved.reclaim(self.job.arena());
         // A leaf the turn replaced is put back: nothing is to be published again.
         self.releafed.clear();
         if let Some(styled) = self.styled_before.take() {
@@ -347,6 +351,11 @@ impl CoreLayoutDriver {
                 if was_abs {
                     self.abs_nodes.remove(&slot);
                 }
+            }
+            DriverUndo::Text { slot, text, stale } => {
+                let meta = self.nodes.find_mut(&slot_key(slot)).unwrap();
+                meta.text = text;
+                meta.leaf_stale = stale;
             }
             DriverUndo::Meta { slot, old } => {
                 self.nodes.insert(slot_key(slot), old);
@@ -432,6 +441,7 @@ impl CoreLayoutDriver {
             undo: UndoLog::default(),
             text_edit: None,
             meta_saved: NodeMarks::default(),
+            text_saved: NodeMarks::default(),
             styled: Vec::new(),
             styled_before: None,
             intrinsic: BTreeMap::new(),
@@ -776,6 +786,7 @@ impl LayoutDriver for CoreLayoutDriver {
         self.releafed.clear();
         debug_assert!(self.undo.is_empty());
         debug_assert!(self.meta_saved.is_empty());
+        debug_assert!(self.text_saved.is_empty());
     }
 
     fn commit(&mut self) -> bool {

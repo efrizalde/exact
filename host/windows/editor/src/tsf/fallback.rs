@@ -27,7 +27,7 @@ struct Lookup {
     style: i32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Mapping {
     length: u32,
     font: Option<IDWriteFont>,
@@ -55,32 +55,42 @@ fn han(c: u16) -> bool {
     matches!(c, 0x3400..=0x4dbf | 0x4e00..=0x9fff)
 }
 
-fn ascii_letter(c: u16) -> bool {
-    matches!(c, 0x41..=0x5a | 0x61..=0x7a)
+// A single run in these blocks can take longer than a frame to measure.
+// This only selects the layout thread. Font lookup has its own tests (LLP 1197 D2).
+fn costly_scalar(c: char) -> bool {
+    matches!(c as u32,
+        0x07c0..=0x07ff | 0x0840..=0x085f | 0x0d80..=0x0dff | 0x0f00..=0x0fff |
+        0x1700..=0x177f | 0x1800..=0x18af | 0x1900..=0x197f | 0x1a00..=0x1aaf |
+        0x1b00..=0x1c4f | 0x2d30..=0x2d7f | 0xa800..=0xa8df | 0xa900..=0xa95f |
+        0xa980..=0xaaff | 0xabc0..=0xabff | 0x10570..=0x105ff |
+        0x10a00..=0x11fff | 0x12f90..=0x143ff | 0x16100..=0x16139 | 0x16a70..=0x16f9f |
+        0x18b00..=0x18cff | 0x1bc00..=0x1bc9f | 0x1e000..=0x1e95f
+    )
 }
 
-// Nko and Mandaic can stall input even in a single run. Count their
-// units independently of font changes and eligibility for shorter searches.
-pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> bool {
-    const SCRIPT_THRESHOLD: usize = 256;
-    let nko_or_mandaic = |c: u16| matches!(c, 0x07c0..=0x07ff | 0x0840..=0x085f);
-    if units < DENSE_PARAGRAPH {
-        return units >= SCRIPT_THRESHOLD
-            && text.filter(|&c| nko_or_mandaic(c)).count() >= SCRIPT_THRESHOLD;
+pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16> + Clone) -> bool {
+    const THRESHOLD: usize = 256;
+    let slow = units >= THRESHOLD
+        && char::decode_utf16(text.clone())
+            .flatten()
+            .filter(|&c| costly_scalar(c))
+            .map(char::len_utf16)
+            .sum::<usize>()
+            >= THRESHOLD;
+    if slow || units < DENSE_PARAGRAPH {
+        return slow;
     }
     let mut after_ascii = false;
     let mut switches = 0;
-    let mut script_units = 0;
     let counted = text.inspect(|&c| {
-        script_units += usize::from(nko_or_mandaic(c));
-        if ascii_letter(c) || matches!(c, 0x30..=0x39) {
+        if matches!(c, 0x30..=0x39 | 0x41..=0x5a | 0x61..=0x7a) {
             after_ascii = true;
         } else if after_ascii && han_or_hangul(c) {
             switches += 1;
             after_ascii = false;
         }
     });
-    dense_fallback(units, counted) || switches * 32 >= units || script_units >= SCRIPT_THRESHOLD
+    dense_fallback(units, counted) || switches * 32 >= units
 }
 
 fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
@@ -317,30 +327,20 @@ impl IDWriteFontFallback_Impl for Local_Impl {
                 .and_then(|table| {
                     let (lookup, options) =
                         request(source, count, collection, *family, weight, style, stretch)?;
-                    if table.options.get_or_init(|| options.clone()) != &options {
-                        return None;
-                    }
-                    Some(lookup)
+                    let saved = table.options.get_or_init(|| options.clone());
+                    (saved == &options).then_some(lookup)
                 });
-            if let (Some(table), Some(key)) = (&table, &key) {
-                let hit = table
-                    .by_text
-                    .try_lock()
-                    .ok()
-                    .and_then(|t| t.get(key).cloned());
-                if let Some(hit) = hit {
-                    *length = hit.length;
-                    *scale = hit.scale;
-                    return font.write(hit.font);
-                }
+            let hit = key
+                .as_ref()
+                .and_then(|key| table.as_ref()?.by_text.try_lock().ok()?.get(key).cloned());
+            if let Some(hit) = hit {
+                *length = hit.length;
+                *scale = hit.scale;
+                return font.write(hit.font);
             }
             let system: &IDWriteFontFallback = &self.system;
             let map = |units| -> Result<Mapping> {
-                let mut reply = Mapping {
-                    length: 0,
-                    font: None,
-                    scale: 0.,
-                };
+                let mut reply = Mapping::default();
                 system.MapCharacters(
                     source,
                     start,

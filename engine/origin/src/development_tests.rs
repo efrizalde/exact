@@ -51,6 +51,31 @@ pub(super) fn compiled_from(source: &str) -> (tempfile::TempDir, contract::Compi
     (dir, app.unwrap())
 }
 
+#[test]
+fn paged_collection_window_loads_the_new_slot_after_the_original_code() {
+    let (_dir, app) = compiled();
+    let opened = CollectionPlan::decode_flat(&app.envelope, Admission::Open).unwrap();
+    let mut plan = opened.plan().clone();
+    plan.code_mut().resize(65_537, Opcode::Return as u8);
+    let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(opened.declaration())).unwrap();
+    let opened = CollectionPlan::decode_flat(&bytes, Admission::Open).unwrap();
+    let original = opened.plan();
+    assert!(original.is_code_paged());
+    let mut inner = original.clone();
+    let declaration = opened.declaration();
+    let window = feed_window(&mut inner, declaration).unwrap();
+    let subject = inner.region(declaration.region).subject;
+    assert_eq!(subject.offset as usize, original.code_len());
+    let mut load = vec![Opcode::LoadSlot as u8];
+    load.extend(window.0.to_le_bytes());
+    load.push(Opcode::Return as u8);
+    assert_eq!(inner.code_at(subject), load);
+    assert_eq!(inner.code_len(), original.code_len() + load.len());
+    assert_eq!(Plan::decode(&inner.encode()).unwrap(), inner);
+    assert_eq!(original, &plan);
+    assert!(!original.is_code_materialized());
+}
+
 /// An engine opened from `app` with its map, as the development package's
 /// `Development::compiled` opens one.
 pub(super) fn mapped(app: &contract::CompiledCollection) -> Collecting {

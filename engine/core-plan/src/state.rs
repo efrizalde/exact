@@ -60,12 +60,17 @@ enum Destination {
     Derive(SlotsId, exact_plan::TypesId, DerivesId),
 }
 struct MountedRegion {
-    links: crate::RegionLinks,
+    render: crate::RegionRender,
+    tree: &'static crate::RegionTree,
+    descriptions: Option<&'static crate::DescriptionMargins>,
+    kept_links: Option<crate::KeptLinks>,
+    #[cfg(not(exact_core_product))]
+    hostless_lists: bool,
     live: Instances<Value>,
     position: RegionPosition,
     row_names: core::cell::OnceCell<bool>,
     program: Box<dyn core::any::Any>,
-    reads: Subscriptions,
+    reads: Subscriptions<Value>,
     /// The kept occurrences, when the region is the root's only content, behind the link
     /// that keeps them.
     rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
@@ -75,7 +80,7 @@ struct MountedRegion {
 enum RegionChange {
     Unread(LocalWrites<Value>),
     Whole {
-        reads: Subscriptions,
+        reads: Subscriptions<Value>,
         live: Instances<Value>,
         rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
     },
@@ -88,6 +93,7 @@ struct State {
     #[cfg(test)]
     evaluations: usize,
     data: Option<Box<dyn exact_core_data::Book>>,
+    baked: BTreeMap<usize, data::Baked>,
     order_members: bool,
     schedule: bool,
     mutation_start: usize,
@@ -565,15 +571,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             // A component can bind more arguments on the way to its caller.
-            // Only the resolved action determines whether a press takes a record.
+            // Only the resolved action determines whether it takes a trailing record.
             let (bound, mouse) = if kind == EventKind::Press {
                 (None, payload)
             } else {
                 (payload, None)
             };
+            let input = bound.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
             let (action, mut args, context) = s.invocation(target, kind, bound)?;
             if kind == EventKind::Press && args.len() < s.plan.action(action).params.len as usize {
-                args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0.)));
+                args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0., 0.)));
+            } else if input && args.len() + 1 == s.plan.action(action).params.len as usize {
+                if let Some(value) = args.last().filter(|v| v.is_str()) {
+                    // A full value alone supplies neither a caret nor an insertion.
+                    args.push(crate::input_record(value, false, 0, "", None));
+                }
             }
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
@@ -873,7 +885,7 @@ impl MountedRegion {
             .and_then(|p| (p.links.rows)(p.program));
         let (nodes, mut live, kept) = Self::whole(
             plan,
-            self.links.render,
+            self.render,
             self.program::<SELECT>(),
             program,
             keyed,
@@ -899,7 +911,7 @@ impl MountedRegion {
                 image.siblings.as_deref(),
             )?;
         } else {
-            (self.links.tree.reconcile)(
+            (self.tree.reconcile)(
                 turn,
                 self.position.parent,
                 nodes,
@@ -1048,6 +1060,10 @@ fn install<const DATA: bool, const SELECT: u32>(
         }
         state.commands.push((name, args));
     }
+    if DATA && !state.baked.is_empty() {
+        let changes = &prepared.candidate.changes;
+        state.baked.retain(|_, b| !changes.contains_key(&b.cell));
+    }
     prepared.candidate.install(&mut state.graph);
     if const { SELECT & crate::TIMERS != 0 } && !timer_updates.is_empty() {
         timers::apply(&mut state.timers, timer_updates);
@@ -1095,7 +1111,7 @@ struct Image<'a, const DATA: bool> {
     journal: Vec<String>,
     context: Context<Value>,
     state: &'a State,
-    siblings: Option<Box<Siblings>>,
+    siblings: Option<Box<Siblings<Value>>>,
     deriving: u32,
     questions: Option<&'a BTreeMap<usize, exact_core_data::Question>>,
     changes: &'a BTreeMap<usize, Value>,
@@ -1130,7 +1146,7 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
     }
 }
 impl<const DATA: bool> Scope for Image<'_, DATA> {
-    fn siblings(&mut self) -> Option<(&mut Siblings, &mut BTreeSet<usize>)> {
+    fn siblings(&mut self) -> Option<(&mut Siblings<Value>, &mut BTreeSet<usize>)> {
         Some((self.siblings.as_deref_mut()?, &mut self.reads))
     }
     fn note_route_reset(&mut self) {
@@ -1383,16 +1399,18 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         if !DATA {
             return Err(Trap::Malformed { pc });
         }
-        let plan = self.state.data.as_ref().ok_or(Trap::Malformed { pc })?;
-        let cell =
-            u32::try_from(plan.cell(i as usize, part)).map_err(|_| Trap::Malformed { pc })?;
+        let data = self.state.data.as_ref().ok_or(Trap::Malformed { pc })?;
+        let i = i as usize;
+        let cell = u32::try_from(data.cell(i, part)).map_err(|_| Trap::Malformed { pc })?;
         let value = self.slot(SlotsId(cell), pc)?;
         if matches!(part, exact_core_eval::ResourcePart::Value) {
-            if let Some(items) = plan.aggregate(
-                i as usize,
-                self.questions.and_then(|q| q.get(&(i as usize))),
-            ) {
+            if let Some(items) = data.aggregate(i, self.questions.and_then(|q| q.get(&i))) {
                 return Ok(items.clone());
+            }
+            if let Value::Unit = value {
+                if let Some(baked) = self.state.baked.get(&i) {
+                    return Ok(baked.read(self.state, i, true).clone());
+                }
             }
         }
         Ok(value)
@@ -1467,7 +1485,7 @@ mod settings_tests;
 mod update_wait_tests;
 
 /// Contract MouseEvent fields in declaration order. A non-pointer press uses zeroes.
-pub fn mouse_record(flags: u8, x: f64, y: f64) -> Value {
+pub fn mouse_record(flags: u8, x: f64, y: f64, detail: f64) -> Value {
     Value::record(vec![
         Value::Bool(flags & 1 != 0),
         Value::Bool(flags & 2 != 0),
@@ -1475,5 +1493,6 @@ pub fn mouse_record(flags: u8, x: f64, y: f64) -> Value {
         Value::Bool(flags & 8 != 0),
         Value::Number(x),
         Value::Number(y),
+        Value::Number(detail),
     ])
 }

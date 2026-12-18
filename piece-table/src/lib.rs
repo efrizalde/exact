@@ -10,6 +10,16 @@ pub use source::{is_counted, source_lines};
 /// Point both the queue and the source census at the same review before a raise.
 pub const SOURCE_REVIEW: &str = "llp/1177.010.000-reviewing-source-growth.principle.md";
 
+/// Whether a repository path equals the prefix or descends from it.
+/// The empty prefix denotes the repository root.
+pub fn under(path: &str, prefix: &str) -> bool {
+    prefix.is_empty()
+        || path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 type Growth = (i64, String);
 type Rows = BTreeMap<String, Row>;
 

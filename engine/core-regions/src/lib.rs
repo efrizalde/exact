@@ -367,6 +367,7 @@ impl Budget {
         path: &str,
         rows: usize,
         hook: &mut Option<&mut (dyn template::Sole + '_)>,
+        guard_unchanged: bool,
     ) -> bool {
         let (parts, reads) = scope.siblings().unwrap();
         let bytes = parts.begin(
@@ -375,6 +376,7 @@ impl Budget {
             reads,
             self.usage(rows, hook),
             exact_plan::strings::MAX_STRING - self.0,
+            guard_unchanged,
             |outer| hook.as_deref_mut().is_none_or(|h| h.retain(path, outer)),
         );
         if let Some(bytes) = bytes {
@@ -389,9 +391,10 @@ impl Budget {
         position: usize,
         rows: usize,
         hook: &Option<&mut (dyn template::Sole + '_)>,
+        first_else: bool,
     ) {
         let (parts, reads) = scope.siblings().unwrap();
-        parts.finish(position, reads, self.usage(rows, hook));
+        parts.finish(position, reads, self.usage(rows, hook), first_else);
     }
 
     fn charge_pc(&mut self, bytes: usize, pc: usize) -> Result<(), Trap> {
@@ -420,7 +423,7 @@ impl Region {
         &self,
         p: &Plan,
         scope: &mut dyn Scope,
-        region: u32,
+        (region, path): (u32, &str),
         budget: &mut Budget,
         hook: &mut template::Hook<'_>,
         mut emit: impl FnMut(
@@ -446,7 +449,7 @@ impl Region {
             };
             return emit(
                 branch,
-                branch.to_string(),
+                template::address(path, &branch.to_string()),
                 &mut Item::branch(scope, Some(region), value),
                 budget,
                 hook,
@@ -459,17 +462,31 @@ impl Region {
         // current engine validate them: a later row's refused key is the turn's refusal.
         let mut repeats = BTreeMap::new();
         let mut identities = Vec::with_capacity(items.len());
+        let split = hook.is_none() && scope.siblings().is_some();
         for (index, value) in items.iter().enumerate() {
             let mut frame = Item::row(scope, Some(region), value, index);
             let (identity, bytes) = self.identity(key, p, &mut frame, &mut repeats, budget)?;
             if let Some(keep) = hook.as_deref_mut() {
                 keep.charge_outer(p, bytes)?;
             }
-            identities.push(identity);
+            identities.push(if split {
+                template::address(path, &identity)
+            } else {
+                identity
+            });
+        }
+        if split {
+            let (parts, _) = scope.siblings().unwrap();
+            parts.occurrences(&identities, &items, exact_core_eval::equivalent);
         }
         for ((index, value), identity) in items.iter().enumerate().zip(identities) {
             let mut frame = Item::row(scope, Some(region), value, index);
-            emit(0, identity, &mut frame, budget, hook)?;
+            let prefix = if split {
+                identity
+            } else {
+                template::address(path, &identity)
+            };
+            emit(0, prefix, &mut frame, budget, hook)?;
         }
         Ok(())
     }
@@ -520,7 +537,7 @@ impl Region {
         if let Some(old_len) = kept.unique_len(false) {
             if old_len > 0
                 && items.len() != old_len
-                && template::delivered::own_item_only(p.code(p.regions[region as usize].key))
+                && template::delivered::own_item_only(&p.code_at(p.regions[region as usize].key))
             {
                 if let Some(fast) =
                     self.try_end_runs(&items, key, p, scope, region, kept, old_len)?
@@ -925,21 +942,25 @@ impl Scope for Own<'_> {
     }
 }
 
-/// A key's typed text: its kind and its value.
-fn typed(pc: usize, raw: Value) -> Result<String, Trap> {
-    Ok(match raw {
+/// The same typed identity indexes a row at render time and locates it on reveal.
+pub fn key_identity(raw: &Value) -> Option<String> {
+    Some(match raw {
         Value::Number(n) if n.is_finite() => {
-            format!("n:{}", exact_num::Shortest(if n == 0. { 0. } else { n }))
+            format!("n:{}", exact_num::Shortest(if *n == 0. { 0. } else { *n }))
         }
         Value::Bool(b) => format!("b:{b}"),
         v if v.is_str() => format!("s:{}", v.text()),
-        Value::Number(_) => return Err(Trap::NonFiniteKey { pc }),
-        _ => {
-            return Err(Trap::TypeMismatch {
-                pc,
-                op: Opcode::Return,
-            })
-        }
+        _ => return None,
+    })
+}
+
+fn typed(pc: usize, raw: Value) -> Result<String, Trap> {
+    key_identity(&raw).ok_or_else(|| match raw {
+        Value::Number(_) => Trap::NonFiniteKey { pc },
+        _ => Trap::TypeMismatch {
+            pc,
+            op: Opcode::Return,
+        },
     })
 }
 

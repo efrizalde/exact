@@ -175,6 +175,8 @@ fn a_timeline_drives_paint_rows_only() {
 
 #[test]
 fn a_row_outside_its_grammar_is_refused_by_name() {
+    // Equal ends select a step at that offset.
+    contract::compile("component App\n  view\n    box animation-range=\"0% 0%\"\n").unwrap();
     for (attr, says) in [
         ("-exact-drag-timeline=\"dismiss\"", "-exact-drag-timeline"),
         (
@@ -183,7 +185,7 @@ fn a_row_outside_its_grammar_is_refused_by_name() {
         ),
         ("animation-timeline=\"scroll(far)\"", "animation-timeline"),
         ("animation-timeline=\"--a, --b\"", "animation-timeline"),
-        ("animation-range=\"0% 0%\"", "animation-range"),
+        ("animation-range=\"0% 0% 0%\"", "animation-range"),
         ("animation-range=\"exit 1em\"", "animation-range"),
         ("scroll-timeline-name=\"cols\"", "scroll-timeline-name"),
         ("scroll-timeline-axis=\"z\"", "scroll-timeline-axis"),

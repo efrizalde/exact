@@ -9,6 +9,28 @@ fn expected(test: &TestDecl) -> Result<(&str, &str, Option<Body>), String> {
 }
 
 #[test]
+fn enter_replays_the_named_field_only_as_a_complete_key() {
+    use exact_session::api::Input;
+    let input = Input::Enter { target: "search title".into() };
+    let steps = crate::replay::test_steps(&[input.to_string()]).unwrap();
+    for suffix in ["", " down", " up", " for 20"] {
+        let source = format!(
+            "test \"submit\":\n  before data\n  {}{suffix}\n  expect no requests\n",
+            steps[0]
+        );
+        let tests = contract::tests(&source).unwrap();
+        let Step::Key { target, key, phase, duration, .. } = &tests[0].steps[1] else {
+            panic!("expected a replayed key");
+        };
+        assert_eq!(target, "search title");
+        assert_eq!(key, "Enter");
+        assert_eq!(phase.is_none() && duration.is_none(), suffix.is_empty());
+        let required = exact_session::test_driver::host_requirement(&tests[0]);
+        assert_eq!(required.is_none(), suffix.is_empty());
+    }
+}
+
+#[test]
 fn request_assertion_checks_count_method_url_and_json() {
     let body = r#"{"id":1,"title":""}"#;
     let value = parse_expected(Some(body)).unwrap();

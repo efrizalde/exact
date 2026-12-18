@@ -203,3 +203,44 @@ fn check_toggle(name: &str, role: Role) {
         assert_eq!(row(&held, button).0.state, expected);
     }
 }
+
+#[test]
+fn radio_groups_keep_their_own_appearance_and_checked_buttons() {
+    let plan =
+        contract::compile(include_str!("../tool/tests/accessibility/radio.contract")).unwrap();
+    let mut session =
+        Session::boot::<true>(&plan.encode(), 1, 390., 800., 17., Box::new(Measured)).unwrap();
+    let mut scene = Snapshot::default();
+    presented(&mut session, &mut scene);
+    let mode = named(&scene, "Mode");
+    let custom = named(&scene, "Custom");
+    assert_eq!(row(&scene, mode).0.state, 0);
+    assert_eq!(row(&scene, custom).0.state, state::CUSTOMRADIOGROUP);
+    let a = named(&scene, "A");
+    let b = named(&scene, "B");
+    assert_eq!(scene.item(mode).unwrap().children, [a, b]);
+    for id in [mode, a, b] {
+        assert!(scene.row::<exact_scene::Paint>(id).is_none());
+        assert!(scene.row::<exact_scene::ClipRect>(id).is_none());
+    }
+    let button = |name| {
+        let node = scene.item(named(&scene, name)).unwrap().node;
+        assert_eq!(node.kind, exact_scene::Kind::Button as u32, "{name}");
+        node
+    };
+    let reverse_b = button("Reverse B");
+    assert!(button("Reverse A").x > reverse_b.x);
+    assert_ne!(reverse_b.flags & exact_scene::flag::DISABLED, 0);
+    assert_eq!(row(&scene, a).0.state, state::CHECKED);
+    press(&mut session, &mut scene, "B");
+    assert_eq!(row(&scene, a).0.state, 0);
+    assert_eq!(row(&scene, b).0.state, state::CHECKED);
+    assert_eq!(scene.name(b).as_deref(), Some("B"));
+    let label = scene.item(a).unwrap().children[0];
+    assert_eq!(scene.name(label).as_deref(), Some("Again"));
+    assert_eq!(scene.name(a).as_deref(), Some("A"));
+    let enabled = scene.item(named(&scene, "Reverse B")).unwrap().node;
+    assert_eq!(enabled.flags & exact_scene::flag::DISABLED, 0);
+    press(&mut session, &mut scene, "Toggle choices");
+    assert!(scene.item(mode).is_none());
+}
