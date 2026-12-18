@@ -237,9 +237,21 @@ extension ExactMacAppDelegate {
       let owner = panel.superview!
       let spare = list.contentView.bounds.height - list.flippedDoc.frame.height
       precondition(spare > 0 && spare < 34)
-      for depth: CGFloat in [34, 15, 0, 34] {
-        changeBottom(owner, depth: depth, initial: -spare)
+      for depth: CGFloat in [34, 15, 34, 100, 0, 34] {
         let expected = min(offset, max(0, depth - spare))
+        // The final position can hide a trip to the end and back.
+        let clip = list.contentView
+        let furthest = max(distance(), expected)
+        let observer = NotificationCenter.default.addObserver(
+          forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
+        ) { _ in
+          MainActor.assumeIsolated {
+            let y = clip.bounds.minY - clip.scrollRange.minY
+            precondition(y <= furthest + 0.5, "inspector overshot \(furthest) at \(y)")
+          }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        changeBottom(owner, depth: depth, initial: -spare)
         until("expected \(expected) points of inspector travel at inset \(depth)") {
           abs(distance() - expected) < 1
         }

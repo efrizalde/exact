@@ -1,6 +1,6 @@
       const css=defaultCss??entry?.style_css?.[property];
       let binding=entry?.origins.bindings[property];
-      if(selection){
+/*selection{*/      if(selection){
         const winner=selection.winner,candidates=entry.selections?.[property]?.candidates;
         if(!Array.isArray(candidates))throw Error('Missing declaration ranges; rebuild development sites');
         if(winner!==null&&(!Number.isInteger(winner)||winner<0||winner>=candidates.length))throw Error('Invalid winning declaration; rebuild development sites');
@@ -9,7 +9,7 @@
         selection.candidates=candidates;
         if(winner!==null)binding=selection.inputs[0]?.kind==='condition'?{kind:'shared',declaration:candidates[winner],applying:{...entry.site.source,file:entry.file,line:entry.position[0],col:entry.position[1],end_line:entry.position[2],end_col:entry.position[3]}}:{kind:'authored',range:candidates[winner]};
       }
-      let value=css?getComputedStyle(n).getPropertyValue(css):String(fallback);
+/*}else{*//*}selection*/      let value=css?getComputedStyle(n).getPropertyValue(css):String(fallback);
       if(property==='text_color'&&/^rgba?\(/.test(value)){
         const [red,green,blue,alpha=1]=value.match(/[\d.]+/g).map(Number);
         value='#'+[red,green,blue,Math.round(alpha*255)].map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');

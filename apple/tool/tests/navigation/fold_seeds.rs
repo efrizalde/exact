@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 18] {
+) -> [(PathBuf, &'static str, bool); 24] {
     [
         (
             "clipped_title",
@@ -73,13 +73,13 @@ pub fn viewport_seeds(
         ),
         (
             "fitting_inspector",
-            "prior.atBottom ? held : nil",
-            "prior.bottom ? held : nil",
+            "let clamped = prior.atBottom",
+            "let clamped = prior.bottom",
             "a fitting inspector lost the reader",
         ),
         (
             "staged_inspector",
-            "guard let held = saved, resized || prior.top else",
+            "guard let held = saved, resized || !prior.bottom || !held.followsEnd else",
             "guard let held = saved, entry.column != 3 else",
             "the narrower inspector lost its recovered travel",
         ),
@@ -108,8 +108,44 @@ pub fn viewport_seeds(
             "an append during resize restored the previous reader",
         ),
         (
+            "handoff_inspector",
+            "&& route.flatMap({ entryByNode[$0] })?.column == 3",
+            "",
+            "owner change lost the sheet position",
+        ),
+        (
+            "local_inspector",
+            "positions[id] ?? (attached ? .init(scroll) : nil)",
+            "positions[id]",
+            "local clearance 34.0 expected 20.0",
+        ),
+        (
+            "native_inspector",
+            "clamped || atExpected",
+            "clamped || (atExpected && scroll.contentInsetAdjustmentBehavior != .always)",
+            "native clearance 34.0 left",
+        ),
+        (
+            "interior_inspector",
+            "target.bottom = !resized && held.followsEnd",
+            "target.bottom = !resized",
+            "local clearance 34.0 expected 7.0",
+        ),
+        (
+            "end_inspector",
+            "limit > 0.5 || (saved?.followsEnd ?? prior.bottom)",
+            "limit > 0.5",
+            "local clearance 180.0 expected 166.0",
+        ),
+        (
+            "moved_inspector",
+            "prior.atBottom && distance <= reader.expected + 0.5",
+            "prior.atBottom",
+            "the sheet overrode a move to the new end",
+        ),
+        (
             "short_inspector",
-            "resized || prior.top",
+            "resized || !prior.bottom || !held.followsEnd",
             "resized",
             "an inset did not recover travel from a fitting list",
         ),

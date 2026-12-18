@@ -24,12 +24,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         numbers: &NodeNumbers,
         tables: &mut Tables,
     ) {
-        // Portable hosts draw the authored tabs. A native bar replaces them.
-        #[cfg(exact_canvas_images)]
-        let emit_covered = !self.portable_symbols;
-        #[cfg(not(exact_canvas_images))]
-        let emit_covered = true;
-        publish(&self.plan, reader, numbers, tables, emit_covered);
+        publish(&self.plan, reader, numbers, tables, !self.drawn_bars);
     }
 }
 

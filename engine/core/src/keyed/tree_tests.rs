@@ -13,7 +13,7 @@ fn row_storage_reserves_the_declared_fields_together() {
         fields: Vec::new(),
         children: Vec::new(),
     };
-    let (fields, _, _) = scalars(node.clone(), String::as_str);
+    let fields = take_fields(&mut node.clone(), String::as_str);
     assert_eq!(fields.capacity(), 7);
     let mut session = CoreSession::new(1);
     session.set_layout_driver(Some(Box::new(
@@ -54,7 +54,7 @@ fn borrowed_comparison_rejects_each_changed_child_scalar() {
         fields: Vec::new(),
         children: Vec::new(),
     };
-    let (fields, _, _) = scalars(node.clone(), String::as_str);
+    let fields = take_fields(&mut node.clone(), String::as_str);
     assert_eq!(
         matches_row(&KeyedRow::from_test_generic(&fields), &node, String::as_str),
         Some(true)
@@ -89,7 +89,7 @@ fn borrowed_comparison_rejects_each_changed_child_scalar() {
     let mut empty = node;
     empty.row.test_id = None;
     empty.row.text = None;
-    let (fields, _, _) = scalars(empty.clone(), String::as_str);
+    let fields = take_fields(&mut empty.clone(), String::as_str);
     assert_eq!(
         matches_row(
             &KeyedRow::from_test_generic(&fields),

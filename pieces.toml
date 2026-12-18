@@ -3719,6 +3719,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [197, "Retry a refused device collection start after its writer releases the directory (LLP 1231.000 D10)."],
   [185, "Route displayed collection links through Core and retire pending browser launches (LLP 1231.000 D10, D23)."],
   [73, "Size dialog content, bind collection input to the displayed dialog and retire a reopened visit (LLP 1231.000 D3, D23)."],
   [12, "Release installed PNG bytes once fixed image nodes have their checked pixels (LLP 1231.000 D3)."],
@@ -3917,6 +3918,7 @@ grow = [
   [52, "Reuse a bounded reduction of a shared raster for identical allocations at unit scale (LLP 1231.000 D3)."],
   [-2, "Reuse the native handoff for both checked and on-demand images (LLP 1231.000 D3)."],
   [43, "Build GTK dialog widgets on first use and share their open state with window input (LLP 1231.000 D3)."],
+  [15, "Skip theme row measurements for single windows containing only views and scroll views (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

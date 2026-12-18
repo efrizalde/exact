@@ -168,9 +168,6 @@ fn take_fields<V>(node: &mut Node<V>, text: fn(&V) -> &str) -> Vec<Scalar> {
         [Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)],
     )
 }
-fn scalars<V>(mut node: Node<V>, text: fn(&V) -> &str) -> (Vec<Scalar>, Fields<V>, Vec<Node<V>>) {
-    (take_fields(&mut node, text), node.fields, node.children)
-}
 type Fields<V> = Vec<(Field, Option<V>)>;
 /// Whether a field's value as a row's cache holds it is the value rendered again, as the
 /// retained bytes compare: a number that is not one is the same number where its bits are.
@@ -205,7 +202,7 @@ pub fn place<V: Clone>(
 pub fn place_with<V: Clone>(
     turn: &mut Turn<'_>,
     parent: SlotId,
-    edits: Vec<Placed<V>>,
+    mut edits: Vec<Placed<V>>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
     text: fn(&V) -> &str,
@@ -216,31 +213,32 @@ pub fn place_with<V: Clone>(
     turn.table_work()
         .count(|c| c.rows_reconciled += edits.len() as u64);
     let mut keyed = Vec::with_capacity(edits.len());
-    let mut rendered = Vec::new();
     let mut inserted = Vec::new();
-    for edit in edits {
+    // Take only receipt fields. Keep the bindings and children in the
+    // edits until the receipt has placed every row.
+    for edit in &mut edits {
         match edit {
-            Placed::Delete(id) => keyed.push(KeyedEdit::Delete(id)),
+            Placed::Delete(id) => keyed.push(KeyedEdit::Delete(*id)),
             Placed::Move { id, to } => keyed.push(KeyedEdit::Move {
-                id,
-                dest_after_removal: to,
+                id: *id,
+                dest_after_removal: *to,
             }),
             Placed::Insert { at, node } => {
-                let (fields, bindings, children) = scalars(node, text);
-                keyed.push(KeyedEdit::Insert { at, fields });
-                inserted.push(at);
-                rendered.push((None, Some(at), bindings, children));
+                keyed.push(KeyedEdit::Insert {
+                    at: *at,
+                    fields: take_fields(node, text),
+                });
+                inserted.push(*at);
             }
             Placed::Update { id, node } => {
-                let (fields, bindings, children) = scalars(node, text);
+                let fields = take_fields(node, text);
                 let unchanged = turn
                     .collection(parent)
-                    .and_then(|c| c.row(id))
+                    .and_then(|c| c.row(*id))
                     .is_some_and(|r| r.equals_fields(fields.as_slice()));
                 if !unchanged {
-                    keyed.push(KeyedEdit::Update { id, fields });
+                    keyed.push(KeyedEdit::Update { id: *id, fields });
                 }
-                rendered.push((Some(id), None, bindings, children));
             }
         }
     }
@@ -264,11 +262,15 @@ pub fn place_with<V: Clone>(
     let mut fresh = slots.iter();
     let mut pending = Vec::new();
     let mut peer = None;
-    for (id, _, fields, children) in rendered {
-        let id = match id {
-            Some(id) => id,
-            None => *fresh.next().ok_or(CoreFault::InvalidPlan)?,
+    for edit in edits {
+        let (id, node) = match edit {
+            Placed::Delete(_) | Placed::Move { .. } => continue,
+            Placed::Insert { node, .. } => (*fresh.next().ok_or(CoreFault::InvalidPlan)?, node),
+            Placed::Update { id, node } => (id, node),
         };
+        let Node {
+            fields, children, ..
+        } = node;
         publish_from(turn, id, peer, fields, previous, next, same, publish)?;
         peer = Some(id);
         if let Some(owned) = &mut owned {

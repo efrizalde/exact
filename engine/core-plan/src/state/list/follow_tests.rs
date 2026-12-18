@@ -284,3 +284,26 @@ fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_
     assert!(!s.acknowledge_list(id, answer(first.sequence, 80.)));
     assert_eq!(s.list_request(id), None);
 }
+
+#[test]
+fn a_follow_reader_uses_the_selected_body() {
+    let p = plan(&CHAT.replace(CONDITION, "finding"));
+    let mut links = crate::DYNAMIC;
+    links.body.lower = |_| Err("unlinked".into());
+    let gaps = links.admit_appkit(&p).unwrap().missing;
+    assert_eq!(gaps.get("list.follow-end"), Some(&1));
+
+    links.body.lower = |wire| {
+        let mut steps = exact_core_eval::lower(wire)?;
+        if wire.first() == Some(&(exact_plan::Opcode::LoadSlot as u8)) && steps.len() == 2 {
+            steps[0].run = exact_core_eval::op::boolean;
+            steps[0].operand = 1;
+        }
+        Ok(steps)
+    };
+    let mut s =
+        crate::boot_selected(&p, 1, Constraints::new(120 * 64, 100 * 64), "/", 0., links).unwrap();
+    let id = s.target("chat").unwrap();
+    settle(&mut s, id, 60.);
+    assert!(following(&s, id));
+}

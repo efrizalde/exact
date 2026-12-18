@@ -11,7 +11,7 @@ import { site } from '../constants/site.ts';
 import { archivedVersions, CURRENT_DOCS_VERSION, LATEST_LABEL, LATEST_VERSION, slugFromPath, versionOfPath, versionPrefix } from '../constants/versions.ts';
 import { decode, descriptionOf, plain, repeatedDescriptionProblems, sectionDescriptionProblems } from './descriptions.ts';
 import { repoLinkResolves, repoLinkUrl, resolveAnchor, routeName, routeNamer, slugger, splitDocHeadings, type AnchorTarget, type DocSection } from './headings.ts';
-import { markdownHeadings, pageMarkdown } from './markdown-headings.ts';
+import { markdownHeadings, pageMarkdown, stripPublishedBanner } from './markdown-headings.ts';
 import { siteOverview } from './page-lists.ts';
 import { renderBlocksHtml, type Block } from './render-blocks.ts';
 import { promptOf } from './prompts.ts';
@@ -300,7 +300,7 @@ for (const declared of versionInputs) {
   const read = (nav: NavPage): Doc => {
     const sourceRaw = readFileSync(join(REPO, repoPath(input.sourcePrefix + nav.source)), 'utf8');
     // The CLI reference links to explicit diagnostic IDs. Publish those headings with the site's slugs.
-    const raw = mainPath(nav.source) ? sourceRaw.replace(/^<a id="[^"]+"><\/a>\n/gm, '') : sourceRaw;
+    const raw = stripPublishedBanner(mainPath(nav.source) ? sourceRaw.replace(/^<a id="[^"]+"><\/a>\n/gm, '') : sourceRaw);
     const text = rewriteGithubDocsUrls(raw)
       .replaceAll('{{START_PROMPT}}', versionStartPrompt);
     const tokens = marked.lexer(text, { gfm: true });

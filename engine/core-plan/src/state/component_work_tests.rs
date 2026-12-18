@@ -468,3 +468,45 @@ component Meter:
         })
         .unwrap();
 }
+
+#[test]
+fn a_curried_event_argument_uses_the_selected_body() {
+    let plan = contract::compile_at_tier(
+        r#"component App:
+  state chosen = 0
+  action pick(id: number):
+    chosen = id
+  view:
+    column:
+      Choice(id="one", choose=pick(41))
+      Choice(id="two", choose=pick(44))
+      text chosen.toString()
+component Choice(id: string, choose: action()):
+  view:
+    button "Pick" press=choose testId=id
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(
+        plan.component_use_action(exact_plan::ComponentUseActionsId(0))
+            .curried
+            .len,
+        1
+    );
+    let mut links = crate::DYNAMIC;
+    links.property_mask |= crate::COMPONENTS;
+    links.body.lower = |wire| {
+        let mut steps = exact_core_eval::lower(wire)?;
+        if let [load, _] = steps.as_mut_slice() {
+            if load.operand == 41f64.to_bits() {
+                load.operand = 73f64.to_bits();
+            }
+        }
+        Ok(steps)
+    };
+    let mut live = crate::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    live.dispatch(live.target("one").unwrap(), EventKind::Press, None)
+        .unwrap();
+    assert_eq!(live.slot_by_name("chosen"), Some(&Value::Number(73.)));
+}

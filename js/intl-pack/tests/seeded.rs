@@ -520,6 +520,10 @@ fn w10_formatter_cache_zero_rebuilds_at_50_and_500_calls() {
         time_zone: Some("America/Los_Angeles".into()),
         ..Default::default()
     };
+    let tokyo = DateTimeOptions {
+        time_zone: Some("Asia/Tokyo".into()),
+        ..dt_opts.clone()
+    };
     let coll_opts = CollatorOptions {
         sensitivity: CollatorSensitivity::Base,
         numeric: true,
@@ -535,6 +539,8 @@ fn w10_formatter_cache_zero_rebuilds_at_50_and_500_calls() {
             let text = cat.format_datetime("en-US", &dt_opts, ms).unwrap();
             let parts = cat.format_datetime_parts("en-US", &dt_opts, ms).unwrap();
             assert_eq!(parts.into_iter().map(|p| p.value).collect::<String>(), text);
+            let (pattern, zone) = cat.resolve_datetime_options("en-US", &tokyo).unwrap();
+            assert_eq!((pattern.hour_cycle, zone), (Some("h12"), "Asia/Tokyo"));
             let _ = coll.compare("en-US", &coll_opts, "a2", "a10").unwrap();
         }
         let floor = NumberOptions {

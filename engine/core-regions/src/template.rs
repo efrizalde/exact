@@ -803,6 +803,11 @@ fn fill_callers(p: &Plan, scopes: &[ComponentScope]) -> Vec<bool> {
 }
 
 impl Forest {
+    /// A window policy uses the same body selection as its rows.
+    pub fn lower_body(&self, wire: &[u8]) -> Result<Vec<Step>, String> {
+        (self.programs.lower)(wire)
+    }
+
     fn region(&self, index: u32, p: &Plan) -> Result<Region<Steps<'_>>, Trap> {
         let row = &self.regions[index as usize];
         Ok(Region {

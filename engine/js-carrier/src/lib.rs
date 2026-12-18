@@ -6,7 +6,6 @@ use exact_engine_api::{CallFailure, CallFailureKind, Reply};
 use exact_engine_carrier::{Answered, Asked, Heard};
 use exact_js_api::EngineConfig;
 use exact_js_ibex::IbexAppCarrier;
-use exact_js_ibex_compile::{compile_bundle, BundleInput};
 use exact_js_ts_build::{build_with_output, BuildMode, BuildRequest, Tools};
 use exact_plan::Plan;
 use exact_session::{AppCarriers, Hosts, Started};
@@ -324,18 +323,11 @@ impl Compiled {
             &output,
         )
         .map_err(|why| why.to_string())?;
-        let export = bundle
-            .bundle_mjs
-            .export()
-            .ok_or("app.ts has no verified exports. Export the app's sources.")?;
-        let input = BundleInput::admit(&bundle.bundle_mjs, export.range.clone(), &export.bindings)
-            .map_err(|why| why.to_string())?;
-        let bytecode = compile_bundle("app.bundle.mjs", &input, bundle.manifest.export_range)
-            .map_err(|why| why.to_string())?;
-        Ok(Self {
-            plan,
-            bytecode: bytecode.bytes,
-        })
+        if bundle.bundle_mjs.export().is_none() {
+            return Err("app.ts has no verified exports. Export the app's sources.".into());
+        }
+        let bytecode = exact_js_ts_build::compile_to_ibc(&bundle).map_err(|why| why.to_string())?;
+        Ok(Self { plan, bytecode })
     }
 }
 

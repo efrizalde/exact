@@ -215,4 +215,46 @@ export function registerArticleLayoutTests({ visit, withPage }) {
       expect([colorScheme, ratio >= 4.5]).toEqual([colorScheme, true]);
     });
   });
+
+  test('long inline code wraps on mobile without collapsing table columns', async () => {
+    await withPage({ viewport: { width: 390, height: 844 } }, async page => {
+      for (const [path, wrappedNeedle] of [
+        ['/docs/reference/game-input', '{"type":"inputBlocked"'],
+        ['/docs/learn/games-3d', 'Shadows::new().quality(ShadowQuality::High)'],
+      ]) {
+        await visit(page, path);
+        const result = await page.evaluate(needle => {
+          const code = [...document.querySelectorAll('.ex-ic')].find(el => el.textContent.includes(needle));
+          return {
+            overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+            lines: code ? code.getClientRects().length : 0,
+          };
+        }, wrappedNeedle);
+        expect([path, result.overflow, result.lines > 1]).toEqual([path, 0, true]);
+      }
+
+      await visit(page, '/docs/modules');
+      const mobileTable = await page.evaluate(() => {
+        const code = [...document.querySelectorAll('table.ex-table .ex-ic')].find(el => el.textContent === 'ExactModuleContext');
+        return {
+          overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+          lines: code ? code.getClientRects().length : 0,
+          cellWidth: Math.round(code?.closest('td')?.getBoundingClientRect().width ?? 0),
+        };
+      });
+      expect([mobileTable.overflow, mobileTable.lines, mobileTable.cellWidth >= 180]).toEqual([0, 1, true]);
+    });
+
+    await withPage({ viewport: { width: 1440, height: 900 } }, async page => {
+      await visit(page, '/docs/exact2/reference/contract-grammar/events');
+      const desktopTable = await page.evaluate(() => {
+        const code = [...document.querySelectorAll('table.ex-table .ex-ic')].find(el => el.textContent === 'IntersectionObserverEntry');
+        return {
+          lines: code ? code.getClientRects().length : 0,
+          cellWidth: Math.round(code?.closest('td')?.getBoundingClientRect().width ?? 0),
+        };
+      });
+      expect([desktopTable.lines, desktopTable.cellWidth >= 200]).toEqual([1, true]);
+    });
+  });
 }

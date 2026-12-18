@@ -63,7 +63,7 @@ fn seeded_failed_termination_recompile_preserves_other_facts() {
                     assert_eq!(claim(&receipt), claim(&control), "{seed}: {fact}");
                 }
             }
-            Err(error) => failures.push(format!("{seed}: {error}")),
+            Err(error) => failures.push(format!("{seed}: {error:?}")),
         }
     }
     assert!(failures.is_empty(), "verify failed without a receipt: {failures:?}");

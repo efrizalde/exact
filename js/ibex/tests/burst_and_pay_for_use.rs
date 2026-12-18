@@ -298,6 +298,7 @@ impl JsEngine for Retained {
         Ok(CallOutcome {
             value_bytes: value.to_bytes(),
             entropy_draws: 0,
+            clock_reads: 0,
             console_lines: Vec::new(),
             engine_crossings: 1,
         })

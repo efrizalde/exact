@@ -950,3 +950,61 @@ fn record_ungranted(
         }
     }
 }
+
+/// The app's grant record is metadata. Keep its local value available to app
+/// code while removing it from the named source exports.
+pub fn entry_source(
+    path: &std::path::Path,
+    text: &str,
+    mut grants: GrantedCapabilities,
+) -> Result<(String, GrantedCapabilities), &'static str> {
+    use oxc_allocator::Allocator;
+    use oxc_ast::ast::{Declaration, Expression, Statement};
+    use oxc_parser::Parser;
+    use oxc_span::SourceType;
+
+    let arena = Allocator::default();
+    let ty = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    let parsed = Parser::new(&arena, text, ty).parse();
+    for stmt in &parsed.program.body {
+        let Statement::ExportDeclaration(export) = stmt else {
+            continue;
+        };
+        let Declaration::VariableDeclaration(var) = &export.declaration else {
+            continue;
+        };
+        if !var
+            .declarations
+            .iter()
+            .any(|d| d.id.get_identifier_name().is_some_and(|id| id == "grants"))
+        {
+            continue;
+        }
+        let literal = match var.declarations.as_slice() {
+            [d] if var.kind.is_const() => match &d.init {
+                Some(Expression::StringLiteral(s)) => s.value.as_str(),
+                Some(Expression::TemplateLiteral(t)) if t.expressions.is_empty() => t
+                    .quasis
+                    .first()
+                    .and_then(|q| q.value.cooked.as_ref())
+                    .and_then(|s| s.as_str()),
+                _ => None,
+            },
+            _ => None,
+        }
+        .ok_or("declare grants as a standalone export const grants = '…'")?;
+        for line in literal.lines().map(str::trim) {
+            match line {
+                "clock" => grants.clock = true,
+                "timers" => grants.timers = true,
+                "crypto.random" => grants.crypto_random = true,
+                _ => {}
+            }
+        }
+        let start = export.span.start as usize;
+        let mut source = text.to_owned();
+        source.replace_range(start..start + "export".len(), "      ");
+        return Ok((source, grants));
+    }
+    Ok((text.to_owned(), grants))
+}

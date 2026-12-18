@@ -315,6 +315,7 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
         // A declared source's name is a source's, which no `use` scopes.
         sources,
         modules,
+        view_events: _,
         tests,
         properties,
         launch: _,

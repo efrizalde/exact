@@ -221,7 +221,9 @@ fn caltrain_claims(r: &Receipt) {
     assert!(requests.contains("no active failure presentation"), "{requests}");
     assert!(!r.to_string().contains("unread scene"), "{r}");
     assert!(!r.to_string().contains("vm-lowering: unknown"), "{r}");
-    for expected in ["chooseScheme writes only none", "the clock writes only nowMs"] {
+    for expected in
+        ["chooseScheme writes only none", "the clock writes only alertStarted following nowMs"]
+    {
         let p = r
             .properties()
             .iter()

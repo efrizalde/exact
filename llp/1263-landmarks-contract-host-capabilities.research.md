@@ -67,7 +67,7 @@ Remove the earned badge from the first landmark in a copy of the data. Opening t
 
 Running the 31 original tests individually on the migrated app gives eighteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
 
-The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. All thirteen remaining tests name hosts. Five parse and require a host to run. Eight stop earlier at a transfer action or a state read during a drag. The complete file stops at the first `dragenter` action.
+The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. The complete file parses, including the eight transfer scenarios. A single hostless run passes eighteen cases and reports the required hosts for the other thirteen. R79 covers three of those thirteen on iOS.
 
 ### R8. A visible label can outlive a wrong edit
 
@@ -527,6 +527,14 @@ On both 844 by 390 and 667 by 375 displays the bar ends at y = 78 and the first 
 On the map the button ends 16 points above the local safe bottom. Its distance from the window bottom measured 50 points in portrait and 36 in landscape on a phone with a home indicator. On a phone without one it measured 16 in both orientations. A 36 point minimum rejects the second phone and lets a misplaced button pass on the first.
 
 Read the mounted map’s safe layout guide independently (LLP 1245.000 S3). With the window fixed, adding 31 points at the controller bottom moved the expected button bottom from y = 794 to 763 on a 390 by 844 phone. Substituting the window inset left it at 794. Check the right edge and restoration too.
+
+### R79. Replay the compact cases on a phone
+
+On a 390 by 844 point iOS 26.5 simulator, replay the parsed steps from the original file against the migrated app. Launch without a location for the compact case. Both `route-landmarks` and `featured` were present. Open `/collection/1002` and tap `edit-collection` by identifier. All ten layout checks passed, including both 20 point gaps in R16.
+
+Open `/map`. All four route edges matched the app. The badge button ended 50 points above the bottom, satisfying the original 36 point minimum. The local check in R78 passed on the same phone. The map container’s UIKit safe layout guide ran from y = 101 to 810 while the window’s ran from 47 to 810. The button ended at x = 361 and y = 794, leaving 29 points at the right and 16 at the bottom.
+
+Use accessibility frames for the route groups, which have no separate view. A second build with the same plan and bytecode checked the groups’ sizes against the scene and the controls’ frames against the mounted views. In copies of the test files, requesting a missing featured item, a 60 point screen clearance, a 26 point safe margin or a 30 point gap before the first tile failed the corresponding check. These replays cover settled geometry on one phone size. The hostless runner still reports all three cases as requiring a host.
 
 ## Confidence and exit criteria
 

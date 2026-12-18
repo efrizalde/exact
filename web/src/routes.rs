@@ -8,7 +8,7 @@ use crate::{
     projection::{nodes, props, Page},
 };
 use serde_json::json;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 #[path = "route_codec.rs"]
 pub(crate) mod codec;
 pub(crate) use codec::emit_guards;
@@ -598,61 +598,16 @@ pub(crate) fn prelude(plan: &Plan, covered_in_head: bool, split: bool) -> String
     ) + &url_prelude(plan)
 }
 
-#[derive(Clone, Copy)]
-struct ParameterName<'a> {
-    text: &'a str,
-    #[cfg(test)]
-    comparisons: &'a std::cell::Cell<usize>,
-}
-
-impl std::hash::Hash for ParameterName<'_> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.text.hash(state);
-    }
-}
-
-impl PartialEq for ParameterName<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        #[cfg(test)]
-        self.comparisons.set(self.comparisons.get() + 1);
-        self.text == other.text
-    }
-}
-
-impl Eq for ParameterName<'_> {}
-
-pub(crate) fn path_parameter_names<'a>(
-    plan: &'a Plan<'_>,
-    mut first: impl FnMut(&'a str) -> bool,
-) -> Vec<&'a str> {
-    let mut names = vec![];
-    for r in &plan.routes {
-        for name in plan
-            .str(r.pattern)
-            .split('/')
-            .filter_map(|p| p.strip_prefix(':'))
-        {
-            if first(name) {
-                names.push(name);
-            }
-        }
-    }
-    names
-}
-
 #[cfg(test)]
 #[path = "../tests/support/route_walk.rs"]
 mod route_walk;
 
 pub(crate) fn url_prelude(plan: &Plan) -> String {
-    #[cfg(test)]
-    let comparisons = std::cell::Cell::new(0);
     emit_url_prelude(plan, || {
-        parameter_prelude(
-            plan,
-            #[cfg(test)]
-            &comparisons,
-        )
+        plan.facts
+            .url_prelude
+            .get_or_init(|| codec::emit_for_plan(plan))
+            .clone()
     })
 }
 
@@ -661,77 +616,6 @@ fn emit_url_prelude(_plan: &Plan, write: impl FnOnce() -> String) -> String {
     #[cfg(test)]
     _plan.facts.publication_work.record_url_write(&source);
     source
-}
-
-fn parameter_prelude(plan: &Plan, #[cfg(test)] comparisons: &std::cell::Cell<usize>) -> String {
-    #[cfg(not(test))]
-    let mut seen = HashSet::new();
-    #[cfg(test)]
-    let mut seen =
-        HashSet::with_hasher(std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default());
-    url_prelude_with(plan, |text| {
-        seen.insert(ParameterName {
-            text,
-            #[cfg(test)]
-            comparisons,
-        })
-    })
-}
-
-fn url_prelude_with<'a>(plan: &'a Plan<'_>, first: impl FnMut(&'a str) -> bool) -> String {
-    let names = path_parameter_names(plan, first);
-    let rows = plan.routes.iter().map(|r| url_row(plan, &r)).collect();
-    emit_url_rows(plan, rows, &names, plan.routes.iter().any(|r| r.notfound))
-}
-
-pub(crate) fn url_row(plan: &Plan, r: &exact_plan::RoutesRow) -> serde_json::Value {
-    let pattern = plan.str(r.pattern);
-    let parts: Vec<_> = if r.notfound || pattern == "/" {
-        vec![]
-    } else {
-        pattern.trim_start_matches('/').split('/').collect()
-    };
-    // Literal parts retain their canonical spelling when it differs from the pattern.
-    let spell: Vec<_> = parts
-        .iter()
-        .map(|p| {
-            if p.starts_with(':') {
-                (*p).into()
-            } else {
-                exact_location::url::canonical(&format!("/{p}"))[1..].into()
-            }
-        })
-        .collect::<Vec<String>>();
-    let mut row = json!({"name":plan.str(r.name),"parts":parts,"parent":r.parent.map(|p|p.0),"notfound":r.notfound});
-    if spell.iter().zip(&parts).any(|(a, b)| a != b) {
-        row["spell"] = json!(spell);
-    }
-    row
-}
-
-pub(crate) fn emit_url_rows(
-    plan: &Plan,
-    rows: Vec<serde_json::Value>,
-    names: &[&str],
-    _fallback: bool,
-) -> String {
-    if rows.len() == plan.routes.len() {
-        return plan
-            .facts
-            .url_prelude
-            .get_or_init(|| codec::emit_for_plan(plan))
-            .clone();
-    }
-    let mut spec = codec::CodecSpec::from_plan(plan);
-    let keep: BTreeSet<&str> = rows
-        .iter()
-        .filter_map(|r| r.get("name").and_then(|v| v.as_str()))
-        .collect();
-    spec.routes.retain(|r| keep.contains(r.name.as_str()));
-    let _ = names;
-    spec.redirects.clear();
-    spec.guards.clear();
-    codec::emit_codec(&spec)
 }
 
 const ROUTE_ENCODER: &str = include_str!("route-url-encode.js");

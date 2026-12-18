@@ -1472,6 +1472,7 @@ impl Loader<'_, '_> {
             // A declared source is the root file's (LLP 1162.001 D1).
             sources: std::mem::take(&mut files[0].sources),
             modules: all!(modules),
+            view_events: all!(view_events),
             components: load::take_components(&mut files[first..]),
             // Each block is spliced into its component (LLP 1091.002 D4).
             members: None,

@@ -69,6 +69,10 @@ pub(in crate::desktop) enum Action {
     Appearance(appearance::System),
     Image(String, u64, Option<api::Raster>),
     Wake,
+    #[cfg(feature = "origin")]
+    Retry(u64),
+    #[cfg(feature = "origin")]
+    WriterReleased,
     Size(i32, i32),
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     CanvasSize(canvas::WindowSample),
