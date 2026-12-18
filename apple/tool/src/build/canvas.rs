@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg_attr(test, derive(Default))]
 pub(super) struct CanvasProduct {
     pub archive: PathBuf,
     pub rust_flags: String,
