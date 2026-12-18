@@ -606,7 +606,7 @@ pub(crate) fn slider(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) 
 
 /// Whether this UIKit product links `Switch.swift`.
 pub(crate) fn switch_control(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
-    !canvas && (all_controls || native(plan, "Switch"))
+    !canvas && (all_controls || exact_core_plan::needs_switch(plan))
 }
 
 /// Select the system document picker only for file controls or a reloadable host.

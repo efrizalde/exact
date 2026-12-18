@@ -314,5 +314,8 @@ fn only_generated_grouped_deletes_claim_the_next_swipe() {
             sources.iter().any(|p| p.ends_with("DeleteDismissal.swift")),
             expected
         );
+        let mut links = String::new();
+        hooks.emit_scroll_base(&mut links, "UIScrollView");
+        assert_eq!(links.contains("SceneScrollBase = DeleteScroll"), expected);
     }
 }

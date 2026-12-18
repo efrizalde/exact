@@ -10,6 +10,8 @@ final class Observe: XCTestCase {
     let link = elements["guide"].firstMatch
     let button = elements["inline"].firstMatch
     guard button.waitForExistence(timeout: 10) else { return XCTFail(app.debugDescription) }
+    XCTAssertEqual(app.images.matching(NSPredicate(format: "label == 'Chart'")).count, 1)
+    XCTAssertFalse(app.staticTexts["Example"].exists)
     func expectCount(_ count: Int) {
       let predicate = NSPredicate(format: "label == %@", "Count: \(count)")
       XCTAssertTrue(app.staticTexts.matching(predicate).firstMatch.waitForExistence(timeout: 5))

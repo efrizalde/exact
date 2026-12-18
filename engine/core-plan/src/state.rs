@@ -66,6 +66,7 @@ struct MountedRegion {
     kept_links: Option<crate::KeptLinks>,
     #[cfg(not(exact_core_product))]
     hostless_lists: bool,
+    uikit: bool,
     live: Instances<Value>,
     position: RegionPosition,
     row_names: core::cell::OnceCell<bool>,

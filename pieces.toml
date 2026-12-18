@@ -642,6 +642,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [9, "Refresh mounted pane measurements when the keyboard or viewport fit changes at fixed bounds (LLP 1245.000 S3)."],
   [15, "Keep the first card when a fitting gallery gains side bands and honor horizontal requests at a clamp (LLP 1245.000 S3)."],
   [6, "Honor a changed scrollTop when a UIKit inspector fits without moving its offset (LLP 1245.000 S3)."],
   [42, "Share deferred pops with the visible detail column and apply the bar change on its own navigation controller (LLP 1172.007 E6)."],
@@ -3094,6 +3095,7 @@ seeded = "cargo test -p exact-layout-block -p exact-layout-grid --tests -- --exa
 interface = "layout/api/src/lib.rs"
 ceiling = 59000
 grow = [
+  [28, "Translate independent rows once when fixed scroll padding moves between sides without changing the content width (LLP 1186.001 W8D)."],
   [77, "Translate independent scroll rows and recompute the range after vertical padding changes (LLP 1186.001 W8D)."],
   [375, "Add no_std + alloc support and single-pass natural block-row layout (LLP 1190 C8/C9)."],
   [84, "Resume deterministic shaping after a failed reply and keep atomic fragments in a tree."],
@@ -4046,6 +4048,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [3, "Translate the AppKit document on both axes for uniform safe area changes (LLP 1253.000 D1)."],
   [2, "Honor a changed scrollTop when the AppKit inspector has no vertical travel (LLP 1252 D3)."],
   [38, "Preserve the inspector reader when AppKit moves clearance between edges before placing the pane (LLP 1252 D3)."],
   [9, "Keep the AppKit scrollbar drag on the held axis across safe-area and listener changes (LLP 1252 D3)."],

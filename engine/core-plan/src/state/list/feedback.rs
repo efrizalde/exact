@@ -572,13 +572,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             return None;
         }
         let mut rows = list.mounted_row_indices();
-        let first = rows.next()?;
-        let mut last = first;
-        for i in rows {
-            if i != last.checked_add(1)? {
-                return None;
-            }
-            last = i;
+        let mut first = rows.next()?;
+        let mut last = rows.next_back().unwrap_or(first);
+        if !rows.eq(first + 1..last) {
+            return None;
         }
         let index = list.index.borrow();
         if index.leading() != f64::from(port.padding[0])
@@ -601,8 +598,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else if !index.range_measured(first..(last + 1)) {
             return None;
         }
-        let top_first = index.prefix(first)?;
-        let bottom_last = index.prefix(last + 1)?;
+        // Keep the normal refill threshold. Counting a retained row as
+        // extra lead can delay the refill and enlarge the next batch.
+        if list.retain_rows && !cfg!(exact_host_appkit) {
+            let [above, below] = list.lead_mult.map(|n| n * height);
+            let start = list.offset.max(0.);
+            let band = index.band((start - above).max(0.), start + height + below);
+            first = first.max(band.start);
+            last = last.min(band.end.checked_sub(1)?);
+        }
         // Keep the opening reserve available for a large first movement.
         // Counting it as quiet space delays the refill during acceleration.
         let mut guard = height * margin;
@@ -615,12 +619,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut lo = if first == 0 {
             f64::NEG_INFINITY
         } else {
-            top_first + guard
+            index.prefix(first)? + guard
         };
         let mut hi = if last + 1 >= index.len() {
             f64::INFINITY
         } else {
-            bottom_last - height - guard
+            index.prefix(last + 1)? - height - guard
         };
         if list.options.follow_end {
             let bottom_edge = index.max_offset(height) - 2.0;
@@ -703,8 +707,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let step = offset - (old.offset + before.0);
         let is_teleport = old.port.is_some() && step.abs() > height * 3.0;
         let same_landing = old.jump_buffer.is_some() && step == 0.;
-        let shift_at_edges =
-            cfg!(exact_host_appkit) && !handles_start && !handles_end && !next.options.follow_end;
+        let free_edges = !handles_start && !handles_end && !next.options.follow_end;
+        let shift_at_edges = cfg!(exact_host_appkit) && free_edges;
         // A run of nearest reveals can cross the fling threshold while
         // advancing one row at a time inside the quiet interval.
         let reveal = next.placement.take_mac_reveal() && step.abs() < height
@@ -744,9 +748,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 Some((h, w, font))
                     if step == 0.
                         && next.jump_buffer.is_none()
-                        && !handles_start
-                        && !handles_end
-                        && !old.options.follow_end
+                        && free_edges
                         && height > 0.
                         && h != height
                         && w == width
@@ -768,6 +770,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else {
             [1.0, 1.0]
         };
+        let state = self.state.as_ref().unwrap();
+        let region = state.region.as_ref().unwrap();
         let mut measure = || -> Result<(), IndexError> {
             let mut index = geometry.borrow_mut();
             if old.port.is_none() {
@@ -825,8 +829,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 next.observed_offset = (next.offset + leading).max(0.);
             }
             next.port = Some((height, width, body));
-            next.retain_at_bottom =
-                step.abs() < 1. && old.port == next.port && old.retain_at_bottom;
+            next.retain_rows = old.port == next.port
+                && if region.uikit {
+                    free_edges
+                        && report
+                        && (next.jump_buffer.is_some()
+                            || next.offset < height
+                            || next.offset + 2. * height > index.total_height())
+                } else {
+                    step.abs() < 1. && old.retain_rows && next.jump_buffer.is_none()
+                };
             if shift_at_edges && height > 0. {
                 // A first clip movement can exceed a viewport before the worker
                 // replies. Borrow an eighth of the clipped buffer at an opening
@@ -856,8 +868,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if measure().is_err() {
             return Err(fault(CoreFault::InvalidPlan));
         }
-        let state = self.state.as_ref().unwrap();
-        let region = state.region.as_ref().unwrap();
         let publish_row = crate::field::repeated::<SELECT>(
             &self.plan,
             state.columns::<SELECT>(),
@@ -1012,27 +1022,54 @@ fn feedback_fault(failure: rows::Failure, diagnostic: &mut Option<Trap>) -> Core
 impl List {
     pub(super) fn row_window(&self, index: &SizeIndex, height: f64) -> Result<Window, IndexError> {
         let window = |lead| index.window_led(self.offset, height, lead, [None, None]);
-        let Some(jump) = self.jump_buffer else {
-            let lead = self.lead_mult.map(|multiple| height * multiple);
-            if self.retain_at_bottom {
-                // Spend only the part of the viewport and lead occupied by
-                // padding. Count whole positive rows to avoid rounding into
-                // an extra row or filling a gap after measurement.
+        // A keyed replacement can move the anchor before the next clip report.
+        let head = self.offset.max(0.);
+        let tail = (index.total_height() - self.offset - height).max(0.);
+        let shifted = |[above, below]: [f64; 2]| {
+            let shift = (above - head).max(0.) - (below - tail).max(0.);
+            [above - shift, below + shift]
+        };
+        let compact = [height * 0.25, height * 0.35];
+        let lead = if self.jump_buffer.is_some() {
+            compact
+        } else {
+            self.lead_mult.map(|multiple| height * multiple)
+        };
+        if self.retain_rows {
+            let held = if cfg!(exact_host_appkit) {
+                // AppKit trades only the clipped bottom padding.
                 let clipped =
                     (self.offset + height + lead[1] - index.total_height()).min(index.trailing());
-                if clipped > 0. {
-                    let held = window([lead[0] + clipped, lead[1]])?;
-                    if held
-                        .segments
-                        .iter()
-                        .cloned()
-                        .flatten()
-                        .eq(self.mounted_row_indices())
-                    {
-                        return Ok(held);
-                    }
+                [lead[0] + clipped, lead[1]]
+            } else {
+                // A tall row can keep several viewports of small steps quiet.
+                // Keep the mounted overlap with the next ordinary refill.
+                let mut rows = self.mounted_row_indices();
+                let Some(first) = rows.next() else {
+                    return window(lead);
+                };
+                let last = rows.next_back().unwrap_or(first);
+                let above = self.offset - index.prefix(first).unwrap();
+                let below = index.prefix(last + 1).unwrap() - self.offset - height;
+                if above < 0. || below < 0. {
+                    return window(lead);
+                }
+                let [up, down] = shifted([height; 2]);
+                [above.min(up).max(lead[0]), below.min(down).max(lead[1])]
+            };
+            if held[0] > lead[0] || held[1] > lead[1] {
+                // Check whole positive rows so rounding or a measured gap
+                // cannot turn retention into an extra mount.
+                let candidate = window(held)?;
+                let mounted = self
+                    .mounted_row_indices()
+                    .filter(|i| cfg!(exact_host_appkit) || candidate.overscan.contains(i));
+                if candidate.segments.iter().cloned().flatten().eq(mounted) {
+                    return Ok(candidate);
                 }
             }
+        }
+        let Some(jump) = self.jump_buffer else {
             if let Some((side, reach)) = self.opening_extension(index, height) {
                 let count = |w: &Window| w.segments.iter().map(|r| r.len()).sum::<usize>();
                 let limit = count(&window(lead)?) + APPKIT_OPENING_ROWS;
@@ -1048,17 +1085,9 @@ impl List {
             }
             return window(lead);
         };
-        let compact = [height * 0.25, height * 0.35];
         if matches!(jump, JumpBuffer::Fixed) {
             return window(compact);
         }
-        // A keyed replacement can move the anchor before the next clip report.
-        let head = self.offset.max(0.);
-        let tail = (index.total_height() - self.offset - height).max(0.);
-        let shifted = |[above, below]: [f64; 2]| {
-            let shift = (above - head).max(0.) - (below - tail).max(0.);
-            [above - shift, below + shift]
-        };
         // Try a jump threshold on each side when both extensions can fit a row.
         let side = height * JUMP_THRESHOLD;
         if side - compact[1] >= self.options.estimate {
@@ -1276,7 +1305,7 @@ impl List {
                 }
             }
             lead[ahead] = lead[ahead].min(4.2 - lead[back]);
-            self.retain_at_bottom =
+            self.retain_rows =
                 index.trailing() > 0. && lead[1] <= 1. && start + h * (1. + lead[1]) > total;
             return;
         }

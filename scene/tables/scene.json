@@ -131,10 +131,18 @@
       "aliases": [
         "img"
       ],
-      "uikit": "image",
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "image"
+        ],
+        "implicit": true,
+        "source": "https://developer.apple.com/documentation/uikit/uiaccessibilitytraits/image"
+      },
+      "appkit": "implicit",
       "name_from": "author",
-      "control": false,
-      "feature": "images"
+      "control": false
     },
     {
       "name": "alert",
@@ -5396,8 +5404,8 @@
       ]
     }
   ],
-  "core_version": 220,
-  "typography_version": 222,
+  "core_version": 241,
+  "typography_version": 242,
   "uikit_decoration": {
     "none": [],
     "underline": [
@@ -5411,8 +5419,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 241,
-  "admission_version": 242,
+  "native_version": 245,
+  "admission_version": 246,
   "field_traits": {
     "content": [
       [
@@ -6048,8 +6056,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 243,
-  "admission_vector_version": 244,
+  "native_vector_version": 247,
+  "admission_vector_version": 248,
   "vector_kinds": [
     {
       "name": "Svg",

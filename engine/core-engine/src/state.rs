@@ -275,6 +275,8 @@ pub(super) struct HostConfig {
     pub(super) platform_dark: bool,
     #[cfg(exact_button_metrics)]
     pub(super) buttons: Option<alloc::rc::Rc<exact_core::layout_seam::ButtonMetrics>>,
+    #[cfg(exact_switch_control)]
+    pub(super) switch_size: Option<[i32; 2]>,
     pub(super) native_button_sizing: bool,
     pub(super) border_grid: Option<exact_core::style_ir::BorderGrid>,
 }
@@ -297,6 +299,8 @@ impl HostConfig {
             platform_dark: false,
             #[cfg(exact_button_metrics)]
             buttons: None,
+            #[cfg(exact_switch_control)]
+            switch_size: None,
             native_button_sizing: false,
             border_grid: None,
         }
@@ -318,6 +322,8 @@ impl HostConfig {
             platform_dark: self.platform_dark,
             #[cfg(exact_button_metrics)]
             buttons: self.buttons.clone(),
+            #[cfg(exact_switch_control)]
+            switch_size: self.switch_size,
             native_button_sizing: self.native_button_sizing,
             border_grid: self.border_grid,
         }
@@ -363,6 +369,10 @@ impl HostConfig {
         #[cfg(exact_button_metrics)]
         {
             inputs.buttons = self.buttons.clone();
+        }
+        #[cfg(exact_switch_control)]
+        {
+            inputs.switch_size = self.switch_size;
         }
         inputs.native_button_sizing = self.native_button_sizing;
         inputs.border_grid = self.border_grid;

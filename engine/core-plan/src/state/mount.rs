@@ -885,6 +885,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 kept_links: region_links.kept,
                 #[cfg(not(exact_core_product))]
                 hostless_lists: region_links.hostless_lists,
+                uikit: crate::AdmissionHost::CURRENT.uikit_viewport(links.style_column),
                 live,
                 program,
                 position: RegionPosition { parent, cut },

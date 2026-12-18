@@ -1129,6 +1129,48 @@ fn check_scroll_rows(port_height: LengthValue) {
         }
     }
 
+    // A sidebar can trade space with the opposite edge as the title moves.
+    // Reuse only the rows whose available width is unchanged.
+    let (mut job, root, _) = build(false, 20);
+    let port = job.tree().children(root)[0];
+    let (_, full) = at(&mut job, root, 440, 256);
+    for (left, right, top, reuse, rollback) in [
+        (0., 84., 106., false, false),
+        (84., 0., 106., true, false),
+        (42., 42., 98., true, false),
+        (0., 84., 98., true, false),
+        (42.25, 41.75, 47., true, false),
+        (84., 0., 106., true, true),
+        // The discarded epoch cannot supply the next layout.
+        (42., 42., 98., false, false),
+        (84., 84., 47., false, false),
+        (168., 0., 47., true, false),
+        (0., 168.015625, 47., false, false),
+        (168., 0.015625, 47., true, false),
+    ] {
+        let mut style = job.tree().style(port).clone();
+        style.padding = [lpx(top), lpx(right), lpx(34.), lpx(left)];
+        job.begin_txn();
+        job.txn_set_style(port, style.clone());
+        let (got, cost) = at(&mut job, root, 440, 7);
+        let (mut fresh, other, _) = build(false, 20);
+        fresh.begin_txn();
+        fresh.txn_set_style(port, style);
+        let (expected, _) = at(&mut fresh, other, 440, u32::MAX);
+        assert_same_geometry(job.arena(), got, fresh.arena(), expected);
+        if reuse {
+            assert!(
+                cost * 4 < full,
+                "left {left} right {right} cost {cost}, initial {full}"
+            );
+        }
+        if rollback {
+            while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+        } else {
+            while !job.commit_txn(&mut Budget::new(1)) {}
+        }
+    }
+
     // A simultaneous width or content edit must invalidate the old placements.
     for edit_text in [false, true] {
         let (mut job, root, leaf) = build(false, 20);

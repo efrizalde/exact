@@ -9,6 +9,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
     println!("cargo:rustc-check-cfg=cfg(exact_select_control)");
+    println!("cargo:rustc-check-cfg=cfg(exact_switch_control)");
     println!("cargo:rustc-check-cfg=cfg(exact_host_appkit)");
     println!("cargo:rustc-check-cfg=cfg(exact_typography)");
     println!("cargo:rustc-check-cfg=cfg(exact_tier2_text)");

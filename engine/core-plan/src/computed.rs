@@ -20,6 +20,8 @@ pub enum Declaration {
     Shadows(crate::paint::ShadowList),
     Gradient(Option<crate::paint::Gradient>),
     EmptyAnim(bool),
+    #[cfg(not(exact_core_no_std))]
+    Transition(crate::presentation::CssList),
     KeyframeAnims(crate::paint::AnimList),
     Paint(crate::paint::PaintOp),
     PlaceholderColour([u32; 2]),
@@ -939,6 +941,8 @@ impl Declaration {
             | Declaration::EmptyShadow
             | Declaration::KeyframeAnims(_)
             | Declaration::EmptyAnim(_) => return Err(CoreFault::InvalidPlan),
+            #[cfg(not(exact_core_no_std))]
+            Declaration::Transition(_) => return Err(CoreFault::InvalidPlan),
             Declaration::Invalid(detail) => {
                 journal.push(format!("view {view}: {detail}"));
                 None
