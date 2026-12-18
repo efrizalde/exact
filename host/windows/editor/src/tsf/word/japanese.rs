@@ -1,5 +1,6 @@
 use std::ops::Range;
 use windows::Data::Text::{IWordsSegmenterFactory, WordsSegmenter};
+use windows::Win32::UI::TextServices::TS_E_SYNCHRONOUS;
 use windows_core::{factory, Interface, Result, Type, HSTRING};
 
 // The projected constructor caches the factory across OLE shutdown.
@@ -43,4 +44,43 @@ pub(super) fn spans(segmenter: &WordsSegmenter, text: &[u16]) -> Result<Vec<Rang
         }
     }
     Ok(spans)
+}
+
+// Opening, using and releasing a WinRT object can each dispatch a message.
+pub(super) fn checked<S: PartialEq, R>(
+    state: impl Fn() -> Option<S>,
+    call: impl FnOnce() -> R,
+) -> Result<R> {
+    let before = state().ok_or(TS_E_SYNCHRONOUS)?;
+    let result = call();
+    if state() != Some(before) {
+        return Err(TS_E_SYNCHRONOUS.into());
+    }
+    Ok(result)
+}
+
+pub(super) fn release<T, S: PartialEq>(
+    item: Option<T>,
+    state: impl Fn() -> Option<S>,
+) -> Result<()> {
+    if let Some(item) = item {
+        checked(state, || drop(item))?;
+    }
+    Ok(())
+}
+
+// A failed lookup may have disconnected the object. Only put it back
+// after a successful call, so the next line can retry from scratch.
+pub(super) fn lookup<T, R>(
+    slot: &mut Option<T>,
+    open: impl FnOnce() -> Result<T>,
+    read: impl FnOnce(&T) -> Result<R>,
+) -> Result<R> {
+    let item = match slot.take() {
+        Some(item) => item,
+        None => open()?,
+    };
+    let result = read(&item)?;
+    *slot = Some(item);
+    Ok(result)
 }

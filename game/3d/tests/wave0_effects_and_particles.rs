@@ -195,6 +195,7 @@ fn calm_atmosphere_water_and_view_surface_fx_drive_wants_frame_and_forget_view()
 #[derive(Clone, Copy, Default)]
 struct ParticleCase {
     global_a: Option<Emitter3D>,
+    global_a_x: f32,
     global_b: Option<Emitter3D>,
     view0: Option<Emitter3D>,
     view1: Option<Emitter3D>,
@@ -202,6 +203,7 @@ struct ParticleCase {
 
 static CURRENT_CASE: Mutex<ParticleCase> = Mutex::new(ParticleCase {
     global_a: None,
+    global_a_x: 0.0,
     global_b: None,
     view0: None,
     view1: None,
@@ -233,7 +235,9 @@ impl Game for ParticleGame {
         p.global(|out| {
             let _ = out.resource::<StepCounter>(w);
             if let Some(e) = c.global_a {
-                out.instance("ea").look(at_pose(0.0, 0.0, -3.0)).look(e);
+                out.instance("ea")
+                    .look(at_pose(c.global_a_x, 0.0, -3.0))
+                    .look(e);
             }
             if let Some(e) = c.global_b {
                 out.instance("eb").look(at_pose(0.0, 0.0, -5.0)).look(e);
@@ -271,6 +275,47 @@ fn particle_renderer() -> Renderer {
     r.add(Post::builtins().lit());
     r.light(ViewId(0));
     r
+}
+
+#[test]
+fn particle_report_tracks_the_owner_only_for_attached_bursts() {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for world_space in [false, true] {
+        let burst = Emitter3D::burst(1, 0, 1)
+            .world_space(world_space)
+            .velocity(Vec3::ZERO, 0.0)
+            .accel(Vec3::ZERO);
+        *CURRENT_CASE.lock().unwrap() = ParticleCase {
+            global_a: Some(burst),
+            global_a_x: -0.5,
+            ..Default::default()
+        };
+        let mut sim = Sim::new::<ParticleGame>((), 1, Identity::default()).unwrap();
+        let mut view = View::new(
+            ViewId(0),
+            CoreSize {
+                width: 64.0,
+                height: 64.0,
+            },
+            1.0,
+        )
+        .lit();
+        let mut r = particle_renderer();
+        r.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
+        let start = r.report(&sim, &view, 1.0).seen[0].placed.rect;
+        CURRENT_CASE.lock().unwrap().global_a_x = 0.5;
+        r.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
+        let middle = r.report(&sim, &view, 0.5).seen[0].placed.rect;
+        let end = r.report(&sim, &view, 1.0).seen[0].placed.rect;
+        assert!(start[2] < 32.0);
+        if world_space {
+            assert_eq!(middle, start);
+            assert_eq!(end, start);
+        } else {
+            assert!(middle[0] < 32.0 && 32.0 < middle[2]);
+            assert!(end[0] > 32.0);
+        }
+    }
 }
 
 #[test]
@@ -393,10 +438,9 @@ fn particles_effective_durations_recompute_per_view_and_forget_view() {
     let view0_short = Emitter3D::burst(8, 92, 8).life(1.0, 1.0).tick_hz(10.0); // ends 104
     let view1_long = Emitter3D::burst(8, 92, 7).life(5.0, 5.0).tick_hz(10.0); // ends 144
     *CURRENT_CASE.lock().unwrap() = ParticleCase {
-        global_a: None,
-        global_b: None,
         view0: Some(view0_short),
         view1: Some(view1_long),
+        ..Default::default()
     };
     r.advance(&mut sim, &mut [&mut v0, &mut v1], 15, &Settings::default()); // tick 107 (past v0=104, before v1=144)
     settle_frame(&mut r, &sim, &v0);
@@ -420,10 +464,8 @@ fn particles_effective_durations_recompute_per_view_and_forget_view() {
     // Forgetting v1 cleans up v1 cleanly without affecting v0; re-attaching v1 without an emitter settles!
     r.forget(ViewId(1));
     *CURRENT_CASE.lock().unwrap() = ParticleCase {
-        global_a: None,
-        global_b: None,
         view0: Some(view0_short),
-        view1: None,
+        ..Default::default()
     };
     r.advance(&mut sim, &mut [&mut v0, &mut v1], 1, &Settings::default()); // tick 108
     settle_frame(&mut r, &sim, &v0);

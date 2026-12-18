@@ -20,8 +20,6 @@ import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} fr
 
 const awaiting = {
   ...scrollOwnershipAwaited([
-    // Before a restore's frame, the departure overwrites saved offsets with live ones.
-    [108, 'depart-before-restore'],
     // The reset runs after Tab has scrolled the focused control into view.
     [114, 'keyboard-no-departure'],
     [134, 'post-write-refusal'],
@@ -82,7 +80,7 @@ function event(method,sessionId) {
   });
 }
 beforeAll(async()=>{
-  browser=await cdpBrowser();
+  browser=await cdpBrowser({args:['--disable-back-forward-cache']});
   receive=m=>{
     const net=network.get(m.sessionId);if(net){
       if(m.method==='Page.frameNavigated'&&!m.params.frame.parentId)net.loader=m.params.frame.loaderId;

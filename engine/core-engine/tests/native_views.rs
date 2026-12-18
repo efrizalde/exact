@@ -630,6 +630,51 @@ fn transition_gates_keep_the_current_pose_for_release() {
 }
 
 #[test]
+fn layout_transition_publishes_the_duration_its_state_selects() {
+    let plan = contract::compile(r#"component App:
+  state ms = 0
+  action step:
+    ms = ms >= 400 ? 0 : ms + 100
+  view:
+    column:
+      button "Step" testId="step" press=step
+      view testId="panel" width=(100 + ms) height=80 -exact-layout-transition=(ms > 0 ? (ms <= 100 ? "100ms ease-out" : ms <= 200 ? "200ms ease-out" : "400ms ease-out") : "none")
+"#).unwrap();
+    let host = HostInputs {
+        column: StyleColumn::Ios,
+        platform: Box::new(FixedMeasure),
+        viewport: Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+    };
+    let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    apply_next(&mut engine, &mut scene);
+    let mut find = |name: &str| match engine
+        .sync(Question::Find {
+            test_id: name.into(),
+        })
+        .unwrap()
+    {
+        Answered::Node(Some(id)) => id,
+        _ => panic!("missing {name}"),
+    };
+    let (step, panel) = (find("step"), find("panel"));
+    for duration in [0., 0.1, 0.2, 0.4, 0.4, 0.] {
+        let row = scene.row::<exact_scene::Transform>(panel).unwrap().0;
+        assert_eq!(row.transitions, 16);
+        assert_eq!(row.layout_timing.duration, duration);
+        assert_eq!(row.layout_timing.curve, if duration == 0. { 0 } else { 3 });
+        assert_eq!(engine.post(Event::Press { node: step }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        apply_next(&mut engine, &mut scene);
+    }
+}
+
+#[test]
 fn native_view_callbacks_keep_field_submit_and_refused_revisions_separate() {
     use exact_engine_api::{ShownInput, ShownInputs};
     let manifest =

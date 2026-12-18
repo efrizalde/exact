@@ -277,10 +277,7 @@ pub fn linked_declaration(
     if b.kind != exact_plan::BindingKind::Style {
         return None;
     }
-    let key = binding_name(b);
-    let rule @ Lower::Style(_) =
-        crate::support::lookup(&key).or_else(|| crate::terminal_style(&key))?
-    else {
+    let rule @ Lower::Style(_) = crate::rule_of(b, None)? else {
         return None;
     };
     let v = code::Scan::default().literal(p.code(b.expr)).ok()?;
@@ -320,7 +317,7 @@ fn measures_text(b: &exact_plan::BindingsRow) -> bool {
     use StylePropId as P;
     b.kind == exact_plan::BindingKind::Style
         && matches!(
-            crate::support::lookup(&binding_name(b)).and_then(|rule| rule.style()),
+            crate::support::binding(b.kind, b.id).and_then(|rule| rule.style()),
             Some(
                 P::LETTER_SPACING
                     | P::LINE_CLAMP

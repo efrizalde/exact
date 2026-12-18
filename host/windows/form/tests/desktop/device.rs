@@ -126,6 +126,134 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_markdown_edit_keeps_distant_styles_and_rebuilds_one_line() -> Result<()> {
+    markdown_edit("*Report* on visits to the museum")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_link_keeps_distant_markdown_edits_local() -> Result<()> {
+    markdown_edit("*Report* on visits to the [museum](https://example.org)")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_inline_code_keeps_distant_markdown_edits_local() -> Result<()> {
+    markdown_edit("*Report* on visits to the `museum`")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_fenced_code_keeps_markdown_edits_local() -> Result<()> {
+    markdown_edit("~~~rust")
+}
+
+#[cfg(feature = "markdown")]
+fn markdown_edit(first_row: &str) -> Result<()> {
+    use exact_windows_editor::tsf::{Binding, Motion};
+    use std::fmt::Write;
+
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            780,
+            550,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )?;
+    }
+    desktop::show(hwnd)?;
+    let area = RECT {
+        left: 14,
+        top: 12,
+        right: 718,
+        bottom: 452,
+    };
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let mut source = String::with_capacity(1 << 20);
+    writeln!(source, "{first_row:<58}00000").unwrap();
+    let fenced = first_row.starts_with("~~~");
+    for i in 1..16384 {
+        if fenced && i == 16383 {
+            writeln!(source, "{:<63}", "~~~").unwrap();
+            break;
+        }
+        writeln!(source, "{:<58}{i:05}", "*Report* on visits to the museum").unwrap();
+    }
+    assert_eq!(source.len(), 1 << 20);
+    let point = 8192 * 64 + 2;
+    let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
+    doc.select(point..point).unwrap();
+    let mut view = doc.markdown().unwrap();
+    let store = Store::multiline(hwnd, doc);
+    store.enable_history();
+    let _binding = Binding::focus(&store)?;
+    let line = Line::new()?;
+    let first = line.draw(&store, area, 96, 0)?;
+    assert_eq!(first, 22);
+    let pixels = || -> Result<_> {
+        unsafe { HideCaret(Some(hwnd))? };
+        let image = readback::pixels_across(hwnd, area, area.right - area.left);
+        unsafe { ShowCaret(Some(hwnd))? };
+        image
+    };
+    let before = pixels()?;
+    let mut samples = Vec::new();
+    for i in 0..220 {
+        let start = Instant::now();
+        store.navigate(Motion::Left, true)?;
+        store.insert(if i % 2 == 0 { "X" } else { "R" })?;
+        let rebuilt = line.draw(&store, area, 96, 0)?;
+        unsafe { GdiFlush().ok()? };
+        let elapsed = start.elapsed();
+        assert_eq!(rebuilt, 1);
+        let edit = store.take_edits();
+        assert_eq!(edit.len(), 1);
+        assert_eq!(edit[0].replaced, point - 1..point);
+        if i == 0 {
+            assert!(pixels()? != before);
+        }
+        if i >= 20 {
+            samples.push(elapsed);
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "Markdown edit through flush, n=200 p50={:?} p95={:?} max={:?}",
+        samples[99], samples[189], samples[199]
+    );
+    assert!(before == pixels()?);
+    store.invalidate_layout();
+    assert_eq!(line.draw(&store, area, 96, 0)?, first);
+    assert!(before == pixels()?);
+    let runs = view.line(8192);
+    if fenced {
+        assert_eq!(view.context(8192), 8192..8193);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].range, 0..63);
+        assert_eq!(runs[0].rgba, 0x126553ff);
+    } else {
+        assert!(view.context(8192).len() <= 64);
+        assert_eq!(runs.iter().find(|s| s.italic).unwrap().range, 1..7);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "gpu-fields")]
 #[test]
 #[ignore = "time local editing in an optimized build on a signed-in Windows session"]
@@ -223,7 +351,62 @@ fn seeded_hardware_repaint_matches_a_fresh_field() -> Result<()> {
     Ok(())
 }
 
+fn compare_text_sizes(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
+    let field = Field {
+        session: 4,
+        generation: 1,
+        node: 1,
+    };
+    let text = "One two three four five six seven eight";
+    for wrap in [true, false] {
+        let document = || Document::new(field, 1, text).unwrap();
+        let store = Store::open(hwnd, document(), wrap, None);
+        store.enable_history();
+        store.select_span(0..0)?;
+        store.insert("A")?;
+        sample(hwnd, &store, line, 96)?;
+        for (dpi, scale) in [(96, 2.), (96, 2.25), (192, 1.5), (96, 1.)] {
+            if wrap {
+                store.set_wrap_width((AREA.right - AREA.left) * 96 / dpi as i32)?;
+            }
+            store.set_text_scale(scale)?;
+            assert!(store.selection_bounds().is_err());
+            assert!(store.undo()?);
+            // The reference fits to the physical clip, without an authored
+            // wrap width. Only its font and line metrics should grow.
+            let reference = Store::open(hwnd, document(), wrap, None);
+            let effective = (dpi as f32 * scale) as u32;
+            for range in [0..0, 0..5] {
+                store.select_span(range.clone())?;
+                reference.select_span(range)?;
+                let (caret, bounds, image) = sample(hwnd, &store, line, dpi)?;
+                let (cursor, expected, ink) = sample(hwnd, &reference, full, effective)?;
+                assert_eq!(caret, cursor);
+                assert_eq!(bounds, expected);
+                assert!(image == ink, "field pixels at {dpi} DPI, scale {scale}");
+                let rows = store.span_rects(0..text.len())?;
+                assert_eq!(rows, reference.span_rects(0..text.len())?);
+                if wrap && dpi == 96 {
+                    assert_eq!(rows.len() > 1, scale > 1.);
+                }
+                let point = POINT {
+                    x: rows[0].left + 13,
+                    y: rows[0].top + 8,
+                };
+                assert_eq!(store.span_at(point)?, reference.span_at(point)?);
+                store.set_text_scale(scale)?;
+                assert_eq!(store.selection_bounds()?, bounds);
+            }
+            assert!(store.redo()?);
+            sample(hwnd, &store, line, dpi)?;
+            assert_eq!(store.selection(), 1..1);
+        }
+    }
+    Ok(())
+}
+
 fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
+    compare_text_sizes(hwnd, &line, &full)?;
     compare_selections(hwnd, &line, &full)?;
     let end = [
         "a",
@@ -248,15 +431,22 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     let wrapped = " 👩🏾‍🔬 e\u{301} אב 🦊 12 z ".repeat(32);
     let joined = " 👩🏾‍🔬 e\u{301} 12 z ".repeat(45);
     let changes = &["1", "2", "東", "🦊", ""][..];
-    for (head, edits, after) in [
-        ("Paris ", changes, joined.as_str()),
-        ("Paris ", changes, wrapped.as_str()),
+    for (wrap, head, edits, after) in [
+        (false, "🦊 A 👩🏾‍🔬 ", changes, ""),
+        (false, "A ", changes, " 🦊 e\u{301} אבג"),
+        (false, "✈️ 東京 ⛵ ⛺ 🏔️ Bogotá 🌎 Oslo 🐾 ", changes, ""),
+        (true, "⚽ ✈️ ", changes, " e\u{301} ☀️"),
+        (true, "👩🏾‍🔬 a 🦊 ", changes, " e\u{301} אבג"),
+        (true, "Paris ", changes, joined.as_str()),
+        (true, "Paris ", changes, wrapped.as_str()),
         (
+            true,
             "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n",
             &end[..],
             "",
         ),
         (
+            true,
             "note\n",
             &middle[..],
             "\nWalking across the entire field now",
@@ -269,7 +459,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
         };
         let offset = head.encode_utf16().count();
         let document = Document::new(field, 1, &format!("{head}{after}")).unwrap();
-        let store = Store::multiline(hwnd, document);
+        let store = Store::open(hwnd, document, wrap, None);
         let mut end = offset;
         for dpi in [96, 120, 144, 192, 96] {
             for &tail in edits {
@@ -280,7 +470,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
                 assert_eq!(text, format!("{head}{tail}{after}"));
                 let mut document = Document::new(field, 1, &text).unwrap();
                 document.select(end..end).unwrap();
-                let reference = Store::multiline(hwnd, document);
+                let reference = Store::open(hwnd, document, wrap, None);
                 let (caret, bounds, actual) = sample(hwnd, &store, &line, dpi)?;
                 let (cursor, selection, expected) = sample(hwnd, &reference, &full, dpi)?;
                 assert_eq!(caret, cursor);
@@ -288,7 +478,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
                 assert_eq!(actual.len(), expected.len());
                 if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
                     panic!(
-                        "stale tail at {i} with {tail:?} at {dpi} dpi {:#x} vs {:#x}",
+                        "stale ink at {i} with {tail:?} at {dpi} dpi {:#x} vs {:#x}",
                         actual[i], expected[i]
                     );
                 }
@@ -309,36 +499,44 @@ fn compare_selections(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
     let step = phrase.encode_utf16().count();
     let text = phrase.repeat(15);
     let end = text.encode_utf16().count();
-    let open = || Store::multiline(hwnd, Document::new(field, 1, &text).unwrap());
-    let store = open();
-    for dpi in [96, 120, 144, 192] {
-        let mut previous = None;
-        for range in [
-            end..end,
-            end - 1..end,
-            end - 4..end,
-            end - 3..end,
-            end - step..end,
-            end - 6..end,
-            0..end,
-            0..3,
-            0..2,
-            2..2,
-            0..2,
-            0..7,
-            3..7,
-            end - 3..end,
-        ] {
-            let reference = open();
-            store.select_span(range.clone())?;
-            reference.select_span(range.clone())?;
-            let actual = sample(hwnd, &store, line, dpi)?;
-            let expected = sample(hwnd, &reference, full, dpi)?;
-            assert!(actual == expected, "stale selection {range:?} at {dpi} DPI");
-            if let Some(last) = previous {
-                assert!(actual.2 != last, "unchanged ink at {range:?}");
+    let wrapped = [
+        end..end,
+        end - 1..end,
+        end - 4..end,
+        end - 3..end,
+        end - step..end,
+        end - 6..end,
+        0..end,
+        0..3,
+        0..2,
+        2..2,
+        0..2,
+        0..7,
+        3..7,
+        end - 3..end,
+    ];
+    // Shrink across the bidi boundary, collapse, then reverse at the same anchor.
+    let short = [5..5, 3..5, 0..5, 2..5, 5..5, 5..6, 5..10, 5..7, 5..5, 0..5];
+    for (text, wrap, ranges) in [
+        ("🦊 a אב e\u{301} Z", false, &short[..]),
+        (text.as_str(), true, &wrapped[..]),
+    ] {
+        let open = || Store::open(hwnd, Document::new(field, 1, text).unwrap(), wrap, None);
+        let store = open();
+        for dpi in [96, 120, 144, 192] {
+            let mut previous = None;
+            for range in ranges {
+                let reference = open();
+                store.select_span(range.clone())?;
+                reference.select_span(range.clone())?;
+                let actual = sample(hwnd, &store, line, dpi)?;
+                let expected = sample(hwnd, &reference, full, dpi)?;
+                assert!(actual == expected, "stale selection {range:?} at {dpi} DPI");
+                if let Some(last) = previous {
+                    assert!(actual.2 != last, "unchanged ink at {range:?}");
+                }
+                previous = Some(actual.2);
             }
-            previous = Some(actual.2);
         }
     }
     Ok(())

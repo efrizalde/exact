@@ -1,0 +1,286 @@
+import UIKit
+
+enum ProbeTable { case viewmargins }
+enum SceneTable: UInt32 { case controllermargins }
+struct Revision {
+  var controller_margins: [ExactSceneControllerMargins] = []
+  var removals: [ExactSceneRemoval] = []
+}
+struct ProbeSnapshot {
+  var header = ExactSceneHeader()
+  var generation: UInt32 = 2
+  var minimum: ExactSceneControllerMargins?
+  func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneControllerMargins? {
+    id == minimum?.node ? minimum : nil
+  }
+  var margins: ExactSceneViewMargins?
+  func row(_ id: UInt32, _ table: ProbeTable) -> ExactSceneViewMargins? {
+    id == 93 ? margins : nil
+  }
+  func node(_ id: UInt32) -> ExactSceneNode? {
+    var node = ExactSceneNode()
+    node.generation = generation
+    return node
+  }
+}
+
+extension SessionView {
+  var acknowledgement: UInt64? { nil }
+}
+
+let readsNativeHierarchy = true
+let readsVerticalBarEdge = true
+
+@MainActor private func expectedBarEdge(_ view: UIView) -> UInt16 {
+  let traits = view.traitCollection
+  if hasHingeSDK, traits.responds(to: NSSelectorFromString("verticalBarEdge")),
+    let raw = traits.value(forKey: "verticalBarEdge") as? NSNumber
+  {
+    return raw.uint16Value + 1
+  }
+  return 0
+}
+
+extension FoldHostProbeMain {
+  static func verifyNativeChain(_ host: SessionView, _ content: UIView) {
+    let owner = probe_band(0)
+    let raw = content.safeAreaInsets
+    let rect = content.convert(content.bounds, to: content.window)
+    check(
+      owner.available == 1 && owner.relation == 0 && owner.insets.top == Float(raw.top)
+        && owner.insets.bottom == Float(raw.bottom) && owner.frame.y == Float(rect.minY)
+        && owner.frame.height == Float(rect.height), "raw owner replaced by allocation")
+    check(
+      probe_band(1).relation == 2 && probe_band(1).frame.width == Float(host.bounds.width)
+        && probe_band(2).relation == 4, "missing session or window")
+
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let child = UIViewController()
+    let navigation = UINavigationController(rootViewController: child)
+    window.rootViewController = navigation
+    window.isHidden = false
+    defer { window.isHidden = true }
+    navigation.view.layoutIfNeeded()
+    child.additionalSafeAreaInsets.top = 13
+    child.view.layoutIfNeeded()
+    var sample = probe_owner()
+    var regions = probe_regions()
+    _ = reportController(
+      host, child, host.session!, ExactContentOwnerId(node: 7, generation: 2),
+      &sample, 0, 0, nil, &regions)
+    check(
+      probe_band(0).vertical_bar_edge == expectedBarEdge(child.view)
+        && probe_band(1).vertical_bar_edge == 0, "wrong controller edge")
+    let parent = probe_band(1)
+    check(
+      parent.available == 1 && parent.relation == 0 && parent.kinds == 1
+        && parent.insets.top == Float(navigation.view.safeAreaInsets.top)
+        && probe_band(0).insets.top == Float(child.view.safeAreaInsets.top)
+        && probe_band(0).insets.top != parent.insets.top, "controller parent lost")
+    check(
+      probe_band(2).relation == 2 && probe_band(3).relation == 3 && probe_band(4).relation == 4
+        && probe_band(4).available == 1 && probe_band(4).frame.width == Float(window.bounds.width),
+      "related views did not follow parents")
+  }
+}
+
+extension FoldHostProbeMain {
+  static func verifyDocumentChain() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let root = UIViewController()
+    window.rootViewController = root
+    window.isHidden = false
+    let host = SessionView(frame: CGRect(x: 30, y: 210, width: 240, height: 400))
+    root.view.addSubview(host)
+    defer {
+      FoldHost.detach(from: host)
+      window.isHidden = true
+    }
+    func report() {
+      window.layoutIfNeeded()
+      check(host.prepareOpeningViewport() == nil, "document viewport refused")
+    }
+    report()
+    let first = probe_band(0)
+    check(
+      first.vertical_bar_edge == expectedBarEdge(host)
+        && probe_band(1).vertical_bar_edge == 0, "wrong session edge")
+    let frame = host.convert(host.bounds, to: window)
+    check(
+      first.available == 1 && first.relation == 0 && first.frame.x == Float(frame.minX)
+        && first.frame.y == Float(frame.minY) && first.insets.top == Float(host.safeAreaInsets.top),
+      "session view did not supply document chain")
+    check(
+      probe_band(1).relation == 2 && probe_band(2).relation == 3
+        && probe_band(3).relation == 4 && probe_band(3).available == 1
+        && probe_band(3).frame.width == Float(window.bounds.width)
+        && probe_band(3).frame.height == Float(window.bounds.height)
+        && probe_band(3).insets.bottom == Float(window.safeAreaInsets.bottom)
+        && probe_band(3).insets.top == Float(window.safeAreaInsets.top),
+      "wrong document relations")
+    verifyViewMargins(host)
+    verifyViewGeometry(host)
+    let calls = probe_sample_calls()
+    let top = probe_band(2).insets.top
+    root.additionalSafeAreaInsets.top = 23
+    report()
+    check(
+      probe_sample_calls() == calls + 1 && probe_band(2).insets.top != top
+        && probe_band(2).insets.top == Float(root.view.safeAreaInsets.top)
+        && probe_band(0).insets.top == first.insets.top, "root-only change missed")
+    host.frame.origin.y += 11
+    report()
+    check(
+      probe_sample_calls() == calls + 2 && probe_band(0).frame.y == first.frame.y + 11,
+      "session translation did not move the raw frame")
+    report()
+    check(probe_sample_calls() == calls + 2, "duplicate document report")
+  }
+}
+
+extension FoldHostProbeMain {
+  static func verifyViewGeometry(_ host: SessionView) {
+    let card = UIScrollView(frame: CGRect(x: 8, y: 28, width: 210, height: 80))
+    card.contentSize = CGSize(width: 480, height: 620)
+    card.layoutMargins = UIEdgeInsets(top: 8, left: 30, bottom: 5, right: 5)
+    host.addSubview(card)
+    host.views[93] = card
+    defer { host.views.removeValue(forKey: 93) }
+    for offset in [CGPoint.zero, CGPoint(x: 10, y: 55)] {
+      card.contentOffset = offset
+      card.layoutIfNeeded()
+      check(sampleViewGeometry(host), "missing view geometry")
+      let guide = probe_guide()
+      check(
+        guide.top == 8 && guide.right == 5 && guide.bottom == 5 && guide.left == 30,
+        "readable guide followed the document")
+      if #available(iOS 26.0, *) {
+        let regions = probe_view_regions()
+        check(
+          regions.present && regions.edges.1.1 == 5 && regions.edges.3.1 == 17.5,
+          "view margins and readable region collapsed")
+      }
+    }
+    card.frame.size.height = 6
+    card.layoutIfNeeded()
+    check(sampleViewGeometry(host) && probe_guide().bottom == 0, "empty readable guide lost")
+    card.removeFromSuperview()
+    check(
+      sampleViewGeometry(host) && !probe_view_regions().present && probe_guide().left == 0,
+      "detached view retained its measurements")
+  }
+}
+
+@MainActor private final class MarginProbe: UIView {
+  var writes = 0
+  override var directionalLayoutMargins: NSDirectionalEdgeInsets {
+    didSet { writes += 1 }
+  }
+}
+
+extension FoldHostProbeMain {
+  // The first layout enqueues a report. Its take can enqueue a second one.
+  static func drainOwnerReports() {
+    var finished = false
+    DispatchQueue.main.async {
+      DispatchQueue.main.async { finished = true }
+    }
+    let deadline = Date(timeIntervalSinceNow: 2)
+    while !finished && Date() < deadline {
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    check(finished, "main queue failed to drain owner reports")
+  }
+
+  static func verifyControllerMinimum(_ host: SessionView, _ controller: UIViewController) {
+    var row = ExactSceneControllerMargins()
+    row.node = 93
+    row.minimum = 2
+    func apply() {
+      host.snapshot?.minimum = row
+      syncControllerMargins(host, Revision(controller_margins: [row]), false)
+    }
+    apply()
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "descendant changed controller")
+    row.node = 7
+    apply()
+    check(!controller.viewRespectsSystemMinimumLayoutMargins, "owner ignored minimum opt-out")
+    drainOwnerReports()
+    check(probe_min_left() == 0 && probe_min_right() == 0, "explicit zero minimums")
+    let calls = probe_owner_calls()
+    apply()
+    drainOwnerReports()
+    check(probe_owner_calls() == calls, "identical minimum policy resampled the controller")
+    row.minimum = 1
+    apply()
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "explicit minimum ignored")
+    row.minimum = 2
+    apply()
+    row.minimum = 0
+    apply()
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "unset did not restore minimums")
+    row.minimum = 2
+    apply()
+    host.snapshot?.minimum = nil
+    syncControllerMargins(host, Revision(), true)
+    check(controller.viewRespectsSystemMinimumLayoutMargins, "retagged owner kept opt-out")
+    drainOwnerReports()
+  }
+
+  static func verifyViewMargins(_ host: SessionView) {
+    let parent = UIView(frame: CGRect(x: 8, y: 28, width: 210, height: 80))
+    parent.layoutMargins = UIEdgeInsets(top: 3, left: 37, bottom: 3, right: 21)
+    host.addSubview(parent)
+    defer { parent.removeFromSuperview() }
+    let card = MarginProbe(frame: parent.bounds)
+    let original = card.directionalLayoutMargins
+    let preserve = card.preservesSuperviewLayoutMargins
+    let inset = card.insetsLayoutMarginsFromSafeArea
+    var row = ExactSceneViewMargins()
+    func write() {
+      host.snapshot?.margins = row
+      applyViewMargins(host, card, 93)
+      card.layoutIfNeeded()
+    }
+    write()
+    parent.addSubview(card)
+    row.mode = 2
+    row.right_or_leading = 30
+    row.left_or_trailing = 5
+    row.from_safe_area = 2
+    row.preserve = 2
+    card.semanticContentAttribute = .forceLeftToRight
+    write()
+    check(
+      !card.insetsLayoutMarginsFromSafeArea && card.layoutMargins.left == 30
+        && card.layoutMargins.right == 5, "logical margins lost")
+    let writes = card.writes
+    write()
+    check(writes > 0 && card.writes == writes, "unchanged margins written")
+    card.semanticContentAttribute = .forceRightToLeft
+    check(card.layoutMargins.left == 5 && card.layoutMargins.right == 30, "logical margins frozen")
+    row.mode = 1
+    write()
+    card.semanticContentAttribute = .forceLeftToRight
+    check(
+      card.layoutMargins.left == 5 && card.layoutMargins.right == 30, "physical margins reversed")
+    row.preserve = 1
+    write()
+    check(
+      card.preservesSuperviewLayoutMargins && card.layoutMargins.left == 37
+        && card.layoutMargins.right == 30, "parent clearance added or ignored")
+    func restored() -> Bool {
+      card.directionalLayoutMargins == original && card.preservesSuperviewLayoutMargins == preserve
+        && card.insetsLayoutMarginsFromSafeArea == inset
+    }
+    row = ExactSceneViewMargins()
+    write()
+    check(restored(), "unset did not restore this view's margins")
+    row.mode = 2
+    row.right_or_leading = 21
+    write()
+    resetViewMargins(host, card)
+    check(restored(), "reused view retained margins")
+    host.snapshot?.margins = nil
+  }
+}

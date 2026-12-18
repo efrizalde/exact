@@ -63,7 +63,18 @@ impl Strings {
     ) -> Result<Self, PlanError> {
         let start = whole.len() - r.remaining();
         let mut ends = Vec::with_capacity(r.reserve(n, 4));
-        let mut text = String::new();
+        // Count only complete records. The consuming pass must report an
+        // earlier UTF-8 error before any later malformed length.
+        let mut total = 0;
+        if lent.is_none() {
+            let mut scan = r.clone();
+            for _ in 0..n {
+                let Ok(len) = scan.count() else { break };
+                scan.bytes(len)?;
+                total += len;
+            }
+        }
+        let mut text = String::with_capacity(total);
         for _ in 0..n {
             let word = r.str()?;
             let end = if lent.is_some() {

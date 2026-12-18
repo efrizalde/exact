@@ -53,13 +53,17 @@ fn crossed_edges_still_give_an_edge_contact() {
     };
     let a = turned(V::Z, V::ZERO);
     let b = turned(V::X, V::new(0.01, 1.4, 0.02));
-    let p = sat(&a, &b, &mut s);
-    assert_eq!(p.count, 1);
-    assert!(
-        p.points[0].feature.iter().all(|f| f & 0x40000000 != 0),
-        "expected edge features"
-    );
-    assert!((p.n.y - 1.).abs() < 1e-3);
+    let points = (0..8).map(|i| a.local_point(i)).collect();
+    let faces = FACES.iter().map(|f| f.to_vec()).collect();
+    let hull = Geometry {
+        kind: Kind::Hull(Shared::new(ConvexHull3D::seal(points, faces).unwrap())),
+        ..a.clone()
+    };
+    for first in [&a, &hull] {
+        let p = sat(first, &b, &mut s);
+        assert!(is_edge(&p), "expected edge features");
+        assert!((p.n.y - 1.).abs() < 1e-3);
+    }
 }
 /// Turned box pairs from a fixed sequence, touching, crossed or apart, with unequal
 /// extents.
@@ -209,4 +213,66 @@ fn touches_after_a_step(swept: bool) -> bool {
 fn nearly_separated_bodies_do_not_touch_discrete_or_swept() {
     assert!(!touches_after_a_step(false), "discrete");
     assert!(!touches_after_a_step(true), "swept");
+}
+
+/// The diagonal joining vertices 0 and 5 is above the floor, but the
+/// corner on one side of it is below. Only the corner can support the cube.
+#[test]
+fn a_flat_diagonal_cannot_separate_a_tilted_hull_from_the_floor() {
+    let floor = Geometry {
+        kind: Kind::Box(V::new(4., 0.5, 4.)),
+        ..cube(-V::Y * 0.5, 0., 0.)
+    };
+    let unit = cube(V::ZERO, 0., 0.);
+    let points = (0..8).map(|i| unit.point(i) * 2.).collect();
+    let mut faces: Vec<_> = FACES.iter().map(|f| f.to_vec()).collect();
+    faces[2] = vec![0, 1, 5];
+    faces.push(vec![0, 5, 4]);
+    let q = Quat::from_axis_angle((V::X + V::Z).normalize_or_zero(), 0.0007);
+    let hull = Geometry {
+        kind: Kind::Hull(Shared::new(ConvexHull3D::seal(points, faces).unwrap())),
+        centre: V::Y * 1.0005,
+        axes: [V::X, V::Y, V::Z].map(|v| q.rotate(v)),
+    };
+    for (a, b) in [(&floor, &hull), (&hull, &floor)] {
+        let p = sat(a, b, &mut GeoScratch::default());
+        let gap = p.nearest().unwrap().0;
+        assert!(gap < -0.0004, "gap {gap}");
+    }
+}
+
+#[test]
+fn split_faces_keep_the_four_outer_corners_in_both_orders() {
+    fn split_cube(y: f32, face: usize, offset: usize) -> Geometry {
+        let unit = cube(V::ZERO, 0., 0.);
+        let points = (0..8).map(|i| unit.point(i)).collect();
+        let mut faces: Vec<_> = FACES.iter().map(|f| f.to_vec()).collect();
+        let mut corners = FACES[face];
+        corners.rotate_left(offset);
+        let [a, b, c, d] = corners;
+        faces[face] = vec![a, b, c];
+        faces.push(vec![a, c, d]);
+        Geometry {
+            kind: Kind::Hull(Shared::new(ConvexHull3D::seal(points, faces).unwrap())),
+            ..cube(V::Y * y, 0., 0.)
+        }
+    }
+    let top = split_cube(1., 2, 0);
+    let floor = cube(V::ZERO, 0., 0.);
+    let crossed = split_cube(0., 3, 1);
+    for base in [&floor, &crossed] {
+        for (a, b) in [(base, &top), (&top, base)] {
+            let p = sat(a, b, &mut GeoScratch::default());
+            assert_eq!(p.count, 4);
+            for x in [-0.5, 0.5] {
+                for z in [-0.5, 0.5] {
+                    let corner = V::new(x, 0.5, z);
+                    assert!(
+                        p.points.iter().any(|w| w.a == corner && w.b == corner),
+                        "missing {corner:?}"
+                    );
+                }
+            }
+        }
+    }
 }

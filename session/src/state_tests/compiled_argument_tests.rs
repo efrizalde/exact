@@ -490,7 +490,19 @@ component Badge
         };
         assert_eq!(picked.node.test_id.as_deref(), Some("b"));
         assert!(picked.node.use_id.is_some());
+        assert_eq!(picked.node.keys, Some(vec![]));
         let checkpoint = state.checkpoint();
+        assert_eq!(
+            state.select(Query::Current).unwrap(),
+            Selection::Mounted(picked.clone())
+        );
+        assert_eq!(
+            state
+                .select(Query::Select(Target::Node(picked.node.node.unwrap())))
+                .unwrap(),
+            Selection::Mounted(picked.clone())
+        );
+        assert_eq!(state.checkpoint(), checkpoint);
         assert_ne!(changed, before);
         std::fs::write(&entry, changed).unwrap();
         let checkpoint = if edit {
@@ -527,6 +539,13 @@ component Badge
         }
         assert_eq!(state.checkpoint(), checkpoint);
         assert_eq!(std::fs::read_to_string(caller).unwrap(), panel);
+        if edit {
+            let collision = source.replace("Panel(id=\"b\")", "Panel(id=\"editor\")");
+            std::fs::write(&entry, &collision).unwrap();
+            let refused = crate::edit::check(app.path(), "editor", "opacity", "0.5").unwrap_err();
+            assert!(refused.message().contains("computed component argument"));
+            assert_eq!(std::fs::read_to_string(entry).unwrap(), collision);
+        }
     }
 }
 
@@ -599,17 +618,26 @@ component Badge
     else {
         panic!("the first badge must be selectable");
     };
-    assert_eq!(before.node.use_id, Some(2));
+    let outer_call = |scene: Vec<exact_core_engine::SelectionMount>, id: &str| {
+        let (node, _, outer) = scene
+            .into_iter()
+            .find(|(node, _, _)| node.test_id.as_deref() == Some(id))
+            .unwrap();
+        assert_eq!(outer.len(), usize::from(nested));
+        outer.first().copied().or(node.use_id)
+    };
+    let old_call = outer_call(state.engine.selection_scene(), "first");
+    assert_eq!(old_call, Some(2));
     let checkpoint = state.checkpoint();
     std::fs::write(design, generic.replace("serif", "\"Bundled\"")).unwrap();
     assert!(matches!(
         state.handle(Op::Reopen(checkpoint.clone())).unwrap(),
         Answer::Url(_)
     ));
-    let scene = state.engine.scene();
-    assert!(scene
-        .iter()
-        .any(|node| node.use_id == before.node.use_id && node.test_id.as_deref() == Some("third")));
+    assert_eq!(
+        outer_call(state.engine.selection_scene(), "third"),
+        old_call
+    );
     let current = state.select(Query::Current).unwrap();
     if nested {
         assert!(

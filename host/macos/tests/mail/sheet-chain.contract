@@ -1,0 +1,40 @@
+type Rect = { x: number, y: number, width: number, height: number }
+type Insets = { top: number, right: number, bottom: number, left: number }
+type ChainEntry = { number: number?, relation: string?, kinds: string[], frame: Rect?, insets: Insets? }
+type Chain = { available: bool, generation: number, entries: ChainEntry[]? }
+fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case none => -1 }
+fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
+fn related(c: Chain, kind: string) -> ChainEntry? = entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0)
+fn relationTop(c: Chain, kind: string) -> number = match related(c, kind) { case some(e) => raw(e), case none => -2 }
+fn relationY(c: Chain, kind: string) -> number = match related(c, kind) { case some(e) => match e.frame { case some(f) => f.y, case none => -1 }, case none => -2 }
+fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
+routes nav:
+  home "/":
+    compose "/compose" modal:
+      options "/compose/options" modal
+component App:
+  resource chain = exactNativeChain("nested-probe") as shape Chain
+  state rows = range(80)
+  action compose:
+    nav = push(nav, "/compose")
+  action options:
+    nav = push(nav, "/compose/options")
+  view:
+    main navigationKey=`${top(nav).id}` viewport-fit="cover" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            button press=compose testId="compose":
+              text "Compose"
+            list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40:
+              for i in rows key=`r${i}`:
+                row height=40:
+                  text `Message ${i}`
+        if e.name == "compose":
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            button press=options testId="options":
+              text "Options"
+        if e.name == "options":
+          column navigationKey=`${e.id}` position="absolute" inset=0:
+            column id="nested-probe" width=4 height=8
+            text `${round(firstTop(chain))},${round(relationTop(chain, "presenter"))},${round(relationTop(chain, "session"))},${round(relationTop(chain, "window"))},${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(relationY(chain, "presenter"))},${round(relationY(chain, "session"))}` testId="nested-chain"

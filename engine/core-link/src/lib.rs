@@ -181,7 +181,7 @@ const DYNAMIC_LITERAL_COLOURS: Links = Links {
     property_mask: DYNAMIC.property_mask | exact_core_plan::LITERAL_COLOURS,
     styles: Some(&StyleUnit {
         metric: Some(style::metric_literal_colours),
-        parse: style::parse_literal_colours,
+        parse: style::ios_literal,
         ..DYNAMIC_STYLES
     }),
     ..DYNAMIC
@@ -684,9 +684,7 @@ fn emit_for_with_sites(
         if !p.resource_pages.is_empty() {
             selectors.push_str(".with_pages()");
         }
-        if admission.used.contains_key("resource.exactViewport") {
-            selectors.push_str(".with_viewport()");
-        }
+        development::layout_readers(&mut selectors, &admission);
         if terminal_surface && admission.used.contains_key("resource.exactSurface") {
             selectors.push_str(".with_terminal_surface()");
         }
@@ -815,10 +813,9 @@ fn emit_for_with_sites(
         property_mask |= exact_core_plan::DECODE_COMPONENTS;
     }
     if plan_uses_host_commands(p)
-        || (host == AdmissionHost::UIKit && plan_uses_element_scroll(p))
-        || (host == AdmissionHost::AppKit && admission.used.contains_key("command.scrollIntoView"))
         || (matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit)
-            && (admission.used.contains_key("command.share")
+            && (plan_uses_element_scroll(p)
+                || admission.used.contains_key("command.share")
                 || admission.used.contains_key("command.openURL")))
     {
         property_mask |= exact_core_plan::HOST_COMMANDS;
@@ -1051,6 +1048,7 @@ fn style_entries(
                             format!("rotation({axis:?}, {degrees})")
                         }
                         (F::Transition, V::Fit(i)) => format!("skip_transition({})", i != 0),
+                        (F::Transition, V::Points(n)) => format!("layout_duration({n})"),
                         (F::TransformOrigin, V::Origin(pair, axes)) => {
                             format!("transform_origin({pair:?}, {axes})")
                         }

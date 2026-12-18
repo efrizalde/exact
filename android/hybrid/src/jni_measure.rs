@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn jni_wake_box_clears_pending_exception_and_scoped_env_detaches_transient_threads() {
+    fn jni_callback_clears_pending_exception_and_scoped_env_detaches_transient_threads() {
         // 1. Throwing onAuthFenceWake() must clear the pending JNI exception before returning.
         struct FakeWake {
             throws: bool,
@@ -386,13 +386,15 @@ mod tests {
         assert!(jni_src.contains("pub(super) struct ScopedEnv"));
         assert!(!jni_src.contains("unsafe fn current_env("));
         assert!(win_src.contains("guarded_wake(&mut ops)"));
-        let drop_start = win_src.find("impl Drop for JniWakeBox").expect("Drop impl");
+        let drop_start = win_src
+            .find("impl Drop for JniCallback")
+            .expect("Drop impl");
         let drop_end = drop_start + win_src[drop_start..].find("#[no_mangle]").unwrap();
         let drop_body = &win_src[drop_start..drop_end];
         assert!(
             drop_body.contains("ScopedEnv::attach(self.vm)")
                 && drop_body.contains("delete_global_ref(guard.raw(), self.global_ref)"),
-            "JniWakeBox::drop must transiently attach via ScopedEnv to release global_ref: {drop_body}"
+            "JniCallback::drop must transiently attach via ScopedEnv to release global_ref: {drop_body}"
         );
     }
 }

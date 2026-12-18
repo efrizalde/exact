@@ -7,6 +7,13 @@ component App:
   state item = "Empty"
   state trace = ""
   state preview = "None"
+  state revoke = false
+  action arm:
+    revoke = true
+  action enter:
+    trace = trace + "C"
+    if revoke:
+      members = ["item-41"]
   action mark(phase: string):
     trace = trace + phase
   action aim(e: DragEvent):
@@ -28,10 +35,11 @@ component App:
       link href="/detail" draggable=true dataTransfer=DataTransfer(text="Peak", type="x-exact/card", data="item-41") dragstart=begin dragend=finish width=220 height=70:
         text "Peak"
       view width=280 height=90 dragenter=mark("P") dragleave=mark("p"):
-        view width=280 height=90 background-color="#dfeefe" dropAccept="x-exact/card" dropReject=members drop=take dragenter=mark("C") dragover=aim dragleave=mark("c"):
+        view width=280 height=90 background-color="#dfeefe" dropAccept="x-exact/card" dropReject=members drop=take dragenter=enter dragover=aim dragleave=mark("c"):
           text "Drop here"
           text item
       button "Clear" press=clear
       text `Events ${trail}`
       text `Trace ${trace}`
       text preview
+      button "Revoke on entry" press=arm

@@ -420,6 +420,39 @@ struct TextAreaProbeMain {
         "recycled editor kept scene traits")
     }
 
+    // Native editor content must keep scrolling under a stationary material.
+    let note = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
+    host.addSubview(note)
+    note.font = .systemFont(ofSize: 17)
+    note.textContainerInset = UIEdgeInsets(top: 24, left: 21, bottom: 24, right: 21)
+    note.textContainer.lineFragmentPadding = 0
+    note.text = String(repeating: "Line\n", count: 12)
+    note.layoutIfNeeded()
+    let nativeChildren = note.subviews
+    let material = installMaterial(note)
+    note.layoutIfNeeded()
+    check(nativeChildren.allSatisfy { $0.superview === note }, "material captured editor content")
+    let first = note.caretRect(for: note.beginningOfDocument)
+    let start = note.convert(first, to: host)
+    note.contentOffset.y = 42
+    note.layoutIfNeeded()
+    check(note.convert(first, to: host).minY == start.minY - 42, "the editor must scroll")
+    func coversEditor() -> Bool {
+      material.frame.size == note.bounds.size && material.frame.minX == note.bounds.minX
+        && abs(material.frame.minY - note.bounds.minY) < 0.001
+    }
+    check(coversEditor(), "the material scrolled with the editor")
+    note.frame.size.width = 260
+    host.layoutIfNeeded()
+    note.layoutIfNeeded()
+    check(coversEditor(), "the material missed a resize: \(material.frame) for \(note.bounds)")
+    // A rotation can move a background sideways without changing the text view's origin.
+    material.frame.origin.x = note.textContainerInset.left
+    note.setNeedsLayout()
+    note.layoutIfNeeded()
+    check(coversEditor(), "material kept the text inset after rotation")
+    note.removeFromSuperview()
+
     // 1. Mount both UITextField (id=1) and SceneTextArea/UITextView (id=2) side by side.
     let single = UITextField(frame: CGRect(x: 16, y: 20, width: 300, height: 40))
     single.tag = 1
@@ -641,22 +674,22 @@ struct TextAreaProbeMain {
     check(area.isEditable == false && area.isUserInteractionEnabled == false, "disabled textarea must disable editing and interaction")
 
     // Only the current, writable source editor adds formatting to the system menu.
-    let note = MarkdownTextArea(frame: area.frame)
-    note.tag = 4
-    host.views[4] = note
-    host.addSubview(note)
-    host.installTextArea(note)
+    let sourceEditor = MarkdownTextArea(frame: area.frame)
+    sourceEditor.tag = 4
+    host.views[4] = sourceEditor
+    host.addSubview(sourceEditor)
+    host.installTextArea(sourceEditor)
     s.nodes[4] = ExactSceneNode(
       node: 4, generation: 1,
       flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
         | SceneFlag.fieldComputed | SceneFlag.fieldInput
     )
-    note.text = "🎵 note"
+    sourceEditor.text = "🎵 note"
     let word = NSRange(location: 3, length: 4)
-    note.selectedRange = word
+    sourceEditor.selectedRange = word
     let system = UIAction(title: "Copy") { _ in }
     func menu() -> UIMenu? {
-      host.textView(note, editMenuForTextIn: word, suggestedActions: [system])
+      host.textView(sourceEditor, editMenuForTextIn: word, suggestedActions: [system])
     }
     check(menu() == nil, "plain textarea gained a format menu")
     s.hints[4] = ExactSceneFieldHints(markdown: 1)
@@ -668,33 +701,33 @@ struct TextAreaProbeMain {
     s.inertIds.insert(4)
     check(menu() == nil, "inert source editor permitted a command")
     s.inertIds.remove(4)
-    note.isEditable = false
+    sourceEditor.isEditable = false
     check(menu() == nil, "read-only source editor permitted a command")
-    note.isEditable = true
-    check(note.becomeFirstResponder(), "Markdown editor did not focus")
+    sourceEditor.isEditable = true
+    check(sourceEditor.becomeFirstResponder(), "Markdown editor did not focus")
     for mode: UInt32 in [1, 2, 0] {
-      note.text = "🎵 note"
-      note.selectedRange = NSRange(location: 7, length: 0)
+      sourceEditor.text = "🎵 note"
+      sourceEditor.selectedRange = NSRange(location: 7, length: 0)
       s.hints[4] = ExactSceneFieldHints(markdown: mode)
       let before = g_posted_texts.count
-      note.insertText("\n")
+      sourceEditor.insertText("\n")
       let expected = mode == 2 ? "🎵 note\n\n" : "🎵 note\n"
-      check(note.text == expected, "the live field mode must decide Return")
-      check(note.selectedRange.location == expected.utf16.count, "lost caret after Return")
+      check(sourceEditor.text == expected, "the live field mode must decide Return")
+      check(sourceEditor.selectedRange.location == expected.utf16.count, "lost caret after Return")
       check(g_posted_texts.count == before + 1, "Return must be one native edit")
       host.settleFields()
     }
 
     s.hints[4] = ExactSceneFieldHints(markdown: 1)
-    note.text = "A **🌊** B"
-    note.selectedRange = NSRange(location: 4, length: 2)
+    sourceEditor.text = "A **🌊** B"
+    sourceEditor.selectedRange = NSRange(location: 4, length: 2)
     let posted = g_posted_texts.count
-    note.insertText("\n")
-    check(note.text == "A \n B", "Return left literal delimiters")
-    check(note.selectedRange == NSRange(location: 3, length: 0), "Return lost its caret")
+    sourceEditor.insertText("\n")
+    check(sourceEditor.text == "A \n B", "Return left literal delimiters")
+    check(sourceEditor.selectedRange == NSRange(location: 3, length: 0), "Return lost its caret")
     check(g_posted_texts.count == posted + 1, "Return must be one native edit")
     host.settleFields()
-    check(note.resignFirstResponder(), "Markdown editor did not blur")
+    check(sourceEditor.resignFirstResponder(), "Markdown editor did not blur")
 
     // 6. Change-only textarea (id=3): edits stage draft without immediate post, then flush on blur.
     let changeArea = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
@@ -790,7 +823,22 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
 
     fs::write(&field_path, &field_src).unwrap();
     fs::write(&area_path, &area_src).unwrap();
-    fs::write(&harness_path, TEXTAREA_HARNESS_SWIFT).unwrap();
+    let glass = include_str!("../../glass/GlassHost.swift");
+    let effect = &glass[glass.find("private final class GlassEffectView").unwrap()
+        ..glass.find("/// Opt-in UIKit").unwrap()];
+    let install = &glass[glass.find("let ev = GlassEffectView(effect: nil)").unwrap()
+        ..glass.find("entry = Entry(effectView: ev").unwrap()];
+    let harness = format!(
+        r#"{TEXTAREA_HARNESS_SWIFT}
+{effect}
+@MainActor private func installMaterial(_ hostView: UIView) -> UIVisualEffectView {{
+    let isGroup = false
+    let id: UInt32 = 8
+    {install}
+    return ev
+}}"#
+    );
+    fs::write(&harness_path, &harness).unwrap();
 
     let defines = [
         "FIELD",
@@ -882,6 +930,27 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         &traits_bin,
     );
 
+    let captured = harness.replace(
+        "hostView.insertSubview(ev, at: 0)",
+        "let children = hostView.subviews\n      hostView.insertSubview(ev, at: 0)\n      for child in children { ev.contentView.addSubview(child) }",
+    );
+    let drifting = harness.replace("effect.frame = editor.bounds", "_ = effect");
+    let mut failures = Vec::new();
+    for (name, source, reason) in [
+        ("captured", captured, "material captured editor content"),
+        (
+            "drifting",
+            drifting,
+            "the material scrolled with the editor",
+        ),
+    ] {
+        assert_ne!(source, harness);
+        let binary = tmp.path().join(name);
+        fs::write(&harness_path, source).unwrap();
+        compile_swift(&[&field_path, &area_path, &harness_path], core, &binary);
+        failures.push((binary, reason));
+    }
+
     let Some(sim) = acquire_simulator() else {
         eprintln!("no iOS Simulator runtime available; verified compilation only");
         return;
@@ -903,6 +972,15 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "Core editor callbacks failed: {}",
         String::from_utf8_lossy(&core.stderr)
     );
+
+    for (binary, reason) in failures {
+        let failure = run_on_sim(&sim, &binary);
+        let stderr = String::from_utf8_lossy(&failure.stderr);
+        assert!(
+            !failure.status.success() && stderr.contains(reason),
+            "{reason}: {stderr}"
+        );
+    }
 
     let missing = run_on_sim(&sim, &unobserved_bin);
     assert!(!missing.status.success());

@@ -257,6 +257,36 @@ pub(super) fn check_input(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn constant_spellcheck(plan: &Plan, code: &[u8]) -> bool {
+    if let Some(i) = direct(code, Opcode::Str) {
+        return matches!(plan.str(exact_plan::StrId(i)), "true" | "false");
+    }
+    // Contract lowers a boolean spellcheck to flag ? "true" : "false".
+    let id = |word| {
+        plan.strings
+            .iter()
+            .position(|s| s == word)
+            .map(|i| exact_plan::StrId(i as u32))
+    };
+    let (Some(yes), Some(no)) = (id("true"), id("false")) else {
+        return false;
+    };
+    [true, false].into_iter().any(|flag| {
+        let mut literal = Asm::new();
+        let otherwise = literal.label();
+        let end = literal.label();
+        literal
+            .bool(flag)
+            .jump_if_false(otherwise)
+            .str(yes)
+            .jump(end)
+            .place(otherwise)
+            .str(no)
+            .place(end);
+        code == literal.finish()
+    })
+}
+
 fn field_slot(
     plan: &Plan,
     node: NodesRow,
@@ -266,12 +296,14 @@ fn field_slot(
 ) -> Result<Option<SlotsId>, String> {
     let field = match NodeType::from_wire(node.node_type) {
         Some(NodeType::View | NodeType::Text) if node.handlers.is_empty() => false,
+        Some(NodeType::ScrollView) if node.parent.is_none() && node.handlers.is_empty() => false,
         Some(NodeType::TextInput) => true,
         _ => return Err("use only views, text labels, text fields and plain buttons".into()),
     };
     let mut value = None;
     let mut read_only = None;
     let mut multiline = false;
+    let mut markdown = false;
     for id in node.bindings.iter() {
         let b = plan.binding(id);
         let code = plan.code(b.expr);
@@ -300,6 +332,18 @@ fn field_slot(
             }
             Some(Placeholder) if field => {
                 direct(code, Opcode::Str).ok_or("use a constant placeholder")?;
+            }
+            Some(Markup) if cfg!(feature = "markdown") && field && !markdown => {
+                let id = direct(code, Opcode::Str).ok_or("use a constant markup mode")?;
+                if plan.str(exact_plan::StrId(id)) != "markdown" {
+                    return Err("use markdown for source highlighting".into());
+                }
+                markdown = true;
+            }
+            Some(Spellcheck) if field => {
+                if !constant_spellcheck(plan, code) {
+                    return Err("use a constant spellcheck flag".into());
+                }
             }
             Some(InputMode) if field => {
                 let id = direct(code, Opcode::Str).ok_or("use a constant inputmode")?;
@@ -332,6 +376,9 @@ fn field_slot(
     }
     let value = value.ok_or("give each field a value")?;
     let read_only = read_only.unwrap_or(false);
+    if markdown && (!multiline || read_only) {
+        return Err("use markdown on an editable textarea".into());
+    }
     if read_only {
         if !node.handlers.is_empty() {
             return Err("omit input and submit actions on a read-only field".into());

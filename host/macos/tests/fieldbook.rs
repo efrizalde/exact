@@ -895,6 +895,11 @@ fn glass_link_covers_each_native_button_style_and_leaves_plain_boxes_alone() {
         button commandfor="sheet" command="close":
           text "Cancel"
 "#;
+    let field_effect = "private var backgrounds: [UInt32: MacMaterialView]";
+    let field =
+        "component App:\n  view:\n    input aria-label=\"Title\" backgroundMaterial=\"chrome\"\n";
+    assert!(emit(field).contains(field_effect));
+    assert!(!emit(&field.replace("chrome", "none")).contains(field_effect));
     let panel = "class MacGlassPanel: NSPanel";
     assert!(emit(dialog).contains(panel));
     assert!(!emit(&dialog.replace(r#" backgroundMaterial="glass""#, "")).contains(panel));
@@ -916,6 +921,7 @@ fn glass_link_covers_each_native_button_style_and_leaves_plain_boxes_alone() {
         );
         let links = emit(&source);
         assert!(!links.contains(panel));
+        assert!(!links.contains(field_effect));
         let clip = links.split_once("struct MacMaterialCapture").expect(name).1;
         assert!(clip.contains("view is MacMaterialView"), "{name}");
         let buttons = links.split_once("switch row.button_style").expect(name).1;

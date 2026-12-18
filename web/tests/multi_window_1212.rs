@@ -299,6 +299,11 @@ component NotFound
     text url
 "#;
     let (_d, out) = build_site("declarative-split", split_app);
+    let automatic = split_app.replacen(" minWidth=600", "", 1);
+    let (_auto, html) = build_site("automatic-split", &automatic);
+    assert!(html.contains("@container exact-split (min-width:600px)"));
+    assert!(html.contains("data-route-list=\"260\" data-route-min=\"600\" data-route-col=\"0\""));
+    assert!(html.contains("\"folders\":[260,600]"));
     assert!(out.contains("container:exact-split/inline-size;min-inline-size:0"));
     assert!(out.contains("@container exact-split (min-width:600px)"));
     assert!(out.contains("@container exact-split (min-width:960px)"));

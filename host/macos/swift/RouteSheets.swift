@@ -12,6 +12,11 @@ final class AppRouteSheets {
   private var chromeChanged = false
   func changedChrome() { chromeChanged = true }
 
+  // A change in fit can leave every sheet's native bounds and safe area unchanged.
+  @MainActor func fitChanged() {
+    for sheet in windows { sheet.measure() }
+  }
+
   var transitioning: Bool { applying || ending != nil || pending != nil }
 
   // AppKit can finish presentation before the page receives its first local allocation.
@@ -198,7 +203,7 @@ final class MacRouteSheet: NSWindow {
   }
 
   // AppKit may lay out several times during a scene update. Sample after acknowledgement.
-  private func measure() {
+  fileprivate func measure() {
     guard !measuring else { return }
     measuring = true
     DispatchQueue.main.async { [weak self] in
@@ -264,6 +269,7 @@ final class MacRouteSheet: NSWindow {
       if host.shortcutInput.hold(event, session) { return }
       if host.pointerInput.route(host, event, from: self) { return }
       if routeAppEditorKey(host, self, event) { return }
+      if handleContentTab(event, host, from: pane) { return }
     }
     super.sendEvent(event)
   }
@@ -271,7 +277,6 @@ final class MacRouteSheet: NSWindow {
   // The document's SessionView is outside the sheet's responder chain.
   override func keyDown(with event: NSEvent) {
     guard let host = inputHost, event.window == nil || event.window === self else { return }
-    if handleRootTab(event, host, from: pane) { return }
     if event.keyCode == 53 && appOpenDialogsCount(host) == 0 {
       cancelOperation(nil)
       return
@@ -281,12 +286,12 @@ final class MacRouteSheet: NSWindow {
 
   override func selectKeyView(following view: NSView) {
     guard let host = inputHost else { return }
-    super.selectKeyView(following: host.traversalOrigin(view, forward: true))
+    if !host.traverseContent(from: view, forward: true) { super.selectKeyView(following: view) }
   }
 
   override func selectKeyView(preceding view: NSView) {
     guard let host = inputHost else { return }
-    super.selectKeyView(preceding: host.traversalOrigin(view, forward: false))
+    if !host.traverseContent(from: view, forward: false) { super.selectKeyView(preceding: view) }
   }
 
   override func selectNextKeyView(_ sender: Any?) {

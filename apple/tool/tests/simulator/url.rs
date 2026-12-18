@@ -400,6 +400,7 @@ int probe_open_count(void);
 int probe_poll_after_free(void);
 bool probe_freed_before_close(void);
 void probe_mark_transport_closed(void);
+void probe_publish(void);
 bool probe_install_inputs(void *);
 void *probe_create_session(const uint8_t *, size_t, uint64_t, float, float, float);
 "#;
@@ -444,7 +445,13 @@ bool probe_install_inputs(void *s) {
 bool exact_session_open(void *s, const uint8_t *b, size_t n) { (void)s; (void)b; (void)n; g_open_count++; return true; }
 bool exact_session_resize(void *s, float w, float h, float f) { (void)s; (void)w; (void)h; (void)f; return true; }
 const uint8_t *exact_session_error(void *s, size_t *len) { (void)s; *len = strlen(g_error); return (const uint8_t *)g_error; }
-void *exact_session_take(void *s) { (void)s; return NULL; }
+static bool g_publish = false;
+void probe_publish(void) { g_publish = true; }
+void *exact_session_take(void *s) {
+    if (!g_publish) return NULL;
+    g_publish = false;
+    return s;
+}
 void exact_session_free(void *s) {
     if (!g_transport_closed) g_freed_before_close = true;
     g_session_freed = true; g_free_count++; free(s);
@@ -477,6 +484,12 @@ void exact_snapshot_scroll_extent(const void *s, uint32_t id, float *w, float *h
 }
 bool exact_snapshot_apply(void *s, const void *r) { (void)s; (void)r; return true; }
 bool exact_snapshot_seed_base(void *s, const void *r) { (void)s; (void)r; return true; }
+const uint32_t *exact_snapshot_grid_update(void *s, const void *r, double scale, const uint32_t *dirty, size_t len, size_t *n) {
+    (void)s; (void)r; (void)scale; (void)dirty; (void)len; *n = 0; return NULL;
+}
+ExactPixelRect exact_snapshot_pixel_rect(const void *s, int64_t parent, ExactPixelRect rect) {
+    (void)s; (void)parent; return rect;
+}
 const ExactSceneHeader *exact_snapshot_header(const void *s) { (void)s; return &g_header; }
 const ExactSceneNode *exact_snapshot_node(const void *s, uint32_t id) { (void)s; (void)id; return NULL; }
 int64_t exact_snapshot_parent(const void *s, uint32_t id) { (void)s; (void)id; return -1; }
@@ -542,6 +555,8 @@ typealias PlatformControl = UIControl
 typealias PlatformScroll = UIScrollView
 typealias PlatformBox = UIView
 typealias PlatformLabel = UILabel
+func bindLinkDestination(_ host: SessionView, _ view: UIView) {}
+var worldPending = false, delivered = 0
 extension SessionView {
     func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
     func styleText(_ label: UILabel, _ id: UInt32) {}
@@ -566,7 +581,9 @@ extension SessionView {
     func runTier2BenchIfNeeded(_ session: UnsafeMutableRawPointer) {}
     func detachAllGestureBridges() {}
     func drainWindowIntents() {}
-    func drainWorldCommands() {}
+    func drainWorldCommands() {
+        if worldPending { delivered += 1; worldPending = false }
+    }
     func apply(_ revision: Revision) throws -> [UInt32] { [] }
     func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
     func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
@@ -628,8 +645,23 @@ do {
     check(view.session != nil, "expected booted session")
     view.hostStarted = true
     let first = OpenPresentation()
+    worldPending = true
     view.takeOpening(first)
+    check(delivered == 1, "opening without a revision left a world command pending")
     guard case .presented = first.end else { check(false, "expected presented"); fatalError() }
+
+    // A timer or surface record can drive take() directly, without runPosted.
+    probe_publish()
+    worldPending = true
+    view.take()
+    check(view.acknowledgement != nil, "expected a pending revision")
+    view.take()
+    check(delivered == 1, "delivered before the revision was accepted")
+    let deadline = Date().addingTimeInterval(2)
+    while view.acknowledgement != nil && Date() < deadline {
+        CFRunLoopRunInMode(.defaultMode, 0.01, true)
+    }
+    check(view.acknowledgement == nil && delivered == 2, "publication left a world command pending")
 
     view.dispose()
     check(view.session == nil, "dispose did not clear session")

@@ -155,7 +155,7 @@ fn plan_uses_colour_roles_matches_literal_admission_for_computed_borders() {
 }
 
 #[test]
-fn uikit_release_refuses_an_accent_without_a_paint_reader() {
+fn uikit_release_links_open_brand_colours_and_refuses_fields_without_a_reader() {
     let plain = r##"component App:
   state ink = "#146428"
   action change(next: string):
@@ -168,8 +168,57 @@ fn uikit_release_refuses_an_accent_without_a_paint_reader() {
     let open = contract::compile(plain).unwrap();
     exact_core_link::admit_ios(&open, false).unwrap();
     let emit = |plan: &_| exact_core_link::emit_uikit(plan, false, false, true, true);
-    let report = emit(&open).unwrap_err();
-    assert!(report.contains("accent-color=(selected ?"), "{report}");
+    let unsupported =
+        contract::compile(&plain.replace("accent-color=ink", "caret-color=ink")).unwrap();
+    let report = emit(&unsupported).unwrap_err();
+    assert!(report.contains(r#""style.caret_color": 1"#), "{report}");
+    use exact_core_plan::{
+        paint::{PaintOp, ScopeColor, Tint},
+        Declaration,
+    };
+    use exact_kernel_style::StyleId;
+    use exact_plan::Value;
+    let pair = [0x146428ff, 0xac308580];
+    for (property, id, expected, reset, cleared) in [
+        (
+            "accent-color",
+            StyleId::AccentColor,
+            PaintOp::accent_color(ScopeColor::Pair(pair)),
+            "auto",
+            Declaration::Paint(PaintOp::accent_color(ScopeColor::Auto)),
+        ),
+        (
+            "-exact-glass-tint",
+            StyleId::GlassTint,
+            PaintOp::glass_tint(pair),
+            "",
+            Declaration::Clear,
+        ),
+        (
+            "-exact-tint-color",
+            StyleId::TintColor,
+            PaintOp::tint(Tint::Pair(pair)),
+            "currentcolor",
+            Declaration::Paint(PaintOp::tint(Tint::Current)),
+        ),
+    ] {
+        let plan = contract::compile(&plain.replace("accent-color", property)).unwrap();
+        let generated = emit(&plan).unwrap();
+        assert!(generated.contains("dynamic_bound_with"));
+        assert!(generated.contains("parse_scalar_open"));
+        let binding = plan
+            .bindings
+            .iter()
+            .find(|b| b.kind == exact_plan::BindingKind::Style && b.id == id as u16)
+            .unwrap();
+        let parse = |s: &str| exact_core_plan::parse_scalar_open(&plan, &binding, &Value::str(s));
+        assert_eq!(
+            parse("light-dark(#146428, #ac308580)"),
+            Some(Declaration::Paint(expected))
+        );
+        assert_eq!(parse(reset), Some(cleared));
+        assert_eq!(parse("not-a-color"), None);
+    }
     for value in [r##""#146428""##, r##"(ink == "" ? "#146428" : "#ac3085")"##] {
         let source = plain.replace("accent-color=ink", &format!("accent-color={value}"));
         assert!(emit(&contract::compile(&source).unwrap())

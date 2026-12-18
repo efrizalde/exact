@@ -118,6 +118,19 @@ fn tree(n: &Node, out: &mut String) {
 
 /// `env()` without a fallback, as CSS writes it, or a local inset's `var()`.
 pub(super) fn env(term: EnvTerm, out: &mut String) {
+    if let EnvTerm::WindowInset(screen, edge, fallback) = term {
+        use super::super::env::{SCREEN_PREFIX, WINDOW_PREFIX};
+        out.push_str("var(");
+        out.push_str(if screen { SCREEN_PREFIX } else { WINDOW_PREFIX });
+        out.push_str(edge.name());
+        if let Some(bits) = fallback {
+            out.push_str(", ");
+            out.push_str(&f32::from_bits(bits).to_string());
+            out.push_str("px");
+        }
+        out.push(')');
+        return;
+    }
     if term == EnvTerm::KeyboardBottom {
         out.push_str("var(");
         out.push_str(super::super::env::KEYBOARD_BOTTOM);
@@ -156,7 +169,10 @@ pub(super) fn env(term: EnvTerm, out: &mut String) {
             out.push_str(super::super::env::TitleBarVar::PREFIX);
             out.push_str(var.name());
         }
-        EnvTerm::KeyboardBottom | EnvTerm::Local(_) | EnvTerm::LocalRegion(..) => {
+        EnvTerm::KeyboardBottom
+        | EnvTerm::Local(_)
+        | EnvTerm::LocalRegion(..)
+        | EnvTerm::WindowInset(..) => {
             unreachable!("written as var() above")
         }
     }

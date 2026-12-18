@@ -45,17 +45,17 @@ fn seeded_canvas_reuses_the_painter_only_within_one_recorder() {
     for (generation, reset, expected) in [(1, true, 1), (1, false, 2), (1, true, 1), (2, true, 1)] {
         drawing.identity.generation = generation;
         drawing.reset = reset;
-        update(&mut layers, &mut painter, &drawing).unwrap();
+        update(&mut layers, &mut painter, std::slice::from_ref(&drawing)).unwrap();
         assert_eq!(layers[&(7, generation)].1.rgba[0], expected);
         drawing.revision += 1;
     }
     drawing.list.lists.clear();
-    update(&mut layers, &mut painter, &drawing).unwrap();
+    update(&mut layers, &mut painter, std::slice::from_ref(&drawing)).unwrap();
     assert!(!layers.contains_key(&(7, 2)));
     assert!(layers.contains_key(&(7, 1)));
     drawing.list.lists.push(vec![]);
     drawing.scale = f64::MAX;
-    assert!(update(&mut layers, &mut painter, &drawing).is_err());
+    assert!(update(&mut layers, &mut painter, std::slice::from_ref(&drawing)).is_err());
     drawing.scale = 1.5;
     let mut short = |_| -> Result<Render, String> {
         Ok(Box::new(|_| {
@@ -66,7 +66,42 @@ fn seeded_canvas_reuses_the_painter_only_within_one_recorder() {
             })
         }))
     };
-    assert!(update(&mut layers, &mut short, &drawing).is_err());
+    assert!(update(&mut layers, &mut short, std::slice::from_ref(&drawing)).is_err());
+}
+
+#[test]
+fn seeded_canvas_rescale_releases_the_batch_before_allocating() {
+    let mut drawings = [canvas_frame(), canvas_frame()];
+    drawings[1].identity.node = 8;
+    let mut layers = Backings::default();
+    let device = Rc::new(());
+    let mut batch = |scale: f64, expected: [u32; 2]| {
+        for drawing in &mut drawings {
+            drawing.scale = scale;
+        }
+        let mut created = 0;
+        let mut painter = |[width, height]: [u32; 2]| -> Result<Render, String> {
+            assert_eq!(Rc::strong_count(&device), 1 + created);
+            assert_eq!([width, height], expected);
+            created += 1;
+            let target = device.clone();
+            Ok(Box::new(move |_| {
+                let _live = &target;
+                Ok(api::Raster {
+                    width,
+                    height,
+                    rgba: vec![0; (width * height * 4) as usize],
+                })
+            }))
+        };
+        update(&mut layers, &mut painter, &drawings).unwrap();
+        assert_eq!(created, 2);
+        layers[&(7, 1)].1.clone()
+    };
+    let original = batch(1., [10, 6]);
+    batch(1.5, [15, 9]);
+    batch(2., [20, 12]);
+    assert_eq!(original.rgba.len(), 10 * 6 * 4);
 }
 
 #[test]
@@ -149,7 +184,7 @@ fn seeded_canvas_motion_follows_a_mount_and_rejects_a_bad_tick() {
             (Some(p), *age < 100)
         })
     };
-    let layer = |targets: &[Target]| Layer {
+    let layer = |targets: &[Target]| Buttons {
         parent,
         children: targets.iter().map(|&t| (t, [20., 30.])).collect(),
         motions: targets.iter().map(|_| motion()).collect(),
@@ -457,37 +492,30 @@ fn seeded_canvas_requests_a_new_session_only_on_bare_reload() {
     assert!(!take_reload(&mut engine));
 }
 
-#[cfg(feature = "guest-trial")]
-#[test]
-fn seeded_canvas_keeps_the_document_when_a_message_follows_a_timer() {
-    let engine = drawing(
-        r#"component App:
-  state seconds = 0
-  state message = ""
-  action tick:
-    seconds = seconds + 1
-  action receive(value):
-    message = value
-  task ticker mount:
-    every(1000, tick)
-  view:
-    column:
-      iframe id="page" src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
-      text `${seconds} ${message}` id="status"
-      if seconds > 1:
-        canvas surface=chart(1) width=160 height=90
-"#,
-    );
+fn mounted(engine: CoreDrawing) -> (Session<Motion>, std::thread::JoinHandle<()>) {
     let (queries, thread) = crate::live::Queries::start(PathBuf::new()).unwrap();
     let mut app: Session<Motion> = Session {
+        #[cfg(all(
+            feature = "signed-live",
+            feature = "signed-network",
+            feature = "vulkan-canvas"
+        ))]
+        attempt: None,
+        #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+        probe: None,
+        media: crate::host::media_for(engine.plan()),
         engine,
         queries,
         pages: Pages {
+            #[cfg(feature = "guest-trial")]
             documents: Some(reader::Documents::default()),
         },
         #[cfg(feature = "activity-queries")]
         activities: None,
-        projector: None,
+        hosts: Hosts {
+            projector: None,
+            artwork: None,
+        },
         providers: Default::default(),
         bindings: Vec::new(),
         clock: None,
@@ -512,6 +540,85 @@ fn seeded_canvas_keeps_the_document_when_a_message_follows_a_timer() {
     };
     app.settle().unwrap();
     app.picture(0.).unwrap();
+    (app, thread)
+}
+
+#[test]
+fn seeded_canvas_reports_the_displayed_image_and_reflows_once() {
+    let (mut app, thread) = mounted(drawing(
+        r#"component App:
+  state loads = 0
+  action counted:
+    loads = loads + 1
+  view:
+    column:
+      image "assets/logo.png" width=96 id="logo" load=counted
+      text `${loads}` id="loads"
+      if loads > 5:
+        canvas surface=chart(1) width=120 height=40
+"#,
+    ));
+    let logo = named(&app.display, "logo");
+    let mut inputs = api::Images::default();
+    inputs.files.insert(
+        "assets/logo.png".into(),
+        include_bytes!("../../../../apps/caltrain/assets/caltrain.png").to_vec(),
+    );
+    let mut cache = raster::Cache::new(inputs, mpsc::channel().0);
+    for frame in 0..2 {
+        let surface = app.surface();
+        let rows = &surface.media.unwrap().0;
+        let (photos, sizes) = cache.resolve(app.provider(), &app.scene, rows, 16.);
+        assert!(photos.contains_key(&logo));
+        assert_eq!((sizes[0].width, sizes[0].height), (320., 120.));
+        let results = cache.outcomes(&app.scene, rows, &Default::default());
+        assert_eq!(results.len(), usize::from(frame == 0));
+        let painted = crate::paint::paint(&surface.view);
+        app.hold();
+        app.present(painted, &sizes).unwrap();
+        let mut stale = sizes[0].clone();
+        stale.revision -= 1;
+        stale.height *= 2.;
+        assert_eq!(app.engine.terminal_image_sizes(&[stale]), Verdict::Dropped);
+        if frame == 0 {
+            app.image_results(results).unwrap();
+            app.picture(0.).unwrap();
+            let node = &app.scene.item(logo).unwrap().node;
+            assert_eq!((node.width, node.height), (96., 36.));
+            assert_eq!(
+                crate::paint::label(&app.scene, named(&app.display, "loads")),
+                "1"
+            );
+        }
+    }
+    app.picture(0.).unwrap();
+    assert!(!app.stale());
+    drop(app);
+    thread.join().unwrap();
+}
+
+#[cfg(feature = "guest-trial")]
+#[test]
+fn seeded_canvas_keeps_the_document_when_a_message_follows_a_timer() {
+    let engine = drawing(
+        r#"component App:
+  state seconds = 0
+  state message = ""
+  action tick:
+    seconds = seconds + 1
+  action receive(value):
+    message = value
+  task ticker mount:
+    every(1000, tick)
+  view:
+    column:
+      iframe id="page" src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
+      text `${seconds} ${message}` id="status"
+      if seconds > 1:
+        canvas surface=chart(1) width=160 height=90
+"#,
+    );
+    let (mut app, thread) = mounted(engine);
     let page = named(&app.display, "page");
     let (target, site, source) = app.engine.webview_grant(page).unwrap();
     let first = crate::paint::paint(&app.surface().view);
@@ -550,7 +657,7 @@ fn seeded_canvas_vulkan_keeps_pixels_and_state_only_until_reset() {
         drawing.identity.node = node;
         drawing.reset = reset;
         drawing.list.lists = vec![list.finish()];
-        update(&mut layers, &mut factory, &drawing).unwrap();
+        update(&mut layers, &mut factory, std::slice::from_ref(&drawing)).unwrap();
         let image = layers[&(node, 1)].1.clone();
         assert_eq!((image.width, image.height, image.rgba.len()), (15, 9, 540));
         image
@@ -593,4 +700,413 @@ fn seeded_canvas_vulkan_keeps_pixels_and_state_only_until_reset() {
     assert_eq!(cleared.rgba[pixel(2, 8)], [0, 0, 0, 255]);
     assert_eq!(cleared.rgba[pixel(3, 8)], [0; 4]);
     assert_eq!(red.rgba[pixel(3, 8)], [255, 0, 0, 128]);
+}
+
+#[test]
+fn seeded_canvas_replaces_presentation_without_losing_the_running_session() {
+    let source = r#"component App:
+  state n = 0
+  action tick:
+    n = n + 1
+  task ticker mount:
+    every(1000, tick)
+  view:
+    column:
+      text "Local trains" id="brand" width=145
+      text n.toString() id="ticks"
+      if n > 1:
+        text "Local platform" id="later"
+      canvas surface=chart(1) width=160 height=90
+"#;
+    let mut engine = drawing(source);
+    let mut scene = exact_scene::Snapshot::default();
+    let mut display = TerminalCompanion::default();
+    publish(&mut engine, &mut display, &mut scene);
+    let brand = named(&display, "brand");
+    assert_eq!(crate::paint::label(&scene, brand), "Local trains");
+    let before = scene.item(brand).unwrap().node.generation;
+    let tick = |engine: &mut CoreDrawing| {
+        let arm = engine.armed_deadline().unwrap();
+        assert_eq!(engine.post_deadline(arm, arm.time.at_ms), Verdict::Queued);
+        run_turns(engine).unwrap();
+    };
+    tick(&mut engine);
+    publish(&mut engine, &mut display, &mut scene);
+    engine.draw_queue_room(1);
+    let job = engine.take_draws().unwrap().pop().unwrap();
+    let change = source.replace("Local", "Regional").replace("145", "182");
+    let invalid = change.replace("n + 1", "n + 2");
+    assert!(engine
+        .prepare_presentation(contract::compile(&invalid).unwrap())
+        .is_err());
+    let next = engine
+        .prepare_presentation(contract::compile(&change).unwrap())
+        .unwrap();
+    assert_eq!(crate::paint::label(&scene, brand), "Local trains");
+    engine.apply_presentation(next).unwrap();
+    let complete = || {
+        Reply::Drawn(Ok(exact_engine_api::DrawList {
+            lists: Vec::new(),
+            wants_frame: false,
+        }))
+    };
+    assert_eq!(
+        engine.deliver(&job.capability, complete()),
+        Verdict::StaleGeneration
+    );
+    engine.draw_queue_room(1);
+    let current = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(
+        engine.deliver(&current.capability, complete()),
+        Verdict::Accepted
+    );
+    publish(&mut engine, &mut display, &mut scene);
+    assert_eq!(named(&display, "brand"), brand);
+    assert_eq!(scene.item(brand).unwrap().node.generation, before);
+    assert_eq!(scene.item(brand).unwrap().node.width, 182.);
+    assert_eq!(crate::paint::label(&scene, brand), "Regional trains");
+    assert_eq!(crate::paint::label(&scene, named(&display, "ticks")), "1");
+    tick(&mut engine);
+    publish(&mut engine, &mut display, &mut scene);
+    assert_eq!(
+        crate::paint::label(&scene, named(&display, "later")),
+        "Regional platform"
+    );
+    let previous = engine
+        .prepare_presentation(contract::compile(source).unwrap())
+        .unwrap();
+    engine.apply_presentation(previous).unwrap();
+    assert_eq!(
+        engine.deliver(&current.capability, complete()),
+        Verdict::StaleGeneration
+    );
+    engine.draw_queue_room(1);
+    let restored = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(
+        engine.deliver(&restored.capability, complete()),
+        Verdict::Accepted
+    );
+    publish(&mut engine, &mut display, &mut scene);
+    assert_eq!(crate::paint::label(&scene, brand), "Local trains");
+    assert_eq!(crate::paint::label(&scene, named(&display, "ticks")), "2");
+}
+
+#[test]
+fn seeded_canvas_republishes_rows_and_accepts_the_pending_query_only_once() {
+    let source = r#"type Reading = {
+  value: string,
+}
+component App:
+  resource r = readData("SFO") as shape Reading else empty()
+  view:
+    column:
+      for n in [1, 2, 3] key=n:
+        text "Local trains" width=120
+      text r.value id="reply"
+      if r.value == "Draw":
+        canvas surface=chart(1) width=160 height=90
+"#;
+    let mut engine = drawing(source);
+    let original = engine.take_calls().pop().unwrap();
+    let mut scene = exact_scene::Snapshot::default();
+    let mut display = TerminalCompanion::default();
+    let frame = engine
+        .take_canvas_with_display(&mut display)
+        .unwrap()
+        .unwrap();
+    scene.apply(&frame.scene).unwrap();
+    let labels = |scene: &exact_scene::Snapshot| {
+        scene
+            .paint_order()
+            .into_iter()
+            .filter_map(|id| {
+                let (_, text) = scene.row::<exact_scene::Text>(id)?;
+                text.ends_with("trains")
+                    .then(|| (text.to_owned(), scene.item(id).unwrap().node.width))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&scene).len(), 3);
+    let next = source
+        .replace("Local trains", "Night trains")
+        .replace("120", "155");
+    let prepare = |e: &CoreDrawing| {
+        e.prepare_presentation(contract::compile(&next).unwrap())
+            .unwrap()
+    };
+    assert!(engine.apply_presentation(prepare(&engine)).is_err());
+    assert_eq!(
+        engine.acknowledge_canvas(&frame.acknowledgement),
+        Verdict::Accepted
+    );
+    let stale = prepare(&engine);
+    engine.apply_presentation(prepare(&engine)).unwrap();
+    assert!(engine.apply_presentation(stale).is_err());
+    publish(&mut engine, &mut display, &mut scene);
+    let mut cold = drawing(&next);
+    let mut cold_scene = exact_scene::Snapshot::default();
+    publish(
+        &mut cold,
+        &mut TerminalCompanion::default(),
+        &mut cold_scene,
+    );
+    assert_eq!(labels(&scene), labels(&cold_scene));
+    assert_eq!(labels(&scene), vec![("Night trains".to_owned(), 155.); 3]);
+    assert!(engine.take_calls().is_empty());
+    let complete = || {
+        Reply::Called(Ok(exact_plan::Value::record(vec![exact_plan::Value::str(
+            "Palo Alto",
+        )])
+        .to_bytes()))
+    };
+    assert_eq!(
+        engine.deliver(&original.capability, complete()),
+        Verdict::Accepted
+    );
+    assert_ne!(
+        engine.deliver(&original.capability, complete()),
+        Verdict::Accepted
+    );
+    run_turns(&mut engine).unwrap();
+    publish(&mut engine, &mut display, &mut scene);
+    assert_eq!(
+        crate::paint::label(&scene, named(&display, "reply")),
+        "Palo Alto"
+    );
+    assert_eq!(labels(&scene), labels(&cold_scene));
+}
+
+#[test]
+fn seeded_canvas_keeps_literals_shared_with_behavior_or_metadata_fixed() {
+    let source = r#"component App:
+  state station = "Palo Alto"
+  view:
+    column:
+      text "Palo Alto"
+      text "Mountain View" id="Mountain View"
+      text station
+      canvas surface=chart(1) width=160 height=90
+"#;
+    let engine = drawing(source);
+    for change in [
+        source.replace("Palo Alto", "San Mateo"),
+        source.replace("Mountain View", "Millbrae"),
+        source.replace("chart(1)", "chart(2)"),
+    ] {
+        assert!(engine
+            .prepare_presentation(contract::compile(&change).unwrap())
+            .is_err());
+    }
+}
+
+#[cfg(all(feature = "activity-trial", feature = "signed-live"))]
+#[test]
+fn seeded_canvas_accepts_a_timetable_label_but_keeps_the_query_fixed() {
+    use crate::desktop::activity::compile_plan;
+    use exact_core_plan::{presentation::literals::Edit, PlanRef};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/caltrain");
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let before = PlanRef::new(compile_plan(&root).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "activities.contract",
+        "widget.contract",
+        "watch.contract",
+        "app.json",
+    ] {
+        std::fs::copy(root.join(name), dir.path().join(name)).unwrap();
+    }
+    let prepare = |candidate: &str| {
+        assert_ne!(source, candidate);
+        std::fs::write(dir.path().join("app.contract"), candidate).unwrap();
+        let after = PlanRef::new(compile_plan(dir.path()).unwrap());
+        Edit::prepare::<{ u32::MAX }>(before.clone(), after, api::delivery::live_links())
+    };
+    let next = source.replace("An update is ready", "Update available");
+    prepare(&next).unwrap();
+    assert!(prepare(&next.replace("nearest(location, 3)", "nearest(location, 4)")).is_err());
+}
+
+#[test]
+fn seeded_canvas_leaves_relocated_code_for_the_next_launch() {
+    use exact_core_plan::presentation::literals::interface;
+    let source = r#"component App:
+  view:
+    column:
+      text "Local" width=120
+      canvas surface=chart(1) width=120 height=90
+"#;
+    let before = contract::compile(source).unwrap();
+    let after = contract::compile(&source.replacen("width=120", "width=150", 1)).unwrap();
+    assert_eq!(
+        interface(&before).unwrap().encode(),
+        interface(&after).unwrap().encode()
+    );
+    assert!(drawing_plan(before).prepare_presentation(after).is_err());
+}
+
+#[cfg(all(
+    feature = "signed-network",
+    feature = "signed-live",
+    feature = "vulkan-canvas"
+))]
+#[test]
+fn seeded_canvas_keeps_earlier_calls_without_crediting_them_to_a_new_boot() {
+    let mut engine = drawing(
+        r#"type Reading = { value: string }
+component App:
+  resource r = readData("SFO") as shape Reading else empty()
+  view:
+    column:
+      text r.value
+      canvas surface=chart(1) width=160 height=90
+"#,
+    );
+    let old = engine.take_calls().pop().unwrap();
+    let ticket = <CoreDrawing as Engine>::info(&old.capability).ticket;
+    let mut attempt = activation::Attempt::default();
+    attempt.issued(ticket, &old.source);
+    attempt.restart();
+    attempt.refresh(&mut engine).unwrap();
+    assert!(engine.take_calls().is_empty());
+    assert!(engine.take_cancelled().is_empty());
+    let reply = || {
+        Reply::Called(Ok(exact_plan::Value::record(vec![exact_plan::Value::str(
+            "SFO",
+        )])
+        .to_bytes()))
+    };
+    assert_eq!(engine.deliver(&old.capability, reply()), Verdict::Accepted);
+    attempt.completed(ticket, true);
+    assert!(!attempt.answered);
+    attempt.refresh(&mut engine).unwrap();
+    run_turns(&mut engine).unwrap();
+    let fresh = engine.take_calls().pop().unwrap();
+    let new = <CoreDrawing as Engine>::info(&fresh.capability).ticket;
+    assert_ne!(ticket, new);
+    attempt.issued(new, &fresh.source);
+    assert_eq!(
+        engine.deliver(&fresh.capability, reply()),
+        Verdict::Accepted
+    );
+    attempt.completed(new, true);
+    assert!(attempt.answered);
+}
+
+#[test]
+fn seeded_scheme_retires_the_light_canvas_before_a_dark_reply() {
+    let source = r##"component App:
+  action night:
+    setScheme("dark")
+  view:
+    column:
+      button "Night" id="night" press=night
+      canvas surface=chart(1) color="light-dark(#ff0000, #0000ff)" width=160 height=90
+"##;
+    let mut engine = drawing(source);
+    let mut display = TerminalCompanion::default();
+    let mut scene = exact_scene::Snapshot::default();
+    publish(&mut engine, &mut display, &mut scene);
+    engine.draw_queue_room(1);
+    let light = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(light.environment.current_color, Some([255, 0, 0, 255]));
+    let node = named(&display, "night");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    run_turns(&mut engine).unwrap();
+    assert_eq!(engine.app_scheme(), 2);
+    assert!(!take_reload(&mut engine));
+    let palette = appearance::resolve(engine.app_scheme(), Default::default());
+    assert!(engine.set_platform_dark(palette.dark).unwrap());
+    engine.draw_queue_room(1);
+    let dark = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(dark.environment.current_color, Some([0, 0, 255, 255]));
+    let complete = || {
+        Reply::Drawn(Ok(DrawList {
+            lists: Vec::new(),
+            wants_frame: false,
+        }))
+    };
+    assert_eq!(
+        engine.deliver(&light.capability, complete()),
+        Verdict::StaleGeneration
+    );
+    assert_eq!(
+        engine.deliver(&dark.capability, complete()),
+        Verdict::Accepted
+    );
+    publish(&mut engine, &mut display, &mut scene);
+    assert!(!engine.set_platform_dark(true).unwrap());
+    assert!(engine.take_draws().unwrap().is_empty());
+}
+
+#[test]
+fn seeded_local_scheme_invalidates_the_descendant_drawing_without_moving_it() {
+    let mut engine = drawing(
+        r##"component App:
+  state scheme = "dark"
+  action brighten:
+    scheme = "light"
+  view:
+    column:
+      button "Day" id="day" press=brighten
+      view color-scheme=scheme:
+        canvas surface=chart(1) color="light-dark(#ff0000, #0000ff)" width=160 height=90
+"##,
+    );
+    let mut display = TerminalCompanion::default();
+    let mut scene = exact_scene::Snapshot::default();
+    publish(&mut engine, &mut display, &mut scene);
+    engine.draw_queue_room(1);
+    let dark = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(dark.environment.current_color, Some([0, 0, 255, 255]));
+    let node = named(&display, "day");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    run_turns(&mut engine).unwrap();
+    assert_eq!(
+        engine.deliver(
+            &dark.capability,
+            Reply::Drawn(Ok(DrawList {
+                lists: Vec::new(),
+                wants_frame: false,
+            }))
+        ),
+        Verdict::StaleGeneration
+    );
+    engine.draw_queue_room(1);
+    let day = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(day.environment.current_color, Some([255, 0, 0, 255]));
+}
+
+#[test]
+fn seeded_local_accent_selects_the_drawing_ink_in_its_nearest_scheme() {
+    let mut engine = drawing(
+        r##"component App:
+  state scheme = "dark"
+  action brighten:
+    scheme = "light"
+  view:
+    column accent-color="light-dark(#a92d21, #ff9b90)":
+      button "Day" id="day" press=brighten
+      view color-scheme=scheme:
+        canvas surface=chart(1) color="AccentColor" width=160 height=90
+"##,
+    );
+    let mut display = TerminalCompanion::default();
+    publish(
+        &mut engine,
+        &mut display,
+        &mut exact_scene::Snapshot::default(),
+    );
+    engine.draw_queue_room(1);
+    let request = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(
+        request.environment.current_color,
+        Some([255, 155, 144, 255])
+    );
+    let node = named(&display, "day");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    run_turns(&mut engine).unwrap();
+    engine.draw_queue_room(1);
+    let request = engine.take_draws().unwrap().pop().unwrap();
+    assert_eq!(request.environment.current_color, Some([169, 45, 33, 255]));
 }

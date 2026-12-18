@@ -13,6 +13,10 @@ use exact_schema::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) fn content_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
+    (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
+}
+
 #[derive(Clone, Default)]
 struct NavNode {
     facts: u32,
@@ -47,7 +51,7 @@ pub(super) struct NavUpdate {
 
 #[derive(Clone, Default)]
 pub(super) struct Navigation {
-    split_routes: Box<[u32]>,
+    column_routes: Box<[u32]>,
     nodes: BTreeMap<u32, NavNode>,
     routes: BTreeMap<u32, NavRoute>,
     names: BTreeMap<String, BTreeSet<u32>>,
@@ -73,7 +77,12 @@ impl Tree for RouteTree<'_> {
 impl Navigation {
     pub fn new(plan: &exact_plan::Plan) -> Self {
         Self {
-            split_routes: plan.route_splits.iter().map(|s| s.route.0 + 1).collect(),
+            column_routes: plan
+                .route_splits
+                .iter()
+                .map(|s| s.route.0 + 1)
+                .chain(plan.route_inspectors.iter().map(|i| i.route.0 + 1))
+                .collect(),
             ..Self::default()
         }
     }
@@ -346,7 +355,8 @@ impl Navigation {
                     // identifies the one header whose cover the native editor can cross.
                     if let Some(id) = shape.search {
                         let disabled = self.nodes[&id].disabled;
-                        let results = self.search_results(reader, numbers, id, r.node, header);
+                        let (flags, results) =
+                            self.search_item(reader, numbers, id, r.node, header);
                         insert(
                             sides,
                             exact_scene::ChromeItem::new(
@@ -354,8 +364,8 @@ impl Navigation {
                                 r.node,
                                 header,
                                 0,
-                                (u32::from(disabled) << 1) | (u32::from(results.is_some()) << 2),
-                                results.unwrap_or(0),
+                                (u32::from(disabled) << 1) | flags,
+                                results,
                             ),
                             encode_chrome_spec("", "", ""),
                         );
@@ -407,9 +417,7 @@ impl Navigation {
                 if r.key
                     .and_then(|key| sides.entries.get(&key))
                     .is_some_and(|(entry, _)| {
-                        entry.node == r.node
-                            && (entry.presentation == exact_scene::Presentation::Inspector as u32
-                                || self.split_routes.contains(&entry.route))
+                        entry.node == r.node && self.column_routes.contains(&entry.route)
                     })
                 {
                     let implicit =
@@ -440,24 +448,34 @@ impl Navigation {
 
     // An unresolved relation still declares placement. Its controller may
     // already be active when the app first mounts the result list.
-    fn search_results(
+    fn search_item(
         &self,
         reader: &ReaderProjection,
         numbers: &NodeNumbers,
         field: u32,
         route: u32,
         header: u32,
-    ) -> Option<u32> {
-        let row = reader.get(numbers.resolve(reader, field)?)?;
-        let props = row.properties.carried()?;
+    ) -> (u32, u32) {
+        let Some(props) = numbers
+            .resolve(reader, field)
+            .and_then(|slot| reader.get(slot))
+            .and_then(|row| row.properties.carried())
+        else {
+            return (0, 0);
+        };
+        // The resolved field hints alone cannot distinguish inputmode="search"
+        // from the implicit keyboard of an ordinary search input.
+        let authored = |id: PropId| u32::from(matches!(props.get(id as u16), Some(Value::Str(_))));
+        let flags = (authored(PropId::InputMode) << 3) | (authored(PropId::Autocorrect) << 4);
         if !matches!(props.get(PropId::SearchResultsPlacement as u16), Some(Value::Str(s)) if *s == "detail")
         {
-            return None;
+            return (flags, 0);
         }
+        let flags = flags | 4;
         let Some(Value::Str(name)) = props.get(PropId::AccessibilityControls as u16) else {
-            return Some(0);
+            return (flags, 0);
         };
-        Some(name.with_str(|name| {
+        let results = name.with_str(|name| {
             let mut matches = self.nodes[&route].children.iter().copied().filter(|&id| {
                 id != header
                     && !name.is_empty()
@@ -468,7 +486,8 @@ impl Navigation {
                 (Some(id), None) if self.nodes[&id].facts & fact::HIDDEN == 0 => id,
                 _ => 0,
             }
-        }))
+        });
+        (flags, results)
     }
 
     fn find_back_control(&self, route: u32, back_name: &str) -> u32 {
@@ -562,7 +581,6 @@ pub(super) fn publish_drag_offer(
         ..
     }) = offer(props)?
     {
-        let columns = props.carried().expect("a transfer carries its properties");
         let (mut start, mut end) = (0, 0);
         if site.declaration != exact_core_plan::lists::VIEW {
             let declaration = plan.node(exact_plan::NodesId(site.declaration));
@@ -574,26 +592,8 @@ pub(super) fn publish_drag_offer(
                 }
             }
         }
-        let pixels = |key: PropId| match columns.get(key as u16) {
-            Some(Value::Float(bits)) => Some(f64::from_bits(*bits) as f32),
-            Some(Value::Int(value)) => Some(*value as f32),
-            _ => None,
-        };
-        let (shape, inset, radius) = match (pixels(PropId::LiftInset), pixels(PropId::LiftRadius)) {
-            (Some(i), Some(r)) if i.is_finite() && r.is_finite() && r >= 0. => (1, i, r),
-            _ => (0, 0., 0.),
-        };
-        let ground = match columns.get(PropId::LiftBackground as u16) {
-            Some(Value::Str(text)) => text.with_str(|s| match s {
-                "transparent" => 1,
-                "-exact-background" => 2,
-                "-exact-grouped-background" => 3,
-                "-exact-secondary-grouped-background" => 4,
-                "-exact-tertiary-grouped-background" => 5,
-                _ => 0,
-            }),
-            _ => 0,
-        };
+        let lift = crate::transfer::lift(props).unwrap_or_default();
+        let (inset, radius) = lift.shape.unwrap_or_default();
         insert(
             sides,
             exact_scene::DragOffer::new(
@@ -606,10 +606,10 @@ pub(super) fn publish_drag_offer(
                 u32::from(pictures),
                 start,
                 end,
-                shape,
+                u32::from(lift.shape.is_some()),
                 inset,
                 radius,
-                ground,
+                lift.background as u32,
             ),
             payload,
         );
@@ -1196,6 +1196,13 @@ pub(super) fn present<const SELECT: u32>(
             side(sides, exact_scene::TextColour::new(node, light, dark));
         }
     }
+    if presentation.slop != [0.; 4] {
+        let [top, right, bottom, left] = presentation.slop;
+        side(
+            sides,
+            exact_scene::Slop::new(node, top, right, bottom, left),
+        );
+    }
     if let Some(enabled) = presentation.selection {
         side(sides, exact_scene::TextSelection::new(node, enabled.into()));
     }
@@ -1346,39 +1353,34 @@ pub(super) fn record_colour_scope(
 ) {
     use exact_core_plan::paint::ScopeColor;
     use exact_scene::{ColourScope, ScopeAccent, ScopeScheme};
-    let Some(paint) = paint else {
+    let Some(scope) = paint.and_then(exact_core_plan::paint::PaintInputs::colour_scope) else {
         return;
     };
-    let scheme = match paint.color_scheme {
-        Some(1) => ScopeScheme::Light,
-        Some(2) => ScopeScheme::Dark,
-        _ => ScopeScheme::Inherit,
+    let scheme = match scope.dark {
+        Some(false) => ScopeScheme::Light,
+        Some(true) => ScopeScheme::Dark,
+        None => ScopeScheme::Inherit,
     };
     let resolve = |color| match color {
-        Some(ScopeColor::Auto) => (ScopeAccent::Auto, 0, 0),
-        Some(ScopeColor::Pair([l, d])) => (ScopeAccent::Rgba, l, d),
-        Some(ScopeColor::Inherit) | None => (ScopeAccent::Inherit, 0, 0),
+        ScopeColor::Auto => (ScopeAccent::Auto, 0, 0),
+        ScopeColor::Pair([l, d]) => (ScopeAccent::Rgba, l, d),
+        ScopeColor::Inherit => (ScopeAccent::Inherit, 0, 0),
     };
-    let (accent, light, dark) = resolve(paint.accent_color);
-    let (caret, caret_light, caret_dark) = resolve(paint.caret_color);
-    if scheme != ScopeScheme::Inherit
-        || accent != ScopeAccent::Inherit
-        || caret != ScopeAccent::Inherit
-    {
-        side(
-            sides,
-            ColourScope::new(
-                node,
-                scheme as u32,
-                accent as u32,
-                light,
-                dark,
-                caret as u32,
-                caret_light,
-                caret_dark,
-            ),
-        );
-    }
+    let (accent, light, dark) = resolve(scope.accent);
+    let (caret, caret_light, caret_dark) = resolve(scope.caret);
+    side(
+        sides,
+        ColourScope::new(
+            node,
+            scheme as u32,
+            accent as u32,
+            light,
+            dark,
+            caret as u32,
+            caret_light,
+            caret_dark,
+        ),
+    );
 }
 
 #[cfg(all(test, not(exact_host_appkit)))]

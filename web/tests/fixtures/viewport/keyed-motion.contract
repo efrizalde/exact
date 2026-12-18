@@ -15,7 +15,18 @@ component App:
       button "Remove" press=remove
       for item in ids key=item:
         column:
+          Counter(label=item)
           button press=choose(item) style=Row:
             text item
           for n in range(1) key=n:
             text item
+
+component Counter:
+  props:
+    label: string
+  state count = 0
+  action increment:
+    count = count + 1
+  view:
+    column:
+      button `Count ${label} ${count}` press=increment

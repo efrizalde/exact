@@ -1,5 +1,5 @@
-//! Earlier raw worlds keep their tick observations, with the rolling platform
-//! replay pinned beside the observations from the saved build.
+//! Check each earlier raw world against its pinned ticks, the rolling
+//! platform replay or the refusal for nonzero reserved bytes.
 mod tier {
     pub use exact_game_physics_2d as physics;
     pub type Velocity = physics::Velocity2D;
@@ -35,9 +35,16 @@ fn raw_worlds_continue_as_the_earlier_tree_stepped_them() {
     let earlier: Vec<&str> = include_str!("earlier_rows.txt").lines().collect();
     assert_eq!(now.len(), earlier.len(), "case count");
     let rolling = include_str!("main-durable/rolling-platform.obs").trim_end();
+    let mut refused = 0;
     let mut platforms = 0;
     for (current, saved) in now.iter().zip(earlier) {
-        if saved.starts_with("raw kinematic target ") {
+        if saved.starts_with("resting reserved [") && !saved.starts_with("resting reserved [0, 0] ")
+        {
+            let (case, _) = saved.split_once("] ").unwrap();
+            let errors = r#" Invalid("reserved_body_flags")"#.repeat(TICKS);
+            assert_eq!(current, &format!("{case}]{errors}"));
+            refused += 1;
+        } else if saved.starts_with("raw kinematic target ") {
             platforms += 1;
             // The platform starts moving on the first tick. Its disc
             // keeps the contact radius along the platform normal.
@@ -48,6 +55,7 @@ fn raw_worlds_continue_as_the_earlier_tree_stepped_them() {
             assert_eq!(current, saved);
         }
     }
+    assert_eq!(refused, 9);
     assert_eq!(platforms, 1);
 }
 

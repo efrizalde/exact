@@ -226,7 +226,11 @@ fn refresh_is_append_only_preserving_base_table_ids_across_all_catalogues() {
     assert_eq!(pos("KeyboardHints"), 61);
     assert_eq!(pos("ScrollPlacement"), 62);
     assert_eq!(pos("BorderPattern"), 63);
-    assert_eq!(pos("ColourRoles"), 64);
+    assert_eq!(pos("SystemBars"), 64);
+    assert_eq!(pos("ScrollPolicy"), 65);
+    assert_eq!(pos("ViewMargins"), 66);
+    assert_eq!(pos("ControllerMargins"), 67);
+    assert_eq!(pos("ColourRoles"), 68);
 
     let first_sparse = tables
         .iter()
@@ -285,6 +289,15 @@ fn refresh_is_append_only_preserving_base_table_ids_across_all_catalogues() {
     }
     #[cfg(exact_native)]
     assert_eq!(Table::Refresh as u32, Table::ScrollEdge as u32 + 1);
+}
+
+#[test]
+fn an_unknown_scroll_report_axis_is_refused() {
+    let (_, result) = change(&row_a(), &row_x(), |revision| {
+        revision.scroll_extents.push(ScrollExtent::new(4, 220., 40., 0, 3));
+    });
+    let error = result.unwrap_err();
+    assert!(error.contains("ScrollExtent.report_axis outside 0..=2"), "{error}");
 }
 
 #[cfg(exact_native)]

@@ -167,6 +167,7 @@ pub(super) struct SwiftHooks {
     pub heading: bool,
     pub text_styles: bool,
     pub typography: bool,
+    pub inline_controls: bool,
     pub button: bool,
     pub field: bool,
     pub header_search: bool,
@@ -229,7 +230,7 @@ pub(super) struct SwiftHooks {
     pub captured_clock: bool,
     pub canvas: bool,
     pub worlds: bool,
-    pub world_surface: Option<String>,
+    pub world_selector: String,
     pub contact_surfaces: Vec<String>,
     pub sdui: bool,
     pub canvas_field_events: bool,
@@ -377,11 +378,23 @@ impl SwiftHooks {
         } else {
             base
         };
+        let base = if self.scroll
+            && !self.canvas
+            && (self.owner.scroll_geometry || self.resident || self.development)
+        {
+            let _ = writeln!(out, "typealias GeometryScrollBase = {base}");
+            out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
+            "GeometryScroll"
+        } else {
+            base
+        };
         let _ = writeln!(out, "typealias ReportingScrollBase = {base}");
         let scroll = if self.row_recycle
             && (self.owner.scroll_completion || self.development || self.resident)
         {
             "CompletionScroll"
+        } else if self.row_recycle && self.owner.scroll_changes {
+            "ReportingScroll"
         } else {
             base
         };
@@ -421,6 +434,9 @@ impl SwiftHooks {
             }
             if self.hrefs {
                 out.push_str("extension LinkTextControl: SceneTapTarget {}\n");
+            }
+            if self.inline_controls {
+                out.push_str("extension InlineControl: SceneTapTarget {}\n");
             }
         }
         if !self.row_recycle {
@@ -465,6 +481,9 @@ impl SwiftHooks {
         if self.tier2_text {
             out.push_str("  func tier2TextViewType(_ id: UInt32) -> UIView.Type? { (snapshot?.row(id, .glyphlines) as ExactSceneGlyphLines?) != nil ? GlyphTextView.self : nil }\n");
             out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool {\n");
+            if self.inline_controls {
+                out.push_str("    if view is InlineLabel { return false }\n");
+            }
             out.push_str("    if view is UILabel { return true }\n");
             out.push_str("    guard view is GlyphTextView else { return false }\n");
             out.push_str("    var cur = view.superview\n");
@@ -488,7 +507,11 @@ impl SwiftHooks {
             }
         } else {
             out.push_str("  @inline(__always) func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }\n");
-            out.push_str("  @inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }\n");
+            if self.inline_controls {
+                out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel && !(view is InlineLabel) }\n");
+            } else {
+                out.push_str("  @inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }\n");
+            }
             out.push_str("  @inline(__always) func glyphTextFace(_ id: UInt32) {}\n");
             out.push_str("  @inline(__always) func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ revision: Revision) {}\n");
             out.push_str("  @inline(__always) func resetRecycledGlyphText(_ view: UIView) {}\n");

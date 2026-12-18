@@ -466,7 +466,12 @@ impl Producer for Particles3D {
             let ext = Vec3::new(read_f32(0).abs(), read_f32(1).abs(), read_f32(2).abs());
             let radius = read_f32(20).abs().max(read_f32(21).abs()).max(0.05);
             let half = Vec3::new(ext.x.max(radius), ext.y.max(radius), ext.z.max(radius));
-            let center = posed.pose.translation;
+            let world_space = read_f32(32) as u32 & 2 != 0;
+            let center = if world_space {
+                Vec3::new(read_f32(33), read_f32(34), read_f32(35))
+            } else {
+                posed.pose.translation
+            };
             let [cx, cy, depth] = view.project(center)?;
             let mut rect = [cx, cy, cx, cy];
             for corner in 0..8 {

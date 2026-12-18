@@ -148,7 +148,7 @@ fn cargo_plan_setting(home: &Path, wrong_plan: &Path, force: bool) {
     .unwrap();
 }
 
-fn cargo_receipt(directory: &Path, sdk: &sdk::Sdk) -> std::ffi::OsString {
+fn cargo_receipt(directory: &Path, command: &std::process::Command) -> std::ffi::OsString {
     use std::{env, os::unix::fs::PermissionsExt};
 
     let cargo = directory.join("cargo");
@@ -175,7 +175,6 @@ exec "$EXACT_TEST_CARGO" "$@"
     )
     .unwrap();
     fs::set_permissions(cargo, fs::Permissions::from_mode(0o755)).unwrap();
-    let command = sdk.command(&sdk.cargo);
     let path = command
         .get_envs()
         .find(|(name, _)| *name == "PATH")
@@ -668,7 +667,8 @@ fn hourly_builds_and_verifies_both_apks() {
     let cargo_fixture = tempfile::tempdir().unwrap();
     let cargo_home = target_config_fixture(cargo_fixture.path());
     cargo_plan_setting(&cargo_home, &wrong_plan, true);
-    let path = cargo_receipt(cargo_fixture.path(), &sdk);
+    let cargo = build::cargo(&workspace, &sdk);
+    let path = cargo_receipt(cargo_fixture.path(), &cargo);
     let messages = cargo_fixture.path().join("cargo-messages.jsonl");
     let core = scratch.path().join("signed-hello.plan");
     build::compile_plan(
@@ -689,7 +689,7 @@ fn hourly_builds_and_verifies_both_apks() {
             let mut cli = sdk.command(Path::new(env!("CARGO_BIN_EXE_exact-android-tool")));
             cli.env("PATH", &path)
                 .env("CARGO_HOME", &cargo_home)
-                .env("EXACT_TEST_CARGO", &sdk.cargo)
+                .env("EXACT_TEST_CARGO", cargo.get_program())
                 .env("EXACT_TEST_MESSAGES", &messages)
                 .env("EXACT_TEST_DROP_PLAN", if drop_plan { "1" } else { "0" })
                 .env("RUSTC_WORKSPACE_WRAPPER", "/usr/bin/env")

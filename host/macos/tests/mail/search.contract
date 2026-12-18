@@ -54,6 +54,9 @@ component App:
         if e.name == "page":
           column navigationKey=`${e.id}` position="absolute" inset=0 testId="page":
             header:
+              if extra:
+                button press=toggle aria-label="Folders":
+                  image "symbol:sf/folder" width=20 height=20
               h2 "Page"
               if localSearch:
                 input type="search" value=query input=changeQuery placeholder="Find page" aria-label="Find page" testId="local"

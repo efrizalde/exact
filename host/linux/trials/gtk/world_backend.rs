@@ -602,7 +602,7 @@ impl<C: Canvas> Backend for Mounted<C> {
             self.cancel()?;
             // Publish size and record in one revision. Taking either alone
             // would leave the HUD one frame behind a continuously changing world.
-            self.host.set_viewport(worker::dimensions(w, h)?);
+            self.host.set_viewport(worker::dimensions(w, h)?, 1.);
             return Ok(());
         }
         if matches!(action, Action::Press(_)) {

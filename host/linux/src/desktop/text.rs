@@ -2,7 +2,7 @@
 use super::*;
 use exact_core_engine::{ParagraphFacts, TerminalNodeMeta};
 use exact_scene::{
-    text::{AxisOffer, Measurement, StyledPlatform, WhiteSpace},
+    text::{AxisOffer, Measurement, Paragraph, ResolvedStyle, StyledPlatform, WhiteSpace},
     Metrics, Role, Text,
 };
 
@@ -86,7 +86,21 @@ pub(super) struct Font {
     pub description: String,
 }
 
+type LabelKey = (u32, u32, Paragraph, ResolvedStyle);
+
+struct Intrinsic {
+    key: Rc<LabelKey>,
+    widths: [Option<Metrics>; 2],
+}
+
+#[derive(Default)]
+struct Labels {
+    last: Option<Rc<LabelKey>>,
+    pages: [HashMap<Box<str>, Intrinsic>; 2],
+}
+
 pub(super) struct Measurer {
+    labels: Option<Box<RefCell<Labels>>>,
     context: pango::Context,
     row: f32,
 }
@@ -103,7 +117,10 @@ impl Font {
                 )
             })
             .then(|| {
-                let measure = self.measurer();
+                let mut measure = self.measurer();
+                if exact_core_plan::lists::uses_window(plan) {
+                    measure.labels = Some(Box::default());
+                }
                 if let Some(face) = measure.context.font_description() {
                     let _ = measure.context.load_font(&face);
                 }
@@ -118,6 +135,7 @@ impl Font {
             &self.description,
         )));
         Measurer {
+            labels: None,
             context,
             row: self.row,
         }
@@ -146,7 +164,9 @@ fn balanced(layout: &pango::Layout, width: i32) -> i32 {
 
 impl StyledPlatform for Measurer {
     fn measure(&self, m: &Measurement<'_>) -> Metrics {
-        self.layout(m, (1.5 * m.paragraph.strut.font_size).ceil().min(self.row))
+        self.label(m, || {
+            self.layout(m, (1.5 * m.paragraph.strut.font_size).ceil().min(self.row))
+        })
     }
     fn measure_field(&self, m: &Measurement<'_>) -> Metrics {
         self.layout(m, self.row)
@@ -154,6 +174,61 @@ impl StyledPlatform for Measurer {
 }
 
 impl Measurer {
+    // A virtual list can remount a caption on a different node. Keep its
+    // intrinsic measurements on this worker, independent of node identity.
+    fn label(&self, m: &Measurement<'_>, shape: impl FnOnce() -> Metrics) -> Metrics {
+        let (Some(labels), [run]) = (&self.labels, m.runs) else {
+            return shape();
+        };
+        let width = match m.width {
+            AxisOffer::MaxContent => 0,
+            AxisOffer::MinContent => 1,
+            AxisOffer::Definite(_) => return shape(),
+        };
+        if run.text.len() > 128
+            || run.inline.is_some()
+            || !run.edges.is_empty()
+            || m.height != AxisOffer::MaxContent
+            || !m.exclusions.is_empty()
+            || m.atoms != Default::default()
+        {
+            return shape();
+        }
+        let key = (
+            self.context.serial(),
+            self.context.font_map().map_or(0, |map| map.serial()),
+            m.paragraph,
+            run.style,
+        );
+        let Labels { last, pages } = &mut *labels.borrow_mut();
+        let text = run.text.as_ref();
+        // Adjacent rows usually share typography. A different style on the
+        // next row must not evict measurements for the rest of the list.
+        let mut fresh = || {
+            if last.as_deref() != Some(&key) {
+                *last = Some(Rc::new(key));
+            }
+            Intrinsic {
+                key: last.as_ref().unwrap().clone(),
+                widths: [None; 2],
+            }
+        };
+        let entry = if let Some(entry) = pages.iter_mut().find_map(|p| p.get_mut(text)) {
+            if *entry.key != key {
+                *entry = fresh();
+            }
+            entry
+        } else {
+            // Drop the older half together so a reversal at the limit stays warm.
+            if pages[0].len() == 512 {
+                pages.swap(0, 1);
+                pages[0].clear();
+            }
+            pages[0].entry(text.into()).or_insert_with(fresh)
+        };
+        *entry.widths[width].get_or_insert_with(shape)
+    }
+
     fn layout(&self, m: &Measurement<'_>, minimum: f32) -> Metrics {
         let p = m.paragraph;
         let layout = pango::Layout::new(&self.context);
@@ -250,14 +325,16 @@ fn append(text: &mut String, raw: &str, space: u8) {
 pub(super) fn runs(
     scene: &exact_scene::Snapshot,
     companion: &exact_core_engine::TerminalCompanion,
+    palette: crate::paint::Palette,
     node: u32,
     title: &mut String,
 ) -> Vec<Run> {
     let mut runs = Vec::new();
-    let mut stack = vec![node];
-    while let Some(id) = stack.pop() {
+    let mut stack = vec![(node, palette)];
+    while let Some((id, inherited)) = stack.pop() {
         let Some(item) = scene.item(id) else { continue };
-        stack.extend(item.children.iter().rev().copied());
+        let palette = inherited.enter(companion, id);
+        stack.extend(item.children.iter().rev().map(|&id| (id, palette)));
         let Some((_, raw)) = scene.row::<Text>(id) else {
             continue;
         };
@@ -268,7 +345,7 @@ pub(super) fn runs(
         runs.push(from_meta(
             m,
             title.len() as u32,
-            crate::paint::text_ink(scene, id),
+            palette.text_ink(scene, id),
         ));
     }
     if !companion
@@ -295,7 +372,7 @@ fn from_meta(m: &TerminalNodeMeta, end: u32, ink: Option<u32>) -> Run {
     }
 }
 
-pub(super) fn apply(label: &Label, c: &Control) {
+pub(super) fn attrs(c: &Control) -> pango::AttrList {
     let attrs = pango::AttrList::new();
     let mut start = 0;
     for run in &c.runs {
@@ -313,6 +390,11 @@ pub(super) fn apply(label: &Label, c: &Control) {
     if c.role == Role::Link {
         attrs.insert(pango::AttrInt::new_underline(pango::Underline::Single));
     }
+    attrs
+}
+
+pub(super) fn apply(label: &Label, c: &Control) {
+    let attrs = attrs(c);
     if label.attributes().as_ref() != Some(&attrs) {
         label.set_attributes(Some(&attrs));
     }

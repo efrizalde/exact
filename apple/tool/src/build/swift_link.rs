@@ -12,6 +12,9 @@ impl swift_hooks::SwiftHooks {
     ) {
         if universal || exact_core_link::plan_uses_foreground_blur(plan) {
             sources.push(root().join("apple/foreground/ForegroundBlur.swift"));
+            if self.images {
+                out.push_str("extension SceneImageView: ImageBlurSurface {}\n");
+            }
             if self.tier2_text {
                 sources.push(root().join("apple/foreground/BlurredGlyphTextView.swift"));
             } else {
@@ -24,13 +27,23 @@ impl swift_hooks::SwiftHooks {
     }
 }
 
+pub(super) fn select_system_bars(
+    sources: &mut Vec<PathBuf>,
+    plan: &exact_plan::Plan,
+    reloadable: bool,
+) {
+    if reloadable || exact_apple_stamp::classify::system_bars(plan) {
+        sources.push(root().join("apple/system-bars/SystemBars.swift"));
+    }
+}
+
 pub(super) fn text_sources(
     sources: &mut Vec<PathBuf>,
     text_styles: bool,
     typography: bool,
     plan: &exact_plan::Plan,
     reloadable: bool,
-) {
+) -> bool {
     if text_styles {
         sources.extend(
             ["TextStyle", "TextMeasurement"]
@@ -54,6 +67,29 @@ pub(super) fn text_sources(
             sources.push(root().join("apple/swift/TextBox.swift"));
         }
     }
+    let text = exact_schema::NodeType::Text as u8;
+    let controls = reloadable
+        || plan.nodes.iter().filter(|n| n.node_type == text).any(|n| {
+            let href = n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+                b.kind == exact_plan::BindingKind::Prop && b.id == exact_schema::PropId::Href as u16
+            });
+            let press = n
+                .handlers
+                .iter()
+                .any(|id| plan.handler(id).event == exact_plan::EventKind::Press);
+            (href || press)
+                && exact_core_plan::ancestor_nodes(plan, n.parent, n.arm)
+                    .iter()
+                    .any(|&id| plan.node(id).node_type == text)
+        });
+    if controls {
+        sources.push(root().join("apple/selection/InlineControls.swift"));
+        let layout = root().join("apple/swift/TextSelectionLayout.swift");
+        if !sources.contains(&layout) {
+            sources.push(layout);
+        }
+    }
+    controls
 }
 
 pub(super) const SLIDER_HOOKS: &str = "\
@@ -109,6 +145,12 @@ pub(super) struct OptInHosts {
     pub app_fonts: Vec<String>,
 }
 
+impl OptInHosts {
+    pub(super) fn needs_shown_input(&self, dialogs: bool) -> bool {
+        dialogs || self.native_views
+    }
+}
+
 pub(super) fn select_opt_in_hosts(
     plan: &exact_plan::Plan,
     app_dir: &Path,
@@ -141,28 +183,23 @@ pub(super) fn select_opt_in_hosts(
         own.packages.enable_installed_abi();
     }
     let native_views = own.packages.views;
-    if native_views {
-        sources.push(root().join("apple/native-views/NativeViewHost.swift"));
-    }
     let select_control = crate::selection::select_control(plan, canvas, resident || dynamic_core);
-    if select_control {
-        sources.push(root().join("apple/swift/Select.swift"));
-    }
     let slider = crate::selection::slider(plan, canvas, resident || dynamic_core);
-    if slider {
-        sources.push(root().join("apple/swift/Slider.swift"));
-    }
     let switch_control = crate::selection::switch_control(plan, canvas, resident || dynamic_core);
-    if switch_control {
-        sources.push(root().join("apple/swift/Switch.swift"));
-    }
     let file_picker = crate::selection::file_picker(plan, canvas, resident || dynamic_core);
     let date_picker = crate::selection::date_picker(plan, canvas, resident || dynamic_core);
-    if file_picker {
-        sources.push(root().join("apple/swift/FilePicker.swift"));
-    }
-    if date_picker {
-        sources.push(root().join("apple/swift/DatePicker.swift"));
+    for (selected, source) in [
+        (native_views, "apple/native-views/NativeViewHost.swift"),
+        (select_control, "apple/swift/Select.swift"),
+        (slider, "apple/swift/Slider.swift"),
+        (switch_control, "apple/swift/Switch.swift"),
+        (file_picker, "apple/swift/FilePicker.swift"),
+        (date_picker, "apple/scene/PickerValue.swift"),
+        (date_picker, "apple/swift/DatePicker.swift"),
+    ] {
+        if selected {
+            sources.push(root().join(source));
+        }
     }
     let uses_material = exact_core_link::plan_uses_material(plan);
     if canvas && uses_material {

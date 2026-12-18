@@ -136,7 +136,10 @@ pub fn is_host_resource(source: &str) -> bool {
 }
 
 /// The sole string-literal argument of `exactSurface("name")`.
-pub fn surface_name<'a>(plan: &'a Plan, row: &ResourcesRow) -> Option<&'a str> {
+pub use literal_target as surface_name;
+
+/// The sole string-literal argument of a host reader.
+pub fn literal_target<'a>(plan: &'a Plan, row: &ResourcesRow) -> Option<&'a str> {
     if row.args.len != 1 {
         return None;
     }

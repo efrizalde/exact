@@ -401,6 +401,7 @@ fn style_origins(
 
 /// Read a compiler decision through the page's expression emitter.
 pub(crate) fn selection_expression(
+    page: &crate::plan::Plan,
     selections: &Selections,
     id: usize,
     scope: &crate::expr::Scope,
@@ -412,7 +413,8 @@ pub(crate) fn selection_expression(
         .program
         .as_ref()
         .ok_or("missing selection program")?;
-    let projected = crate::plan::Plan::new(plan);
+    let mut projected = crate::plan::Plan::new(plan);
+    projected.facts.app_module = page.facts.app_module.clone();
     let lower = |code: &serde_json::Value| {
         let pair: [u32; 2] = serde_json::from_value(code.clone()).map_err(|e| e.to_string())?;
         crate::expr::lower(

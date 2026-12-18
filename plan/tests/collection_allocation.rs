@@ -3,7 +3,7 @@ use exact_plan::{
     builder::PlanBuilder,
     bytes::{Reader, Writer},
     collection::{Admission, CollectionPlan, Declaration, Error, KEY_ASCENDING, ORIGIN},
-    BindingKind, BindingsRow, FieldsId, PlanError, RegionKind, TypeKind, Value,
+    BindingKind, BindingsRow, FieldsId, Plan, PlanError, RegionKind, TypeKind, TypesId, Value,
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -15,25 +15,204 @@ struct ProbeAllocator;
 
 thread_local! {
     static WATCH: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static REALLOCS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[global_allocator]
 static ALLOCATOR: ProbeAllocator = ProbeAllocator;
 
+fn record_allocation(bytes: usize) {
+    let _ = WATCH.try_with(|watch| {
+        let (size, count) = watch.get();
+        if size == usize::MAX || bytes == size {
+            watch.set((size, count + 1));
+        }
+    });
+}
+
 unsafe impl GlobalAlloc for ProbeAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = WATCH.try_with(|watch| {
-            let (size, count) = watch.get();
-            if size == usize::MAX || layout.size() == size {
-                watch.set((size, count + 1));
-            }
-        });
+        record_allocation(layout.size());
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
     }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        record_allocation(size);
+        let _ = REALLOCS.try_with(|count| count.set(count.get() + 1));
+        unsafe { System.realloc(ptr, layout, size) }
+    }
+}
+
+#[test]
+fn splitting_the_same_text_across_pool_entries_costs_no_allocations() {
+    let allocations = |words: &[&str]| {
+        let mut plan = PlanBuilder::new(1, 1).finish().unwrap();
+        for &word in words {
+            plan.strings.push(word);
+        }
+        let bytes = plan.encode();
+        WATCH.with(|watch| watch.set((usize::MAX, 0)));
+        let decoded = Plan::decode(&bytes).unwrap();
+        let (_, count) = WATCH.with(|watch| watch.replace((0, 0)));
+        assert_eq!(decoded.encode(), bytes);
+        count
+    };
+    let text = "é".repeat(16_385);
+    assert_eq!(
+        allocations(&[&text[..16_384], "", &text[16_384..]]),
+        allocations(&[&text])
+    );
+}
+
+#[test]
+fn schema_skips_unrelated_pools_and_tables() {
+    let mut b = PlanBuilder::new(1, 1);
+    let string = b.primitive(TypeKind::String);
+    let record = b.record("Row", &[("clé", string)]);
+    let rows = b.list_with_maximum(record, NonZeroU32::new(3));
+    let source = b.source("load", &[string, record], rows);
+    b.source("save", &[record], string);
+    b.source("all", &[], rows);
+    let lean = b.plan().clone();
+    b.module(
+        source,
+        ("example", "data"),
+        "load",
+        false,
+        false,
+        "always",
+        "",
+        "{}",
+    );
+    let expr = b.constant(&Value::str("value"));
+    b.derive("derived", string, expr);
+    b.resource("rows", "load", &[expr], rows, None);
+    b.action("save", &[("value", string)], &[], expr);
+    b.region(RegionKind::Each, None, None, 1, expr, expr, 1);
+    b.node(
+        0,
+        None,
+        None,
+        0,
+        &[BindingsRow {
+            kind: BindingKind::Prop,
+            id: 0,
+            expr,
+            written: true,
+        }],
+        &[],
+        None,
+    );
+    let mut plan = b.finish().unwrap();
+    plan.app_id = "example".into();
+    plan.data.to_mut().resize(32_769, 1);
+    let bytes = plan.encode();
+    let mut full = Plan::decode(&bytes).unwrap();
+    assert_eq!(full, plan);
+    assert_eq!(full.encode(), bytes);
+    assert_eq!(full.nodes.to_mut().capacity(), 1);
+    assert_eq!(full.bindings.to_mut().capacity(), 1);
+    assert_eq!(full.args.capacity(), 1);
+    assert_eq!(full.params.capacity(), 1);
+
+    let read = |bytes: &[u8]| {
+        WATCH.with(|watch| watch.set((usize::MAX, 0)));
+        REALLOCS.with(|count| count.set(0));
+        let schema = Plan::decode_schema(bytes).unwrap();
+        let (_, count) = WATCH.with(|watch| watch.replace((0, 0)));
+        assert_eq!(REALLOCS.with(Cell::get), 0);
+        (schema, count)
+    };
+    let (schema, count) = read(&bytes);
+    assert_eq!(count, read(&lean.encode()).1);
+    // String text and offsets, then one allocation for each of the four row tables.
+    assert_eq!(count, 6);
+    assert_eq!(schema.types, full.types);
+    assert_eq!(schema.fields, full.fields);
+    assert_eq!(schema.strings, full.strings);
+    assert_eq!(schema.sources, full.sources);
+    assert_eq!(schema.source_params, full.source_params);
+    assert_eq!(schema.types.capacity(), schema.types.len());
+    assert_eq!(schema.fields.capacity(), schema.fields.len());
+    assert_eq!(schema.sources.capacity(), schema.sources.len());
+    assert_eq!(schema.source_params.capacity(), schema.source_params.len());
+}
+
+#[test]
+fn schema_does_not_grow_the_type_stack_for_forward_references() {
+    let mut b = PlanBuilder::new(1, 1);
+    let mut ty = b.primitive(TypeKind::String);
+    for _ in 0..64 {
+        ty = b.option(ty);
+    }
+    let mut plan = b.finish().unwrap();
+    plan.types.reverse();
+    for (i, row) in plan.types.iter_mut().enumerate() {
+        row.elem = row.elem.map(|_| TypesId(i as u32 + 1));
+    }
+    let bytes = plan.encode();
+    REALLOCS.with(|count| count.set(0));
+    let schema = Plan::decode_schema(&bytes).unwrap();
+    assert_eq!(REALLOCS.with(Cell::get), 0);
+    assert_eq!(schema.types, plan.types);
+    assert!(schema.sources.is_empty() && schema.source_params.is_empty());
+}
+
+#[test]
+fn schema_and_full_decode_reject_the_same_framing_and_type_errors() {
+    let mut b = PlanBuilder::new(1, 1);
+    let string = b.primitive(TypeKind::String);
+    let row = b.record("Row", &[("clé", string)]);
+    b.list_with_maximum(row, NonZeroU32::new(2));
+    b.source("load", &[string], row);
+    let plan = b.finish().unwrap();
+    let bytes = plan.encode();
+    let refuse = |input: &[u8]| {
+        let error = Plan::decode(input).unwrap_err();
+        assert_eq!(Plan::decode_schema(input).unwrap_err(), error);
+        error
+    };
+    for end in 0..bytes.len() {
+        refuse(&bytes[..end]);
+    }
+    // Magic, version, core digest and the first optional table digest.
+    for at in [0, 4, 8, 47] {
+        let mut damaged = bytes.clone();
+        damaged[at] ^= 1;
+        refuse(&damaged);
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert_eq!(refuse(&trailing), PlanError::TrailingBytes(1));
+    let mut damaged = bytes;
+    let word = "clé".as_bytes();
+    let at = damaged.windows(word.len()).position(|w| w == word).unwrap();
+    damaged[at] = 0xff;
+    assert_eq!(refuse(&damaged), PlanError::BadUtf8);
+    // A later incomplete length must not hide the invalid string.
+    assert_eq!(refuse(&damaged[..at + word.len() + 1]), PlanError::BadUtf8);
+
+    let mut bad = plan.clone();
+    bad.fields[0].ty = row;
+    assert!(matches!(refuse(&bad.encode()), PlanError::TypeCycle { .. }));
+    bad.fields[0].ty.0 = u32::MAX;
+    assert!(matches!(
+        refuse(&bad.encode()),
+        PlanError::BadReference {
+            table: "fields",
+            ..
+        }
+    ));
+    let mut bad = plan;
+    bad.types[0].fields.len = u32::MAX;
+    assert!(matches!(
+        refuse(&bad.encode()),
+        PlanError::BadReference { table: "types", .. }
+    ));
 }
 
 #[test]
@@ -197,4 +376,66 @@ fn damaged_tail_allocates_no_full_body_copy() {
         }))
     );
     assert_eq!(allocations, 0, "{damaged_len}-byte body-sized allocations");
+}
+
+#[test]
+fn repeated_bindings_keep_their_ids_without_retaining_a_row_per_id() {
+    let mut builder = PlanBuilder::new(1, 1);
+    let expr = builder.constant(&Value::Unit);
+    let row = BindingsRow {
+        kind: BindingKind::Prop,
+        id: 0,
+        expr,
+        written: true,
+    };
+    let mut rows = vec![row; 8192];
+    rows[1].written = false;
+    rows[2].kind = BindingKind::Style;
+    rows[3].id = 1;
+    rows[8191].expr = builder.constant(&Value::Bool(true));
+    builder.node(0, None, None, 0, &rows, &[], None);
+    let mut plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    WATCH.with(|watch| watch.set((std::mem::size_of_val(&rows[..]), 0)));
+    let decoded = Plan::decode(&bytes).unwrap();
+    let mut copy = decoded.bindings.clone();
+    let (_, full_tables) = WATCH.with(|watch| watch.replace((0, 0)));
+    assert_eq!(full_tables, 0);
+    assert_eq!(decoded.encode(), bytes);
+    assert!(decoded.bindings.iter().rev().eq(rows.iter().rev().copied()));
+
+    copy.to_mut()[4].id = 9;
+    assert_eq!(copy.get(4).unwrap().id, 9);
+    assert_eq!(copy.get(0), Some(row));
+    assert_eq!(decoded.bindings.get(4), Some(row));
+
+    plan.bindings.to_mut()[8189].expr.len = u32::MAX;
+    assert_eq!(
+        Plan::decode(&plan.encode()),
+        Err(PlanError::BadReference {
+            table: "bindings",
+            row: 8189,
+            field: "expr",
+        })
+    );
+}
+
+#[test]
+fn a_full_binding_dictionary_preserves_the_shared_prefix_and_remaining_rows() {
+    let mut builder = PlanBuilder::new(1, 1);
+    let expr = builder.constant(&Value::Unit);
+    let rows: Vec<_> = (0u16..8192)
+        .map(|i| BindingsRow {
+            kind: BindingKind::Prop,
+            id: i.saturating_sub(2048),
+            expr,
+            written: true,
+        })
+        .collect();
+    builder.node(0, None, None, 0, &rows, &[], None);
+    let plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    let decoded = Plan::decode(&bytes).unwrap();
+    assert_eq!(decoded, plan);
+    assert_eq!(decoded.encode(), bytes);
 }

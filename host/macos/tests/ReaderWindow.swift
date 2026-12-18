@@ -65,6 +65,21 @@ extension ExactMacAppDelegate {
       window.layoutIfNeeded()
       precondition(web.frame == reader.bounds, "guest width differs from frame")
     }
+    if #available(macOS 26.0, *) {
+      // Change the page's available width while its outer frame stays fixed.
+      host.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 40, bottom: 0, right: 60)
+      window.layoutIfNeeded()
+      waitFor("side insets reflow the same message") {
+        host.snapshot?.node(id)?.height == 145
+      }
+      precondition(
+        web.bounds.width == 800 && web.obscuredContentInsets.left == 40
+          && web.obscuredContentInsets.right == 60)
+      host.additionalSafeAreaInsets = NSEdgeInsets()
+      window.layoutIfNeeded()
+      waitFor("restored page width") { host.snapshot?.node(id)?.height == 312 }
+      precondition(reader.subviews.first === web)
+    }
     func press(_ name: String) {
       let button = host.testIds.first(where: { $0.value == name })!.key
       precondition(host.performAccessiblePress(button))

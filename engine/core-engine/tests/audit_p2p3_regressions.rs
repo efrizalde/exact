@@ -1239,3 +1239,43 @@ component App:
         assert_eq!(engine.url(), "/");
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn native_hit_slop_expands_controls_without_changing_layout() {
+    let plan = contract::compile(
+        r#"component App:
+  state active = false
+  action toggle:
+    active = !active
+  view:
+    column:
+      button aria-label="More" testId="more" appearance="none" press=toggle width=36 height=44 -exact-hit-slop="0px 4px"
+      button aria-label="Opt in" testId="opt-in" role="checkbox" aria-checked=active appearance="none" press=toggle height=24 -exact-hit-slop="6px 8px"
+"#,
+    )
+    .unwrap();
+    let mut engine = CoreEngine::new(
+        &plan,
+        1,
+        HostInputs {
+            column: exact_core_plan::StyleColumn::Ios,
+            ..host(VIEWPORT)
+        },
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let revision = engine.take_revision().unwrap().unwrap();
+    let mut snap = Snapshot::default();
+    snap.apply(&revision).unwrap();
+    ack(&mut engine, &revision);
+    for (name, height, edges) in [
+        ("more", 44., [0., 4., 0., 4.]),
+        ("opt-in", 24., [6., 8., 6., 8.]),
+    ] {
+        let node = find_node(&mut engine, name);
+        let (s, _) = snap.row::<exact_scene::Slop>(node).unwrap();
+        assert_eq!([s.top, s.right, s.bottom, s.left], edges);
+        assert_eq!(snap.item(node).unwrap().node.height, height);
+    }
+}

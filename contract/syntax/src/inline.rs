@@ -61,11 +61,11 @@ pub const DEVICE_FACTS: &[&str] = &["exactViewport", "exactPage"];
 
 /// Whether `r` reads a device fact, gated or not, as a child may declare.
 pub fn device_fact(r: &ResourceDecl) -> bool {
-    DEVICE_FACTS.contains(&r.source.as_str())
-        && r.args.is_empty()
-        && r.placeholder.is_none()
-        && r.each.is_none()
-        && r.pages.is_none()
+    // A literal element id names the same mounted box in every use.
+    let shared = (DEVICE_FACTS.contains(&r.source.as_str()) && r.args.is_empty())
+        || (matches!(r.source.as_str(), "exactGeometry" | "exactNativeChain")
+            && matches!(r.args.as_slice(), [Expr::Str(..)]));
+    shared && r.placeholder.is_none() && r.each.is_none() && r.pages.is_none()
 }
 
 /// Whether `r` reads an ungated device fact, which every instance shares.

@@ -173,6 +173,13 @@ impl<'a> Sticky<'a> {
         self.r.reserve(n, each)
     }
 
+    /// Skip complete rows. Leave a partial row for the field decoder.
+    pub(crate) fn skip_rows(&mut self, n: usize, width: usize) -> bool {
+        let whole = self.reserve(n, width);
+        self.read(|r| r.bytes(whole * width).map(|_| ()));
+        whole == n
+    }
+
     /// [`Reader::count`]; zero after a failure.
     #[inline(never)]
     pub fn count(&mut self) -> usize {

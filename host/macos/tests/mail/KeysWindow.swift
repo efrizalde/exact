@@ -123,7 +123,10 @@ extension ExactMacAppDelegate {
           element.accessibilityLabel() == "Period", element.accessibilityIdentifier() == "period",
           element.accessibilityChildren()?.compactMap({
             ($0 as? NSAccessibilityProtocol)?.accessibilityLabel()
-          }) == ["Today", "Week"]
+          }) == ["Today", "Week"],
+          element.accessibilityChildren()?.compactMap({
+            ($0 as? NSAccessibilityProtocol)?.accessibilityIdentifier()
+          }) == ["today", "week"]
         else { fatalError("missing accessible Period name, identifier or choices") }
       } else {
         guard group.accessibilityChildren()?.isEmpty != false,
@@ -177,10 +180,15 @@ extension ExactMacAppDelegate {
         !numbers.contains(index == 0 ? 79 : 0)
       else { fatalError("wrong accessible message order \(numbers)") }
     }
+    let menus = host.menuHostStorage as! MacMenuHost
+    let searchKey = MacKeyChord.parse("Meta+B")!
+    let searchID = find("search")!
+    precondition(menus.shortcutIndex[searchKey] == [searchID])
     checkElements(true)
     checkMessages(0)
     precondition(window.makeFirstResponder(strip))
     press("pause", "enabled", "Resume")
+    precondition(menus.shortcutIndex[searchKey] == nil)
     checkElements(false)
     guard window.firstResponder === strip else { fatalError("hiding Period moved keyboard focus") }
     let arrow = "\u{f703}"
@@ -197,6 +205,7 @@ extension ExactMacAppDelegate {
     send("I")
     checkElements(false)
     press("pause", "enabled", "Pause")
+    precondition(menus.shortcutIndex[searchKey] == [searchID])
     checkElements(true)
     precondition(strip.selectedSegment == 1)
     checkMessages(79)
@@ -454,6 +463,12 @@ extension ExactMacAppDelegate {
     checkKey("k", 40, "KKPKPPKKPK")
     checkKey("\t", 48, "KKPKPPKKPKK", .control)
     precondition(window.firstResponder === keys)
+    // A bare shortcut takes its key before the list's `keydown` listener.
+    let log = text("log")
+    precondition(window.makeFirstResponder(host))
+    type("\u{1b}", 53)
+    until("bare Escape shortcut") { text("escapes") == "E" }
+    precondition(text("log") == log)
     print("Checked key owners \(expected), worker=\(macCoreOffMain)")
   }
 }

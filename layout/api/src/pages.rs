@@ -194,10 +194,19 @@ impl<V> Pages<V> {
     }
 
     pub fn remove(&mut self, key: &impl PageKey) -> Option<V> {
+        self.remove_if(key, |_| true)
+    }
+
+    #[inline]
+    pub(crate) fn remove_if(
+        &mut self,
+        key: &impl PageKey,
+        predicate: impl FnOnce(&V) -> bool,
+    ) -> Option<V> {
         let slot = key.slot();
         let (i, at) = self.index.place(slot)?;
         let page = &mut self.chunks[i / PAGES_PER_CHUNK][i % PAGES_PER_CHUNK];
-        let value = page.slots.get_mut(at)?.take()?;
+        let value = page.slots.get_mut(at)?.take_if(|value| predicate(value))?;
         self.live -= 1;
         page.live -= 1;
         if page.live == 0 {
@@ -246,6 +255,10 @@ impl<V> Pages<V> {
     }
     pub fn is_empty(&self) -> bool {
         self.live == 0
+    }
+
+    pub(crate) fn page_count(&self) -> usize {
+        self.pages
     }
 
     #[cfg(test)]

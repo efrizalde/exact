@@ -12,6 +12,9 @@ use crate::{Bytes, Code, Plan, PlanError, StrId};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+mod runs;
+use runs::Runs;
+
 /// One face of a declared family, as [`PlanBuilder::font_family`] takes it:
 /// `@font-face`'s descriptors (LLP 1019 D2).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,6 +47,9 @@ pub struct PlanBuilder {
     /// Equal type rows in insertion order, including a resumed plan's duplicates.
     types_by: HashMap<TypeKey, Vec<TypesId>, BuildHasherDefault<BodyHasher>>,
     types_indexed: usize,
+    /// Equal `args` and `params` runs share one span (see [`Runs`]).
+    args_by: Runs,
+    params_by: Runs,
 }
 
 /// A `types` row's structure: what makes two rows equal.
@@ -104,11 +110,8 @@ impl PlanBuilder {
                 compiler_identity,
                 ..Plan::default()
             },
-            interned: HashMap::default(),
             bodies: HashMap::with_capacity_and_hasher(256, Default::default()),
-            values: Vec::new(),
-            types_by: HashMap::default(),
-            types_indexed: 0,
+            ..PlanBuilder::default()
         };
         // These eight distinct stack ids are part of the plan vocabulary.
         // A host may resolve several of them to one installed face; their
@@ -139,10 +142,7 @@ impl PlanBuilder {
         PlanBuilder {
             plan,
             interned,
-            bodies: HashMap::default(),
-            values: Vec::new(),
-            types_by: HashMap::default(),
-            types_indexed: 0,
+            ..PlanBuilder::default()
         }
     }
 
@@ -1017,12 +1017,11 @@ impl PlanBuilder {
         self.plan.tools.push(row);
     }
 
-    /// A run of argument expressions.
+    /// A run of argument expressions, shared with an equal run.
     pub fn args(&mut self, exprs: &[Code]) -> ArgsRange {
-        let start = self.plan.args.len() as u32;
-        for expr in exprs {
-            self.plan.args.push(ArgsRow { expr: *expr });
-        }
+        let run = exprs.iter().map(|&expr| ArgsRow { expr }).collect();
+        let word = |r: &ArgsRow| u64::from(r.expr.offset) << 32 | u64::from(r.expr.len);
+        let start = self.args_by.share(&mut self.plan.args, run, word);
         ArgsRange {
             start,
             len: exprs.len() as u32,
@@ -1037,11 +1036,14 @@ impl PlanBuilder {
         writes: &[SlotsId],
         body: Code,
     ) -> ActionsId {
-        let pstart = self.plan.params.len() as u32;
-        for (pname, ty) in params {
-            let name = self.str(pname);
-            self.plan.params.push(ParamsRow { name, ty: *ty });
-        }
+        let run = (params.iter())
+            .map(|&(name, ty)| ParamsRow {
+                name: self.str(name),
+                ty,
+            })
+            .collect();
+        let word = |r: &ParamsRow| u64::from(r.name.0) << 32 | u64::from(r.ty.0);
+        let pstart = self.params_by.share(&mut self.plan.params, run, word);
         let wstart = self.plan.writes.len() as u32;
         for slot in writes {
             self.plan.writes.push(WritesRow { slot: *slot });

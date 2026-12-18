@@ -155,6 +155,11 @@ where
     /// where only a walk can publish it, then compared against the producer's tables.
     #[cfg(exact_native)]
     pub(super) fn walk_native(&mut self, allowed: bool) -> Result<Option<Revision>, String> {
+        self.walk_navigation(allowed, false)
+    }
+
+    #[cfg(exact_native)]
+    fn walk_navigation(&mut self, allowed: bool, retry: bool) -> Result<Option<Revision>, String> {
         let allowed = self.view.delta_allowed(
             allowed,
             #[cfg(test)]
@@ -311,33 +316,46 @@ where
                 .sites
                 .project::<EDITS>(core, &self.view.entries, &mut numbers)?,
         };
+        let session = self.session.as_mut().expect("a booted session");
         if SELECT & exact_core_plan::NATIVE_BAR != 0 && self.view.sites.navigation {
             let reader = session.reader();
-            let next_covered: alloc::collections::BTreeSet<exact_core::SlotId> = projection
-                .tables
-                .sides
+            let sides = &projection.tables.sides;
+            // The projection has already resolved each scroll selector within its visit.
+            let bars = sides.entries.values().filter_map(|(entry, _)| {
+                let slot = numbers.resolve(&reader, entry.node)?;
+                let bar = sides
+                    .chrome
+                    .get(&u64::from(entry.node))
+                    .and_then(|(bar, _)| crate::native::content_scroll_bar(bar));
+                Some((slot, bar))
+            });
+            let next_covered: alloc::collections::BTreeSet<exact_core::SlotId> = sides
                 .covered
                 .keys()
                 .filter_map(|&node| numbers.resolve(&reader, node as u32))
                 .collect();
-            if next_covered != self.view.covered_headers {
-                let leaving: Vec<exact_core::SlotId> = self
-                    .view
-                    .covered_headers
-                    .difference(&next_covered)
-                    .copied()
-                    .collect();
-                let entering: Vec<exact_core::SlotId> = next_covered
-                    .difference(&self.view.covered_headers)
-                    .copied()
-                    .collect();
+            let prior = &self.view.covered_headers;
+            let (leaving, entering) = if *prior == next_covered {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    prior.difference(&next_covered).copied().collect(),
+                    next_covered.difference(prior).copied().collect(),
+                )
+            };
+            if session
+                .set_navigation_coverage(&leaving, &entering, bars)
+                .map_err(|error| format!("navigation coverage: {error:?}"))?
+            {
                 self.view.covered_headers = next_covered;
-                if let Some(session) = &mut self.session {
-                    let _ = session.set_covered_headers(&leaving, &entering);
+                if retry {
+                    return Err("navigation coverage did not settle".into());
                 }
-                return self.walk_native(allowed);
+                drop(projection);
+                return self.walk_navigation(allowed, true);
             }
         }
+        let core = session.core();
         // A live design edit can discard the projection while the acknowledged
         // scene stays on screen. Recover that base only when the cache is gone.
         if self.view.last.is_none()
@@ -352,10 +370,16 @@ where
             });
             self.view.scene.restore_acknowledged_tables(restored);
         }
-        let tables = projection.tables.clone();
-        let (entries, bytes) = publication::extent(&tables);
+        let mut tables = alloc::borrow::Cow::Borrowed(&projection.tables);
+        #[cfg(all(test, debug_assertions))]
+        if self.tests.seed == Seed::RevisitComposition {
+            self.receiver.hold_text(&mut tables, &numbers, session);
+        }
+        let retired = self.receiver.hold_text(&mut tables, &numbers, session);
+        let overlay = matches!(tables, alloc::borrow::Cow::Owned(_));
+        let (entries, bytes) = publication::extent(&projection.tables);
         core.table_work().count(|c| {
-            c.bytes_copied += 2 * bytes;
+            c.bytes_copied += bytes * (1 + u64::from(overlay));
             let held = if self.view.scene.based() && self.view.scene.acknowledged_tables().is_none()
             {
                 self.view
@@ -367,21 +391,15 @@ where
             };
             c.entries_compared += entries + held;
         });
-        self.view.held.1 = entries;
-        let (tables, retired) = {
-            let mut tables = tables;
-            #[cfg(all(test, debug_assertions))]
-            if self.tests.seed == Seed::RevisitComposition {
-                self.receiver.hold_text(&mut tables, &numbers, session);
-            }
-            let retired = self.receiver.hold_text(&mut tables, &numbers, session);
-            (tables, retired)
-        };
+        self.view.held.1 = if overlay { entries } else { 0 };
         #[cfg(not(exact_core_no_std))]
         self.resolve_dialog_commands(Some(&numbers));
         let base = self.view.last.as_ref().map(|last| &last.tables);
         #[allow(unused_mut)]
-        let mut next = self.view.scene.walked_from(base, tables)?;
+        let mut next = self.view.scene.walk_projection(base, tables)?;
+        if next.is_none() {
+            self.view.held.0 = self.view.held.1;
+        }
         #[cfg(not(target_os = "android"))]
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             if self.view.row_pairs.is_some() {

@@ -252,6 +252,7 @@ export function resolveTimestamps(game, development, argv = []) {
   const on = argv.lastIndexOf('--timestamps'), off = argv.lastIndexOf('--no-timestamps');
   return on !== off ? on > off : typeof game.timestamps === 'boolean' ? game.timestamps : development;
 }
+export const withoutWarmup = source => withoutFlag(source, null, 'WARMUP');
 export function withoutTimestamps(source) {
   const out = withoutFlag(source, 'gpuTimestamps', 'TIMESTAMPS');
   assert(!/timestamp-query|createQuerySet|resolveQuerySet|timestampWrites/.test(out), 'a timestamps gate was not removed; fix: guard timestamp code behind gpuTimestamps');
@@ -267,7 +268,7 @@ export function withoutCompute(source, checkRing = true) {
 export function gateSeams(sources, game, sound, assets, bridge = false, warmup = false) {
   if (!warmup) {
     for (const id of ['./worker.mjs', './ring/ring.mjs']) {
-      if (sources[id]) sources[id] = withoutFlag(sources[id], null, 'WARMUP');
+      if (sources[id]) sources[id] = withoutWarmup(sources[id]);
     }
   }
   const bare = { sound: {}, assets: {}, embed: {}, gamepad: {}, osText: {}, timestamps: {} }, names = ['./host.mjs', './worker.mjs'], osText = !!game.osText;
@@ -473,6 +474,13 @@ export const deviceFeatures = names => ({
 export function assertBridgeExports(exports) {
   assert(!exports.includes('bridge_new') || exports.includes('bridge_history'), 'the page exports bridge_new without bridge_history; fix: add bridge_history(s, reader) -> u64 = reader.history(s) to the custom calls! list, or use exact_game_web::export_bridge!()');
 }
+export function bridgeImports(shapes) {
+  const fields = ['publications', 'messagesIn', 'messagesOut', 'bridgeWire', 'actions'];
+  const names = new Bun.Transpiler({ loader: 'js' }).scan(shapes).exports;
+  const missing = fields.filter(field => !names.includes(field));
+  assert(!missing.length, `the page exports bridge_new but its schema is missing ${missing.join(', ')}; fix: in examples/schema.rs use exact_game_web::schema::Bridge::new(&ACTIONS).print::<TheGame>(SEED) with your action list or &[] for none`);
+  return `import { encode, decode, encodedSize } from './wire.mjs'; import { ${fields.join(', ')} } from './schema.mjs';`;
+}
 export function assertNoDevelopmentLooks(bytes) {
   const exports = WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(e => e.name), { names } = functionsOf(inspectWasm(bytes));
   assert(!exports.includes('looks') && !names.some(n => /::look_rows::|lend_look_rows|install_look_(rows|part)/.test(n)), 'delivery holds development look installation; fix: bake constants and compile out the install path');
@@ -642,14 +650,12 @@ async function buildPage(argv, game, place) {
   const commandMarkers = JSON.parse(commandLine[1]);
   const [shapes, namesLine] = schema.replace(commandLine[0] + '\n', '').split('\nexport const names = ');
   const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
-  const wasmBuild = (example, pkg = game.package) => pageWasm(['build', '--manifest-path', place.manifest, '-p', pkg, ...(example ? ['--example', example] : ['--lib']), ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], pkg, example, { ...env, EXACT_GAME_WEB_POST: development || hasPost(sidecar) ? '1' : '0' }, !development, cwd);
+  const wasmBuild = (example, { manifest, pkg } = { manifest: place.manifest, pkg: game.package }) => pageWasm(['build', '--manifest-path', manifest, '-p', pkg, ...(example ? ['--example', example] : ['--lib']), ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], pkg, example, { ...env, EXACT_GAME_WEB_POST: development || hasPost(sidecar) ? '1' : '0' }, !development, cwd);
   const sourcePath = await ownCopy(await wasmBuild(game.entry));
   const profile = development ? 'debug' : 'release';
   const compiler = await readFile(sourcePath), compilerModule = await WebAssembly.compile(compiler);
-  const schemaBuild = `${dist}/.bridge-schema.mjs`;
-  if (game.embed || game.away) await writeFile(schemaBuild, shapes);
-  const schemaValues = (game.embed || game.away) && await import(schemaBuild);
-  if (game.embed || game.away) { await rm(schemaBuild); written.delete(output(schemaBuild)); }
+  const schemaValues = (game.embed || game.away)
+    && await import(`data:text/javascript;base64,${Buffer.from(shapes).toString('base64')}`);
   if (game.away) assert(schemaValues.messagesIn?.[game.away.topic] === 'U64', 'away topic must take U64 milliseconds; fix: export its message shape');
   await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
   const exports = WebAssembly.Module.exports(compilerModule).map(e => e.name);
@@ -705,7 +711,7 @@ async function buildPage(argv, game, place) {
   const html = startEarly(await readFile(game.html ? join(game.dir, game.html) : 'game/web/index.html', 'utf8'));
   const checkModule = game.check?.module && `./${basename(game.check.module)}`;
   if (checkModule) baseSources[checkModule] = await readFile(join(game.dir, game.check.module), 'utf8');
-  baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? "import { encode, decode, encodedSize } from './wire.mjs'; import { publications, messagesIn, messagesOut, bridgeWire, actions } from './schema.mjs';" : '');
+  baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? bridgeImports(shapes) : '');
   if (bridge) {
     baseSources['./worker-wire.mjs'] = wireMode(baseSources['./wire.mjs'], false);
     baseSources['./bridge-read.mjs'] = wireMode(baseSources['./wire.mjs'], true);
@@ -775,7 +781,7 @@ async function buildPage(argv, game, place) {
   let mixer;
   if (heard) {
     const plain = argv.includes('--seed-plain-mixer') || !functionsOf(inspectWasm(compiler)).names.some(name => HEARD_SET.test(name));
-    const mixerPath = await wasmBuild(plain ? 'mixer_plain' : 'mixer', 'exact-game-audio-web');
+    const mixerPath = await wasmBuild(plain ? 'mixer_plain' : 'mixer', place.mixer);
     const mixerNamed = await optimizeWasm(mixerPath, development, { check: bytes => assertCompilerLinks(bytes, { game, kind: toolchain.kind, mixer: true }) }), mixerWasm = stripNames(mixerNamed);
     assert(!plain || !functionsOf(inspectWasm(mixerNamed)).names.some(name => HEARD_SET.test(name) || /^(<exact_game_audio::(voice::Poles|sound::Distance)>::|exact_game_audio::(sound::(falloff|read_heard)|voice::render)\b)/.test(name)), 'mixer_plain.wasm links a filter or a distance model; fix: reach them only from Mixer::new and Audio::decode');
     assert.deepEqual(WebAssembly.Module.imports(await WebAssembly.compile(mixerWasm)), [], 'mixer.wasm has no imports');

@@ -115,3 +115,35 @@ body { margin: 0 } p { margin: 0; height: 312px }
         false,
     );
 }
+
+#[test]
+#[ignore = "checks WebKit's fixed content and CSS viewports inside a mounted AppKit reader"]
+fn webkit_viewport_tracks_the_readers_own_safe_area() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"ReaderEdges","id":"org.example.readeredges"}}"#,
+    )
+    .unwrap();
+    fs::write(app.path().join("app.contract"), r#"component App:
+  view:
+    column width="100%" height="100%":
+      iframe "/message.html" sandbox="" width="100%" height=130 position="absolute" bottom=10 testId="message"
+"#).unwrap();
+    fs::write(
+        app.path().join("message.html"),
+        r#"<style>
+body { margin: 0 }
+footer { position: fixed; inset: auto 0 0; height: 10px }
+</style>
+<footer></footer><div style="height:100lvh"></div><div style="height:100svh"></div>"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-reader-edges"),
+        "ReaderEdges",
+        include_str!("Edges.swift"),
+        false,
+    );
+}

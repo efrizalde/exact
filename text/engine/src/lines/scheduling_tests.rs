@@ -7,6 +7,7 @@ fn synchronous_line_layout_shapes_without_waiting_for_a_reply() {
         shapes: usize,
         polls: usize,
         reply: bool,
+        known: Option<ShapeParagraph>,
     }
 
     impl Shaper for Waiting {
@@ -16,6 +17,15 @@ fn synchronous_line_layout_shapes_without_waiting_for_a_reply() {
             run.unsafe_to_break = None;
             run.unsafe_to_concat = None;
             run
+        }
+
+        fn poll_text(&mut self, text: &ShapeParagraph) -> Poll<Option<ShapeParagraph>> {
+            if let Some(known) = &self.known {
+                assert_eq!(known, text);
+                return Poll::Ready(Some(known.clone()));
+            }
+            self.known = Some(text.as_str().into());
+            Poll::Pending
         }
 
         fn poll_shape(
@@ -72,6 +82,7 @@ fn synchronous_line_layout_shapes_without_waiting_for_a_reply() {
     let before = shaper.shapes;
     let expected = p.layout(&mut shaper, None);
     assert_eq!(shaper.polls, 0);
+    assert!(shaper.known.is_none());
     assert!(shaper.shapes > before);
     assert_eq!(
         expected
@@ -80,6 +91,29 @@ fn synchronous_line_layout_shapes_without_waiting_for_a_reply() {
             .collect::<Vec<_>>(),
         [0..3, 3..5]
     );
+
+    let mut job = Preparation::new(
+        Items::plain("aa bb"),
+        std::rc::Rc::new(vec![TextStyle::default()]),
+        p.settings.clone(),
+        Waiting {
+            reply: true,
+            ..Default::default()
+        },
+        None,
+        &CalcTable::default(),
+        None,
+        exact_layout::FragmentArena::default(),
+    )
+    .unwrap();
+    assert!(job.step(&mut Budget::new(1)).is_pending());
+    let (ready, host) = loop {
+        if let Poll::Ready(result) = job.step(&mut Budget::new(1)) {
+            break result.unwrap();
+        }
+    };
+    assert!(ready.flow.text.ptr_eq(host.known.as_ref().unwrap()));
+    assert_eq!(ready.breaks, p.breaks);
 
     struct MeasureGreedy(Vec<usize>);
 

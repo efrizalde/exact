@@ -92,6 +92,8 @@ pub enum Refused {
     Bound,
     /// A model-picture pool has no encoding supported by this device.
     UnsupportedEncoding,
+    /// An animated model's nodes and joints exceed the matrix rows per instance.
+    AnimationRows,
 }
 
 impl Refused {
@@ -118,18 +120,21 @@ impl Refused {
             Absent => "E0837",
             Bound => "E0838",
             UnsupportedEncoding => "E0839",
+            AnimationRows => "E0840",
         }
     }
 
     pub const fn fix(self) -> &'static str {
+        use Refused::*;
         match self {
-            Refused::Version => "bake the assets again with this build's tool",
-            Refused::Absent => "serve every record the catalogue names beside it, or bake again",
-            Refused::Bound => {
-                "raise the bytes written a frame (`layer_bound`), or use a narrower picture"
-            }
-            Refused::UnsupportedEncoding => {
+            Version => "bake the assets again with this build's tool",
+            Absent => "serve every record the catalogue names beside it, or bake again",
+            Bound => "raise the bytes written a frame (`layer_bound`), or use a narrower picture",
+            UnsupportedEncoding => {
                 "bake an RGBA8 fallback or a compressed variant this device supports"
+            }
+            AnimationRows => {
+                "set `rows` in `animated_models` or `socket_models` to at least `node_count() + joint_count()` for every model"
             }
             _ => "this is not a record the bake wrote; bake the assets again",
         }
@@ -339,10 +344,9 @@ pub(crate) fn decoded_size(width: u32, height: u32, seeds: Seeded) -> Result<u64
 
 /// Whether `bytes` holds exactly `size` bytes (or, under the seed, anything).
 pub(crate) fn sized(bytes: &[u8], size: u64, seeds: Seeded) -> Result<(), Refused> {
-    match bytes.len() as u64 == size || seeds.has(ReadSeed::LengthUnchecked) {
-        true => Ok(()),
-        false => Err(Refused::Length),
-    }
+    (bytes.len() as u64 == size || seeds.has(ReadSeed::LengthUnchecked))
+        .then_some(())
+        .ok_or(Refused::Length)
 }
 
 fn header(bytes: &[u8], kind: u8, size: usize, seeds: Seeded) -> Result<(), Refused> {
@@ -358,10 +362,7 @@ fn header(bytes: &[u8], kind: u8, size: usize, seeds: Seeded) -> Result<(), Refu
     if bytes[5] != VERSION && !seeds.has(ReadSeed::VersionUnchecked) {
         return Err(Refused::Version);
     }
-    match bytes.len() < size {
-        true => Err(Refused::Short),
-        false => Ok(()),
-    }
+    (bytes.len() >= size).then_some(()).ok_or(Refused::Short)
 }
 
 /// Reads a picture record's header and rectangles.

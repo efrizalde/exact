@@ -49,6 +49,83 @@ fn read_u64(bytes: &[u8], off: &mut usize) -> u64 {
 }
 
 #[test]
+fn single_line_labels_select_android_typography_without_a_font_or_line_height() {
+    for style in [r#"white-space="nowrap""#, "line-clamp=1"] {
+        let source = format!("component App:\n  view:\n    text \"a label\" {style}\n");
+        assert!(
+            exact_core_link::plan_uses_android_typography(&contract::compile(&source).unwrap()),
+            "{style}"
+        );
+    }
+}
+
+#[cfg(exact_typography)]
+#[test]
+fn single_line_labels_send_one_row_beside_a_wrapping_label() {
+    let source = r#"component App:
+  view:
+    column:
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" text-overflow="ellipsis" overflow="hidden" testId="nowrap"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" testId="normal"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=1 testId="clamp"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" overflow="hidden" testId="clip"
+"#;
+    let viewport = Viewport {
+        width: 390.0,
+        height: 844.0,
+        font: 16.0,
+    };
+    let mut session = Session::boot(
+        &compile_plan(source),
+        1,
+        viewport,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    for (id, height, flags) in [
+        ("nowrap", 24.0, 0xc0),
+        ("normal", 72.0, 0),
+        ("clamp", 24.0, 0xc0),
+        ("clip", 24.0, 0x40),
+    ] {
+        let node = &mirror.nodes[&mirror.by_test_id(id).unwrap()];
+        assert_eq!(&node.frame[2..], &[160.0, height], "{id}");
+        assert_eq!(node.text_flags & 0xc0, flags, "{id}");
+        assert_eq!(
+            node.text,
+            "A line with enough words to wrap over several rows."
+        );
+    }
+}
+
+#[cfg(exact_typography)]
+#[test]
+fn single_line_labels_shrink_next_to_an_icon() {
+    let source = r#"component App:
+  view:
+    row width=200:
+      view width=40 height=24 flex-shrink=0
+      text "A line with enough words to wrap over several rows." font-size=16 line-height="24px" line-clamp=1 testId="title"
+"#;
+    let mut session = Session::boot(
+        &compile_plan(source),
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let title = &mirror.nodes[&mirror.by_test_id("title").unwrap()];
+    assert_eq!(title.frame, [40.0, 0.0, 160.0, 24.0]);
+    assert_eq!(title.text_flags & 0xc0, 0xc0);
+}
+
+#[test]
 fn boots_preloads_delivers_and_publishes_incremental_deltas() {
     let plan = compile_plan(LIST_APP);
     let urls = launch_urls(&plan, "/");

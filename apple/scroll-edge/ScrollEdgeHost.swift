@@ -1,46 +1,34 @@
 import ObjectiveC
 import UIKit
 
-@MainActor private final class ScrollEdgeHostAssocKey {
-  static let token = ScrollEdgeHostAssocKey()
-}
-
-/// Opt-in UIKit iOS 26+ `UIScrollView` edge-effect presenter (`LLP 1172.002` E7, `P9` opt-in link
-/// unit, `P12` session-scoped via associated object on `SessionView`).
-///
-/// Apply only authored edge overrides. Keep the outgoing presentation intact
-/// through an interactive pop and reset styles and visibility before reuse.
+/// Keep outgoing edges through an interactive pop. Reset authored overrides
+/// when the row retires or the host reuses a view (LLP 1172.002 E7).
 @MainActor
 final class ScrollEdgeHost {
   private var active: Set<UInt32> = []
 
-  private static func assocKey() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(ScrollEdgeHostAssocKey.token).toOpaque())
-  }
+  private static let token = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
 
   static func attached(to view: SessionView) -> ScrollEdgeHost? {
-    objc_getAssociatedObject(view, assocKey()) as? ScrollEdgeHost
+    objc_getAssociatedObject(view, key) as? ScrollEdgeHost
   }
 
   static func ensure(on view: SessionView) -> ScrollEdgeHost {
     if let existing = attached(to: view) { return existing }
     let host = ScrollEdgeHost()
-    objc_setAssociatedObject(view, assocKey(), host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return host
   }
 
   static func detach(from view: SessionView) {
     guard let host = attached(to: view) else { return }
-    for id in host.active {
-      if let child = view.views[id] {
-        resetEffects(on: child)
-      }
-    }
+    for id in host.active { resetEffects(on: view.views[id]) }
     host.active.removeAll()
-    objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
-  private static func scrollView(for view: UIView) -> UIScrollView? {
+  private static func scrollView(for view: UIView?) -> UIScrollView? {
     guard let scroll = view as? UIScrollView, !(scroll is UITextView) else { return nil }
     return scroll
   }
@@ -73,7 +61,7 @@ final class ScrollEdgeHost {
     set(scroll.leftEdgeEffect, 8, rtl ? 32 : 16)
   }
 
-  static func resetEffects(on view: UIView) {
+  private static func resetEffects(on view: UIView?) {
     guard let scroll = scrollView(for: view) else { return }
     applyEffect(nil, to: scroll)
   }
@@ -82,25 +70,21 @@ final class ScrollEdgeHost {
     active.contains(id)
   }
 
-  func sync(_ id: UInt32, on session: SessionView) {
-    guard let view = session.views[id], let scroll = Self.scrollView(for: view) else {
-      active.remove(id)
+  static func sync(_ id: UInt32, on session: SessionView) {
+    guard let scroll = scrollView(for: session.views[id]) else {
+      attached(to: session)?.active.remove(id)
       return
     }
-    guard let snapshot = session.snapshot,
-      let row: ExactSceneScrollEdge = snapshot.row(id, .scrolledge)
-    else {
-      if active.remove(id) != nil {
-        Self.applyEffect(nil, to: scroll)
-      }
-      return
+    if let row: ExactSceneScrollEdge = session.snapshot?.row(id, .scrolledge) {
+      ensure(on: session).active.insert(id)
+      applyEffect(row, to: scroll)
+    } else if attached(to: session)?.active.remove(id) != nil {
+      applyEffect(nil, to: scroll)
     }
-    active.insert(id)
-    Self.applyEffect(row, to: scroll)
   }
 
   func retire(_ id: UInt32, _ view: UIView?, keepingDisplay: Bool) {
-    if active.remove(id) != nil, !keepingDisplay, let view {
+    if active.remove(id) != nil, !keepingDisplay {
       Self.resetEffects(on: view)
     }
   }
@@ -108,29 +92,5 @@ final class ScrollEdgeHost {
   func resetRecycled(_ id: UInt32, _ view: UIView) {
     active.remove(id)
     Self.resetEffects(on: view)
-  }
-}
-
-extension SessionView {
-  func syncScrollEdgeFace(_ id: UInt32) {
-    if let view = views[id], view is UIScrollView, !(view is UITextView),
-      let snapshot, snapshot.row(id, .scrolledge) as ExactSceneScrollEdge? != nil
-    {
-      ScrollEdgeHost.ensure(on: self).sync(id, on: self)
-    } else {
-      ScrollEdgeHost.attached(to: self)?.sync(id, on: self)
-    }
-  }
-
-  func retireScrollEdge(_ id: UInt32, _ view: UIView?, keepingDisplay: Bool) {
-    ScrollEdgeHost.attached(to: self)?.retire(id, view, keepingDisplay: keepingDisplay)
-  }
-
-  func resetRecycledScrollEdgeView(_ id: UInt32, _ view: UIView) {
-    ScrollEdgeHost.attached(to: self)?.resetRecycled(id, view)
-  }
-
-  func detachScrollEdgeHost() {
-    ScrollEdgeHost.detach(from: self)
   }
 }

@@ -7,7 +7,7 @@ import Foundation
 private let macNativeEventControlInput: UInt32 = 19
 private let macNativeEventControlChange: UInt32 = 20
 
-private func postMacControlValue(
+func postMacControlValue(
   host: SessionView?, nodeId: UInt32, value: String, emitInput: Bool, emitChange: Bool
 ) {
   guard let host, let session = host.session, let snapshot = host.snapshot,

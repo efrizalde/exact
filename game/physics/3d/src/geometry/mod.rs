@@ -177,11 +177,7 @@ impl Geometry {
     pub fn attach(&mut self, local: Pose) {
         let turn = orthonormal(local.rotation);
         self.centre = turn.rotate(self.centre * local.scale) + local.translation;
-        self.axes = [
-            turn.rotate(self.axes[0]),
-            turn.rotate(self.axes[1]),
-            turn.rotate(self.axes[2]),
-        ];
+        self.axes = self.axes.map(|axis| turn.rotate(axis));
     }
     #[inline]
     fn vector(&self, v: V) -> V {
@@ -189,11 +185,7 @@ impl Geometry {
     }
     #[inline]
     fn inverse_rotate(&self, v: V) -> V {
-        vec3([
-            self.axes[0].dot(v),
-            self.axes[1].dot(v),
-            self.axes[2].dot(v),
-        ])
+        vec3(self.axes.map(|axis| axis.dot(v)))
     }
     #[inline]
     fn vertex(&self, v: V) -> V {
@@ -202,11 +194,7 @@ impl Geometry {
     #[inline]
     pub fn place(&self, b: &Body, out: &mut Self) {
         out.centre = b.origin() + b.rot.rotate(self.centre);
-        out.axes = [
-            b.rot.rotate(self.axes[0]),
-            b.rot.rotate(self.axes[1]),
-            b.rot.rotate(self.axes[2]),
-        ];
+        out.axes = self.axes.map(|axis| b.rot.rotate(axis));
     }
     pub fn solid_radius(&self) -> f32 {
         self.sweep_slop(f32::INFINITY)
@@ -302,12 +290,9 @@ impl Geometry {
             Kind::Box(h) if self.axes == [V::X, V::Y, V::Z] => {
                 return (maxv(d, -d) + *h).length();
             }
-            Kind::Box(h) => {
+            Kind::Box(_) => {
                 return (0..8)
-                    .map(|i| {
-                        let s = |bit: u32| if i & bit == 0 { -1. } else { 1. };
-                        reach(V::new(s(1) * h.x, s(2) * h.y, s(4) * h.z))
-                    })
+                    .map(|i| reach(self.local_point(i)))
                     .fold(0., f32::max);
             }
             Kind::Hull(h) => &h.vertices,

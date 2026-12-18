@@ -709,3 +709,108 @@ fn select_control_reports_bound_value_without_option_labels() {
         vec!["Region", "FR", "", "Done"]
     );
 }
+
+#[cfg(exact_native)]
+#[test]
+fn pressable_text_keeps_its_action_when_the_label_changes() {
+    let plan = contract::compile(
+        r#"component App:
+  state expanded = false
+  action toggle:
+    expanded = !expanded
+  view:
+    column:
+      text "History"
+      text (expanded ? "Hide" : "Show") role="button" press=toggle
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let activation = exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE;
+    for (step, expected) in ["Show", "Hide", "Show"].into_iter().enumerate() {
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        let root = scene.item(scene.tables().roots[0]).unwrap();
+        let label = root.children[0];
+        let node = root.children[1];
+        assert_eq!(scene.item(label).unwrap().node.flags & activation, 0);
+        assert_eq!(scene.row::<Text>(node).unwrap().1.as_str(), expected);
+        assert_eq!(
+            scene.item(node).unwrap().node.flags & activation,
+            activation
+        );
+        if step == 2 {
+            break;
+        }
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+}
+
+#[test]
+fn markdown_measurement_uses_the_displayed_lines() {
+    use exact_engine_api::{Metrics, StyledPlatform};
+    use exact_schema::WhiteSpace;
+
+    struct Lines;
+    impl StyledPlatform for Lines {
+        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
+            let text = r.runs[0].text.as_ref();
+            assert!(!text.contains("**"), "measure the rendered text: {text:?}");
+            let lines = match r.paragraph.white_space {
+                WhiteSpace::PreWrap | WhiteSpace::PreLine => text.lines().count(),
+                _ => 1,
+            };
+            Metrics::new(96., 22. * lines as f32, 16.)
+        }
+    }
+
+    let plan = contract::compile(
+        r#"component App:
+  state items = "1. Apricot\n2. Banana\n3. Cherry"
+  state formatted = true
+  action toggle:
+    formatted = !formatted
+  view:
+    column:
+      text items markup=(formatted ? "markdown" : "none") role="button" press=toggle
+      text items markup="markdown" font-size=16 line-height="22px"
+      text items markup="markdown" white-space="pre-line"
+      text items white-space="pre-line"
+      text items
+      text items markup="markdown" white-space="nowrap"
+      text "**bold**" markup="markdown"
+"#,
+    )
+    .unwrap();
+    let mut inputs = host(VIEWPORT);
+    inputs.platform = Box::new(Lines);
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, inputs).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for (step, expected) in [66., 22., 66.].into_iter().enumerate() {
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        let root = scene.item(scene.tables().roots[0]).unwrap();
+        let heights: Vec<_> = root
+            .children
+            .iter()
+            .map(|&id| scene.item(id).unwrap().node.height)
+            .collect();
+        assert_eq!(heights, [expected, 66., 66., 66., 22., 22., 22.]);
+        if step == 2 {
+            break;
+        }
+        let node = root.children[0];
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+}

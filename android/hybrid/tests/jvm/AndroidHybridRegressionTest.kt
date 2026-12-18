@@ -69,6 +69,7 @@ object AndroidHybridRegressionTest {
         testCanvasMotion()
         testTranslationHitTargets()
         testParagraphRuns()
+        testSingleLineStyleChanges()
         testPlainLineWidth()
         // A 40px trailing span puts the baseline below the requested 20px line box.
         requireHybridEquals(48f, paragraphHeight(48, 1, 20f, true, true), "retain the larger run's descent")
@@ -76,17 +77,75 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(60f, paragraphHeight(48, 2, 30f, true, true), "retain extra leading")
         requireHybridEquals(20f, paragraphHeight(24, 1, 20f, true, false), "plain text uses explicit height")
         requireHybridEquals(48f, paragraphHeight(48, 1, 20f, false, true), "natural height")
+        testShortLineHeightBaselineMetrics()
         testFontStackGenericBeforeBundledDoesNotInvert()
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
+        testScrollReportAxis()
         testQuietScrollWakeSuppression()
         testBidiUtf16SelectionPreservation()
+        testFieldBackgroundResolutionAndWireTransitions()
         testWholeDeltaPreservesScrollAcrossSameGenAndDropsOnRenewal()
         testKeptSnapshotReplacement()
+        testRootSettingsEntry()
         testNativeViewAndVideoGeometryProjectionParity()
         Wave3AccessibilityTest.runAll()
         println("AndroidHybridRegressionTest passed")
+    }
+
+    private fun testRootSettingsEntry() {
+        check(ROOT_SETTINGS)
+        val type = SettingsNative::class.java
+        val entry = type.getDeclaredMethod("createApp", ByteArray::class.java)
+        check(java.lang.reflect.Modifier.isNative(entry.modifiers))
+        check(!java.lang.reflect.Modifier.isStatic(entry.modifiers))
+        check(entry.returnType == Long::class.javaPrimitiveType)
+        val callback = type.getDeclaredMethod(
+            "setting", String::class.java, String::class.java, Int::class.javaPrimitiveType,
+        )
+        check(callback.returnType == String::class.java)
+
+        val entries = mutableMapOf<String, Any>("wrong" to 4, "large" to "12345")
+        var pending: Pair<String, String>? = null
+        var applied = 0
+        val editorType = android.content.SharedPreferences.Editor::class.java
+        val editor = java.lang.reflect.Proxy.newProxyInstance(
+            type.classLoader, arrayOf(editorType),
+        ) { proxy, method, args ->
+            when (method.name) {
+                "putString" -> {
+                    pending = (args[0] as String) to (args[1] as String)
+                    proxy
+                }
+                "apply" -> {
+                    val (key, value) = checkNotNull(pending)
+                    entries[key] = value
+                    pending = null
+                    applied++
+                    null
+                }
+                else -> error("unexpected editor call: $method")
+            }
+        }
+        val preferencesType = android.content.SharedPreferences::class.java
+        val preferences = java.lang.reflect.Proxy.newProxyInstance(
+            type.classLoader, arrayOf(preferencesType),
+        ) { _, method, args ->
+            when (method.name) {
+                "edit" -> editor
+                "getString" -> entries[args[0] as String] as String?
+                else -> error("unexpected preference call: $method")
+            }
+        } as android.content.SharedPreferences
+        val store = SettingsNative(preferences)
+        check(store.setting("missing", null, 4) == null)
+        check(store.setting("wrong", null, 4) == null)
+        check(store.setting("large", null, 4) == null)
+        check(applied == 0)
+        store.setting("value", "null", 4)
+        check(applied == 1)
+        check(SettingsNative(preferences).setting("value", null, 4) == "null")
     }
 
     private fun testOwnerResultsBeforeDraw() {
@@ -384,6 +443,35 @@ object AndroidHybridRegressionTest {
             }) { _, _ -> error("ineligible line") }
             check(calls == 1 && width == 9f)
         }
+    }
+
+    private fun testSingleLineStyleChanges() {
+        val scene = SceneState()
+        val label = SceneNode(1).apply {
+            kind = KIND_TEXT
+            text = "A line\nwith several words"
+        }
+        scene.nodes[1] = label
+        fun style(flags: Int) {
+            label.singleLineState = 2
+            val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putLong(1L).putInt(1).put(0.toByte())
+            buf.putInt(1).putInt(1).putInt(0).putInt(0)
+            buf.putInt(1).putInt(1).put(MASK_TEXT_STYLE.toByte())
+            buf.putInt(0).putFloat(16f).putShort(400.toShort()).putFloat(24f)
+            buf.put(0.toByte()).put(flags.toByte()).putFloat(1f).put(0.toByte()).putShort(0.toShort())
+            repeat(4) { buf.putInt(0) }
+            scene.applyDelta(buf.bytes())
+            requireHybridEquals(0, label.singleLineState, "discard the previous wrap decision")
+        }
+        style(0xcf)
+        check(label.singleLine && label.ellipsize && label.italic && label.tabularNums)
+        requireHybridEquals("A line with several words", label.layoutText(label.text), "single line")
+        style(0x4f)
+        check(label.singleLine && !label.ellipsize)
+        style(0x0f)
+        check(!label.singleLine && !label.ellipsize)
+        requireHybridEquals("A line\nwith several words", label.layoutText(label.text), "normal wrapping")
     }
 
     private fun testParagraphRuns() {
@@ -748,6 +836,181 @@ object AndroidHybridRegressionTest {
         )
     }
 
+    private fun testFieldBackgroundResolutionAndWireTransitions() {
+        fun fieldDelta(
+            revision: Long,
+            whole: Boolean,
+            includeGeom: Boolean,
+            flags: Int,
+            bgColor: Int,
+        ): ByteArray {
+            val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putLong(revision)
+            buf.putInt(1) // scene generation
+            buf.put(if (whole) 1.toByte() else 0.toByte())
+            buf.putInt(1); buf.putInt(10) // roots = [10]
+            buf.putInt(0) // removed
+            buf.putInt(0) // renewed
+            buf.putInt(1) // 1 node
+            buf.putInt(10) // id
+            val mask = (if (includeGeom) MASK_GEOM else 0) or MASK_PAINT
+            buf.put(mask.toByte())
+            if (includeGeom) {
+                buf.putInt(1) // generation
+                buf.put(KIND_FIELD.toByte())
+                buf.put(ROLE_TEXTBOX.toByte())
+                buf.putInt(flags)
+                buf.putInt(0) // parent
+                buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(200f); buf.putFloat(44f)
+                buf.put(0.toByte()) // inert
+            }
+            // MASK_PAINT
+            buf.putInt(bgColor)
+            repeat(4) { buf.putFloat(0f) } // border widths
+            repeat(4) { buf.putInt(0) } // border colours
+            repeat(4) { buf.putFloat(0f) } // corner radii
+            repeat(4) { buf.putInt(0) } // gestures, removed gestures, styles, reorders
+            return buf.bytes()
+        }
+
+        val scene = SceneState()
+
+        // 1. Plain default <input> (no FLAG_FIELD_BARE) keeps default light/dark surface fill.
+        scene.applyDelta(fieldDelta(1L, whole = true, includeGeom = true, flags = FLAG_EDITABLE, bgColor = 0))
+        val plain = scene.nodes[10]!!
+        requireHybridEquals(false, plain.isFieldBare, "plain input must not be bare")
+        requireHybridEquals(
+            0xFFF1F5F9.toInt(),
+            ExactFieldHost.resolveFieldBackground(plain, darkMode = false),
+            "plain input light fallback fill",
+        )
+        requireHybridEquals(
+            0xFF1E293B.toInt(),
+            ExactFieldHost.resolveFieldBackground(plain, darkMode = true),
+            "plain input dark fallback fill",
+        )
+
+        // 2. Explicit transparent, rgba(255,255,255,0), appearance="none", and bare <textarea> stay alpha 0.
+        scene.applyDelta(
+            fieldDelta(2L, whole = true, includeGeom = true, flags = FLAG_EDITABLE or FLAG_FIELD_BARE, bgColor = 0),
+        )
+        val bare = scene.nodes[10]!!
+        requireHybridEquals(true, bare.isFieldBare, "bare input carries FLAG_FIELD_BARE")
+        requireHybridEquals(
+            0,
+            ExactFieldHost.resolveFieldBackground(bare, darkMode = false),
+            "transparent bare input light fill must be Color.TRANSPARENT",
+        )
+        requireHybridEquals(
+            0,
+            ExactFieldHost.resolveFieldBackground(bare, darkMode = true),
+            "transparent bare input dark fill must be Color.TRANSPARENT",
+        )
+
+        // Zero-alpha non-zero RGB (rgba(255,255,255,0) with border) still resolves to Color.TRANSPARENT.
+        scene.applyDelta(
+            fieldDelta(3L, whole = false, includeGeom = false, flags = 0, bgColor = 0x00FFFFFF),
+        )
+        requireHybridEquals(
+            0,
+            ExactFieldHost.resolveFieldBackground(scene.nodes[10]!!, darkMode = false),
+            "rgba(255,255,255,0) bare input resolves to alpha 0",
+        )
+
+        // Bare multiline <textarea> preserves both FLAG_FIELD_MULTILINE and FLAG_FIELD_BARE.
+        scene.applyDelta(
+            fieldDelta(
+                4L,
+                whole = true,
+                includeGeom = true,
+                flags = FLAG_EDITABLE or FLAG_FIELD_MULTILINE or FLAG_FIELD_BARE,
+                bgColor = 0,
+            ),
+        )
+        val bareArea = scene.nodes[10]!!
+        requireHybridEquals(true, bareArea.isFieldMultiline && bareArea.isFieldBare, "bare textarea flags")
+        requireHybridEquals(
+            0,
+            ExactFieldHost.resolveFieldBackground(bareArea, darkMode = false),
+            "bare transparent textarea resolves to Color.TRANSPARENT",
+        )
+
+        // 3. light-dark(transparent, #1e293b): alpha 0 in light mode, #1e293b in dark mode.
+        scene.applyDelta(fieldDelta(5L, whole = false, includeGeom = false, flags = 0, bgColor = 0))
+        requireHybridEquals(
+            0,
+            ExactFieldHost.resolveFieldBackground(scene.nodes[10]!!, darkMode = false),
+            "light-dark(transparent, #1e293b) in light mode",
+        )
+        scene.applyDelta(
+            fieldDelta(6L, whole = false, includeGeom = false, flags = 0, bgColor = 0xFF1E293B.toInt()),
+        )
+        requireHybridEquals(
+            0xFF1E293B.toInt(),
+            ExactFieldHost.resolveFieldBackground(scene.nodes[10]!!, darkMode = true),
+            "light-dark(transparent, #1e293b) in dark mode",
+        )
+
+        // 4. Dynamic incremental MASK_PAINT-only transitions #e0f2fe -> transparent -> #e0f2fe.
+        scene.applyDelta(
+            fieldDelta(7L, whole = false, includeGeom = false, flags = 0, bgColor = 0xFFE0F2FE.toInt()),
+        )
+        requireHybridEquals(
+            0xFFE0F2FE.toInt(),
+            ExactFieldHost.resolveFieldBackground(scene.nodes[10]!!, darkMode = false),
+            "dynamic solid fill #e0f2fe",
+        )
+        scene.applyDelta(fieldDelta(8L, whole = false, includeGeom = false, flags = 0, bgColor = 0))
+        requireHybridEquals(true, scene.nodes[10]!!.isFieldBare, "MASK_PAINT delta preserves FLAG_FIELD_BARE")
+        requireHybridEquals(
+            0,
+            ExactFieldHost.resolveFieldBackground(scene.nodes[10]!!, darkMode = false),
+            "dynamic transition to transparent",
+        )
+        scene.applyDelta(
+            fieldDelta(9L, whole = false, includeGeom = false, flags = 0, bgColor = 0xFFE0F2FE.toInt()),
+        )
+        requireHybridEquals(
+            0xFFE0F2FE.toInt(),
+            ExactFieldHost.resolveFieldBackground(scene.nodes[10]!!, darkMode = false),
+            "dynamic transition back to #e0f2fe",
+        )
+    }
+
+    private fun testScrollReportAxis() {
+        val scene = SceneState()
+        fun publish(revision: Long, geometry: Int): SceneNode {
+            val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putLong(revision).putInt(1).put(if (revision == 1L) 1.toByte() else 0.toByte())
+            buf.putInt(1).putInt(1).putInt(0).putInt(0).putInt(1)
+            buf.putInt(1).put((MASK_GEOM or MASK_SCROLL).toByte())
+            buf.putInt(1).put(KIND_SCROLL.toByte()).put(ROLE_NONE.toByte())
+            buf.putInt(FLAG_SCROLLS).putInt(0)
+            buf.putFloat(0f).putFloat(0f).putFloat(240f).putFloat(120f).put(geometry.toByte())
+            // Both axes have travel, but the action receives just the authored axis.
+            buf.putFloat(720f).putFloat(600f).putFloat(Float.POSITIVE_INFINITY).putFloat(Float.NEGATIVE_INFINITY)
+            repeat(4) { buf.putInt(0) }
+            scene.applyDelta(buf.bytes())
+            return checkNotNull(scene.nodes[1])
+        }
+        val rail = publish(1, 2)
+        check(!rail.inert && rail.canScrollX && rail.canScrollY)
+        check(!rail.moveScroll(0f, 20f))
+        for (x in listOf(240f, 479.75f, 480f, 0f)) {
+            check(rail.moveScroll(x, 20f))
+            requireHybridEquals(x, rail.reportOffset, "horizontal scroll reports the displayed left offset")
+            check(!rail.moveScroll(x, 20f))
+        }
+        val column = publish(2, 0)
+        check(!column.moveScroll(50f, column.scrollY))
+        check(column.moveScroll(50f, 64f))
+        requireHybridEquals(64f, column.reportOffset, "vertical scroll ignores horizontal travel")
+        val inert = publish(3, 3)
+        check(inert.inert && inert.reportsScrollX)
+        inert.reset(2)
+        check(!inert.inert && !inert.reportsScrollX)
+    }
+
     private fun testQuietScrollWakeSuppression() {
         val negInf = Float.NEGATIVE_INFINITY
         val posInf = Float.POSITIVE_INFINITY
@@ -883,251 +1146,111 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(0f, nextGen.scrollY, "generation bump drops saved scrollY")
     }
 
-    private fun testNativeViewAndVideoGeometryProjectionParity() {
-        fun buildScene(leafKind: Int): SceneState {
-            val s = SceneState()
-            s.roots = intArrayOf(1)
-            s.nodes[1] = SceneNode(1).apply {
-                width = 400f
-                height = 800f
-                children = intArrayOf(2, 5, 6)
-            }
-            s.nodes[2] = SceneNode(2).apply {
-                parentId = 1
-                x = 12f
-                y = 20f
-                width = 240f
-                height = 180f
-                opacity = 0.85f
-                flags = FLAG_SCROLLS
-                scrollX = 15f
-                scrollY = 25f
-                children = intArrayOf(3, 4)
-            }
-            s.nodes[3] = SceneNode(3).apply {
-                parentId = 2
-                kind = leafKind
-                x = 30f
-                y = 40f
-                width = 160f
-                height = 120f
-                opacity = 0.9f
-            }
-            s.nodes[4] = SceneNode(4).apply {
-                parentId = 2
-                kind = leafKind
-                x = 30f
-                y = 500f
-                width = 100f
-                height = 60f
-            }
-            s.nodes[5] = SceneNode(5).apply {
-                parentId = 1
-                kind = leafKind
-                x = 10f
-                y = 260f
-                width = 120f
-                height = 80f
-                flags = FLAG_COVERED
-            }
-            s.nodes[6] = SceneNode(6).apply {
-                parentId = 1
-                kind = leafKind
-                x = 10f
-                y = 360f
-                width = 120f
-                height = 80f
-            }
-            return s
-        }
-
-        val transforms = HashMap<Int, GestureController.TransformState>()
-        transforms[2] = GestureController.TransformState().apply {
-            tx = 8f
-            ty = -4f
-            scale = 1.1f
-            opacity = 0.95f
-        }
-        transforms[3] = GestureController.TransformState().apply {
-            tx = 5f
-            ty = 10f
-            scale = 0.8f
-        }
-        transforms[6] = GestureController.TransformState().apply {
-            heightOverride = 0f
-        }
-        val tf: (Int) -> GestureController.TransformState? = { transforms[it] }
-
-        val videoScene = buildScene(KIND_VIDEO)
-        val nvScene = buildScene(KIND_NATIVE_VIEW)
-        val ids = setOf(3, 4, 5, 6)
-        val ancestors = computeNativeViewAncestorsGeometry(nvScene, ids)
-
-        val videoOrder = ArrayList<Int>()
-        ExactVideoHost.collectVideoPaintOrder(videoScene, ids, ancestors, videoOrder)
-        val nvOrder = ArrayList<Int>()
-        collectNativeViewPaintOrderGeometry(nvScene, ids, ancestors, nvOrder)
-        requireHybridEquals(videoOrder, nvOrder, "video and native-view paint order match")
-
-        fun assertClose(expected: Float, actual: Float, label: String) {
-            requireHybridTrue(kotlin.math.abs(expected - actual) <= 1e-4f) {
+    private fun testShortLineHeightBaselineMetrics() {
+        fun requireClose(expected: Float, actual: Float, label: String) {
+            val diff = kotlin.math.abs(expected - actual)
+            requireHybridTrue(actual.isFinite() && diff <= 1e-4f) {
                 "$label: expected <$expected>, got <$actual>"
             }
         }
-        val vp3 = requireNotNull(ExactVideoHost.projectVideoGeometry(videoScene, videoScene.nodes[3]!!, transformFor = tf))
-        val np3 = requireNotNull(projectNativeViewGeometryCore(nvScene, nvScene.nodes[3]!!, transformFor = tf))
-        assertClose(vp3.leftDp, np3.leftDp, "leftDp parity")
-        assertClose(vp3.topDp, np3.topDp, "topDp parity")
-        assertClose(vp3.widthDp, np3.widthDp, "widthDp parity")
-        assertClose(vp3.heightDp, np3.heightDp, "heightDp parity")
-        assertClose(vp3.visLeft, np3.visLeft, "visLeft parity")
-        assertClose(vp3.visTop, np3.visTop, "visTop parity")
-        assertClose(vp3.visRight, np3.visRight, "visRight parity")
-        assertClose(vp3.visBottom, np3.visBottom, "visBottom parity")
-        assertClose(vp3.localClipLeftDp, np3.localClipLeftDp, "localClipLeftDp parity")
-        assertClose(vp3.localClipTopDp, np3.localClipTopDp, "localClipTopDp parity")
-        assertClose(vp3.localClipRightDp, np3.localClipRightDp, "localClipRightDp parity")
-        assertClose(vp3.localClipBottomDp, np3.localClipBottomDp, "localClipBottomDp parity")
-        assertClose(vp3.alpha, np3.alpha, "alpha parity")
-        assertClose(vp3.scale, np3.scale, "scale parity")
-        assertClose(vp3.rotationDeg, np3.rotationDeg, "rotationDeg parity")
 
-        for (culledId in intArrayOf(4, 5, 6)) {
-            requireHybridEquals(
-                null,
-                ExactVideoHost.projectVideoGeometry(videoScene, videoScene.nodes[culledId]!!, transformFor = tf),
-                "video culled node $culledId",
-            )
-            requireHybridEquals(
-                null,
-                projectNativeViewGeometryCore(nvScene, nvScene.nodes[culledId]!!, transformFor = tf),
-                "native-view culled node $culledId",
-            )
+        // Core invariant bounds: finite, non-negative, +0.0f on zero/negative/non-finite inputs, <= height.
+        requireHybridEquals(0, clampBaseline(Float.NaN, 10f).toRawBits(), "NaN baseline clamps to +0")
+        requireHybridEquals(0, clampBaseline(10f, Float.NaN).toRawBits(), "NaN height clamps to +0")
+        requireHybridEquals(0, clampBaseline(Float.POSITIVE_INFINITY, 10f).toRawBits(), "+Inf baseline clamps to +0")
+        requireHybridEquals(0, clampBaseline(10f, Float.POSITIVE_INFINITY).toRawBits(), "+Inf height clamps to +0")
+        requireHybridEquals(0, clampBaseline(12f, -1f).toRawBits(), "negative height clamps to +0")
+        requireHybridEquals(0, clampBaseline(12f, 0f).toRawBits(), "zero height clamps to +0")
+        requireHybridEquals(0, clampBaseline(12f, -0.0f).toRawBits(), "-0 height clamps to +0")
+        requireHybridEquals(0, clampBaseline(-0.0f, 10f).toRawBits(), "-0 baseline normalizes to +0")
+        requireHybridEquals(0, clampBaseline(-3f, 10f).toRawBits(), "negative baseline clamps to +0")
+        requireHybridEquals(9f, clampBaseline(11.13f, 9f), "baseline above height clamps to height")
+        requireHybridEquals(8.6f, clampBaseline(8.6f, 9f), "in-bounds baseline preserved")
+
+        // Half-leading shift matches CSS 2.1 for positive, negative, zero, and degenerate inputs.
+        val density = 3f
+        val ascPx = -33.39f // Roboto 12dp @ 3x (-11.13dp)
+        val descPx = 8.79f // Roboto 12dp @ 3x (+2.93dp)
+        requireClose(-7.59f, lineLeadingShiftPx(ascPx, descPx, 9f * density), "short line-height negative half-leading")
+        requireClose(14.91f, lineLeadingShiftPx(ascPx, descPx, 24f * density), "tall line-height positive half-leading")
+        requireHybridEquals(0f, lineLeadingShiftPx(0f, 0f, 9f * density), "zero natural line height gives zero shift")
+        requireHybridEquals(0f, lineLeadingShiftPx(ascPx, descPx, 0f), "zero target line height gives zero shift")
+        requireHybridEquals(0f, lineLeadingShiftPx(ascPx, descPx, Float.NaN), "NaN target gives zero shift")
+
+        val out = FloatArray(3)
+        // Normal single-line (lineHeight == 0): natural height and unshifted ascent.
+        singleLineMetrics(24f, ascPx, descPx, 0f, density, out)
+        requireHybridEquals(8f, out[0], "normal width")
+        requireHybridEquals(15f, out[1], "normal height")
+        requireClose(11.13f, out[2], "normal baseline")
+
+        // Tight (font-size=12, line-height=1 -> 12dp) and Short (line-height=9px -> 9dp).
+        singleLineMetrics(24f, ascPx, descPx, 12f, density, out)
+        requireHybridEquals(12f, out[1], "tight height")
+        requireClose(10.10f, out[2], "tight baseline stays inside box")
+        requireHybridTrue(out[2] in 0f..out[1]) { "tight invariant" }
+
+        singleLineMetrics(24f, ascPx, descPx, 9f, density, out)
+        requireHybridEquals(9f, out[1], "short 9px height")
+        requireClose(8.60f, out[2], "short 9px half-leading baseline inside box")
+        requireHybridTrue(out[2] in 0f..out[1]) { "short 9px invariant" }
+
+        // Extreme short line-height where half-leading still exceeds box height clamps cleanly to out[1].
+        singleLineMetrics(24f, ascPx, descPx, 4f, density, out)
+        requireHybridEquals(4f, out[1], "4px height")
+        requireHybridEquals(4f, out[2], "4px baseline clamps to box height")
+
+        singleLineMetrics(24f, ascPx, descPx, 0.5f, density, out)
+        requireHybridEquals(1f, out[1], "0.5px ceils to 1dp")
+        requireHybridEquals(1f, out[2], "0.5px baseline clamps to 1dp")
+
+        // Tall explicit line-height centers baseline with positive half-leading.
+        singleLineMetrics(24f, ascPx, descPx, 24f, density, out)
+        requireHybridEquals(24f, out[1], "24px height")
+        requireClose(16.10f, out[2], "24px baseline centered")
+
+        // Scaled font (e.g. fontScale=2.0 -> 24dp font) with fixed 18px line-height stays valid.
+        singleLineMetrics(48f, ascPx * 2f, descPx * 2f, 18f, density, out)
+        requireHybridEquals(18f, out[1], "scaled font fixed 18px height")
+        requireClose(17.20f, out[2], "scaled font fixed 18px baseline inside box")
+
+        // Float round-trip density (2.8x) must not inflate exact 14dp explicit line-height to 15dp.
+        singleLineMetrics(28f, -31.164f, 8.204f, 14f, 2.8f, out)
+        requireHybridEquals(14f, out[1], "density round-trip preserves exact 14dp height")
+        requireHybridTrue(out[2] in 0f..out[1]) { "density round-trip invariant" }
+
+        // Negative or non-finite lineHeight falls back to natural height without NaN/Inf.
+        for (bad in floatArrayOf(-4f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            singleLineMetrics(24f, ascPx, descPx, bad, density, out)
+            requireHybridEquals(15f, out[1], "invalid lineHeight=$bad falls back to natural height")
+            requireClose(11.13f, out[2], "invalid lineHeight=$bad baseline")
         }
 
-        for (scene in listOf(videoScene, nvScene)) {
-            scene.nodes.getValue(2).layoutSample = doubleArrayOf(20.0, 30.0, 220.0, 170.0)
-            scene.nodes.getValue(3).layoutSample = doubleArrayOf(45.0, 55.0, 130.0, 100.0)
-        }
-        val shown = requireNotNull(projectNativeViewGeometryCore(nvScene, nvScene.nodes.getValue(3), transformFor = { null }))
-        val video = requireNotNull(ExactVideoHost.projectVideoGeometry(videoScene, videoScene.nodes.getValue(3), transformFor = { null }))
-        assertClose(50f, shown.leftDp, "native view uses the displayed position through a scrolling parent")
-        assertClose(60f, shown.topDp, "displayed top")
-        assertClose(130f, shown.widthDp, "displayed width")
-        assertClose(100f, shown.heightDp, "displayed height")
-        assertClose(shown.leftDp, video.leftDp, "video follows the displayed frame")
-        assertClose(shown.widthDp, video.widthDp, "video follows the displayed width")
+        // Multi-line / min-content StaticLayout fallback with short line-height must also satisfy 0 <= baseline <= height.
+        multilineMetrics(24f, 43, 1, 34, ascPx, descPx, 9f, styled = false, density = density, out = out)
+        requireHybridEquals(9f, out[1], "min-content single line uses explicit 9dp height")
+        requireHybridTrue(out[2] in 0f..out[1]) { "min-content 9dp baseline (${out[2]}) must stay within ${out[1]}" }
 
-        // Incoming route native-view conflict detection matches outgoing conflict fencing.
-        val pbScene = SceneState().apply {
-            roots = intArrayOf(1)
-            nodes[1] = SceneNode(1).apply {
-                width = 400f
-                height = 800f
-                children = intArrayOf(2, 3)
-            }
-            nodes[2] = SceneNode(2).apply {
-                parentId = 1
-                width = 400f
-                height = 800f
-                flags = FLAG_COVERED
-                children = intArrayOf(4)
-            }
-            nodes[3] = SceneNode(3).apply {
-                parentId = 1
-                width = 400f
-                height = 800f
-            }
-            nodes[4] = SceneNode(4).apply {
-                parentId = 2
-                kind = KIND_NATIVE_VIEW
-                width = 200f
-                height = 100f
-            }
-            val e1 = SceneEntry(1L, 2, 1, 0f, 0f, 0, 0, 0, 0, true, false, false, isBackTop = false, isBackIncoming = true)
-            val e2 = SceneEntry(2L, 3, 1, 0f, 0f, 1, 0, 0, 0, true, false, false, isBackTop = true)
-            entries.add(e1)
-            entries.add(e2)
-            entryByNode[2] = e1
-            entryByNode[3] = e2
-        }
-        val pbAncestors = computeNativeViewAncestorsGeometry(pbScene, setOf(4))
-        val pb = PredictiveBackController()
-        requireHybridEquals(true, pb.onStarted(pbScene, ExactPredictiveBack.EDGE_LEFT, 100f, false, false), "pb started")
-        requireHybridEquals(true, pb.anyIncomingMatches { pbAncestors.contains(it) }, "incoming native-view ancestor detected")
-        requireHybridEquals(false, pb.anyIncomingMatches { it == 3 }, "outgoing node is not incoming")
+        multilineMetrics(24f, 55, 2, 34, ascPx, descPx, 4f, styled = false, density = density, out = out)
+        requireHybridEquals(8f, out[1], "two lines at 4dp height")
+        requireClose((34f - 15.09f) / density, out[2], "two lines at 4dp half-leading baseline")
+        requireHybridTrue(out[2] in 0f..out[1]) { "two-line 4dp invariant" }
 
-        // Strict native-view occlusion ignores rounded or translucent overlays and honours opaque unrounded ones.
-        val occScene = SceneState().apply {
-            trackNativeViews = true
-            roots = intArrayOf(1)
-            nodes[1] = SceneNode(1).apply {
-                width = 300f
-                height = 300f
-                children = intArrayOf(2, 3)
-            }
-            nodes[2] = SceneNode(2).apply {
-                parentId = 1
-                kind = KIND_NATIVE_VIEW
-                width = 100f
-                height = 100f
-            }
-            nodes[3] = SceneNode(3).apply {
-                parentId = 1
-                width = 100f
-                height = 100f
-                bgColor = 0xFF000000.toInt()
-                radiusTL = 12f
-            }
-        }
-        val cover = occScene.nodes[3]!!
-        requireHybridEquals(
-            false,
-            occScene.coveredByLaterSibling(2, 0f, 0f, 100f, 100f, strictOpaqueUnrounded = true),
-            "rounded overlay must not hide native view behind punched canvas",
-        )
-        cover.radiusTL = 0f
-        cover.bgColor = 0xF5000000.toInt()
-        requireHybridEquals(
-            false,
-            occScene.coveredByLaterSibling(2, 0f, 0f, 100f, 100f, strictOpaqueUnrounded = true),
-            "translucent alpha-245 overlay must not hide native view",
-        )
-        cover.bgColor = 0xFF000000.toInt()
-        cover.width = 99f
-        requireHybridEquals(
-            false,
-            occScene.coveredByLaterSibling(2, 0f, 0f, 100f, 100f, strictOpaqueUnrounded = true),
-            "99dp overlay must not hide 100dp native view under strict containment tolerance",
-        )
-        cover.width = 100f
-        requireHybridEquals(
-            true,
-            occScene.coveredByLaterSibling(2, 0f, 0f, 100f, 100f, strictOpaqueUnrounded = true, requirePointerOpaque = true),
-            "fully opaque unrounded pointer-auto overlay hides covered native view",
-        )
-        cover.textFlags = 32 // pointer-events: none
-        requireHybridEquals(
-            false,
-            occScene.coveredByLaterSibling(2, 0f, 0f, 100f, 100f, strictOpaqueUnrounded = true, requirePointerOpaque = true),
-            "fully opaque pointer-events:none overlay must not hide interactive native view",
-        )
-        requireHybridEquals(
-            true,
-            occScene.coveredByLaterSibling(2, 0f, 0f, 100f, 100f, strictOpaqueUnrounded = true, requirePointerOpaque = false),
-            "visual-only occlusion still recognises opaque pointer-events:none overlay",
-        )
-        occScene.nodes[4] = SceneNode(4).apply {
-            parentId = 3
-            width = 100f
-            height = 100f
-            bgColor = 0xFF000000.toInt()
-        }
-        cover.children = intArrayOf(4)
-        requireHybridEquals(
-            true,
-            occScene.coveredByLaterSibling(2, 0f, 0f, 100f, 100f, strictOpaqueUnrounded = true, requirePointerOpaque = true),
-            "opaque pointer-events:auto child inside pointer-events:none parent still occludes",
-        )
+        multilineMetrics(24f, 46, 2, 34, ascPx, descPx, 1f, styled = false, density = density, out = out)
+        requireHybridEquals(2f, out[1], "two lines at 1dp height")
+        requireHybridEquals(2f, out[2], "two lines at 1dp baseline clamps to box height")
+
+        // Styled multi-run paragraph retains larger span height without applying strut shift, and still clamps.
+        multilineMetrics(90f, 144, 1, 114, ascPx, descPx, 20f, styled = true, density = density, out = out)
+        requireHybridEquals(48f, out[1], "styled paragraph retains 48dp span height")
+        requireClose(38f, out[2], "styled paragraph keeps unshifted span baseline")
+
+        multilineMetrics(90f, 30, 1, 45, ascPx, descPx, 0f, styled = true, density = density, out = out)
+        requireHybridEquals(10f, out[1], "styled degenerate layout height")
+        requireHybridEquals(10f, out[2], "styled degenerate baseline still clamps to height")
+
+        multilineMetrics(0f, 0, 0, 0, ascPx, descPx, 9f, styled = false, density = density, out = out)
+        requireHybridEquals(0f, out[1], "zero lines height")
+        requireHybridEquals(0f, out[2], "zero lines baseline")
     }
 }

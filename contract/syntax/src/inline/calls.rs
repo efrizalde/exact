@@ -23,7 +23,7 @@
 //! A call's body is closed over its caller's names: only the arguments,
 //! and the parameters' `let`s that bind them, are the caller's expressions.
 //! Cycles are refused (D4), and so is a body that grows past [`LIMIT`]
-//! statements, as soon as it does.
+//! statements or generated argument bindings, as soon as it does.
 
 use super::subst::{subst_expr, subst_outcome_subject, subst_stmts, Subst};
 use crate::ast::{Action, Component, Expr, File, ShapeDecl, Stmt};
@@ -37,27 +37,57 @@ use std::collections::{BTreeMap, BTreeSet};
 /// [`Stmt::Call`] with no body yet.
 pub const MARK: &str = "@call:";
 
-/// The statements one action may grow to as its calls expand (D4).
+/// The independent bounds on statements and generated bindings (LLP 1268.000).
 pub const LIMIT: usize = 1024;
 
 /// The prefix of a lifted action's capture parameters (`inline.rs`).
 const CAPTURE: &str = "@capture:";
 
-/// Every statement node in `body`, the arms' and the calls' included.
-pub fn size(body: &[Stmt]) -> usize {
-    body.iter()
-        .map(|s| {
-            1 + match s {
+/// The lifted pass can start with local calls already expanded. Their
+/// leading parameter locals include captures and curried arguments, just
+/// like the full argument vector used to build them (LLP 1268.000).
+#[derive(Debug, Default, PartialEq)]
+struct Cost {
+    statements: usize,
+    bindings: usize,
+}
+
+impl Cost {
+    fn charge(&mut self, body: &[Stmt]) {
+        self.statements += body.len();
+        for stmt in body {
+            match stmt {
                 Stmt::If {
                     then, otherwise, ..
-                } => size(then) + size(otherwise),
-                Stmt::Match { some, none, .. } => size(&some.1) + size(none),
-                Stmt::MatchArms { arms, .. } => arms.iter().map(|arm| size(&arm.body)).sum(),
-                Stmt::Call { body, .. } => size(body),
-                _ => 0,
+                } => {
+                    self.charge(then);
+                    self.charge(otherwise);
+                }
+                Stmt::Match { some, none, .. } => {
+                    self.charge(&some.1);
+                    self.charge(none);
+                }
+                Stmt::MatchArms { arms, .. } => {
+                    for arm in arms {
+                        self.charge(&arm.body);
+                    }
+                }
+                Stmt::Call { args, body, .. } if !body.is_empty() => {
+                    let bindings = args.len().min(body.len());
+                    self.bindings += bindings;
+                    self.charge(&body[bindings..]);
+                }
+                _ => {}
             }
-        })
-        .sum()
+        }
+    }
+}
+
+/// Every statement node in `body`, including generated argument bindings.
+pub fn size(body: &[Stmt]) -> usize {
+    let mut cost = Cost::default();
+    cost.charge(body);
+    cost.statements + cost.bindings
 }
 
 /// A statement `name(…)` whose name is both a host command and an action,
@@ -220,7 +250,7 @@ pub fn expand_file(file: &File) -> (Cow<'_, File>, Vec<SyntaxError>) {
             tags: ('s', 'v'),
             path: Vec::new(),
             fresh: 0,
-            size: 0,
+            cost: Cost::default(),
             over: false,
             errors: Vec::new(),
             curried_args: BTreeSet::new(),
@@ -266,7 +296,7 @@ pub(super) fn resolve(
         tags: ('t', 'u'),
         path: Vec::new(),
         fresh: 0,
-        size: 0,
+        cost: Cost::default(),
         over: false,
         errors: Vec::new(),
         curried_args: BTreeSet::new(),
@@ -496,7 +526,7 @@ struct Cx<'a> {
     path: Vec<String>,
     fresh: u32,
     /// The statements the action being expanded holds so far.
-    size: usize,
+    cost: Cost,
     /// It passed [`LIMIT`]: no further call of it expands.
     over: bool,
     errors: Vec<SyntaxError>,
@@ -510,10 +540,17 @@ impl Cx<'_> {
 
     /// `action`'s body with its calls expanded.
     fn action(&mut self, action: &Action) -> Vec<Stmt> {
-        self.size = size(&action.body);
+        self.cost = Cost::default();
+        self.cost.charge(&action.body);
         self.over = false;
         let mut body = action.body.clone();
         self.expand(&action.name, &mut body);
+        #[cfg(debug_assertions)]
+        if !self.over && self.errors.is_empty() {
+            let mut actual = Cost::default();
+            actual.charge(&body);
+            debug_assert_eq!(self.cost, actual);
+        }
         body
     }
 
@@ -724,11 +761,17 @@ impl Cx<'_> {
         if args.len() != callee.params.len() {
             return Vec::new();
         }
-        self.size += callee.params.len() + size(&callee.body);
-        if self.size > LIMIT {
+        self.cost.bindings += callee.params.len();
+        self.cost.charge(&callee.body);
+        if self.cost.statements > LIMIT || self.cost.bindings > LIMIT {
+            let unit = if self.cost.statements > LIMIT {
+                "statements"
+            } else {
+                "argument bindings"
+            };
             self.over = true;
             let message = format!(
-                "`{}` grows past {LIMIT} statements as its calls expand, at this call of `{}`: an action and every action it calls are one body; call fewer, or move the shared work into one action",
+                "`{}` grows past {LIMIT} {unit} as its calls expand, at this call of `{}`: an action and every action it calls are one body; call fewer, or move the shared work into one action",
                 shown(&self.path[0]),
                 shown(target)
             );

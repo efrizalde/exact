@@ -106,6 +106,16 @@ grapheme before [recording history](../host/windows/editor/tests/history.rs)
 or [drawing the private field](../host/windows/password/tests/password.rs).
 Leave selection to the text service during a write lock or composition.
 
+A text service can set the final selection after replacing text or
+ending composition. At the end of its write lock, save the range and
+active end for Redo on the last edit committed in that lock. A service
+can commit text it composed in an earlier lock without rewriting it.
+[Keep earlier undo steps intact](../host/windows/editor/tests/tsf.rs).
+A later move or rejected composition leaves Redo intact.
+[Replace 京 with 東京](../host/windows/tests/multiline/reflow/composition.rs)
+in a wrapped note. Select both characters backwards and move away.
+Undo and redo the replacement. Shift+Right should leave 京 selected.
+
 A text service can replace just the base of an accented letter and
 leave the caret between the base and the accent. Keep that position
 until the next host edit. With no active composition, insert after
@@ -190,10 +200,12 @@ For the multiline comparison,
 start at the active selection end or the top visible paragraph when
 scrolling. Shape each visible paragraph in full. Keep one row of
 neighboring text on either side when available. Match
-unchanged paragraphs by position from either end of the file, checking
-text and decorations before reuse. Recompute UTF-16 offsets after each
-splice. Retain the visual side of a soft wrap for the caret and preserve
-the preferred column through short lines. Clip text extents to the field.
+unchanged paragraphs by position from either end of the file. If a
+long paragraph moved or was copied, also look for its complete text
+in the current and saved views. Check text and decorations before reuse.
+Recompute UTF-16 offsets after each splice. Retain the visual side
+of a soft wrap for the caret and preserve the preferred column through
+short lines. Clip text extents to the field.
 
 For a wrapped range of at least 1,024 UTF-16 units in one paragraph,
 [limit the rectangle query](../host/windows/editor/src/tsf/viewport/runs.rs)
@@ -213,6 +225,13 @@ visible text and rectangles of a shorter selection covering the same
 rows. In the middle, time 21 requests for visible spans, document
 rectangles and selection bounds. Report observations 11 and 20 in
 ascending order.
+
+Give the [live store](../host/windows/editor/src/tsf.rs) a text scale
+independent of monitor DPI. Scale the DirectWrite font, baseline and
+line spacing together. Changing scale retires screen coordinates,
+saved layouts and pending paragraph measurements. Preserve the
+document, selection, composition and undo groups. Use the same scale
+for hints and for each new password mask.
 
 In a multiline form, subtract the two 10 DIP insets from the field's
 logical width. Add the [line fit allowance](../layout/unit/src/lib.rs)
@@ -289,6 +308,52 @@ reuse line layouts at the same width and scale. Publish the new TSF
 bounds after painting. The system caret moves independently. A change
 of height can require more paragraphs.
 
+When scrolling or an automation request takes the active end of the
+selection out of view, remember the document revision and the UTF-16
+position of the cluster at the upper left of the field. If wrapping,
+scale or fonts change, put the row containing that position at the
+top when space permits. Keep the original position through successive
+resizes to avoid drifting backward by part of a row each time.
+
+Keep wheel turns in order while waiting for new rows, including across
+a font change. Apply each turn once at the new line height. Limit each
+turn to one page and stop at the document edges before applying the
+next turn. A turn toward the start when already there must leave the
+next downward turn intact. Retain only the view and its row margins
+between steps. Paint and publish only the final view.
+
+Group equal turns in runs of up to eight. For equal step sizes a
+forward run, a retreat and another forward run can collapse into one
+when each forward run covers the retreat. This holds even at an edge
+and in either direction. Keep up to 64 runs so a repaint replays at
+most 512 pending turns. If another turn arrives with all 64 slots in
+use, finish synchronously. A repaint alone can still wait for the worker.
+
+On Windows 11 x64, change the width before each of 64 turns over
+65,536 UTF-16 units of mixed Latin, Hebrew and Arabic. With no layout
+ready, the median time to return from the last turn fell from 91.87 ms
+to 3.5 µs. Completing the paint still took 93.48 ms with the worker.
+These are ten warm trials after two practice runs at 96 DPI.
+
+Resolve pending scrolling before a pointer hit. A keyboard movement
+or edit needs the caret's rows and takes precedence over pending scroll.
+Leave the selection unchanged until the user or a service moves it.
+
+[Scroll twelve rows](../host/windows/tests/multiline/reflow/jumps.rs)
+and resize at 96, 144 and 120 DPI. Check the same text service hit
+on the first row. Return to the original dimensions and require the
+same pixels without measuring again. Invalidate fonts, type and check
+the original insertion point. At 150% text size keep an empty row
+after emoji and CRLF. Compare a wheel turn during reflow with one
+afterward, including visible ranges, pixels and a click in mixed text.
+Repeat with three turns spanning more than a page, full pages and
+reversals at each document edge. Compare bursts of 64 and 144 turns
+with separate paints. Force the bound with 65 distinct turns. Check
+[every six-turn sequence of one or two lines in either direction](../host/windows/editor/tests/document.rs)
+from each possible starting position in three small views.
+Click during reflow, type and undo at that hit.
+Without the click, typing must return to the original insertion point.
+
 In a focused plain field use the [system highlight and text colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
 Draw the existing layouts once more in those colors for a visible
 selection. Copy only the selected rectangles. Bound the temporary
@@ -297,23 +362,38 @@ and repaint on [system color changes](https://learn.microsoft.com/en-us/windows/
 Check that [selecting a color emoji](../host/windows/tests/multiline.rs)
 preserves its ink, line breaks and surrounding text.
 
+A [DirectWrite drawing effect](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-setdrawingeffect)
+can give a span its own brush. Keep the brush and authored color
+with the layout. Use the system highlight text color on the selection
+layer and the contrast theme's text color on the ordinary layer while
+the theme is active. Otherwise restore the authored color. Leave fully
+transparent spans transparent. Preserve italics and glyph positions.
+[Select across overlapping spans](../host/windows/tests/multiline.rs)
+whose colors match the highlight and contrast backgrounds. Switch
+contrast on, collapse the selection and switch it off. Check the
+pixels after each change and require zero new paragraph layouts.
+
 While the field has focus, a change of selection alone can reuse the
 ordinary and highlighted pixels. Require the same positioned layouts,
 size, DPI and drawing target. Exclude composition and decorated fields.
-Keep at most two 1 MiB layers. On the first selection, try to [copy the
-previous plain pixels](https://github.com/microsoft/WindowsAppSDK/blob/main/specs/dwritecore/DWriteCore.md)
-before painting. Otherwise draw the text and [copy the result](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1bitmap-copyfromrendertarget)
-before applying the highlight. Redraw if neither copy succeeds. Keep
-both layers when Shift crosses the anchor. Check the two system colors
-before reusing the highlight. Recompute the rectangles every time.
+Keep at most two 1 MiB [memory bitmaps](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritebitmaprendertarget-getmemorydc).
+On the first visible selection, save the plain field before copying
+any highlight rectangles. On each change, [restore the plain pixels](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)
+and copy the new rectangles from the highlight. Keep both layers when
+Shift crosses the anchor. Check both system colors before reusing the
+highlight. Redraw the plain field if the saved copy is unavailable.
 
 [Compare each selection](../host/windows/form/tests/desktop/device.rs)
 with a fresh field on the same painter at 96, 120, 144 and 192 DPI.
-Check the caret, bounds and every pixel through both ends of the
-paragraph. Repeat with both copies forced to fail.
+Check the caret, bounds and every pixel through a reversal in a short
+mixed-direction line and at both ends of a wrapped paragraph. Repeat
+with the save and restore operations forced to fail in turn.
 
-When the original pixels are available, [paint the missing parts](../host/windows/editor/src/tsf/line/bounds.rs)
-of the highlight in [one clip](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1rendertarget-pushaxisalignedclip%28constd2d1_rect_f__d2d1_antialias_mode%29).
+[Bind Direct2D](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1dcrendertarget-binddc)
+only to the [missing strip](../host/windows/editor/src/tsf/line/bounds.rs).
+Use [grayscale text smoothing](https://learn.microsoft.com/en-us/windows/win32/direct2d/supported-pixel-formats-and-alpha-modes#cleartype-and-alpha-modes)
+for the highlight. Restore the shared target's text mode even on failure.
+When both layers cover the selection, skip Direct2D and its readback.
 Use the whole field if the run visitor ruled out color glyphs. For
 color or unknown ink, start with 24 extra pixels on each side of a
 selected box. On a row that already has a touching or overlapping
@@ -348,6 +428,27 @@ painting. The joined emoji still miss 16 ms on first use. Repeated
 walks can cost more in total for a single repeated glyph. Prefer
 the shorter wait for the first selection.
 
+Measure the same 32 presses with Direct2D composition and with memory
+copies. Alternate software and hardware for four sequences each per
+build. Reverse build order in the middle two of four pairs. Report the
+median total per build, then the median across pairs, in milliseconds
+through the local window copy. Use 406 × 38 for the single line and
+406 × 110 otherwise.
+
+| Windows 11 x64 at 96 DPI | Software, draw → copy | Hardware, draw → copy |
+|---|---:|---:|
+| Single line | 9.06 → 1.46 | 37.41 → 3.10 |
+| Wrapped note | 9.78 → 1.72 | 36.12 → 3.77 |
+| Latin, Hebrew and Arabic | 10.50 → 1.80 | 37.52 → 2.83 |
+| Scientist emoji with combining marks | 15.34 → 7.10 | 43.95 → 11.12 |
+| Korean and emoji | 29.32 → 20.83 | 56.14 → 26.02 |
+| Firefighter and family emoji | 36.43 → 29.13 | 60.58 → 35.50 |
+
+Each total improved in every pair. A missing strip still costs a draw.
+For Korean and emoji on hardware the median slowest press after the
+first took 8.05 ms, up from 7.65 ms. For the scientist emoji in software,
+the median first press took 1.59 ms, up from 1.42 ms.
+
 A font or system setting change retires every cached layout. Advance
 the font generation to reject outstanding worker replies.
 
@@ -362,6 +463,49 @@ Recompute placement, selection and screen hits from the live document.
 [Check](../host/windows/tests/multiline/reflow.rs) two separately painted
 keystrokes in one undo group, repeated undo and redo, an oversized edit,
 moving a scrolled window and changing width, scale and fonts.
+
+During a typing group use the second slot for the last painted keystroke.
+The keystroke must come after the start of the group and fit alongside
+the first saved view, if any. Keep an earlier undo group in preference
+to a keystroke. Backspace can then recover the preceding layout if it
+restores the full text.
+
+Typing can start before a paste has a layout. In the
+[mounted form](../host/windows/form/tests/desktop/reflow.rs), paste
+65,536 units of mixed Latin, Hebrew and Arabic. Type W at the end
+before the paste is drawn. Paint W, X and Y separately. Backspace must
+restore the WX caret without waiting for layout and send just the
+deletion to the app.
+
+[Repeat at the start](../host/windows/tests/multiline/reflow/jumps.rs)
+with a saved 4,096-unit view from an earlier edit. Compare selection,
+caret, text service hit and field pixels with WX. Undo the deletion,
+typing, paste and earlier edit. With a paste of 126,974 units, WX
+and the earlier view exactly fill the budget. One more unit requires
+a fresh layout on Backspace.
+
+On Windows 11 x64, start with an empty 406 × 110 field at 96 DPI.
+Paste the mixed paragraph and go to the start before typing. With
+the four-pair method below, median Backspace time through GDI flush
+fell from 89.4 to 1.5 ms. Private commit before Backspace rose from
+10.9 to 13.7 MiB. A new letter still took about 88 ms. If the paste
+was already drawn, its layout counts against the budget.
+
+[Type WXY and press Backspace](../host/windows/tests/multiline/reflow/jumps.rs)
+at offset two in a mixed Latin, Hebrew and Arabic paragraph. Paint each
+letter. Match selection, caret, text service hit and every field pixel
+with WX. At 65,535 initial units require zero new layouts. At 65,536
+require a fresh layout. At 65,533 replay both edits in both directions
+without reshaping. In a separate run insert P before the typing group
+and undo twice. Both original views must survive.
+
+On Windows 11 x64 at 96 DPI, run four pairs of optimized builds in a
+406 × 110 field with 65,535 initial units. Reverse the middle two pairs.
+Discard two cycles per process and take the median of ten, then the
+median across runs. Backspace through GDI flush fell from 90.2 to 1.9 ms.
+Private commit just before Backspace rose from 14.1 to 17.3 MiB. After
+Backspace both used 13.9 MiB. Typing a new letter still took about 89 ms.
+These timings exclude physical input and display refresh.
 
 [Undo twice and redo twice](../host/windows/tests/multiline/reflow/jumps.rs)
 in 65,534 UTF-16 units of Latin, Hebrew and Arabic. Starting at offset
@@ -388,20 +532,40 @@ from 91.0 to 3.2 ms. After replay, median process
 rose from 23.2 to 29.4 MiB. The new insertions still took about 90
 and 98 ms. These times exclude physical input and display refresh.
 
-If history needs no layout for Undo or Redo, save the start of a resize
-in one slot under the same limits. Keep it through intermediate widths
-and scales. Swap views on return and reuse only matching paragraphs.
-Editing gives undo priority again.
+Reserve both slots for Undo and Redo when needed. If one is free,
+use it to save the start of a resize. Count both views against the
+same limits. Keep the original size through intermediate widths and
+scales. Swap views on return and reuse only matching paragraphs.
 
-At a fixed width and scale, use that slot for a long paragraph
-that leaves the view. Keep it through moves within the current
-paragraph and through short rows. Swap on a jump between distant
-paragraphs. A resize can replace this saved location. During a drag
-keep the original size. A saved undo or redo view takes precedence
-over both. If the rows before an edit were too short to save, keep
-a distant view from that revision. Locate the unchanged prefix or
-suffix again and check all its text before reuse. Only the current
-view supplies screen coordinates.
+At a fixed width and scale, use the free slots for up to two recent
+views of long paragraphs. Keep them through moves within a paragraph
+and through short rows. A jump to an identical copy can keep the same
+layout in view, leaving both slots free for other paragraphs. A resize
+can replace a saved location. During a drag keep the original size.
+A saved undo or redo view takes precedence over both. If the rows
+before an edit were too short to save, keep a distant view from
+that revision. Only the current view supplies screen coordinates.
+
+[Jump to copies](../host/windows/tests/multiline/reflow/jumps.rs)
+of a 65,536-unit paragraph separated by CRLF, 🦊 and LF. Check the
+new text service hit, the clipped old hit, caret and pixels. Require
+a new layout when only the last character changes outside the clip.
+Move the paragraph in a replacement and undo it without reshaping.
+Cycle among three distinct paragraphs of the same length, including a
+detour to a copy of the second. After the first visit to each, require
+zero new layouts. Add one unit to the first and check the evictions.
+
+On Windows 11 x64 at 96 DPI, start with four 65,536-unit paragraphs
+in a 406 × 110 field. The middle two are identical. Visit the second,
+third and fourth, then cycle twice through the first, second and
+fourth. Time selection and reveal at offset 2,050 through GDI flush.
+Run four pairs of optimized processes, reversing order in the middle
+two pairs. Discard the first of six documents per process.
+
+The median of process medians fell from 104 to 1.6 ms for the copy
+and from 101 to 1.4 ms in the cycle. The first visits to distinct text
+still took 89 ms. After the cycle, median process private commit rose
+from 14.2 to 18.2 MiB.
 
 [Jump between paragraphs](../host/windows/tests/multiline/reflow/jumps.rs)
 at 96 DPI in a 406 × 110 field. Separate two 65,527-unit paragraphs
@@ -414,6 +578,29 @@ Type at the end, jump to the start and undo. Require the original
 layout without a worker request. Separately insert 🦊 and CRLF
 before a distant paragraph. Check its shifted text service offset
 and unchanged screen location.
+
+[Return to an edited paragraph](../host/windows/tests/multiline/reflow/jumps.rs)
+with 65,535 UTF-16 units before a CRLF and 65,537 after it. Insert WX at
+offset two. The original and edited paragraphs now fill the budget.
+Go to the start, then the end. On three more jumps between them require
+no new layout. Match selection, caret, text service hits and pixels on
+return, Undo and Redo. Insert WXY instead. Only the second paragraph
+fits beside the original. With shorter paragraphs, resize twice and
+return without rebuilding the edited view. After another edit keep
+both Undo steps through a round trip. In the
+[Letter form](../host/windows/form/tests/desktop/reflow.rs), type W at
+the end. Ctrl+Home and Ctrl+End must restore the caret without sending
+edits. Ctrl+Z sends just the deletion of W.
+
+On Windows 11 x64 at 96 DPI, compare four pairs of optimized builds
+in a 406 × 110 field. Run the previous build first in pairs one and
+four. Start each cycle in a fresh editor. Discard two warmups, then
+measure the three repeat jumps after WX in each of ten cycles through
+GDI flush. Take the median per process, then across processes. Median
+time fell from 90.6 to 1.4 ms. New layouts fell from 120 to zero.
+Before the return, private commit rose from 14.2 to 18.2 MiB. The
+first trip to the end still took about 90 ms. These times exclude
+physical input and display refresh.
 
 [Restore a wrapped field](../host/windows/tests/multiline/reflow.rs) with
 65,536 UTF-16 units of Latin, Hebrew and Arabic text. Go from 406 to 328
@@ -453,24 +640,41 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   collection, family, weight, style and stretch. Try reuse with at least
   floor(length / 8) transitions into or out of kana or Khmer blocks.
   Also try it for [recurring labels](../host/windows/editor/tests/shaping/reference.rs)
-  interleaved with Latin text. Distinct names can change scripts just
-  as often while providing few repeated font requests.
+  separated by other scripts or tabs. Distinct names can change scripts
+  just as often while providing few repeated font requests.
   For this sample a label is a maximal run drawn from U+0900–0EFF,
   U+1000–109F, U+3400–4DBF, U+4E00–9FFF and U+AC00–D7A3. This includes
   Indic, Thai, Lao and Myanmar labels. The worker uses a separate
   count of switches from ASCII letters or digits to Han or Hangul.
   Consider a run of at most 16 units when the text since the previous
-  run or paragraph start contains an ASCII letter. On a miss, remember
-  the label and evict the oldest of 16 entries if full. Require at
-  least floor(length / 32) hits. Discard this sample before measurement.
-  Only a matching whole request can supply a font.
+  run or paragraph start contains a tab or an alphabetic character in
+  the Basic Multilingual Plane. On a miss, remember the label and evict
+  the oldest of 16 entries if full. Require at least floor(length / 32)
+  hits. Han and Hangul can touch within the same run. If Han and
+  another label script occur together, also try the same rule with
+  just the two Han ranges as labels. Keep the counts separate.
+  Also count halfwidth katakana and Hangul (U+FF66–FFDC) and the
+  [Unicode scripts](../text/tables/src/lib.rs) Bopomofo, Braille,
+  Canadian Aboriginal, Cherokee, Ethiopic, Han, Vai and Yi. This
+  includes compatibility ideographs. For Han outside the Basic
+  Multilingual Plane, sample runs of surrogate pairs separately.
+  Count a run if its first scalar is Han. Keep both units of every
+  pair in the key. All label samples also recognize a zero-width
+  space, line separator or paragraph separator before a label.
+  An ordinary space, digit or nonbreaking space alone does not
+  qualify. In numbered districts Windows can request a different
+  suffix for every character.
+  Discard the samples before measurement. Only a matching whole request
+  can supply a font.
 - On a worker, also reuse whole requests for recurring pairs of short
   runs in paragraphs of at least 16,384 UTF-16 units. Split the sample
   on entry to and exit from U+0590–06FF. Match the run inside that
-  range with the entire run immediately before it. Require an ASCII
-  letter in the preceding run and at most 16 units in each. Apply the
-  same 16-entry rule and hit threshold to the pair. This leaves distinct
-  numbered prefixes on system fallback. Check for cancellation at each
+  range with the entire run immediately before it. Require at most
+  16 UTF-16 units in each run. Decode the preceding run and require an
+  alphabetic character with [bidirectional class L](https://www.unicode.org/reports/tr9/#Table_Bidirectional_Character_Types).
+  A direction mark alone cannot qualify a run. Apply the same 16-entry
+  rule and hit threshold to the pair. Distinct numbered prefixes stay
+  on system fallback. Check for cancellation at each
   lookup, including a cache hit. The sample determines only when to
   install the callback. DirectWrite still receives the whole paragraph.
 - For dense text avoid repeated scans to the end. Try ending a contiguous
@@ -510,6 +714,15 @@ composition, new fonts, other movement, resize or scale change.
 [Compare pixels](../host/windows/tests/multiline.rs) at four scales with and without wrapping, scroll, undo, stacked
 marks, joined emoji and selections. Time local flush and presentation separately.
 
+Also compare runs in an unwrapped line or a paragraph that fits the
+field. Require the same origin and locally shaped text before and
+after the edit. To avoid sampling plain text, check both versions for
+a leading surrogate for U+1F000–U+1FBFF, U+FE0F or an extended
+pictograph in the Basic Multilingual Plane. Only the run comparison
+can authorize reuse. [Check](../host/windows/form/tests/desktop/device.rs)
+a trailing digit, text before a mixed-direction suffix and a line
+that scrolls sideways at higher scales.
+
 For a note with several paragraphs, use the same comparison when exactly
 one paragraph changes below the top of the field. Require the same
 surface, wrap width, paragraph count and origins. Keep the bitmap in
@@ -517,7 +730,7 @@ place. For each partial repaint, use the same run bounds on every row.
 An earlier paragraph can reach down into the damaged area. A later
 one can start outside the damaged columns and still cross both edges.
 [Check every pixel](../host/windows/form/tests/desktop/device.rs) against
-a fresh paint on the same renderer after each of 115 edits. Cover the
+a fresh paint on the same renderer after each of 240 edits. Cover the
 last and middle paragraphs, wrapping, mixed scripts, combining marks
 and scale changes on software and hardware. Change a digit near the
 start of a wrapped paragraph with joined emoji. Check insertions,
@@ -549,6 +762,16 @@ of ` A paragraph with words and spaces.` the paired differences
 included both gains and losses on both painters. The measurements
 exclude initial paint and presentation. The 16 ms echo target
 remains open.
+
+In the same field put 16 copies of `👩🏾‍🔬 é 12 z` with one space
+before and after each copy. Edit at the end using the same cycle and
+four pairs of runs. Comparing runs while the paragraph still fit
+reduced the median p95 from 8.88 to 1.56 ms on software and from
+10.06 to 2.65 ms on hardware. Repeat with three copies in an unwrapped
+406 × 38 field. The median p95 fell from 2.52 to 1.01 ms on software
+and from 3.53 to 2.16 ms on hardware. With `Short text` and a
+space before the edit, 400 replacements per run gave both gains
+and losses on each painter.
 
 On one Windows 11 x64 host, the median of four 95th percentiles for
 editing the last line of a five-line note fell from 4.87 to 1.21 ms
@@ -617,19 +840,53 @@ reused answer against system fallback in a separate run. Compare
 length, face and scale before and after a middle insertion.
 
 For [bilingual fields](../host/windows/editor/tests/shaping/reference.rs),
-compare both sides of each UTF-16 position with system layout. Include
-distinct labels and text with only numbers between labels. Neither
-qualifies for reuse through this sample. Place the caret halfway
-through the paragraph in a 406 × 110 field at 96 DPI. Type W and X
-alternately. Discard the first four edits. Time the next 40 from
-character delivery through the local drawing flush. Take the
-38th sorted time. Compare four pairs of optimized builds and reverse
-the order for the middle two. On Windows 11 x64 build 26300 the median
-p95 fell from 11.76 to 8.89 ms with 160 copies of
+compare both sides of each UTF-16 position with system layout. Repeat
+after inserting a letter and a supplementary character. Include Han
+next to Hangul, Thai and Arabic, Cyrillic with Hangul or Devanagari,
+and columns of Han names separated by tabs. Neither distinct labels
+nor repeated labels separated only by spaces, digits or emoji should
+qualify through this sample.
+
+Place the caret halfway through the paragraph in a 406 × 110 field at
+96 DPI. Type W and X alternately. Discard the first four edits.
+Time the next 40 from character delivery through the local drawing
+flush. Take the 38th sorted time. Compare four pairs of optimized
+builds and reverse the order for the middle two. On Windows 11 x64
+build 26300 the median p95 fell from 11.76 to 8.89 ms with 160 copies of
 `नाम Name पता Address शहर City ईमेल Email ` and from 9.38 to 6.41 ms
 with 200 copies of `A ภูเก็ต B กรุงเทพ C เชียงใหม่ `. With 420 copies
 of `A भारत B दिल्ली C मुंबई ` it fell from 23.12 to 17.44 ms.
 These times exclude keyboard hardware and presentation.
+
+For [first paint and typing](../host/windows/tests/multiline/reflow/dense.rs),
+start with a fresh 406 × 110 field and the caret at the end. Paint,
+then type W and X with a paint request after each. Time each phase
+through the local GDI flush. Use 96 and 192 DPI, two repetitions per
+scale in each of four optimized pairs and the same build order as
+above. On Windows 11 x64 build 26300, with 382 copies of
+`東京역 서울駅 南京駅 경로道 北駅 `, median first paint fell from
+29.61 to 14.82 ms and typing from 28.82 to 13.70 ms. With 605 copies
+of four tab-terminated names (東京, 新宿, 品川, 北区), first paint fell
+from 22.75 to 10.21 ms and typing from 21.89 to 9.19 ms. Compare
+the caret, text service hit, selection and pixels with fresh layout
+after Undo and Redo. These times exclude presentation.
+
+[Compare both caret edges](../host/windows/editor/tests/shaping/reference.rs)
+at every UTF-16 position before and after inserting a letter and emoji.
+For numbered stations include U+200B, U+2028 and U+2029. Check
+ordinary spaces, nonbreaking spaces, distinct names and emoji as
+controls. Verify each reused face, length and scale against a direct
+system request in a separate run.
+
+In a 406 × 110 field, run the [two-keystroke check](../host/windows/tests/multiline/reflow/dense.rs)
+with 14 samples of 6,080 to 7,124 units at 96 and 192 DPI. Use four
+optimized build pairs and reverse order for the middle two. Discard
+one trial per sample, scale and build, then keep two. On Windows 11
+x64 the median through local flush across 224 pairs fell from 9.88
+to 6.01 ms. The 213th sorted time fell from 16.17 to 9.51 ms. With
+420 copies of three numbered stations separated from their numbers
+by U+200B, median time fell from 15.88 to 9.49 ms. These times
+exclude keyboard hardware and display refresh.
 
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
 per field. Pass only text and DirectWrite formatting. [Invalidate the
@@ -666,6 +923,40 @@ UTF-16 units. The paragraph number helps choose what to keep. Require
 the same text and formatting checks before reuse. Release unused
 results when the view is complete.
 
+A jump can change the destination without editing any text. When
+a key returns the active end of the selection to a paragraph in the
+last view of this revision, try painting immediately. A change of
+geometry rules out this shortcut. Paint still checks all layout inputs.
+Otherwise request a repaint so the latest movement can redirect the
+worker before its reply arrives.
+
+When revealing the caret, count the field height in rows, rounding
+up. Allow one more row on each side. Each hard paragraph occupies at
+least one row. If a missing paragraph is farther than this count from
+the one in flight in the same revision, stop that work unless the full
+text matches. Keep completed replies available. Page keys, scrolling
+and requests to reveal a text range can need rows outside this bound.
+
+[Hold a worker reply](../host/windows/editor/tests/shaping/worker.rs)
+for a five-row field. At seven paragraphs keep it. At nine with
+identical text keep it. At eight with different text cancel it.
+In [Letter](../host/windows/form/tests/desktop/reflow.rs), type W at
+the end. Reverse Ctrl+Home with Ctrl+End before submission. Repeat
+with Shift after submission. Require the caret and painted selection
+immediately, with no app edit. Redirect Ctrl+Home with 41 Ctrl+Down
+steps and require a new paint request. Return to W and undo it.
+
+On Windows 11 x64 separate three long paragraphs by 40 short rows
+each. Begin at the end. Submit the first paragraph and request an
+8 ms delay before the next key. Time that key through the local GDI
+flush. Compare four pairs of optimized builds in Letter, with the
+earlier build first in pairs one and four. Discard one cycle and take
+the median of six per process, then across processes. With 4,096
+copies of `Latin עברית كتب ` per long paragraph, returning to the
+last took 78.91 ms before and 0.22 ms after. Redirecting to the
+middle took 186.31 and 114.15 ms. A direct jump to the middle still
+took 87.27 ms. These times exclude physical input and presentation.
+
 When the pending paragraph no longer qualifies for reuse, signal its
 worker to stop. Keep the request slot until it replies. Check each
 chunk during UTF-16 conversion and check again before `GetMetrics`.
@@ -692,6 +983,22 @@ against fresh layout. This reduces the cost of a superseded request.
 A movement that needs the old rows can still require two full layouts.
 After Up and Home, queued Ctrl+Backspace took a median of 189.46 ms
 before the change and 189.21 ms after it across four pairs.
+
+Repeat the delayed typing test with 4,681 copies of `Αθήνα תל אביב `,
+5,900 of `Київ بيروت ` and 5,900 of `ქალაქი עיר `. Run the new build
+second in pairs one and four. Over these 48 comparisons, median time
+through flush fell from 156.18 to 115.96 ms. All delayed pairs improved.
+When both keys arrived before submission the median rose from 78.59
+to 80.14 ms. Check metrics and both caret sides at every UTF-16 offset,
+including [a prefix outside the Basic Multilingual Plane](../host/windows/editor/tests/shaping/reference.rs).
+`Öl ماء ` and `Latin עברית كتب ` both contain ASCII letters and
+serve as controls.
+
+Measure the same three affected texts eight times in one process,
+alternating the two implementations after warmup. With cancellation
+requested after 13 ms, the worker stopped early on all 24 trials and
+previously ran to completion on all 24. With no cancellation the
+median cost rose by 1.31 to 1.56 ms per layout.
 
 Cancellation can arrive after the final check. Discard the
 entire reply even if measurement succeeded or Undo restored the text.
@@ -823,6 +1130,46 @@ Compare the final caret and pixels after insertion. At 96 DPI try
 moving down into a missing paragraph. Retry at 192 DPI and compare
 with a fresh movement there.
 
+An arrow can also move through a letter when the caret is on its
+[leading or trailing edge](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)
+while its paragraph is still wrapping. From its leading edge, move
+forward over the letter. From its trailing edge, move backward.
+Both edges belong to the same letter even where its neighbor wraps.
+Moving away from the letter can enter a different row or run.
+
+Apply this rule in wrapped and single-line fields. Check the shared
+grapheme boundaries on both sides and require one scalar. For Latin,
+Greek, Cyrillic, Han and kana letters of class L, Right enters from
+the leading edge. For Hebrew and Arabic letters of class R or AL,
+Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
+and [I1](https://www.unicode.org/reports/tr9/#I1) give these letters
+opposite directions in a field with implicit direction changes.
+Preserve the new edge and the selection anchor. Keep screen geometry
+unavailable until paint.
+
+[Compare both steps](../host/windows/tests/multiline/bidi.rs) with
+painted text at four scales, with and without Shift. Check that a
+step away from an interior edge still waits when the row is unknown.
+In the [mounted form](../host/windows/form/tests/desktop/reflow.rs),
+press Ctrl+Left after a paste to reach the last word. Move into the
+first letter, select it with Shift and the opposite arrow, then type
+X. Undo and repeat on painted rows. Require the same edit and caret
+in English, Hebrew and Arabic.
+
+On Windows 11 x64, paste a number and 4,096 copies of
+`Latin עברית كتب ` followed by a word. Press Ctrl+Left. For
+`draft`, press Right. For `كتب`, press Shift+Left. For `שלום`,
+press Left then Shift+Right. Type X and time from paste through
+GDI flush. Use four optimized build pairs, reversing the middle
+two. Discard two of seven cycles per case and build.
+
+The median fell from 177.5 to 89.4 ms over 60 pairs. All 60 edits
+reached the form before a layout reply. With a combining accent on
+the first letter or a directional isolate around the number, all 40
+edits waited. Their median went from 181.3 to 179.1 ms. Every caret
+matched. The interval excludes physical input and display refresh.
+The final layout still exceeds the 16 ms echo target.
+
 During unwrapped layout an arrow can use the shared grapheme stops
 between simple letters of the same strong direction. Follow the
 direction of the run. At a field edge allow movement into a
@@ -881,10 +1228,72 @@ before the last character while layout is pending. Compare the caret
 after undo and retyping with a painted movement. In a single line,
 compare a trailing bracket with a run of 65 exclamation marks.
 
-Exclude U+2028, U+2029 and explicit embeddings, overrides and isolates.
+When a selection spans a hard break, Left collapses to its start and
+Right to its end. The endpoints must be on different rows, whatever the
+reading direction of their runs. While layout is pending, compare the
+two paragraph numbers in the [live document](../host/windows/editor/src/tsf/viewport.rs)
+before waiting for the rows. Keep the same wrap side as a painted
+collapse. Keep geometry unavailable until paint. A break outside the
+selection gives no information about which endpoint is farther right.
+
+On one hard line the leading hit of the first selected scalar and
+the trailing hit of the last can lie on the same row. In a field with
+implicit directions, a visible left-to-right letter at either endpoint
+separates the hits in logical order. The letter stays at level zero
+under [UAX #9 I1](https://www.unicode.org/reports/tr9/#I1), so [L2](https://www.unicode.org/reports/tr9/#L2)
+cannot reverse a run across it. Wrapping can move the second hit to a
+later row. Keep the leading edge for Left and the trailing edge for
+Right, even at a soft wrap.
+
+On painted text, compare horizontal positions first. If the last hit
+is no farther right and its vertical position differs, check whether
+the first selected row ends inside the selection. Fallback fonts can
+put the hits at different heights on one row. For example, Left on
+`𠮷い` must move to the start even if the first glyph sits lower.
+
+Use the same Latin, Greek, Cyrillic, Han and kana letters as for an
+inward arrow. Exclude a selection ending inside CRLF. If neither
+endpoint qualifies, wait for the rows. [Compare both keys](../host/windows/tests/multiline/bidi.rs)
+with painted text at 96, 120, 144 and 192 DPI in wrapped and single-line
+fields. Check the selection, active end, wrap side and withheld
+geometry. Keep both right-to-left endpoints, isolates and overrides
+on the measured path.
+
+[In the mounted form](../host/windows/form/tests/desktop/reflow.rs),
+paste two long paragraphs with mixed directions. Select all with
+Ctrl+A or extend back to the start with Ctrl+Shift+Home. Press Left or
+Right and type X before the first layout reply. Check the edit, Undo
+and the caret against the same keys on painted rows. Repeat within
+one paragraph with a left-to-right letter at just one endpoint.
+For a selection starting after a break with neither endpoint known,
+require the arrow to wait.
+
+On Windows 11 x64 run four pairs of optimized builds, reversing the
+middle two. Paste a short line followed by 4,096 copies of
+`Latin עברית كتب ` and a digit. Press Ctrl+A, Right and X. Measure
+from paste through GDI flush. Discard two cycles, take the median of
+six, then the median across runs. This fell from 177.3 to 91.4 ms.
+With the long paragraph first and Left instead of Right, the short
+last paragraph already supplied the active row. That case went from
+90.3 to 91.1 ms. These intervals exclude physical input and display
+presentation.
+
+Repeat on a single paragraph of about 65,540 UTF-16 units. Put a
+left-to-right word first, last or at both ends. Type X after Left
+for the first case and Right for the others. Select backward with
+Ctrl+Shift+Home for the second case. Across four pairs of builds,
+discard the first two of seven cycles per case and build. The median
+from paste through GDI flush fell from 176.7 to 89.0 ms across 60
+pairs of edits. All 60 new edits reached the form before the first
+layout reply. With two right-to-left endpoints or an explicit
+override, all 40 waited. Their median went from 181.3 to 181.0 ms.
+Every final caret matched. The 16 ms echo target remains open.
+
+For an arrow moving by one grapheme before layout, exclude U+2028,
+U+2029 and explicit embeddings, overrides and isolates.
 Remember a successful check only for that text revision. Wait on a
-direction change, selection collapse, possible soft wrap, open composition
-or uncertain cluster. Withhold geometry until paint.
+step into an unknown run or row, uncertain selection order,
+open composition or uncertain cluster. Withhold geometry until paint.
 [Compare selection, active end and side](../host/windows/tests/multiline/reflow.rs)
 with a painted reference.
 
@@ -1019,8 +1428,21 @@ among ordinary fields of a form. Create it on the first draw that needs
 it. Bind the field's own bitmap, draw text and selection with the same
 layout and finish the GDI copy before publishing geometry. Keep password
 fields, placeholders and decorated layouts on software. If initialization
-or drawing fails, discard the device resources and repaint in software.
-Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
+or drawing fails, discard the [target and its brush](https://learn.microsoft.com/en-us/windows/win32/direct2d/render-targets-overview)
+and repaint the whole field in software before publishing geometry.
+A field holds only a weak reference to the target that painted its
+pixels. Reuse neither pixels nor selection layers across targets.
+If the target had completed a draw, allow one fresh attempt on the
+next paint. If creation or the first draw fails, stay on software.
+
+In the trial, [subscribe](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)
+to connection changes for the window's session and unsubscribe before
+destroying the window. On a [console or remote disconnect](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change),
+release the target and suspend hardware draws. On either connection
+or a [display change](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange)
+while connected, retry hardware on demand. Invalidate screen geometry
+until repaint. Preserve the document, selection, Undo and reading
+position. Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
 still copies the result back to the window.
 
 [Compare](../host/windows/form/tests/desktop/device.rs) caret, selection,
@@ -1064,6 +1486,22 @@ screen rectangle and hit at each step. Repeat in a horizontally scrolled
 input after moving left from the end and selecting カ with Shift+Left.
 Keep the preceding word fixed and the field start clipped. One undo restores
 the selection and pixels. Redo restores か.
+
+Follow the [composition range](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-getrange)
+when a service [moves its start](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-shiftstart).
+Typing at either edge extends the mark. Adjacent replacements stay
+outside it. Move endpoints beyond a splice by its change in length.
+An endpoint inside the replaced text keeps its UTF-16 position up
+to the new end. Preserve that position across edits. If it splits
+a surrogate pair, expose only whole scalars inside the mark.
+[Check the offsets](../host/windows/editor/tests/document.rs) when an
+emoji covers an endpoint and when the next edit uncovers it.
+
+[Convert 京 to 東京](../host/windows/tests/multiline/reflow/composition.rs)
+in a wrapped note and narrow the mark to 京. Edit both neighbors,
+then replace text across the mark. Compare the range with Windows
+and hit the glyph. Ending the composition removes only its underline.
+One Undo restores the original note.
 
 After F7, focus a private input before Enter. End the mark, apply the private
 input guard and keep further typing out of the original field. On return
@@ -1307,12 +1745,28 @@ dismissal against the picker window itself.
     Keep `TS_E_NOLAYOUT` for text services. [Hold a range](../host/windows/tests/multiline/reflow/dense.rs)
     on the last emoji through a pending insertion, undo and redo.
     Check its bounds before the edit and against fresh layout after paint.
+  - Keep the full field for wrapping and navigation. Clip the
+    [text service bounds](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-gettextext),
+    automation rectangles and system caret to the visible part of the
+    field. Retire the caret when the child moves. [Scroll half a row](../host/windows/form/tests/desktop/reflow.rs)
+    above the form and check that its text stays readable through
+    automation. Scroll the entire field away and require zero screen
+    bounds, no caret, no rectangles and one empty visible range.
+  - Answer [IsOffscreen](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-automation-element-propids)
+    from the [field window](../host/windows/editor/src/tsf/line.rs).
+    A field remains onscreen while any part of it intersects the
+    client, even if only its border shows. Apply the same rule to
+    password fields without reading their contents. [Check both providers](../host/windows/form/tests/desktop/reflow.rs)
+    before and after scrolling. Minimize the form and require offscreen
+    fields, no text rectangles and an empty visible range.
   - Expose the composition and target through [TextEdit](https://learn.microsoft.com/en-us/windows/win32/winauto/textedit-control-pattern).
     Send changed text before target notifications. [Check externally](../host/windows/form/tests/desktop/conversion.rs)
     for the final marked text on Enter and an empty string after
     canceling new input or rejecting a commit. A reconversion that
     restores existing text reports that text on dismissal and adds no
-    Undo step. Exclude text outside the composition.
+    Undo step. Compare only the [marked parts of each splice](../host/windows/editor/tests/tsf.rs)
+    before and after the edit. Report a deletion as an empty change.
+    Send no composition event for a change outside the mark.
   - Keep [range endpoints](../host/windows/editor/src/tsf/span.rs) in
     UTF-16 units. Each splice updates live endpoints, including on undo.
     The document grows at either end. An insertion at the edge of other
@@ -1345,6 +1799,26 @@ dismissal against the picker window itself.
     times per direction. The median p95 fell from 62.18 to 0.92 ms
     forward and from 58.92 to 0.98 ms back. The interval covers the
     provider call from the client. It excludes painting and speech.
+
+    For a word request, give the [editor](../host/windows/editor/src/tsf/word.rs)
+    the signed count once. Share the walk with held Ctrl+Arrow. Return
+    the number of steps actually taken in the requested direction.
+    A range endpoint can reach the document end. A nonempty range needs
+    a word there, so stop one step earlier, even at a final line break.
+    [Check both limits](../host/windows/editor/tests/words.rs) of a signed
+    32-bit count, an empty paragraph, CRLF, an accent and a surrogate pair.
+
+    On the same 65,534-unit draft, [move both endpoints](../host/windows/form/src/desktop/field/access/range.rs)
+    of a full range inward to select word 6,146 of 12,286. Move another
+    full range to the last word and back to the first with the largest
+    and smallest signed counts. Verify the counts and text. After timing,
+    replace the selected word and undo. Run four optimized pairs, reversing
+    the order in the middle two. Time the four moves and text checks
+    together. Take the first time and the median of the next eight per
+    launch, then the median across launches. With software painting the
+    first sequence fell from 36.40 to 9.03 ms and repeats from 28.60
+    to 0.39 ms. With D3D11 the first fell from 38.43 to 7.93 ms and
+    repeats from 28.50 to 0.36 ms. These times exclude paint and speech.
   - [Check from another process](../host/windows/form/tests/desktop/ranges.rs)
     that scrolling a range leaves the caret in place. At 96 DPI the
     draft's 212-pixel field has 196 pixels between its insets. For 17
@@ -1417,6 +1891,18 @@ dismissal against the picker window itself.
     [Check](../host/windows/form/tests/desktop/delivery.rs) both bounds and order
     through a partial drain. Hold a frame across 384 edits, resize, focus
     transfer and two close requests. Expect one close after all edits.
+  - Treat [WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close)
+    as a request. It can arrive inside a text service notification or
+    [while peeking](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew)
+    at the next character. Stop taking input for this window. Back in
+    the pump, finish the focused field's pending movement and edits
+    before sending one close to the engine. Keep draining frame replies.
+    [Wait for the worker thread and window messages](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex)
+    so exit works even if a full queue refuses a final message.
+    [Close a wrapped draft](../host/windows/form/tests/desktop/reflow.rs)
+    after Home and an emoji, before the next paint. Request close again
+    from the text service during replay. Require the complete emoji
+    before close and exclude the character retrieved after the request.
   - On the [CPU presenter](../host/windows/form/src/desktop/paint.rs),
     read the window's client size and DPI after drawing offscreen and
     before copying the pixels. Skip the copy on a mismatch. Retire the
@@ -1444,8 +1930,19 @@ dismissal against the picker window itself.
     can dispatch messages. Check focus, the field binding, live revision
     and selection again before applying a command. Cancel on any change.
     [Dismiss an active menu](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-endmenu)
-    on close so the window pump observes the engine's final message.
+    on close so the window pump can finish pending edits.
     W3 still qualifies the Forma menu and touch handles.
+  - In an editable ordinary field with a constant `spellcheck=true`,
+    offer corrections for one selected word of up to 64 UTF-16 units.
+    Ask the [Windows spell checker](https://learn.microsoft.com/en-us/windows/win32/api/spellcheck/nn-spellcheck-ispellcheckerfactory)
+    for the [active keyboard language](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeyboardlayout)
+    only when the menu opens. Keep up to five distinct
+    [suggestions](https://learn.microsoft.com/en-us/windows/win32/api/spellcheck/nf-spellcheck-ispellchecker-suggest)
+    that change the word and fit the field. Keep the ordinary menu
+    available if the dictionary is missing. Check the edit target again
+    after the lookup and after the choice. Replace the selection in
+    [one undo step](../host/windows/form/tests/desktop/reflow.rs).
+    Continuous spelling marks remain open for W3.
   - Offer **Reconvert** only for a nonempty ordinary selection. Ask the
     [system text service](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nn-ctffunc-itffnreconversion)
     for a [convertible range](https://learn.microsoft.com/en-us/windows/win32/api/ctffunc/nf-ctffunc-itffnreconversion-queryrange).
@@ -1555,6 +2052,52 @@ dismissal against the picker window itself.
 - **Incremental text buffer and complexity law:**
   - The editor uses a line-indexed rope with dirty-range invalidation. Work per edit scales with inserted text, invalidated shaping context, and propagated reflow/reparse until line breaks stabilize (`LLP 1172.004` E6)—not full-document rebuilds on unrelated lines.
   - Isolated single-line edits in a 1 MiB / 16,384-line decorated file serve as a concrete benchmark case alongside long-paragraph, bidi, newline, and Markdown propagation cases.
+- **Markdown source editing.** The private `markdown` feature accepts
+  `markup="markdown"` on an editable textarea. Keep syntax visible and
+  pass the whole local source range to the [shared parser](../markdown/src/lib.rs).
+  Text services, clipboard operations, Undo and UI Automation use the
+  same UTF-16 positions. Draw markers, headings, emphasis, strikethrough,
+  code and links with DirectWrite on the software target. Links stay inert.
+  Collapsing syntax and replacing markers with controls need separate
+  geometry and accessibility checks.
+  - The [index](../host/windows/editor/src/markdown.rs) records a restart
+    after each empty line outside fenced code. Record the shared
+    parser's fence lines and the code lines between them, including
+    empty lines. Each fence ends a group. Each code line has a single
+    style and needs no inline parse. On a replacement entirely inside
+    code, check the resulting lines for three consecutive backticks
+    or tildes. If neither occurs, adjust the index for any split or
+    join and keep the surrounding styles. Otherwise recheck from the
+    preceding restart. A deletion alone can create a closing fence.
+  - Between restarts, try 32-line groups when the block exceeds 64
+    lines. Split ordinary text only if every group rules out fences,
+    escapes, quotes and tables and the parser pairs every marker for
+    emphasis, strikethrough or inline code within its group. A code delimiter can include a padding space.
+    Count only the backticks in that case. Two spaces could otherwise
+    hide two unmatched markers and change the style of a later line.
+    Each square bracket must belong to a complete link or image. A line
+    ending stops a bare URL. Keep embeds with their surrounding text
+    because a URL on its own can include different punctuation.
+  - Recheck a single edited group and shift the remaining breaks if its
+    boundaries still hold and it has at most 64 lines. Otherwise start at
+    the preceding empty-line restart and continue until the new breaks
+    agree with the old suffix or the file ends. An unmatched marker can
+    require parsing a whole block. A fence can affect the rest of the file.
+  - [Compare local emphasis](../host/windows/editor/tests/markdown.rs)
+    with a full parse at every character boundary of a mixed sample.
+    In 16,384 lines, join and split two paragraphs and check the exact
+    context of each parse. On a [private desktop](../host/windows/form/tests/desktop/reflow.rs),
+    open a fence above an unchanged word. Verify its pixels change and
+    Undo and Redo recover each rendering. Read the full source through
+    UI Automation at each step.
+  - On the same desktop, [replace one letter](../host/windows/form/tests/desktop/device.rs)
+    in the middle of 1 MiB of emphasized lines with no blank separators.
+    Repeat with a link on the first line, then with inline code there.
+    Enclose the text in a fenced code block for a fourth run. Check
+    the style of the edited line. Its context covers at most 64 lines
+    in ordinary text and one in code. DirectWrite rebuilds one line.
+    Compare restored pixels with a fresh layout. Time 200 edits through
+    the GDI flush after 20 warmups. This excludes display latency.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.
@@ -1588,6 +2131,57 @@ dismissal against the picker window itself.
     deletion and crossing CRLF. On a long unchanged line, compare the
     first Ctrl+Left with 100 repeats, excluding paint. Require p95 of
     the repeats below a quarter of the median first move.
+  - On a line longer than 4,096 UTF-16 units, give ICU the full
+    line but [seek](https://unicode-org.github.io/icu-docs/apidoc/released/icu4c/ubrk_8h.html)
+    to the boundary before the 2,048 units preceding the caret.
+    Start at zero if closer. Restart grapheme segmentation independently.
+    A punctuation run can start before this search. Accept a new group
+    only after seeing its predecessor or the line start. Walk until the
+    first stop at least 2,048 units past the caret or the line end.
+    Repeat from the start if the search missed the preceding stop.
+    Keep interior limits as destinations. Refill there before the next
+    step because the next word might lie outside the saved stops.
+    Use a full walk for kana dictionary joins and on a miss with over
+    256 steps left in one request.
+  - [Compare both directions](../host/windows/editor/tests/words.rs)
+    at each grapheme in a repeated mixed passage with the short version.
+    Check the middle of 8,192 exclamation marks. Cross both limits
+    while extending or moving a selection and delete through CRLF.
+    Include 32,768 copies of `red a x ` in the repeat timing so that
+    even a line with more than 65,536 stops can reuse nearby offsets.
+  - On Windows 11 x64, start at the end of 65,536 copies of
+    `Do the next job ` followed by `oak ash`. Time the first Ctrl+Left,
+    eight more, one request for 65,535 leftward word steps, then five
+    Ctrl+Backspaces from the end. Exclude paint. Discard one cycle and
+    take the median of 13 cycles in each of four optimized pairs.
+    Reverse build order in the middle two. At the median across runs,
+    the first move fell from 18.54 to 1.52 ms and deletion from 18.37
+    to 1.53 ms. The 95th percentile of the 104 further moves fell from
+    18.66 ms to 0.4 µs. With 4,096 copies of `Latin עברית كتب ` and
+    the same suffix, a request for 65,535 steps went from 0.3 µs to
+    1.62 ms because the first move no longer saved the entire line.
+  - With more than 256 steps left at a line start, give ICU a block
+    of complete lines in the requested direction. Look at most 4,096
+    Unicode scalars ahead or behind. Stop before a line containing kana
+    so its dictionary sees just that line. Use the ordinary line walk
+    when no complete line fits. Never retain a block after the request.
+    [Word break rules WB3 through WB3b](https://www.unicode.org/reports/tr29/#Word_Boundary_Rules)
+    separate the lines. Count LF or CRLF as one step. Stop on both
+    sides, including before indentation and between empty lines.
+  - [Compare counted moves](../host/windows/editor/tests/words.rs)
+    with individual steps through mixed scripts, blank lines, a Japanese
+    line and a 4,500-letter word. Check both endpoints and expanded
+    ranges. In an optimized build, require one request for 16,384 steps
+    to take less than half the time of the individual steps in either
+    direction on 4,096 lines of `Latin עברית كتب ` ending in CRLF.
+    Use the fourth of eight sorted times after one warmup.
+  - On Windows 11 x64, compare the first request on fresh stores with
+    the same request using one ICU iterator per line. Request the largest
+    magnitude in each direction and verify the actual count and offset.
+    Use the same sample and timing method, excluding paint. In four pairs,
+    reversing the order in the middle two, the median fell from 18.33 to
+    1.99 ms forward and from 17.97 to 1.98 ms backward. On 64 copies of
+    `本日は東京です` with CRLF, forward time went from 10.13 to 10.31 ms.
   - A language-neutral tokenizer can split Chinese and Thai text into
     individual characters. ICU supplies dictionary boundaries. On lines
     with kana, merge stops inside kana-bearing tokens returned by the
@@ -1603,8 +2197,38 @@ dismissal against the picker window itself.
     Release both on the calling thread before
     [OLE shutdown](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-oleuninitialize).
     A factory cached across apartments could outlive the first window.
+    Within one navigation, deletion, selection or UI Automation request,
+    open the segmenter on the first kana lookup. Reuse it for subsequent
+    lines. Give it each line separately. After a failed call, discard the
+    segmenter and retry on the next lookup. Never save it in the store.
+    Recheck the document and selection after the last release as well
+    as after each lookup. Reject stale results even if a callback restored
+    the selection after changing the text.
+  - [Compare grouped Japanese moves](../host/windows/editor/tests/words.rs)
+    in both directions with individual key presses. Check the word
+    count, deletion and Undo across blank lines and mixed scripts.
+    Simulate failure to open, failure during use, selection movement
+    during lookup and an edit during final release.
     Start a second editor on a new thread after the first exits. Require
     Ctrl+Right in `東京です` to stop after `東京` in both sessions.
+    Cross two such lines separated by CRLF in five word steps each way.
+    On the optimized Japanese test note with 120 nonempty lines, require
+    a grouped request to take less than half the time of separate steps
+    in either direction. Use the fourth of eight sorted times after
+    one warmup.
+  - On Windows 11 x64 with the Japanese dictionary, compare one
+    segmenter per line with one per request in four optimized pairs.
+    Reverse the order in the middle two. On fresh stores, request the
+    largest signed movement in each direction and check the count and
+    destination. Exclude paint. Take the median of four runs after a
+    warmup, then the median across pairs. On 512 copies of eight short
+    Japanese and mixed lines with CRLF, 18,944 steps fell from 652.38
+    to 112.14 ms forward and from 649.25 to 110.64 ms backward. On
+    1,024 distinct numbered lines, 11,264 steps fell from 172.60 to
+    37.57 ms forward and from 172.08 to 37.89 ms backward.
+    The first word step in `国際空港に到着` took 154.5 and 154.7 µs
+    respectively. Use the median of 200 fresh stores after ten warmups
+    per build in each pair.
   - Treat a password as one unit. Never send its value to either segmenter.
     Compare ordinary word stops against [Rich Edit](https://learn.microsoft.com/en-us/windows/win32/controls/em-findwordbreak)
     at every grapheme boundary in the [test corpus](../host/windows/editor/tests/words.rs).
@@ -1647,11 +2271,20 @@ Read the first baseline and round the measured extent up to whole layout pixels.
 Use [ink bounds](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_overhang_metrics)
 with two pixels for rasterization. On the first software draw allocate a
 256 KiB color bitmap and a 256 KiB readback buffer for the window. Use
-512 × 128 tiles to keep more of a line in the same draw. Align the columns
+1,024 × 64 tiles to draw a short centered line in an 800-pixel window
+in one pass. Align the columns
 to the window so moving a clip leaves the glyph origin unchanged.
 Apply opacity to the premultiplied color and coverage together, inside the
 inherited clip and before the next sibling. Refuse a failed measurement or draw
 before publishing the frame or its targets.
+
+Keep up to 32 recent DirectWrite layouts per window for labels of at most
+256 UTF-8 bytes each. A scroll can reuse a label when the source text,
+style, logical width and height, button role and alignment all match.
+Set alignment only on creation because a displayed frame can still hold
+that layout. Recompute ink bounds, scale, placement, clip and color for
+each draw. Compare repeated titles against a fresh paint after changing
+the text, size, alignment, width or color.
 
 [Check](../host/windows/tests/labels.rs) the globe, Hebrew label and Arabic
 title, a click after wrapping at 150% scale, a rounded clip, half opacity
@@ -2068,6 +2701,240 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      paragraph 220 needed 757 calls against 634. All four schedules
      incurred that increase. The result for every line and sampled
      view must agree with fresh layout regardless of retry size.
+   - **Sustained typing.** [Insert 24 letters](../host/windows/editor/tests/shaping/retained.rs)
+     by cycling through `Windows` inside the first word. Use Segoe UI
+     at 16 px, a 22 px line height, 196 px width, left-to-right text,
+     preserved spaces and `overflow-wrap: anywhere`. For each insertion
+     compare every line and glyph with fresh shared layout. Compare
+     [UTF-16 line starts](../host/windows/editor/tests/shaping/typing.txt)
+     with the first character on each row in Chrome 159 at 96 DPI.
+     Each row of the file describes one edit in test order.
+
+     On Windows 11 x64 all 96 shared layouts matched Chrome. Native
+     DirectWrite with emergency wrapping matched 58. With 140 copies
+     of `Latin עברית كتب ` between `( ` and ` ) xyz`, insert at offset
+     four. Scale the font size, line height and width by 1, 1.25, 1.5
+     and 2, rounding the latter two to whole pixels. Against Chrome,
+     the shared engine matched all 96 states and DirectWrite matched 44. A switch of
+     engines during an edit can move the caret to another row.
+
+   - **Repeated shaping requests in one edit.** During reflow the
+     breaker can ask for the same word at many offsets. In the
+     [analyzer trial](../host/windows/editor/tests/shaping/run.rs),
+     keep up to 128 replies per edit, including retries. Admit a
+     complete context of at most 64 UTF-8 bytes, 32 UTF-16 locale
+     units and 128 glyphs. Require identical context text, analyzer,
+     face, script analysis, direction, size and locale. The trial
+     fixes all other shaping options. Keep relative UTF-16 clusters.
+     [Check the target boundaries](../host/windows/editor/tests/shaping/context.rs)
+     on every use, then emit the current byte offsets and font handle.
+     Compare each line and glyph with a fresh layout without reuse.
+
+     On Windows 11 x64, insert 44 letters as above at offset two,
+     406 px wide at 96 DPI. Time the known edit through software
+     paint, including full reflow when needed. Discard four edits
+     and take the 38th of 40 sorted times. Run four pairs per text,
+     with reuse first in the middle two. The table gives median p95
+     in ms and the number of extra shaping calls saved per 40 edits.
+
+     | Repeated text | Copies | Without reuse | With reuse | Calls saved |
+     | --- | ---: | ---: | ---: | ---: |
+     | `A paragraph with words and spaces. ` | 1,872 | 65.1 | 36.0 | 73,312 of 73,609 |
+     | `Latin עברית كتب ` | 4,096 | 54.0 | 54.2 | 24 of 64 |
+     | `A 東京の電車と駅 ` | 1,024 | 13.8 | 13.0 | 5,071 of 5,128 |
+
+     All 1,056 edits matched fresh layout and the sampled pixels.
+     Reuse helps when a long run splits into repeated words. In the
+     mixed paragraph most requests already use whole runs. Measure
+     paragraph analysis and line breaking there before widening the
+     cache. These timings cover the isolated trial.
+
+   - **Break storage during typing.** Use the same four pairs with
+     shaping reuse in both builds. Compare the old full list with
+     [direct storage of break points](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9).
+     Also replace each `Latin` with `L` and a four-digit zero-padded
+     number from 0000 to 4095. The mixed paragraph must preserve
+     line ranges and Home hits even when words differ across lines.
+     Across 1,408 edits all lines and sampled views matched. Median
+     p95 through software paint on Windows 11 x64 fell from 54.9 to
+     52.4 ms for the repeated mixed text, 87.2 to 84.9 ms with
+     numbered words and 37.2 to 34.7 ms for English. Japanese went
+     from 14.1 to 13.1 ms with two slower pairs. The mixed text
+     still needs faster reflow to meet the 16 ms echo target.
+
+   - **Reflow after numbered words.** On the same numbered text,
+     compare [two changes](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9)
+     independently. Run four rounds with each build in each position
+     once. Limiting late retries alone brought median p95 from 80.7
+     to 59.8 ms. Allowing a restart after the digits alone brought
+     the median edit from 52.3 to 23.7 ms but raised p95 to 82.1 ms.
+
+     Repeat the four pairs above with both changes. For numbered
+     text the median fell from 52.4 to 23.8 ms and p95 from 80.9
+     to 60.6 ms. Of 40 measured edits, 19 revisited fewer old lines
+     and three revisited more. When a new restart failed to converge,
+     the extra attempts cost those three edits about 6 to 8 ms each.
+     The other p95 results changed little. Repeated mixed text went
+     from 51.5 to 51.2 ms, English from 34.3 to 33.8 ms and Japanese
+     from 12.3 to 12.0 ms. All 1,408 edits matched fresh layout and
+     the sampled pixels. These are isolated Windows 11 x64 results.
+     Keep native line breaking in the preview while the shared path
+     still misses the 16 ms target.
+
+   - **Recovering the old wraps.** A fixed quarter of the tail
+     for all partial attempts can rule out a useful third attempt.
+     In the [text corpus](../text/engine/tests/breaks.txt), start
+     at each of 271 paragraphs and cycle through its section with
+     spaces between paragraphs. Use at least 8,192 or 16,384 scalars
+     on alternate starts. At widths of 20, 36, 54 and 82 em, insert
+     and remove a letter, insert a word, replace three scalars with
+     a Hebrew letter and insert a Han character. Compare every line
+     with fresh layout. Against a half limit, a quarter increased
+     preparation on 248 of 5,420 edits. The [decreasing budget](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9)
+     reduced the number of retained scalars prepared on 16 edits and
+     increased it on none. Repeat from every fifth paragraph with
+     at least 32,768 or 65,536 scalars at widths of 20, 42 and 78 em.
+     Of 825 edits, 56 prepared fewer scalars and 11 prepared more.
+
+     On Windows 11 x64, compare three builds in four rounds using
+     the same typing samples. Reverse the half and decreasing limits
+     in rounds two and four. Run the quarter limit last in the first
+     two rounds and first in the other two. Report median p95 through
+     software paint in ms.
+
+     | Paragraph | Half | Quarter | Decreasing |
+     |---|---:|---:|---:|
+     | Mixed | 52.8 | 46.7 | 49.1 |
+     | Numbered | 62.1 | 61.4 | 58.8 |
+     | English | 34.8 | 30.5 | 32.1 |
+     | Japanese | 12.4 | 11.3 | 12.3 |
+
+     The decreasing budget saved 117 to 149 line visits on nine
+     of 40 measured mixed edits against the half limit. Japanese
+     visited the same lines. All 2,112 edits matched fresh layout
+     and sampled pixels. The 16 ms input-to-present target remains
+     open.
+
+   - **Time to the first visible rows.** In the isolated trial use
+     4,096 copies of the same mixed phrase at 406 px and 96 DPI.
+     Insert 44 letters as above, starting at offset two. Keep full
+     paragraph analysis. When [reflow needs another attempt](1186-css-layoutng-and-unified-text-engine.rfc.md#56-edit-receipts-and-streamed-text-e9),
+     try drawing the viewport and neighboring rows before the last
+     restart point reached. Finish reflow and compare the rows and
+     pixels. Across five sequences including English and Japanese,
+     all 52 early draws matched. In a separate pass discard unfinished
+     edits when another letter arrives. Reapply all pending changes
+     against the last complete revision. All 160 interrupted views
+     matched fresh layout and the final documents agreed.
+
+     In one optimized x64 run discard four edits and take observation
+     38 of the remaining 40 sorted times. From the known edit position
+     through software paint, p95 near the start was 54.8 ms for full
+     completion and 14.4 ms for the first draw. The latter leaves
+     little time for input, locating the edit and presentation. Measure
+     the age of the last complete geometry during continuous typing.
+
+     Keep early draws offscreen. A restart point permits another
+     attempt. It does not prove that later input to the breaker cannot
+     change earlier rows. Require agreement with fresh layout on ink
+     bounds, bidirectional order, glyph positions, caret and hit tests
+     before publication. Check brackets and isolates spanning the
+     window and marks reaching it from outside. Paint, selection,
+     text services and UI Automation must use one revision and the
+     same geometry. Keep native layout in the app during this trial.
+
+   - **Native layout after a last-row edit.** In the
+     [DirectWrite trial](../host/windows/editor/tests/shaping/suffix.rs)
+     preserve the text before the last visual row. Require spaces or
+     single-unit Latin, Hebrew and Arabic letters in both versions.
+     Exclude marks, brackets, direction controls and tabs. Look back
+     nine to sixteen rows for a row starting with a letter after a
+     space. Require another space before the edited row. Starting at
+     the last row alone can miss a word moving to the previous row.
+
+     Lay out the suffix with the original format and width. Shift its
+     offsets and vertical origin into paragraph coordinates. Compare
+     the combined rows with a fresh layout, including line metrics,
+     visual run order, faces, positions, glyphs, clusters and bidi
+     levels. Check both caret sides, pointer hits and selection
+     rectangles across the boundary. At four widths from 144 to 572
+     DIPs and four scales from 1 to 2, all 240 edits matched on
+     Windows 11 x64 build 26300.
+
+     In a separate sweep, compare the last seven rows of software
+     pixels as well. Use twelve paragraphs, six edits, thirteen
+     widths from 6 to 572 DIPs and the same scales. All 3,672
+     accepted cases matched. The other 72 lacked a restart.
+
+     At 406 DIPs and 96 DPI, append 44 letters and spaces by cycling
+     through `Windows בית كتب ` after `draft`. Carry the combined row
+     metrics into the next edit. Alternate order within four runs
+     and reverse the order in runs two and three. Drop four warmups
+     per run and report the median p95 in ms. Time the eligibility
+     scan, layout, final caret and software drawing through GDI flush.
+     Exclude input delivery, pixel readback and display refresh.
+
+     | Text before the final word | Copies | Full | Suffix |
+     | --- | ---: | ---: | ---: |
+     | `Latin עברית كتب ` | 4,096 | 89.95 | 3.81 |
+     | `L` and a cycling ASCII capital followed by ` עברית كتب ` | 4,096 | 87.83 | 3.54 |
+     | `A paragraph with words and spaces ` | 1,928 | 8.17 | 2.32 |
+
+     Across all 528 edits, the combined geometry and sampled pixels
+     matched fresh layout.
+
+   - **Sustained typing and undo.** Retain one original paragraph
+     and only its current replacement suffix. The next restart can
+     move earlier. Moving it later can expose stale draws in the
+     original. In a field 144 DIPs wide, one such edit produced 364 runs
+     where fresh layout produced 366. Rebuild on a change of width
+     or format, a failed restart, or a suffix over 4,096 UTF-16
+     units or 16 rows.
+
+     In the native text store insert ` Windows`, ` בית` and ` كتب`
+     sixteen times after 80 copies of the mixed phrase and `draft`.
+     Undo all 48 insertions. On Windows 11 x64, 78 of the 96 edits
+     reused rows. All matched fresh layout. Compare visible selection
+     rectangles at the top, across the restart and at the bottom. In a
+     separate software drawing run, vary the initial text across four
+     paragraphs and the scale from 1 to 2. All 6,240 comparisons
+     across five scroll offsets matched pixel for pixel.
+
+     At 406 DIPs and 96 DPI start with 4,096 copies and `draft`.
+     Append 512 units cycling through `Windows בית كتب `, then delete
+     them one at a time. In 24 cycles a full rebuild on the 333rd
+     insertion took 90.71 to 95.08 ms each time. The replacement
+     suffix never exceeded 805 units. Private committed bytes at the
+     end of each of the last six cycles ranged from 12.5 to 12.8 MB.
+
+     In a separate trial start a background layout when an append
+     grows the suffix to 13 rows. Allow one outstanding layout. Use it
+     only if its text remains a prefix of the current text and its
+     width and format still match. Rebuild its suffix for the current
+     revision before using it. Reject a late result if the new suffix
+     fails any restart or size check.
+
+     Run four pairs, preparing ahead first in pairs two and three.
+     Time eligibility, layout, the caret and software drawing
+     through GDI flush.
+     Include starting the worker and taking its result. Exclude input
+     delivery, the comparison with fresh layout and display refresh.
+     Report the median p95, the worst edit and the highest process
+     memory sample after an edit.
+
+     | Full layout | Median p95, ms | Worst, ms | Private MB |
+     | --- | ---: | ---: | ---: |
+     | On demand | 3.74 | 92.49 | 14.9 |
+     | In advance | 3.83 | 5.07 | 18.4 |
+
+     All eight background results matched fresh geometry and pixels.
+     Preparing ahead removed the four stalls in this sample at the
+     cost of two full layouts per cycle instead of one.
+
+     Keep partial layout offscreen. A space alone gives no general
+     guarantee about a font's shaping context. Before use in a field,
+     establish that earlier rows stay valid and check scrolling, text
+     services and UI Automation against the same revision.
    - **Retained memory.** At 572 DIPs and 96 DPI use 1,024 copies of
      the mixed phrase between `東京` and `W`. Change L to Z every
      24 phrases, moving forward 40 times. Read process
@@ -2096,7 +2963,16 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
    - For a solid margin, use the same buffer for the unscaled foreground and a background pixel scaled to the client. A crop must include every differing pixel, two solid rows at the top and at least two columns. These protect the background from neighbouring samples at the far edge of a scaled pixel. Use a two by two upload for a solid frame that can supply it. Otherwise crop only when the upload would use at most half the client area. Keep the foreground explicitly above the backdrop. The full CPU frame remains the input and replay reference. Check the displayed pixels through resizes, restores and transitions to and from full coverage, including all four client edges.
    - Apply the physical stretch once to the DirectComposition root so the crop and its backdrop share the same origin and scale. Keep the transform and input map until the next successful present. Verify refusal, retry and queued input with `seeded_scale_retry_keeps_the_commands_and_retires_the_old_click`.
    - The optional `quads` tally measures a hardware D3D11 device. For an eligible frame (LLP 1231 D3), discard-map the instance buffer and submit one four-vertex strip per fill or bitmap cell in a single draw. Test whole pixel centres against the original corners. Keep the displayed commands for expose until presentation succeeds, including on a resize with no animation. Release the back buffer before resize. Other frames use the CPU upload. Recreate the pipeline with its device and report hardware or shader initialization failures to the caller.
-   - On the first batch with bitmap text, give the [strip shader](../host/windows/src/win32/quads.hlsl) an [immutable texture](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createtexture2d) of the shared strike. Each glyph has one texel per row of 16 bits, leftmost bit first. Keep the texture with the device. A negative radius carries the complemented glyph index. Divide the distance from the original cell origin by the integer scale and [load the row without filtering](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-to-load). Discard unlit pixels. A command stays 40 bytes and an instance stays 48. This trial uses the preview bitmap font. Native editing and D3 qualification still require DirectWrite.
+   - Each strip in a draw uses the same viewport. Store its two scale factors
+     once in the first eight bytes of the instance buffer. Bind that prefix
+     with zero stride and read the remaining bytes in 40-byte steps. Keep
+     the original rectangle and its clip in whole pixels. The vertex shader
+     adds each origin to its extent before choosing the corner. Grow to the
+     smaller of the next power of two and the next multiple of 64 instances.
+     After growth, fewer than 64 slots are spare. Check both bindings, the
+     allocation and the final fill on WARP
+     (`seeded_instance_buffer_bounds_the_spare_space_after_growth`).
+   - On the first batch with bitmap text, give the [strip shader](../host/windows/src/win32/quads.hlsl) an [immutable texture](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createtexture2d) of the shared strike. Each glyph has one texel per row of 16 bits, leftmost bit first. Keep the texture with the device. A negative radius carries the complemented glyph index. Divide the distance from the original cell origin by the integer scale and [load the row without filtering](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dx-graphics-hlsl-to-load). Discard unlit pixels. This trial uses the preview bitmap font. Native editing and D3 qualification still require DirectWrite.
    - [Read back](../host/windows/tests/shaders.rs) every BGRA pixel on WARP and on a hardware adapter. Match the CPU at 361 × 267 and 640 × 480 for Hello, the tally, a reading list article, clipped and overlapping text and every non-space character in the strike. Test the button’s outer and inner corners, fallback character and integer scaling. Reject an upload on these frames. An unsupported draw after a label must still replay that label (`seeded_hardware_batch_uses_no_cpu_surface_and_falls_back_completely`).
    - With both `directwrite` and `quads`, draw eligible D3 labels and fills
      in one [Direct2D pass](../host/windows/src/labels/hardware.rs). Send the
@@ -2142,6 +3018,107 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
    - **Tier 2 (post-gate, consumer-driven):** Integrated title bar with Snap Layouts, `NavigationView` adaptive pane, declared menu bar row, and Fluent date/time picker zoom animations.
 3. **Pay for what you use (P9):** Tray icon, global shortcuts, WebView2 hosting, and heavy text-editor services link only when the app's **generated reachability set** (plan, data code, and declared update envelope; `LLP 1172.006` E8, `LLP 1172.014` E7) reaches them.
 4. **Incremental scene-fed UI Automation:** UI Automation updates derive from `exact3`'s scene change receipts, item-keyed identities (`LLP 1172.015` E3, E6, E7), the window-thread live editing store (`D2`), and the displayed scroll offset (`D4`). Conformance is checked semantically against a hand-built Fluent screen and ARIA-AT (internal scene layout nodes and UIA elements are not 1:1). Whether M3 Windows keeps `accesskit-windows` directly (dropping `accesskit_winit`) or writes a direct on-demand UIA provider over `Snapshot` is Open Question 1.
+
+Use [TextScaleFactor](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.textscalefactor)
+for form editors. Subscribe to [size changes](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.textscalefactorchanged)
+per window. Acquire a fresh [activation factory](https://learn.microsoft.com/en-us/windows/win32/api/roapi/nf-roapi-rogetactivationfactory)
+for that window. Release the factory and subscription before OLE
+shuts down on its thread. A new window on another thread must be
+able to subscribe after the first exits. Read the latest value on
+the window thread. Keep it through page stalls and use it when
+installing a delayed field.
+
+In the fixed layouts, reduce vertical padding first. Reserve four
+physical pixels for the focus borders and fit one 22 DIP row. Stop
+enlarging the text if the next size would clip that row. Keep at least
+the original font size. This fallback leaves the 200% gate open.
+
+Scale the root font in shared layout independently of display DPI.
+Use `rem` for field minima. In the [reservation](../host/windows/form/contact.contract),
+give each paired column a minimum of eight `rem` so the longer label fits.
+Wrap the columns in reading order when they no longer fit side by side.
+Check the [layout](../host/windows/form/tests/plans.rs) at 145% with 403
+DIPs left after the scrollbar appears. Keep the draft out of the
+calculation. Let layout move the backgrounds, labels and native
+controls by the same offset.
+
+Allow one vertical scroll area covering the client. Reject overlapping
+controls and controls that scrolling cannot fully reveal. Give the
+[Windows scrollbar](https://learn.microsoft.com/en-us/windows/desktop/api/Winuser/nf-winuser-getscrollinfo)
+the content and page heights in DIPs. Use the full tracking position
+while dragging. Reveal the focused control on a focus change, edit
+or caret movement. Measure from the displayed offset even if a scroll
+is waiting for its frame. Leave motion within a multiline field to the
+editor. For [ScrollIntoView](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-scrollintoview),
+align the field and its text range to the requested edge within the
+available scroll distance. Preserve focus, selection and draft.
+
+Check the scale and scroll position with the client size and DPI before
+copying pixels and again before placing children. A scrollbar can change
+the client width. Reflow at the new width before installing controls.
+[Traverse the reservation](../host/windows/form/tests/desktop/reflow.rs)
+at 420 by 446 DIPs through 100%, 200%, 225% and back, including a
+stalled frame. Give the field labels room to grow in `rem`. Reserve
+nine `rem` for the guest prompt and let **Review** move to the next line.
+Give the title and notice a minimum height and prevent the column
+from shrinking either paragraph. With `white-space="pre-wrap"`,
+use the [D3 measurement](../host/windows/src/labels.rs) and the same
+DirectWrite format on the presenter. Keep the line width in DIPs
+when snapping the origin to a physical pixel. [Check](../host/windows/form/tests/desktop/labels.rs)
+the measured heights and ink on every line with 225% text at 125%
+display scaling. Keep live summaries on one line so typing cannot
+move the active control. When the form spans more than two screens,
+Page Up and Page Down move by one client height within the scroll range.
+
+Apply the same sizing to the other five [form previews](../host/windows/form/).
+At 100% keep all fields on one page at 420 by 446 DIPs. At 200% and
+225% check the initial label widths with DirectWrite. Include both
+states of Packing and repeat at 225% with only 403 DIPs available.
+In Profile, move the code field below the name before the longer
+label runs out of room. Keep the password mount through reflow.
+In Letter, start the subject preview at 1.375 `rem` so the example
+fits at 225%. Keep both editors in place through an 80-character
+subject edit. [Restore the original size](../host/windows/form/tests/plans.rs)
+and require the same control identities and rectangles.
+
+Use the [system message font](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfofordpi)
+for native buttons. For larger text, target a nine-point caption scaled
+by the preference and DPI. Keep the system size as a minimum so a font
+the system already enlarged does not scale twice. [Measure the caption](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gettextextentpoint32w)
+in the candidate font and reduce the increase until it fits with four
+DIPs on each side. Check both dimensions again when the box changes.
+The plan must provide room for at least the system font.
+
+[Change size with a selection](../host/windows/form/tests/desktop/reflow.rs)
+and undo the edit. [Compare each painter](../host/windows/form/tests/desktop/device.rs)
+with a fresh field at the same effective font size. Match the pixels,
+system caret, selection, range bounds and pointer hits while keeping
+the original physical wrap width.
+
+For forms, read the [Windows high contrast setting](https://learn.microsoft.com/en-us/windows/win32/winauto/high-contrast-parameter)
+at startup and on color, theme and settings changes. While active,
+use `COLOR_WINDOW` for the page and fields. Use `COLOR_WINDOWTEXT` for
+labels, hints, text, password bullets, composition marks and borders.
+Keep a double border on the focused field and the system highlight
+pair on selected text. Preserve color emoji and fully transparent
+labels and hints. Leave button painting to Windows and forward
+[system color changes](https://learn.microsoft.com/en-us/windows/win32/sysinfo/wm-syscolorchange).
+
+The [page presenter](../host/windows/form/src/desktop/paint.rs) checks
+the contrast pair alongside size and DPI before copying a frame.
+[Live fields](../host/windows/editor/src/tsf/line.rs) discard ordinary
+and selected pixels on a palette change. A color change alone leaves
+the text, layout, focus and selection in place. Restore the authored
+colors when contrast mode ends.
+
+[Hold a frame](../host/windows/form/tests/desktop/reflow.rs) with the
+right size and scale but a different palette. Require no window copy.
+Switch between two contrast pairs with a selection and a visible hint.
+Shrink, collapse and restore the selection, deliver a system color
+change and compare both fields with their original pixels.
+[Check page colors](../host/windows/form/tests/desktop/labels.rs)
+including a transparent label. Qualify real theme switches and the
+general display separately.
 
 The minimum external-client example uses the guide in step 3. On Windows 11
 x64 the bitmap runner exposes no descendants. A separate

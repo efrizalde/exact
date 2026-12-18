@@ -69,7 +69,7 @@ public func exactValidateNotificationTapUrl(
       detail: "tap URL contains whitespace, backslashes, or control characters"
     )
   }
-  if let Some(sepRange) = trimmed.range(of: "://") {
+  if let sepRange = trimmed.range(of: "://") {
     let afterScheme = trimmed[sepRange.upperBound...]
     if let pathStart = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }),
       afterScheme[pathStart] == "/"

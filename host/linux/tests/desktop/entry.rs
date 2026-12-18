@@ -1,0 +1,148 @@
+use super::*;
+use std::os::unix::ffi::OsStringExt;
+
+fn parse(args: &[&str]) -> Result<LaunchUrl, String> {
+    LaunchUrl::split(&args.iter().map(OsString::from).collect::<Vec<_>>()).map(|v| v.0)
+}
+
+#[test]
+fn seeded_entry_requires_a_single_local_path() {
+    assert_eq!(parse(&[]).unwrap().url(), "/");
+    for path in [
+        "",
+        "notes",
+        "https://example.org",
+        "//remote",
+        "/a#b",
+        "/a\\b",
+        "/a\nb",
+    ] {
+        assert!(parse(&["--url", path]).is_err(), "{path:?}");
+    }
+    assert!(parse(&["--url", &format!("/{}", "a".repeat(8192))]).is_err());
+    assert!(LaunchUrl::split(&["--url".into(), OsString::from_vec(vec![b'/', 0xff])]).is_err());
+    for args in [
+        &["--url"][..],
+        &["--url", "/", "--verify"],
+        &["--dev", "--url", "/"],
+    ] {
+        assert!(parse(args).is_err(), "{args:?}");
+    }
+    let flags = [OsString::from("--protocol")];
+    assert_eq!(LaunchUrl::split(&flags).unwrap().1, &flags);
+}
+
+#[test]
+fn seeded_entry_checks_the_router_before_opening_the_first_frame() {
+    let source = r#"routes nav:
+  home "/":
+    note "/notes/:id: uint" ?edit: bool = false
+component App:
+  view:
+    column:
+      if top(nav).name == "note":
+        text "Editor" testId="editor"
+      else:
+        text "Home" testId="home"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let plain = contract::compile("component App:\n  view:\n    text \"Plain\"\n").unwrap();
+    parse(&["--url", "/"]).unwrap().check(&plain).unwrap();
+    for bad in ["/missing", "/notes/abc", "/notes/1?edit=wrong"] {
+        let entry = parse(&["--url", bad]).unwrap();
+        assert!(entry.check(&plan).is_err(), "{bad}");
+    }
+    let path = "/notes/42?edit=true";
+    let entry = parse(&["--url", path]).unwrap();
+    assert!(entry.check(&plain).is_err());
+    entry.check(&plan).unwrap();
+    let mut host: crate::Host = crate::Host::boot(plan, entry.url(), (), (), (540, 480)).unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.url(), path);
+    assert!(host.find("home").is_none());
+    assert_eq!(host.text("editor").as_deref(), Some("Editor"));
+}
+
+#[test]
+fn seeded_entry_keeps_redirects_and_declared_not_found_destinations() {
+    let plan = contract::compile(
+        r#"routes nav:
+  home "/":
+    note "/notes/:id: uint"
+  redirect "/n/:id: uint" -> note status=301
+  notfound
+component App:
+  view:
+    text top(nav).name testId="route"
+"#,
+    )
+    .unwrap();
+    for (path, destination, screen) in [
+        ("/n/7", "/notes/7", "note"),
+        ("/removed", "/removed", "notfound"),
+    ] {
+        let entry = parse(&["--url", path]).unwrap();
+        entry.check(&plan).unwrap();
+        let mut host: crate::Host =
+            crate::Host::boot(plan.clone(), entry.url(), (), (), (540, 480)).unwrap();
+        host.frame().unwrap();
+        assert_eq!(host.url(), destination);
+        assert_eq!(host.text("route").as_deref(), Some(screen));
+    }
+}
+
+#[test]
+fn seeded_package_releases_the_input_when_decode_returns() {
+    use std::rc::Rc;
+    for result in [Ok(42), Err(String::from("invalid package"))] {
+        let bytes: Rc<[u8]> = Rc::from([42]);
+        let input = Rc::downgrade(&bytes);
+        let package = Package(bytes);
+        let decoded = package.decode(|data| {
+            assert_eq!(data, &[42]);
+            result.clone()
+        });
+        assert_eq!(decoded, result);
+        assert!(input.upgrade().is_none());
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_window_needs_a_back_button_only_for_routes_or_dialogs() {
+    use gtk4::prelude::*;
+    use std::{cell::Cell, rc::Rc, sync::mpsc};
+
+    let page = "component App:\n  view:\n    main:\n      text \"Home\"\n";
+    let routed = format!("routes nav:\n  home \"/\":\n    note \"/note\"\n{page}");
+    let dialog = r#"component App:
+  view:
+    column:
+      text "Page"
+      dialog id="sheet" width=200 height=100:
+        text "Details"
+"#;
+    for (source, needs_back) in [(page, false), (routed.as_str(), true), (dialog, true)] {
+        let plan = contract::compile(source).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let app = api::describe(dir.path(), &plan, false).unwrap();
+        let options = super::super::Options::single(&app, &plan, LaunchUrl::default(), false);
+        let window = new_window("Title");
+        let (tx, rx) = mpsc::channel();
+        let visit = Rc::new(Cell::new(None));
+        let button = back_button(&window, options.system_titlebar, tx, visit.clone());
+        assert_eq!(window.titlebar().is_some(), needs_back, "{source}");
+        assert_eq!(button.is_some(), needs_back);
+        if let Some(back) = button {
+            assert!(!back.is_visible());
+            back.emit_clicked();
+            assert!(rx.try_recv().is_err());
+            for id in [1, 7] {
+                visit.set(Some(id));
+                back.emit_clicked();
+                assert!(matches!(rx.try_recv(), Ok(super::super::Action::Back(v)) if v == id));
+            }
+        }
+        window.destroy();
+    }
+}

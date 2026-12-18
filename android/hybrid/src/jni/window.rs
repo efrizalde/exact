@@ -12,60 +12,46 @@ use crate::Session;
 use exact_engine_api::{SafeAreaInsets, Viewport};
 use std::ptr;
 
-struct JniWakeBox {
+struct JniCallback {
     vm: JavaVM,
     global_ref: JObject,
     method: JMethodId,
 }
 
-unsafe impl Send for JniWakeBox {}
-unsafe impl Sync for JniWakeBox {}
+// A global reference keeps its class and method alive. Each call attaches its own thread.
+unsafe impl Send for JniCallback {}
+unsafe impl Sync for JniCallback {}
 
-impl JniWakeBox {
-    unsafe fn new(env: JNIEnv, wake_obj: JObject) -> Option<Self> {
-        if wake_obj.is_null() {
-            return None;
-        }
+impl JniCallback {
+    unsafe fn new(env: JNIEnv, obj: JObject, name: &[u8], signature: &[u8]) -> Option<Self> {
         let mut vm: JavaVM = ptr::null();
         let get_vm: extern "C" fn(JNIEnv, *mut JavaVM) -> JInt =
             std::mem::transmute(env_fn(env, FN_GET_JAVA_VM));
-        if get_vm(env, &mut vm) != JNI_OK || vm.is_null() {
+        if obj.is_null() || get_vm(env, &mut vm) != JNI_OK || vm.is_null() {
             return None;
         }
-        let cls = get_object_class(env, wake_obj);
-        if cls.is_null() || exception_pending(env) {
+        let checked = |handle: JObject| {
             if exception_pending(env) {
                 clear_exception(env);
+                return None;
             }
-            delete_local_ref(env, cls);
-            return None;
-        }
-        let method = get_method_id(env, cls, b"onAuthFenceWake\0", b"()V\0");
+            (!handle.is_null()).then_some(handle)
+        };
+        let cls = checked(get_object_class(env, obj))?;
+        let method = get_method_id(env, cls, name, signature);
         delete_local_ref(env, cls);
-        if method.is_null() || exception_pending(env) {
-            if exception_pending(env) {
-                clear_exception(env);
-            }
-            return None;
-        }
-        let global_ref = new_global_ref(env, wake_obj);
-        if global_ref.is_null() || exception_pending(env) {
-            if exception_pending(env) {
-                clear_exception(env);
-            }
-            return None;
-        }
         Some(Self {
             vm,
-            global_ref,
-            method,
+            method: checked(method)?,
+            global_ref: checked(new_global_ref(env, obj))?,
         })
     }
 
-    fn wake(&self) {
+    /// The callback must be onAuthFenceWake()V.
+    unsafe fn wake(&self) {
         struct LiveWakeOps<'a> {
             env: JNIEnv,
-            owner: &'a JniWakeBox,
+            owner: &'a JniCallback,
         }
         impl crate::jni_measure::WakeOps for LiveWakeOps<'_> {
             fn invoke_wake(&mut self) {
@@ -97,7 +83,7 @@ impl JniWakeBox {
     }
 }
 
-impl Drop for JniWakeBox {
+impl Drop for JniCallback {
     fn drop(&mut self) {
         unsafe {
             if let Some(guard) = ScopedEnv::attach(self.vm) {
@@ -113,15 +99,97 @@ pub unsafe extern "C" fn Java_exact_android_Native_appCreate(
     _class: JClass,
     plan_bytes: JByteArray,
 ) -> JLong {
+    create_app(env, plan_bytes, |_| {})
+}
+
+unsafe fn create_app(
+    env: JNIEnv,
+    plan_bytes: JByteArray,
+    configure: impl FnOnce(&mut crate::window::AndroidApp),
+) -> JLong {
     let Some(bytes) = read_byte_array(env, plan_bytes) else {
         return 0;
     };
     match crate::window::AndroidApp::from_bytes(&bytes) {
-        Ok(app) => Box::into_raw(Box::new(app)) as JLong,
+        Ok(mut app) => {
+            configure(&mut app);
+            Box::into_raw(Box::new(app)) as JLong
+        }
         Err(refusal) => {
             throw_refusal(env, &format!("the app refused the plan: {refusal}"));
             0
         }
+    }
+}
+
+#[cfg(exact_root_settings)]
+#[no_mangle]
+pub unsafe extern "C" fn Java_exact_android_SettingsNative_createApp(
+    env: JNIEnv,
+    preferences: JObject,
+    plan: JByteArray,
+) -> JLong {
+    use crate::window::settings::Preferences;
+    let Some(callback) = JniCallback::new(
+        env,
+        preferences,
+        b"setting\0",
+        b"(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;\0",
+    ) else {
+        throw_refusal(env, "cannot attach the Android preferences store");
+        return 0;
+    };
+    create_app(env, plan, |app| {
+        let store = Preferences(move |key: &str, value: Option<&str>| callback.setting(key, value));
+        app.settings = Some(std::sync::Arc::new(store));
+    })
+}
+
+#[cfg(exact_root_settings)]
+impl JniCallback {
+    /// The callback must be SettingsNative.setting(String, String?, Int).
+    unsafe fn setting(&self, key: &str, value: Option<&str>) -> Option<String> {
+        use super::{new_jstring, try_read_jstring_utf16, JValue};
+        const FN_CALL_OBJECT_METHOD_A: usize = 36;
+        let guard = ScopedEnv::attach(self.vm)?;
+        let env = guard.raw();
+        let call: extern "C" fn(JNIEnv, JObject, JMethodId, *const JValue) -> JString =
+            std::mem::transmute(env_fn(env, FN_CALL_OBJECT_METHOD_A));
+        let name = new_jstring(env, key);
+        let mut text = ptr::null_mut();
+        let mut result = ptr::null_mut();
+        let read = (|| {
+            if name.is_null() || exception_pending(env) {
+                return None;
+            }
+            if let Some(value) = value {
+                text = new_jstring(env, value);
+                if text.is_null() || exception_pending(env) {
+                    return None;
+                }
+            }
+            let args = [
+                JValue { l: name },
+                JValue { l: text },
+                JValue {
+                    i: exact_plan_observe::PERSIST_LIMIT as JInt,
+                },
+            ];
+            result = call(env, self.global_ref, self.method, args.as_ptr());
+            if exception_pending(env) {
+                result = ptr::null_mut();
+                return None;
+            }
+            try_read_jstring_utf16(env, result)
+        })();
+        if exception_pending(env) {
+            clear_exception(env);
+            eprintln!("Android preferences call failed. Check app storage.");
+        }
+        for reference in [result, text, name] {
+            delete_local_ref(env, reference);
+        }
+        read
     }
 }
 
@@ -286,6 +354,14 @@ unsafe fn create_in_app_with_kept_and_ibc_inner(
         return 0;
     }
     let app = &*(app_handle as *const crate::window::AndroidApp);
+    #[cfg(exact_root_settings)]
+    if app.settings.is_none() {
+        throw_refusal(
+            env,
+            "persisted state requires the Android preferences store",
+        );
+        return 0;
+    }
     let Some(url) = try_read_jstring(env, initial_url) else {
         return 0;
     };
@@ -307,7 +383,7 @@ unsafe fn create_in_app_with_kept_and_ibc_inner(
     let Some(measure) = JniMeasure::new(env, measurer) else {
         return 0;
     };
-    let wake_box = JniWakeBox::new(env, wake_obj);
+    let wake_box = JniCallback::new(env, wake_obj, b"onAuthFenceWake\0", b"()V\0");
     let viewport = Viewport {
         width,
         height,
@@ -325,28 +401,8 @@ unsafe fn create_in_app_with_kept_and_ibc_inner(
         }
     };
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    let booted = {
-        let vm = measure.vm;
-        Session::new_in_app_tier2_jni(
-            app,
-            session_id as u64,
-            is_primary != 0,
-            rooted != 0,
-            &url,
-            (!nav.is_empty()).then_some(nav.as_slice()),
-            kept.as_deref(),
-            ibc,
-            viewport,
-            insets,
-            measure,
-            wake_fn,
-            vm,
-            env,
-            measurer,
-        )
-    };
-    #[cfg(not(all(feature = "tier2-text", exact_tier2_text)))]
-    let booted = Session::new_in_app_with_kept_and_ibc(
+    let vm = measure.vm;
+    let booted = Session::new_in_app_with_hook(
         app,
         session_id as u64,
         is_primary != 0,
@@ -359,6 +415,13 @@ unsafe fn create_in_app_with_kept_and_ibc_inner(
         insets,
         measure,
         wake_fn,
+        |_engine| {
+            #[cfg(all(feature = "tier2-text", exact_tier2_text))]
+            if !crate::tier2_text::install_jni(_engine, Some(app.app.plan()), vm, env, measurer) {
+                return Err("failed to initialize Android Tier-2 JNI shaper bridge".into());
+            }
+            Ok(())
+        },
     );
     match booted {
         Ok(session) => Box::into_raw(Box::new(session)) as JLong,

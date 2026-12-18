@@ -29,6 +29,22 @@ fn every_byte_of_the_map_reaches_a_group() {
 }
 
 #[test]
+fn virtual_zero_fill_does_not_inflate_the_stripped_executable() {
+    let map = b"# Object files:\n[ 0] linker synthesized\n\
+        # Sections:\n0x1000\t0x04\t__DATA\t__thread_data\n\
+        0x1004\t0x04\t__DATA\t__thread_bss\n\
+        0x1008\t0x2000\t__DATA\t__bss\n\
+        0x3008\t0x10\t__DATA\t__common\n\
+        # Symbols:\n0x1000\t0x04\t[ 0] initialized\n\
+        0x1004\t0x04\t[ 0] tls\n0x1008\t0x2000\t[ 0] buffer\n\
+        0x3008\t0x10\t[ 0] common\n0x3018\t0x04\t[ 0] next\n";
+    let groups = of_link_map(map, 16).unwrap();
+    assert_eq!(groups["linker-synthesized"], 8);
+    assert_eq!(groups[UNOWNED], 8);
+    assert!(of_link_map(map, 7).is_err());
+}
+
+#[test]
 fn live_symbol_scan_continues_after_blank_rows() {
     let map = b"# Symbols:\n# Address\tSize\tFile\tName\n0x0\t0x4\t[ 1] _main\n\n0x4\t0x0\t[ 1] _live_root\n# Dead Stripped Symbols:\n<<dead>>\t0x8\t[ 1] _dead_root\n";
     assert_eq!(

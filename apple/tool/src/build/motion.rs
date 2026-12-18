@@ -28,6 +28,23 @@ pub(super) fn emit_effect_hooks(out: &mut String, hooks: &SwiftHooks) {
     }
     if hooks.scroll_edge {
         out.push_str(super::swift_hooks::window_hooks::SCROLL_EDGE_HOOKS);
+        if hooks.appearance {
+            out.push_str(
+                r#"@MainActor func restoreBarEdge(_ nav: UINavigationController) {
+  guard #available(iOS 26.0, *), let page = nav.topViewController,
+    let scroll = page.contentScrollView(for: .top) as? SceneScroll,
+    scroll.topEdgeEffect.style == .soft else { return }
+  DispatchQueue.main.async { [weak page, weak scroll] in
+    guard let page, let scroll, scroll.window != nil, let nav = page.navigationController,
+      nav.topViewController === page, !nav.isNavigationBarHidden,
+      page.contentScrollView(for: .top) === scroll, scroll.topEdgeEffect.style == .soft,
+      !scroll.topEdgeEffect.isHidden else { return }
+    scroll.lowerBarContent()
+  }
+}
+"#,
+            );
+        }
     }
     if hooks.refresh {
         out.push_str(super::swift_link::REFRESH_HOOKS);

@@ -83,3 +83,35 @@ fn a_vertical_splitter_carries_focus_orientation_and_a_fraction_of_its_range() {
         ]
     );
 }
+
+#[test]
+fn binding_ordinals_select_the_named_rules_without_allocating() {
+    use crate::state::work_tests::allocations;
+    let mut b = BindingsRow {
+        kind: BindingKind::Prop,
+        id: 0,
+        expr: Default::default(),
+        written: true,
+    };
+    for (kind, rows) in [
+        (BindingKind::Style, catalog::STYLES),
+        (BindingKind::Prop, catalog::PROPS),
+    ] {
+        b.kind = kind;
+        for id in 0..=rows.last().unwrap().0 {
+            b.id = id;
+            let key = crate::binding_name(&b);
+            let named = support::lookup(&key);
+            assert_eq!(support::binding(kind, id), named, "{key}");
+            let expected = named.or_else(|| crate::terminal_style(&key));
+            let mut actual = None;
+            let count = allocations(|| actual = rule_of(&b, None));
+            assert_eq!(actual, expected, "{key}");
+            if named.is_some() {
+                assert_eq!(count, 0, "{key}");
+            }
+        }
+        b.id = u16::MAX;
+        assert_eq!(rule_of(&b, None), None);
+    }
+}

@@ -473,6 +473,7 @@ impl PaintJob {
             forced: self.b.kind == BreakKind::Forced,
             empty_inline_line: false,
             hanging: None,
+            max_content_used: typed,
             shifted_baselines: false,
             glyphs,
             text_ranges: Vec::new(),

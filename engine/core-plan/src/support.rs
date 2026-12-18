@@ -5,7 +5,7 @@
 use crate::vocab::no_std_prelude::*;
 use exact_core::{layout_seam::LayoutKind, style_ir::StylePropId as P};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Lower {
     Metadata,
     Literal,
@@ -128,6 +128,16 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "style.control_size" if !uikit => None,
         _ => lookup(key),
     }
+}
+
+pub(crate) fn binding(kind: exact_plan::BindingKind, id: u16) -> Option<Lower> {
+    let rows = match kind {
+        exact_plan::BindingKind::Prop => PROP_RULES,
+        exact_plan::BindingKind::Style => STYLE_RULES,
+    };
+    SUPPORT
+        .get(*rows.get(id as usize)? as usize)
+        .map(|row| row.1)
 }
 
 /// The table's row of a key. An opcode has no row: admission asks the links' names for it

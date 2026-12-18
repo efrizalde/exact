@@ -47,6 +47,7 @@ pub fn apple_access(
                 continue;
             }
             "media.camera" => "NSCameraUsageDescription",
+            "photos.library" => "NSPhotoLibraryUsageDescription",
             "media.microphone" => "NSMicrophoneUsageDescription",
             _ => continue,
         };

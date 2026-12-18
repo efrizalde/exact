@@ -317,13 +317,9 @@ impl Renderer {
             .then(|| self.gpu.post_depth())
             .flatten()
             .and_then(|resolve| resolve(self, passes, &planned));
-        let depth_source = |at, pass: &ScheduledPass| {
-            if let Some((encoded, depth)) = post_depth {
-                if encoded == at {
-                    return depth;
-                }
-            }
-            pass.depth_from.unwrap_or(pass.target)
+        let depth_source = |at, pass: &ScheduledPass| match post_depth {
+            Some((encoded, depth)) if encoded == at => depth,
+            _ => (!pass.color_only).then_some(pass.depth_from.unwrap_or(pass.target)),
         };
         #[cfg(debug_assertions)]
         let scan = self.fault(RenderFault::ScanGeometryScopes);
@@ -434,7 +430,7 @@ impl Renderer {
                         .map(|i| passes[i].target)
                         .unwrap_or(PassTarget::View)
                 } else {
-                    depth_source(n, pass)
+                    depth_source(n, pass).unwrap_or(pass.target)
                 };
                 let depth_ops = if hud_depth_fault {
                     Some((DepthLoad::Load, Keep::Store))
@@ -442,7 +438,6 @@ impl Renderer {
                     depth_ops(
                         passes,
                         n,
-                        source,
                         depth_source,
                         self.fault(RenderFault::SharedDepth)
                             || self.fault(RenderFault::HudTestsDepth),

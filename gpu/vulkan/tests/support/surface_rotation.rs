@@ -65,7 +65,7 @@ fn quadrants(size: Size) -> Vec<u8> {
 }
 
 /// Exact swapchain buffer bytes expected after pre-rotating `src` (`logical`) by `turn`
-/// so the display engine's clockwise `preTransform = turn` restores `src` upright (`V5`).
+/// clockwise into the natural orientation declared by `preTransform` (`V5`).
 fn expected_swapchain_bytes(src: &[u8], logical: Size, turn: Turn) -> (Size, Vec<u8>) {
     let ws = logical.width as usize;
     let hs = logical.height as usize;
@@ -83,12 +83,10 @@ fn expected_swapchain_bytes(src: &[u8], logical: Size, turn: Turn) -> (Size, Vec
         for bx in 0..wb {
             let color = match turn {
                 Turn::IDENTITY | Turn::INHERIT => px(bx, by),
-                // Display engine rotates buffer 90° CW -> buffer (bx, by) becomes screen (W_s-1-by, bx).
-                Turn::ROTATE_90 => px(ws - 1 - by, bx),
-                // Display engine rotates buffer 180° -> buffer (bx, by) becomes screen (W_s-1-bx, H_s-1-by).
+                // Invert the source-to-buffer turn to find each pixel's source.
+                Turn::ROTATE_90 => px(by, hs - 1 - bx),
                 Turn::ROTATE_180 => px(ws - 1 - bx, hs - 1 - by),
-                // Display engine rotates buffer 270° CW (90° CCW) -> buffer (bx, by) becomes screen (by, H_s-1-bx).
-                Turn::ROTATE_270 => px(by, hs - 1 - bx),
+                Turn::ROTATE_270 => px(ws - 1 - by, bx),
                 other => panic!("unexpected turn {other:?}"),
             };
             out.extend_from_slice(&color);
@@ -375,13 +373,11 @@ fn scaled_present_upsamples_into_surface_and_refuses_oversized() {
         let i = (y * full.width as usize + x) * 4;
         [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
     };
-    // Under ROTATE_90 (display rotates buffer 90° CW):
-    // buffer TL=(0,0) -> screen TR=GREEN, TR=(15,0) -> screen BR=YELLOW,
-    // BR=(15,7) -> screen BL=BLUE, BL=(0,7) -> screen TL=RED.
-    assert_eq!(px(0, 0), GREEN, "rotated scaled buffer TL -> screen TR");
-    assert_eq!(px(15, 0), YELLOW, "rotated scaled buffer TR -> screen BR");
-    assert_eq!(px(15, 7), BLUE, "rotated scaled buffer BR -> screen BL");
-    assert_eq!(px(0, 7), RED, "rotated scaled buffer BL -> screen TL");
+    // The scaled image turns clockwise. Its top left lands at the buffer's top right.
+    assert_eq!(px(0, 0), BLUE, "buffer TL from logical BL");
+    assert_eq!(px(15, 0), RED, "buffer TR from logical TL");
+    assert_eq!(px(15, 7), GREEN, "buffer BR from logical TR");
+    assert_eq!(px(0, 7), YELLOW, "buffer BL from logical BR");
 
     d.detach_surface(ID).unwrap();
     clean(d);

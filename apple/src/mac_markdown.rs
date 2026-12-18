@@ -42,41 +42,5 @@ pub unsafe extern "C" fn exact_mac_markdown_free(json: *mut c_char) {
     drop(unsafe { CString::from_raw(json) });
 }
 
-#[test]
-fn formatting_menu_and_edit_share_utf16_ranges() {
-    let run = |text: &str, start, end, action: &str| -> serde_json::Value {
-        let action = CString::new(action).unwrap();
-        unsafe {
-            let result = exact_mac_markdown(
-                text.as_ptr().cast(),
-                text.len(),
-                start,
-                end,
-                action.as_ptr(),
-                c"".as_ptr(),
-            );
-            assert!(!result.is_null());
-            let json = CString::from_raw(result);
-            serde_json::from_slice(json.as_bytes()).unwrap()
-        }
-    };
-    let selected = run("A **🌊** B", 4, 6, "newline");
-    assert_eq!(selected["replacements"], serde_json::json!([[2, 8, "\n"]]));
-    assert_eq!(selected["selection"], serde_json::json!([3, 3]));
-    let collapsed = run("A **🌊** B", 6, 6, "newline");
-    assert_eq!(collapsed["replacements"], serde_json::json!([[8, 8, "\n"]]));
-    assert_eq!(collapsed["selection"], serde_json::json!([9, 9]));
-    assert_eq!(run("🎵 note", 3, 7, "selection")["formats"], "");
-    let edit = run("🎵 note", 3, 7, "bold");
-    assert_eq!(edit["selection"], serde_json::json!([5, 9]));
-    assert_eq!(
-        edit["replacements"],
-        serde_json::json!([[3, 3, "**"], [7, 7, "**"]])
-    );
-    assert_eq!(run("🎵 **note**", 5, 9, "selection")["formats"], "bold");
-    assert!(run("```\nnote\n```", 4, 8, "selection")["unavailable"]
-        .as_str()
-        .unwrap()
-        .split_whitespace()
-        .any(|f| f == "bold"));
-}
+#[cfg(test)]
+mod tests;

@@ -6,8 +6,12 @@ use exact_engine_api::{FailureKind, Reply};
 mod clock_budget_tests;
 #[path = "test_driver_tests/clock_real_tests.rs"]
 mod clock_real_tests;
+#[path = "test_driver_tests/clock_until_tests.rs"]
+mod clock_until_tests;
 #[path = "test_driver_tests/controls_tests.rs"]
 mod controls_tests;
+#[path = "test_driver_tests/expect_no_failures_tests.rs"]
+mod expect_no_failures_tests;
 #[path = "test_driver_tests/menu_tests.rs"]
 mod menu_tests;
 #[path = "test_driver_tests/source_error_code_tests.rs"]
@@ -25,6 +29,8 @@ mod scrollend_tests;
 
 #[path = "test_driver_tests/authored_scroll_tests.rs"]
 mod authored_scroll_tests;
+#[path = "test_driver_tests/refusal_tests.rs"]
+mod refusal_tests;
 #[path = "test_driver_tests/select_text_tests.rs"]
 mod select_text_tests;
 #[path = "test_driver_tests/toggle_tap_tests.rs"]
@@ -72,6 +78,19 @@ fn verification_replay_opens_the_origin_notes_collection() {
     assert!(matches!(
         call(&client, Op::TestValue("draft".into())).unwrap(),
         Answer::TestValue(Err(_))
+    ));
+    let wait = Step::Clock {
+        arg: "until state draft == null within 1".into(),
+        span: Default::default(),
+    };
+    let error = run_step(&client, &wait).unwrap_err();
+    assert!(
+        error.contains("requires an authored test session"),
+        "{error}"
+    );
+    assert!(matches!(
+        call(&client, Op::TestFocus("add".into())).unwrap(),
+        Answer::TestFocus(Err(_))
     ));
     assert!(matches!(
         call(&client, Op::DragOffer("add".into())).unwrap(),
@@ -958,6 +977,7 @@ fn committed_state_assertions_read_the_collection_engine() {
         app.join("app.test.contract"),
         r#"test "draft"
   type "draft" "Hill"
+  clock until state draft == "Hill" within 1
   expect state draft == "Hill"
 "#,
     )

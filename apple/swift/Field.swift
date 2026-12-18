@@ -420,11 +420,14 @@ extension SessionView: UITextFieldDelegate {
           field.attributedPlaceholder = NSAttributedString(
             string: value, attributes: [.foregroundColor: packedControlColour(r.light, r.dark)])
         }
+        var keyboard = field_keyboard(r.keyboard)
+        var correction: UITextAutocorrectionType = r.correction_off != 0 ? .no : .default
+        searchKeyboardDefaults(field, &keyboard, &correction)
         traitsChanged = field.textInputApplyTraits(
           field_capitalization(r.capitalization),
-          r.keyboard == 1 ? UIView(frame: .zero) : nil, field_keyboard(r.keyboard),
+          r.keyboard == 1 ? UIView(frame: .zero) : nil, keyboard,
           field_returnkey(r.returnkey), fieldContent(r.content),
-          r.correction_off != 0 ? .no : .default, r.spelling_off != 0 ? .no : .default,
+          correction, r.spelling_off != 0 ? .no : .default,
           r.secure != 0)
       }
     #endif

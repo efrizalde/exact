@@ -44,6 +44,7 @@ pub struct CTParagraphStyleSetting {
 }
 
 pub const kCFNumberSInt8Type: CFIndex = 1;
+pub const kCFNumberFloat64Type: CFIndex = 6;
 pub const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 pub const kCFStringTokenizerUnitLineBreak: usize = 3;
 pub const kCTFontUIFontSystem: u32 = 2;
@@ -132,6 +133,10 @@ extern "C" {
 
 #[link(name = "CoreText", kind = "framework")]
 extern "C" {
+    pub static kCTFontTraitsAttribute: CFTypeRef;
+    pub static kCTFontWeightTrait: CFTypeRef;
+    pub static kCTFontSymbolicTrait: CFTypeRef;
+    pub fn CTFontDescriptorCreateWithAttributes(attributes: CFTypeRef) -> CFTypeRef;
     pub static kCTFontAttributeName: CFTypeRef;
     pub static kCTLanguageAttributeName: CFTypeRef;
     pub static kCTParagraphStyleAttributeName: CFTypeRef;

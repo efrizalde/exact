@@ -166,21 +166,40 @@ pub(super) fn apply_window(
     event: exact_engine_worker::WindowEvent,
 ) -> Verdict {
     use exact_engine_worker::WindowEvent;
+    #[cfg(exact_native)]
+    if let WindowEvent::ScrollGeometry(revision, id, edges) = event {
+        // Observing a clip is neither a resize nor a new user input.
+        return core
+            .loaded
+            .engine
+            .update_scroll_geometry(revision, id, edges);
+    }
     core.new_input();
     let result = match event {
         #[cfg(exact_native)]
-        WindowEvent::ResizeWithInsets(viewport, insets) => {
+        WindowEvent::ResizeWithInsets(viewport, insets, window) => {
             core.apply_pending_fixtures();
             core.advance_loader_clock();
-            core.loaded.engine.resize_with_insets(viewport, insets)
+            match window {
+                Some(w) => core
+                    .loaded
+                    .engine
+                    .resize_with_window_insets(viewport, insets, w),
+                None => core.loaded.engine.resize_with_insets(viewport, insets),
+            }
         }
         #[cfg(exact_native)]
-        WindowEvent::Owner(id, sample) => {
-            // A pop or reuse can commit while this report waits in the queue.
-            if core.loaded.engine.node_generation(id.node) != Some(id.generation) {
-                return Verdict::StaleGeneration;
-            }
-            core.loaded.engine.update_owner(id, sample)
+        // A pop or reuse can commit while this report waits in the queue.
+        WindowEvent::Owner(id, _) | WindowEvent::Sheet(id, _, _)
+            if core.loaded.engine.node_generation(id.node) != Some(id.generation) =>
+        {
+            return Verdict::StaleGeneration;
+        }
+        #[cfg(exact_native)]
+        WindowEvent::Owner(id, sample) => core.loaded.engine.update_owner(id, sample),
+        #[cfg(exact_native)]
+        WindowEvent::Sheet(id, sample, geometry) => {
+            core.loaded.engine.update_sheet(id, sample, *geometry)
         }
         WindowEvent::TextScale(scale) => core.loaded.engine.set_text_scale(scale),
         WindowEvent::Page {
@@ -808,6 +827,8 @@ pub(super) struct Projection {
 pub(super) struct Frame {
     #[cfg(all(exact_host_appkit, exact_native))]
     resized: bool,
+    #[cfg(all(exact_host_appkit, exact_native))]
+    scroll_targets: Vec<(ContentOwnerId, Option<SafeAreaInsets>)>,
     #[cfg(exact_host_appkit)]
     list_placements: BTreeMap<u32, exact_apple_session::ListPlacement>,
     #[cfg(all(exact_core_product, exact_tier2_text))]
@@ -968,6 +989,16 @@ impl WorkerCore {
         let mut names = Frame {
             #[cfg(all(exact_host_appkit, exact_native))]
             resized: std::mem::take(&mut self.requests.resized),
+            #[cfg(all(exact_host_appkit, exact_native))]
+            scroll_targets: {
+                let mut cursor = 0;
+                std::iter::from_fn(|| {
+                    self.loaded
+                        .engine
+                        .next_projected_scroll_geometry(&mut cursor)
+                })
+                .collect()
+            },
             shown: Some(self.loaded.engine.shown_identity()),
             quiet: self.quiet_intervals(),
             #[cfg(exact_host_appkit)]
@@ -1230,6 +1261,48 @@ pub unsafe extern "C" fn exact_worker_resize_with_insets(
     font: f32,
     insets: SafeAreaInsets,
 ) -> i32 {
+    post_viewport(raw, width, height, font, insets, None)
+}
+
+/// # Safety
+/// The caller owns this live worker session on the main thread.
+#[cfg(exact_native)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_resize_with_window_insets(
+    raw: *mut c_void,
+    width: f32,
+    height: f32,
+    font: f32,
+    insets: SafeAreaInsets,
+    has_content: bool,
+    content: SafeAreaInsets,
+    has_screen: bool,
+    screen: SafeAreaInsets,
+    frames: *const exact_engine_api::WindowFrames,
+) -> i32 {
+    post_viewport(
+        raw,
+        width,
+        height,
+        font,
+        insets,
+        Some(exact_engine_api::WindowInsets {
+            content: has_content.then_some(content),
+            screen: has_screen.then_some(screen),
+            frames: frames.as_ref().copied(),
+        }),
+    )
+}
+
+#[cfg(exact_native)]
+unsafe fn post_viewport(
+    raw: *mut c_void,
+    width: f32,
+    height: f32,
+    font: f32,
+    insets: SafeAreaInsets,
+    window: Option<exact_engine_api::WindowInsets>,
+) -> i32 {
     let session = &mut *raw.cast::<WorkerSession>();
     let viewport = Viewport {
         width,
@@ -1237,7 +1310,7 @@ pub unsafe extern "C" fn exact_worker_resize_with_insets(
         font,
     };
     let status = session.post_window("viewport update", (-1, -2), |worker| {
-        worker.resize_with_insets(viewport, insets)
+        worker.resize_with_window_insets(viewport, insets, window)
     });
     if status == 1 {
         session.viewport_height = f64::from(height).max(200.);
@@ -1302,5 +1375,64 @@ pub unsafe extern "C" fn exact_worker_update_owner(
     let session = &mut *raw.cast::<WorkerSession>();
     session.post_window("owner update", (-1, -2), |worker| {
         worker.update_owner(owner, sample.as_ref().copied())
+    })
+}
+
+/// # Safety
+/// The caller owns the live AppKit worker. Both reports are readable for this call.
+#[cfg(all(exact_native, exact_host_appkit))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_update_sheet(
+    raw: *mut c_void,
+    owner: ContentOwnerId,
+    report: *const OwnerSample,
+    geometry: *const exact_engine_api::SheetGeometry,
+) -> i32 {
+    let (Some(&report), Some(&geometry)) = (report.as_ref(), geometry.as_ref()) else {
+        return -1;
+    };
+    let session = &mut *raw.cast::<WorkerSession>();
+    session.post_window("sheet update", (-1, -2), |worker| {
+        worker.update_sheet(owner, report, geometry)
+    })
+}
+
+/// # Safety
+/// The session is live, cursor initialized, and all outputs writable.
+#[cfg(all(exact_native, exact_host_appkit))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_next_scroll_geometry(
+    raw: *mut c_void,
+    cursor: *mut usize,
+    out: *mut ContentOwnerId,
+    prior: *mut SafeAreaInsets,
+) -> i32 {
+    let session = &*raw.cast::<WorkerSession>();
+    let Some((id, edges)) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied()) else {
+        return 0;
+    };
+    *cursor += 1;
+    out.write(id);
+    if let Some(insets) = edges {
+        prior.write(insets);
+        2
+    } else {
+        1
+    }
+}
+
+/// # Safety
+/// The caller owns this live worker and a non-null sample is readable.
+#[cfg(all(exact_native, exact_host_appkit))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_update_scroll_geometry(
+    raw: *mut c_void,
+    revision: u64,
+    id: ContentOwnerId,
+    adjusted: *const SafeAreaInsets,
+) -> i32 {
+    let session = &mut *raw.cast::<WorkerSession>();
+    session.post_window("scroll geometry", (-1, -2), |worker| {
+        worker.update_scroll_geometry(revision, id, adjusted.as_ref().copied())
     })
 }

@@ -295,6 +295,32 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       check(canPop() == false, "content Back took a horizontal bounce")
       strip.bounces = false
       check(canPop() == true, "disabled bounce blocked content Back")
+      let back = UIBarButtonItem(title: "Back", style: .plain, target: nil, action: nil)
+      detail.navigationItem.hidesBackButton = true
+      detail.navigationItem.leftBarButtonItem = back
+      nav.setNavigationBarHidden(false, animated: false)
+      func refresh() {
+        nav.view.setNeedsLayout()
+        nav.view.layoutIfNeeded()
+      }
+      func edgePop() -> Bool? {
+        guard let edge = nav.interactivePopGestureRecognizer else { return nil }
+        return edge.delegate?.gestureRecognizerShouldBegin?(edge)
+      }
+      detail.navigationItem.backAction = UIAction { _ in }
+      refresh()
+      check(edgePop() == false && canPop() == false, "guarded replacement allowed a swipe")
+      detail.navigationItem.backAction = nil
+      refresh()
+      check(edgePop() == true && canPop() == true, "replacement blocked the unguarded swipe")
+      back.isEnabled = false
+      check(edgePop() == false && canPop() == false, "a disabled replacement allowed a swipe")
+      back.isEnabled = true
+      strip.bounces = true
+      check(canPop() == false, "replacement took a drag from the horizontal strip")
+      detail.navigationItem.backAction = UIAction { _ in }
+      refresh()
+      check(edgePop() == false, "rearming Back allowed a swipe")
       nav.willMove(toParent: nil)
       nav.view.removeFromSuperview()
       nav.removeFromParent()

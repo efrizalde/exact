@@ -15,23 +15,23 @@ component Contact:
   action edit(value: string):
     amount = value
   view:
-    column height="100%" box-sizing="border-box" padding=22 gap=8 background-color="light-dark(#eef4f5, #111c22)":
-      text (reviewed == "" ? "EXACT   /   PRIVATE PREVIEW" : `Reviewing party of ${reviewed}`) color="light-dark(#12635c, #82dbca)" font-size=13 height=18
-      text "Dinner reservation" color="light-dark(#122c37, #f1f7fa)" font-size=28 height=36
-      text "Use sample details. Nothing is saved or sent." color="light-dark(#435e6b, #b9cbd2)" font-size=15 height=22
+    scroll display="flex" flex-direction="column" width="100%" height="100%" box-sizing="border-box" padding=22 padding-top=18 padding-bottom=12 gap=8 background-color="light-dark(#eef4f5, #111c22)":
+      text (reviewed == "" ? "EXACT / PRIVATE PREVIEW" : `Reviewing party of ${reviewed}`) color="light-dark(#12635c, #82dbca)" font-size="0.8125rem" flex-shrink=0 height="1.25rem"
+      text "Dinner reservation" color="light-dark(#122c37, #f1f7fa)" font-size="1.75rem" font-weight=600 flex-shrink=0 white-space="pre-wrap" min-height="2.375rem"
+      text "Use sample details. Nothing is saved or sent." color="light-dark(#435e6b, #b9cbd2)" font-size="0.9375rem" flex-shrink=0 white-space="pre-wrap" min-height="1.375rem"
       column gap=10 padding=16 background-color="light-dark(#ffffff, #1d303a)" border-radius=12:
-        text "Email address" color="light-dark(#294350, #ddebeb)" font-size=14 height=20
-        input inputmode="email" value=email input=address aria-label="Email address" placeholder="guest@example.org" height=40
-        text "Phone number" color="light-dark(#294350, #ddebeb)" font-size=14 height=20
-        input inputmode="tel" value=phone input=call aria-label="Phone number" placeholder="(202) 555-0142" height=40
-        row gap=16:
-          column gap=10 flex=1:
-            text "Guests" color="light-dark(#294350, #ddebeb)" font-size=14 height=20
-            input inputmode="numeric" value=guests input=count submit=review aria-label="Guests" placeholder="2" height=40
-          column gap=10 flex=1:
-            text "Budget per guest" color="light-dark(#294350, #ddebeb)" font-size=14 height=20
-            input inputmode="decimal" value=amount input=edit aria-label="Budget per guest" placeholder="35.00" height=40
-      row gap=12 padding=6 background-color="light-dark(#d2ebe6, #153c38)" border-radius=8:
-        text "Party size" width=76 color="light-dark(#15534f, #96d7cd)" font-size=15 height=30
-        text (guests == "" ? "Enter guest count" : guests) color="light-dark(#153e3a, #d3f5ef)" font-size=16 height=30 flex=1
-        button "Review" press=review width="6rem" height=30
+        text "Email address" color="light-dark(#294350, #ddebeb)" font-size="0.875rem" height=20 min-height="1.25rem"
+        input inputmode="email" value=email input=address aria-label="Email address" placeholder="guest@example.org" height=40 min-height="1.5625rem"
+        text "Phone number" color="light-dark(#294350, #ddebeb)" font-size="0.875rem" height=20 min-height="1.25rem"
+        input inputmode="tel" value=phone input=call aria-label="Phone number" placeholder="(202) 555-0142" height=40 min-height="1.5625rem"
+        row gap=16 flex-wrap="wrap":
+          column gap=10 flex=1 min-width="8rem":
+            text "Guests" color="light-dark(#294350, #ddebeb)" font-size="0.875rem" height=20 min-height="1.25rem"
+            input inputmode="numeric" value=guests input=count submit=review aria-label="Guests" placeholder="2" height=40 min-height="1.5625rem"
+          column gap=10 flex=1 min-width="8rem":
+            text "Budget per guest" color="light-dark(#294350, #ddebeb)" font-size="0.875rem" height=20 min-height="1.25rem"
+            input inputmode="decimal" value=amount input=edit aria-label="Budget per guest" placeholder="35.00" height=40 min-height="1.5625rem"
+      row gap=12 flex-wrap="wrap" padding=6 background-color="light-dark(#d2ebe6, #153c38)" border-radius=8:
+        text "Party size" width="4.75rem" color="light-dark(#15534f, #96d7cd)" font-size="0.9375rem" height="1.875rem"
+        text (guests == "" ? "Enter guest count" : guests) color="light-dark(#153e3a, #d3f5ef)" font-size="1rem" height="1.875rem" flex=1 min-width="9rem"
+        button "Review" press=review width="6rem" height="1.875rem"

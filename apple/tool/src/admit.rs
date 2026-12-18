@@ -93,7 +93,7 @@ pub(crate) fn paint_sites(
         .collect()
 }
 
-fn last_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> Option<BindingsRow> {
+pub fn last_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> Option<BindingsRow> {
     node.bindings
         .iter()
         .map(|id| plan.binding(id))
@@ -172,9 +172,9 @@ fn node_scope(plan: &Plan, node: NodesId) -> Option<TargetScope> {
     None
 }
 
-/// A site under a fixed, unselected arm cannot request a UIKit presentation.
+/// A site under a fixed, unselected arm cannot request a native presentation.
 /// Keep the full plan for the engine, including original diagnostic sites.
-pub(crate) fn inactive_site(plan: &Plan, node: NodesId) -> bool {
+pub fn inactive_site(plan: &Plan, node: NodesId) -> bool {
     node_scope(plan, node).is_some_and(|(_, arms)| {
         arms.into_iter()
             .any(|arm| exact_static_web::rust_snapshot::excludes_arm(plan, arm))
