@@ -6,22 +6,10 @@ func markdownSelectionMenu(
   isCurrent: @escaping @MainActor () -> Bool
 ) -> UIMenu? {
   guard editor.isEditable, editor.markedTextRange == nil, range.length > 0,
-    editor.selectedRange == range, let source = editor.text, isCurrent(),
-    let status = runMarkdown(source, range, "selection"),
-    let styles = status["formats"] as? String, let blocked = status["unavailable"] as? String
+    editor.selectedRange == range, let source = editor.text, isCurrent()
   else { return nil }
-
-  let active = Set(styles.split(separator: " ").map(String.init))
-  let unavailable = Set(blocked.split(separator: " ").map(String.init))
-  let formats = [
-    ("Bold", "bold"), ("Italic", "italic"), ("Strikethrough", "strike"),
-    ("Inline Code", "code"), ("Toggle Link", "link"), ("Bulleted List", "bullet"),
-    ("Numbered List", "ordered"), ("Checklist", "task"), ("Quote", "quote"),
-    ("Code Block", "codeblock"),
-  ]
-  let items = formats.compactMap { title, command -> UIAction? in
-    guard !unavailable.contains(command) else { return nil }
-    return UIAction(title: title, state: active.contains(command) ? .on : .off) { [weak editor] _ in
+  let items = markdownFormats(source, range).map { title, command, checked in
+    UIAction(title: title, state: checked ? .on : .off) { [weak editor] _ in
       // The field may have been recycled or changed since the menu was presented.
       guard let editor, editor.isFirstResponder, editor.isEditable, editor.markedTextRange == nil,
         editor.selectedRange == range, editor.text.utf8.elementsEqual(source.utf8), isCurrent(),
