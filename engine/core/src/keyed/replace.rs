@@ -69,12 +69,25 @@ impl Turn<'_> {
         parent: SlotId,
         rows: Vec<Vec<Scalar>>,
     ) -> Result<(), CoreFault> {
+        self.replace_sites(parent, rows, None)
+    }
+
+    /// Each root site has its own key prefix, so matches and moves never
+    /// cross sites. A partial render supplies the old slots in order and
+    /// the absolute new positions for just the sites being replaced.
+    pub(super) fn replace_sites(
+        &mut self,
+        parent: SlotId,
+        rows: Vec<Vec<Scalar>>,
+        selected: Option<(&[SlotId], &[u32])>,
+    ) -> Result<(), CoreFault> {
         let current = self.collection(parent).ok_or(CoreFault::InvalidPlan)?;
         let string_key = |fields: &[Scalar]| match fields.get(current.schema.key_field) {
             Some(Scalar::Utf8(s)) => Ok(s.clone()),
             _ => Err(CoreFault::TypeMismatch),
         };
-        if current.order().is_empty()
+        if selected.is_none()
+            && current.order().is_empty()
             && rows
                 .iter()
                 .all(|row| text_key(row, current.schema.key_field).is_some())
@@ -95,11 +108,16 @@ impl Turn<'_> {
         // Each key's occurrences, in collection order: the nth wanted row with a key takes
         // its nth current occurrence, and occurrences beyond the wanted count are deleted.
         let mut old = BTreeMap::<_, VecDeque<_>>::new();
-        for (index, id) in current.iter().enumerate() {
+        let mut record = |(index, id)| {
             let fields = current.row(id).ok_or(CoreFault::StaleBase)?.fields();
             old.entry(string_key(fields)?)
                 .or_default()
                 .push_back((index, id, fields));
+            Ok::<_, CoreFault>(())
+        };
+        match selected {
+            Some((ids, _)) => ids.iter().copied().enumerate().try_for_each(&mut record)?,
+            None => current.iter().enumerate().try_for_each(record)?,
         }
         let mut wanted = BTreeMap::<_, usize>::new();
         // Each current row's key is read once and each wanted row's twice.
@@ -126,7 +144,10 @@ impl Turn<'_> {
             .map(|(_, id)| KeyedEdit::Delete(id))
             .collect();
         for (i, row) in rows.into_iter().enumerate() {
-            let at = u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?;
+            let at = match selected {
+                Some((_, positions)) => positions[i],
+                None => u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?,
+            };
             let reused = old
                 .get_mut(&string_key(&row)?)
                 .and_then(VecDeque::pop_front);

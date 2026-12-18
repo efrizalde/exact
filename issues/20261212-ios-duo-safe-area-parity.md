@@ -126,7 +126,7 @@ native screen parity.
 | Additional inset | Removing the addition leaves both boxes at 874 and both readings at 34. | Pending the removal and both readings. |
 | Attribute lowering | Keep keyboard-bottom/top alignment distinct from both regions/center. Expand the addition to 0 above and 20 below and padding to auto above and 0 left. | Pending the alignment and shorthand comparisons. |
 | Keyboard variables | Lower docked, undocked and fallback forms. Refuse an unknown nested variable. | Core checks fallback substitution in `owners::keyboard_remains_live_after_environment_fallback_substitution`. The undocked and invalid forms remain pending. |
-| Outside overlay | Reads 62 above, then 62 on each side after rotation, with no bottom overlap. | Pending the overlay rotation outside the route. |
+| Outside overlay | Reads 62 above, then 62 on each side after rotation, with no bottom overlap. | Core compares the bar and page in `local_regions::outside_overlay_reads_only_the_session_edges_it_overlaps`. The bar follows the top and side insets through rotation and a strip change. Only the page reads the bottom inset. |
 | Owner segments, partial | Endpoints 7/7 → 455.5/495.5 → 7/7 at fixed size. Document folds work. Local owner segments remain open. | Document segments run in `duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen`. The two local fallback probes remain pending. |
 | Moving edge | Both start at 168. Collapsing the title moves the live edge to 116 and keeps the held one at 168. | Pending the held edge comparison during collapse. |
 

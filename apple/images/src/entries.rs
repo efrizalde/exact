@@ -116,6 +116,19 @@ macro_rules! companion {
             }
 
             /// # Safety
+            /// The session and receipt are live. The receiver must not reenter the session.
+            #[export_name = concat!($prefix, "acknowledge_host_commands")]
+            pub unsafe extern "C" fn acknowledge_host_commands(
+                raw: *mut c_void, shown: *const Acknowledgement, context: *mut c_void,
+                receive: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
+            ) -> u32 {
+                let (Some(s), Some(ack)) = (raw.cast::<SelectedSession>().as_mut(), shown.as_ref()) else { return 0 };
+                let Some(inner) = s.images.command_receipt(*ack) else { return 0 };
+                let Ok(loaded) = s.base.engine() else { return 0 };
+                exact_apple_session::window::deliver_host_commands(&mut loaded.engine, Some(inner), context, receive)
+            }
+
+            /// # Safety
             /// The owning thread must have exclusive access to a live image session from this
             /// constructor family. The refusal record must be readable, aligned and separate from it.
             #[export_name = concat!($prefix, "refuse")]
@@ -179,16 +192,8 @@ macro_rules! companion {
             #[cfg(all(exact_native, any(feature = "reports", test)))]
             #[export_name = concat!($prefix, "placed")]
             pub unsafe extern "C" fn placed(
-                raw: *mut c_void,
-                session: u64,
-                publication_generation: u32,
-                target: *const Target,
-                sequence: u32,
-                epoch: u32,
-                run: u32,
-                applied: f64,
-                offset: f64,
-                cancelled: bool,
+                raw: *mut c_void, session: u64, publication_generation: u32, target: *const Target,
+                sequence: u32, epoch: u32, run: u32, applied: f64, offset: f64, cancelled: bool,
             ) -> bool {
                 let s = &mut *raw.cast::<SelectedSession>();
                 if let Err(error) = s.drain::<0>(DISPATCH, &mut false) {

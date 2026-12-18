@@ -128,6 +128,56 @@ component App:
 }
 
 #[test]
+fn only_an_inspector_plan_links_the_native_split() {
+    let config = MacosAppConfig::defaults_for("Window");
+    let source = include_str!("mail/inspector.contract");
+    let plain = source.replace(" navigationInspector=true", "");
+    let static_panel = source
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("list ") {
+                "            column:".to_owned()
+            } else {
+                line.replace(r#" navigationScroll="info-list""#, "")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (source, inspector, scroll) in [
+        (source, true, true),
+        (plain.as_str(), false, true),
+        (static_panel.as_str(), true, false),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let mut selected = select_for_plan(&plan, &config, false);
+        for worker in [false, true] {
+            selected.worker_engine = worker;
+            let (_, links) = emit_links(&selected);
+            assert!(links.contains("final class MacRouteSheet"));
+            assert_eq!(links.contains("NSSplitViewController"), inspector);
+            assert_eq!(selected.scroll, scroll);
+            assert_eq!(links.contains("func saveMacInspectorReader("), inspector);
+            assert_eq!(
+                links.contains("scroll.inspectorReader.beforeResize("),
+                inspector && scroll
+            );
+            assert_eq!(
+                links.contains("exact_worker_attach_inspector"),
+                inspector && worker
+            );
+            assert_eq!(
+                links.contains("exact_worker_inspector_column"),
+                inspector && worker
+            );
+            assert_eq!(
+                links.contains("exact_worker_update_column"),
+                inspector && worker
+            );
+        }
+    }
+}
+
+#[test]
 fn sheet_drag_registration_requires_a_destination_and_a_sheet() {
     let config = MacosAppConfig::defaults_for("Inbox");
     let plain = include_str!("mail/fullscreen.contract").replace(" fullscreen", " modal");

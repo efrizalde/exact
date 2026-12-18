@@ -27,11 +27,11 @@ internal class OwnerGate(threadName: String) : Executor {
     fun isClosed(): Boolean = closed.get()
 
     override fun execute(command: Runnable) {
-        post { command.run() }
+        post(command)
     }
 
     /** Post a FIFO task on the owner thread; returns false (no-op) once closed. */
-    fun post(block: () -> Unit): Boolean {
+    fun post(block: Runnable): Boolean {
         synchronized(lock) {
             if (closed.get()) return false
             return try {

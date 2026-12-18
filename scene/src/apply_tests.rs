@@ -262,6 +262,7 @@ pub(super) fn populate_all_sides_for_node(
             .menu_commands
             .insert(key, (MenuCommand { node, ..Default::default() }, format!("command-{node}")));
         sides.system_bars.insert(key, (SystemBars::new(node, 1, 0, 1), String::new()));
+        sides.scroll_positions.insert(key, (ScrollPosition::new(node, 3, 8., 12.), String::new()));
         sides.scroll_policies.insert(
             key,
             (ScrollPolicy { node, content_top: 12., ..Default::default() }, String::new()),
@@ -807,4 +808,150 @@ fn passive_readout_chrome_item_is_refused_by_accepts_target() {
         !snap.accepts_target(&Target { revision: 1, node: 4, generation: 1 }),
         "bit-3 passive readout must fail accepts_target even on Kind::Button"
     );
+}
+
+#[test]
+fn direct_side_apply_matches_reference_across_deltas_utf8_unsorted_and_fail_closed() {
+    let mut direct = Snapshot::default();
+    let mut reference = Snapshot::default();
+    let mut rev_no = 1u64;
+    let hdr = |rev: u64, base: u64, whole: u32| Header {
+        schema: SCHEMA,
+        session: 7,
+        generation: 1,
+        revision: rev,
+        base,
+        whole,
+        ..Header::default()
+    };
+    let text_sides = |entries: &[(u32, &str)]| {
+        let mut s = Sides::default();
+        for &(id, txt) in entries {
+            s.texts.insert(id.into(), (Text::new(id), txt.into()));
+        }
+        s
+    };
+    let assert_parity = |a: &Snapshot, b: &Snapshot| {
+        assert_eq!(a.header, b.header);
+        assert_eq!(a.roots, b.roots);
+        assert_eq!(a.items, b.items);
+        assert_eq!(a.parents, b.parents);
+        assert_eq!(a.sides, b.sides);
+    };
+
+    // 1. Empty whole revision, then empty incremental delta.
+    let empty_whole = encode(hdr(rev_no, 0, 1), &[], &[], &Sides::default(), vec![]).unwrap();
+    direct.apply(&empty_whole).unwrap();
+    reference.apply_reference::<false, true>(&empty_whole).unwrap();
+    assert_parity(&direct, &reference);
+
+    rev_no += 1;
+    let empty_delta = encode(hdr(rev_no, 1, 0), &[], &[], &Sides::default(), vec![]).unwrap();
+    direct.apply(&empty_delta).unwrap();
+    reference.apply_reference::<false, true>(&empty_delta).unwrap();
+    assert_parity(&direct, &reference);
+
+    // 2. Large 2,000-node whole revision with UTF-8 multibyte text, empty text, and side tables.
+    rev_no += 1;
+    let count = 2_000u32;
+    let children: Vec<u32> = (2..=count + 1).collect();
+    let root = node_item(1, 1, 0., 0, children.clone());
+    let mut items = vec![root];
+    let mut sides = Sides::default();
+    for &id in &children {
+        items.push(node_item(id, 1, id as f32, 0, vec![]));
+        let text = match id % 4 {
+            0 => String::new(),
+            1 => format!("row-{id}-caf\u{00e9}"),
+            2 => format!("\u{d55c}\u{ae00}-{id}-\u{1f680}"),
+            _ => format!("ascii-{id}"),
+        };
+        sides.texts.insert(id.into(), (Text::new(id), text));
+        if id % 3 == 0 {
+            sides.paints.insert(
+                id.into(),
+                (
+                    Paint { node: id, background_light: 0x1122_33FF, ..Paint::default() },
+                    String::new(),
+                ),
+            );
+        }
+    }
+    let refs: Vec<&Item> = items.iter().collect();
+    let large_whole = encode(hdr(rev_no, 0, 1), &[1], &refs, &sides, vec![]).unwrap();
+    direct.apply(&large_whole).unwrap();
+    reference.apply_reference::<false, true>(&large_whole).unwrap();
+    assert_parity(&direct, &reference);
+
+    // 3. Incremental delta: remove 1,000 nodes, reparent 10 nodes under a new container, and pass
+    //    unsorted side-table rows so the non-monotonic duplicate check path is exercised.
+    rev_no += 1;
+    let container_id = count + 2;
+    let reparented: Vec<u32> = (2..12).collect();
+    let mut kept_children: Vec<u32> = vec![container_id];
+    kept_children.extend(12..=1_001);
+    let root_upd = node_item(1, 1, 0., 0, kept_children);
+    let container = node_item(container_id, 1, 0., 0, reparented.clone());
+    let moved_items: Vec<Item> =
+        reparented.iter().map(|&id| node_item(id, 1, id as f32, 0, vec![])).collect();
+    let mut delta_nodes: Vec<&Item> = vec![&root_upd, &container];
+    delta_nodes.extend(moved_items.iter());
+    let delta_sides =
+        text_sides(&[(container_id, "group-\u{2728}"), (2, "updated-\u{65e5}\u{672c}\u{8a9e}")]);
+    let mut removals: Vec<Removal> = (1_002..=count + 1)
+        .map(|id| Removal::new(u64::from(id) | (1u64 << 32), Table::Node as u32))
+        .collect();
+    removals.push(Removal::new(3, Table::Paint as u32));
+    let mut delta =
+        encode(hdr(rev_no, rev_no - 1, 0), &[1], &delta_nodes, &delta_sides, removals).unwrap();
+    // Reverse text rows so keys arrive out of ascending order (still unique and valid).
+    delta.texts.reverse();
+    direct.apply(&delta).unwrap();
+    reference.apply_reference::<false, true>(&delta).unwrap();
+    assert_parity(&direct, &reference);
+    assert_eq!(direct.parent(2), Some(container_id));
+    assert!(!direct.items.contains_key(&1_500));
+    assert!(direct.sides.paints.get(&3).is_none());
+
+    // 4. Fail-closed refusals leave held snapshot completely untouched.
+    let before_items = direct.items.clone();
+    let before_sides = direct.sides.clone();
+    let before_header = direct.header;
+
+    // 4a. Duplicate sorted key in side table.
+    let mut dup_sorted =
+        encode(hdr(rev_no + 1, rev_no, 0), &[1], &[], &text_sides(&[(2, "a")]), vec![]).unwrap();
+    dup_sorted.texts.push(dup_sorted.texts[0]);
+    assert!(direct.apply(&dup_sorted).is_err());
+
+    // 4b. Duplicate unsorted key in side table.
+    let mut dup_unsorted = encode(
+        hdr(rev_no + 1, rev_no, 0),
+        &[1],
+        &[],
+        &text_sides(&[(2, "a"), (5, "b"), (8, "c")]),
+        vec![],
+    )
+    .unwrap();
+    dup_unsorted.texts.reverse();
+    let first = dup_unsorted.texts[0];
+    dup_unsorted.texts.push(first);
+    assert!(direct.apply(&dup_unsorted).is_err());
+
+    // 4c. Truncated / out-of-bounds UTF-8 text byte range.
+    let mut truncated =
+        encode(hdr(rev_no + 1, rev_no, 0), &[1], &[], &text_sides(&[(2, "hello")]), vec![])
+            .unwrap();
+    truncated.utf8.truncate(2);
+    assert!(direct.apply(&truncated).is_err());
+
+    // 4d. Invalid UTF-8 bytes.
+    let mut bad_utf8 =
+        encode(hdr(rev_no + 1, rev_no, 0), &[1], &[], &text_sides(&[(2, "ab")]), vec![]).unwrap();
+    bad_utf8.utf8 = vec![0xFF, 0xFE];
+    assert!(direct.apply(&bad_utf8).is_err());
+
+    assert_eq!(direct.header, before_header);
+    assert_eq!(direct.items, before_items);
+    assert_eq!(direct.sides, before_sides);
 }

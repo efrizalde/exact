@@ -428,6 +428,15 @@ pub trait Scope {
     }
     /// Journal a refused intent; the caller keeps it only when its turn commits.
     fn refuse(&mut self, _intent: &str, _message: &str) {}
+    /// Whole renders may isolate each static site's reads from its siblings.
+    fn siblings(
+        &mut self,
+    ) -> Option<(
+        &mut exact_core::keyed::tree::Siblings,
+        &mut alloc::collections::BTreeSet<usize>,
+    )> {
+        None
+    }
     /// The cells this scope's reads are recorded in, for a scope that records them; a
     /// nested scope answers with its outer scope's.
     fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
@@ -960,7 +969,9 @@ pub fn instruction(r: &mut Reader<'_>) -> Result<(Opcode, [u64; 3]), Trap> {
 
 fn resolve(bytes: &[u8], mut symbol: impl FnMut(&'static str)) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::new();
+    // A literal or direct load followed by Return needs exactly two steps.
+    // Avoid growing to four and then shrinking every such mounted binding.
+    let mut steps = Vec::with_capacity(if bytes.len() <= 10 { 2 } else { 0 });
     let mut jumps = Vec::new();
     while !r.is_empty() {
         let pc = r.position();

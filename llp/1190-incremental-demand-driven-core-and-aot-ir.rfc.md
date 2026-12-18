@@ -97,6 +97,8 @@ The `core` unit in `loop/tables/units/core.toml` checks the family smoke cases. 
 
 The hourly acceptance commands are `cargo test -p exact-core`, `cargo test -p exact-core-http` and `cargo test -p exact-core-plan`. They run the complete suites, including the completion schedules, the ten-thousand-row controls and the plan census. The VM acceptance target is `cargo test -p exact-core --test slot_identity` within the core suite. Each suite keeps its failure seeds as tests. `exact-core-engine` implements the `engine/api` boundary for admitted format-6 plans. The hostless probes also exercise `CoreSession` directly.
 
+When a conditional returns fixed colours, the product generator includes every reachable colour even if only one branch calls a helper. A jump over an inlined helper skips that helper’s local cleanup. The plan reader strips only cleanup shared by both branches. A branch that returns a runtime value keeps the set open (`a_paint_choice_can_call_a_helper_in_just_its_last_arm`).
+
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
 When `top(nav)` chooses a font size, the generator checks both alternatives for named text styles. It links the reader for those styles even if only the second tab uses one. Two fixed sizes need no reader (`route_font_size_checks_closed_alternatives_for_named_text_styles`). For `min(-exact-body, 19px)`, the scene follows the host body size up to 19 px across tab changes and resizes (`route_font_size_tracks_the_selected_tab_and_the_host_body`).
@@ -792,6 +794,14 @@ Hello is built on each engine by one recipe as an arm64 macOS release example (d
 
 A keyed region that is the root's only content is kept one occurrence at a time. Each occurrence keeps its identity and key, the item it rendered, the cells it read, the bytes it charged to the render's budget and the slots of its rows, in order, with each identity's position. A turn renders only the occurrences a change reaches: a changed cell through the occurrences that read it, a local write through the frame address it names, and a changed subject through each item that differs or identity that is new. While the reply's keys repeat the kept order, each key is compared with the kept key and no identity is typed or counted. An unchanged occurrence keeps its rows, evaluated bindings and receipt and is not rendered; only a reply's matching reads it after the body is decoded: not at all where the reply keeps the order and its decoder named the changed places, and otherwise as its fixture's count says below. `keyed::tree::place` takes the rows that change at the parent: the removals, the rows off one longest increasing run of old positions taken to the end, then each inserted or moved row at its index, then the updated rows by slot. A plan whose code reads an index renders whole when the order changes; an occurrence whose node count changes, a rendered row whose key is not the key of the row at its slot (an `if` flipped to an `else` of the same width), or a region beside other content at the root, renders whole. Every whole render keeps the occurrences again. Items and keys are compared by the evaluator's sign-preserving equivalence, so `+0` and `-0` differ. Which occurrences render again, move or go is decided before any nested region turns, and a nested region turns only in an occurrence that stays. The region's charge is its kept total less every superseded charge (an occurrence removed or rendered again, a nested region turned) plus the new charges, checked against the string limit once, so a turn whose final state fits is accepted. The current engine bounds each key alone and sums no charge across a region, so a reply whose keys and paths together pass 64 MiB is refused here and accepted there (`regions.difference.key-budget`): which aggregate limit both engines are to enforce is open. Kept rows are reached through the keyed region link, `KEYED_REGIONS`, which a product's generated links select only for a plan with a keyed region; a plan whose regions are all conditional links `REGIONS`, which carries none of the kept-row code, and its boot runs no scan for an index read.
 
+The last sibling can extend the owned frame address with its position.
+Earlier siblings need separate paths because the next sibling still needs
+the prefix. A node keeps its path and lends it to the renderer for its
+children. The byte charge still counts each address in full. Extending
+two stationary text keys by 500 bytes each adds at most 2,000 requested
+bytes per edit for the identities and paths
+(`edited_text_rows_allocate_the_identity_and_path_once`).
+
 When every kept occurrence read the same changed cell and the subject
 stands, the ordinary renderer can take the group in place order. Skip
 collecting identities and looking up their positions. Local writes,
@@ -921,6 +931,17 @@ replacement table copies the verified rank. A changed stacking input
 still requires a new stacking pass. A product without that pass keeps
 the rank computed from the node itself
 (`a_label_update_keeps_the_verified_rank`).
+
+During a list refill, index a published row by slot and check its
+generation before using the stored position. Keep colliding generations
+under their full identities. Layout pages likewise compare the full key
+when a recycled node shares an index with a live node.
+
+A native refill can reuse navigation rows when the edits leave the
+routes, visited entries, back actions, headers and named targets unchanged.
+If the engine cannot establish that, rebuild the projection. The
+`refill_equivalence` tests compare both paths through scrolling, height
+changes, a route push and a tab badge update.
 
 A first mount uses the slot plus one. For reused slots, index the
 generation and number by slot, and the slot identity by number. Keep
@@ -1080,7 +1101,9 @@ A clip can enter the padding while still showing rows. Compute the available lea
 
 On a second AppKit or Windows measurement at the same position, port and body font, compare the ordered row indices and the positions and sizes of all spacers with those already mounted. If they match and measurement subscriptions neither reset nor change membership, keep the keyed instances. Commit the measurements and edge feedback in the usual Core turn so a refusal rolls back the index. A different window still runs placement. `matching_measurements_leave_mounted_keys_alone` bounds the confirming report at 32 KiB and permits at most 512 extra allocated bytes when key prefixes grow from 8 to 1,024 bytes. It also checks refusal and retry. `mac_changed_row_heights_still_refill_a_nested_window_at_rest` halves the row height without moving the clip and checks the new rows and extent.
 
-At the first AppKit viewport report, a list at either document edge can spend one eighth of the clipped viewport on the other side. Count a clip in the leading or trailing padding at the corresponding row edge for both mounting and the quiet interval. Keep its reported offset in document coordinates. The first movement can then exceed one viewport before the worker replies. Require the extra space to fit at least one estimated row. Keep the declared initial item count until the port is known. Lists that follow the end or handle either reach event keep the usual buffer. When the reported position is at either edge, exclude up to one eighth of a viewport of excess lead from the quiet interval. Count only lead beyond the usual viewport. This keeps the reserve from delaying a refill on gradual acceleration. `first_clip_step_has_a_bounded_reserve_at_either_mac_list_edge` checks both directions, the initial count, the exclusions and the refill threshold. With four points of leading padding and eight of trailing padding, `mac_opening_reserve_counts_the_padding_at_both_edges` checks that 43 rows cover an 819-point first movement of a 728-point viewport with 36-point rows, with and without a scroll handler.
+At the first AppKit viewport report, a list at either document edge can spend one eighth of the clipped viewport on the other side. Count a clip in the leading or trailing padding at the corresponding row edge for both mounting and the quiet interval. Keep its reported offset in document coordinates. The first movement can then exceed one viewport before the worker replies. Require the extra space to fit at least one estimated row. Keep the declared initial item count until the port is known. Lists that follow the end or handle either reach event keep the usual buffer. When the reported position is at either edge, exclude up to one eighth of a viewport of excess lead from the quiet interval. Count only lead beyond the usual viewport. This keeps the reserve from delaying a refill on gradual acceleration. `first_clip_step_has_a_bounded_reserve_at_either_mac_list_edge` checks both directions, the initial count, the exclusions and the refill threshold. With four points of leading padding and eight of trailing padding, `mac_opening_reserve_counts_the_padding_at_both_edges` checks an 819-point first movement of a 728-point viewport with 36-point rows. It mounts 43 rows without a scroll handler and 54 with one.
+
+For a list with this opening reserve and a scroll handler, allow up to 24 additional positive rows for consecutive movements before a reply (LLP 1270.005). Limit the target to the smaller of two viewports and 1,200 points beyond the opening viewport. Keep this distance separate from the lead used to estimate velocity.
 
 A jump farther than three viewports normally uses a compact buffer of 0.25 viewports above and 0.35 below. Use the same limits to place and measure the rows. In an AppKit list without end following or reach handlers, transfer the part clipped at a document edge to the other side. This leaves up to 0.6 viewports of extra space for an immediate reversal.
 

@@ -113,7 +113,7 @@ component App:
             "data": words,
         });
         std::fs::write(request.app.join("app.json"), manifest.to_string()).unwrap();
-        let result = crate::build(&request);
+        let result = crate::build_unmeasured(&request);
         assert_eq!(result.exit_code, 0, "{label}: {:?}", result.findings);
         let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
         let scripts = html
@@ -167,7 +167,7 @@ component App:
         "name":"Choices", "app":{"id":"dev.test.choices","name":"Choices"},"data":["choice"]
     });
     std::fs::write(request.app.join("app.json"), manifest.to_string()).unwrap();
-    let result = crate::build(&request);
+    let result = crate::build_unmeasured(&request);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
     assert!(html.contains("data-choice=\"red\""));

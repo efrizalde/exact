@@ -149,6 +149,9 @@ impl<V> Instances<V> {
     pub fn fields(&self, id: SlotId) -> &[(Field, Option<V>)] {
         self.fields.get(id.bits()).map_or(&[], |fields| fields)
     }
+    pub(super) fn has_fields(&self) -> bool {
+        !self.fields.is_empty()
+    }
     pub(super) fn set_fields(&mut self, id: SlotId, fields: Vec<(Field, Option<V>)>) {
         self.fields.put(id.bits(), Rc::new(fields));
     }
@@ -269,8 +272,8 @@ impl<V: Clone> Instances<V> {
     /// or writes among n.
     pub fn patch(&mut self, replaced: &[String], dropped: &[SlotId], render: Self) {
         for prefix in replaced {
-            drop_under(&mut self.frames, prefix, &render.frames);
-            drop_under(&mut self.sites, prefix, &render.sites);
+            drop_under(&mut self.frames, prefix, &render.frames, false);
+            drop_under(&mut self.sites, prefix, &render.sites, false);
         }
         for id in dropped {
             if render.fields.get(id.bits()).is_none() {
@@ -290,6 +293,23 @@ impl<V: Clone> Instances<V> {
         for (key, site) in render.sites.iter() {
             self.sites.insert(key.clone(), site.clone());
         }
+    }
+    /// A static site owns both its direct node path and every keyed arm
+    /// at that position. A colon can also occur *inside* a key, so this
+    /// broader match is valid only along a path of decimal positions.
+    pub(super) fn staged_sites(
+        &self,
+        replaced: &[String],
+        dropped: &[SlotId],
+        render: Self,
+    ) -> Self {
+        let mut next = self.clone();
+        for prefix in replaced {
+            drop_under(&mut next.frames, prefix, &render.frames, true);
+            drop_under(&mut next.sites, prefix, &render.sites, true);
+        }
+        next.patch(&[], dropped, render);
+        next
     }
     /// These instances with every index node copied, sharing none: what staging a turn
     /// costs an index that is not persistent. A seed for work checks.
@@ -318,11 +338,20 @@ impl<V: Clone> Instances<V> {
 
 /// Remove `prefix` and every key that continues it with a path separator, but for the
 /// keys `stays` holds.
-fn drop_under<T: Clone>(map: &mut Ordered<Rc<str>, T>, prefix: &str, stays: &Ordered<Rc<str>, T>) {
+fn drop_under<T: Clone>(
+    map: &mut Ordered<Rc<str>, T>,
+    prefix: &str,
+    stays: &Ordered<Rc<str>, T>,
+    root: bool,
+) {
     let under: Vec<Rc<str>> = map
         .range_from(prefix)
         .take_while(|(k, _)| k.starts_with(prefix))
-        .filter(|(k, _)| k.len() == prefix.len() || k.as_bytes()[prefix.len()] == b'/')
+        .filter(|(k, _)| {
+            k.len() == prefix.len()
+                || k.as_bytes()[prefix.len()] == b'/'
+                || (root && k.as_bytes()[prefix.len()] == b':')
+        })
         .filter(|(k, _)| !stays.contains_key(&***k))
         .map(|(k, _)| k.clone())
         .collect();

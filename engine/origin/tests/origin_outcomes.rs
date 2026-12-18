@@ -1084,3 +1084,55 @@ fn a_set_performed_as_a_put_of_the_draft_is_refused() {
     assert!(refused.starts_with("the set of a removed row"), "{refused}");
     println!("{refused}");
 }
+
+#[cfg(not(exact_native))]
+#[test]
+fn seeded_field_submit_concludes_only_its_own_collection_turn() {
+    let src = once(
+        &source(&["sent"]),
+        "input=typeTitle",
+        "input=typeTitle submit=named",
+    );
+    let mut world = World::new(&src, counting(1));
+    world.engine.open("/").unwrap();
+    let identity = world.engine.shown_identity();
+    let revision = world.engine.take_revision().unwrap().unwrap();
+    let mut scene = exact_scene::Snapshot::default();
+    scene.apply(&revision).unwrap();
+    let h = scene.header;
+    world
+        .engine
+        .acknowledge(Acknowledgement::new(h.session, h.revision, h.generation));
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    let node = world.node("draft").unwrap();
+    let generation = scene.item(node).unwrap().node.generation;
+    let submit = Event::Field {
+        node,
+        action: FieldAction::Submit,
+    };
+    assert_eq!(world.engine.post(submit.clone()), Verdict::AppRefused);
+    let post = |world: &mut World, owner| {
+        assert_eq!(
+            world
+                .engine
+                .post_shown(identity, h.revision, owner, submit.clone()),
+            Verdict::Queued
+        );
+        world.engine.run()
+    };
+    world.type_draft("discard");
+    assert_eq!(post(&mut world, generation + 1), Verdict::Dropped);
+    assert!(world.draws().is_empty());
+    assert_eq!(post(&mut world, generation), Verdict::CommitRefused);
+    assert_eq!(world.draws().len(), 1);
+    assert!(!flag(&world, "sent"));
+    assert_eq!(world.take(), 0);
+    assert_eq!(world.press("disarm"), Verdict::Accepted);
+    world.type_draft("keep");
+    let start = world.engine.next_turn_index();
+    assert_eq!(post(&mut world, generation), Verdict::Accepted);
+    let turn = &world.engine.turns(start)[0];
+    assert!(matches!(turn.cause,Cause::Event(Event::Shown{ref input,..}) if **input==submit));
+    assert!(flag(&world, "sent"));
+    assert_eq!(added_titles(&held(&mut world).op), ["keep"]);
+}

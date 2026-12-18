@@ -40,11 +40,7 @@ pub(super) fn emit(
     swift: &mut String,
 ) {
     let prefix = inputs.prefix();
-    let publisher = if companion {
-        inputs.image_prefix()
-    } else {
-        prefix
-    };
+    let publisher = CapturedInputs::publisher(companion);
     *header += &format!(
         "bool {publisher}placed(void *, uint64_t, uint32_t, const ExactSceneTarget *, uint32_t, uint32_t, uint32_t, double, double, bool);\nvoid {prefix}place_lists(void *, double);\n"
     );

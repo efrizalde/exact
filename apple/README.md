@@ -79,7 +79,10 @@ clip width, clip height, photo width and photo height on mount and resize.
 `transformrelease` receives x, y, scale and the three corresponding velocities.
 The handle looks up its own ancestors, so another visit with the same id
 cannot receive the drag. For release alone, use `gesture="photo-transform()"`
-on the moving element.
+on the moving element. A two-finger twist can also rotate the photo.
+To return it upright after release, set `rotate=0` on that element.
+The release action receives no angle. Resetting only scale and translation
+leaves an unbound angle in place.
 
 Declare `type Page = { platform: string }` and
 `resource page = exactPage() as shape Page` to read `page.platform`.

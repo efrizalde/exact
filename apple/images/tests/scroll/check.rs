@@ -857,10 +857,9 @@ component App:
 }
 
 #[cfg(exact_native)]
-#[test]
-fn image_placement_answers_and_gestures_follow_the_displayed_revision() {
+fn placement_host(source: &str) -> Host {
     // On a portable host, pin the same list with a gesture at its end.
-    let source = include_str!("placement.contract").replace(" scroll-start=\"end\"", "");
+    let source = source.replace(" scroll-start=\"end\"", "");
     let plan = contract::compile(&source).unwrap().encode();
     let mut host = Host(
         ImageSession::build::<true>(SESSION, || engine_for(&plan))
@@ -879,6 +878,103 @@ fn image_placement_answers_and_gestures_follow_the_displayed_revision() {
         Verdict::Accepted
     );
     base.resize(320., 844., 17.).unwrap();
+    host
+}
+
+#[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
+#[test]
+fn an_image_list_delivers_the_reveal_bound_to_its_append_once() {
+    let source = include_str!("placement.contract")
+        .replace("list virtualized", "list id=\"feed\" virtualized")
+        .replace(
+            "count = count + 2",
+            "count = count + 2\n    scrollIntoView(\"feed\", 18, block=\"start\")",
+        );
+    let mut host = placement_host(&source);
+    host.publish();
+    let append = host.target("append");
+    assert!(host.press(append));
+    assert!(unsafe { exact_images_run(host.0) });
+    let raw = unsafe { exact_images_take(host.0) };
+    assert!(!raw.is_null());
+    let revision = unsafe { Box::from_raw(raw.cast::<Revision>()) };
+    let h = revision.header;
+    let inner = host.session().images.inner_revision(h.revision).unwrap();
+    assert_ne!(inner, h.revision);
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    let drain = |shown: Acknowledgement| unsafe {
+        acknowledge_host_commands(host.0, &shown, ptr::null_mut(), None)
+    };
+    assert_eq!(drain(ack), 0, "a frame in flight cannot deliver commands");
+    assert!(unsafe { exact_images_acknowledge(host.0, &ack) });
+    assert_eq!(
+        drain(Acknowledgement {
+            revision: inner,
+            ..ack
+        }),
+        0
+    );
+    assert_eq!(
+        drain(Acknowledgement {
+            session: h.session + 1,
+            ..ack
+        }),
+        0
+    );
+    assert_eq!(
+        drain(Acknowledgement {
+            generation: h.generation + 1,
+            ..ack
+        }),
+        0
+    );
+    assert_eq!(
+        drain(ack),
+        1,
+        "the image acknowledgement lost the row reveal"
+    );
+    assert_eq!(
+        drain(ack),
+        0,
+        "the same acknowledgement replayed the reveal"
+    );
+}
+
+#[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
+#[test]
+fn an_image_list_keeps_a_reveal_when_the_image_tables_do_not_change() {
+    // The basic publisher omits role state. Only the inner scene sees the toggle.
+    let source = include_str!("placement.contract")
+        .replace("state count", "state chosen = false\n  state count")
+        .replace(
+            "button \"Append\"",
+            "button \"Append\" role=\"tab\" aria-selected=chosen",
+        )
+        .replace("list virtualized", "list id=\"feed\" virtualized")
+        .replace(
+            "count = count + 2",
+            "chosen = !chosen\n    scrollIntoView(\"feed\", 1, block=\"start\")",
+        );
+    let mut host = placement_host(&source);
+    host.publish();
+    let append = host.target("append");
+    assert!(host.press(append));
+    assert!(unsafe { exact_images_run(host.0) });
+    host.publish();
+    let h = host.session().images.producer.snapshot().header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(
+        unsafe { acknowledge_host_commands(host.0, &ack, ptr::null_mut(), None) },
+        1
+    );
+}
+
+// AppKit has a separate placement bridge and does not publish this table.
+#[cfg(all(exact_native, not(exact_host_appkit)))]
+#[test]
+fn image_placement_answers_and_gestures_follow_the_displayed_revision() {
+    let mut host = placement_host(include_str!("placement.contract"));
+    let raw = host.0;
 
     let snapshot = unsafe { snapshot::exact_snapshot_create() };
     let present = |host: &mut Host| unsafe {

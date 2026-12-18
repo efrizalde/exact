@@ -896,12 +896,8 @@ fn build_at(
         let mut create = match (resident.is_some(), selected_inputs, text_styles) {
             (true, _, true) => "exact_host_styled_session".to_owned(),
             (true, _, false) => "exact_host_session".to_owned(),
-            (false, Some(selected), _) => {
-                let prefix = if companion {
-                    selected.image_prefix()
-                } else {
-                    selected.prefix()
-                };
+            (false, Some(_), _) => {
+                let prefix = CapturedInputs::publisher(companion);
                 let style = if text_styles { "_styled" } else { "" };
                 let scroll = if scroll || reports { "_inputs" } else { "" };
                 format!("{prefix}create{style}{scroll}")
@@ -989,6 +985,7 @@ fn build_at(
         sharing::emit(
             selected_inputs,
             sharing::Commands {
+                companion,
                 field_drain: field && field_commands,
                 share,
                 reveal: owner.element_scroll,

@@ -1,34 +1,18 @@
-//! The worker has to retire a screen even if GTK never paints it.
+//! Queued input belongs to the visit and account that displayed its controls.
 use super::*;
 use exact_secrets::OAuthMemoryStore;
-use futures_channel::mpsc::UnboundedReceiver;
+use origin::tests::{page, target, wait_for, Pages};
 use std::sync::Mutex;
 
-fn page(frames: &mut UnboundedReceiver<Result<Frame, String>>) -> Frame {
-    glib::MainContext::new().block_on(async {
-        let limit = glib::timeout_future(Duration::from_secs(8));
-        match select(frames.next(), limit).await {
-            Either::Left((Some(frame), _)) => frame.unwrap(),
-            _ => panic!("account worker did not present a frame"),
-        }
-    })
-}
-
-fn target(frame: &Frame, name: &str) -> Option<Target> {
-    frame
-        .controls
-        .iter()
-        .find(|c| c.name == name || c.title == name)
-        .map(|c| c.target)
-}
-
-#[test]
-fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
+fn signed_in(
+    source: &str,
+    check: impl FnOnce(&Sender<Action>, &mut Pages, Frame, u64, &SharedStore<OAuthMemoryStore>),
+) {
     let fixture::Notebook {
         config,
         provider: _provider,
         data: _data,
-    } = fixture::notebook().unwrap();
+    } = fixture::notebook(source).unwrap();
     let (frames, mut pages) = unbounded();
     let (input, events) = mpsc::channel();
     let channels = worker::Channels {
@@ -36,7 +20,7 @@ fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
         system: Default::default(),
         entry: Default::default(),
         #[cfg(feature = "commands")]
-        commands: false,
+        commands: true,
         #[cfg(feature = "commands")]
         port: None,
         frames,
@@ -92,35 +76,230 @@ fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
     assert!(blank.controls.is_empty());
     assert!(held.screen.expired());
     let next = page(&mut pages);
-    let field = target(&next, "New note").unwrap();
+    let field = target(&next, "New note").expect("first account screen has its rows");
     assert_ne!(field.visit, sign_in.visit);
     send(Action::Presented(held.receipt.id));
     send(Action::Presented(next.receipt.id));
-    let retired = Target {
-        visit: sign_in.visit,
-        ..field
-    };
-    send(Action::Edit(retired, 1, "previous draft".into()));
-    send(Action::Size(510, 460));
-    loop {
-        let frame = page(&mut pages);
-        let draft = frame.controls.iter().find(|c| c.target == field).unwrap();
-        assert!(draft.meta.value.as_deref().unwrap_or("").is_empty());
-        if frame.size == (510, 460) {
-            break;
-        }
-        send(Action::Presented(frame.receipt.id));
-    }
-    // Retire an already signed-in editor while its final paint is still outstanding.
-    store.backend().set_locked(true);
-    send(Action::Wake);
-    let cleared = page(&mut pages);
-    assert!(matches!(cleared.screen, Screen::Waiting));
-    assert!(next.screen.expired());
-    let locked = page(&mut pages);
-    assert!(target(&locked, "Sign in").is_some());
-    assert!(target(&locked, "New note").is_none());
-    assert!(target(&locked, "Profile north").is_none());
+    check(&input, &mut pages, next, sign_in.visit, &store);
     send(Action::End);
     handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn seeded_submit_only_writes_the_current_account_field() {
+    let source = fixture::NOTES.replace("input=typeDraft", "input=typeDraft submit=add");
+    signed_in(&source, |input, pages, list, retired, _| {
+        let field = target(&list, "New note").unwrap();
+        let send = |a| input.send(a).unwrap();
+        send(Action::Editor(field, 1, true));
+        send(Action::Edit(field, 1, "Birch".into()));
+        send(Action::Submit(
+            Target {
+                visit: retired,
+                ..field
+            },
+            1,
+        ));
+        send(Action::Editor(field, 1, false));
+        send(Action::Editor(field, 2, true));
+        send(Action::Submit(field, 1));
+        send(Action::Size(520, 460));
+        let draft = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(note_ids(&draft).is_empty());
+        send(Action::Presented(draft.receipt.id));
+        send(Action::Submit(field, 2));
+        let saved = wait_for(input, pages, |f| {
+            target(f, "Birch").is_some() && target(f, "Adding…").is_none()
+        });
+        assert_eq!(note_ids(&saved).len(), 1);
+        assert!(target(&saved, "Profile north").is_some());
+    });
+}
+
+#[test]
+fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
+    signed_in(
+        fixture::NOTES,
+        |input, pages, next, retired_visit, store| {
+            let send = |action| input.send(action).unwrap();
+            let field = target(&next, "New note").unwrap();
+            let retired = Target {
+                visit: retired_visit,
+                ..field
+            };
+            send(Action::Edit(retired, 1, "previous draft".into()));
+            send(Action::Size(510, 460));
+            loop {
+                let frame = page(pages);
+                let draft = frame.controls.iter().find(|c| c.target == field).unwrap();
+                assert!(draft.meta.value.as_deref().unwrap_or("").is_empty());
+                if frame.size == (510, 460) {
+                    break;
+                }
+                send(Action::Presented(frame.receipt.id));
+            }
+            // Retire an already signed-in editor while its final paint is still outstanding.
+            store.backend().set_locked(true);
+            send(Action::Wake);
+            let cleared = page(pages);
+            assert!(matches!(cleared.screen, Screen::Waiting));
+            assert!(next.screen.expired());
+            let locked = page(pages);
+            assert!(target(&locked, "Sign in").is_some());
+            assert!(target(&locked, "New note").is_none());
+            assert!(target(&locked, "Profile north").is_none());
+        },
+    );
+}
+
+fn note_ids(frame: &Frame) -> Vec<&str> {
+    frame
+        .controls
+        .iter()
+        .filter_map(|c| c.meta.test_id.as_deref()?.strip_prefix("open-"))
+        .collect()
+}
+
+fn open_first(input: &Sender<Action>, pages: &mut Pages, list: &Frame) -> Frame {
+    let send = |action| input.send(action).unwrap();
+    assert!(list.back.is_none());
+    send(Action::Edit(
+        target(list, "New note").unwrap(),
+        1,
+        "first".into(),
+    ));
+    send(Action::Press(target(list, "Add note").unwrap()));
+    let row = wait_for(input, pages, |f| {
+        target(f, "first").is_some() && target(f, "Adding…").is_none()
+    });
+    send(Action::Presented(row.receipt.id));
+    send(Action::Press(target(&row, "first").unwrap()));
+    wait_for(input, pages, |f| target(f, "Title").is_some())
+}
+
+#[test]
+fn seeded_back_cannot_pop_a_later_visit_to_the_same_note() {
+    signed_in(fixture::NOTES, |input, pages, list, retired, _| {
+        let send = |action| input.send(action).unwrap();
+        let present = |frame: &Frame| send(Action::Presented(frame.receipt.id));
+        let press = |frame: &Frame, name| send(Action::Press(target(frame, name).unwrap()));
+        let detail = open_first(input, pages, &list);
+        let mut wait = |ready: fn(&Frame) -> bool| wait_for(input, pages, ready);
+        let keys = note_ids(&detail);
+        assert_eq!(keys.len(), 1);
+        let old = detail.back.expect("Back from an open note");
+        present(&detail);
+        send(Action::Edit(
+            target(&detail, "Title").unwrap(),
+            2,
+            "edited".into(),
+        ));
+        press(&detail, "Save");
+        let saved = wait(|f| target(f, "edited").is_some() && target(f, "Done").is_some());
+        assert_eq!(saved.back, Some(old));
+        send(Action::Back(old));
+        present(&saved);
+        let home = wait(|f| target(f, "New note").is_some());
+        assert!(home.back.is_none());
+        assert!(target(&home, "first").is_none());
+        present(&home);
+        press(&home, "edited");
+        let reopened = wait(|f| target(f, "Title").is_some());
+        assert_eq!(reopened.url, detail.url);
+        let current = reopened.back.unwrap();
+        assert_ne!(current, old);
+        // Both inputs wait behind the paint of the replacement editor.
+        send(Action::Back(retired));
+        send(Action::Back(old));
+        send(Action::Size(520, 480));
+        present(&reopened);
+        let still_open = wait(|f| f.size == (520, 480));
+        assert_eq!(still_open.back, Some(current));
+        assert!(target(&still_open, "Title").is_some());
+        present(&still_open);
+        send(Action::Back(current));
+        let list = wait(|f| target(f, "New note").is_some());
+        assert!(list.back.is_none());
+        assert!(target(&list, "edited").is_some());
+        assert_eq!(note_ids(&list), keys);
+    });
+}
+
+#[test]
+fn seeded_repeated_dialog_back_cannot_leave_the_editor() {
+    let source = fixture::NOTES
+        .replace(
+            "  action home:",
+            r#"  action ask:
+    showModal("confirm")
+  action home:"#,
+        )
+        .replace(
+            "          if !pending(saved):",
+            r#"          button "Ask" press=ask
+          dialog id="confirm" width="12rem" padding=8:
+            text "Confirm"
+          if !pending(saved):"#,
+        );
+    signed_in(&source, |input, pages, list, _, _| {
+        let send = |action| input.send(action).unwrap();
+        let editor = open_first(input, pages, &list);
+        send(Action::Presented(editor.receipt.id));
+        send(Action::Press(target(&editor, "Ask").unwrap()));
+        let dialog = wait_for(input, pages, |f| f.dialog.is_some());
+        let back = dialog.back.unwrap();
+        assert_ne!(Some(back), editor.back);
+        send(Action::Back(back));
+        send(Action::Back(back));
+        send(Action::Size(520, 480));
+        send(Action::Presented(dialog.receipt.id));
+        let shown = wait_for(input, pages, |f| f.size == (520, 480));
+        assert!(shown.dialog.is_none());
+        assert_eq!(shown.back, editor.back);
+        assert!(target(&shown, "Title").is_some());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_commands_expire_with_the_account() {
+    let source = fixture::NOTES.replace(
+        "press=add",
+        r#"press=add -exact-menu="file" aria-keyshortcuts="Meta+S""#,
+    );
+    signed_in(&source, |input, pages, list, retired, store| {
+        let send = |a| input.send(a).unwrap();
+        let field = target(&list, "New note").unwrap();
+        let save = target(&list, "Add note").unwrap();
+        let old = Target {
+            visit: retired,
+            ..save
+        };
+        let key = commands::Chord::authored("Control+S").unwrap();
+        assert!(list.commands.owns(save, Some(&key)));
+        send(Action::Edit(field, 1, "Elm".into()));
+        send(Action::Command(old, Some(key.clone())));
+        send(Action::Command(old, None));
+        send(Action::Size(520, 440));
+        let draft = wait_for(input, pages, |f| f.size == (520, 440));
+        assert!(note_ids(&draft).is_empty());
+        send(Action::Presented(draft.receipt.id));
+        send(Action::Edit(field, 2, "Pine".into()));
+        send(Action::Command(save, None));
+        let saved = wait_for(input, pages, |f| {
+            target(f, "Pine").is_some() && target(f, "Adding…").is_none()
+        });
+        assert_eq!(note_ids(&saved).len(), 1);
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        let blank = page(pages);
+        assert!(matches!(blank.screen, Screen::Waiting));
+        assert!(!blank.commands.owns(save, None));
+        assert!(saved.screen.expired());
+        send(Action::Command(save, Some(key)));
+        send(Action::Command(save, None));
+        let locked = page(pages);
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(target(&locked, "Pine").is_none());
+    });
 }

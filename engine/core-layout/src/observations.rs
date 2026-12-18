@@ -284,8 +284,8 @@ impl CoreLayoutDriver {
         })
     }
 
-    pub(super) fn placed_box_offset(&self, slot: SlotId) -> LayoutPoint {
-        let mut pos = self.dom_offset(slot);
+    pub(super) fn placed_box_offset(&self, slot: SlotId, meta: &NodeMeta) -> LayoutPoint {
+        let mut pos = self.dom_offset(meta);
         if let Some(e) = self
             .observations
             .as_ref()
@@ -308,7 +308,7 @@ impl CoreLayoutDriver {
             if id != slot && matches!(meta.interior.as_deref(), Some(LayoutInterior::Scroll(_))) {
                 return None;
             }
-            let offset = self.placed_box_offset(id);
+            let offset = self.placed_box_offset(id, meta);
             x += i64::from(offset.x.raw());
             y += i64::from(offset.y.raw());
             if let Some(owner) = observations.owners.get(&id) {

@@ -2,7 +2,7 @@
 use super::live;
 #[cfg(feature = "wall-clock")]
 use super::services;
-use super::{interactions, App, Payload, Plan, Provider};
+use super::{interactions, App, Interactions, Payload, Plan, Provider};
 
 /// Window services that can also own a gesture runtime (LLP 1231.000 D9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,34 +22,34 @@ impl MotionWindow {
         match self {
             Self::Commands => (
                 Provider::Commands,
-                "commands-motion-v2",
+                "commands-motion-v4",
                 "exact-linux-commands-motion",
             ),
             Self::Local => (
                 Provider::LocalCommands,
-                "local-motion-v2",
+                "local-motion-v4",
                 "exact-linux-local-motion",
             ),
             Self::Reads => (
                 Provider::ReadsCommands,
-                "reads-motion-v2",
+                "reads-motion-v4",
                 "exact-linux-reads-motion",
             ),
             Self::Sends => (
                 Provider::SendsCommands,
-                "sends-motion-v2",
+                "sends-motion-v4",
                 "exact-linux-sends-motion",
             ),
             #[cfg(feature = "script")]
             Self::Script => (
                 Provider::Script,
-                "script-motion-v2",
+                "script-motion-v4",
                 "exact-linux-script-motion",
             ),
             #[cfg(feature = "script")]
             Self::Documents => (
                 Provider::Documents,
-                "documents-motion-v2",
+                "documents-motion-v4",
                 "exact-linux-documents-motion",
             ),
         }
@@ -77,17 +77,17 @@ impl DataWindow {
         match self {
             Self::Local => (
                 MotionWindow::Local,
-                "local-transfer-v1",
+                "local-transfer-v3",
                 "exact-linux-local-transfer",
             ),
             Self::Reads => (
                 MotionWindow::Reads,
-                "reads-transfer-v1",
+                "reads-transfer-v3",
                 "exact-linux-reads-transfer",
             ),
             Self::Sends => (
                 MotionWindow::Sends,
-                "sends-transfer-v1",
+                "sends-transfer-v3",
                 "exact-linux-sends-transfer",
             ),
         }
@@ -110,10 +110,39 @@ impl Provider {
 
     pub fn base(self) -> Self {
         match self {
+            Self::OriginCommands => Self::Origin,
+            #[cfg(feature = "account")]
+            Self::AccountCommands => Self::Account,
             Self::Transfer => Self::Commands,
             Self::DataTransfer(window) => window.identity().0.presenter(false),
             Self::MotionWindow(window) => window.identity().0,
             provider => provider,
+        }
+    }
+
+    pub fn origin(commands: bool) -> Self {
+        if commands {
+            Self::OriginCommands
+        } else {
+            Self::Origin
+        }
+    }
+
+    #[cfg(feature = "account")]
+    pub fn account(commands: bool) -> Self {
+        if commands {
+            Self::AccountCommands
+        } else {
+            Self::Account
+        }
+    }
+
+    pub fn collection(self) -> bool {
+        match self.base() {
+            Self::Origin => true,
+            #[cfg(feature = "account")]
+            Self::Account => true,
+            _ => false,
         }
     }
 
@@ -175,24 +204,27 @@ impl Provider {
             Self::Regions => "private-regions-v1",
             Self::World(world) => &world.protocol(),
             Self::Origin => "origin-v1",
+            Self::OriginCommands => "origin-commands-v1",
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
+            #[cfg(feature = "account")]
+            Self::AccountCommands => "account-commands-v1",
             #[cfg(feature = "script")]
-            Self::Script => "script-v5",
+            Self::Script => "script-v7",
             #[cfg(feature = "script")]
-            Self::Documents => "documents-v3",
+            Self::Documents => "documents-v5",
             Self::Motion => "motion-v3",
             Self::MotionWindow(window) => window.identity().1,
-            Self::Transfer => "transfer-v3",
+            Self::Transfer => "transfer-v5",
             Self::DataTransfer(window) => window.identity().1,
             Self::Plain => "plain-v2",
-            Self::Commands => "commands-v6",
+            Self::Commands => "commands-v8",
             Self::Local => "local-v1",
             Self::Reads => "reads-v1",
             Self::Sends => "sends-v1",
-            Self::LocalCommands => "local-commands-v3",
-            Self::ReadsCommands => "reads-commands-v3",
-            Self::SendsCommands => "sends-commands-v3",
+            Self::LocalCommands => "local-commands-v5",
+            Self::ReadsCommands => "reads-commands-v5",
+            Self::SendsCommands => "sends-commands-v5",
         };
         format!(
             "linux-x86_64/gtk4-v13/{}/{:016x}/{:016x}/{flavor}",
@@ -225,8 +257,11 @@ impl Provider {
             Self::Regions => "exact-linux-regions",
             Self::World(world) => world.runner(),
             Self::Origin => "exact-linux-origin",
+            Self::OriginCommands => "exact-linux-origin-commands",
             #[cfg(feature = "account")]
             Self::Account => "exact-linux-account",
+            #[cfg(feature = "account")]
+            Self::AccountCommands => "exact-linux-account-commands",
             #[cfg(feature = "script")]
             Self::Script => "exact-linux-script",
             #[cfg(feature = "script")]
@@ -276,19 +311,23 @@ impl App {
             Some(Payload::Queries(_)) => return live::provider(plan),
             #[cfg(feature = "script")]
             Some(Payload::Script(_)) => {
-                return MotionWindow::Script.presenter(interactions(plan).0)
+                return MotionWindow::Script.presenter(interactions(plan, false).motion)
             }
             #[cfg(feature = "script")]
             Some(Payload::Documents(..)) => {
-                return MotionWindow::Documents.presenter(interactions(plan).0)
+                return MotionWindow::Documents.presenter(interactions(plan, false).motion)
             }
-            Some(Payload::Device(_)) => return Provider::Origin,
+            Some(Payload::Device(_)) => return Provider::origin(interactions(plan, false).menus),
             #[cfg(feature = "account")]
-            Some(Payload::Account(_)) => return Provider::Account,
+            Some(Payload::Account(_)) => return Provider::account(interactions(plan, false).menus),
             None => {}
         }
-        let (motion, commands) = interactions(plan);
-        let window = commands || self.workspace.is_some();
+        let Interactions {
+            motion,
+            menus,
+            other_commands,
+        } = interactions(plan, false);
+        let window = menus || other_commands || self.workspace.is_some();
         let mut self_contained =
             self.binding.is_none() && !self.images.remote() && plan.fetches.is_empty();
         let mut viewport = false;

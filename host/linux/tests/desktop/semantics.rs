@@ -252,3 +252,51 @@ fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() 
     assert_eq!(axis.value(), 210.);
     window.close();
 }
+
+#[test]
+fn seeded_opening_size_stops_at_the_first_non_resize() {
+    let open = |actions: Vec<Action>| {
+        let plan = contract::compile("component App:\n  view:\n    text \"Welcome\"\n").unwrap();
+        worker_frames(Options::default(), actions, |channels| {
+            work::<false, _>(
+                plan,
+                false,
+                ((), ()),
+                HashMap::new(),
+                api::Images::default(),
+                text::Font {
+                    row: 22.,
+                    round: true,
+                    description: "Sans 11".into(),
+                },
+                channels,
+            )
+        })
+    };
+    let frames = open(vec![
+        Action::Size(240, 120),
+        Action::Size(240, 120),
+        Action::Size(280, 140),
+        Action::Presented(1),
+        Action::Size(300, 160),
+        Action::Presented(2),
+        Action::End,
+    ])
+    .unwrap();
+    let sizes: Vec<_> = frames.iter().map(|frame| frame.size).collect();
+    assert_eq!(sizes, [(280, 140), (300, 160)]);
+
+    // A stream of resizes cannot keep the window from its first paint.
+    let mut burst: Vec<_> = (240..250).map(|w| Action::Size(w, 120)).collect();
+    burst.push(Action::End);
+    assert_eq!(open(burst).unwrap()[0].size, (248, 120));
+
+    // A later valid size must not hide a refused allocation.
+    assert!(open(vec![
+        Action::Size(240, 120),
+        Action::Size(5000, 5000),
+        Action::Size(280, 140),
+        Action::End,
+    ])
+    .is_err());
+}

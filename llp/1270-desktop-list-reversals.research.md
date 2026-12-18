@@ -49,3 +49,17 @@ sampling was 2,761, 2,935 and 2,760 ms. Peak sampled physical footprint
 was 66.6, 66.1 and 67.2 decimal MB. There is no observed coverage loss
 for earlier reports to recover here. A visible run measuring painted
 rows under display load remains a separate experiment.
+
+## Consecutive movements before a reply
+
+A 135-row mailbox with four points of leading padding and eight of
+trailing padding exposes a different failure. In a 728 point clip,
+43 rows of 36 points end at 1,552. Two immediate 600 point movements
+take the visible end to 1,928. The last 376 points have no mounted rows.
+The immediate bitmap differs from the settled bitmap by 59,065 pixels.
+
+Waiting 50 ms on the main thread or forcing a paint between movements
+leaves the same gap. Returning to the run loop for 50 ms lets the next
+window install and closes it. Reporting sooner cannot guarantee a reply
+in the same turn. With 54 rows at the opening (LLP 1270.005), all four
+sequences have full coverage and identical immediate and settled images.

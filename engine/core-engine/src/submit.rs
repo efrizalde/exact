@@ -626,6 +626,9 @@ where
         event: Event,
         captured: bool,
     ) -> Result<Event, Verdict> {
+        if matches!(event, Event::Field { .. }) {
+            return Err(Verdict::AppRefused);
+        }
         let is_shown = matches!(event, Event::Shown { .. });
         #[cfg(exact_native)]
         let is_shown = is_shown || matches!(event, Event::Native { .. });
@@ -759,6 +762,7 @@ where
                 }
                 Err(Verdict::Dropped)
             }
+            Event::Field { .. } if !captured => Err(Verdict::Dropped),
             _ => Ok(Event::Shown {
                 revision,
                 generation,

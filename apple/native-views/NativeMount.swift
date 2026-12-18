@@ -28,6 +28,24 @@ struct NativeViewRefusal: Error, CustomStringConvertible {
   let description: String
 }
 
+// A mount can queue a delivery which in turn queues another native input.
+// Keep the first turn outstanding until its successor has been scheduled.
+@MainActor
+func queueNativeViewTurn(
+  _ host: @autoclosure () -> AppModuleHost?, _ work: @escaping @MainActor @Sendable () -> Void
+) {
+  #if os(macOS)
+    let owner = host()
+    owner?.queuedViewTurns += 1
+    DispatchQueue.main.async {
+      defer { owner?.queuedViewTurns -= 1 }
+      work()
+    }
+  #else
+    DispatchQueue.main.async(execute: work)
+  #endif
+}
+
 @MainActor
 final class NativeMount {
   private(set) var instance: ExactNativeInstance?
@@ -91,7 +109,7 @@ final class NativeMount {
       let events = self.pendingEvents ?? []
       self.pendingEvents = nil
       if !events.isEmpty {
-        DispatchQueue.main.async { [weak self] in
+        queueNativeViewTurn(self.host) { [weak self] in
           for send in events {
             guard self?.nonce == generation else { return }
             send()

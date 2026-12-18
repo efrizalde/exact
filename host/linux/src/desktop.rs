@@ -691,28 +691,7 @@ fn wall_at(
 mod origin;
 
 #[cfg(feature = "origin")]
-pub fn run_origin() -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package(api::Provider::Origin)? else {
-        return Ok(());
-    };
-    let (app, plan) = bundle.decode(api::origin::decode)?;
-    entry.check(plan.plan())?;
-    if dev && !app.dev {
-        return Err("wrong Linux host or launch mode".into());
-    }
-    let catalogue = vector::decode(&app)?;
-    let name = app.name.clone();
-    window(
-        name,
-        Options {
-            entry,
-            dev,
-            drain_on_close: true,
-            ..Default::default()
-        },
-        move |font, channels| origin::run(app, plan, catalogue, font, channels),
-    )
-}
+pub use origin::run_product as run_origin;
 
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {
@@ -872,13 +851,7 @@ pub fn run<const MOTION: bool, H: Http + 'static>(
     let Some((bundle, dev, entry)) = package(provider)? else {
         return Ok(());
     };
-    let (app, plan) = bundle.decode(
-        api::decode_desktop::<MOTION, { cfg!(any(feature = "reads", feature = "local")) }>,
-    )?;
-    if provider != app.provider(&plan) || (dev && !app.dev) {
-        return Err("wrong Linux host or launch mode".into());
-    }
-    entry.check(&plan)?;
+    let (app, plan) = bundle.open::<MOTION>(provider, dev, &entry)?;
     #[cfg(feature = "commands")]
     if provider.base() == api::Provider::Commands {
         return windows::run::<MOTION, _>(app, plan, entry, dev, |_| Ok(()));
@@ -967,6 +940,17 @@ struct Options {
 }
 
 impl Options {
+    #[cfg(feature = "origin")]
+    fn collection(_commands: bool, _plan: &exact_plan::Plan, dev: bool) -> Self {
+        Self {
+            dev,
+            drain_on_close: true,
+            #[cfg(feature = "commands")]
+            commands: _commands.then(|| commands::Policy::read(_plan)),
+            ..Default::default()
+        }
+    }
+
     fn motion<const MOTION: bool>(&mut self, plan: &exact_plan::Plan) {
         if MOTION {
             self.gesture = Some(gesture::attach);

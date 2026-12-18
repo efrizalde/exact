@@ -179,6 +179,7 @@ pub(crate) struct Scope {
     pub(crate) numeric_style: Option<exact_kernel_style::StyleId>,
     pub(crate) flat: bool,
     pub(crate) direct_rows: bool,
+    pub(crate) shared_press: bool,
     pub(crate) root_text: bool,
     pub(crate) fixed_fields: bool,
     pub(crate) range_reads: Option<RangeReads>,

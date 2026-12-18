@@ -99,6 +99,8 @@ pub(crate) struct List {
     mounts: generations::Mounts,
     /// Pending native reorder drop for scroll-anchor preservation (`LLP 1215.004`).
     pending_reorder_drop: Option<(String, Option<String>)>,
+    /// An opening edge can cover consecutive clip movements before any velocity is known.
+    opening_reserve: Option<u8>,
     /// Discontinuous jumps use a smaller buffer until movement resumes (LLP 1250.001 D4).
     jump_buffer: Option<feedback::JumpBuffer>,
     /// Directional scroll lead multiplier (`[above_mult, below_mult]` in viewport units)
@@ -527,6 +529,7 @@ impl List {
             remeasure: false,
             mounts: Default::default(),
             pending_reorder_drop: None,
+            opening_reserve: None,
             jump_buffer: None,
             lead_mult: [1.0, 1.0],
             retain_at_bottom: false,

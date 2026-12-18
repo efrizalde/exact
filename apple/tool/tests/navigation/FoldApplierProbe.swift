@@ -214,6 +214,7 @@ extension FoldHost {
 }
 
 final class SessionView: UIView {
+  var resizing = false
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
@@ -283,6 +284,15 @@ final class SessionView: UIView {
   func frameView(_ view: UIView, _ frame: CGRect) { view.frame = frame }
   func locateScrollInset(_ id: UInt32, under target: UIView) {}
   @objc func press(_ sender: UIControl) {}
+}
+
+struct ScrollPositionWrites {
+  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}
+  func apply(to views: [UInt32: UIView]) {}
+}
+
+@MainActor func resizingWindowOwner(_ host: SessionView) -> Bool {
+  host.resizing && UIView.inheritedAnimationDuration > 0
 }
 
 @main
@@ -472,6 +482,28 @@ struct FoldApplierProbeMain {
       "settled reversed button title/image drifted from center")
 
     FoldHost.detach(from: hostView)
+    // A controller resize inherits UIKit's animation only for layout.
+    func layoutWidth(_ width: Float, revision: UInt64, resizing: Bool) {
+      let change = SceneRevision()
+      change.header = ExactSceneHeader(revision: revision, whole: 0, roots: 1)
+      change.nodes = [
+        ExactSceneNode(
+          node: 10, kind: SceneKind.button.rawValue, flags: SceneFlag.pressable, x: 20, y: 40,
+          width: width, height: 76)
+      ]
+      hostView.resizing = resizing
+      UIView.animate(withDuration: 0.35) {
+        _ = try! hostView.apply(change)
+        check(UIView.areAnimationsEnabled, "owner layout disabled the outer animation")
+      }
+    }
+    btn10.layer.removeAllAnimations()
+    layoutWidth(260, revision: 4, resizing: false)
+    check(btn10.bounds.width == 260, "the ordinary placement did not reach the button")
+    check(btn10.layer.animationKeys() == nil, "an ordinary placement inherited a rotation")
+    layoutWidth(320, revision: 5, resizing: true)
+    check(btn10.bounds.width == 320, "the rotating placement did not reach the button")
+    check(btn10.layer.animation(forKey: "bounds.size") != nil, "rotation snapped to final width")
     print("FOLD_APPLIER_PASSED")
     exit(0)
   }

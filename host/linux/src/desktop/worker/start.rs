@@ -89,7 +89,11 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
             }
         },
     );
-    let routed = plan.router.is_some();
+    let mut interactions = Interactions {
+        routed: plan.router.is_some(),
+        reorder,
+        first: None,
+    };
     #[cfg(feature = "clipboard")]
     let links = api::providers::links(&plan);
     #[cfg(not(feature = "clipboard"))]
@@ -112,6 +116,19 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     #[cfg(feature = "activities")]
     {
         host.activities = activities;
+    }
+    // GTK may have replaced its requested size while the session opened.
+    // Stop at the first other input and never wait for another allocation.
+    let mut size = host.size();
+    for action in channels.events.try_iter().take(8) {
+        let Action::Size(w, h) = action else {
+            interactions.first = Some(action);
+            break;
+        };
+        size = dimensions(w, h)?;
+    }
+    if size != host.size() {
+        host.set_viewport(size, 1.);
     }
     host.settle()?;
     #[cfg(feature = "commands")]
@@ -145,13 +162,15 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     let _ = host.project_positions();
     #[cfg(feature = "commands")]
     drop(turn);
-    drive::<MOTION>(
+    drive::<MOTION, _>(
         host,
-        Interactions { routed, reorder },
+        interactions,
         catalogue,
         images,
         symbol_size,
         origin,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }

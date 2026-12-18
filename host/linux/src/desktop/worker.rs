@@ -7,27 +7,9 @@ use exact_scene::{flag, state, Authored, Role, Text};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-// A drawing reload opens another session in the same process. Retire this
-// window's pipe watch with it so no reader waits on behalf of a closed window.
-pub(super) fn watch_parent(
-    fd: std::os::fd::RawFd,
-    quit: futures_channel::mpsc::UnboundedSender<Result<(), String>>,
-) -> glib::Source {
-    use glib::IOCondition;
-    glib::source::unix_fd_source_new(
-        fd,
-        IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
-        None,
-        glib::Priority::DEFAULT,
-        move |_, _| {
-            let _ = quit.unbounded_send(Ok(()));
-            glib::ControlFlow::Break
-        },
-    )
-}
-
 mod input;
-pub(super) use input::{Action, Receipt, Target};
+use input::Visits;
+pub(super) use input::{watch_parent, Action, Receipt, Target};
 
 pub(super) struct Port {
     pub extent: (i32, i32),
@@ -51,6 +33,8 @@ pub(super) struct Control {
     pub palette: paint::Palette,
     #[cfg(feature = "providers")]
     child: Option<String>,
+    #[cfg(feature = "commands")]
+    pub picker: Option<std::sync::Arc<exact_core_engine::forms::Picker>>,
     #[cfg(feature = "commands")]
     pub form: Option<Box<exact_core_engine::forms::FormState>>,
     #[cfg(feature = "commands")]
@@ -184,28 +168,6 @@ struct Pictures<'a> {
     drawings: HashMap<u32, vector::Graphic>,
     photos: HashMap<u32, raster::Photo>,
     images: &'a [exact_core_engine::ImageNodeRow],
-}
-
-#[derive(Clone, Copy, Default)]
-struct Visits {
-    serial: u64,
-    page: u64,
-    active: u64,
-}
-
-impl Visits {
-    fn change(&mut self, new_page: bool, modal: bool) {
-        if new_page {
-            self.serial += 1;
-            self.page = self.serial;
-        }
-        self.active = if modal {
-            self.serial += 1;
-            self.serial
-        } else {
-            self.page
-        };
-    }
 }
 
 #[cfg(test)]
@@ -447,7 +409,19 @@ fn project<const MOTION: bool>(
             }
             paint::label(scene, node)
         };
+        #[cfg(feature = "commands")]
+        let mut picker = None;
         let title = match kind {
+            #[cfg(feature="commands")]
+            Kind::Date | Kind::Time | Kind::File => {
+                let Some(field) = host.engine.picker(node) else {
+                    unsupported = Some(kind);
+                    return false;
+                };
+                let title = field.value.clone();
+                picker = Some(std::sync::Arc::new(field));
+                title
+            }
             #[cfg(feature = "providers")]
             Kind::NativeView => String::new(),
             Kind::Text => {
@@ -650,6 +624,8 @@ fn project<const MOTION: bool>(
             },
             menu,
             #[cfg(feature = "commands")]
+            picker,
+            #[cfg(feature = "commands")]
             form: matches!(kind, Kind::Checkbox | Kind::Switch | Kind::Range)
                 .then(|| host.engine.form_state(node))
                 .flatten()
@@ -775,6 +751,7 @@ pub(super) struct Channels {
 pub(super) struct Interactions {
     pub(super) routed: bool,
     pub(super) reorder: bool,
+    pub(super) first: Option<Action>,
 }
 
 mod start;
@@ -785,31 +762,9 @@ pub(super) use start::work_session;
 #[cfg(feature = "signed-live")]
 use updates::live::{Control as DeliveryControl, Event as Update, Step};
 
-pub(super) fn drive<const MOTION: bool>(
-    host: impl Backend,
-    interactions: Interactions,
-    catalogue: vector::Catalogue,
-    images: api::Images,
-    symbol_size: f32,
-    origin: Instant,
-    channels: Channels,
-) -> Result<(), String> {
-    controlled::<MOTION, _>(
-        host,
-        interactions,
-        catalogue,
-        images,
-        symbol_size,
-        origin,
-        channels,
-        #[cfg(feature = "signed-live")]
-        None,
-    )
-}
-
-pub(super) fn controlled<const MOTION: bool, B: Backend>(
+pub(super) fn drive<const MOTION: bool, B: Backend>(
     mut host: B,
-    Interactions { routed, reorder }: Interactions,
+    mut interactions: Interactions,
     catalogue: vector::Catalogue,
     images: api::Images,
     symbol_size: f32,
@@ -848,6 +803,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
         };
         #[cfg(feature = "transfers")]
         let mut transfers = drag::Session::default();
+        #[cfg(feature = "commands")]
+        let mut pickers = input::Pickers::default();
+        #[cfg(feature = "commands")]
+        cache.revoke();
         let mut pending = None;
         let mut displayed = paint::Palette::default();
         let mut last_positions = None;
@@ -893,6 +852,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     resume_input = false;
                     live = LiveRegions::default();
                     cache.revoke();
+                    pickers = input::Pickers::default();
                     host.revoke()?;
                 }
                 host.report(port);
@@ -1060,7 +1020,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 let outcomes = cache.outcomes(scene, rows, &drawings);
                 let mut parts = HashMap::new();
-                if MOTION && reorder {
+                if MOTION && interactions.reorder {
                     use exact_core_engine::ReorderPart::*;
                     for part in surface.engine.terminal_reorders() {
                         let (List { node, .. } | Row { node, .. } | Handle { node, .. }) = part;
@@ -1073,7 +1033,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     &surface,
                     ground,
                     visits,
-                    routed,
+                    interactions.routed,
                     &parts,
                     Pictures {
                         palette,
@@ -1093,6 +1053,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     #[cfg(feature = "world-trial")]
                     &mut receipt,
                 )?;
+                #[cfg(feature = "commands")]
+                let controls = pickers.stage(controls, active);
                 #[cfg(feature = "transfers")]
                 transfers.remember_lifts(&controls);
                 if MOTION {
@@ -1155,7 +1117,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             if ready.is_none() {
                 flushing = false;
             }
-            let action = if let Some(action) = ready {
+            let action = if let Some(action) = ready.or_else(|| interactions.first.take()) {
                 action
             } else if draining {
                 break;
@@ -1343,6 +1305,16 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 Kind::of(n.kind)
             };
+            #[cfg(feature = "commands")]
+            if let Action::Files(job) = action {
+                if shown(job.target) == Some(Kind::File)
+                    && pickers.current(job.target, &job.field)
+                    && surface.engine.picker(job.target.node).as_ref() == Some(&job.field)
+                {
+                    changed |= cache.import(*job, port.as_ref(), host)?;
+                }
+                continue;
+            }
             match &action {
                 #[cfg(feature = "world-trial")]
                 Action::Canvas(event) if event.current(receipt.canvas) => {}
@@ -1432,6 +1404,15 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     changed |= !matches!(edit, Adjust { commit: false, .. });
                 }
                 #[cfg(feature = "commands")]
+                Action::Pick(t, picker, text) => {
+                    changed = true;
+                    if shown(*t) != Some(picker.kind)
+                        || !pickers.take(*t, picker, text, surface.engine)
+                    {
+                        continue;
+                    }
+                }
+                #[cfg(feature = "commands")]
                 Action::Choose(t, frame, _) => {
                     changed = true;
                     if *frame != receipt.id || shown(*t) != Some(Kind::Select) {
@@ -1444,8 +1425,17 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     changed = true;
                     continue;
                 }
-                Action::Editor(t, _, true) | Action::Submit(t)
+                Action::Editor(t, _, true) | Action::Submit(t, _)
                     if shown(*t) == Some(Kind::Field) => {}
+                #[cfg(feature = "origin")]
+                Action::Editor(t, n, false) if shown(*t) == Some(Kind::Field) => {
+                    if let Some(value) = host.take_change(*t, *n) {
+                        // A change can retire the field. Check the blur against its result.
+                        host.input(Action::Change(*t, value))?;
+                        queued.push_front(action);
+                        continue;
+                    }
+                }
                 Action::Editor(t, _, false) if live(*t) => {}
                 Action::Edit(t, n, _) if t.visit == active || t.visit == visits.page => {
                     // A field may have become disabled or covered since GTK sent the edit.

@@ -3,23 +3,21 @@ import QuartzCore
 
 @MainActor func updateAppScrollExtent(
   _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
-  paneSize: CGSize? = nil, place: () -> Void = {}
+  paneSize: CGSize? = nil, extentDirty: Bool? = nil, place: () -> Void = {}
 ) {
   guard let scroll = view as? SceneScrollView else {
     place()
     return
   }
-  // A repaint can place a scroll ancestor without changing any input to its extent walk.
-  let size: CGSize
-  if let revision, scroll.measuredPort != .zero, revision.header.whole == 0,
-    revision.nodes.isEmpty, revision.removals.isEmpty, revision.scroll_extents.isEmpty,
-    !appDialogRowsChanged(revision)
-  {
-    size = scroll.flippedDoc.frame.size
-  } else {
-    size = extent()
-  }
-  scroll.updateExtent(size, paneSize: paneSize, place: place)
+  let reuse =
+    scroll.measuredPort != .zero
+    && (extentDirty.map { !$0 }
+      ?? revision.map {
+        $0.header.whole == 0 && $0.nodes.isEmpty && $0.removals.isEmpty
+          && $0.scroll_extents.isEmpty && !appDialogRowsChanged($0)
+      } ?? false)
+  scroll.updateExtent(
+    reuse ? scroll.flippedDoc.frame.size : extent(), paneSize: paneSize, place: place)
 }
 
 struct MacWheelState {
@@ -193,7 +191,9 @@ final class SceneScrollView: NSScrollView {
   var snapAxis: UInt32 = 0
   var isLiveScrolling = false {
     didSet {
-      if !isLiveScrolling {
+      if isLiveScrolling {
+        inspectorReader = MacInspectorReader()
+      } else {
         discardDeferredPlacement()
         flippedDoc.finishOrder()
       }
@@ -405,15 +405,23 @@ final class SceneScrollView: NSScrollView {
 
   // Keep the document's toolbar credit independent of authored indicator margins.
   private var scrollPolicy: MacScrollPolicy?
+  private var policyPending = false
   private var policyCredit: NSEdgeInsets?
   var documentCredit: NSEdgeInsets { policyCredit ?? scrollerInsets }
 
-  func setScrollPolicy(_ next: MacScrollPolicy?) {
-    guard next != scrollPolicy else { return }
+  func setScrollPolicy(_ next: MacScrollPolicy?, placing: Bool = false) {
+    guard next != scrollPolicy || (!placing && policyPending) else { return }
+    // The primary port receives its padding after placement. Applying a
+    // smaller inset now can clamp the reader against the old document.
+    policyPending =
+      placing && primary
+      && !NSEdgeInsetsEqual(
+        scrollPolicy?.content ?? NSEdgeInsets(), next?.content ?? NSEdgeInsets())
+    scrollPolicy = next
+    if policyPending { return }
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
-    scrollPolicy = next
     applyNavigationInsets(previous: documentPadding, replacingPolicy: true)
     refreshReportedRange()
   }
@@ -434,6 +442,7 @@ final class SceneScrollView: NSScrollView {
     return (listInsets(top), reading)
   }
 
+  var inspectorReader = MacInspectorReader()
   private var primary = false
   private var creditLimit = NSEdgeInsets()
   private var readsInset = false
@@ -460,9 +469,11 @@ final class SceneScrollView: NSScrollView {
   // Keep the original clip coordinates independent of intermediate insets.
   private struct ClipPosition {
     var origin: CGPoint
-    let offsetY, visibleTop: CGFloat
-    let left, top: Bool
-    var right, bottom: Bool
+    var offsetY: CGFloat
+    let visibleTop: CGFloat
+    let left: Bool
+    var top, right, bottom: Bool
+    var widthChanged = false
     var extentChange = CGSize.zero
 
     @MainActor init(_ scroll: SceneScrollView, following: Bool? = nil) {
@@ -491,8 +502,17 @@ final class SceneScrollView: NSScrollView {
     defer { adjustingGeometry = adjusting }
     defer {
       beforeResize = nil
+      if primary { recoverInspectorReader() }
       navigationGeneration = primary ? listAnchor?.generation : nil
       navigationRows = listRowCount
+    }
+    // A document can grow before the matching safe-area padding arrives.
+    // Only a change in row content invalidates a clamped inspector reader.
+    if let saved = beforeResize, !saved.widthChanged {
+      let growth = padding.top - documentPadding.top + padding.bottom - documentPadding.bottom
+      if saved.extentChange.width != 0 || saved.extentChange.height != growth {
+        inspectorReader = MacInspectorReader()
+      }
     }
     // A wider pane can reach under an inspector with unchanged document padding.
     // Reconcile its native safe area before discarding the pre-resize origin.
@@ -501,7 +521,8 @@ final class SceneScrollView: NSScrollView {
       y: self.creditLimit.top != creditLimit.top || self.creditLimit.bottom != creditLimit.bottom
     )
     guard
-      self.primary != primary || self.readsInset != readsInset || creditChanged.x || creditChanged.y
+      policyPending || self.primary != primary || self.readsInset != readsInset || creditChanged.x
+        || creditChanged.y
         || (beforeResize != nil && !automaticallyAdjustsContentInsets)
         || !NSEdgeInsetsEqual(documentPadding, padding)
     else { return }
@@ -511,7 +532,10 @@ final class SceneScrollView: NSScrollView {
     self.readsInset = readsInset
     self.creditLimit = creditLimit
     documentPadding = padding
-    applyNavigationInsets(previous: previous, creditChanged: creditChanged)
+    let replacing = policyPending
+    policyPending = false
+    applyNavigationInsets(
+      previous: previous, replacingPolicy: replacing, creditChanged: creditChanged)
     refreshReportedRange()
   }
 
@@ -540,7 +564,7 @@ final class SceneScrollView: NSScrollView {
     defer { adjustingGeometry = adjusting }
     // AppKit tiles the tracks during layout. When it supplies the content
     // inset, cancel the incoming band before it positions a fixed track.
-    if primary, automaticallyAdjustsContentInsets, let authored = scrollPolicy,
+    if !policyPending, primary, automaticallyAdjustsContentInsets, let authored = scrollPolicy,
       !authored.automaticIndicators
     {
       let tracks = authored.offsets(safe: safeAreaInsets, inset: safeAreaInsets)
@@ -551,10 +575,18 @@ final class SceneScrollView: NSScrollView {
     if primary && !automaticallyAdjustsContentInsets {
       applyNavigationInsets(previous: documentPadding)
     } else {
+      // AppKit can adjust its own insets without publishing a new document.
+      if primary && beforeResize == nil && !adjusting { recoverInspectorReader() }
       sectionHeaders.position(self)
     }
     if let host { host.scrollGeometry.schedule(host, node: nodeId) }
     refreshReportedRange()
+  }
+
+  private func recoverInspectorReader() {
+    if let y = inspectorReader.recover(self) {
+      moveReadingRow(x: contentView.scrollPosition.x, y: y)
+    }
   }
 
   // A resize can change the range without moving the clip. Preserve
@@ -580,6 +612,7 @@ final class SceneScrollView: NSScrollView {
     previous: NSEdgeInsets?, replacingPolicy: Bool = false,
     creditChanged: (x: Bool, y: Bool) = (false, false)
   ) {
+    guard !policyPending else { return }
     defer { sectionHeaders.position(self) }
     // An inset can grow from zero before the next measurement arrives.
     // Keep the same writer while the padding still reads that edge.
@@ -659,14 +692,15 @@ final class SceneScrollView: NSScrollView {
       if end { return high }
       return min(max(low, value), high)
     }
-    // Keep the distance from rest in the gap and the row's screen position below it.
+    // Preserve distance from rest on a policy change. Where the same
+    // space moves into padding, shift the document origin only once.
     let y =
-      replacingPolicy || (listAnchor != nil && saved.visibleTop <= previous.top)
+      (replacingPolicy && top == 0) || (listAnchor != nil && saved.visibleTop <= previous.top)
       ? range.minY + saved.offsetY : saved.origin.y + top
     let point = CGPoint(
       x: resolve(
         saved.origin.x
-          + (replacingPolicy
+          + (replacingPolicy && left == 0
             ? clip.left - contentView.contentInsets.left
             : left),
         saved.left, saved.right, range.minX, range.maxX),
@@ -913,12 +947,16 @@ final class SceneScrollView: NSScrollView {
 
   private func shiftReadingRow(_ position: CGPoint, by shift: Double) {
     guard position.y > 0 else { return }
+    moveReadingRow(x: position.x, y: position.y + shift)
+  }
+
+  private func moveReadingRow(x: CGFloat, y: CGFloat) {
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
-    let y = max(0, min(contentView.scrollRange.height, position.y + shift))
+    let y = max(0, min(contentView.scrollRange.height, y))
     guard y != contentView.scrollPosition.y else { return }
-    contentView.scrollToPosition(CGPoint(x: position.x, y: y))
+    contentView.scrollToPosition(CGPoint(x: x, y: y))
     reflectScrolledClipView(contentView)
   }
 
@@ -931,6 +969,8 @@ final class SceneScrollView: NSScrollView {
     let target = CGSize(
       width: size.width.isFinite ? max(0, size.width) : 0,
       height: size.height.isFinite ? max(0, size.height) : 0)
+    let reflow = paneSize.map { $0.width != bounds.width } ?? false
+    let restore = reflow ? inspectorReader.beforeResize(self) : nil
     let prev = flippedDoc.frame.size
     // A replacement can have the same estimated height with a different row count.
     var shift = 0.0
@@ -1042,6 +1082,18 @@ final class SceneScrollView: NSScrollView {
       }
       place()
     }
+    if let restore {
+      moveReadingRow(x: contentView.scrollPosition.x, y: restore)
+      // Settle the new clearance from the restored row. Keep horizontal edge intent.
+      beforeResize?.origin.y = contentView.bounds.minY
+      beforeResize?.offsetY = contentView.scrollPosition.y
+      beforeResize?.top = false
+      beforeResize?.bottom = false
+    }
+    if reflow {
+      beforeResize?.widthChanged = true
+      inspectorReader.afterResize(contentView)
+    }
     if prev != target || (previous == nil) != (listAnchor == nil) {
       refreshReportedRange()
     }
@@ -1118,6 +1170,7 @@ final class SceneScrollView: NSScrollView {
     lastReportedOffset = 0
     measuredPort = .zero
     listRowCount = 0
+    inspectorReader = MacInspectorReader()
     listAnchor = nil
     nodeId = newId
     incarnation &+= 1

@@ -68,7 +68,7 @@ impl LayoutJob {
             let _ = writeln!(
                 out,
                 "observed {key:?} parent {:?} at {:?} run {} serial {} ineligible {} patched below {} standing {} lost {} accepted {:?}",
-                o.parent,
+                o.parent(),
                 o.parent_epoch,
                 o.parent_run,
                 o.run_serial,
@@ -76,13 +76,13 @@ impl LayoutJob {
                 o.has_patched_descendant,
                 o.standing,
                 o.lost,
-                o.accepted,
+                o.accepted(),
             );
-            if let Some(id) = o.accepted {
+            if let Some(id) = o.accepted() {
                 fragment(&mut out, id);
             }
-            for (solver, answer) in &o.questions {
-                let _ = writeln!(out, "  asked {solver:?} {answer:?}");
+            for entry in o.questions.iter() {
+                let _ = writeln!(out, "  asked {:?} {entry:?}", entry.solver());
             }
         }
         let mut roots: Vec<_> = accepted_roots.nodes().collect();
@@ -126,12 +126,11 @@ impl LayoutJob {
             .iter()
             .flat_map(|(_, cache)| cache.held().collect::<Vec<_>>());
         let asked = observed.iter().flat_map(|(_, o)| {
-            let questions = o.questions.iter().filter_map(|(_, answer)| match answer {
-                ObservedAnswer::Layout { fragment, .. }
-                | ObservedAnswer::Measure { fragment, .. } => Some(*fragment),
-                ObservedAnswer::Intrinsic(_) => None,
+            let questions = o.questions.iter().filter_map(|entry| match entry {
+                ObservedEntry::Box(_, _, _, fragment) => Some(*fragment),
+                ObservedEntry::Intrinsic(..) => None,
             });
-            questions.chain(o.accepted).collect::<Vec<_>>()
+            questions.chain(o.accepted()).collect::<Vec<_>>()
         });
         let tables = roots.iter().map(|(_, (_, _, id))| *id);
         let tables = tables.chain(patched.iter().map(|(_, (id, _))| *id));
@@ -160,7 +159,7 @@ impl LayoutJob {
     }
 }
 
-use super::ObservedAnswer;
+use super::ObservedEntry;
 
 /// The turn's state, which between turns holds nothing but its scratch room.
 fn txn_text(txn: &TxnState, out: &mut String) {
@@ -189,6 +188,7 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         scratch_heap,
         scratch_queued,
         scratch_solved,
+        pending_obs: _,
     } = txn;
     let _ = writeln!(
         out,

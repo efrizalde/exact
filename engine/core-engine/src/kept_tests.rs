@@ -705,3 +705,64 @@ fn an_open_a_solver_refuses_names_the_refusal() {
     let turn = host.engine.next_turn_index() - 1;
     assert_eq!(host.engine.refusal(turn), Some("layout.grid-track-limit"));
 }
+
+#[test]
+fn seeded_rebuilt_rows_move_the_label_and_clear_only_the_scratch_node() {
+    use exact_scene::{Label, PaintOrder, Sides};
+    let label = String::from("renamed");
+    let buffer = label.as_ptr();
+    let mut now = Sides::default();
+    now.labels.insert(7, (Label::default(), label));
+    now.labels
+        .insert(9, (Label::default(), String::from("other")));
+    now.stacking
+        .insert(7, (PaintOrder::new(7, 4, 0, 0), String::new()));
+    let mut rows = Sides::default();
+    let mut removed = Vec::new();
+    let compared = crate::carried::diff_node_sides(
+        7,
+        true,
+        &Sides::default(),
+        &mut now,
+        true,
+        &mut rows,
+        &mut removed,
+    );
+    assert_eq!(compared, 1);
+    assert_eq!(rows.labels[&7].1, "renamed");
+    assert_eq!(rows.labels[&7].1.as_ptr(), buffer);
+    assert!(!now.labels.contains_key(&7));
+    assert_eq!(now.labels[&9].1, "other");
+    assert!(now.stacking.is_empty());
+    assert!(rows.stacking.is_empty() && removed.is_empty());
+}
+
+#[test]
+fn a_label_update_keeps_the_verified_rank() {
+    use exact_scene::{Label, PaintOrder, Sides, Table};
+    let mut held = Sides::default();
+    held.stacking
+        .insert(7, (PaintOrder::new(7, 4, 0, 0), String::new()));
+    let mut fresh = Sides::default();
+    fresh.labels.insert(7, (Label::default(), String::new()));
+    for keep in [true, false] {
+        let mut rows = Sides::default();
+        let mut removed = Vec::new();
+        let count = crate::carried::diff_node_sides(
+            7,
+            keep,
+            &held,
+            &mut fresh,
+            false,
+            &mut rows,
+            &mut removed,
+        );
+        assert_eq!(rows.labels, fresh.labels);
+        assert!(rows.stacking.is_empty());
+        assert_eq!(removed.len(), usize::from(!keep));
+        if !keep {
+            assert_eq!(removed[0].table, Table::PaintOrder as u32);
+        }
+        assert_eq!(count, 1 + u64::from(!keep));
+    }
+}

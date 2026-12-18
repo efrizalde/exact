@@ -1,0 +1,38 @@
+component App:
+  state stage = 0
+  action show(n: number):
+    stage = n
+  view:
+    column width="100%" height="100%":
+      row:
+        for i in range(6) key=i:
+          button press=show(i) testId=`show-${i}`:
+            text `Show ${i}`
+      if stage == 1:
+        box width=96 height=24 role="listbox"
+        text "Plain" text-wrap="balance" width=96 height=24
+      if stage == 2:
+        column inert=true:
+          box width=130 height=30 background-color="#8844cc" border-width=3 border-color="#ff0000" border-style="solid" border-radius=6 overflow="hidden" opacity=0.4 role="listitem" aria-label="Old" title="Previous" testId="old"
+          text "Selected" color="#ff0000" text-wrap="balance" width=130 height=30 title="Previous" testId="selected"
+      if stage == 3:
+        column position="absolute" width=480 height=540:
+          for i in range(32) key=i:
+            row height=16:
+              box width=12 height=12 background-color="#666666"
+              for j in range(3) key=j:
+                box width=12 height=12 background-color="#777777"
+                text `Item ${i}-${j}` width=94 height=16 text-wrap="balance"
+              if i < 26:
+                text "More" width=60 height=16 text-wrap="balance"
+      if stage == 4:
+        for i in range(1000) key=i:
+          box width=3 height=1 background-color="#789abc"
+      if stage == 5:
+        list virtualized=true listStyle="none" height=240 width=450 estimated-item-height=12 testId="rows":
+          for i in range(1000) key=i:
+            row height=12:
+              if i % 80 < 40:
+                box height=12 width=100 background-color="#337799"
+              else:
+                text `Row ${i}` text-wrap="balance" height=12 width=100 font-size=10

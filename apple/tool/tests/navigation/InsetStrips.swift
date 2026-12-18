@@ -144,10 +144,12 @@ extension FoldHostProbeMain {
     check(
       strip.horizontalMoves == [90 - left],
       "the reported right edge disturbed the leading origin: \(strip.horizontalMoves)")
-    paidStrip(parent, left: left, right: band)
+    paidStrip(parent, controller: controller, left: left, right: band)
   }
 
-  static func paidStrip(_ parent: UIScrollView, left: CGFloat, right: CGFloat) {
+  static func paidStrip(
+    _ parent: UIScrollView, controller: UIViewController, left: CGFloat, right: CGFloat
+  ) {
     let host = SessionView(frame: parent.bounds)
     host.snapshot?.header.revision = 9
     let width = parent.bounds.width - left - right
@@ -292,6 +294,42 @@ extension FoldHostProbeMain {
       host.sideCredit = credit
       apply()
     }
+    // A sidebar can change width without ever releasing the safe edge.
+    func resizeSidebar(_ travel: CGFloat, expected: CGFloat, move: CGFloat? = nil) {
+      controller.additionalSafeAreaInsets.left = 44 + travel - 40
+      parent.window?.layoutIfNeeded()
+      let side = parent.safeAreaInsets.left
+      group.frame.origin.x = side
+      group.frame.size.width = parent.bounds.width - side - right
+      host.sideCredit?.left = Float(side)
+      strip.frame = stripBacking(strip, group.bounds)
+      if let move { strip.contentOffset.x = move - strip.adjustedContentInset.left }
+      apply()
+      let actual = strip.contentOffset.x + strip.adjustedContentInset.left
+      check(
+        strip.adjustedContentInset.left == (travel == 0 ? 0 : side)
+          && mainAxis(strip).maximum == Double(travel),
+        "expected a moving side inset and \(travel) points of travel")
+      check(
+        actual == expected,
+        "sidebar resize expected \(expected) at \(travel) points of travel, got \(actual)")
+    }
+    for start in [CGFloat(0), 21, 40] {
+      strip.contentOffset.x = start - left
+      for travel in [CGFloat(10), 16, 40, 56, 40, 0, 10, 40] {
+        resizeSidebar(travel, expected: start == 40 ? travel : min(start, travel))
+      }
+    }
+    for moved in [CGFloat(4), 0] {
+      strip.contentOffset.x = 21 - left
+      resizeSidebar(10, expected: 10)
+      strip.contentOffset.x = moved - strip.adjustedContentInset.left
+      resizeSidebar(16, expected: moved)
+      resizeSidebar(40, expected: moved)
+    }
+    strip.contentOffset.x = 21 - left
+    resizeSidebar(0, expected: 0)
+    resizeSidebar(40, expected: 4, move: 4)
     strip.contentOffset.x = 21 - left
     group.clipsToBounds = true
     apply()
@@ -506,9 +544,151 @@ extension FoldHostProbeMain {
     check(list.contentOffset.y == 680, "the returning bar followed an append")
   }
 
+  private static func returningList() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 374, height: 565))
+    host.snapshot?.header.revision = 9
+    let pane = SceneContent(frame: host.bounds)
+    pane.tag = 73
+    host.addSubview(pane)
+    let list = ResizingStrip(frame: pane.bounds)
+    pane.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: pane)
+    host.applyReportedInsets()
+    func resize(_ width: CGFloat, _ height: CGFloat, _ content: CGFloat, visit: UInt64 = 42) {
+      host.entryByNode[73] = ProbeEntry(
+        column: width == 374 ? 0 : 3, modal_group: width == 374 ? 4 : 0, visit: visit)
+      let prior = ViewportScrollInsets.Position(list)
+      list.contentSize = CGSize(
+        width: max(width, prior.size.width), height: max(content, prior.size.height))
+      list.frame.size = CGSize(width: width, height: height)
+      list.contentSize = CGSize(width: width, height: content)
+      host.applyReportedInsets([11: prior])
+    }
+    for start: CGFloat in [0, 26, 69, 108] {
+      resize(374, 565, 673)
+      list.contentOffset.y = start
+      resize(280, 564, 597)
+      check(list.contentOffset.y == min(33, start), "list exceeded the shorter document")
+      resize(374, 565, 673)
+      check(
+        list.contentOffset.y == start, "the returning list lost \(start) at \(list.contentOffset.y)"
+      )
+    }
+    list.contentOffset.y = 69
+    resize(280, 564, 550)
+    check(list.contentOffset.y == 0, "a short inspector scrolled beyond its contents")
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "a fitting inspector lost the reader")
+    resize(300, 564, 550)
+    resize(280, 564, 597)
+    check(list.contentOffset.y == 33, "the narrower inspector lost its recovered travel")
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "an intermediate width replaced the reader")
+    for final: CGFloat in [0, 34] {
+      list.contentOffset.y = 69
+      resize(280, 564, 597)
+      for depth: CGFloat in [34, 15, 48, 0, final] {
+        let paid = min(depth, 20)
+        host.terms.overlap.bottom = Float(depth)
+        host.padding.bottom = Float(paid)
+        resize(280, 564, 597 + paid)
+        check(list.adjustedContentInset.bottom == depth - paid, "charged inspector padding twice")
+        check(list.verticalScrollIndicatorInsets.bottom == depth, "covered the inspector indicator")
+        check(list.contentOffset.y == 33 + depth, "lost the last row during inspector padding")
+      }
+      host.terms.overlap.bottom = 0
+      host.padding.bottom = 0
+      resize(374, 565, 673)
+      check(
+        list.contentOffset.y == 69, "inspector padding lost the reader at \(list.contentOffset.y)")
+    }
+    resize(280, 564, 550)
+    host.terms.overlap.bottom = 34
+    host.padding.bottom = 20
+    resize(280, 564, 570)
+    check(list.contentOffset.y == 20, "an inset did not recover travel from a fitting list")
+    host.terms.overlap.bottom = 0
+    host.padding.bottom = 0
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "lost the reader when padding made the inspector scroll")
+    list.contentOffset.y = 69
+    resize(280, 564, 597)
+    resize(374, 565, 673, visit: 43)
+    check(list.contentOffset.y == 33, "a new visit inherited the old reader")
+    for motion in ResizingStrip.Motion.allCases where motion != .idle {
+      list.contentOffset.y = 108
+      resize(280, 564, 597)
+      list.motion = motion
+      if motion == .moved { list.contentOffset.y = 14 }
+      if motion == .returnedToStart { list.contentOffset.y = 0 }
+      let expected = list.contentOffset.y
+      resize(374, 565, 673)
+      list.motion = .idle
+      check(list.contentOffset.y == expected, "the returning list overrode \(motion)")
+    }
+    list.contentOffset.y = 108
+    resize(280, 564, 597)
+    resize(280, 564, 677)
+    resize(374, 565, 753)
+    check(list.contentOffset.y == 33, "the returning list followed an append")
+    list.contentOffset.y = 108
+    resize(280, 564, 597)
+    resize(280, 564, 637)
+    list.contentOffset.y = 73
+    resize(374, 565, 713)
+    check(list.contentOffset.y == 73, "an append kept the old inspector clamp")
+  }
+
+  static func rotatingOwner() {
+    let rect = CGRect(x: 0, y: 0, width: 844, height: 390)
+    let host = SessionView(frame: rect)
+    let window = UIWindow(frame: rect)
+    window.addSubview(host)
+    host.viewport = CGSize(width: 390, height: 844)
+    let turn = CGAffineTransform(rotationAngle: .pi / 2)
+    check(
+      rotatesViewport(from: host.viewport, to: rect.size, transform: turn),
+      "a quarter turn lost its window")
+    check(
+      !rotatesViewport(from: host.viewport, to: rect.size, transform: .identity),
+      "a plain resize became a rotation")
+    let open = CGSize(width: 951, height: 669)
+    let closed = CGSize(width: 466, height: 678)
+    check(
+      !rotatesViewport(from: open, to: closed, transform: turn)
+        && !rotatesViewport(from: closed, to: open, transform: turn.inverted()),
+      "a display change became a rotation")
+    let controller = UIViewController()
+    let page = SceneContent(frame: rect)
+    page.tag = 7
+    controller.view = page
+    let nav = UINavigationController(rootViewController: controller)
+    host.navigation[1] = nav
+    host.controllers[42] = controller
+    nav.view.frame = rect
+    host.addSubview(nav.view)
+    nav.view.layoutIfNeeded()
+    page.host = host
+    host.scheduleOwnerReport(page)
+    let prior = probe_owner_calls()
+    flushWindowOwner(host)
+    check(probe_owner_calls() == prior, "ordinary layout forced an owner report")
+    UIView.animate(withDuration: 0.3) {
+      flushWindowOwner(host)
+      check(probe_owner_calls() == prior, "nonrotating resize forced an owner report")
+      host.rotatingFrom = host.viewport
+      flushWindowOwner(host)
+      check(probe_owner_calls() == prior + 1, "rotation waited for the next turn")
+      check(
+        probe_owner().width == 844 && probe_owner().height == 390, "rotation reported an old size")
+    }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    check(probe_owner_calls() == prior + 1, "rotation submitted a second owner report")
+  }
+
   static func movingScrollGroup() {
-    appendedRows()
-    appendedCards()
+    returningList()
     changedLeadingInsets()
     returningBar()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -724,7 +904,108 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  private static func exchangedInsets(_ parent: UIView) {
+    let host = SessionView(frame: parent.bounds)
+    host.snapshot?.header.revision = 9
+    let list = MovingList(frame: parent.bounds)
+    list.alwaysBounceHorizontal = true
+    list.alwaysBounceVertical = true
+    parent.addSubview(list)
+    defer { list.removeFromSuperview() }
+    parent.layoutIfNeeded()
+    host.views[11] = list
+    host.locateScrollInset(11, under: parent)
+    let band = list.safeAreaInsets
+    check(band.right >= 84, "missing controller band during inset exchange")
+    host.terms.overlap = ExactSafeAreaInsets(
+      top: Float(band.top), right: Float(band.right), bottom: Float(band.bottom),
+      left: Float(band.left))
+    let width = list.bounds.width - band.left - band.right
+    let height = list.bounds.height - band.top - band.bottom
+    func reader() -> CGPoint {
+      let inset = list.adjustedContentInset
+      return CGPoint(x: list.contentOffset.x + inset.left, y: list.contentOffset.y + inset.top)
+    }
+    for leading: CGFloat in [0, 42, 84] {
+      let trailing = 84 - leading
+      let margin = UIEdgeInsets(top: leading, left: leading, bottom: trailing, right: trailing)
+      func place(_ paid: CGFloat?, append: CGFloat = 0) {
+        let prior = ViewportScrollInsets.Position(list)
+        if let paid {
+          host.policy = nil
+          host.used = ExactSafeAreaInsets(
+            top: Float(paid), right: Float(84 - paid), bottom: Float(84 - paid), left: Float(paid))
+        } else {
+          host.policy = .init(content: margin)
+          host.used = ExactSafeAreaInsets()
+        }
+        let extra = paid == nil ? -44 : 40 + append
+        list.contentSize = CGSize(width: width + extra, height: height + extra)
+        host.applyReportedInsets([11: prior])
+        list.layoutIfNeeded()
+      }
+      for start: CGFloat in [21, 40, 0] {
+        place(nil)
+        let inset = list.adjustedContentInset
+        list.contentOffset = CGPoint(x: start - inset.left, y: start - inset.top)
+        let expected = CGPoint(x: start, y: start)
+        for paid in [leading, nil, leading, nil] {
+          place(paid)
+          check(
+            reader() == expected,
+            "inset exchange moved \(expected) to \(reader()), leading \(leading)")
+          let changes = list.originChanges
+          host.applyReportedInsets()
+          check(changes == list.originChanges, "repeated inset exchange moved the reader")
+        }
+        if start == 21 && leading == 0 {
+          place(12)
+          check(reader() == CGPoint(x: 33, y: 33), "leading padding was lost")
+          place(nil)
+          check(reader() == expected, "returning to trailing insets moved the reader")
+        }
+        place(leading, append: 73)
+        check(reader() == expected, "inset exchange followed appended content: \(reader())")
+      }
+    }
+    // One axis loses a margin. On the other, padding replaces both
+    // a margin and ten points of controller clearance.
+    host.terms.overlap.top += 10
+    host.terms.overlap.left += 10
+    for across in [true, false] {
+      host.policy = .init(
+        mode: .never, content: UIEdgeInsets(top: 12, left: 12, bottom: 0, right: 0))
+      host.used = nil
+      host.padding = ExactSafeAreaInsets()
+      list.contentSize = CGSize(width: width + 100, height: height + 100)
+      host.applyReportedInsets()
+      let inset = list.adjustedContentInset
+      list.contentOffset = CGPoint(x: 21 - inset.left, y: 21 - inset.top)
+      let prior = ViewportScrollInsets.Position(list)
+      // UIKit moves the leading edge after the extent was sampled.
+      list.contentInset.top += 7
+      list.contentInset.left += 7
+      host.policy = nil
+      host.used = ExactSafeAreaInsets(
+        top: across ? 0 : 22, right: 0, bottom: 0, left: across ? 22 : 0)
+      if across {
+        host.padding.left = 10
+        list.contentSize.width += 22
+      } else {
+        host.padding.top = 10
+        list.contentSize.height += 22
+      }
+      host.applyReportedInsets([11: prior])
+      check(
+        reader() == CGPoint(x: 21, y: 21), "credited inset exchange moved the reader to \(reader())"
+      )
+    }
+  }
+
   static func exerciseInsetPolicies(_ parent: UIView) {
+    appendedRows()
+    appendedCards()
+    exchangedInsets(parent)
     let port = ProbeScroll(frame: parent.bounds, collectionViewLayout: UICollectionViewFlowLayout())
     let rows = ProbeRows()
     port.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")

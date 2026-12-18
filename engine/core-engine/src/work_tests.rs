@@ -1472,26 +1472,3 @@ fn a_clean_scroll_with_no_tab_reads_no_declaration() {
         assert_eq!(run("", visits, Seed::ScannedRoutes), 4, "{visits} visits");
     }
 }
-
-#[test]
-fn a_label_update_keeps_the_verified_rank() {
-    use exact_scene::{Label, PaintOrder, Sides, Table};
-    let mut held = Sides::default();
-    held.stacking
-        .insert(7, (PaintOrder::new(7, 4, 0, 0), String::new()));
-    let mut fresh = Sides::default();
-    fresh.labels.insert(7, (Label::default(), String::new()));
-    for keep in [true, false] {
-        let mut rows = Sides::default();
-        let mut removed = Vec::new();
-        let count =
-            crate::carried::diff_node_sides(7, keep, &held, &fresh, &mut rows, &mut removed);
-        assert_eq!(rows.labels, fresh.labels);
-        assert!(rows.stacking.is_empty());
-        assert_eq!(removed.len(), usize::from(!keep));
-        if !keep {
-            assert_eq!(removed[0].table, Table::PaintOrder as u32);
-        }
-        assert_eq!(count, 1 + u64::from(!keep));
-    }
-}

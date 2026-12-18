@@ -184,6 +184,35 @@ where
         self.report_owner(owner, Some(report), None, None, None, &chain)
     }
 
+    /// An embedded column has a split parent and shares the document window.
+    #[cfg(exact_host_appkit)]
+    pub fn update_column(
+        &mut self,
+        owner: ContentOwnerId,
+        report: OwnerSample,
+        g: exact_engine_api::SheetGeometry,
+        frames: exact_engine_api::WindowFrames,
+    ) -> Verdict {
+        use super::window::band;
+        let edges = |s: SafeAreaInsets| [s.top, s.right, s.bottom, s.left];
+        let root = Some(edges(frames.content_safe));
+        let mut chain = [
+            band(0, g.pane, Some(edges(report.safe_area))),
+            band(0, g.presenter, Some(edges(g.presenter_safe))),
+            band(2, g.session, Some(edges(g.session_safe))),
+            band(3, frames.content, root),
+            band(4, frames.content, root),
+            band(6, frames.content, Some(edges(g.content))),
+            band(7, g.display, (g.has_screen == 1).then_some(edges(g.screen))),
+        ];
+        chain[0].kinds = 8;
+        chain[1].kinds = 4;
+        if g.has_screen > 1 {
+            return Verdict::AppRefused;
+        }
+        self.update_controller_chain(owner, report, None, [0.; 2], Default::default(), &chain)
+    }
+
     /// Report physical occupancy in the mounted controller's own coordinates.
     pub fn update_owner_with_keyboard(
         &mut self,

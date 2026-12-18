@@ -165,6 +165,11 @@ extension SessionView {
   }
 }
 
+func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
+  let row: ExactSceneMaterial? = snapshot.row(id, .material)
+  return row != nil
+}
+
 @MainActor func applyAppMaterialOnBox(
   _ box: SceneBoxView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, closed: Bool
 ) {

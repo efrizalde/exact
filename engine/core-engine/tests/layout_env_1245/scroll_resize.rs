@@ -2,6 +2,20 @@ use super::*;
 
 #[test]
 fn contained_header_moves_a_long_document_without_visiting_the_rows() {
+    check_header(false);
+}
+
+#[test]
+fn safe_area_padding_translates_fixed_rows_without_measuring_text() {
+    check_header(true);
+}
+
+fn check_header(padded: bool) {
+    let padding = if padded {
+        r#"padding-top="max(96px, var(--exact-safe-area-inset-top, 0px))" padding-bottom="var(--exact-safe-area-inset-bottom, 0px)""#
+    } else {
+        ""
+    };
     let plan = compile(&r#"
 routes nav
   home "/"
@@ -10,11 +24,11 @@ component App
     main width="100%" height="100%"
       for e in stack(nav) key=e.id
         column navigationKey=`${e.id}` width="100%" height=180 testId="owner"
-          scroll flex=1 testId="list"
+          scroll flex=1 testId="list" PADDING
             text "A row whose text must wrap when its available width becomes narrower." testId="row"
 ROWS
             column height=24 testId="last"
-"#.replace("ROWS", &"            column height=44\n".repeat(128)));
+"#.replace("PADDING", padding).replace("ROWS", &"            column height=44\n".repeat(512)));
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -23,7 +37,7 @@ ROWS
     let mut report = OwnerSample {
         width: 466.,
         height: 678.,
-        cover: 0,
+        cover: u32::from(padded),
         safe_area: SafeAreaInsets {
             top: 106.,
             right: 84.,
@@ -40,19 +54,35 @@ ROWS
     let mut worst = 0;
     for top in [98., 90., 82., 47., 106.] {
         report.safe_area.top = top;
+        let result = engine.update_controller(id, report, None, [16., 16.]);
+        let unchanged = padded && matches!(top, 82. | 47.);
         assert_eq!(
-            engine.update_controller(id, report, None, [16., 16.]),
-            Verdict::Accepted
+            result,
+            if unchanged {
+                Verdict::Idle
+            } else {
+                Verdict::Accepted
+            }
         );
         let work = engine.work().unwrap().1;
+        assert_eq!(work.host_measurements, 0);
+        if unchanged {
+            assert_eq!(work.solver_work, 0);
+        }
         worst = worst.max(work.child_visits);
         sync_snapshot(&mut engine, &mut scene);
-        assert_eq!(
-            node_frame(&mut engine, &scene, "owner"),
+        let owner = if padded {
+            (0., 0., 466., 678.)
+        } else {
             (0., top, 382., 644. - top)
-        );
-        assert_eq!(node_frame(&mut engine, &scene, "list").3, 644. - top);
-        assert_eq!(node_frame(&mut engine, &scene, "last"), last);
+        };
+        assert_eq!(node_frame(&mut engine, &scene, "owner"), owner);
+        assert_eq!(node_frame(&mut engine, &scene, "list").3, owner.3);
+        let mut expected = last;
+        if padded {
+            expected.1 += top.max(96.) - 106.;
+        }
+        assert_eq!(node_frame(&mut engine, &scene, "last"), expected);
     }
     report.width = 215.;
     assert_eq!(

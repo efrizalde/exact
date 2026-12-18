@@ -710,7 +710,7 @@ fn main() {
     let _ = writeln!(w, "    /// The operand layout.");
     let _ = writeln!(
         w,
-        "    pub fn operands(self) -> &'static [Operand] {{ match self {{"
+        "    #[inline] pub fn operands(self) -> &'static [Operand] {{ const LAYOUTS: &[&[Operand]] = &["
     );
     for op in &schema.opcodes {
         let ops: Vec<String> = op
@@ -727,9 +727,9 @@ fn main() {
                 _ => unreachable!(),
             })
             .collect();
-        let _ = writeln!(w, "        Opcode::{} => &[{}],", op.name, ops.join(", "));
+        let _ = writeln!(w, "        &[{}],", ops.join(", "));
     }
-    let _ = writeln!(w, "    }} }}");
+    let _ = writeln!(w, "    ]; LAYOUTS[self as usize] }}");
     let _ = writeln!(w, "}}");
     let _ = writeln!(w);
 

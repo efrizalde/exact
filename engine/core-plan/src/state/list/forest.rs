@@ -27,6 +27,7 @@ pub(in crate::state) struct Sites<'a> {
 pub(in crate::state) struct Landing {
     found: BTreeMap<String, Pending>,
     placed: BTreeMap<SlotId, String>,
+    retained: BTreeSet<SlotId>,
     replaced: Vec<SlotId>,
     scheduled: BTreeMap<SlotId, Pending>,
     budget: Budget,
@@ -104,6 +105,40 @@ impl Sole for Sites<'_> {
 
     fn release_outer(&mut self, bytes: usize) {
         self.landing.budget.outer -= bytes;
+    }
+
+    fn outer_bytes(&self) -> usize {
+        self.landing.budget.outer
+    }
+
+    fn retain(&mut self, path: &str, outer: usize) -> bool {
+        // A scroll can replace the mounted rows and their charge between
+        // whole renders. Consult the current registry, including ports in
+        // keyed arms. If any charge would fail, replay in declaration order.
+        let ports = || {
+            self.windows
+                .registry
+                .paths
+                .range_from(path)
+                .take_while(|(key, _)| key.starts_with(path))
+                .filter(|(key, _)| {
+                    matches!(key.as_bytes().get(path.len()), None | Some(b'/' | b':'))
+                })
+        };
+        let mut budget = self.landing.budget;
+        budget.outer += outer;
+        if budget.outer > budget.remaining_for_outer() {
+            return false;
+        }
+        for (_, &id) in ports() {
+            let list = &self.windows.get(id).expect("mounted window").list;
+            if self.wanted.contains(&id) || budget.charge(list.bytes, list.site.region).is_err() {
+                return false;
+            }
+        }
+        self.landing.budget = budget;
+        self.landing.retained.extend(ports().map(|(_, &id)| id));
+        true
     }
 
     fn collects_panel_facts(&self) -> bool {
@@ -677,9 +712,11 @@ impl<'a> Sites<'a> {
         nodes: Vec<Node<Value>>,
         old: &Instances<Value>,
         live: &mut Instances<Value>,
+        siblings: Option<&tree::Siblings>,
     ) -> Result<(), CoreFault> {
         if !self.placed("", parent) {
             tree::reconcile_with(
+                siblings,
                 turn,
                 parent,
                 nodes,
@@ -720,7 +757,9 @@ impl<'a> Sites<'a> {
                 .mounted
                 .iter()
                 .map(|(key, _)| slot(key))
-                .filter(|id| !self.landing.placed.contains_key(id))
+                .filter(|id| {
+                    !self.landing.placed.contains_key(id) && !self.landing.retained.contains(id)
+                })
                 .collect()
         } else {
             self.landing
@@ -997,6 +1036,11 @@ impl Windows {
         waits(self.panels.as_ref())
             || (self.registry.mounted.iter())
                 .any(|(_, w)| w.list.mounted.iter().any(|m| waits(m.panels.as_deref())))
+    }
+
+    #[cfg(test)]
+    pub(in crate::state) fn charges(&self) -> (usize, usize) {
+        (self.budget.outer, self.budget.windows)
     }
 
     #[cfg(test)]

@@ -129,6 +129,11 @@ private final class RecycledBox: SceneBoxView {
     ],
     [(12, 21), (13, 23), (14, 24)])
 
+  // The container and sibling text move together. The module must unmount.
+  check(
+    [row(10, .nativeview), row(11, .text)],
+    [row(20, .nativeview), row(21, .text)], [(10, 20), (11, 21)])
+
   var replacement = row(10, .text)
   replacement.generation = 2
   check(

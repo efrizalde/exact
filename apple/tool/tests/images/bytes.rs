@@ -199,7 +199,12 @@ fn image_lists_link_placement_answers_to_their_publisher() -> Result<()> {
     let source = dir.path().join("app.contract");
     fs::write(
         &source,
-        include_str!("../../../images/tests/scroll/placement.contract"),
+        include_str!("../../../images/tests/scroll/placement.contract")
+            .replace("list virtualized", "list id=\"feed\" virtualized")
+            .replace(
+                "count = count + 2",
+                "count = count + 2\n    scrollIntoView(\"feed\", 18, block=\"start\")",
+            ),
     )
     .unwrap();
     fs::write(
@@ -225,6 +230,15 @@ fn image_lists_link_placement_answers_to_their_publisher() -> Result<()> {
         assert_eq!(linked("_exact_images_clock_shown_placed"), companion);
         assert_eq!(linked("_exact_clock_shown_placed"), !companion);
         assert_eq!(linked("_exact_images_snapshot_row"), companion);
+        assert!(linked("_exact_clock_shown_take_host_commands"));
+        assert_eq!(
+            linked("_exact_images_clock_shown_acknowledge_host_commands"),
+            companion
+        );
+        assert_eq!(
+            linked("_exact_clock_shown_acknowledge_host_commands"),
+            !companion
+        );
     }
     Ok(())
 }

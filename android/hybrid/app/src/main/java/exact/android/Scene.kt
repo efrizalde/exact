@@ -152,6 +152,7 @@ class SceneNode(var id: Int) {
     var fontWeight: Int = 400
     var fontFamily: Int = 0
     var textFlags: Int = 0
+    var maxLines: Int = 0
     val isPointerNone: Boolean get() = (textFlags and 32) != 0
     val italic: Boolean get() = (textFlags and 2) != 0
     val singleLine: Boolean get() = (textFlags and 64) != 0
@@ -266,7 +267,7 @@ class SceneNode(var id: Int) {
         bgColor = 0; borderTop = 0f; borderRight = 0f; borderBottom = 0f; borderLeft = 0f
         borderColorTop = 0; borderColorRight = 0; borderColorBottom = 0; borderColorLeft = 0
         radiusTL = 0f; radiusTR = 0f; radiusBR = 0f; radiusBL = 0f
-        textColor = 0; fontSize = 0f; fontWeight = 400; fontFamily = 0; textFlags = 0; lineHeight = 0f
+        textColor = 0; fontSize = 0f; fontWeight = 400; fontFamily = 0; textFlags = 0; maxLines = 0; lineHeight = 0f
         textAlign = 0; opacity = 1f; objectFit = FIT_FILL
         clipEnabled = false; clipX = 0f; clipY = 0f; clipW = 0f; clipH = 0f
         contentWidth = 0f; contentHeight = 0f
@@ -289,12 +290,6 @@ class SceneNode(var id: Int) {
         val EMPTY_INTS = IntArray(0)
     }
 }
-
-private class SavedScroll(
-    val gen: Int,
-    val x: Float,
-    val y: Float,
-)
 
 class SceneState : ExactPickerHost() {
     internal val layoutMotion = LayoutMotion(this)
@@ -323,6 +318,7 @@ class SceneState : ExactPickerHost() {
     var trackNativeViews: Boolean = false
     var nativeViewIds: HashSet<Int>? = null
     val scrollableIds = HashSet<Int>(8)
+    internal var scrollRequests: HashMap<Int, ScrollRequest>? = null
     val scrollAncestors = HashSet<Int>(32)
     internal val motionIds = HashSet<Int>()
     val gestureNodeIds = HashSet<Int>(8)
@@ -398,6 +394,7 @@ class SceneState : ExactPickerHost() {
         axTopologyChanged = true
         if (trackAccessibilityChanges) axDeltaSeq++
         clearNodes(hardReset = true)
+        scrollRequests = null
         editableChanged = true
         gesturesChanged = true
         gesturesVersion++
@@ -441,7 +438,10 @@ class SceneState : ExactPickerHost() {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         revision = buf.long
         val incomingGeneration = buf.int
-        if (generation != incomingGeneration) layoutMotion.clear()
+        if (generation != incomingGeneration) {
+            layoutMotion.clear()
+            scrollRequests = null
+        }
         generation = incomingGeneration
         val whole = buf.get().toInt() != 0
 
@@ -500,6 +500,7 @@ class SceneState : ExactPickerHost() {
             clearNodes(hardReset = false)
         } else {
             for (id in removedIds) {
+                scrollRequests?.remove(id)
                 val old = nodes.remove(id)
                 if (DATE_PICKERS) removePicker(id)
                 vectorRemoveHook?.invoke(id)
@@ -533,6 +534,7 @@ class SceneState : ExactPickerHost() {
         dirtyPos.clear()
 
         for (id in renewedIds) {
+            scrollRequests?.remove(id)
             val node = nodes[id]
             if (node != null) {
                 if (node.isScrollable) {
@@ -579,6 +581,7 @@ class SceneState : ExactPickerHost() {
             val node = existing ?: obtainNode(id).also { nodes[id] = it }
             if (stamp != 0) node.lastApplyStamp = stamp
 
+            var request: ScrollRequest? = null
             val oldGen = node.generation
             val oldExposable = if (touchedIds != null && !isNew) CanvasAccessibility.isExposableNode(node) else false
             val oldExpandedState = if (stateChanged != null && !isNew) CanvasAccessibility.expandedStateOf(node) else 0
@@ -609,6 +612,7 @@ class SceneState : ExactPickerHost() {
             val oldFontWeight = node.fontWeight
             val oldFontFamily = node.fontFamily
             val oldTextFlags = node.textFlags
+            val oldMaxLines = node.maxLines
             val oldLineHeight = node.lineHeight
             val oldTextAlign = node.textAlign
             val oldOpacity = node.opacity
@@ -642,6 +646,7 @@ class SceneState : ExactPickerHost() {
                 val geometry = buf.get().toInt()
                 node.inert = geometry and 1 != 0
                 node.reportsScrollX = geometry and 2 != 0
+                request = readScrollRequest(node, geometry, buf)
                 if ((node.flags and FLAG_AX_VALUED) != 0) {
                     (expectedValuedIds ?: HashSet<Int>(4).also { expectedValuedIds = it }).add(id)
                     if (trackAx && !isNew && oldGen == node.generation) {
@@ -715,6 +720,11 @@ class SceneState : ExactPickerHost() {
                 node.opacity = buf.float
                 node.objectFit = buf.get().toInt() and 0xFF
                 node.fontFamily = buf.short.toInt() and 0xFFFF
+                node.maxLines = when {
+                    node.singleLine -> 1
+                    node.ellipsize -> buf.int.also { require(it > 1) }
+                    else -> 0
+                }
             }
 
             if ((mask and MASK_CLIP) != 0) {
@@ -874,19 +884,10 @@ class SceneState : ExactPickerHost() {
             }
             if (mask and MASK_GEOM != 0 && !isNew) layoutMotion.geometry(node, oldGen, oldParent, oldX, oldY, oldW, oldH)
             if (oldParent != node.parentId) parentsChanged = true
+            val scrolled = node.isScrollable && node.applyScrollBounds(savedScrolls?.get(id), request)
             if (node.isScrollable) {
                 if (scrollableIds.add(id) || oldParent != node.parentId) scrollableTopologyChanged = true
-                savedScrolls?.get(id)?.let { saved ->
-                    if (saved.gen == node.generation) {
-                        node.scrollX = saved.x
-                        node.scrollY = saved.y
-                    }
-                }
-                val prevScrollX = node.scrollX
-                val prevScrollY = node.scrollY
-                node.scrollX = node.scrollX.coerceIn(0f, node.maxScrollX)
-                node.scrollY = node.scrollY.coerceIn(0f, node.maxScrollY)
-                if (node.scrollX != prevScrollX || node.scrollY != prevScrollY) {
+                if (scrolled) {
                     if (trackAx) axTopologyChanged = true
                     if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nvLayoutTouched = true
                 }
@@ -896,15 +897,18 @@ class SceneState : ExactPickerHost() {
                 scrollableTopologyChanged = true
             }
 
-            if (isNew ||
-                (INLINE_PARAGRAPHS && childrenChanged && node.kind == KIND_TEXT) ||
-                oldText != node.text ||
+            val textStyleChanged =
                 oldFontSize != node.fontSize ||
                 oldFontWeight != node.fontWeight ||
                 oldFontFamily != node.fontFamily ||
                 oldTextFlags != node.textFlags ||
+                oldMaxLines != node.maxLines ||
                 oldLineHeight != node.lineHeight ||
-                oldTextAlign != node.textAlign ||
+                oldTextAlign != node.textAlign
+            if (isNew ||
+                (INLINE_PARAGRAPHS && childrenChanged && node.kind == KIND_TEXT) ||
+                oldText != node.text ||
+                textStyleChanged ||
                 oldTextColor != node.textColor ||
                 oldW != node.width
             ) {
@@ -930,7 +934,7 @@ class SceneState : ExactPickerHost() {
                 }
             }
 
-            val visualChanged = isNew ||
+            val visualChanged = isNew || scrolled ||
                 oldKind != node.kind ||
                 ((oldFlags xor node.flags) and VISUAL_FLAGS_MASK) != 0 ||
                 oldW != node.width ||
@@ -949,12 +953,7 @@ class SceneState : ExactPickerHost() {
                 oldRBR != node.radiusBR ||
                 oldRBL != node.radiusBL ||
                 oldTextColor != node.textColor ||
-                oldFontSize != node.fontSize ||
-                oldFontWeight != node.fontWeight ||
-                oldFontFamily != node.fontFamily ||
-                oldTextFlags != node.textFlags ||
-                oldLineHeight != node.lineHeight ||
-                oldTextAlign != node.textAlign ||
+                textStyleChanged ||
                 oldOpacity != node.opacity ||
                 oldObjectFit != node.objectFit ||
                 oldClipEnabled != node.clipEnabled ||
@@ -975,6 +974,7 @@ class SceneState : ExactPickerHost() {
             }
         }
 
+        if (whole) scrollRequests?.keys?.retainAll(scrollableIds)
         // Maintain the tiny set of ancestors above any scrollable node only when scroll topology changes.
         if (scrollableTopologyChanged) {
             scrollAncestors.clear()

@@ -211,6 +211,11 @@ fn seeded_composition_protects_the_native_editor_across_app_writes() {
         drop(native);
         settle_composition();
         assert!(rx.try_recv().is_err());
+        if !c.multiline {
+            let entry = window.child().and_downcast::<gtk4::Entry>().unwrap();
+            entry.emit_by_name::<()>("activate", &[]);
+            assert!(rx.try_recv().is_err());
+        }
         window.close();
     }
     assert_eq!(fields, 2);

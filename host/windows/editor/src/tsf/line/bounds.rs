@@ -49,11 +49,18 @@ pub(super) fn first_change<T: PartialEq>(
     let (old, new) = (&old[head..], &new[head..]);
     let backwards = old.iter().rev().zip(new.iter().rev());
     let tail = backwards.take_while(|(a, b)| a == b).count();
-    // Scrolling exposes the entire bottom strip even if all runs match.
-    let mut damage = (rise > 0).then_some(RECT {
-        top: field.bottom - rise,
-        ..field
-    });
+    // The newly exposed strip needs ink even if all runs match.
+    let mut damage = match rise {
+        1.. => Some(RECT {
+            top: field.bottom - rise,
+            ..field
+        }),
+        ..0 => Some(RECT {
+            bottom: -rise,
+            ..field
+        }),
+        0 => None,
+    };
     for runs in [old, new] {
         for (_, run) in &runs[..runs.len() - tail] {
             include(&mut damage, *run);

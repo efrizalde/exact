@@ -200,6 +200,19 @@ pub enum Event {
     KeyboardHeight {
         points: Option<f32>,
     },
+    /// A field action from a terminal presenter, addressed through post_shown.
+    Field {
+        node: Node,
+        action: FieldAction,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FieldAction {
+    Focus,
+    Change(String),
+    Blur,
+    Submit,
 }
 /// Milliseconds on the session clock at input admission.
 #[derive(Clone, Copy, Serialize, Deserialize)]

@@ -1,6 +1,19 @@
 import AppKit
 import Foundation
 
+// NSData keeps a stable address for the lifetime of the bundle. A Data
+// buffer borrowed through withUnsafeBytes alone ends with the closure.
+private let bundledPlan: NSData? = {
+  guard let planURL = Bundle.main.url(forResource: "plan", withExtension: "bin") else { return nil }
+  return try? NSData(contentsOf: planURL, options: .mappedIfSafe)
+}()
+
+@_cdecl("exact_mac_bundled_plan")
+public func exactMacBundledPlan(_ count: UnsafeMutablePointer<Int>) -> UnsafeRawPointer? {
+  count.pointee = bundledPlan?.length ?? 0
+  return bundledPlan?.bytes
+}
+
 @main
 final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   private var window: ExactWindow?
@@ -50,14 +63,12 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     if macosUsesOrigin {
       planData = Data()
     } else {
-      guard let planURL = Bundle.main.url(forResource: "plan", withExtension: "bin"),
-        let loaded = try? Data(contentsOf: planURL, options: .mappedIfSafe)
-      else {
+      guard let bundledPlan else {
         fputs("exact-macos: missing Resources/plan.bin\n", stderr)
         NSApp.terminate(nil)
         return
       }
-      planData = loadMacLaunchPlan(self, embedded: loaded)
+      planData = loadMacLaunchPlan(self, embedded: Data(referencing: bundledPlan))
     }
     self.planData = planData
     guard launchParts.start() else {

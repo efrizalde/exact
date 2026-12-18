@@ -1109,3 +1109,98 @@ fn seeded_distinct_turns_keep_the_pending_queue_bounded() -> Result<()> {
     assert_eq!(store.visible_spans()?, rows);
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_color_views_restore_pixels_without_painting_again() -> Result<()> {
+    use exact_windows_editor::tsf::Contrast;
+
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let (store, binding, line) = shown(hwnd, &"👍👍🏾👍🏻❤️🎶🤝".repeat(400))?;
+    let picture = |right| -> Result<_> {
+        let caret = store.owned_caret()?.unwrap();
+        store.clear_caret()?;
+        let area = RECT { right, ..RECTANGLE };
+        let image = pixels_across(hwnd, area, right - area.left)?;
+        assert!(image.windows(2).any(|p| p[0] != p[1]));
+        Ok((caret, query(&binding, 2)?, store.visible_spans()?, image))
+    };
+    let visit = |right, dpi| -> Result<_> {
+        store.invalidate_geometry();
+        assert_eq!(
+            draw_at(hwnd, &line, &store, RECT { right, ..RECTANGLE }, dpi)?,
+            1
+        );
+        picture(right)
+    };
+    let restore = |right, dpi, expected| -> Result<()> {
+        store.invalidate_geometry();
+        let area = RECT { right, ..RECTANGLE };
+        assert_eq!(line.draw_cost(&store, area, dpi, 0)?, (0, true));
+        assert!(
+            &picture(right)? == expected,
+            "changed pixels or geometry at {right}"
+        );
+        Ok(())
+    };
+    let first = picture(420)?;
+    visit(342, 96)?;
+    let middle = visit(310, 96)?;
+    let small = visit(248, 144)?;
+    restore(310, 96, &middle)?;
+    restore(420, 96, &first)?;
+    restore(248, 144, &small)?;
+
+    // A change of palette keeps layouts but must discard the saved pixels.
+    line.set_contrast(Some(Contrast {
+        paper: COLORREF(0x241100),
+        text: COLORREF(0xffffff),
+    }));
+    store.invalidate_geometry();
+    assert_eq!(line.draw_cost(&store, RECTANGLE, 96, 0)?, (0, false));
+    let dark = picture(420)?;
+    assert!(dark.3 != first.3);
+    binding.character(b'Z' as u16)?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    let typed = picture(420)?;
+    assert!(typed.3 != dark.3);
+    assert!(store.undo()?);
+    restore(420, 96, &dark)?;
+    assert!(store.redo()?);
+    restore(420, 96, &typed)?;
+    line.set_contrast(None);
+    assert!(store.undo()?);
+    assert_eq!(line.draw_cost(&store, RECTANGLE, 96, 0)?, (0, false));
+    assert!(picture(420)? == first);
+
+    // Clear the undo and redo views before testing the two resize slots.
+    store.invalidate_layout();
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    assert!(picture(420)? == first);
+
+    // The same paragraph layout at a different scroll position has different ink.
+    let tall = RECT {
+        right: 414,
+        bottom: RECTANGLE.top + 656,
+        ..RECTANGLE
+    };
+    store.invalidate_geometry();
+    assert_eq!(draw_at(hwnd, &line, &store, tall, 96)?, 1);
+    store.navigate(Motion::End, false)?;
+    store.invalidate_geometry();
+    assert_eq!(line.draw_cost(&store, RECTANGLE, 96, 0)?, (0, false));
+    let end = picture(420)?;
+    assert!(end.2 != first.2);
+    // The tall bitmap exceeds 1 MiB by 256 pixels. Return to its original origin.
+    store.select_span(2..2)?;
+    store.invalidate_geometry();
+    assert_eq!(line.draw_cost(&store, tall, 96, 0)?, (0, false));
+    store.invalidate_layout();
+    store.navigate(Motion::End, false)?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    assert!(picture(420)? == end);
+    Ok(())
+}

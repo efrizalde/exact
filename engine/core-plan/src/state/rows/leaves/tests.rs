@@ -748,3 +748,36 @@ fn stationary_row_switches_its_nested_readers_at_equal_charge() {
         assert_eq!(s.reader().get(label).unwrap().text, expected);
     }
 }
+
+#[test]
+fn edited_text_rows_allocate_the_identity_and_path_once() {
+    fn work(size: usize) -> (usize, usize) {
+        let key = "q".repeat(size);
+        let source = format!(
+            r#"component App
+  state shared = 0
+  action edit
+    shared = shared + 1
+  view
+    column
+      for item in ["{key}:a", "{key}:b"] key=item
+        text shared.toString()
+"#
+        );
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+        s.action(ActionsId(0), &[]).unwrap();
+        let cost = allocation_work(|| {
+            s.action(ActionsId(0), &[]).unwrap();
+        });
+        for i in 1..=2 {
+            assert_eq!(s.reader().node_at(i).unwrap().text, "2");
+        }
+        cost
+    }
+    let short = work(100);
+    let long = work(600);
+    eprintln!("two stationary rows, short and long keys {short:?} {long:?}");
+    // Each of two rows needs the occurrence identity and the rendered path.
+    assert!(long.1 <= short.1 + 2 * 2 * 500);
+}

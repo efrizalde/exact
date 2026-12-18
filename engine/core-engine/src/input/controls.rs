@@ -25,7 +25,11 @@ pub(crate) fn payload(
                 },
             )
         }
-        #[cfg(any(not(exact_core_product), exact_file_input))]
+        #[cfg(any(
+            not(exact_core_product),
+            exact_file_input,
+            all(feature = "form-controls", not(exact_core_no_std))
+        ))]
         Some(Kind::File) => {
             let multiple = properties().is_some_and(|props| {
                 props.flag(exact_core_plan::vocab::PropId::Multiple as u16) == Some(true)
@@ -57,7 +61,7 @@ pub(crate) fn payload(
 // follow contract/types/src/selection.rs, including absent media metrics.
 #[cfg(all(
     any(exact_native, all(feature = "form-controls", not(exact_core_no_std))),
-    any(not(exact_core_product), exact_file_input)
+    any(not(exact_core_product), exact_file_input, feature = "form-controls")
 ))]
 fn picked_files(wire: &str, multiple: bool) -> Option<exact_plan::Value> {
     let mut fields = wire.split('\0');
@@ -97,48 +101,50 @@ fn valid_date_or_time(
     text: &str,
     properties: Option<&exact_core::scene_delta::Properties>,
 ) -> bool {
+    use exact_core::scene_delta::columns::Value as ColumnValue;
+    let carried = properties.and_then(|p| p.carried());
+    accepts_time(kind, text, |id| {
+        let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
+            return None;
+        };
+        s.with_str(|value| time_units(kind, value))
+    })
+}
+
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn time_units(kind: Kind, value: &str) -> Option<i64> {
+    match kind {
+        Kind::Date => exact_stdlib::time::iso_day(value),
+        Kind::Time => exact_core_plan::clock_minutes(value).map(i64::from),
+        _ => None,
+    }
+}
+
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn accepts_time(
+    kind: Kind,
+    text: &str,
+    bound: impl Fn(exact_core_plan::vocab::PropId) -> Option<i64>,
+) -> bool {
+    use exact_core_plan::vocab::PropId::{Max, Min};
     if text.is_empty() {
         return true;
     }
-    use exact_core::scene_delta::columns::Value as ColumnValue;
-    use exact_core_plan::vocab::PropId;
-    let carried = properties.and_then(|p| p.carried());
-    match kind {
-        Kind::Date => {
-            let Some(day) = exact_stdlib::time::iso_day(text) else {
-                return false;
-            };
-            let bound = |id: PropId| {
-                let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
-                    return None;
-                };
-                s.with_str(exact_stdlib::time::iso_day)
-            };
-            let (min, max) = (bound(PropId::Min), bound(PropId::Max));
-            if min.is_some_and(|lo| day < lo) {
-                return false;
-            }
-            let effective_max = max.filter(|hi| min.is_none_or(|lo| *hi >= lo));
-            !effective_max.is_some_and(|hi| day > hi)
-        }
-        Kind::Time => {
-            let Some(minutes) = exact_core_plan::clock_minutes(text) else {
-                return false;
-            };
-            let bound = |id: PropId| {
-                let ColumnValue::Str(s) = carried.as_ref()?.get(id as u16)? else {
-                    return None;
-                };
-                s.with_str(exact_core_plan::clock_minutes)
-            };
-            match (bound(PropId::Min), bound(PropId::Max)) {
-                (Some(lo), Some(hi)) if lo > hi => minutes >= lo || minutes <= hi,
-                (min, max) => {
-                    min.is_none_or(|lo| minutes >= lo) && max.is_none_or(|hi| minutes <= hi)
-                }
-            }
-        }
-        _ => false,
+    let Some(value) = time_units(kind, text) else {
+        return false;
+    };
+    match (bound(Min), bound(Max)) {
+        // Only a wall time can wrap through midnight.
+        (Some(lo), Some(hi)) if lo > hi => value >= lo || kind == Kind::Time && value <= hi,
+        (min, max) => min.is_none_or(|lo| value >= lo) && max.is_none_or(|hi| value <= hi),
     }
 }
 

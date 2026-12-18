@@ -217,11 +217,15 @@ extension SessionView {
       }
       self.layoutIfNeeded()
       self.notifyLateScrollFrame()
-      #if NAVIGATION
-        if self.barsMoving() { return }
-      #endif
       #if ALERTS
         if self.dialogues.moving { return }
+      #endif
+      #if NAVIGATION
+        let takePushLayout = self.isPushing(self.pendingPushOwner)
+        if !takePushLayout && self.barsMoving() { return }
+        self.pendingPushOwner = nil
+      #else
+        let takePushLayout = false
       #endif
       CFRunLoopObserverInvalidate(observer)
       let h = snapshot.header
@@ -283,11 +287,14 @@ extension SessionView {
         if accepted { held.forEach { $0() } }
       #endif
       if accepted { self.notifyCanvasImageMountAcknowledged() }
+      // Apply the destination's measured layout before Core Animation commits the frame.
+      let tookPushLayout = takePushLayout && accepted
+      if tookPushLayout { self.take() }
       DispatchQueue.main.async { [weak self] in
         #if CANVAS && IMAGES
           if accepted { self?.flushCanvasImageSizes() }
         #endif
-        self?.take()
+        if !tookPushLayout { self?.take() }
         if let self {
           resumeImageLoadHost(self)
           reconcileRefreshHost(self, 0)

@@ -321,6 +321,7 @@ enum GateLaunch: ExactLaunchPart {
                 "{scene}"
             );
             assert_eq!(scene["script"]["steps"], 3, "{scene}");
+            assert_eq!(scene["script"]["missed"], serde_json::json!([]), "{scene}");
             assert_eq!(scene["window_count"], 2, "{scene}");
             let recovery = if mode == "--refuse-props" {
                 "panel recovered\n"

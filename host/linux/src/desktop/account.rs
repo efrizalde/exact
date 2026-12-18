@@ -8,8 +8,8 @@ use browser::Browser;
 #[path = "account_product.rs"]
 mod product;
 use exact_auth_door::{
-    AccountDoor, DoorCapability, DoorConfig, Exchanged, RefreshTicket, Refreshing, SharedStore,
-    SignInStep, SignInTicket,
+    AccountDoor, DoorCapability, DoorConfig, Exchanged, Phase, RefreshTicket, Refreshing,
+    SharedStore, SignInStep, SignInTicket,
 };
 use exact_auth_oauth::{AuthError, LoopbackHttpTransport};
 use exact_engine_api::{Engine, Reply};
@@ -147,6 +147,11 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
             self.born = None;
             self.view = origin::Display::default();
         }
+        // Mount only once the first read can accompany the account. Later writes
+        // leave the current editor mounted while their replies are outstanding.
+        if self.born.is_none() && self.door.phase() == Phase::Inside && !self.door.read_landed() {
+            return Ok(());
+        }
         if let Some(engine) = self.door.engine() {
             if self.born.is_none() {
                 self.born = Some((generation, Arc::new(())));
@@ -202,6 +207,10 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         origin::timed(self.zero, || self.pump())?
     }
 
+    fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
+        self.view.take_change(target, serial)
+    }
+
     fn input(&mut self, action: Action) -> Result<(), String> {
         if let Some(engine) = self.door.engine() {
             self.view.input(engine, &mut self.size, action)?;
@@ -238,7 +247,7 @@ fn present(
     store: SharedStore<exact_secrets::LinuxStore>,
     browser: Browser,
     name: String,
-    dev: bool,
+    options: Options,
 ) -> Result<(), String> {
     let Browser {
         route,
@@ -250,10 +259,8 @@ fn present(
     let result = window(
         name,
         Options {
-            dev,
-            drain_on_close: true,
             account_window: Some(target),
-            ..Default::default()
+            ..options
         },
         move |font, channels| {
             let input = channels.input.clone();
@@ -319,7 +326,7 @@ fn run<B: LeasedBackend + 'static>(
         agent: reads::agent(),
     };
     session.settle()?;
-    worker::drive::<false>(
+    worker::drive::<false, _>(
         session,
         Default::default(),
         Default::default(),
@@ -327,6 +334,8 @@ fn run<B: LeasedBackend + 'static>(
         row,
         zero,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }
 

@@ -173,6 +173,12 @@ impl<'a> Sticky<'a> {
         self.r.reserve(n, each)
     }
 
+    /// Take a whole table only when all its rows fit. Otherwise leave
+    /// the cursor in place for field-by-field error reporting.
+    pub(crate) fn table(&mut self, n: usize, width: usize) -> Option<&'a [u8]> {
+        self.r.bytes(n.checked_mul(width)?).ok()
+    }
+
     /// Skip complete rows. Leave a partial row for the field decoder.
     pub(crate) fn skip_rows(&mut self, n: usize, width: usize) -> bool {
         let whole = self.reserve(n, width);

@@ -1259,6 +1259,81 @@ for (const [input, expected] of [['-0', -0], ['0', 0], ['2e2', 200], ['bad', -1]
     }
 }
 
+fn fixed_range_keys(page: &str, size: usize, direct: bool) {
+    assert_eq!(!page.contains("each("), direct, "row count {size}");
+    assert_eq!(page.contains(&format!("$range({size},")), direct);
+    assert_eq!(page.contains(&format!("$range({size})")), !direct);
+}
+
+#[test]
+fn seeded_fixed_text_ranges_skip_generic_key_enumeration() {
+    for size in [8, 64] {
+        let source = include_str!("../tests/workloads/dashboard.contract")
+            .replace("range(8)", &format!("range({size})"));
+        for (contract, direct) in [
+            (source.clone(), true),
+            (source.replace("key=i", "key=i + 1"), false),
+        ] {
+            let page = build(&contract).unwrap();
+            fixed_range_keys(&page, size, direct);
+            assert_eq!(page.contains("range:0"), direct);
+        }
+    }
+}
+
+#[test]
+fn seeded_fixed_buttons_share_only_a_root_press_on_the_rendered_page() {
+    let source = include_str!("../tests/workloads/routes.contract").replace(
+        "button press=open testId=\"open\"\n        text \"Open\"",
+        "scroll height=120\n        for i in range(64) key=i\n          button press=open testId=`open-${i}`\n            text `Open ${i}`",
+    );
+    let page = build(&source).unwrap();
+    fixed_range_keys(&page, 64, true);
+    assert!(page.contains(r#"'[[0,"'+v+':0"]]'"#));
+    assert!(page.contains("press:j"));
+    assert!(page.contains("function _boot("));
+    for fixture in [
+        source.replace("key=i\n          button", "key=i % 2\n          button"),
+        source.replace("range(64)", "range(count)"),
+        source.replace("press=open", "focus=open"),
+        source.replace("Open ${i}`", "Open ${i}`\n            text \"Other\""),
+        source
+            .replace("action open", "action open(row: number)")
+            .replace("let next = count + 1", "let next = row + 1")
+            .replace("press=open", "press=open(i)"),
+    ] {
+        let page = build(&fixture).unwrap();
+        assert!(page.contains("function each("), "{fixture}");
+        assert!(!page.contains("press:j"), "{fixture}");
+    }
+    let compiled = contract::compile(&source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let mut census = crate::census::Census::default();
+    census.shared_buttons.insert(4);
+    let opts = crate::Build {
+        app: ".".into(),
+        out: "out".into(),
+        development: false,
+        fragment: None,
+    };
+    let mut files = BTreeMap::new();
+    for (name, count, id) in [("short", 47, 4), ("long", 48, 4), ("other", 64, 40)] {
+        let html = format!(
+            r#"<html><body>{}<script>(()=>{{const r=document.currentScript.parentElement;let coldPatch=false;const label="press:j";coldPatch=true;}})();</script></body></html>"#,
+            format!(r#"<button data-k="n{id}"></button>"#).repeat(count),
+        );
+        files.insert(name.to_owned(), html.into_bytes());
+    }
+    let pages = files.keys().cloned().collect();
+    crate::tx_lazy::maybe_wrap_documents(&plan, &opts, &census, &pages, &mut files);
+    for (name, bytes) in files {
+        let page = String::from_utf8(bytes).unwrap();
+        assert_eq!(page.contains("function _boot("), name == "long");
+    }
+    let short = build(&source.replace("range(64)", "range(2)")).unwrap();
+    assert!(!short.contains("function _boot("));
+}
+
 #[test]
 fn seeded_mapped_range_builds_only_the_result() {
     let source = include_str!("../tests/workloads/sheet.contract");

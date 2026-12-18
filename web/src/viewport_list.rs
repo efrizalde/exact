@@ -107,7 +107,7 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         RUNTIME.to_owned()
     };
     if !plan.facts.compared_rows.borrow().is_empty() {
-        use crate::resource::range_rows::{ATTRIBUTE_KEYS, WRITE_KEY};
+        use crate::resource::range_rows::{ATTRIBUTE_KEYS, PRESS, WRITE_KEY};
         for (from, to) in [
             (
                 ATTRIBUTE_KEYS.0,
@@ -351,7 +351,6 @@ pub(crate) fn adopt_rows(plan: &Plan, development: bool, startup: bool) -> &'sta
         "if(parent.children.length!==rows.length)return;rows.forEach((row,i)=>{const node=parent.children[i];"
     }
 }
-const PRESS: &str = "node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';";
 
 // For a change at the ends, give the ordinary patcher just the departing
 // and arriving rows. Descriptor identity proves the overlap needs no writes.

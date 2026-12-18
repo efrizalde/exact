@@ -4,6 +4,18 @@ use super::*;
 use crate::no_std_prelude::*;
 use exact_plan::Value;
 
+#[cfg(not(exact_core_no_std))]
+pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
+    use exact_engine_api::FieldAction::*;
+    use exact_plan::EventKind;
+    match action {
+        Focus => EventKind::Focus,
+        Change(_) => EventKind::Change,
+        Blur => EventKind::Blur,
+        Submit => EventKind::Submit,
+    }
+}
+
 /// What a secure field's typed value is recorded as.
 const MASKED: &str = "•••";
 
@@ -43,6 +55,7 @@ where
 {
     pub(super) fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {
         match event {
+            Event::Field { .. } => Some(Verdict::AppRefused),
             Event::Shown { input, .. } => self.refused_at_posting(input),
             #[cfg(exact_native)]
             Event::Native {
@@ -293,6 +306,35 @@ where
             };
         };
         match event {
+            #[cfg(any(exact_core_no_std, exact_native, exact_core_product))]
+            Event::Field { .. } => Verdict::AppRefused,
+            #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
+            Event::Field { node, action } => {
+                let Some(id) = self.view.numbers.resolve(&session.reader(), *node) else {
+                    return Verdict::Dropped;
+                };
+                {
+                    let reader = session.reader();
+                    if self.view.slot_inert(&reader, id)
+                        || self.view.slot_disabled(&reader, id)
+                        || !matches!(
+                            self.view.sites.site(session.core(), id),
+                            Some((Kind::Field, _))
+                        )
+                    {
+                        return Verdict::Dropped;
+                    }
+                }
+                let kind = field_kind(action);
+                if session.handler(id, kind).is_none() {
+                    return Verdict::Dropped;
+                }
+                let value = match action {
+                    exact_engine_api::FieldAction::Change(text) => Some(Value::str(text)),
+                    _ => None,
+                };
+                self.deliver_action(id, kind, value, writes)
+            }
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {

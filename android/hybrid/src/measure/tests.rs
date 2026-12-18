@@ -69,6 +69,12 @@ fn one_natural_line_fits_each_offer_without_changing_normal_wraps() {
     );
     assert_eq!(measure(WhiteSpace::Normal, 0, narrow), wrapped);
     assert_eq!(cache.inner.0.get(), 3);
+    assert_eq!(measure(WhiteSpace::Normal, 2, narrow).height, 48.0);
+    assert_eq!(measure(WhiteSpace::Normal, 3, narrow).height, 72.0);
+    let measured = cache.inner.0.get();
+    assert_eq!(measure(WhiteSpace::Normal, 2, narrow).height, 48.0);
+    assert_eq!(measure(WhiteSpace::Normal, 0, narrow), wrapped);
+    assert_eq!(cache.inner.0.get(), measured);
 }
 
 #[test]

@@ -33,6 +33,23 @@ mod scroll;
 #[path = "desktop/transfers.rs"]
 mod transfers;
 
+#[cfg(all(
+    feature = "desktop",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+#[test]
+fn seeded_desktop_packs_relative_relocations() {
+    let output = std::process::Command::new("readelf")
+        .args(["-dW", env!("CARGO_BIN_EXE_exact-linux-desktop")])
+        .output()
+        .expect("read the desktop executable with binutils");
+    assert!(output.status.success());
+    let tags = String::from_utf8(output.stdout).unwrap();
+    assert!(tags.contains("(RELR)"), "missing packed relocations");
+}
+
 #[test]
 fn seeded_script_packages_verify_the_export_on_every_load() {
     use exact_linux_api::{script, Payload};
@@ -1147,6 +1164,41 @@ fn seeded_reorder_uses_the_full_list_and_the_destination_generation() {
         host.text("board-summary").unwrap(),
         "2. Group Board (Todo: c2,c1,c3 | Done: )"
     );
+}
+
+#[test]
+fn seeded_device_routes_keep_the_origin_boundary() {
+    use exact_linux_api::{origin, Payload};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let compile = |detail: &str| {
+        let body = include_str!("../../../apps/notes/fixtures/local/app.contract").replace(
+            "    column gap=8:",
+            &format!("    column gap=8:\n      if top(nav).name == \"note\":\n        {detail}"),
+        );
+        let path = dir.join("app.contract");
+        std::fs::write(
+            &path,
+            format!("routes nav:\n  home \"/\":\n    note \"/notes/:id\"\n{body}"),
+        )
+        .unwrap();
+        contract::compile_path_collection_mapped(&path)
+            .unwrap()
+            .envelope
+    };
+    let (mut app, plan) = origin::describe(dir, compile("text top(nav).params.id"), false).unwrap();
+    let bytes = encode(&app, &plan).unwrap();
+    let (_, selected) = origin::decode(&bytes).unwrap();
+    assert!(selected.plan().router.is_some());
+    assert!(decode(&bytes).is_err());
+
+    // The root screen does not expose this link. Direct entry would.
+    let link = compile("link href=\"/\":\n          text \"Home\"");
+    assert!(origin::describe(dir, link.clone(), true).is_err());
+    app.payload = Some(Payload::Device(link));
+    assert!(origin::decode(&encode(&app, &plan).unwrap()).is_err());
 }
 
 #[test]

@@ -1,0 +1,68 @@
+type Rect = { x: number, y: number, width: number, height: number }
+type Insets = { top: number, right: number, bottom: number, left: number }
+type ChainEntry = { number: number?, relation: string?, kinds: string[], frame: Rect?, insets: Insets? }
+type Chain = { available: bool, generation: number, entries: ChainEntry[]? }
+fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case none => -1 }
+fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
+fn related(c: Chain, kind: string) -> ChainEntry? = entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0)
+fn relationTop(c: Chain, kind: string) -> number = match related(c, kind) { case some(e) => raw(e), case none => -2 }
+fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
+routes nav:
+  home "/":
+    detail "/detail":
+      info "/detail/info" detents="large"
+component App:
+  resource chain = exactNativeChain("inspector-probe") as shape Chain
+  state rows = range(80)
+  state selection = "Map"
+  state spacing = 0
+  action trade:
+    spacing = spacing == 2 ? 0 : spacing + 1
+  state lines = 12
+  state title = "North"
+  state draft = "abcd"
+  action enter:
+    nav = push(nav, "/detail")
+  action inspect:
+    nav = push(nav, "/detail/info")
+  action pop:
+    nav = back(nav)
+  action extend:
+    lines = max(20, lines + 1)
+  action change:
+    selection = "Activities"
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="pop" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationSplit="split" testId="home" position="absolute" inset=0:
+            header:
+              h2 "Library"
+            button "Open" press=enter testId="enter"
+            list virtualized=true listStyle="none" width=210 height=160 estimated-item-height=40:
+              for i in rows key=`r${i}`:
+                row height=40:
+                  text `Item ${i}`
+        if e.name == "detail":
+          column navigationKey=`${e.id}` testId="detail" position="absolute" inset=0:
+            header:
+              h2 "Detail"
+            button "Inspect" press=inspect testId="inspect"
+        if e.name == "info":
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationInspector=true -exact-safe-area-ignore="container bottom" navigationScroll="info-list" testId="panel" position="absolute" inset=0:
+            button "Append" press=extend testId="append"
+            button "Select" press=change testId="choose"
+            text selection testId="selection"
+            button "Close" press=pop testId="close-panel"
+            column id="inspector-probe" width=4 height=8
+            text `${round(firstTop(chain))},${round(relationTop(chain, "window"))}` testId="reported"
+            button "Trade" press=trade testId="trade" position="absolute" top=0 right=0
+            list id="info-list" padding-bottom=(spacing == 2 ? 84 : 0) -exact-scroll-content-inset=(spacing == 1 ? "0px 0px 84px" : "unset") listStyle="none" flex=1 min-height=0 testId="reader":
+              for i in range(lines) key=`row${i}`:
+                row height=40:
+                  if i == 0:
+                    textarea(bind=draft, aria-label="Notes", testId="draft", width=124, height=34)
+                  if i == 1:
+                    input(bind=title, aria-label="Title", testId="title", width=124, height=30)
+                  if i > 1:
+                    text `Line ${i}`

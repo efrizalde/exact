@@ -449,7 +449,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         #[cfg(exact_native)]
-        if let Some(tree) = &navigation {
+        if let Some(tree) = &mut navigation {
             tree.publish(&reader, numbers, &mut tables.sides, &entries.pushed)?;
             self.publish_tab_bars(&reader, numbers, &mut tables);
         }
@@ -649,7 +649,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             core.table_work().count(|c| c.sites_projected += 1);
         }
         #[cfg(exact_native)]
-        if let Some(nav) = &next.nav {
+        if let Some(nav) = &mut next.nav {
             nav.publish(&reader, numbers, &mut next.tables.sides, &entries.pushed)?;
             self.publish_tab_bars(&reader, numbers, &mut next.tables);
         }
@@ -752,11 +752,11 @@ impl<const SELECT: u32> Sites<SELECT> {
                 u64::from(node),
                 self.stacking,
                 &last.tables.sides,
-                &fresh,
+                &mut fresh,
+                true,
                 &mut staged.rows,
                 &mut staged.removals,
             );
-            crate::carried::remove_rows(&mut fresh, node);
             core.table_work().count(|c| c.entries_compared += compared);
             #[cfg(test)]
             if self.refuse_after_row {

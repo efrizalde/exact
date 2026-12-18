@@ -598,10 +598,10 @@ fn a_long_ascii_run_keeps_one_grapheme_table() {
                 .sum::<usize>(),
             scalars
         );
-        // Graphemes and line-break projection (`trim_start`/`trim_end` are `u32`
-        // and 1-to-1 LTR runs omit their cluster map). On 64-bit hosts the
-        // advance prefix has the same allocation size.
-        let expected = 2 + usize::from(std::mem::size_of::<usize>() == std::mem::size_of::<f64>());
+        // Plain ASCII needs one grapheme table and no line-break projection.
+        // The advance prefix (f64) matches its size on 64-bit hosts. Both
+        // trim tables (u32) match it on 32-bit hosts.
+        let expected = if usize::BITS == 64 { 2 } else { 3 };
         assert_eq!(tables, expected, "{bytes}-byte allocations");
         println!(
             "{scalars} scalars, {tables} allocations of {bytes} bytes, {} ns",
@@ -704,5 +704,34 @@ fn isolated_rows_reuse_question_storage_after_rollback() {
         }
         previous = Some(changes);
         rolled_back(&mut page.job, units);
+    }
+}
+
+#[test]
+fn equal_measured_leaves_finish_before_the_receipt_walk() {
+    let mut page = Page::new();
+    let count = page.tall.len();
+    for units in [1, u32::MAX] {
+        for height in [16, 19, 16] {
+            page.job.begin_txn();
+            for &node in &page.tall {
+                page.job
+                    .txn_set_leaf(node, Some(worlds::leaf_of(12, height)));
+            }
+            if height == 16 {
+                // Two polls per leaf plus three for the batch. A separate
+                // receipt walk would cost another poll for every leaf.
+                let result = page
+                    .flush(units, 2 * count + 3)
+                    .expect("unchanged leaves started receipt walks")
+                    .unwrap();
+                assert!(result.receipts.is_empty());
+                assert_eq!(result.short_circuits, count as u32);
+            } else {
+                let result = page.flush(units, usize::MAX).unwrap().unwrap();
+                assert!(result.receipts.iter().any(|(_, _, r)| !r.ops.is_empty()));
+            }
+            rolled_back(&mut page.job, units);
+        }
     }
 }

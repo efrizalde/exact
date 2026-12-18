@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(feature = "commands")]
+#[path = "pickers.rs"]
+mod pickers;
+
 #[path = "composition.rs"]
 mod composition;
 #[path = "semantics.rs"]
@@ -667,37 +671,49 @@ fn replies_with<const MOTION: bool>(
     actions: impl IntoIterator<Item = Action>,
     options: Options,
 ) -> Vec<Frame> {
+    worker_frames(options, actions, |channels| {
+        drive::<MOTION, _>(
+            host,
+            Interactions::default(),
+            HashMap::new(),
+            api::Images::default(),
+            16.,
+            Instant::now(),
+            channels,
+            #[cfg(feature = "signed-live")]
+            None,
+        )
+    })
+    .unwrap()
+}
+
+fn worker_frames(
+    options: Options,
+    actions: impl IntoIterator<Item = Action>,
+    run: impl FnOnce(Channels) -> Result<(), String>,
+) -> Result<Vec<Frame>, String> {
     let (input, events) = mpsc::channel();
     let (frames, mut sent) = unbounded();
     for action in actions {
         input.send(action).unwrap();
     }
-    drive::<MOTION>(
-        host,
-        Interactions::default(),
-        HashMap::new(),
-        api::Images::default(),
-        16.,
-        Instant::now(),
-        Channels {
-            drain_on_close: options.drain_on_close,
-            system: Default::default(),
-            entry: Default::default(),
-            #[cfg(feature = "commands")]
-            commands: options.commands.is_some(),
-            #[cfg(feature = "commands")]
-            port: None,
-            input,
-            events,
-            frames,
-        },
-    )
-    .unwrap();
+    run(Channels {
+        drain_on_close: options.drain_on_close,
+        system: Default::default(),
+        entry: Default::default(),
+        #[cfg(feature = "commands")]
+        commands: options.commands.is_some(),
+        #[cfg(feature = "commands")]
+        port: None,
+        input,
+        events,
+        frames,
+    })?;
     let mut replies = Vec::new();
     while let Ok(frame) = sent.try_recv() {
-        replies.push(frame.unwrap());
+        replies.push(frame?);
     }
-    replies
+    Ok(replies)
 }
 
 #[test]

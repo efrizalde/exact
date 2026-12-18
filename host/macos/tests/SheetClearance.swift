@@ -943,3 +943,93 @@ MainActor.assumeIsolated {
   // The pointer refresh holds hover while the row's own list is live.
   precondition(row.enclosingScrollView === list && !list.isLiveScrolling)
 }
+
+// The policy, document extent and navigation padding arrive in that order.
+// Trading the same clearance between the clip and the document leaves
+// every card in place.
+MainActor.assumeIsolated {
+  let rect = NSMakeRect(0, 0, 400, 300)
+  let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: rect)
+  window.contentView = pane
+  let zero = NSEdgeInsets()
+  pane.additionalSafeAreaInsets = NSEdgeInsets(top: 50, left: 20, bottom: 0, right: 0)
+  for leading: CGFloat in [0, 42, 84] {
+    let space = NSEdgeInsets(top: leading, left: leading, bottom: 84 - leading, right: 84 - leading)
+    let policy = MacScrollPolicy(
+      manual: false, automaticIndicators: true, content: space, track: zero)
+    for start: CGFloat in [21, 40, 0] {
+      let strip = SceneScrollView(nodeId: 33, frame: rect)
+      pane.addSubview(strip)
+      defer { strip.removeFromSuperview() }
+      let clip = strip.contentView
+      @MainActor func place(_ padded: Bool, append: CGFloat = 0, early: Bool = false) {
+        strip.setScrollPolicy(padded ? nil : policy, placing: true)
+        if early { strip.layout() }
+        let size =
+          padded
+          ? CGSize(width: 420 + append, height: 290 + append) : CGSize(width: 336, height: 206)
+        updateAppScrollExtent(strip, size, paneSize: rect.size)
+        strip.setNavigationInsets(primary: true, creditLimit: zero, padding: padded ? space : zero)
+        pane.layoutSubtreeIfNeeded()
+        precondition(clip.scrollRange.size == CGSize(width: 40 + append, height: 40 + append))
+      }
+      place(false)
+      let expected = CGPoint(x: start, y: start)
+      clip.scrollToPosition(expected)
+      strip.reflectScrolledClipView(clip)
+      for (padded, early) in [(true, false), (false, false), (true, true), (false, true)] {
+        place(padded, early: early)
+        precondition(
+          clip.scrollPosition == expected,
+          "trading inset and padding moved \(expected) to \(clip.scrollPosition), leading \(leading)"
+        )
+      }
+      if leading == 0 && start == 21 {
+        // Twelve points of the trailing inset move ahead of the reader.
+        let split = NSEdgeInsets(top: 12, left: 12, bottom: 72, right: 72)
+        strip.setScrollPolicy(nil, placing: true)
+        strip.updateExtent(CGSize(width: 420, height: 290))
+        strip.setNavigationInsets(primary: true, creditLimit: zero, padding: split)
+        pane.layoutSubtreeIfNeeded()
+        precondition(clip.scrollPosition == CGPoint(x: 33, y: 33), "leading padding was lost")
+        place(false)
+        precondition(clip.scrollPosition == expected)
+      }
+      place(true, append: 73)
+      precondition(clip.scrollPosition == expected, "padding made an append follow the new end")
+    }
+  }
+  // Only one axis trades space. The other loses a leading margin.
+  for across in [true, false] {
+    let inset = NSEdgeInsets(
+      top: across ? 12 : 0, left: across ? 0 : 12,
+      bottom: across ? 0 : 84, right: across ? 84 : 0)
+    let policy = MacScrollPolicy(
+      manual: false, automaticIndicators: true, content: inset, track: zero)
+    let strip = SceneScrollView(nodeId: 33, frame: rect)
+    pane.addSubview(strip)
+    defer { strip.removeFromSuperview() }
+    strip.setScrollPolicy(policy, placing: true)
+    strip.updateExtent(CGSize(width: across ? 336 : 500, height: across ? 500 : 206))
+    strip.setNavigationInsets(primary: true, creditLimit: zero)
+    pane.layoutSubtreeIfNeeded()
+    let position = CGPoint(x: 21, y: 21)
+    strip.contentView.scrollToPosition(position)
+    strip.setScrollPolicy(nil, placing: true)
+    strip.layout()
+    precondition(strip.contentView.scrollPosition == position, "temporary range clamped the reader")
+    strip.updateExtent(CGSize(width: across ? 420 : 500, height: across ? 500 : 290))
+    let padding = NSEdgeInsets(top: 0, left: 0, bottom: inset.bottom, right: inset.right)
+    strip.setNavigationInsets(primary: true, creditLimit: zero, padding: padding)
+    pane.layoutSubtreeIfNeeded()
+    precondition(strip.contentView.scrollPosition == position, "the other axis moved")
+    strip.setScrollPolicy(policy, placing: true)
+    strip.setNavigationInsets(primary: true, creditLimit: zero, padding: padding)
+    pane.layoutSubtreeIfNeeded()
+    precondition(strip.contentView.contentInsets.bottom == inset.bottom)
+    precondition(strip.contentView.contentInsets.right == inset.right)
+    precondition(
+      strip.contentView.scrollPosition == position, "a policy-only change moved the reader")
+  }
+}

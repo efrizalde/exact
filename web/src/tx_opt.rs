@@ -10,9 +10,10 @@ pub(crate) fn release_single_session(
     census: &crate::census::Census,
     tx_split: bool,
 ) -> bool {
-    let large = |r: &exact_plan::RegionsRow| {
+    let large_range = |r: &exact_plan::RegionsRow| {
         crate::list_hint::literal_range_count(plan, r.subject) >= Some(48)
     };
+    let large = || plan.nodes.len() >= 48 || plan.regions.iter().any(large_range);
     !options.development
         && options.fragment.is_none()
         && census.embed.is_none()
@@ -21,7 +22,22 @@ pub(crate) fn release_single_session(
         && !crate::routes::visit_state(plan)
         && !crate::resource::sources::platforms(plan)
         && !crate::window_mode::enabled(plan)
-        && (tx_split || plan.nodes.len() >= 48 || plan.regions.iter().any(large))
+        && (tx_split || large() || shared_columns(plan, census))
+}
+
+// Copies of one shared column add data, so crossing the size threshold
+// must not change the functions shipped for that column.
+fn shared_columns(plan: &Plan, census: &crate::census::Census) -> bool {
+    let probe = plan.selection();
+    let (_, graph) = crate::bindings::selection(plan);
+    probe.facts.binding_graph.set(graph);
+    crate::shapes::Shapes::select(&probe, census).selected()
+}
+
+pub(crate) fn fast_scopes(plan: &Plan) -> bool {
+    plan.facts.tx_split
+        || !crate::routes::visit_state(plan)
+            && (plan.facts.release_single_session || plan.nodes.len() >= 48)
 }
 
 /// True when a release single-session plan has zero resources and only `newest`-mode mutations,
@@ -91,16 +107,13 @@ pub(crate) fn prune_dead_mutation_runtime(
         );
         runtime = runtime.replace("putBack(saved);", "if(saved)putBack(saved);");
     }
+    if !development && fast_scopes(plan) {
+        runtime = runtime.replace(
+            "function each(rows,key,emit,site){const counts=new Map();return rows.flatMap(v=>{const id=JSON.stringify(key(v,site)),ordinal=counts.get(id)||0;counts.set(id,ordinal+1);return emit(v,id+':'+ordinal,site);});}",
+            "function each(rows,key,emit,site){const counts=new Map(),out=[];for(let i=0;i<rows.length;i++){const v=rows[i],id=JSON.stringify(key(v,site)),o=counts.get(id)||0;counts.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++)out.push(r[j]);}return out;}",
+        );
+    }
     if !delivery || !no_resources(plan, development) {
-        if !development
-            && (plan.facts.tx_split
-                || (!crate::routes::visit_state(plan) && plan.nodes.len() >= 48))
-        {
-            runtime = runtime.replace(
-                "function each(rows,key,emit,site){const counts=new Map();return rows.flatMap(v=>{const id=JSON.stringify(key(v,site)),ordinal=counts.get(id)||0;counts.set(id,ordinal+1);return emit(v,id+':'+ordinal,site);});}",
-                "function each(rows,key,emit,site){const counts=new Map(),out=[];for(let i=0;i<rows.length;i++){const v=rows[i],id=JSON.stringify(key(v,site)),o=counts.get(id)||0;counts.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++)out.push(r[j]);}return out;}",
-            );
-        }
         return runtime;
     }
     let newest_only = newest_only_no_resources(plan, development);
@@ -241,17 +254,6 @@ pub(crate) fn prune_dead_mutation_runtime(
         );
     }
 
-    // 4. Specialize `each` (flat loop without per-row flatMap closure) on release
-    // non-tabbed single-session builds.
-    if !development
-        && (plan.facts.tx_split || (!crate::routes::visit_state(plan) && plan.nodes.len() >= 48))
-    {
-        runtime = runtime.replace(
-            "function each(rows,key,emit,site){const counts=new Map();return rows.flatMap(v=>{const id=JSON.stringify(key(v,site)),ordinal=counts.get(id)||0;counts.set(id,ordinal+1);return emit(v,id+':'+ordinal,site);});}",
-            "function each(rows,key,emit,site){const counts=new Map(),out=[];for(let i=0;i<rows.length;i++){const v=rows[i],id=JSON.stringify(key(v,site)),o=counts.get(id)||0;counts.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++)out.push(r[j]);}return out;}",
-        );
-    }
-
     runtime
 }
 
@@ -385,8 +387,7 @@ pub(crate) fn cold_patch_eligible(
     mode_sheet: bool,
     viewport_lists: bool,
 ) -> bool {
-    let scope_ok = plan.facts.tx_split
-        || (!census.split_regions && !crate::routes::visit_state(plan) && plan.nodes.len() >= 48);
+    let scope_ok = plan.facts.tx_split || !census.split_regions && fast_scopes(plan);
     // A parameter shell or a path shared by several queries can open
     // with different row values from the ones in its static markup.
     let reads_url = !census.literal_regions

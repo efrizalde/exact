@@ -279,6 +279,16 @@ fn seeded_repaint_covers_changed_ink_between_matching_runs() {
     assert_eq!(shifted(&old, 22), band(0, 74, 280));
     assert_eq!(shifted(&new, 22), band(0, 39, 280));
     assert_eq!(shifted(&new, 60), band(0, 36, 280));
+    let exposed = |bottom| RECT { bottom, ..field };
+    assert_eq!(shifted(&old, -22), exposed(22));
+    assert_eq!(
+        bounds::first_change(&before, &changed, field, -12),
+        exposed(60)
+    );
+    assert_eq!(
+        bounds::first_change(&before, &changed, field, -72),
+        exposed(72)
+    );
     assert_eq!(
         repaint(&old, &[a, ('B', band(-12, 24, 310))]),
         band(0, 24, 280)
@@ -372,4 +382,77 @@ fn seeded_horizontal_ink_includes_advances_offsets_and_both_font_edges() {
     );
     metrics.glyphBoxLeft = -3000;
     assert!(bounds::horizontal(141., 20., &metrics, &[1.], &[], true).start < 80.);
+}
+
+#[path = "../src/tsf/line/color.rs"]
+mod color;
+
+#[test]
+fn seeded_color_runs_join_only_at_the_same_pen() -> windows_core::Result<()> {
+    use windows::Win32::Graphics::DirectWrite::*;
+    use windows_numerics::Vector2;
+    let face = reference::layout(&[65])?.face;
+    let other = reference::layout(&[0xd83e, 0xdd8a])?.face;
+    assert_ne!(face, other);
+    let mut batch = color::Batch::default();
+    let mut draws = Vec::new();
+    let mut draw = |at: Vector2, run: &DWRITE_GLYPH_RUN| {
+        let n = run.glyphCount as usize;
+        let ids = unsafe { std::slice::from_raw_parts(run.glyphIndices, n) };
+        let steps = unsafe { std::slice::from_raw_parts(run.glyphAdvances, n) };
+        if draws.is_empty() {
+            assert_eq!(ids, [1, 2, 7]);
+            assert_eq!(steps, [1., 1.5, 1.25]);
+        }
+        draws.push((
+            at.X,
+            at.Y,
+            run.fontEmSize,
+            run.fontFace.as_ref() == Some(&face),
+            n,
+        ));
+    };
+    assert!(batch.push(
+        &face,
+        Vector2 { X: 0., Y: 12. },
+        16.,
+        &[1, 2],
+        &[1., 1.5],
+        &mut draw,
+    ));
+    let mut add = |f, x, y, size, n| {
+        batch.push(
+            f,
+            Vector2 { X: x, Y: y },
+            size,
+            &[7; 129][..n],
+            &[1.25; 129][..n],
+            &mut draw,
+        )
+    };
+    assert!(add(&face, 2.5, 12., 16., 1));
+    assert!(add(&face, 3.875, 12., 16., 1));
+    assert!(add(&face, 5.125, 34., 16., 1));
+    assert!(add(&face, 6.375, 34., 20., 1));
+    assert!(add(&other, 7.625, 34., 20., 1));
+    assert!(add(&other, 8.875, 34., 20., 127));
+    assert!(add(&other, 167.625, 34., 20., 1));
+    assert!(!add(&other, 168.875, 34., 20., 129));
+    for advance in [0., -1., 0.1] {
+        let at = Vector2 { X: 168.875, Y: 34. };
+        assert!(!batch.push(&other, at, 20., &[7], &[advance], &mut draw));
+    }
+    batch.flush(draw);
+    assert_eq!(
+        draws,
+        [
+            (0., 12., 16., true, 3),
+            (3.875, 12., 16., true, 1),
+            (5.125, 34., 16., true, 1),
+            (6.375, 34., 20., true, 1),
+            (7.625, 34., 20., false, 128),
+            (167.625, 34., 20., false, 1)
+        ]
+    );
+    Ok(())
 }

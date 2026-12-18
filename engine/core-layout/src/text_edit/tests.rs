@@ -47,9 +47,9 @@ fn drive(text: &str, previous: Option<&DriverText>, grid: bool) -> (Option<Drive
                 }
             }
             Poll::Ready(value) => {
-                if let Some(data) = value.as_ref().and_then(|value| value.0.as_ref()) {
-                    assert!(data.value.len() - bytes <= BYTES_PER_EDIT);
-                    assert!(data.lengths.len() - entries <= 128);
+                if let Some(value) = value.as_ref() {
+                    assert!(value.len() - bytes <= BYTES_PER_EDIT);
+                    assert!(value.summary_lengths().len() - entries <= 128);
                 }
                 return (value, polls);
             }
@@ -99,7 +99,7 @@ fn distinct_line_lengths_compact_in_parts_and_measure_as_the_grid() {
         let start = std::time::Instant::now();
         let (value, polls) = drive(&text, None, true);
         let value = value.unwrap();
-        assert_eq!(value.0.as_ref().unwrap().lengths.len(), distinct + 1);
+        assert_eq!(value.summary_lengths().len(), distinct + 1);
         assert_eq!(
             polls,
             text.len().div_ceil(4096) + (distinct + 1).div_ceil(128)
@@ -148,10 +148,10 @@ fn a_linked_platform_measurer_keeps_no_grid_summary() {
     assert!(replies.get() > 0);
     let kept = &driver.nodes.find(&slot_key(slot)).unwrap().text;
     assert_eq!(&**kept, text);
-    assert!(kept.0.as_ref().unwrap().lengths.is_empty());
+    assert!(kept.summary_lengths().is_empty());
     let (value, polls) = drive(&text, None, source.uses_default_grid());
     assert_eq!(polls, text.len().div_ceil(4096));
-    assert!(value.unwrap().0.unwrap().lengths.is_empty());
+    assert!(value.unwrap().summary_lengths().is_empty());
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn multiline_fields_build_no_line_length_histogram() {
         let check = |driver: &CoreLayoutDriver, expected: &str| {
             let text = &driver.nodes.find(&slot_key(id)).unwrap().text;
             assert_eq!(&**text, expected);
-            assert_eq!(text.0.as_ref().unwrap().lengths.is_empty(), fields);
+            assert_eq!(text.summary_lengths().is_empty(), fields);
         };
         let check_pending = |driver: &CoreLayoutDriver| {
             if let Some(copy) = &driver.text_edit.as_ref().unwrap().copy {
@@ -287,7 +287,7 @@ fn caption_copy_and_promotion(rows: usize) {
     let meta = driver.nodes.find(&slot_key(caption)).unwrap();
     assert!(meta.is_caption);
     assert_eq!(&*meta.text, after);
-    assert!(meta.text.0.as_ref().unwrap().lengths.is_empty());
+    assert!(meta.text.summary_lengths().is_empty());
 
     use std::pin::pin;
     let source = TextSource::default();
@@ -316,7 +316,7 @@ fn caption_copy_and_promotion(rows: usize) {
     let kept = driver.nodes.find(&slot_key(caption)).unwrap();
     assert!(kept.is_caption);
     assert_eq!(&*kept.text, after);
-    assert!(kept.text.0.as_ref().unwrap().lengths.is_empty());
+    assert!(kept.text.summary_lengths().is_empty());
 
     driver.begin();
     while !driver.unmount(button).unwrap() {}
@@ -428,12 +428,12 @@ fn fixed(width: i32, m: Measurement) -> LeafMetrics {
 
 /// The same summary over an empty string: a leaf that reads its string answers for "".
 fn summary_only(text: &DriverText) -> DriverText {
-    let data = text.0.as_ref().unwrap();
-    DriverText(Some(Rc::new(TextData {
+    let data = text.summary().unwrap();
+    DriverText::Summarized(Rc::new(TextData {
         value: String::new(),
         lengths: data.lengths.clone(),
         collapsed: data.collapsed,
-    })))
+    }))
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn a_styled_leaf_at_the_product_limit_measures_from_its_summary() {
         let text = styled_text(bytes);
         let (value, polls) = drive(&text, None, true);
         let value = value.unwrap();
-        let data = value.0.as_ref().unwrap();
+        let data = value.summary().unwrap();
         assert_eq!(data.lengths.len(), 5);
         // One poll per part, shorter where a part would split a wide character, and one
         // that compacts the five entries.
@@ -472,11 +472,7 @@ fn a_styled_leaf_at_the_product_limit_measures_from_its_summary() {
 #[test]
 fn the_summary_check_refuses_a_leaf_that_reads_its_string() {
     let text = styled_text(1 << 17);
-    let unsummarized = DriverText(Some(Rc::new(TextData {
-        value: String::new(),
-        lengths: Box::new([]),
-        collapsed: 0,
-    })));
+    let unsummarized = DriverText::Empty;
     let answers = styled_answers(&unsummarized, &text);
     // Every combination is refused: at least its intrinsic sizes differ.
     for each in answers.chunks(5) {

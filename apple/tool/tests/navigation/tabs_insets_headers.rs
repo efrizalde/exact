@@ -131,7 +131,7 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         r.join("apple/swift/ModalPresent.swift"),
         r.join("apple/tool/tests/navigation/PrePushAndInsetProbe.swift"),
     ];
-    let defines = ["NAV_CHROME", "BACK_GUARDS", "NATIVE_HINTS"];
+    let defines = ["NAV_CHROME", "BACK_GUARDS", "NATIVE_HINTS", "VIEWPORT"];
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bin = tmp.path().join("pre_push_probe");
     let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
@@ -161,6 +161,18 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "(controller.navigationController ?? navigation[entry.outlet])",
             "navigation[entry.outlet]",
             "inactive tab root must not gain routeBackAction",
+        ),
+        (
+            "mixed-window",
+            "frame.size == rotatingFrom,",
+            "false,",
+            "rotation combined two different window sizes",
+        ),
+        (
+            "stretch-outlet",
+            "frame.size == rotatingFrom,",
+            "true,",
+            "rotation expanded a partial outlet",
         ),
         (
             "skip-containers-only",

@@ -596,7 +596,7 @@ impl LayoutRow {
     }
 }
 /// The styles the seam keeps for the next box styled alike.
-const KEPT: usize = 8;
+const KEPT: usize = 32;
 #[derive(Default)]
 pub struct LayoutSeam {
     #[cfg(test)]

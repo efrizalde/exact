@@ -39,26 +39,29 @@ pub(crate) fn command_refusal(
 
 pub(super) fn emit_drain(
     inputs: Option<CapturedInputs>,
+    companion: bool,
     sources: &mut Vec<PathBuf>,
     header: &mut String,
     swift: &mut String,
 ) {
-    // The image companion shares its first member with the captured session.
+    // Command-only turns share the base session. Receipts belong to the publisher.
     let root = crate::root();
     let base = inputs.map_or("exact_session_", CapturedInputs::prefix);
+    let publisher = inputs.map_or(base, |_| CapturedInputs::publisher(companion));
     sources.push(root.join("apple/swift/FieldCommands.swift"));
     *header += &format!(
                 "uint32_t {base}take_host_commands(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
-                 uint32_t {base}acknowledge_host_commands(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
+                 uint32_t {publisher}acknowledge_host_commands(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
             );
     *swift += &format!(
         "let takeFieldCommands = {base}take_host_commands\n\
-                 let acknowledgeFieldCommands = {base}acknowledge_host_commands\n"
+                 let acknowledgeFieldCommands = {publisher}acknowledge_host_commands\n"
     );
 }
 
 #[derive(Default)]
 pub(super) struct Commands {
+    pub companion: bool,
     pub field_drain: bool,
     pub share: bool,
     pub reveal: bool,
@@ -76,7 +79,7 @@ pub(super) fn emit(
     if !commands.field_drain
         && (commands.share || commands.reveal || commands.scheme || commands.open_url)
     {
-        emit_drain(inputs, sources, header, swift);
+        emit_drain(inputs, commands.companion, sources, header, swift);
     }
     if commands.scheme {
         swift.push_str(
@@ -123,11 +126,12 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
     for field_drain in [true, false] {
         let (mut header, mut registry, mut sources) = (String::new(), String::new(), Vec::new());
         if field_drain {
-            emit_drain(Some(inputs), &mut sources, &mut header, &mut registry);
+            emit_drain(Some(inputs), true, &mut sources, &mut header, &mut registry);
         }
         emit(
             Some(inputs),
             Commands {
+                companion: true,
                 field_drain,
                 share: true,
                 reveal: true,
@@ -154,6 +158,7 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
             assert_eq!(header.matches(name).count(), 1);
             assert_eq!(registry.matches(name).count(), 1);
         }
+        assert!(registry.contains("exact_images_clock_shown_acknowledge_host_commands"));
         assert_eq!(registry.matches("func applyWindowScheme(").count(), 1);
         assert!(!sources.iter().any(|path| path.ends_with("Field.swift")));
     }

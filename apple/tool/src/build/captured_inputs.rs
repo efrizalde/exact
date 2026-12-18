@@ -113,16 +113,12 @@ impl CapturedInputs {
                         | "shown_identity"
                         | "wake"
                 );
-                let mut symbol = format!(
-                    "{}{name}",
-                    if worker {
-                        "exact_worker_"
-                    } else if companion && override_ {
-                        self.image_prefix()
-                    } else {
-                        self.prefix()
-                    }
-                );
+                let prefix = if worker {
+                    "exact_worker_"
+                } else {
+                    Self::publisher(companion && override_)
+                };
+                let mut symbol = format!("{prefix}{name}");
                 if companion && !worker && name == "take" {
                     if accessible {
                         symbol += "_accessible";
@@ -362,7 +358,7 @@ impl CapturedInputs {
             );
         }
         if companion {
-            let prefix = self.image_prefix();
+            let prefix = Self::publisher(true);
             if reports {
                 *header += &format!(
                     "bool {prefix}scrolled(void *, uint64_t, const ExactSceneTarget *, double, double, bool);\n"
@@ -400,11 +396,7 @@ impl DialogEntries {
         let commands = resident || exact_core_plan::dialog_commands_required(plan);
         let guards = resident || exact_core_plan::back_guards_required(plan);
         (commands || guards).then_some(Self {
-            prefix: if companion {
-                "exact_images_clock_shown_"
-            } else {
-                "exact_clock_shown_"
-            },
+            prefix: CapturedInputs::publisher(companion),
             commands,
             guards,
             resident,
@@ -587,10 +579,12 @@ fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
             sources.iter().any(|p| p.ends_with("FieldFocus.swift")),
             expected || !attribute.is_empty()
         );
-        for entry in ["take_host_commands", "acknowledge_host_commands"] {
-            let symbol = format!("exact_clock_shown_{entry}");
-            assert_eq!(header.contains(&symbol), expected, "{action}: {header}");
-            assert_eq!(swift.contains(&symbol), expected, "{action}: {swift}");
+        for symbol in [
+            "exact_clock_shown_take_host_commands",
+            "exact_images_clock_shown_acknowledge_host_commands",
+        ] {
+            assert_eq!(header.contains(symbol), expected, "{action}: {header}");
+            assert_eq!(swift.contains(symbol), expected, "{action}: {swift}");
         }
         assert_eq!(
             sources.iter().any(|p| p.ends_with("FieldCommands.swift")),
@@ -797,13 +791,9 @@ pub(super) fn emit_field_entries(
             sources.push(root.join("apple/swift/FieldAutofocus.swift"));
         }
         if commands {
-            super::sharing::emit_drain(Some(inputs), sources, header, swift);
+            super::sharing::emit_drain(Some(inputs), companion, sources, header, swift);
         }
-        if companion {
-            inputs.image_prefix()
-        } else {
-            inputs.prefix()
-        }
+        CapturedInputs::publisher(companion)
     };
     *header += &format!("bool {prefix}field_edit_queued(void *, uint32_t, uint32_t);\n");
     if image_queue_probe {
@@ -1249,11 +1239,7 @@ mod field_observation_selection {
                             shown: selected.shown,
                         },
                     );
-                    let prefix = if companion {
-                        selected.image_prefix()
-                    } else {
-                        selected.prefix()
-                    };
+                    let prefix = CapturedInputs::publisher(companion);
                     if focus {
                         assert!(
                             swift.contains(&format!("let exact_session_native = {prefix}native"))
