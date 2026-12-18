@@ -163,6 +163,12 @@ so only use it with trusted app code and assets.
 
 The publisher resolves ARIA and native button ID references against the plan.
 A reference can name one unconditional target or a target in its own keyed row.
+The `aria-controls` of a `role="tab"` button can also name a `role="tabpanel"`
+drawn by a separate loop. Both loops walk the same router's `tabs` directly,
+outside any conditional, filter or other loop. Both use the tab name as the key
+and build the ID from the same literal prefix and suffix around the name, such
+as `` aria-controls=`pane-${tab.name}` `` and `` id=`pane-${panel.name}` ``.
+No other declaration may take any of the resulting IDs.
 Each constant result of an admitted finite reference must name a target.
 A button inside its own dialog may also use the same constant string template
 as the dialog's ID. The compiler expands the component's arguments at each

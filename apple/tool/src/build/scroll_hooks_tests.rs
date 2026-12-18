@@ -247,6 +247,7 @@ func suppressLayerActions(_ layer: CALayer) {}
             swiftc.args(["-Xcc", "-DIMAGES", "-D", "IMAGES"]);
         }
         let out = swiftc
+            .arg(root.join("apple/scene/SceneReads.swift"))
             .arg(root.join("apple/swift/SidebarList.swift"))
             .args(["Snapshot", "GroupedLines"].map(|n| root.join(format!("apple/swift/{n}.swift"))))
             .args(["Scene.swift", "Links.swift"].map(|n| dir.path().join(n)))

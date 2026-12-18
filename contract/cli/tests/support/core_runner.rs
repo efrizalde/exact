@@ -160,26 +160,34 @@ impl ControlValue {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct KeyboardEvent {
     pub key: String,
     pub alt: bool,
     pub ctrl: bool,
     pub meta: bool,
     pub shift: bool,
+    pub code: String,
     pub repeat: bool,
+    pub is_composing: bool,
 }
 
 impl KeyboardEvent {
-    pub fn chord(key: &str) -> Self {
-        Self {
-            key: key.into(),
-            alt: false,
-            ctrl: false,
-            meta: false,
-            shift: false,
-            repeat: false,
+    pub fn chord(mut key: &str) -> Self {
+        let mut event = Self::default();
+        while let Some((modifier, rest)) = key.split_once('+').filter(|(_, rest)| !rest.is_empty())
+        {
+            match modifier {
+                "Alt" => event.alt = true,
+                "Control" => event.ctrl = true,
+                "Meta" => event.meta = true,
+                "Shift" => event.shift = true,
+                _ => break,
+            }
+            key = rest;
         }
+        event.key = key.into();
+        event
     }
 }
 
@@ -270,45 +278,7 @@ impl Event {
     }
 
     pub fn key(spec: &str) -> Self {
-        let mut alt = false;
-        let mut ctrl = false;
-        let mut meta = false;
-        let mut shift = false;
-        let mut key = spec;
-        if let Some((prefix, rest)) = spec.rsplit_once('+') {
-            if !rest.is_empty() {
-                for m in prefix.split('+') {
-                    match m {
-                        "Alt" => alt = true,
-                        "Control" => ctrl = true,
-                        "Meta" => meta = true,
-                        "Shift" => shift = true,
-                        _ => {}
-                    }
-                }
-                key = rest;
-            } else if prefix.ends_with('+') {
-                let p = &prefix[..prefix.len() - 1];
-                for m in p.split('+') {
-                    match m {
-                        "Alt" => alt = true,
-                        "Control" => ctrl = true,
-                        "Meta" => meta = true,
-                        "Shift" => shift = true,
-                        _ => {}
-                    }
-                }
-                key = "+";
-            }
-        }
-        Self::Key(KeyboardEvent {
-            key: key.into(),
-            alt,
-            ctrl,
-            meta,
-            shift,
-            repeat: false,
-        })
+        Self::Key(KeyboardEvent::chord(spec))
     }
 
     pub fn of_host_kind(kind: u32, payload: &str) -> Result<Self, &'static str> {
@@ -1116,6 +1086,31 @@ impl<D: DataSource> Runner<D> {
         res
     }
 
+    fn dispatch_key(
+        &mut self,
+        view: ViewId,
+        kind: EventKind,
+        event: KeyboardEvent,
+    ) -> Result<(), String> {
+        let key = Value::str(&event.key);
+        if self.handler_extra_arity(view, kind) != 2 {
+            return self.dispatch_event(view, kind, Some(key));
+        }
+        // Field order follows KeyboardEvent in contract/types/src/selection.rs.
+        let record = Value::record(vec![
+            key.clone(),
+            Value::Bool(event.shift),
+            Value::Bool(event.ctrl),
+            Value::Bool(event.alt),
+            Value::Bool(event.meta),
+            Value::str(&event.code),
+            Value::Bool(event.repeat),
+            Value::Bool(event.is_composing),
+        ]);
+        self.engine
+            .dispatch_node_event_args(self.core_node(view), kind, &[key, record])
+    }
+
     pub fn dispatch(&mut self, view: ViewId, event: Event) -> Result<CommitReceipt, String> {
         let node = self.snapshot.map_back(view);
         let result = match event {
@@ -1167,13 +1162,9 @@ impl<D: DataSource> Runner<D> {
             Event::Hover(over) => {
                 self.dispatch_event(view, EventKind::Hover, Some(Value::Bool(over)))
             }
-            Event::Key(k) => self.dispatch_event(view, EventKind::Key, Some(Value::str(&k.key))),
-            Event::Keyup(k) => {
-                self.dispatch_event(view, EventKind::Keyup, Some(Value::str(&k.key)))
-            }
-            Event::Keycapture(k) => {
-                self.dispatch_event(view, EventKind::Keycapture, Some(Value::str(&k.key)))
-            }
+            Event::Key(k) => self.dispatch_key(view, EventKind::Key, k),
+            Event::Keyup(k) => self.dispatch_key(view, EventKind::Keyup, k),
+            Event::Keycapture(k) => self.dispatch_key(view, EventKind::Keycapture, k),
             Event::Focusin { .. } => self.dispatch_event(view, EventKind::Focusin, None),
             Event::Focusout { .. } => self.dispatch_event(view, EventKind::Focusout, None),
             Event::Scroll(s) => {

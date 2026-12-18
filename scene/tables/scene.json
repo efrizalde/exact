@@ -916,6 +916,11 @@
       "word": "vertical",
       "uikit": "",
       "source": "A vertical separator moves left and right. A horizontal separator moves up and down."
+    },
+    {
+      "name": "customRadioGroup",
+      "uikit": "",
+      "source": "A radio group with appearance: none keeps its individual buttons even when each button has a platform face."
     }
   ],
   "relations": [

@@ -478,10 +478,7 @@ impl CoreEngine {
         let mut dev = app.dev.clone();
         dev.authored = test;
         if test {
-            if app.plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_schema::PropId::Autofocus as u16
-            }) {
+            if engine.admitted.used().contains_key("prop.autofocus") {
                 dev.autofocus = Some(Box::default());
             }
             dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);

@@ -896,7 +896,7 @@ where
             return Err(Refusal {
                 reason: Reason::Table,
                 detail: format!("opening viewport refused: {verdict:?}"),
-                fix: "check resize and scroll handlers",
+                fix: "check resize, scroll and focus handlers",
             });
         }
         Ok(canonical)

@@ -66,17 +66,8 @@ where
         if self.inspect.dev.as_ref().unwrap().focused == target {
             return Verdict::Accepted;
         }
-        let listens = |engine: &Self, slot, kind| {
-            engine
-                .session
-                .as_ref()
-                .is_some_and(|s| s.handler(slot, kind).is_some())
-        };
-        if let Some((old, _)) = self
-            .live_focus()
-            .filter(|t| listens(self, t.0, EventKind::Blur))
-        {
-            let verdict = self.deliver_action(old, EventKind::Blur, None, writes);
+        if let Some((old, _)) = self.live_focus() {
+            let verdict = self.dispatch_focus(old, false, writes, Verdict::Accepted);
             if verdict != Verdict::Accepted {
                 return verdict;
             }
@@ -87,8 +78,8 @@ where
             }
         }
         self.inspect.dev.as_mut().unwrap().focused = None;
-        if let Some((id, _)) = target.filter(|t| listens(self, t.0, EventKind::Focus)) {
-            let verdict = self.deliver_action(id, EventKind::Focus, None, writes);
+        if let Some((id, _)) = target {
+            let verdict = self.dispatch_focus(id, true, writes, Verdict::Accepted);
             if verdict != Verdict::Accepted {
                 return verdict;
             }
@@ -97,31 +88,37 @@ where
         Verdict::Accepted
     }
 
-    // Remember every mount, including those superseded by an explicit command.
-    // A later blur must not run the same autofocus request again.
-    fn new_autofocus(&mut self) -> Option<Mount> {
-        let previous = self.inspect.dev.as_ref()?.autofocus.as_ref()?;
-        let session = self.session.as_ref()?;
-        let reader = session.reader();
-        let epoch = Some(reader.epoch());
-        if previous.epoch == epoch {
-            return None;
+    fn autofocus_candidates(&mut self) -> Vec<Mount> {
+        let mut candidates = Vec::new();
+        let Some(seen) = self.inspect.dev.as_mut().unwrap().autofocus.as_mut() else {
+            return candidates;
+        };
+        let session = self.session.as_ref().unwrap();
+        if seen.epoch == Some(session.core().scene_base().head) {
+            return candidates;
         }
+        let reader = session.reader();
         let style = session.style_reader();
-        let mut mounted = BTreeSet::new();
-        let mut first = None;
+        seen.epoch = Some(reader.epoch());
+        // A retained field cannot retry when its flag changes or it loses focus.
+        let previous = core::mem::take(&mut seen.mounted);
         for (row, _) in reader.preorder(&self.view.sites.roots).flatten() {
-            if row.properties.flag(PropId::Autofocus as u16) != Some(true) {
+            let wants_focus = row.properties.flag(PropId::Autofocus as u16) == Some(true);
+            if !wants_focus
+                && !matches!(
+                    self.view.sites.site(session.core(), row.id),
+                    Some((Kind::Field, _))
+                )
+            {
                 continue;
             }
             let target = mount(&row, &style);
-            mounted.insert(target);
-            if first.is_none() && !previous.mounted.contains(&target) {
-                first = self.focus_mount(row.id);
+            seen.mounted.insert(target);
+            if wants_focus && !previous.contains(&target) {
+                candidates.push(target);
             }
         }
-        *self.inspect.dev.as_mut()?.autofocus.as_deref_mut()? = Autofocus { epoch, mounted };
-        first
+        candidates
     }
 
     pub(super) fn settle_focus(&mut self, writes: &mut Vec<Write>) -> Result<bool, Verdict> {
@@ -145,11 +142,9 @@ where
                 false
             });
         }
-        if let Some(target) = self.new_autofocus() {
-            if requests.is_empty() && self.live_focus().is_none() {
-                requests.push(Some(target));
-            }
-        }
+        let candidates = self.autofocus_candidates();
+        // A blur dismisses the old editor without consuming the next page's autofocus.
+        let named = requests.iter().any(Option::is_some);
         let work = !requests.is_empty();
         for target in requests {
             if target.is_some_and(|t| self.focus_mount(t.0) != Some(t)) {
@@ -158,6 +153,17 @@ where
             let verdict = self.transfer_focus(target, writes);
             if verdict != Verdict::Accepted {
                 return Err(verdict);
+            }
+        }
+        if !candidates.is_empty() && !named && self.live_focus().is_none() {
+            if let Some(target) = candidates
+                .into_iter()
+                .find(|t| self.focus_mount(t.0) == Some(*t))
+            {
+                return match self.transfer_focus(Some(target), writes) {
+                    Verdict::Accepted => Ok(true),
+                    other => Err(other),
+                };
             }
         }
         Ok(work)

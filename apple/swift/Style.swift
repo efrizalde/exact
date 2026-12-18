@@ -590,6 +590,7 @@ extension SessionView {
   }
   func refreshStyles() {
     for id in Set(views.keys).union(layers.keys) { style(id) }
+    refreshRadioGroups(self)
     refreshHeaderGrounds(self)
     refreshMaterialAppearanceHook(self)
     refreshBoxShadowAppearanceHook(self)
@@ -807,6 +808,7 @@ private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 @inline(__always) private func paintInspectorSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func paintFitSheet<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func refreshRadioGroups<T: UIView>(_: T) {}
 @inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
 @inline(__always)
 private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}

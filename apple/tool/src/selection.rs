@@ -922,6 +922,28 @@ pub fn status_role(plan: &exact_plan::Plan) -> bool {
     })
 }
 
+pub(crate) fn radio_segments(plan: &exact_plan::Plan) -> bool {
+    use exact_scene::Role;
+    let has = |role: Role| {
+        let roles = [role.name().to_owned()];
+        plan.nodes.iter().any(|node| {
+            crate::admit::last_prop(plan, &node, PropId::AccessibilityRole)
+                .is_some_and(|b| names_role(plan, b.expr, &roles))
+                && !node.bindings.iter().any(|id| {
+                    let b = plan.binding(id);
+                    b.kind == exact_plan::BindingKind::Style
+                        && b.id == StyleId::Appearance as u16
+                        && literal_string(plan, b.expr) == Some("none")
+                })
+                && (role == Role::Radiogroup
+                    || native_kind(plan, &node) == Some(exact_scene_images::Kind::Button))
+        })
+    };
+    native_property(plan, &[PropId::AccessibilityChecked])
+        && has(Role::Radiogroup)
+        && has(Role::Radio)
+}
+
 fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
     if flag.is_some() && !native_property(plan, &[PropId::AccessibilityRole]) {
         return false;

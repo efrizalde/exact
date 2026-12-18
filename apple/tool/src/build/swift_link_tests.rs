@@ -953,3 +953,65 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
         .expect_err("early stdin close must fail instead of returning a partial index");
     assert!(pipe_err.to_string().contains("closed stdin"));
 }
+
+#[test]
+fn radio_segments_follow_the_plan_and_reloadable_host() {
+    let source = r#"component App:
+  state current = "A"
+  action choose(value: string):
+    current = value
+  view:
+    row role="radiogroup" aria-label="Mode":
+      for item in ["A", "B"] key=item:
+        button role="radio" aria-checked=(current == item) press=choose(item) flex-grow=1 flex-basis=0:
+          text item
+"#;
+    let selects = |source: &str, reloadable| {
+        let plan = contract::compile(source).unwrap();
+        let mut sources = Vec::new();
+        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let hosts = select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            false,
+            reloadable,
+            &mut sources,
+            &mut own,
+        )
+        .unwrap();
+        let selected = sources.iter().any(|s| s.ends_with("RadioSegments.swift"));
+        assert_eq!(selected, hosts.radio_segments);
+        let mut links = String::new();
+        SwiftHooks {
+            radio_segments: selected,
+            scroll_touch: true,
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(links.contains("struct RadioGroups"), !selected);
+        assert_eq!(
+            links.contains("extension RadioSegments: SceneTapTarget"),
+            selected
+        );
+        selected
+    };
+    assert!(selects(source, false));
+    let mixed = include_str!("../../tests/accessibility/radio.contract");
+    assert!(selects(mixed, false));
+    exact_core_link::admit_ios(&contract::compile(mixed).unwrap(), false).unwrap();
+    for role in ["radio", "radiogroup"] {
+        let custom = source.replace(
+            &format!("role=\"{role}\""),
+            &format!("role=\"{role}\" appearance=\"none\""),
+        );
+        assert!(!selects(&custom, false), "{role}");
+    }
+    let plain = source.replace("radiogroup", "group");
+    assert!(!selects(&plain, false));
+    assert!(selects(&plain, true));
+    assert!(!selects(
+        include_str!("../../../../apps/hello/app.contract"),
+        false
+    ));
+}

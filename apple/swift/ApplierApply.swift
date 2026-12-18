@@ -778,6 +778,9 @@ extension SessionView {
     #endif
     refreshFitDetents(self, geometry)
     applyNativeAppearances(touched, gates)
+    applyRadioGroups(
+      self, snapshot, whole, removed,
+      whole ? gates : touched.union(gates).union(frameSet).union(orderSet).union(tailSet))
     updateDocumentTitle(
       contextChanged: whole || rootsChanged || !reordered.isEmpty || !inertNodes.isEmpty
         || titleCoverageChanged,
@@ -902,11 +905,7 @@ extension SessionView {
       groupedLines.retire(id, departing)
       if let layer = layers.removeValue(forKey: id) {
         paintCache.removeValue(forKey: ObjectIdentifier(layer))
-        #if NAVIGATION || ALERTS
-          if !keepsDepartingAttachment(layer) { poolRemovedLayer(layer) }
-        #else
-          poolRemovedLayer(layer)
-        #endif
+        if !keepsDepartingAttachment(layer) { poolRemovedLayer(layer) }
       }
       retireBoxShadowHook(self, id)
     #endif
@@ -988,22 +987,14 @@ extension SessionView {
         : n.flags & SceneFlag.scrolls != 0
           ? PlatformScroll.self
           : (n.kind == SceneKind.box.rawValue ? PlatformBox.self : PlatformLabel.self)
-      if n.kind == SceneKind.canvas.rawValue, let canvasType = canvasViewType() {
-        type = canvasType
-      }
-      if n.kind == SceneKind.video.rawValue, let videoType = videoViewType(self) {
-        type = videoType
-      }
-      if n.kind == SceneKind.nativeview.rawValue, let nativeType = nativeViewType(self) {
-        type = nativeType
-      }
-      if n.kind == SceneKind.text.rawValue, let glyphType = tier2TextViewType(id) {
-        type = glyphType
-      }
+      if n.kind == SceneKind.canvas.rawValue { type = canvasViewType() ?? type }
+      if n.kind == SceneKind.video.rawValue { type = videoViewType(self) ?? type }
+      if n.kind == SceneKind.nativeview.rawValue { type = nativeViewType(self) ?? type }
+      if n.kind == SceneKind.text.rawValue { type = tier2TextViewType(id) ?? type }
       type = selectedViewType(self, n) ?? type
       #if ACCESSIBILITY
         type = separatorViewType(self, id, type)
-        if let progress = progressType(n) { type = progress }
+        type = progressType(n) ?? type
         if recreatesOnState(id) { remove(id) }
       #endif
       #if HREFS
@@ -1386,6 +1377,9 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 @inline(__always) private func mountBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func selectedViewType<T>(_: T, _: ExactSceneNode) -> UIView.Type? { nil }
 @inline(__always) private func applyControlFace<T>(_: T, _: UInt32, _: UInt32) {}
+@inline(__always) private func applyRadioGroups<T: UIView>(
+  _: T, _: Snapshot, _: Bool, _: [UInt32], _: @autoclosure () -> Set<UInt32>
+) {}
 @inline(__always) private func makeControlView<T: UIView>(_: T, _: UIView.Type) -> UIView? {
   nil
 }

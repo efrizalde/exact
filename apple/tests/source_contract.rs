@@ -165,6 +165,7 @@ fn swift_files_are_formatted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let entries = [
         "swift",
+        "controls",
         "auth/swift",
         "account-origin/swift",
         "row-raster",

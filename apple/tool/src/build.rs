@@ -1091,6 +1091,7 @@ fn build_at(
         }
         let ordinary_resident = resident.is_some_and(|(_, _, kind)| !kind.draws());
         let mut hooks = swift_hooks::SwiftHooks {
+            radio_segments: hosts.radio_segments,
             appearance,
             heading,
             text_styles,
