@@ -116,6 +116,119 @@ test('spreadsheet recalculates a formula chain with 100 times as many retained c
   }, {dev: true});
 }, 30000);
 
+async function checkDetailRows(evaluate) {
+  expect(await evaluate(`(() => {
+    const rows = Array.from(node('detail').children).slice(-32);
+    const doors = nodes => nodes.filter(n => typeof n._door === 'function').length;
+    return [rows.length, doors(rows), doors([...rows, node('close')])];
+  })()`)).toEqual([32, 0, 1]);
+}
+
+test('Back restores a keyed opener without copying all its siblings', async () => {
+  const transform = source => source.replace(
+    '      button press=open testId="open"\n        text "Open"',
+    '      scroll testId="master" height=120 width=480\n' +
+    '        for i in range(64) key=i\n' +
+    '          button press=open testId=`open-${i}` height=30 flex-shrink=0\n' +
+    '            text `Open item ${i}`');
+  await suite.run('routes', async ({evaluate, click, wait, frame}) => {
+    const seed = await evaluate(`(() => {
+      const pane = node('master'), rows = pane.children, from = Array.from;
+      const dataset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'dataset').get;
+      globalThis.rowReads = 0;
+      for (const button of rows) Object.defineProperty(button, 'dataset', {
+        get() { rowReads++; return dataset.call(this); }
+      });
+      globalThis.rowCopies = 0;
+      Array.from = function(items, ...args) {
+        if (items === rows) rowCopies++;
+        return from.call(this, items, ...args);
+      };
+      Array.from(rows, button => button.dataset.k);
+      return [rowCopies, rowReads];
+    })()`);
+    expect(seed).toEqual([1, 64]);
+    for (const id of ['open-0', 'open-63']) {
+      await frame();
+      await evaluate(`globalThis.openerNode=node('${id}');openerNode.scrollIntoView({block:'nearest'})`);
+      const top = await evaluate("node('master').scrollTop");
+      await click(id);
+      await checkDetailRows(evaluate);
+      const saved = await evaluate('navigation.entries().at(-2).getState().scroll.nodes.map(row=>row[2])');
+      expect(saved).toEqual([top]);
+      await evaluate(`{
+        node('draft').focus();
+        if (openerNode === node('open-63')) {
+          const key = openerNode.dataset.k;
+          const decoy = document.createElement('button');
+          decoy.dataset.k = key;
+          node('open-0').append(decoy);
+          node('master').append(decoy.cloneNode());
+        }
+        rowCopies = rowReads = 0;
+      }`);
+      await click('close');
+      await wait("location.pathname==='/'&&!node('detail')");
+      expect(await evaluate('[document.activeElement===openerNode, rowCopies]')).toEqual([true, 0]);
+      expect(await evaluate('rowReads')).toBeLessThanOrEqual(10);
+    }
+    return {seed};
+  }, {transform});
+}, 30000);
+
+test('Back restores the opener pane before the next frame and honours intervening scroll input', async () => {
+  const transform = source => source +
+    '      scroll testId="pane" width=120 height=80\n' +
+    '        text "Page" height=640 width=840 flex-shrink=0\n';
+  await suite.run('routes', async ({evaluate, click, wait, frame}) => {
+    await evaluate(`{
+      history.scrollRestoration = 'manual';
+      globalThis.placements = [];
+      navigation.addEventListener('currententrychange', event => {
+        if (event.navigationType !== 'traverse') return;
+        const pane = node('pane');
+        placements.push([pane.scrollLeft, pane.scrollTop]);
+        pane.scrollTo(24, 32);
+        if (nextInput) pane.dispatchEvent(new Event(nextInput, {bubbles:true}));
+      });
+    }`);
+    for (const input of [null, 'wheel', 'touchmove']) {
+      await evaluate(`globalThis.nextInput=${JSON.stringify(input)};node('pane').scrollTo(50,340)`);
+      await click('open');
+      await wait("node('pane').scrollTop===0");
+      await click('close');
+      await wait("location.pathname==='/'&&!node('detail')");
+      expect(await evaluate('placements.at(-1)')).toEqual([50, 340]);
+      await frame();
+      expect(await evaluate("[node('pane').scrollLeft,node('pane').scrollTop]"))
+        .toEqual(input ? [24, 32] : [50, 340]);
+    }
+    return {placements: await evaluate('placements')};
+  }, {transform});
+}, 30000);
+
+test('history keeps independent offsets for repeated scrollers at one site', async () => {
+  const transform = source => source +
+    '      for i in range(3) key=i\n' +
+    '        scroll testId=`pane-${i}` height=60\n' +
+    '          text "Page" height=480 flex-shrink=0\n';
+  await suite.run('routes', async ({evaluate, click, wait}) => {
+    await evaluate(`{
+      node('pane-0').scrollTop = 75;
+      node('pane-1').scrollTop = 120;
+      node('pane-1').inert = true;
+      node('pane-2').scrollTop = 210;
+    }`);
+    await click('open');
+    const saved = await evaluate('navigation.entries().at(-2).getState().scroll.nodes.map(row=>row[2])');
+    expect(saved).toEqual([75, 210]);
+    await click('close');
+    await wait("location.pathname==='/'&&!node('detail')");
+    await wait("node('pane-0').scrollTop===75 && node('pane-2').scrollTop===210");
+    return {saved};
+  }, {transform});
+}, 30000);
+
 test('navigation pinball retires old screens and restores the URL and stack', async () => {
   await suite.run('routes', async ({call, evaluate, click, frame}) => {
     const rounds = full ? 1000 : 20;
@@ -139,11 +252,7 @@ test('navigation pinball retires old screens and restores the URL and stack', as
           node('detail').lastElementChild.textContent]`))
         .toEqual(['/items/' + i, '/items/' + i, '2', '', 'Item ' + i + ', row 31']);
       if (i === 1) {
-        expect(await evaluate(`(() => {
-          const rows = Array.from(node('detail').children).slice(-32);
-          const doors = nodes => nodes.filter(n => typeof n._door === 'function').length;
-          return [doors(rows), doors([...rows, node('close')])];
-        })()`)).toEqual([0, 1]);
+        await checkDetailRows(evaluate);
       }
       await evaluate(`{
         departed.push(new WeakRef(node('detail')));

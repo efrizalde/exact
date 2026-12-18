@@ -10,9 +10,29 @@ final class WorkerCoreTextMeasurer {
   private struct FontKey: Hashable {
     let size: UInt32, weight: UInt32, slant: UInt32, family: UInt32, numeric: UInt32
   }
+  // Retain the normalized string without copying it into Data. Canonically
+  // equivalent spellings can have different advances in Core Text.
+  private struct TextBytes: Hashable {
+    let value: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+      var a = lhs.value
+      var b = rhs.value
+      return a.withUTF8 { left in
+        b.withUTF8 { right in
+          left.count == right.count
+            && memcmp(left.baseAddress!, right.baseAddress!, left.count) == 0
+        }
+      }
+    }
+
+    func hash(into hasher: inout Hasher) {
+      var text = value
+      text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+    }
+  }
   private struct CacheKey: Hashable {
-    // Core Text can use different glyphs and advances for canonically equivalent strings.
-    let text: Data
+    let text: TextBytes
     let font: FontKey
     let widthBits: UInt32
     let lineHeightBits: UInt32
@@ -30,8 +50,27 @@ final class WorkerCoreTextMeasurer {
   private var previews: [CacheKey: ExactSceneMetrics] = [:]
   private var previousPreviews: [CacheKey: ExactSceneMetrics] = [:]
   private var previewBytes = 0
-  private var asciiWidths: [FontKey: (lineHeight: CGFloat, ascent: CGFloat, widths: [CGFloat])] =
-    [:]
+  private struct AttributeKey: Hashable {
+    let font: ObjectIdentifier
+    let spacing: UInt32
+  }
+  private var attributes: [AttributeKey: CFDictionary] = [:]
+
+  private func attributed(_ text: String, _ font: CTFont, _ spacing: Float) -> CFAttributedString {
+    // The dictionary retains its font for the lifetime of the identity key.
+    let key = AttributeKey(font: ObjectIdentifier(font), spacing: spacing.bitPattern)
+    let attrs: CFDictionary
+    if let hit = attributes[key] {
+      attrs = hit
+    } else {
+      var values: [CFString: Any] = [kCTFontAttributeName: font]
+      if spacing != 0 { values[kCTKernAttributeName] = CGFloat(spacing) }
+      attrs = values as CFDictionary
+      if attributes.count >= 64 { attributes.removeAll(keepingCapacity: true) }
+      attributes[key] = attrs
+    }
+    return CFAttributedStringCreate(nil, text as CFString, attrs)!
+  }
 
   func resolveFont(_ style: ExactSceneResolvedStyle) -> CTFont {
     let key = FontKey(
@@ -102,7 +141,6 @@ final class WorkerCoreTextMeasurer {
   private static let whiteSpacePre: UInt32 = 4
 
   private func normalizeWhitespace(_ text: String, _ whitespace: UInt32) -> String {
-    if let normalized = workerLabelText(self, text, whitespace) { return normalized }
     guard !text.isEmpty else { return "" }
     // Matches `kernel/tables/schema.json` WhiteSpace: 0=normal, 1=pre-wrap, 2=nowrap, 3=pre-line, 4=pre.
     if whitespace == Self.whiteSpacePreWrap || whitespace == Self.whiteSpacePre {
@@ -136,7 +174,7 @@ final class WorkerCoreTextMeasurer {
     }
     if !needsCollapse && !prevSpace { return text }
     var out = ""
-    out.reserveCapacity(text.utf8.count)
+    out.reserveCapacity(min(text.utf8.count, Self.labelLimit))
     var inSpace = false
     for ch in text {
       if ch == "\r" { continue }
@@ -190,7 +228,12 @@ final class WorkerCoreTextMeasurer {
       }
       let rawText = String(
         decoding: UnsafeBufferPointer(rebasing: bytes[start..<(start + len)]), as: UTF8.self)
-      let text = normalizeWhitespace(rawText, paragraph.whitespace)
+      let hostText = workerLabelText(self, rawText, paragraph.whitespace)
+      let text = hostText ?? normalizeWhitespace(rawText, paragraph.whitespace)
+      // AppKit measures pre and nowrap intrinsically. Other hosts can still
+      // clip the reported advance to the original offer.
+      let labelWidth: Float = nowrap ? .infinity : measureWidth
+      let cacheWidth = hostText == nil ? width : labelWidth
       guard !text.isEmpty else { return ExactSceneMetrics(width: 0, height: 0, baseline: 0) }
       let fontKey = FontKey(
         size: run.style.size.bitPattern, weight: run.style.weight, slant: run.style.slant,
@@ -198,11 +241,11 @@ final class WorkerCoreTextMeasurer {
       let cacheKey: CacheKey?
       if text.utf8.count <= Self.previewLimit {
         let key = CacheKey(
-          text: Data(text.utf8), font: fontKey, widthBits: width.bitPattern,
+          text: TextBytes(value: text), font: fontKey, widthBits: cacheWidth.bitPattern,
           lineHeightBits: Float(fixedLH ?? -1).bitPattern, clamp: UInt32(clamp),
           spacingBits: run.style.spacing.bitPattern, whitespace: paragraph.whitespace,
           alignment: paragraph.alignment, direction: paragraph.direction)
-        if key.text.count <= Self.labelLimit {
+        if key.text.value.utf8.count <= Self.labelLimit {
           if let hit = labels[key] { return hit }
         } else if let hit = previews[key] ?? previousPreviews[key] {
           return hit
@@ -213,9 +256,9 @@ final class WorkerCoreTextMeasurer {
       }
 
       let ctFont = resolveFont(run.style)
+      let label = attributed(text, ctFont, run.style.spacing)
       if let measured = workerSingleLabel(
-        self, text, ctFont, run.style.spacing, nowrap ? .infinity : CGFloat(measureWidth), clamp,
-        fixedLH)
+        self, text, label, ctFont, run.style.spacing, CGFloat(labelWidth), clamp, fixedLH)
       {
         storeCache(cacheKey, measured)
         return measured
@@ -227,16 +270,8 @@ final class WorkerCoreTextMeasurer {
       let baselineShift = fixedLH.map { ($0 - ascent - descent) * 0.5 } ?? 0
       let baseAscender = ascent + baselineShift
 
-      var attrs: [CFString: Any] = [kCTFontAttributeName: ctFont]
-      if run.style.spacing != 0 {
-        attrs[kCTKernAttributeName] = CGFloat(run.style.spacing)
-      }
-      let result: ExactSceneMetrics
-      // Single-line CTLine fast path when no embedded newline and either nowrap, clamp==1, or fits in width.
       if !text.contains("\n") {
-        let attrStr = CFAttributedStringCreate(
-          kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
-        let line = CTLineCreateWithAttributedString(attrStr)
+        let line = CTLineCreateWithAttributedString(label)
         let lineW = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
         if clamp == 1 || !measureWidth.isFinite
           || workerTextAdvance(self, lineW) <= CGFloat(measureWidth)
@@ -244,16 +279,15 @@ final class WorkerCoreTextMeasurer {
           let h = Float(ceil(fixedLH ?? naturalLH))
           let w = Float(
             workerTextAdvance(self, width.isFinite ? min(lineW, CGFloat(width)) : lineW))
-          result = ExactSceneMetrics(
+          let result = ExactSceneMetrics(
             width: w, height: h, baseline: clampBaseline(baseAscender, height: h))
           storeCache(cacheKey, result)
           return result
         }
       }
-      // Multi-line CoreText framesetter path (pure off-main, handles clamp & fixed lineHeight).
-      result = measureMultilineCoreText(
-        text: text, font: ctFont, attrs: attrs, width: measureWidth, clamp: clamp, fixedLH: fixedLH,
-        naturalLH: naturalLH, baseAscender: baseAscender)
+      let result = measureMultilineAttr(
+        combined: applyingLineHeight(fixedLH, to: label), width: measureWidth, clamp: clamp,
+        fixedLH: fixedLH, naturalLH: naturalLH, baseAscender: baseAscender)
       storeCache(cacheKey, result)
       return result
     }
@@ -274,10 +308,7 @@ final class WorkerCoreTextMeasurer {
       let l = CTFontGetLeading(ctFont)
       maxNaturalLH = max(maxNaturalLH, ceil(a + d + l))
       maxAscender = max(maxAscender, a + (fixedLH.map { ($0 - a - d) * 0.5 } ?? 0))
-      var attrs: [CFString: Any] = [kCTFontAttributeName: ctFont]
-      if run.style.spacing != 0 { attrs[kCTKernAttributeName] = CGFloat(run.style.spacing) }
-      let part = CFAttributedStringCreate(
-        kCFAllocatorDefault, rawText as CFString, attrs as CFDictionary)!
+      let part = attributed(rawText, ctFont, run.style.spacing)
       CFAttributedStringReplaceAttributedString(
         combined, CFRange(location: CFAttributedStringGetLength(combined), length: 0), part)
     }
@@ -286,32 +317,24 @@ final class WorkerCoreTextMeasurer {
       naturalLH: maxNaturalLH, baseAscender: maxAscender)
   }
 
-  private func measureMultilineCoreText(
-    text: String, font: CTFont, attrs: [CFString: Any], width: Float, clamp: Int,
-    fixedLH: CGFloat?, naturalLH: CGFloat, baseAscender: CGFloat
-  ) -> ExactSceneMetrics {
-    var fullAttrs = attrs
-    if let lh = fixedLH {
-      var minLH = lh
-      var maxLH = lh
-      let para = withUnsafePointer(to: &minLH) { minPtr in
-        withUnsafePointer(to: &maxLH) { maxPtr in
-          let settings = [
-            CTParagraphStyleSetting(
-              spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: minPtr),
-            CTParagraphStyleSetting(
-              spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: maxPtr),
-          ]
-          return CTParagraphStyleCreate(settings, settings.count)
-        }
-      }
-      fullAttrs[kCTParagraphStyleAttributeName] = para
+  private func applyingLineHeight(_ height: CGFloat?, to label: CFAttributedString)
+    -> CFAttributedString
+  {
+    guard var height else { return label }
+    let style = withUnsafePointer(to: &height) { ptr in
+      let settings = [
+        CTParagraphStyleSetting(
+          spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: ptr),
+        CTParagraphStyleSetting(
+          spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: ptr),
+      ]
+      return CTParagraphStyleCreate(settings, settings.count)
     }
-    let attrStr = CFAttributedStringCreate(
-      kCFAllocatorDefault, text as CFString, fullAttrs as CFDictionary)!
-    return measureMultilineAttr(
-      combined: attrStr, width: width, clamp: clamp, fixedLH: fixedLH, naturalLH: naturalLH,
-      baseAscender: baseAscender)
+    let copy = CFAttributedStringCreateMutableCopy(nil, 0, label)!
+    CFAttributedStringSetAttribute(
+      copy, CFRange(location: 0, length: CFAttributedStringGetLength(label)),
+      kCTParagraphStyleAttributeName, style)
+    return copy
   }
 
   private func measureMultilineAttr(
@@ -364,7 +387,7 @@ final class WorkerCoreTextMeasurer {
 
   private func storeCache(_ key: CacheKey?, _ val: ExactSceneMetrics) {
     guard let key else { return }
-    let bytes = key.text.count
+    let bytes = key.text.value.utf8.count
     if bytes <= Self.labelLimit {
       if labels.count >= 4_096 { labels.removeAll(keepingCapacity: true) }
       labels[key] = val
@@ -467,7 +490,7 @@ func measureWorkerCoreText(
 ) -> String? { nil }
 
 @inline(__always) private func workerSingleLabel<T: AnyObject>(
-  _: T, _: String, _: CTFont, _: Float, _: CGFloat, _: Int, _: CGFloat?
+  _: T, _: String, _: CFAttributedString, _: CTFont, _: Float, _: CGFloat, _: Int, _: CGFloat?
 ) -> ExactSceneMetrics? { nil }
 
 @inline(__always) private func workerTextFrame<T: AnyObject>(

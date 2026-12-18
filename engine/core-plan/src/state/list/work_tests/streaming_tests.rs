@@ -85,6 +85,103 @@ component App:
     );
 }
 
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_bottom_padding_does_not_evict_a_loaded_return_row() {
+    let source = r#"component App
+  state offset = 0
+  state page = 0
+  action moved(x: number, y: number)
+    offset = y
+    page = 1
+  view
+    list listStyle="none" scroll=moved virtualized=true estimated-item-height=36 height=728 width=120 box-sizing="border-box" padding-top=4 padding-bottom=8 testId="window"
+      for i in range(135) key=`${page}-${i}`
+        view height=36
+"#;
+    for padding in [0, 7, 8, 9, 35, 36, 37, 72] {
+        let text = source.replace("padding-bottom=8", &format!("padding-bottom={padding}"));
+        let plan = contract::compile(&text).unwrap();
+        for (initial, step_back) in [(0., 600.), (16., 728.)] {
+            let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 728 * 64)).unwrap();
+            let id = s.target("window").unwrap();
+            settle(&mut s, id, 0.);
+            let end = s.window_position(id).unwrap().1;
+            for step in 1..=6 {
+                settle(&mut s, id, initial + 600. * f64::from(step));
+            }
+            let before = rows(&s, id);
+            assert_eq!(before.len(), 106);
+            let renders = s.core().table_work().read().rows_rendered;
+            for at in [end, end, end - step_back, end - 2. * step_back] {
+                settle(&mut s, id, at);
+                let mounted = rows(&s, id);
+                assert_eq!(mounted.len(), before.len(), "padding {padding} at {at}");
+                assert_eq!(mounted, before);
+                assert_eq!(s.window_position(id).unwrap().0, at);
+                assert!(s.window_quiet_interval(id).is_none());
+            }
+            assert_eq!(s.core().table_work().read().rows_rendered, renders);
+            if padding == 8 {
+                settle(&mut s, id, end - step_back);
+                settle(&mut s, id, end);
+                assert_eq!(rows(&s, id), before);
+                if initial > 0. {
+                    settle(&mut s, id, end - 0.5);
+                    assert_eq!(rows(&s, id).len(), before.len(), "half-point return");
+                    settle(&mut s, id, end);
+                    assert_eq!(rows(&s, id), before);
+                }
+                // Move one row of height above the mounted span, keeping the
+                // same extent. The widened window now needs an absent row.
+                let list = s.list(id).unwrap();
+                let measure = |i, height| {
+                    let mut index = list.index.borrow_mut();
+                    let token = index.measurement_token_at(i).unwrap();
+                    assert!(index.set_measured_height_at(i, token, height).unwrap());
+                };
+                measure(28, 72.);
+                measure(133, 18.);
+                measure(134, 18.);
+                let index = list.index.borrow();
+                let window = list.row_window(&index, 728.).unwrap();
+                let lead = list.lead_mult.map(|m| m * 728.);
+                let wider = index
+                    .window_led(list.offset, 728., [lead[0] + 8., lead[1]], [None, None])
+                    .unwrap();
+                assert_eq!(wider.overscan.start, 28);
+                assert_eq!(window.overscan.start, 29);
+                drop(index);
+                measure(28, 36.);
+                measure(133, 36.);
+                measure(134, 36.);
+                let moved = s.handler(id, exact_plan::EventKind::Scroll).unwrap();
+                s.action(moved, &[Value::Number(0.), Value::Number(end)])
+                    .unwrap();
+                let keys = |s: &Session| {
+                    let list = s.list(id).unwrap();
+                    list.mounted
+                        .iter()
+                        .filter_map(|m| match m.child {
+                            Child::Row(i) => Some(list.row(i).identity.clone()),
+                            Child::Space(..) => None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let expected: Vec<_> = (30..135).map(|i| format!("s:1-{i}")).collect();
+                assert_eq!(keys(&s), expected);
+                let replaced = rows(&s, id);
+                assert_eq!(replaced.len(), 105, "no carry across key replacement");
+                settle(&mut s, id, end);
+                assert_eq!(rows(&s, id), replaced);
+                settle(&mut s, id, end - 1.);
+                assert_eq!(rows(&s, id), replaced);
+                assert_eq!(keys(&s), expected);
+            }
+        }
+    }
+}
+
 #[test]
 fn changing_the_active_row_only_renders_the_two_changed_backgrounds() {
     let src = r#"component App:

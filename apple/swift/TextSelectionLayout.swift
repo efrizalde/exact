@@ -88,7 +88,14 @@ final class SelectionLayout {
     // A newline fills the remaining width of a TextKit selection rectangle.
     // Bound each visual run by its own line's occupied width and type metrics.
     layout.enumerateLineFragments(forGlyphRange: glyphs) { line, used, _, row, stop in
-      let cut = NSIntersectionRange(row, glyphs)
+      var cut = NSIntersectionRange(row, glyphs)
+      // A tail ellipsis occupies space but belongs to none of the omitted runs.
+      if self.container.lineBreakMode == .byTruncatingTail && row.length > 0 {
+        let hidden = self.layout.truncatedGlyphRange(inLineFragmentForGlyphAt: row.location)
+        if hidden.location != NSNotFound {
+          cut = NSIntersectionRange(cut, NSRange(location: 0, length: hidden.location))
+        }
+      }
       guard cut.length > 0, used.width > 0 else { return }
       let index = self.layout.characterIndexForGlyph(at: cut.location)
       guard index < self.storage.length else { return }

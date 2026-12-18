@@ -64,11 +64,54 @@ impl MotionWindow {
     }
 }
 
+/// A D15 window shares one service across its sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataWindow {
+    Local,
+    Reads,
+    Sends,
+}
+
+impl DataWindow {
+    fn identity(self) -> (MotionWindow, &'static str, &'static str) {
+        match self {
+            Self::Local => (
+                MotionWindow::Local,
+                "local-transfer-v1",
+                "exact-linux-local-transfer",
+            ),
+            Self::Reads => (
+                MotionWindow::Reads,
+                "reads-transfer-v1",
+                "exact-linux-reads-transfer",
+            ),
+            Self::Sends => (
+                MotionWindow::Sends,
+                "sends-transfer-v1",
+                "exact-linux-sends-transfer",
+            ),
+        }
+    }
+
+    pub fn presenter(self, motion: bool, transfer: bool) -> Provider {
+        if transfer && !motion {
+            Provider::DataTransfer(self)
+        } else {
+            self.identity().0.presenter(motion)
+        }
+    }
+}
+
 impl Provider {
+    #[cfg(feature = "transfers")]
+    pub(super) fn transfers(self) -> bool {
+        matches!(self, Self::Transfer | Self::DataTransfer(_))
+    }
+
     pub fn base(self) -> Self {
         match self {
-            #[cfg(feature = "transfers")]
             Self::Transfer => Self::Commands,
+            Self::DataTransfer(window) => window.identity().0.presenter(false),
             Self::MotionWindow(window) => window.identity().0,
             provider => provider,
         }
@@ -140,8 +183,8 @@ impl Provider {
             Self::Documents => "documents-v3",
             Self::Motion => "motion-v3",
             Self::MotionWindow(window) => window.identity().1,
-            #[cfg(feature = "transfers")]
             Self::Transfer => "transfer-v3",
+            Self::DataTransfer(window) => window.identity().1,
             Self::Plain => "plain-v2",
             Self::Commands => "commands-v6",
             Self::Local => "local-v1",
@@ -190,8 +233,8 @@ impl Provider {
             Self::Documents => "exact-linux-documents",
             Self::Motion => "exact-linux-motion",
             Self::MotionWindow(window) => window.identity().2,
-            #[cfg(feature = "transfers")]
             Self::Transfer => "exact-linux-transfer",
+            Self::DataTransfer(window) => window.identity().2,
             Self::Plain => "exact-linux-desktop",
             Self::Commands => "exact-linux-commands",
             Self::Local => "exact-linux-local",
@@ -256,9 +299,9 @@ impl App {
                 _ => self_contained = false,
             }
         }
+        let transfer = super::transfers::requested(plan);
         if self_contained {
-            #[cfg(feature = "transfers")]
-            if !motion && super::transfers::requested(plan) {
+            if !motion && transfer {
                 return Provider::Transfer;
             }
             return if window {
@@ -269,19 +312,19 @@ impl App {
                 Provider::Plain
             };
         }
-        let select = |base, service: MotionWindow| {
-            if window || viewport || motion {
-                service.presenter(motion)
+        let select = |base, service: DataWindow| {
+            if window || viewport || motion || transfer {
+                service.presenter(motion, transfer)
             } else {
                 base
             }
         };
         if self.binding.is_some() {
-            select(Provider::Local, MotionWindow::Local)
+            select(Provider::Local, DataWindow::Local)
         } else if plan.fetches.iter().any(|f| plan.str(f.method) != "GET") {
-            select(Provider::Sends, MotionWindow::Sends)
+            select(Provider::Sends, DataWindow::Sends)
         } else {
-            select(Provider::Reads, MotionWindow::Reads)
+            select(Provider::Reads, DataWindow::Reads)
         }
     }
 }

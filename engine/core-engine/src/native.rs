@@ -13,7 +13,7 @@ use exact_schema::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn sheet_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
+pub(super) fn content_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
     (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
 }
 

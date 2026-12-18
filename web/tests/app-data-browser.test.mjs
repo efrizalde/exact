@@ -960,3 +960,38 @@ component App:
     rmSync(app, {recursive:true, force:true});
   }
 }, 30000);
+
+test('the visible row survives scrolling past virtual list padding', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'exact-list-padding-'));
+  let browser;
+  try {
+    copyFileSync('apps/hello/app.json', join(app, 'app.json'));
+    const names = Array.from({length: 60}, (_, i) => String(i));
+    writeFileSync(join(app, 'app.contract'), `component App:
+  state names = ${JSON.stringify(names)}
+  view:
+    column:
+      list virtualized=true height=100 padding-top=80 estimated-item-height=20:
+        for name in names key=name:
+          column height=20:
+            text name
+`);
+    browser = await suiteBrowser();
+    const page = await publishedPage(app, join(app, 'site'), browser);
+    const rail = page.locator('[data-k=window-rail]');
+    for (const index of [0, 30, 0]) {
+      await rail.evaluate(async (el, i) => {
+        el.parentElement.scrollTop = 80 + i * 20;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, index);
+      await page.waitForFunction(i => {
+        const rail = document.querySelector('[data-k=window-rail]');
+        const {top, left} = rail.parentElement.getBoundingClientRect();
+        return document.elementFromPoint(left + 10, top + 10)?.closest('[role=listitem]')?.textContent === String(i);
+      }, index);
+    }
+  } finally {
+    await browser?.close();
+    rmSync(app, {recursive: true, force: true});
+  }
+}, 30000);

@@ -974,6 +974,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 live,
                 program,
                 position: RegionPosition { parent, cut },
+                row_names: Default::default(),
                 reads,
                 rows: kept,
                 positions,

@@ -161,7 +161,9 @@ fn catalogue_log(log: &str, restored: usize, total: usize) -> std::result::Resul
 fn catalogue_log_refuses_an_archive_build_on_a_warm_checkout() {
     let warm = "Apple device catalogue restored 50/50 archives";
     catalogue_log(warm, 50, 50).unwrap();
-    let seed = format!("Apple device catalogue builds rust/aarch64-apple-ios/release/libexact_apple_session.a\n{warm}");
+    let seed = format!(
+        "Apple device catalogue builds rust/aarch64-apple-ios/release/libexact_apple_session.a\n{warm}"
+    );
     assert!(catalogue_log(&seed, 50, 50)
         .unwrap_err()
         .contains("saw 1 builds"));
@@ -551,10 +553,10 @@ fn compare_device_checkouts() -> Result<()> {
         !path.try_exists().unwrap(),
         "temporary checkout survived the comparison"
     );
-    for app in ["hello", "notes"] {
+    for (app, exe) in [("hello", "Hello"), ("notes", "Notes")] {
         eprintln!(
             "{app}: original {} longer {}",
-            left[app]["files"]["Hello"], right[app]["files"]["Hello"]
+            left[app]["files"][exe], right[app]["files"][exe]
         );
     }
     let errors = compare(&left, &right);
@@ -612,7 +614,7 @@ fn linked(product: Product) -> Result<(Product, exact_apple_tool::ledger::Forbid
     let of = text.lines().next().and_then(|l| l.strip_prefix("# Path: "));
     assert_eq!(
         of.map(Path::new),
-        Some(product.bundle.join("Hello").as_path()),
+        Some(product.executable.as_path()),
         "the link map beside {} is another link's",
         product.identifier
     );

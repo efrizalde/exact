@@ -157,7 +157,11 @@ fn literal(e: &Expr) -> Option<String> {
         Expr::Str(s, _) => quote(s),
         Expr::Bool(b, _) => b.to_string(),
         Expr::None(_) => "none".into(),
-        Expr::List(items, _) if items.is_empty() => "[]".into(),
+        Expr::Some(v, _) => format!("some({})", literal(v)?),
+        Expr::List(items, _) => {
+            let items = items.iter().map(literal).collect::<Option<Vec<_>>>()?;
+            format!("[{}]", items.join(","))
+        }
         _ => return None,
     })
 }
@@ -441,10 +445,17 @@ pub(crate) fn state_holds(
     values: &[String],
 ) -> bool {
     use contract_syntax::StateComparison as C;
+    let Some(got) = got else { return false };
+    let mut plain = got;
+    while let Some(inner) = plain
+        .strip_prefix("some(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        plain = inner;
+    }
     match comparison {
-        C::Equal | C::In => got.is_some_and(|got| values.iter().any(|value| value == got)),
-        C::AtLeast | C::AtMost => got
-            .and_then(crate::property::number)
+        C::Equal | C::In => values.iter().any(|value| value == got || value == plain),
+        C::AtLeast | C::AtMost => crate::property::number(plain)
             .zip(
                 values
                     .first()

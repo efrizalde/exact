@@ -622,14 +622,10 @@ component Detail(line: Entry, previous: Entry?):
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let (_, js) = doc_script(dir.path(), "index.html");
     assert!(js.contains("function _c0(k,$p)"));
-    assert!(
-        js.contains("equal(v1[0],$p[0][0])"),
-        "the guard must read the named option frame"
-    );
-    assert!(
-        js.contains("const v1=env.at(-1);"),
-        "the text binding must retain the same option frame"
-    );
+    assert!(js.contains("equal(v1[0],$p[0][0])"));
+    assert!(js.contains("const $p=env.at(-2);const v1=env.at(-1);"));
+    // Only the inner item and index are read. Keep their offsets in the full frame.
+    assert!(js.contains("{const v2=env.at(-2);const x2=env.at(-1);"));
     assert!(
         js.contains("String((x2+1))") || js.contains("String((x2 + 1))"),
         "the keyed child must read its named index frame"

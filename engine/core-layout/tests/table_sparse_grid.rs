@@ -220,3 +220,39 @@ fn high_colspan_rowspan_table_forms_sparsely_and_stays_bounded() {
     let layout = s.reader().get(table).unwrap().layout.unwrap();
     assert!(layout.rect.width >= 0 && layout.rect.height >= 0);
 }
+
+/// Only the direct children of a removed table become roots. Its row groups
+/// regain their ordinary children and take part even when they have no rows.
+#[test]
+fn table_removal_leaves_the_same_forest_as_a_fresh_mount() {
+    let forest = |in_table: bool| {
+        let mut s = CoreSession::new(1);
+        s.set_layout_factory(Some(driver_grid_without_inline));
+        let (table, parts) = s
+            .turn(|t| {
+                let mut mount = |parent, kind, style| {
+                    t.layout_node("", parent, kind, Constraints::default(), style)
+                };
+                let table = in_table
+                    .then(|| mount(None, LayoutKind::Table, StyleSite::default()))
+                    .transpose()?;
+                let body = mount(table, LayoutKind::TableBody, StyleSite::default())?;
+                let row = mount(Some(body), LayoutKind::TableRow, StyleSite::default())?;
+                let cell = mount(Some(row), LayoutKind::TableCell, fixed_box(25, 30))?;
+                let foot = mount(table, LayoutKind::TableFoot, fixed_box(20, 10))?;
+                Ok((table, [body, row, cell, foot]))
+            })
+            .unwrap();
+        if let Some(table) = table {
+            s.turn(|t| t.remove(table)).unwrap();
+        }
+        parts.map(|slot| {
+            let layout = s.reader().get(slot).unwrap().layout.unwrap();
+            let parent = layout
+                .parent
+                .map(|p| parts.iter().position(|&s| s == p).unwrap());
+            (parent, layout.rect)
+        })
+    };
+    assert_eq!(forest(true), forest(false));
+}

@@ -6,7 +6,7 @@
 //! one pixel frame, and the control the keys are on shown with ink and ground swapped.
 
 use crate::font;
-use crate::frame::{faded, inner, Clip, Frame, Grid, Picture, Radii, Rect, SQUARE};
+use crate::frame::{faded, inner, pixel, Clip, Frame, Grid, Picture, Radii, Rect, SQUARE};
 use crate::navigation::Navigation;
 use exact_core_engine::{TerminalCompanion, TerminalNodeMeta};
 use exact_scene::text::WhiteSpace;
@@ -830,7 +830,7 @@ fn corners(paint: &Paint) -> Radii {
         (paint.bottom_right_x, paint.bottom_right_y),
         (paint.bottom_left_x, paint.bottom_left_y),
     ]
-    .map(|(rx, ry)| (rx.round() as i32, ry.round() as i32))
+    .map(|(rx, ry)| (pixel(rx), pixel(ry)))
 }
 
 fn solid(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32) -> bool {
@@ -964,7 +964,7 @@ fn boxed<const HARDWARE: bool>(
     let corners = grid.radii(radii);
     let clip = grid.clip(clip);
     let rgba = faded(paint.background_light, alpha);
-    let widths = [paint.top, paint.right, paint.bottom, paint.left].map(|w| w.round() as i32);
+    let widths = [paint.top, paint.right, paint.bottom, paint.left].map(pixel);
     if let Some(quads) = batch {
         let handled = if widths == [0; 4] {
             rgba & 255 == 0 || solid(quads, area, corners, clip, rgba)

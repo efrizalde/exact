@@ -42,7 +42,12 @@ final class KeyboardHost: NSObject {
     static func revealCaret(
       in scroll: UIScrollView, owner: SessionView, previous: CGFloat?, clearance: CGFloat
     ) {
-      guard previous != clearance, let window = scroll.window, window.isKeyWindow,
+      guard previous != clearance else { return }
+      revealCaret(in: scroll, owner: owner)
+    }
+
+    fileprivate static func revealCaret(in scroll: UIScrollView, owner: SessionView) {
+      guard let window = scroll.window, window.isKeyWindow,
         !window.isHidden, let screen = window.rootViewController as? ScreenController,
         let input = attached(to: screen)?.activeEditor(in: window) as? (UIView & UITextInput),
         input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input)
@@ -277,6 +282,22 @@ final class KeyboardHost: NSObject {
 }
 
 #if FIELD && SCROLL && VIEWPORT
+  // A port that ends at the docked keyboard already paid for it in its frame.
+  @MainActor private func endsAtKeyboard(_ scroll: UIScrollView) -> Bool {
+    guard let screen = scroll.window?.rootViewController as? ScreenController,
+      let root = screen.viewIfLoaded, let top = openKeyboardMinY(in: root)
+    else { return false }
+    let edge = scroll.convert(scroll.bounds, to: root).maxY
+    return abs(edge - top) <= 1 / max(1, scroll.traitCollection.displayScale)
+  }
+
+  @MainActor func revealResizedEditor(_ scroll: UIScrollView, in owner: SessionView) {
+    guard endsAtKeyboard(scroll), let id = UInt32(exactly: scroll.tag),
+      owner.views[id] === scroll, owner.scrollInsets.applied[id]?.keyboard != true
+    else { return }
+    KeyboardHost.revealCaret(in: scroll, owner: owner)
+  }
+
   // The text view can scroll its caret into its own bounds while the keyboard
   // still covers that part of the enclosing scroll view.
   @MainActor func revealEditedCaret(_ area: UITextView, in owner: SessionView) {
@@ -286,7 +307,8 @@ final class KeyboardHost: NSObject {
     var parent = area.superview
     while let view = parent, view !== owner {
       if let scroll = view as? UIScrollView, let id = UInt32(exactly: view.tag),
-        owner.scrollInsets.applied[id]?.keyboard == true, owner.views[id] === scroll
+        owner.views[id] === scroll,
+        owner.scrollInsets.applied[id]?.keyboard == true || endsAtKeyboard(scroll)
       {
         KeyboardHost.reveal(area, in: scroll)
       }

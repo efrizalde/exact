@@ -16,9 +16,14 @@ fn style(source: &str) -> md::Styled {
     )
 }
 
-// Each rope has one character per hard line. Newlines in blocks are
-// empty lines outside fences. Windows may also break a long block into
-// smaller groups if the shared parser can close every group on its own.
+// Each rope has one character per hard line. Newlines in blocks mark
+// empty lines outside fences. Keep the parser's fence and code lines
+// here so a group can end at each one without losing its context.
+const FENCE: char = 'f';
+const BODY: char = 'c';
+// The next line starts a list item. Its marker protects this boundary.
+const ITEM: char = 'i';
+
 #[derive(Clone, Default)]
 pub(super) struct Index {
     blocks: Rope,
@@ -39,28 +44,60 @@ fn empty(line: RopeSlice<'_>) -> bool {
 }
 
 impl Index {
+    // No inline markup is active inside a fence. Check the resulting
+    // lines, since even a deletion or a join can form a closer.
+    fn retain_code(&mut self, text: &Rope, old: Range<usize>) -> bool {
+        let end = text.len_lines() - (self.blocks.len_chars() - old.end);
+        if !self.blocks.slice(old.clone()).chars().all(|c| c == BODY)
+            || possible_fence(&lines(text, old.start..end).to_string())
+        {
+            return false;
+        }
+        if end != old.end {
+            let size = end - old.start;
+            self.blocks.remove(old.clone());
+            self.blocks
+                .insert(old.start, &BODY.to_string().repeat(size));
+            self.groups.remove(old.clone());
+            self.groups.insert(old.start, &"\n".repeat(size));
+        }
+        true
+    }
+
     // A split or join within one proven group shifts the suffix without
     // changing its breaks. Recheck new text before trusting either edge.
-    fn retain(&mut self, text: &Rope, group: Range<usize>) -> bool {
+    fn retain(&mut self, text: &Rope, group: Range<usize>, list: bool) -> bool {
         let end = text.len_lines() - (self.blocks.len_chars() - group.end);
         let size = end - group.start;
         if size > 2 * GROUP {
             return false;
         }
         let part = lines(text, group.start..end);
-        if part.lines().take(size - 1).any(empty)
-            || empty(part.line(size - 1)) != (self.blocks.char(group.end - 1) == '\n')
-            || !independent(&part.to_string())
-        {
+        let last = self.blocks.char(group.end - 1);
+        if part.lines().take(size - 1).any(empty) || empty(part.line(size - 1)) != (last == '\n') {
             return false;
         }
-        // All positions except the last are spaces in both indices.
-        if size != group.len() {
-            let spaces = " ".repeat(size - 1);
-            for index in [&mut self.blocks, &mut self.groups] {
-                index.remove(group.start..group.end - 1);
-                index.insert(group.start, &spaces);
+        let spaces = || " ".repeat(size - 1);
+        let marks = if list {
+            let Some(marks) = items(part, spaces()) else {
+                return false;
+            };
+            marks
+        } else if independent(&part.to_string()) {
+            if size == group.len() {
+                return true;
             }
+            spaces()
+        } else {
+            return false;
+        };
+        // The last break belongs to the unchanged suffix.
+        let before = group.start..group.end - 1;
+        if self.blocks.slice(before.clone()) != marks {
+            self.blocks.remove(before.clone());
+            self.blocks.insert(group.start, &marks);
+            self.groups.remove(before);
+            self.groups.insert(group.start, &marks.replace(ITEM, "\n"));
         }
         true
     }
@@ -73,9 +110,28 @@ impl Index {
 
     pub fn update(&mut self, text: &Rope, (first, last): (usize, usize)) {
         let block = around(&self.blocks, first);
-        let group = around(&self.groups, first);
-        if last < group.end && group != block && self.retain(text, group) {
-            return;
+        let mut group = around(&self.groups, first);
+        if group != block {
+            let retained = match self.blocks.char(group.end - 1) {
+                FENCE => false,
+                BODY => self.retain_code(text, first..last + 1),
+                end => {
+                    let item = group.start > 0 && self.blocks.char(group.start - 1) == ITEM;
+                    let list = item || end == ITEM;
+                    if list && last < block.end {
+                        // Losing the marker can join the previous item. A
+                        // deletion can also span the break before the next.
+                        if item && first == group.start {
+                            group.start = around(&self.groups, first - 1).start;
+                        }
+                        group.end = around(&self.groups, last).end;
+                    }
+                    last < group.end && self.retain(text, group, list)
+                }
+            };
+            if retained {
+                return;
+            }
         }
 
         let start = block.start;
@@ -85,10 +141,11 @@ impl Index {
             let part = lines(text, start..next);
             let breaks = restarts(part, next - start);
             if next == text.len_lines() || breaks.ends_with('\n') {
+                let (blocks, groups) = groups(part, &breaks);
                 self.blocks.remove(start..end);
-                self.blocks.insert(start, &breaks);
+                self.blocks.insert(start, &blocks);
                 self.groups.remove(start..end);
-                self.groups.insert(start, &groups(part, &breaks));
+                self.groups.insert(start, &groups);
                 return;
             }
             // A missing separator or a newly open fence can invalidate
@@ -113,7 +170,7 @@ fn independent(source: &str) -> bool {
             _ => {}
         }
     }
-    if source.contains("~~~") || source.contains("```") {
+    if possible_fence(source) {
         return false;
     }
     if markers == 0 && brackets == 0 && !source.contains("://") {
@@ -146,7 +203,23 @@ fn independent(source: &str) -> bool {
     markers == paired
 }
 
-fn groups(text: RopeSlice<'_>, breaks: &str) -> String {
+// An item can continue across lines, but its inline formatting cannot
+// reach the next item. Tables and fences can hide a list marker.
+fn items(text: RopeSlice<'_>, mut marks: String) -> Option<String> {
+    let source = text.to_string();
+    if source.contains('|') || possible_fence(&source) {
+        return None;
+    }
+    for (i, raw) in source.split_terminator('\n').skip(1).enumerate() {
+        if md::starts_list_item(raw.strip_suffix('\r').unwrap_or(raw)) {
+            marks.replace_range(i..i + 1, "i");
+        }
+    }
+    Some(marks)
+}
+
+fn groups(text: RopeSlice<'_>, breaks: &str) -> (String, String) {
+    let mut blocks = breaks.to_owned();
     let mut marks = breaks.to_owned();
     let mut start = 0;
     for block in breaks.split_inclusive('\n') {
@@ -162,15 +235,25 @@ fn groups(text: RopeSlice<'_>, breaks: &str) -> String {
             for line in chunks.skip(1) {
                 marks.replace_range(line - 1..line, "\n");
             }
+        } else if block.len() > 2 * GROUP && !block.contains([FENCE, BODY]) {
+            let part = text.slice(text.line_to_char(start)..text.line_to_char(end));
+            if let Some(items) = items(part, block.to_owned()) {
+                blocks.replace_range(start..end, &items);
+                marks.replace_range(start..end, &items.replace(ITEM, "\n"));
+            }
         }
         start = end;
     }
-    marks
+    (blocks, marks.replace([FENCE, BODY], "\n"))
+}
+
+fn possible_fence(source: &str) -> bool {
+    source.contains("```") || source.contains("~~~")
 }
 
 fn restarts(text: RopeSlice<'_>, count: usize) -> String {
     let source = text.to_string();
-    let parsed = if source.contains("```") || source.contains("~~~") {
+    let parsed = if possible_fence(&source) {
         style(&source)
     } else {
         md::Styled::default()
@@ -185,11 +268,17 @@ fn restarts(text: RopeSlice<'_>, count: usize) -> String {
     let mut start = 0;
     let mut cuts = String::with_capacity(count);
     for line in text.lines().take(count) {
-        if fences.next_if_eq(&start).is_some() {
+        cuts.push(if fences.next_if_eq(&start).is_some() {
             inside = !inside;
-        }
+            FENCE
+        } else if inside {
+            BODY
+        } else if empty(line) {
+            '\n'
+        } else {
+            ' '
+        });
         start += line.len_utf16_cu();
-        cuts.push(if !inside && empty(line) { '\n' } else { ' ' });
     }
     cuts
 }
@@ -202,7 +291,7 @@ impl Document {
 
     pub fn markdown(&self) -> Option<Markdown> {
         Some(Markdown {
-            groups: self.markdown.as_ref()?.groups.clone(),
+            index: self.markdown.clone()?,
             text: self.text.clone(),
             lines: 0..0,
             styled: md::Styled::default(),
@@ -213,7 +302,7 @@ impl Document {
 /// A layout pass shares the document's rope and parses each contiguous
 /// group of visible lines together, even when layout starts in the middle.
 pub struct Markdown {
-    groups: Rope,
+    index: Index,
     text: Rope,
     lines: Range<usize>,
     styled: md::Styled,
@@ -221,43 +310,40 @@ pub struct Markdown {
 
 impl Markdown {
     pub fn context(&self, line: usize) -> Range<usize> {
-        around(&self.groups, line)
+        around(&self.index.groups, line)
     }
 
     pub fn line(&mut self, number: usize) -> Vec<Decoration> {
+        let units = crate::content(self.text.line(number)).len_utf16_cu();
+        if units == 0 {
+            return Vec::new();
+        }
+        if self.index.blocks.char(number) == BODY {
+            return vec![Decoration {
+                range: 0..units,
+                rgba: CODE,
+                ..Decoration::default()
+            }];
+        }
         if !self.lines.contains(&number) {
             self.lines = self.context(number);
             self.styled = style(&lines(&self.text, self.lines.clone()).to_string());
         }
         let position = |n| self.text.char_to_utf16_cu(self.text.line_to_char(n));
         let start = position(number) - position(self.lines.start);
-        let end = start + crate::content(self.text.line(number)).len_utf16_cu();
+        let end = start + units;
         let mut runs = Vec::new();
-        if start == end {
-            return runs;
-        }
         let blocks = &self.styled.paragraphs;
         let first = blocks.partition_point(|p| p.range.end as usize <= start);
-        if let Some(block) = blocks.get(first).filter(|p| (p.range.start as usize) < end) {
-            match block.kind {
-                md::ParagraphKind::Code(_) => {
-                    runs.push(Decoration {
-                        range: 0..end - start,
-                        rgba: CODE,
-                        ..Decoration::default()
-                    });
-                    return runs;
-                }
-                md::ParagraphKind::Heading(_) if (block.content as usize) < end => {
-                    runs.push(Decoration {
-                        range: (block.content as usize - start)..end - start,
-                        rgba: 0x203b60ff,
-                        bold: true,
-                        ..Decoration::default()
-                    });
-                }
-                _ => {}
-            }
+        if let Some(heading) = blocks.get(first).filter(|p| {
+            matches!(p.kind, md::ParagraphKind::Heading(_)) && (p.content as usize) < end
+        }) {
+            runs.push(Decoration {
+                range: (heading.content as usize - start)..end - start,
+                rgba: 0x203b60ff,
+                bold: true,
+                ..Decoration::default()
+            });
         }
         let spans = &self.styled.spans;
         let first = spans.partition_point(|s| s.range.end as usize <= start);

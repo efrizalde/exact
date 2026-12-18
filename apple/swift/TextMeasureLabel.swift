@@ -10,6 +10,7 @@ func typographyFont(_ base: UIFont, _ slant: UInt32, _: UInt32) -> UIFont {
 }
 
 final class TextMeasurementResources {
+  var breaks: CFStringTokenizer?
   private var label: UILabel?
   private var paragraphs = [NSParagraphStyle?](repeating: nil, count: 10)
 
@@ -50,7 +51,7 @@ final class TextMeasurementResources {
     label = sizing
     sizing.numberOfLines = Int(paragraph.clamp)
     sizing.attributedText = content
-    let width = fittingWidth(width, content, paragraph.wrap)
+    let width = fittingWidth(width, content, paragraph.wrap, self)
     let measured = sizing.sizeThatFits(
       CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
     sizing.attributedText = nil

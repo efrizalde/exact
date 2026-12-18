@@ -1272,12 +1272,15 @@ dependencies = [
  "exact-session-host",
  "exact-toolchain-api",
  "exact-vector",
+ "icu_casemap",
+ "icu_normalizer",
  "libc",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "unicode-ident",
 ]
 
 [[package]]

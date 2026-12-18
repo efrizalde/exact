@@ -315,16 +315,15 @@ where
             #[cfg(all(test, not(exact_native)))]
             &self.tests.entries_read,
         );
-        // A transparent bar lets its content scroll underneath it. The sheet
-        // still reserves the controller's sides and bottom independently.
+        // A transparent bar releases only the top edge of a bound scroller.
         #[cfg(exact_native)]
-        let sheet_bar = minimum.zip(modal_route).and_then(|_| {
+        let scroll_bar = minimum.and_then(|_| {
             let (bar, _) = snapshot.row::<exact_scene::Chrome>(owner.node)?;
-            crate::native::sheet_scroll_bar(bar)
+            crate::native::content_scroll_bar(bar)
         });
         #[cfg(not(exact_native))]
-        let sheet_bar = None;
-        let Ok(changed) = session.update_owner(slot, next, modal_route, resize_content, sheet_bar)
+        let scroll_bar = None;
+        let Ok(changed) = session.update_owner(slot, next, modal_route, resize_content, scroll_bar)
         else {
             return Verdict::CommitRefused;
         };

@@ -1155,3 +1155,60 @@ fn the_wake_record_follows_the_committed_result() {
     assert!(!unsafe { exact_session_wakelock(ptr::null(), &mut kept) });
     assert_eq!(kept.revision, 7);
 }
+
+#[cfg(feature = "ibex-carrier")]
+#[test]
+fn ibex_live_clock_anchors_at_construction_and_validates_samples() {
+    let mut session = hello(1);
+    assert!(
+        session.clock_origin.is_some(),
+        "ibex-carrier session must record clock_origin at construction"
+    );
+    let backdated = std::time::Instant::now() - std::time::Duration::from_millis(25);
+    session.clock_origin = Some(backdated);
+    let uptime = 250_000_000.;
+    let base = session.resolve_uptime_anchor(|| uptime, 0.).unwrap();
+    let elapsed = uptime - base;
+    let upper = backdated.elapsed().as_secs_f64() * 1000. + 5.;
+    assert!(
+        elapsed >= 25. && elapsed <= upper,
+        "anchor must include time since session creation: elapsed={elapsed} upper={upper}"
+    );
+    // Uncommitted resolve leaves uptime_at_zero unchanged (P13).
+    assert_eq!(session.uptime_at_zero(), 0.);
+    session.commit_uptime_anchor(base);
+    assert_eq!(session.uptime_at_zero(), base);
+    // Repeated finite resolve reuses the committed anchor instead of drifting.
+    assert_eq!(
+        session
+            .resolve_uptime_anchor(|| uptime + 50_000., 0.)
+            .unwrap(),
+        base
+    );
+    // Non-finite replacements must still fail after commit so active wakes stay intact (P13).
+    assert!(session.resolve_uptime_anchor(|| f64::NAN, 0.).is_err());
+    assert!(session.resolve_uptime_anchor(|| f64::INFINITY, 0.).is_err());
+    assert_eq!(session.uptime_at_zero(), base);
+
+    // Non-finite samples are rejected and leave a fresh session untouched.
+    let fresh = hello(2);
+    assert!(fresh.resolve_uptime_anchor(|| f64::NAN, 0.).is_err());
+    assert!(fresh.resolve_uptime_anchor(|| f64::INFINITY, 0.).is_err());
+    assert_eq!(fresh.uptime_at_zero(), 0.);
+
+    // Committed engine time floors elapsed so a late lend never moves time backward.
+    let floored = fresh.resolve_uptime_anchor(|| uptime, 5_000.).unwrap();
+    assert!(uptime - floored >= 5_000.);
+}
+
+#[cfg(not(feature = "ibex-carrier"))]
+#[test]
+fn non_ibex_session_keeps_zero_uptime_anchor() {
+    let mut session = hello(3);
+    assert_eq!(
+        session.resolve_uptime_anchor(|| 250_000_000., 0.).unwrap(),
+        0.
+    );
+    session.commit_uptime_anchor(123.);
+    assert_eq!(session.uptime_at_zero(), 0.);
+}

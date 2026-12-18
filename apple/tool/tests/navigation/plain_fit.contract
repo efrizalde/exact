@@ -1,0 +1,15 @@
+routes nav:
+  home "/"
+component App:
+  state step = 0
+  action fit:
+    step = step + 1
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%" viewport-fit=(step == 2 ? "cover" : "auto"):
+      for e in stack(nav) key=e.id:
+        column viewport-fit=(step == 0 ? "cover" : "auto") navigationKey=`${e.id}` position="absolute" inset=0 background-color="#F1F1F1" padding-bottom="var(--exact-safe-area-inset-bottom, 0px)":
+          header:
+            h1 "Notes"
+          text `Step ${step}`
+          button position="absolute" top=200 left=48 press=fit:
+            text "Toggle fit"

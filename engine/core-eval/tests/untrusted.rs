@@ -657,3 +657,64 @@ fn projected_literals_survive_full_stack_and_repeated_evaluation() {
         assert_eq!(row.copies.get(), 0);
     }
 }
+
+#[test]
+fn seeded_projected_drop_keeps_the_result_across_a_branch() {
+    use exact_core_eval::{one_nan, row_number};
+    use exact_plan::asm::Asm;
+
+    let plan = plan();
+    for branch_before_drop in [false, true] {
+        let mut a = Asm::new();
+        let other = a.label();
+        let join = a.label();
+        a.load_slot(SlotsId(0)).bind_local().number(7.).bind_local();
+        if branch_before_drop {
+            a.load_local(1).simple(Opcode::Neg);
+        }
+        a.load_local(0)
+            .number(0.)
+            .simple(Opcode::Lt)
+            .jump_if_false(other);
+        if branch_before_drop {
+            // The preceding instruction consumes the condition, leaving the result below it.
+            a.drop_local()
+                .jump(join)
+                .place(other)
+                .drop_local()
+                .place(join)
+                .simple(Opcode::Neg);
+        } else {
+            // Either producer can reach the first drop. The second can reuse its move.
+            a.load_local(0)
+                .simple(Opcode::Neg)
+                .jump(join)
+                .place(other)
+                .load_local(1)
+                .simple(Opcode::Neg)
+                .place(join)
+                .drop_local();
+        }
+        a.drop_local();
+        let wire = a.finish();
+        let steps = lower(&wire).unwrap();
+        let fast = row_number(&wire, &steps).unwrap();
+        for n in [-3., 2., -0., f64::NEG_INFINITY, f64::NAN] {
+            let mut row = Row {
+                input: Value::Number(n),
+                item: Value::Unit,
+                reads: 0,
+                copies: 0.into(),
+            };
+            let bits = |v| one_nan(v).as_number().unwrap().to_bits();
+            let expected = run(&steps, &plan, &mut row).unwrap();
+            let got = fast(&plan, &mut row, &Value::Unit).unwrap();
+            assert_eq!(
+                bits(expected),
+                bits(got),
+                "{n} branch_before_drop={branch_before_drop}"
+            );
+            assert_eq!(row.reads, 2);
+        }
+    }
+}

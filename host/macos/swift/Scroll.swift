@@ -2,14 +2,24 @@ import AppKit
 import QuartzCore
 
 @MainActor func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
-  place: () -> Void = {}
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
+  paneSize: CGSize? = nil, place: () -> Void = {}
 ) {
   guard let scroll = view as? SceneScrollView else {
     place()
     return
   }
-  scroll.updateExtent(extent(), paneSize: paneSize, place: place)
+  // A repaint can place a scroll ancestor without changing any input to its extent walk.
+  let size: CGSize
+  if let revision, scroll.measuredPort != .zero, revision.header.whole == 0,
+    revision.nodes.isEmpty, revision.removals.isEmpty, revision.scroll_extents.isEmpty,
+    !appDialogRowsChanged(revision)
+  {
+    size = scroll.flippedDoc.frame.size
+  } else {
+    size = extent()
+  }
+  scroll.updateExtent(size, paneSize: paneSize, place: place)
 }
 
 struct MacWheelState {
@@ -195,7 +205,7 @@ final class SceneScrollView: NSScrollView {
   var wheelState = MacWheelState()
   private var revealing = false
   private var revealTimer: Timer?
-  private var measuredPort: CGSize = .zero
+  fileprivate var measuredPort: CGSize = .zero
   private struct ListPosition {
     let generation: UInt32
     let offset, limit, bottom: CGFloat
@@ -450,7 +460,9 @@ final class SceneScrollView: NSScrollView {
   private struct ClipPosition {
     var origin: CGPoint
     let offsetY, visibleTop: CGFloat
-    let left, right, top, bottom: Bool
+    let left, top: Bool
+    var right, bottom: Bool
+    var extentChange: CGSize?
 
     @MainActor init(_ scroll: SceneScrollView, following: Bool? = nil) {
       let clip = scroll.contentView
@@ -483,9 +495,12 @@ final class SceneScrollView: NSScrollView {
     }
     // A wider pane can reach under an inspector with unchanged document padding.
     // Reconcile its native safe area before discarding the pre-resize origin.
-    let creditChanged = !NSEdgeInsetsEqual(self.creditLimit, creditLimit)
+    let creditChanged = (
+      x: self.creditLimit.left != creditLimit.left || self.creditLimit.right != creditLimit.right,
+      y: self.creditLimit.top != creditLimit.top || self.creditLimit.bottom != creditLimit.bottom
+    )
     guard
-      self.primary != primary || self.readsInset != readsInset || creditChanged
+      self.primary != primary || self.readsInset != readsInset || creditChanged.x || creditChanged.y
         || (beforeResize != nil && !automaticallyAdjustsContentInsets)
         || !NSEdgeInsetsEqual(documentPadding, padding)
     else { return }
@@ -561,7 +576,8 @@ final class SceneScrollView: NSScrollView {
   }
 
   private func applyNavigationInsets(
-    previous: NSEdgeInsets?, replacingPolicy: Bool = false, creditChanged: Bool = false
+    previous: NSEdgeInsets?, replacingPolicy: Bool = false,
+    creditChanged: (x: Bool, y: Bool) = (false, false)
   ) {
     defer { sectionHeaders.position(self) }
     // An inset can grow from zero before the next measurement arrives.
@@ -607,7 +623,7 @@ final class SceneScrollView: NSScrollView {
       !isLiveScrolling
       && previous.map {
         // A larger document alone does not request following its new end.
-        (beforeResize != nil && creditChanged) || update || policy
+        (beforeResize != nil && (creditChanged.x || creditChanged.y)) || update || policy
           || !NSEdgeInsetsEqual($0, documentPadding)
       } == true
     let saved = restore ? beforeResize ?? ClipPosition(self) : nil
@@ -622,7 +638,20 @@ final class SceneScrollView: NSScrollView {
     if !NSEdgeInsetsEqual(scrollerInsets, tracks) { scrollerInsets = tracks }
     if policy { automaticallyAdjustsContentInsets = automatic }
     if update { contentInsets = inset }
-    guard let previous, let saved else { return }
+    guard let previous, var saved else { return }
+    let left = documentPadding.left - previous.left
+    let top = documentPadding.top - previous.top
+    // A pending measurement can temporarily include both the new padding and
+    // the old clip inset. Keep the reader off that temporary end. A change
+    // in credit alone still pins the end under fixed padding.
+    if let change = saved.extentChange {
+      let right = documentPadding.right - previous.right
+      let bottom = documentPadding.bottom - previous.bottom
+      let fixedX = creditChanged.x && left == 0 && right == 0
+      let fixedY = creditChanged.y && top == 0 && bottom == 0
+      if !fixedX && change.width > left + right { saved.right = false }
+      if !fixedY && listAnchor == nil && change.height > top + bottom { saved.bottom = false }
+    }
     let range = contentView.scrollRange
     func resolve(_ value: CGFloat, _ start: Bool, _ end: Bool, _ low: CGFloat, _ high: CGFloat)
       -> CGFloat
@@ -634,13 +663,13 @@ final class SceneScrollView: NSScrollView {
     // Keep the distance from rest in the gap and the row's screen position below it.
     let y =
       replacingPolicy || (listAnchor != nil && saved.visibleTop <= previous.top)
-      ? range.minY + saved.offsetY : saved.origin.y + (documentPadding.top - previous.top)
+      ? range.minY + saved.offsetY : saved.origin.y + top
     let point = CGPoint(
       x: resolve(
         saved.origin.x
           + (replacingPolicy
             ? clip.left - contentView.contentInsets.left
-            : documentPadding.left - previous.left),
+            : left),
         saved.left, saved.right, range.minX, range.maxX),
       y: keepListY
         ? contentView.bounds.minY : resolve(y, saved.top, saved.bottom, range.minY, range.maxY))
@@ -955,6 +984,8 @@ final class SceneScrollView: NSScrollView {
       let end = growingList && (sameCount || follows) ? listPosition(sameCount: sameCount) : nil
       if primary && !isLiveScrolling {
         beforeResize = ClipPosition(self, following: growingList ? end != nil : nil)
+        beforeResize?.extentChange = CGSize(
+          width: target.width - prev.width, height: target.height - prev.height)
       }
       // Grow first to protect an offset from a temporary clamp. At the origin,
       // size the pane first so pixel alignment cannot scroll a taller document.

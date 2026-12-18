@@ -109,6 +109,8 @@ pub struct SessionState<E: Engine> {
     pub(crate) window_io: window::WindowIo,
     #[cfg(not(exact_core_no_std))]
     clock_origin: Option<std::time::Instant>,
+    #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
+    uptime_at_zero: Option<f64>,
     output: String,
     settle: fn(&mut SessionLoader<E>),
     turns: TurnRetention,
@@ -136,6 +138,15 @@ pub fn strip_app_scheme(original: &str) -> Cow<'_, str> {
     }
 }
 
+/// Validate a host monotonic clock reading before mutating session state (P13).
+#[inline]
+pub fn validate_live_clock_sample(sample: f64) -> Result<f64, &'static str> {
+    sample
+        .is_finite()
+        .then_some(sample)
+        .ok_or("live clock returned a non-finite timestamp; supply finite monotonic milliseconds")
+}
+
 impl<E: Engine> SessionState<E> {
     #[doc(hidden)]
     pub fn prepared<const OPEN: bool>(engine: E) -> Result<Self, String> {
@@ -149,6 +160,17 @@ impl<E: Engine> SessionState<E> {
 
     #[doc(hidden)]
     pub fn prepare_with_url(engine: E, open_url: Option<&str>) -> Result<Self, String> {
+        #[cfg(not(exact_core_no_std))]
+        let clock_origin = {
+            #[cfg(feature = "ibex-carrier")]
+            {
+                Some(std::time::Instant::now())
+            }
+            #[cfg(not(feature = "ibex-carrier"))]
+            {
+                None
+            }
+        };
         let mut engine: SessionLoader<E> =
             Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |engine| {
                 engine.next_turn_index() as usize
@@ -166,7 +188,9 @@ impl<E: Engine> SessionState<E> {
             #[cfg(not(exact_core_no_std))]
             window_io: window::WindowIo::default(),
             #[cfg(not(exact_core_no_std))]
-            clock_origin: None,
+            clock_origin,
+            #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
+            uptime_at_zero: None,
             output: String::new(),
             settle: |_| {},
             turns: TurnRetention::Forgetting,
@@ -188,6 +212,8 @@ impl<E: Engine> SessionState<E> {
             window_io: window::WindowIo::default(),
             #[cfg(not(exact_core_no_std))]
             clock_origin: None,
+            #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
+            uptime_at_zero: None,
             output: String::new(),
             settle: |_| {},
             turns: TurnRetention::Forgetting,
@@ -229,6 +255,58 @@ impl<E: Engine> SessionState<E> {
             .get_or_insert_with(std::time::Instant::now);
         if let Some(engine) = self.engine.as_mut() {
             engine.set_now(origin.elapsed().as_millis() as u64);
+        }
+    }
+
+    /// Apple schedules timers against uptime. Bundled app time starts near zero
+    /// because its wall clock already includes all time before launch.
+    #[inline]
+    pub fn resolve_uptime_anchor(
+        &self,
+        _sample: impl FnOnce() -> f64,
+        _engine_now: f64,
+    ) -> Result<f64, String> {
+        #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
+        {
+            let sample = validate_live_clock_sample(_sample())?;
+            if let Some(base) = self.uptime_at_zero {
+                return Ok(base);
+            }
+            let elapsed = self
+                .clock_origin
+                .map_or(0., |origin| origin.elapsed().as_secs_f64() * 1000.)
+                .max(if _engine_now.is_finite() {
+                    _engine_now
+                } else {
+                    0.
+                });
+            Ok(sample - elapsed)
+        }
+        #[cfg(not(all(feature = "ibex-carrier", not(exact_core_no_std))))]
+        {
+            Ok(0.)
+        }
+    }
+
+    #[inline]
+    pub fn commit_uptime_anchor(&mut self, _base: f64) {
+        #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
+        {
+            self.clock_origin
+                .get_or_insert_with(std::time::Instant::now);
+            self.uptime_at_zero.get_or_insert(_base);
+        }
+    }
+
+    #[inline]
+    pub fn uptime_at_zero(&self) -> f64 {
+        #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
+        {
+            self.uptime_at_zero.unwrap_or(0.)
+        }
+        #[cfg(not(all(feature = "ibex-carrier", not(exact_core_no_std))))]
+        {
+            0.
         }
     }
 

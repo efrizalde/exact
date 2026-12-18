@@ -7,8 +7,13 @@ use crate::no_std_prelude::*;
 /// The children made roots in one call.
 const ORPHANS_A_CALL: usize = 8;
 
+pub(super) enum Unmounting {
+    Restoring(SlotId, alloc::vec::IntoIter<SlotId>),
+    Removing(Box<Removing>),
+}
+
 /// A box out of the driver's tables whose removal is not complete.
-pub(super) struct Unmounting {
+pub(super) struct Removing {
     slot: SlotId,
     old: Box<NodeMeta>,
     root_at: Option<usize>,
@@ -21,15 +26,25 @@ pub(super) struct Unmounting {
 }
 
 impl CoreLayoutDriver {
-    /// One part of `id`'s unmount: the box itself, then 64 of its children orphaned
+    /// Restore eight table parts a call before removing the box, then orphan 64 children
     /// in the job, then eight made roots. Whether the unmount is complete; until it
     /// is, the driver takes no other call.
     pub(super) fn unmount_step(&mut self, id: SlotId) -> Result<bool, CoreFault> {
         let mut unmounting = match self.unmounting.take() {
-            Some(unmounting) => unmounting,
-            None => {
-                let parent = self.nodes.find(&slot_key(id)).and_then(|m| m.parent);
-                self.table_before_unmount(id, parent);
+            Some(Unmounting::Removing(u)) => u,
+            prior => {
+                let mut parts = if let Some(Unmounting::Restoring(slot, parts)) = prior {
+                    debug_assert_eq!(id, slot);
+                    parts
+                } else {
+                    let parent = self.nodes.find(&slot_key(id)).and_then(|m| m.parent);
+                    self.table_before_unmount(id, parent).into_iter()
+                };
+                self.restore_table_parts(parts.by_ref().take(ORPHANS_A_CALL))?;
+                if parts.len() != 0 {
+                    self.unmounting = Some(Unmounting::Restoring(id, parts));
+                    return Ok(false);
+                }
                 self.forget_observations(id);
                 let Some(old) = self.nodes.remove(&slot_key(id)) else {
                     return Ok(true);
@@ -50,7 +65,7 @@ impl CoreLayoutDriver {
                     orphans = self.job.tree().children(key).to_vec();
                     self.job.txn_remove_begin(key);
                 }
-                Box::new(Unmounting {
+                Box::new(Removing {
                     slot: id,
                     old,
                     root_at,
@@ -68,7 +83,7 @@ impl CoreLayoutDriver {
         if !unmounting.removed {
             if unmounting.old.key.is_some() {
                 if !self.job.txn_remove_step() {
-                    self.unmounting = Some(unmounting);
+                    self.unmounting = Some(Unmounting::Removing(unmounting));
                     return Ok(false);
                 }
                 if let Some(viewport) = unmounting.old.viewport() {
@@ -113,10 +128,10 @@ impl CoreLayoutDriver {
             }
         }
         if unmounting.orphans.len() != 0 {
-            self.unmounting = Some(unmounting);
+            self.unmounting = Some(Unmounting::Removing(unmounting));
             return Ok(false);
         }
-        let Unmounting {
+        let Removing {
             old,
             root_at,
             was_abs,

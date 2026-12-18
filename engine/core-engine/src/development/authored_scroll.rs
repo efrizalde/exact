@@ -40,7 +40,9 @@ where
             let (requests, moved) = Self::settle_scrollers(held, session, view);
             dev.scroll_requests = Some(requests);
             if moved {
-                Self::refresh_frames(session, view, inspect.dev.as_deref(), admitted);
+                // A later firing in this batch must see the moved content.
+                view.forget_frames();
+                Self::refresh_frames(session, view, inspect, admitted);
             }
         }
         true
@@ -50,33 +52,6 @@ where
         if let Some(session) = self.session.as_mut() {
             Self::dev_turn(&mut self.inspect, session, &mut self.view, &self.admitted);
         }
-    }
-
-    /// Give the session the frames `sync_geometry_frames` gives it, after an offset moved.
-    /// A clock step reads its frames once before its first turn and a replay before each
-    /// turn, so a later turn of the step would otherwise read a moved scroller's content
-    /// where the step began.
-    fn refresh_frames(
-        session: &mut Session<DATA, SELECT>,
-        view: &PublicationState<SELECT>,
-        dev: Option<&DevState>,
-        admitted: &Admitted<DATA, SELECT>,
-    ) {
-        if !session.needs_geometry(admitted.used()) {
-            return;
-        }
-        let walked;
-        let tables = match &view.last {
-            Some(last) => &last.tables,
-            None => match Self::walked(session, view, dev) {
-                Ok(tables) => {
-                    walked = tables;
-                    &walked
-                }
-                Err(_) => return,
-            },
-        };
-        Self::read_action_frames(session, &view.numbers, tables);
     }
 
     /// Move each scroller to a `scrollLeft` or `scrollTop` request that is new since it

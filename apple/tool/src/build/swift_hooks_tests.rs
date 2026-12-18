@@ -88,7 +88,8 @@ fn row_recycle_hooks_are_void_without_lists_and_stub_only_unselected_features() 
     SwiftHooks::default().emit(&mut plain);
     assert!(plain.contains("typealias RowRecyclePlan = Void"));
     assert!(plain.contains("func prepareRowRecycle("));
-    assert!(!plain.contains("func rowRecycleShapeFlags("));
+    assert!(plain.contains("func viewShapeFlags("));
+    assert!(!plain.contains("SceneFlag.nativeHover"));
 
     let mut list = String::new();
     SwiftHooks {
@@ -648,17 +649,14 @@ component App
             "{attribute}"
         );
         assert!(!out.contains("refreshUnpublishedPadding"), "{attribute}");
-        assert_eq!(out.contains("scheduleOwnerReport"), enabled, "{attribute}");
-        assert_eq!(
-            out.contains("view.applyReportedInsets(within: owner)"),
-            enabled,
-            "{attribute}"
-        );
-        assert_eq!(
-            out.contains("exact_session_scroll_terms"),
-            enabled,
-            "{attribute}"
-        );
+        for hook in [
+            "scheduleOwnerReport",
+            "refreshMountedOwners",
+            "view.applyReportedInsets(within: owner)",
+            "exact_session_scroll_terms",
+        ] {
+            assert_eq!(out.contains(hook), enabled, "{attribute} selects {hook}");
+        }
         assert_eq!(out.contains("keepsViewportHeight"), keeps, "{attribute}");
     }
 }

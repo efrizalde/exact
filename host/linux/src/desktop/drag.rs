@@ -352,6 +352,28 @@ impl Display {
         let controller = gtk4::DragSource::new();
         controller.set_actions(DragAction::COPY);
         controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let source = controller.downgrade();
+        let ui = self.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(source) = source.upgrade().filter(|source| source.drag().is_some()) {
+                    // Withdraw a COPY already selected by X11 before ending the source.
+                    if let Some((drop, ..)) =
+                        ui.held.borrow().as_ref().and_then(|h| h.hover.as_ref())
+                    {
+                        drop.status(DragAction::empty(), DragAction::empty());
+                    }
+                    source.drag_cancel();
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        if let Some(window) = root.root() {
+            window.add_controller(keys);
+        }
         let ready = Rc::new(RefCell::new(None));
         let ui = self.clone();
         let preparing = ready.clone();

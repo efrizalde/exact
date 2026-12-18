@@ -834,7 +834,15 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
             },
         )?;
     }
-    Ok(())
+    check_scroll_clearance(
+        "plain-fit",
+        include_str!("navigation/plain_fit.contract"),
+        "--plain-fit",
+        |row| {
+            assert_eq!(row["comparisons"], 13, "{row}");
+            Ok(())
+        },
+    )
 }
 
 #[test]

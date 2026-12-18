@@ -347,6 +347,39 @@ extension FoldHostProbeMain {
     }
   }
 
+  private static func appendedCards() {
+    for growth: CGFloat in [0, 80] {
+      for (left, right): (CGFloat, CGFloat) in [(0, 84), (42, 42), (84, 0)] {
+        let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 140))
+        host.snapshot?.header.revision = 9
+        let strip = UIScrollView(frame: host.bounds)
+        let native = UIScrollView(frame: host.bounds)
+        for port in [strip, native] {
+          host.addSubview(port)
+          port.contentSize = CGSize(width: 920, height: 140)
+          port.contentOffset.x = 600
+        }
+        host.views[11] = strip
+        host.locateScrollInset(11, under: host)
+        let saved = ViewportScrollInsets.Position(strip)
+        native.contentSize.width += growth
+        strip.contentSize.width += left + right + growth
+        host.terms.overlap.left = Float(left)
+        host.terms.overlap.right = Float(right)
+        host.padding = host.terms.overlap
+        host.applyReportedInsets([11: saved])
+        let expected = native.contentOffset.x + left + (growth == 0 ? right : 0)
+        check(
+          strip.contentOffset.x == expected,
+          "clearance followed appended cards: expected \(expected), got \(strip.contentOffset.x)")
+        check(strip.contentInset == .zero, "the cards duplicated the safe area")
+        check(strip.horizontalScrollIndicatorInsets.right == right, "last card hid the indicator")
+        host.applyReportedInsets()
+        check(strip.contentOffset.x == expected, "the repeated sample moved the strip")
+      }
+    }
+  }
+
   private static func changedLeadingInsets() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
     host.snapshot?.header.revision = 9
@@ -432,6 +465,7 @@ extension FoldHostProbeMain {
 
   static func movingScrollGroup() {
     appendedRows()
+    appendedCards()
     changedLeadingInsets()
     returningBar()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))

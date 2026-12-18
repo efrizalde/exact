@@ -197,3 +197,19 @@ fn route_owner_retry_keeps_the_latest_sample_or_clear_for_the_live_generation() 
         include_str!("RouteOwnerDelivery.swift"),
     ]);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn root_order_stops_at_mounted_views() {
+    let applier = include_str!("../swift/Applier.swift");
+    let start = applier
+        .find("  private func orderedDirectChildren")
+        .unwrap();
+    let end = applier.find("  func refreshAllAppearances").unwrap();
+    run_appkit(&[
+        "import AppKit\nfinal class SessionView: NSView {\n  var views: [UInt32: NSView] = [:]",
+        &applier[start..end],
+        "}",
+        include_str!("RootOrder.swift"),
+    ]);
+}
