@@ -13,7 +13,7 @@ pub mod eligibility;
 #[cfg(exact_button_metrics)]
 pub use button::{ButtonMetrics, ButtonRequest};
 mod kind;
-pub use kind::{form_control_size, native_button_size, LayoutKind};
+pub use kind::{form_control_size, measured_button_ordinal, native_button_size, LayoutKind};
 mod points;
 use points::{points, GridLines};
 pub use points::{Collapsed, MeasurePoints, OwnedTextRun, PointFrame, TextRequest, TextRunSpan};

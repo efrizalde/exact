@@ -7,8 +7,8 @@
 use exact_js_api::RuntimeFault;
 use exact_js_intl_catalogue::catalogue::ResolvedNumberOptions;
 use exact_js_intl_catalogue::{
-    CurrencyDisplay, DateComponents, DateTimeOptions, FormatPart, IntlCatalogue, ListKind,
-    ListWidth, NumberNotation, NumberOptions, NumberStyle, PluralKind, RelativeNumeric,
+    CurrencyDisplay, DateComponents, DateTimeOptions, DateTimePattern, FormatPart, IntlCatalogue,
+    ListKind, ListWidth, NumberNotation, NumberOptions, NumberStyle, PluralKind, RelativeNumeric,
     RelativeUnit, RelativeWidth, RoundingMode, StyleLength, TrailingZeroDisplay,
 };
 use ibex_heap::{CellHeader, CellKind, ElementsKind};
@@ -23,7 +23,7 @@ use ibex_vm::object::{
     put_own_prop_with_attrs, read_own_slot,
 };
 use ibex_vm::proxy::is_callable;
-use ibex_vm::shape::{PROP_CONFIGURABLE, PROP_WRITABLE};
+use ibex_vm::shape::{PROP_CONFIGURABLE, PROP_ENUMERABLE, PROP_WRITABLE};
 use ibex_vm::string::{heap_string_to_rust, value_to_bool};
 use ibex_vm::{alloc_external_native_method, register_external_native, Vm, VmError};
 use std::cell::RefCell;
@@ -264,20 +264,28 @@ fn read_opt_u8(vm: &mut Vm, opts: JsValue, key: &str) -> Result<Option<u8>, JsVa
     Ok(Some(n as u8))
 }
 
-fn parse_style_length(vm: &mut Vm, s: &str) -> Result<StyleLength, JsValue> {
-    match s {
-        "full" => Ok(StyleLength::Full),
-        "long" => Ok(StyleLength::Long),
-        "medium" => Ok(StyleLength::Medium),
-        "short" => Ok(StyleLength::Short),
-        other => Err(vm.make_range_error(&format!("unsupported Intl style: {other}"))),
-    }
+fn read_style(vm: &mut Vm, opts: JsValue, key: &str) -> Result<Option<StyleLength>, JsValue> {
+    use StyleLength::*;
+    let Some(name) = read_opt_str(vm, opts, key)? else {
+        return Ok(None);
+    };
+    let style = [Full, Long, Medium, Short]
+        .into_iter()
+        .find(|style| style.as_str() == name)
+        .ok_or_else(|| vm.make_range_error(&format!("unsupported Intl style: {name}")))?;
+    Ok(Some(style))
 }
 
 fn make_formatter_obj(vm: &mut Vm, method_name: &str, cb: CapCallback) -> Result<JsValue, JsValue> {
     let obj = alloc_object_with_proto(vm, vm.roots.intrinsics.object_proto, 1)
         .map_err(|_| vm.make_range_error("out of memory"))?;
-    bind_formatter_method(vm, obj, method_name, cb)
+    bind_formatter_method(
+        vm,
+        obj,
+        method_name,
+        cb,
+        PROP_WRITABLE | PROP_CONFIGURABLE | PROP_ENUMERABLE,
+    )
 }
 
 fn bind_formatter_method(
@@ -285,6 +293,7 @@ fn bind_formatter_method(
     obj_ptr: HeapPtr32,
     method_name: &str,
     cb: CapCallback,
+    attrs: u8,
 ) -> Result<JsValue, JsValue> {
     let mut scope = vm.root_scope();
     let h_obj = scope.root(JsValue::from_object(obj_ptr));
@@ -296,7 +305,7 @@ fn bind_formatter_method(
     let atom = scope.vm().roots.atoms.intern(method_name);
     let obj_live = scope.get_ptr(h_obj);
     let fn_live = scope.get(h_fn);
-    put_own_prop_unchecked(scope.vm(), obj_live, atom, fn_live)
+    put_own_prop_with_attrs(scope.vm(), obj_live, atom, fn_live, attrs)
         .map_err(|_| scope.vm().make_range_error("out of memory"))?;
     Ok(scope.get(h_obj))
 }
@@ -382,8 +391,22 @@ fn parse_number_options(vm: &mut Vm, r_opts: usize) -> Result<NumberOptions, JsV
     })
 }
 
-const NUMBER_PROTO: &str = "\0@intl_number_proto";
-const NUMBER_METHODS: &str = "\0@intl_number_methods";
+struct Formatter {
+    name: &'static str,
+    prototype: &'static str,
+    methods: &'static str,
+}
+
+const NUMBER: Formatter = Formatter {
+    name: "NumberFormat",
+    prototype: "\0@intl_number_proto",
+    methods: "\0@intl_number_methods",
+};
+const DATETIME: Formatter = Formatter {
+    name: "DateTimeFormat",
+    prototype: "\0@intl_datetime_proto",
+    methods: "\0@intl_datetime_methods",
+};
 const RESOLVED_OPTIONS: u16 = 0;
 const FORMAT_TO_PARTS: u16 = 1;
 
@@ -402,24 +425,46 @@ fn internal_slot(vm: &Vm, object: JsValue, key: &str) -> Option<JsValue> {
     Some(read_own_slot(vm, ptr, desc.slot))
 }
 
-fn register_number_methods(vm: &mut Vm) -> u16 {
-    register_external_native(vm, |vm, this, args, op| {
-        let methods = internal_slot(vm, this, NUMBER_METHODS)
-            .ok_or_else(|| vm.make_type_error("expected an Intl.NumberFormat receiver"))?;
-        // The private callback takes no arguments for options and exactly one for
-        // parts, including undefined when formatToParts() omitted its argument.
-        let value = args.first().copied().unwrap_or(JsValue::UNDEFINED);
-        let inputs = if op == FORMAT_TO_PARTS {
-            std::slice::from_ref(&value)
-        } else {
-            &[]
-        };
-        vm.call_value(methods, JsValue::UNDEFINED, inputs)
-    })
+fn call_formatter_method(
+    vm: &mut Vm,
+    this: JsValue,
+    args: &[JsValue],
+    op: u16,
+    kind: &Formatter,
+) -> Result<JsValue, JsValue> {
+    let methods = internal_slot(vm, this, kind.methods)
+        .ok_or_else(|| vm.make_type_error(&format!("expected an Intl.{} receiver", kind.name)))?;
+    // The private callback takes no arguments for options and exactly one for
+    // parts, including undefined when formatToParts() omitted its argument.
+    let value = args.first().copied().unwrap_or(JsValue::UNDEFINED);
+    let inputs = if op == FORMAT_TO_PARTS {
+        std::slice::from_ref(&value)
+    } else {
+        &[]
+    };
+    vm.call_value(methods, JsValue::UNDEFINED, inputs)
 }
 
-fn install_number_format(vm: &mut Vm, cb: CapCallback) -> Result<(JsValue, CapSlot), VmError> {
-    let module = register_number_methods(vm);
+fn install_intl_constructor(
+    vm: &mut Vm,
+    name: &str,
+    cb: CapCallback,
+) -> Result<(JsValue, CapSlot), VmError> {
+    let (kind, module) = match name {
+        "NumberFormat" => (
+            &NUMBER,
+            register_external_native(vm, |vm, this, args, op| {
+                call_formatter_method(vm, this, args, op, &NUMBER)
+            }),
+        ),
+        "DateTimeFormat" => (
+            &DATETIME,
+            register_external_native(vm, |vm, this, args, op| {
+                call_formatter_method(vm, this, args, op, &DATETIME)
+            }),
+        ),
+        _ => return vm.mint_host_cap(name, cb),
+    };
     let mut scope = vm.root_scope();
     let parent = scope.vm_ref().roots.intrinsics.object_proto;
     let proto = alloc_object_with_proto(scope.vm(), parent, 3).map_err(|_| VmError::OutOfMemory)?;
@@ -437,18 +482,44 @@ fn install_number_format(vm: &mut Vm, cb: CapCallback) -> Result<(JsValue, CapSl
             .map_err(|_| VmError::OutOfMemory)?;
     }
     let global = scope.vm_ref().roots.intrinsics.global_obj;
-    let slot = scope.vm().roots.atoms.intern_internal(NUMBER_PROTO);
+    let slot = scope.vm().roots.atoms.intern_internal(kind.prototype);
     let proto = scope.get(h_proto);
     put_own_prop_with_attrs(scope.vm(), global, slot, proto, 0)
         .map_err(|_| VmError::OutOfMemory)?;
     let proto = scope.get(h_proto);
-    let (ctor, slot) = scope.vm().mint_host_ctor_cap("NumberFormat", proto, cb)?;
+    let (ctor, slot) = scope.vm().mint_host_ctor_cap(kind.name, proto, cb)?;
     let h_ctor = scope.root(ctor);
     let atom = scope.vm().roots.atoms.intern("constructor");
     let proto = scope.get_ptr(h_proto);
     put_own_prop_with_attrs(scope.vm(), proto, atom, ctor, attrs)
         .map_err(|_| VmError::OutOfMemory)?;
     Ok((scope.get(h_ctor), slot))
+}
+
+fn make_formatter(
+    vm: &mut Vm,
+    kind: &Formatter,
+    format: CapCallback,
+    methods: Rc<dyn Fn(&mut Vm, CapSlot, &[JsValue]) -> Result<JsValue, JsValue>>,
+) -> Result<JsValue, JsValue> {
+    let global = JsValue::from_object(vm.roots.intrinsics.global_obj);
+    let proto = internal_slot(vm, global, kind.prototype)
+        .and_then(|v| v.as_ptr())
+        .ok_or_else(|| vm.make_type_error(&format!("Intl.{} is not installed", kind.name)))?;
+    let obj =
+        alloc_object_with_proto(vm, proto, 2).map_err(|_| vm.make_range_error("out of memory"))?;
+    let obj = bind_formatter_method(vm, obj, "format", format, PROP_WRITABLE | PROP_CONFIGURABLE)?;
+    let mut scope = vm.root_scope();
+    let handle = scope.root(obj);
+    let (methods, _) = scope
+        .vm()
+        .mint_reentrant_host_cap(kind.name, methods)
+        .map_err(|_| scope.vm().make_range_error("out of memory"))?;
+    let atom = scope.vm().roots.atoms.intern_internal(kind.methods);
+    let obj = scope.get_ptr(handle);
+    put_own_prop_with_attrs(scope.vm(), obj, atom, methods, 0)
+        .map_err(|_| scope.vm().make_range_error("out of memory"))?;
+    Ok(scope.get(handle))
 }
 
 fn number_options_object(
@@ -552,10 +623,6 @@ fn make_number_format_ctor(provider: IntlProvider) -> CapCallback {
                 .resolve_number_options(&locale, opts)
                 .map_err(|e| vm.make_range_error(&e))?,
         );
-        let global = JsValue::from_object(vm.roots.intrinsics.global_obj);
-        let proto = internal_slot(vm, global, NUMBER_PROTO)
-            .and_then(|v| v.as_ptr())
-            .ok_or_else(|| vm.make_type_error("Intl.NumberFormat is not installed"))?;
         let format_prov = provider.clone();
         let fmt = resolved.clone();
         let format = Box::new(move |vm: &mut Vm, _slot: CapSlot, args: &[JsValue]| {
@@ -578,20 +645,7 @@ fn make_number_format_ctor(provider: IntlProvider) -> CapCallback {
                 .map_err(|e| vm.make_range_error(&e))?;
             parts_array(vm, &parts)
         });
-        let obj = alloc_object_with_proto(vm, proto, 2)
-            .map_err(|_| vm.make_range_error("out of memory"))?;
-        let obj = bind_formatter_method(vm, obj, "format", format)?;
-        let mut scope = vm.root_scope();
-        let handle = scope.root(obj);
-        let (methods, _) = scope
-            .vm()
-            .mint_reentrant_host_cap("NumberFormat", methods)
-            .map_err(|_| scope.vm().make_range_error("out of memory"))?;
-        let atom = scope.vm().roots.atoms.intern_internal(NUMBER_METHODS);
-        let obj = scope.get_ptr(handle);
-        put_own_prop_with_attrs(scope.vm(), obj, atom, methods, 0)
-            .map_err(|_| scope.vm().make_range_error("out of memory"))?;
-        Ok(scope.get(handle))
+        make_formatter(vm, &NUMBER, format, methods)
     })
 }
 
@@ -636,14 +690,9 @@ fn parse_datetime_options(vm: &mut Vm, root: usize) -> Result<DateTimeOptions, J
                 .map_err(|e| vm.make_range_error(&e))?;
         }
     }
-    let mut style = |key| {
-        read_opt_str(vm, vm.root_at(root), key)?
-            .map(|s| parse_style_length(vm, &s))
-            .transpose()
-    };
     let options = DateTimeOptions {
-        date_style: style("dateStyle")?,
-        time_style: style("timeStyle")?,
+        date_style: read_style(vm, vm.root_at(root), "dateStyle")?,
+        time_style: read_style(vm, vm.root_at(root), "timeStyle")?,
         time_zone,
         components,
     };
@@ -673,8 +722,10 @@ fn make_datetime_format_ctor(provider: IntlProvider) -> CapCallback {
             let h_opts = scope.root(args.get(1).copied().unwrap_or(JsValue::UNDEFINED));
             parse_datetime_options(scope.vm(), h_opts.index())?
         };
-        provider
-            .validate_datetime_options(&locale, &opts)
+        let (pattern, zone) = provider
+            .catalogue
+            .borrow_mut()
+            .resolve_datetime_options(&locale, &opts)
             .map_err(|e| vm.make_range_error(&e))?;
         let format_prov = provider.clone();
         let format_locale = locale.clone();
@@ -688,15 +739,59 @@ fn make_datetime_format_ctor(provider: IntlProvider) -> CapCallback {
                 .map_err(|_| vm.make_range_error("out of memory"))
         });
         let parts_prov = provider.clone();
-        let format_to_parts = Box::new(move |vm: &mut Vm, _slot: CapSlot, args: &[JsValue]| {
+        let methods = Rc::new(move |vm: &mut Vm, _slot: CapSlot, args: &[JsValue]| {
+            if args.is_empty() {
+                return datetime_options_object(vm, &pattern, zone);
+            }
             let ms = datetime_argument(vm, args)?;
             let parts = parts_prov
                 .format_datetime_parts(&locale, &opts, ms)
                 .map_err(|e| vm.make_range_error(&e))?;
             parts_array(vm, &parts)
         });
-        make_formatter_obj_with(vm, [("format", format), ("formatToParts", format_to_parts)])
+        make_formatter(vm, &DATETIME, format, methods)
     })
+}
+
+fn datetime_options_object(
+    vm: &mut Vm,
+    options: &DateTimePattern,
+    zone: &str,
+) -> Result<JsValue, JsValue> {
+    let fields = [
+        ("locale", Some(options.locale.as_str())),
+        ("calendar", Some(options.calendar)),
+        ("numberingSystem", Some(options.numbering_system.as_str())),
+        ("timeZone", Some(zone)),
+        ("hourCycle", options.hour_cycle),
+        ("hour12", options.hour_cycle),
+        ("weekday", options.weekday),
+        ("era", options.era),
+        ("year", options.year),
+        ("month", options.month),
+        ("day", options.day),
+        ("dateStyle", options.date_style.map(StyleLength::as_str)),
+        ("timeStyle", options.time_style.map(StyleLength::as_str)),
+    ];
+    let mut scope = vm.root_scope();
+    let proto = scope.vm_ref().roots.intrinsics.object_proto;
+    let ptr = alloc_object_with_proto(scope.vm(), proto, fields.len() as u16)
+        .map_err(|_| scope.vm().make_range_error("out of memory"))?;
+    let obj = scope.root(JsValue::from_object(ptr));
+    for (key, text) in fields {
+        let Some(text) = text else { continue };
+        let atom = scope.vm().roots.atoms.intern(key);
+        let value = if key == "hour12" {
+            JsValue::from_bool(matches!(text, "h11" | "h12"))
+        } else {
+            ibex_seam::intern_host_string(scope.vm(), text)
+                .map_err(|_| scope.vm().make_range_error("out of memory"))?
+        };
+        let ptr = scope.get_ptr(obj);
+        put_own_prop_unchecked(scope.vm(), ptr, atom, value)
+            .map_err(|_| scope.vm().make_range_error("out of memory"))?;
+    }
+    Ok(scope.get(obj))
 }
 
 fn make_plural_rules_ctor(provider: IntlProvider) -> CapCallback {
@@ -994,8 +1089,8 @@ pub(crate) fn install_intl_globals(
     mode: IntlMode<'_>,
 ) -> Result<Vec<CapSlot>, VmError> {
     let names = [
-        "NumberFormat",
-        "DateTimeFormat",
+        NUMBER.name,
+        DATETIME.name,
         "PluralRules",
         "ListFormat",
         "RelativeTimeFormat",
@@ -1014,11 +1109,7 @@ pub(crate) fn install_intl_globals(
         IntlMode::Probe(calls) => std::array::from_fn(|_| crate::host::probe_cap(calls.clone())),
     };
     for (name, cb) in names.iter().zip(cbs) {
-        let (val, slot) = if *name == "NumberFormat" {
-            install_number_format(scope.vm(), cb)?
-        } else {
-            scope.vm().mint_host_cap(name, cb)?
-        };
+        let (val, slot) = install_intl_constructor(scope.vm(), name, cb)?;
         fn_handles.push(scope.root(val));
         slots.push(slot);
     }

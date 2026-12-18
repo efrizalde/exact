@@ -1,0 +1,146 @@
+workload	cause	fallback on denial	count	source	mapped line@bundle line:byte (Node uses source line:column)
+viem	Node buffer	no	1	ws/lib/validation.js	3:27
+viem	Node crypto	no	1	ws/lib/sender.js	6:35
+viem	Node crypto	no	1	ws/lib/websocket-server.js	8:31
+viem	Node crypto	no	1	ws/lib/websocket.js	10:44
+viem	Node events	no	1	ws/lib/websocket-server.js	5:29
+viem	Node events	no	1	ws/lib/websocket.js	5:29
+viem	Node http	no	1	ws/lib/websocket-server.js	6:21
+viem	Node http	no	1	ws/lib/websocket.js	7:21
+viem	Node https	no	1	ws/lib/websocket.js	6:22
+viem	Node net	no	1	ws/lib/websocket.js	8:20
+viem	Node stream	no	1	ws/lib/receiver.js	3:29
+viem	Node stream	no	1	ws/lib/sender.js	5:27
+viem	Node stream	no	1	ws/lib/stream.js	5:27
+viem	Node stream	no	1	ws/lib/websocket-server.js	7:27
+viem	Node stream	no	1	ws/lib/websocket.js	11:37
+viem	Node tls	no	1	ws/lib/websocket.js	9:20
+viem	Node url	no	1	ws/lib/websocket.js	12:24
+viem	Node util	no	1	ws/lib/sender.js	9:12
+viem	Node zlib	no	1	ws/lib/permessage-deflate.js	3:21
+# viem-esm sha256 9f38735c3cc8c2d175c604b8196a1a106a491ba987ea9ea302d973a3d0d6bf90
+viem-esm	.constructor	no, isView check only	1	@noble/hashes/esm/utils.js	15@273:63
+viem-esm	[<dynamic>]	no	14	@noble/hashes/esm/sha3.js	57@345:59 57@345:73 57@345:110 57@345:143 76@352:15 76@352:29 76@352:40 76@352:52 86@358:23 86@358:41 89@360:24 89@360:52 137@383:14 149@393:10
+viem-esm	[<dynamic>]	no, key limited to padStart or padEnd	1	viem/_esm/utils/data/pad.js	17@69:18
+viem-esm	[<dynamic>]	no, range check only	3	viem/_esm/utils/encoding/toBytes.js	98@129:66 105@135:83 105@135:116
+viem-esm	[<dynamic>]	no	1	viem/_esm/utils/encoding/toHex.js	102@223:22
+# @noble/hashes sha256 92660c0e6fc739ee12a19f0c71d25e672a7d35a332472949b4d7e78f2b6de15a
+@noble/hashes	.constructor	no	1	@noble/hashes/esm/_md.js	118@103:25
+@noble/hashes	.constructor	no, isView check only	1	@noble/hashes/esm/utils.js	15@3:63
+@noble/hashes	[<dynamic>]	no	2	@noble/hashes/esm/_md.js	82@83:11 92@85:13
+@noble/hashes	process	n/a, method name	1	@noble/hashes/esm/sha2.js	56@199:3
+# @noble/curves sha256 608f657d1c02dc440d26682a960f7b9952044b61cd012031eac073279bc2de01
+@noble/curves	.constructor	no	1	@noble/hashes/esm/_md.js	118@172:25
+@noble/curves	.constructor	no, isView check only	1	@noble/hashes/esm/utils.js	15@6:63
+@noble/curves	[<dynamic>]	no	8	@noble/curves/esm/abstract/curve.js	23@690:65 178@777:65 178@777:116 213@791:31 317@837:14 317@837:32 449@860:20 459@866:26
+@noble/curves	[<dynamic>]	no	4	@noble/curves/esm/abstract/modular.js	223@563:51 263@579:150 274@580:73 274@580:99
+@noble/curves	[<dynamic>]	no	6	@noble/curves/esm/abstract/weierstrass.js	72@889:10 72@889:26 72@889:52 72@889:68 118@918:34 120@920:23
+@noble/curves	[<dynamic>]	no	1	@noble/curves/esm/utils.js	291@436:21
+@noble/curves	[<dynamic>]	no	2	@noble/hashes/esm/_md.js	82@152:11 92@154:13
+@noble/curves	[<dynamic>]	no	1	@noble/hashes/esm/utils.js	120@51:17
+@noble/curves	crypto	n/a, local binding shadows crypto	1	@noble/hashes/esm/crypto.js	1@2:5
+@noble/curves	globalThis.crypto	no, presence check only	1	@noble/hashes/esm/crypto.js	1@2:72
+@noble/curves	process	n/a, method name	1	@noble/hashes/esm/sha2.js	56@268:3
+# zod sha256 b419db545ddda13fd9180f0ffdf5ac12f22d6e09e3b107ea153ae744b454a55a
+zod	.constructor	no	1	zod/v4/classic/schemas.js	1199@14226:37
+zod	.constructor	no	1	zod/v4/core/compile.js	1783@11061:40
+zod	.constructor	no	3	zod/v4/core/schemas.js	2080@3352:37 2554@3577:15 2573@3592:15
+zod	.constructor	no	3	zod/v4/core/util.js	240@833:15 653@1091:96 654@1092:19
+zod	Function	default compile falls back, strict rethrows	1	zod/v4/core/compile.js	177@9997:27
+zod	Function	yes, allowsEval gates fast parsing	1	zod/v4/core/doc.js	33@2031:13
+zod	Function	yes, allowsEval catches the probe	1	zod/v4/core/util.js	228@824:13
+zod	[<dynamic>]	no, __export reads all[name]	1	generated	-@4:39
+zod	[<dynamic>]	no	16	zod/v4/classic/from-json-schema.js	118@14622:26 121@14624:20 216@14692:35 608@14869:56 791@14958:67 812@14964:32 812@14964:46 818@14967:32 818@14967:46 828@14971:13 828@14971:43 828@14971:57 837@14976:13 837@14976:43 837@14976:57 842@14979:66
+zod	[<dynamic>]	no	4	zod/v4/classic/schemas.js	578@13717:84 1108@14162:19 1108@14162:40 1124@14175:26
+zod	[<dynamic>]	no	9	zod/v4/core/checks.js	28@1663:32 33@1666:31 46@1677:32 51@1680:31 87@1707:120 177@1765:48 454@1961:27 478@1978:82 482@1981:51
+zod	[<dynamic>]	no	11	zod/v4/core/compile.js	99@9956:80 103@9959:75 474@10222:92 918@10547:31 978@10572:99 978@10572:132 1006@10588:32 1006@10588:136 1495@10911:42 1783@11061:83 1821@11083:22
+zod	[<dynamic>]	no	2	zod/v4/core/core.js	82@1289:77 82@1289:89
+zod	[<dynamic>]	no	7	zod/v4/core/errors.js	64@1357:187 64@1357:207 132@1392:29 184@1424:37 184@1424:97 184@1424:109 184@1424:150
+zod	[<dynamic>]	no	15	zod/v4/core/json-schema-processors.js	6@12480:7 6@12480:38 6@12480:52 10@12482:7 10@12482:38 10@12482:52 39@12495:34 74@12517:17 132@12538:160 392@12647:58 400@12653:26 553@12713:25 558@12717:51 558@12717:80 832@12903:9
+zod	[<dynamic>]	no	3	zod/v4/core/memoizer.js	250@3802:24 251@3803:93 309@3823:22
+zod	[<dynamic>]	no	1	zod/v4/core/parse.js	109@1503:25
+zod	[<dynamic>]	no	36	zod/v4/core/schemas.js	195@2168:6 832@2589:56 847@2597:96 918@2643:101 918@2643:130 936@2650:21 979@2681:42 1025@2707:24 1031@2711:21 1033@2712:45 1069@2738:21 1069@2738:107 1115@2761:10 1122@2766:19 1122@2766:139 1299@2871:55 1371@2913:42 1401@2935:9 1408@2939:21 1412@2942:70 1435@2958:25 1494@2987:38 1494@2987:46 1501@2993:13 1547@3025:65 1679@3110:96 1764@3169:62 1767@3171:110 1770@3172:113 1788@3180:26 1788@3180:40 1832@3206:47 1832@3206:61 1857@3219:60 1860@3221:108 1863@3222:111
+zod	[<dynamic>]	no	16	zod/v4/core/to-json-schema.js	6@12114:96 97@12165:60 200@12216:21 315@12295:38 368@12324:74 374@12328:82 378@12331:68 382@12334:16 422@12352:80 432@12355:92 432@12355:129 432@12355:153 451@12363:95 451@12363:135 451@12363:159 612@12452:35
+zod	[<dynamic>]	no	20	zod/v4/core/util.js	130@762:58 148@769:40 160@777:71 180@792:48 185@795:80 190@799:18 199@806:17 396@928:48 396@928:82 432@952:9 524@1018:17 535@1026:17 570@1053:18 596@1061:102 596@1061:111 711@1134:10 755@1159:27 822@1208:35 831@1210:26 871@1234:12
+zod	[<dynamic>]	no	4	zod/v4/core/visit.js	10@15006:25 41@15028:37 42@15029:30 42@15029:61
+zod	[<dynamic>]	no	4	zod/v4/locales/ar.js	11@3905:19 53@3946:38 53@3946:142 82@3961:848
+zod	[<dynamic>]	no	4	zod/v4/locales/az.js	11@3994:19 53@4035:38 53@4035:142 81@4050:516
+zod	[<dynamic>]	no	4	zod/v4/locales/be.js	61@4122:19 105@4165:38 105@4165:142 139@4188:1183
+zod	[<dynamic>]	no	4	zod/v4/locales/bg.js	11@4221:19 55@4264:38 55@4264:142 94@4288:569
+zod	[<dynamic>]	no	4	zod/v4/locales/bn.js	11@4321:19 53@4362:38 53@4362:142 79@4377:958
+zod	[<dynamic>]	no	4	zod/v4/locales/ca.js	11@4410:19 53@4451:38 53@4451:142 82@4466:437
+zod	[<dynamic>]	no	4	zod/v4/locales/ckb.js	11@4500:19 72@4559:38 72@4559:142 99@4574:1046
+zod	[<dynamic>]	no	4	zod/v4/locales/cs.js	11@4607:19 57@4652:38 57@4652:142 87@4667:494
+zod	[<dynamic>]	no	6	zod/v4/locales/da.js	11@4700:19 60@4748:38 60@4748:142 73@4754:108 81@4758:108 91@4763:395
+zod	[<dynamic>]	no	4	zod/v4/locales/de.js	11@4796:19 55@4839:38 55@4839:142 84@4854:430
+zod	[<dynamic>]	no	4	zod/v4/locales/el.js	11@4887:19 53@4928:38 53@4928:142 82@4943:1285
+zod	[<dynamic>]	no	3	zod/v4/locales/en.js	11@4976:19 54@5017:120 88@5037:387
+zod	[<dynamic>]	no	4	zod/v4/locales/eo.js	11@5070:19 56@5114:38 56@5114:142 85@5129:437
+zod	[<dynamic>]	no	8	zod/v4/locales/es.js	10@5161:19 76@5226:38 76@5226:142 89@5232:108 97@5236:108 107@5241:425 122@5248:54 126@5252:54
+zod	[<dynamic>]	no	4	zod/v4/locales/fa.js	11@5274:19 55@5317:38 55@5317:142 86@5332:930
+zod	[<dynamic>]	no	4	zod/v4/locales/fi.js	15@5369:19 57@5410:38 57@5410:142 87@5425:473
+zod	[<dynamic>]	no	4	zod/v4/locales/fr-CA.js	11@5566:19 53@5607:38 53@5607:142 82@5622:417
+zod	[<dynamic>]	no	8	zod/v4/locales/fr.js	10@5457:19 72@5518:38 72@5518:142 87@5525:55 87@5525:209 94@5529:55 94@5529:187 100@5533:485
+zod	[<dynamic>]	no	4	zod/v4/locales/gu.js	11@5655:19 53@5696:38 53@5696:142 79@5711:1044
+zod	[<dynamic>]	no	6	zod/v4/locales/he.js	30@5762:38 39@5765:275 98@5809:69 98@5809:182 98@5809:209 193@5866:41
+zod	[<dynamic>]	no	4	zod/v4/locales/hi.js	11@5900:19 53@5941:38 53@5941:142 78@5956:1081
+zod	[<dynamic>]	no	8	zod/v4/locales/hr.js	10@5988:19 66@6043:38 66@6043:142 79@6049:108 87@6053:108 97@6058:427 112@6065:57 116@6069:57
+zod	[<dynamic>]	no	4	zod/v4/locales/hu.js	11@6091:19 55@6134:38 55@6134:142 84@6149:509
+zod	[<dynamic>]	no	4	zod/v4/locales/hy.js	51@6221:19 95@6264:38 95@6264:142 129@6287:889
+zod	[<dynamic>]	no	4	zod/v4/locales/id.js	11@6320:19 53@6361:38 53@6361:142 82@6376:412
+zod	[<dynamic>]	no	4	zod/v4/locales/is.js	11@6409:19 55@6452:38 55@6452:142 84@6467:453
+zod	[<dynamic>]	no	4	zod/v4/locales/it.js	11@6500:19 55@6543:38 55@6543:142 84@6558:433
+zod	[<dynamic>]	no	4	zod/v4/locales/ja.js	11@6591:19 55@6634:38 55@6634:142 83@6649:711
+zod	[<dynamic>]	no	4	zod/v4/locales/ka.js	11@6682:19 58@6728:38 58@6728:142 87@6743:1046
+zod	[<dynamic>]	no	4	zod/v4/locales/km.js	11@6776:19 56@6820:38 56@6820:142 85@6835:1342
+zod	[<dynamic>]	no	4	zod/v4/locales/kn.js	11@6873:19 56@6916:38 56@6916:142 82@6931:1185
+zod	[<dynamic>]	no	4	zod/v4/locales/ko.js	11@6964:19 53@7005:38 53@7005:142 86@7020:678
+zod	[<dynamic>]	no	10	zod/v4/locales/lt.js	87@7121:25 90@7123:24 91@7124:24 91@7124:40 145@7176:38 145@7176:142 158@7182:36 166@7189:36 175@7197:394 195@7208:36
+zod	[<dynamic>]	no	4	zod/v4/locales/mk.js	11@7232:19 55@7275:38 55@7275:142 84@7290:1021
+zod	[<dynamic>]	no	4	zod/v4/locales/ms.js	11@7323:19 54@7365:38 54@7365:142 83@7380:413
+zod	[<dynamic>]	no	4	zod/v4/locales/ne.js	11@7413:19 53@7454:38 53@7454:142 78@7469:1010
+zod	[<dynamic>]	no	4	zod/v4/locales/nl.js	11@7502:19 54@7544:38 54@7544:142 85@7559:410
+zod	[<dynamic>]	no	4	zod/v4/locales/nn.js	11@7592:19 55@7635:38 55@7635:142 84@7650:401
+zod	[<dynamic>]	no	4	zod/v4/locales/no.js	11@7683:19 55@7726:38 55@7726:142 84@7741:399
+zod	[<dynamic>]	no	4	zod/v4/locales/ota.js	11@7774:19 56@7818:38 56@7818:142 85@7833:413
+zod	[<dynamic>]	no	4	zod/v4/locales/pl.js	11@7957:19 55@8000:38 55@8000:142 85@8015:553
+zod	[<dynamic>]	no	4	zod/v4/locales/ps.js	11@7866:19 55@7909:38 55@7909:142 86@7924:799
+zod	[<dynamic>]	no	4	zod/v4/locales/pt-BR.js	11@8167:19 75@8230:41 76@8231:39 107@8251:420
+zod	[<dynamic>]	no	4	zod/v4/locales/pt.js	11@8048:19 75@8111:41 76@8112:39 107@8132:419
+zod	[<dynamic>]	no	4	zod/v4/locales/ro.js	11@8286:19 66@8340:38 66@8340:142 92@8355:482
+zod	[<dynamic>]	no	4	zod/v4/locales/ru.js	61@8427:19 105@8470:38 105@8470:142 139@8493:1147
+zod	[<dynamic>]	no	4	zod/v4/locales/sk.js	11@8526:19 57@8571:38 57@8571:142 87@8586:492
+zod	[<dynamic>]	no	4	zod/v4/locales/sl.js	11@8619:19 55@8662:38 55@8662:142 84@8677:410
+zod	[<dynamic>]	no	4	zod/v4/locales/sv.js	11@8710:19 55@8753:38 55@8753:142 85@8768:433
+zod	[<dynamic>]	no	4	zod/v4/locales/ta.js	11@8801:19 56@8845:38 56@8845:142 86@8860:1010
+zod	[<dynamic>]	no	4	zod/v4/locales/tg.js	12@8893:19 59@8939:38 59@8939:142 84@8954:1039
+zod	[<dynamic>]	no	4	zod/v4/locales/th.js	11@8987:19 56@9031:38 56@9031:142 85@9046:1306
+zod	[<dynamic>]	no	4	zod/v4/locales/tk.js	11@9079:19 53@9120:38 53@9120:142 78@9135:406
+zod	[<dynamic>]	no	4	zod/v4/locales/tr.js	11@9168:19 53@9209:38 53@9209:142 81@9224:410
+zod	[<dynamic>]	no	4	zod/v4/locales/uk.js	11@9257:19 55@9300:38 55@9300:142 84@9315:1231
+zod	[<dynamic>]	no	4	zod/v4/locales/ur.js	11@9353:19 56@9397:38 56@9397:142 85@9412:858
+zod	[<dynamic>]	no	4	zod/v4/locales/uz.js	11@9445:19 55@9488:38 55@9488:142 84@9503:482
+zod	[<dynamic>]	no	4	zod/v4/locales/vi.js	11@9536:19 55@9579:38 55@9579:142 84@9594:546
+zod	[<dynamic>]	no	4	zod/v4/locales/yo.js	11@9808:19 55@9851:38 55@9851:142 83@9866:682
+zod	[<dynamic>]	no	4	zod/v4/locales/zh-CN.js	11@9627:19 56@9671:38 56@9671:142 85@9686:553
+zod	[<dynamic>]	no	4	zod/v4/locales/zh-TW.js	11@9719:19 53@9760:38 53@9760:142 82@9775:542
+zod	globalThis	no	1	zod/v4/core/core.js	134@1320:7
+zod	globalThis	no	1	zod/v4/core/registries.js	49@9922:8
+zod	globalThis.__zod_globalConfig	no	2	zod/v4/core/core.js	106@1304:14 136@1321:20
+zod	globalThis.__zod_globalRegistry	no	1	zod/v4/core/registries.js	51@9923:22
+zod	process	n/a, method name	1	zod/v4/core/json-schema-generator.js	68@12961:3
+zod	with	n/a, method name	1	zod/v4/classic/schemas.js	34@13247:3
+# fuse.js sha256 bed9bd9dda86cd7ae5eec8903dcb496e36d7f30ea2f7108732ab1e693fd6cd55
+fuse.js	[<dynamic>]	no	62	fuse.js/dist/fuse.mjs	67@44:41 76@50:24 129@87:17 134@92:25 134@92:31 239@166:20 286@209:15 293@215:16 293@215:30 426@316:18 449@327:11 451@329:63 455@330:17 455@330:30 455@330:73 455@330:91 455@330:111 455@330:137 455@330:153 471@340:70 471@340:75 471@340:93 491@356:9 491@356:23 526@383:2388 778@593:30 781@596:30 781@596:52 782@597:27 785@599:20 787@601:37 791@605:22 791@605:67 801@614:32 942@713:38 942@713:68 942@713:118 942@713:248 942@713:306 942@713:318 961@726:37 961@726:93 961@726:119 976@739:25 1030@776:31 1030@776:40 1031@777:21 1032@778:11 1032@778:21 1032@778:35 1047@786:45 1047@786:57 1047@786:128 1047@786:141 1048@787:23 1049@788:13 1049@788:23 1049@788:38 1078@807:17 1273@942:13 1464@1079:24 1527@1121:22
+# date-fns/addDays sha256 85f5a1774952db3fa573982c0c92c82f5c4d1463c48665ec106a3cb7234ddfe6
+date-fns/addDays	.constructor	no, instanceof Date only	1	date-fns/constructFrom.js	39@8:183
+date-fns/addDays	[<dynamic>]	no, symbol presence only	1	date-fns/constructFrom.js	39@8:121
+# date-fns/format sha256 29387570d40d072631a8e95f23f553fbc1865c13777c3e88a87348dfc7bc8e88
+date-fns/format	.constructor	no, instanceof Date only	1	date-fns/constructFrom.js	39@8:183
+date-fns/format	[<dynamic>]	no, symbol presence only	1	date-fns/constructFrom.js	39@8:121
+date-fns/format	[<dynamic>]	no	3	date-fns/format.js	358@1266:41 376@1276:19 417@1294:31
+date-fns/format	[<dynamic>]	no	2	date-fns/locale/_lib/buildFormatLongFn.js	6@178:24 6@178:47
+date-fns/format	[<dynamic>]	no	5	date-fns/locale/_lib/buildLocalizeFn.js	49@229:42 49@229:74 55@232:32 55@232:54 60@235:23
+date-fns/format	[<dynamic>]	no	5	date-fns/locale/_lib/buildMatchFn.js	3@395:74 3@395:103 13@398:84 13@398:113 40@412:78
+date-fns/format	[<dynamic>]	no	1	date-fns/locale/en-US/_lib/formatDistance.js	81@170:48
+date-fns/format	[<dynamic>]	no	1	date-fns/locale/en-US/_lib/formatRelative.js	8@221:80

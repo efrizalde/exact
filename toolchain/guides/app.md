@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Build an app and check a mobile update
 
 Run these commands in the app directory. Setup checks host prerequisites.

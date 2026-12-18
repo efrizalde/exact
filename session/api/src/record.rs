@@ -73,6 +73,10 @@ pub enum Input {
         target: String,
         text: String,
     },
+    Paste {
+        target: String,
+        text: String,
+    },
     Back,
     /// A completion and the request it answers: `response <status>` or `failed <message>`.
     Deliver {
@@ -185,6 +189,7 @@ impl Display for Input {
             Input::ContextMenu { target } => write!(f, "contextmenu {target}"),
             Input::Press { target } => write!(f, "press {target}"),
             Input::Type { target, text } => write!(f, "type {target} {}", quoted(text)),
+            Input::Paste { target, text } => write!(f, "type {target} paste {}", quoted(text)),
             Input::Back => write!(f, "back"),
             Input::Scroll { target, offset } => write!(
                 f,

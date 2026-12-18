@@ -4,6 +4,15 @@ import Foundation
 extension Snapshot {
   var hasHiddenRoots: Bool { !hiddenRoots.isEmpty }
 
+  // The document can carry all its rows through a change of top clearance.
+  // Keep a single native anchor without giving each direct row a view.
+  private func scrollColumn(_ id: UInt32) -> Bool {
+    guard let port = UInt32(exactly: parent(id)), node(port)?.kind == SceneKind.scroll.rawValue,
+      firstChild(port, only: true) == id
+    else { return false }
+    return childCount(id) > 1
+  }
+
   func isAccessibilityHidden(_ id: UInt32) -> Bool {
     inert(id) || hiddenByAuthor(id)
   }
@@ -33,6 +42,7 @@ extension Snapshot {
     let base = baseTier(n)
     if base != .view && n.kind == SceneKind.box.rawValue {
       if MacHeaderFace.pins(n) || role(n.node) == .listbox { return .view }
+      if macosHasScroll && base == .nothing && scrollColumn(n.node) { return .view }
       if macTabContainer(self, n.node) || macHasTitle(self, n.node) || appContextTarget(self, n)
         || macHasPointerTarget(self, n.node)
       {

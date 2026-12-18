@@ -21,7 +21,7 @@ test('each @main/ source in navigation.ts is a file', () => {
 
 for (const event of ['push', 'pull_request'] as const) {
   test(`docs.yml on.${event}.paths matches the site inputs and @main/ guides`, () => {
-    const expected = ['docs/**', 'package.json', '.github/workflows/docs.yml', ...guides];
+    const expected = ['docs/**', 'modules/registry/declarations/**', 'package.json', '.github/workflows/docs.yml', ...guides];
     expect(workflow.on[event].paths.toSorted()).toEqual(expected.sort());
   });
 }

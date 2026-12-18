@@ -172,7 +172,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     use PropId::*;
     let mut motion = false;
     let mut collection_commands = false;
-    let mut other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
+    let other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
     for b in plan.bindings.iter().filter(|b| b.kind == BindingKind::Prop) {
         match PropId::from_wire(b.id) {
             Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
@@ -190,7 +190,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
             _ => {}
         }
     }
-    other_commands |= plan.nodes.iter().any(|n| {
+    collection_commands |= plan.nodes.iter().any(|n| {
         NodeType::from_wire(n.node_type) == Some(NodeType::TextInput)
             && n.bindings
                 .iter()

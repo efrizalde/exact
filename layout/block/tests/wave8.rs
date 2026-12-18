@@ -154,9 +154,7 @@ fn stretch_sizes_and_limits_use_the_final_offer_at_both_budgets() {
     }
 }
 
-fn assert_same_geometry(a: &FragmentArena, aid: FragmentId, b: &FragmentArena, bid: FragmentId) {
-    let fa = a.get(aid);
-    let fb = b.get(bid);
+fn assert_same_box(fa: &Fragment, fb: &Fragment) {
     assert_eq!(fa.node, fb.node);
     assert_eq!(fa.size, fb.size, "size mismatch on {:?}", fa.node);
     assert_eq!(
@@ -177,6 +175,12 @@ fn assert_same_geometry(a: &FragmentArena, aid: FragmentId, b: &FragmentArena, b
     assert_eq!(fa.end_margin_strut, fb.end_margin_strut);
     assert_eq!(fa.proof, fb.proof);
     assert_eq!(fa.children.len(), fb.children.len());
+}
+
+fn assert_same_geometry(a: &FragmentArena, aid: FragmentId, b: &FragmentArena, bid: FragmentId) {
+    let fa = a.get(aid);
+    let fb = b.get(bid);
+    assert_same_box(&fa, &fb);
     for i in 0..fa.children.len() {
         let ca = fa.children.get(i).unwrap();
         let cb = fb.children.get(i).unwrap();
@@ -839,7 +843,12 @@ fn absolute_inset_reaches_the_containing_block_across_static_wrappers() {
 
 #[test]
 fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
-    fn build(relative: bool, chars: usize) -> (LayoutSession, NodeKey, NodeKey) {
+    check_scroll_rows(LengthValue::Auto);
+    check_scroll_rows(lpct(1.));
+}
+
+fn check_scroll_rows(port_height: LengthValue) {
+    let build = |relative: bool, chars: usize| {
         let mut tree = SimpleTree::default();
         let root = tree.insert(
             None,
@@ -853,6 +862,7 @@ fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
             Some(root),
             BoxStyle {
                 overflow: [Overflow::Auto; 2],
+                size: [LengthValue::Auto, port_height],
                 flex_grow: 1.,
                 flex_shrink: 1.,
                 flex_basis: lpx(0.),
@@ -890,7 +900,7 @@ fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
             );
         }
         (new_session(tree), root, leaf)
-    }
+    };
     fn at(job: &mut LayoutJob, root: NodeKey, h: i32, units: u32) -> (FragmentId, u64) {
         let mut sp = space(320);
         sp.fixed = [Some((u(320), Definite(true))), Some((u(h), Definite(true)))];
@@ -1047,5 +1057,16 @@ fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
     let (got, _) = at(&mut job, root, 450, 7);
     let (mut fresh, other, _) = build(true, 20);
     let (expected, _) = at(&mut fresh, other, 450, u32::MAX);
-    assert_same_geometry(job.arena(), got, fresh.arena(), expected);
+    // A port can keep its place in the root and publish new contents independently.
+    let page = job.arena().get(got);
+    let other_page = fresh.arena().get(expected);
+    assert_same_box(&page, &other_page);
+    let placement = other_page.children.get(0).unwrap();
+    assert_eq!(page.children.get(0).unwrap().offset, placement.offset);
+    assert_same_geometry(
+        job.arena(),
+        job.accepted_fragment(port).unwrap(),
+        fresh.arena(),
+        placement.fragment,
+    );
 }

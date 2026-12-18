@@ -39,13 +39,11 @@ pub fn open_window<const MOTION: bool, const DATA: bool>(
     bytes: &[u8],
 ) -> Result<(App, Plan), String> {
     let (mut header, plan) = unpack_plan(bytes)?;
-    if header.app.images.files.len() > 1
+    header.app.images.first = (!header.app.images.files.is_empty()
         && plan.router.is_none()
         && plan.component_uses.is_empty()
-        && header.app.provider(&plan).base() != Provider::Commands
-    {
-        header.app.images.first = Some(Box::default());
-    }
+        && header.app.provider(&plan).base() != Provider::Commands)
+        .then(Box::default);
     Ok((validate_header::<MOTION, DATA>(header, &plan)?, plan))
 }
 
@@ -380,6 +378,8 @@ impl Images {
         if !same_keys || self.urls != required.urls || self.origins != required.origins {
             return Err("image catalogue does not match the Linux plan".into());
         }
+        // A lone hidden PNG can finish validation with the open reader.
+        self.first.take_if(|slots| slots.is_empty());
         let mut counts = BTreeMap::new();
         // At most 32 large images can pass the pixel budget. Queue only byte
         // slices so each worker holds just one open reader at a time.
@@ -406,7 +406,7 @@ impl Images {
             } else {
                 let reader = png_reader(data).map_err(|e| format!("{name}: {e}"))?;
                 let count = (reader.info().width * reader.info().height) as usize;
-                if count >= 256 * 1024 && self.files.len() > 1 {
+                if count >= 256 * 1024 && (self.files.len() > 1 || self.first.is_some()) {
                     large.push((name.as_str(), data.as_slice()));
                 } else {
                     finish(reader).map_err(|e| format!("{name}: {e}"))?;

@@ -41,6 +41,43 @@ fn device(
     entry: LaunchUrl,
     check: impl FnOnce(&Sender<Action>, &mut Pages),
 ) {
+    let (input, mut pages, handle) = launch(root, source, entry);
+    check(&input, &mut pages);
+    input.send(Action::End).unwrap();
+    handle.join().unwrap().unwrap();
+}
+
+pub(super) fn channels(
+    entry: LaunchUrl,
+    #[cfg(feature = "commands")] commands: bool,
+) -> (worker::Channels, Pages) {
+    let (frames, pages) = unbounded();
+    let (input, events) = mpsc::channel();
+    let channels = worker::Channels {
+        scale: 1,
+        drain_on_close: true,
+        system: Default::default(),
+        entry,
+        #[cfg(feature = "commands")]
+        commands,
+        #[cfg(feature = "commands")]
+        port: None,
+        frames,
+        input,
+        events,
+    };
+    (channels, pages)
+}
+
+fn launch(
+    root: &std::path::Path,
+    source: &str,
+    entry: LaunchUrl,
+) -> (
+    Sender<Action>,
+    Pages,
+    std::thread::JoinHandle<Result<(), String>>,
+) {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
     std::fs::copy(fixture.join("app.json"), root.join("app.json")).unwrap();
@@ -51,21 +88,14 @@ fn device(
     let bytes = api::encode(&app, &plan).unwrap();
     let (app, envelope) = api::origin::decode(&bytes).unwrap();
     entry.check(envelope.plan()).unwrap();
-    let (frames, mut pages) = unbounded();
-    let (input, events) = mpsc::channel();
-    let channels = worker::Channels {
-        scale: 1,
-        drain_on_close: true,
-        system: Default::default(),
+    #[cfg(feature = "commands")]
+    let commands = app.provider(&plan) == api::Provider::OriginCommands;
+    let (channels, pages) = channels(
         entry,
         #[cfg(feature = "commands")]
-        commands: app.provider(&plan) == api::Provider::OriginCommands,
-        #[cfg(feature = "commands")]
-        port: None,
-        frames,
-        input: input.clone(),
-        events,
-    };
+        commands,
+    );
+    let input = channels.input.clone();
     let store = root.join("data");
     let handle = std::thread::spawn(move || {
         let font = text::Font {
@@ -73,13 +103,18 @@ fn device(
             round: true,
             description: "Sans 12".into(),
         };
-        run(store, app, envelope, Default::default(), font, channels)
+        run(
+            store,
+            app,
+            envelope,
+            Default::default(),
+            font,
+            channels,
+            false,
+        )
     });
-    let send = |action| input.send(action).unwrap();
-    send(Action::Size(540, 480));
-    check(&input, &mut pages);
-    send(Action::End);
-    handle.join().unwrap().unwrap();
+    input.send(Action::Size(540, 480)).unwrap();
+    (input, pages, handle)
 }
 
 #[test]
@@ -816,4 +851,63 @@ component Notebook:
             assert_eq!(opened.as_deref(), Some("https://example.com/help"));
         },
     );
+}
+
+#[test]
+fn seeded_device_recovery_preserves_the_route_and_rejects_duplicate_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let source = r#"routes nav:
+  home "/":
+    note "/notes/:id"
+type Note = {
+  id: string,
+  title: string,
+}
+collection notes: Note key id origin:
+  order (id)
+component Notebook:
+  view:
+    column:
+      if top(nav).name == "note":
+        text `Note ${top(nav).params.id}`
+      else:
+        text "All notes"
+      list virtualized=true height=200 estimated-item-height=48:
+        for n in notes:
+          text n.title
+"#;
+    let (owner, mut first, handle) = launch(root.path(), source, LaunchUrl::default());
+    let list = page(&mut first);
+    assert!(target(&list, "All notes").is_some());
+    owner.send(Action::Presented(list.receipt.id)).unwrap();
+    let route = "/notes/7";
+    let entry = LaunchUrl::split(&["--url".into(), route.into()]).unwrap().0;
+    let (input, mut pages, other) = launch(root.path(), source, entry);
+    let denied = page(&mut pages);
+    assert!(denied.controls.is_empty());
+    assert_eq!(denied.receipt.id, 0);
+    let prompt = denied.refusal.unwrap();
+    assert!(prompt.message.contains("store is busy"));
+    let send = |a| input.send(a).unwrap();
+    send(Action::Size(512, 440));
+    send(Action::Retry(prompt.id));
+    send(Action::Retry(prompt.id));
+    let again = page(&mut pages).refusal.unwrap();
+    assert_ne!(again.id, prompt.id);
+    owner.send(Action::End).unwrap();
+    handle.join().unwrap().unwrap();
+    send(Action::Retry(prompt.id));
+    send(Action::Size(525, 445));
+    send(Action::Retry(again.id));
+    let opened = page(&mut pages);
+    assert_eq!(opened.size, (525, 445));
+    assert_eq!(opened.url, route);
+    assert!(target(&opened, "Note 7").is_some());
+    send(Action::Presented(opened.receipt.id));
+    send(Action::Retry(again.id));
+    send(Action::Back(opened.back.unwrap()));
+    let list = wait_for(&input, &mut pages, |f| target(f, "All notes").is_some());
+    assert_eq!(list.url, "/");
+    send(Action::End);
+    other.join().unwrap().unwrap();
 }

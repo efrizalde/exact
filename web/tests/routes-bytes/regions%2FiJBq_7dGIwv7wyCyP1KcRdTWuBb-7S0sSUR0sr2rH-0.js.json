@@ -1,0 +1,8 @@
+{
+  "regions/iJBq_7dGIwv7wyCyP1KcRdTWuBb-7S0sSUR0sr2rH-0.js": {
+    "brotli": 2767,
+    "file": "regions/iJBq_7dGIwv7wyCyP1KcRdTWuBb-7S0sSUR0sr2rH-0.js",
+    "raw": 8847,
+    "reason": "The item module reads the response within the size limit after it adopts the request. The document can start the fetch without carrying the response reader."
+  }
+}

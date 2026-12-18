@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Two-finger input on iOS
 
 A game world on iOS reads one pointer by default. A world can opt in to two

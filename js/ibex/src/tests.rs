@@ -1191,7 +1191,7 @@ fn seeded_length_tracking_views_span_the_current_buffer() {
         }
         "#,
     )
-    .unwrap();
+    .unwrap().with_grants(StatelessGrants::CRYPTO_RANDOM);
     let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
     let out = engine.call_stateless(&module, "lengths", &[], None);
     let out = Value::from_bytes(&out.unwrap().value_bytes).unwrap();
@@ -1211,7 +1211,8 @@ fn init_deadline_faults_fail_without_a_fresh_rerun() {
         export function ok(): number { return t; }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CLOCK);
     let microtask_loop = compile_module(
         "micro_loop.ts",
         r#"

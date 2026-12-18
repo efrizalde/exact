@@ -14,27 +14,33 @@ use std::collections::HashSet;
 
 #[derive(Default)]
 pub(crate) struct Locals {
-    pub browser_names: HashSet<(usize, usize)>,
+    pub names: HashSet<(usize, usize)>,
     // Each computed member ends at its own closing bracket.
     pub numeric_members: HashSet<usize>,
 }
 
+pub(crate) enum Scope {
+    Module,
+    Segment,
+}
+
 // Origin segments can be incomplete JavaScript. Require a complete parse
 // before exempting any reference or member site in the segment.
-pub(crate) fn analyze(src: &str) -> Locals {
+pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     let allocator = Allocator::default();
     let mut parsed = Parser::new(&allocator, src, SourceType::mjs()).parse();
     if !parsed.diagnostics.is_empty() {
         return Locals::default();
     }
-    // A named export can refer to a declaration in another origin. Only
-    // browser names in the export list need a local binding proof here.
-    // Admission still checks every token in the original source.
-    for statement in &mut parsed.program.body {
-        if let Statement::ExportNamedDeclaration(export) = statement {
-            export
-                .specifiers
-                .retain(|spec| super::is_foreign_global(&spec.local.name()));
+    // An export can refer to a declaration outside this segment. Only
+    // browser names need a binding proof within the segment itself.
+    if matches!(scope, Scope::Segment) {
+        for statement in &mut parsed.program.body {
+            if let Statement::ExportNamedDeclaration(export) = statement {
+                export
+                    .specifiers
+                    .retain(|spec| super::is_foreign_global(&spec.local.name()));
+            }
         }
     }
     let built = SemanticBuilder::new()
@@ -47,6 +53,7 @@ pub(crate) fn analyze(src: &str) -> Locals {
     let scoping = built.semantic.scoping();
     let numbers = numeric_references(&built.semantic);
     let mut locals = Locals::default();
+    let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
     for node in built.semantic.nodes().iter() {
         let span = match node.kind() {
             AstKind::ComputedMemberExpression(member) => {
@@ -55,9 +62,12 @@ pub(crate) fn analyze(src: &str) -> Locals {
                 }
                 continue;
             }
-            AstKind::BindingIdentifier(id) if super::is_foreign_global(&id.name) => id.span,
+            AstKind::ExportSpecifier(spec) if spec.exported.name() == "crypto" => {
+                spec.exported.span()
+            }
+            AstKind::BindingIdentifier(id) if checked_name(&id.name) => id.span,
             AstKind::IdentifierReference(id)
-                if super::is_foreign_global(&id.name)
+                if checked_name(&id.name)
                     && id
                         .reference_id
                         .get()
@@ -68,7 +78,7 @@ pub(crate) fn analyze(src: &str) -> Locals {
             _ => continue,
         };
         locals
-            .browser_names
+            .names
             .insert((span.start as usize, span.end as usize));
     }
     locals

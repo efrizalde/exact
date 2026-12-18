@@ -23,6 +23,22 @@ pub fn served(
     states: Option<u64>,
     merge: Option<String>,
 ) -> OpenVerdict {
+    serve(app, depth, states, merge, None)
+}
+
+pub fn with_builder(build: exact_session::cli::AppBuilder) -> exact_session::Verifier {
+    std::sync::Arc::new(move |app, depth, states, merge| {
+        serve(app, depth, states, merge, Some(build))
+    })
+}
+
+fn serve(
+    app: &Path,
+    depth: Option<u32>,
+    states: Option<u64>,
+    merge: Option<String>,
+    build: Option<exact_session::cli::AppBuilder>,
+) -> OpenVerdict {
     if cfg!(panic = "abort") && std::env::var_os(crate::child::JOURNAL).is_none() {
         return match crate::child::served(app, depth, states, merge) {
             Ok(verdict) => verdict,
@@ -46,6 +62,7 @@ pub fn served(
         budget: states.unwrap_or(BUDGET),
         merge,
         strict_lowering,
+        build,
         seed: seeded(),
         ..Options::default()
     };

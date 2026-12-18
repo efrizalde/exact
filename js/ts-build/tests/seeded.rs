@@ -109,6 +109,58 @@ fn seeded_unmapped_code_between_dependency_lines_stays_strict() {
 }
 
 #[test]
+fn seeded_generated_helper_diagnostic() {
+    let helper =
+        "var __export = (target, all) => {\n  for (var name in all) target.add(all[name]);\n};\n";
+    let inputs = ["app.ts"];
+    let admit = |source| {
+        let map = simple_sourcemap(&inputs, &[source; 3]);
+        admit_bundle_with_origins(helper, &map, &inputs, Default::default()).unwrap_err()
+    };
+    let err = admit(None);
+    assert!(err.location.is_none());
+    assert!(!err.message.contains("Map.get"), "{err}");
+    assert!(
+        err.message
+            .contains("generated helper `__export` at bundle line 2"),
+        "{err}"
+    );
+    let authored = admit(Some(0));
+    assert!(
+        authored.message.contains("in app at app.ts:1:1"),
+        "{authored}"
+    );
+}
+
+#[test]
+fn seeded_crypto_binding_across_origins() {
+    let inputs = ["node_modules/pkg/index.mjs", "app.ts"];
+    let map = simple_sourcemap(&inputs, &[Some(0), Some(0), Some(1), None]);
+    let admit = |src: &str| admit_bundle_with_origins(src, &map, &inputs, Default::default());
+    let bundle = |dep: &str, arg: &str| {
+        format!(
+            "function read(crypto) {{ return crypto.value; }}\n{dep}\n\
+         function run() {{ return read({arg}); }}\nexport {{ run }};\n"
+        )
+    };
+    let data = bundle("var crypto = { value: 7 };", "crypto");
+    assert_eq!(admit(&data).unwrap().0, data);
+    let alias = data.replace("export { run }", "export { run, read as crypto }");
+    assert_eq!(admit(&alias).unwrap().0, alias);
+
+    let err = admit(&bundle("", "crypto")).unwrap_err();
+    assert!(err.message.contains("`crypto` in app"), "{err}");
+    let trapped = bundle("function id() { return crypto.randomUUID(); }", "{}");
+    let (rewritten, _, _) = admit(&trapped).unwrap();
+    assert!(rewritten.contains("ExactForbiddenGlobalError(\"crypto.randomUUID\")"));
+    let err = admit(&bundle("var id = crypto.randomUUID();", "{}")).unwrap_err();
+    assert!(
+        err.message.contains("`crypto.randomUUID` in node_modules"),
+        "{err}"
+    );
+}
+
+#[test]
 fn seeded_malformed_source_map_refuses() {
     let valid = simple_sourcemap(&["app.ts"], &[Some(0)]);
     let line = "AA+/////HA"; // source line u32::MAX, zero-based

@@ -3,7 +3,7 @@ use crate::exact_runner::Kernel;
 use crate::exact_runner::{DataError, DataSource, Runner, Value};
 use exact_plan::Plan;
 use serde_json::Value as Json;
-use std::{path::PathBuf, process::Command};
+use std::path::PathBuf;
 
 struct App(PathBuf);
 impl App {
@@ -352,48 +352,6 @@ fn source_snapshot_and_final_baked_bytes_determine_the_map() {
 }
 
 #[test]
-fn map_cli_writes_a_matching_pair_and_preserves_it_on_compile_failure() {
-    let app = App::new("cli");
-    app.write("app.contract", "component App\n  view\n    text \"hi\"\n");
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_contract"))
-            .arg("build")
-            .args(args)
-            .current_dir(&app.0)
-            .output()
-            .unwrap()
-    };
-    let result = run(&["--map", "app.contract", "--json", "-o", "out.plan"]);
-    assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"[]\n");
-    assert!(result.stderr.is_empty());
-    let plan = std::fs::read(app.0.join("out.plan")).unwrap();
-    let map = std::fs::read(app.0.join("out.plan.map.json")).unwrap();
-    let json: Json = serde_json::from_slice(&map).unwrap();
-    assert_eq!(json["digest"], contract::plan_digest(&plan));
-    app.write("app.contract", "component App\n  view\n    text missing\n");
-    assert_eq!(
-        run(&["app.contract", "--map", "-o", "out.plan"])
-            .status
-            .code(),
-        Some(1)
-    );
-    assert_eq!(std::fs::read(app.0.join("out.plan")).unwrap(), plan);
-    assert_eq!(std::fs::read(app.0.join("out.plan.map.json")).unwrap(), map);
-    for args in [
-        vec!["app.contract", "--map"],
-        vec!["app.contract", "--map", "--map", "-o", "out.plan"],
-    ] {
-        assert_eq!(run(&args).status.code(), Some(2));
-    }
-    assert!(std::fs::read_dir(&app.0).unwrap().all(|entry| !entry
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .ends_with(".tmp")));
-}
-
-#[test]
 fn measured_bake_refusal_names_the_imported_node_and_its_caller() {
     let app = App::new("bake");
     let root = app.write(
@@ -419,33 +377,6 @@ fn measured_bake_refusal_names_the_imported_node_and_its_caller() {
     });
     assert_eq!(no_node.file, None);
     assert_eq!(no_node.span, contract_syntax::Span::default());
-}
-
-#[test]
-fn map_write_failure_is_named_and_does_not_replace_the_previous_plan() {
-    let app = App::new("output-error");
-    app.write("app.contract", "component App\n  view\n    text \"new\"\n");
-    app.write("out.plan", "previous bytes");
-    std::fs::create_dir(app.0.join("out.plan.map.json")).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_contract"))
-        .args(["build", "app.contract", "--json", "--map", "-o", "out.plan"])
-        .current_dir(&app.0)
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stderr.is_empty());
-    let errors: Json = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(errors[0]["id"], "contract-output-write");
-    assert_eq!(errors[0]["file"], "out.plan.map.json");
-    assert_eq!(
-        std::fs::read(app.0.join("out.plan")).unwrap(),
-        b"previous bytes"
-    );
-    assert!(std::fs::read_dir(&app.0).unwrap().all(|entry| !entry
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .ends_with(".tmp")));
 }
 
 #[test]

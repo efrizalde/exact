@@ -9,7 +9,7 @@ pub use handles::*;
 mod record;
 use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Event, Question, Reply as Completion, Revision,
-    Ticket, Turn, Verdict, Viewport, Work,
+    TestClock, Ticket, Turn, Verdict, Viewport, Work,
 };
 pub use record::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -94,6 +94,8 @@ pub enum Op {
     TestValue(String),
     /// Read the next deadline without advancing the authored test's clock.
     TestDeadline,
+    /// Advance through the next release or the end of the authored interval.
+    TestClock(TestClock),
     /// Match one committed value without exporting its contents.
     TestMatches {
         path: String,
@@ -288,6 +290,7 @@ pub enum Answer {
     State(Result<Vec<String>, String>),
     TestValue(Result<TestValue, String>),
     TestDeadline(Result<Option<exact_engine_api::Deadline>, String>),
+    TestClock(Result<Option<TestClock>, String>),
     TestMatches(Result<(), String>),
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),

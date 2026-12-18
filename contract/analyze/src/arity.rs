@@ -1,7 +1,7 @@
 //! Infer action interfaces once, then propagate requirements over bindings.
 //! @ref LLP 1035.005 D2: invocation, declaration and binding in one diagnostic.
 
-use super::{handler_arity, AnalyzeError, Related, HANDLERS};
+use super::{handler_arity, AnalyzeError, Related};
 use contract_syntax::{Component, Expr, File, Node, Span};
 use contract_types::{Ref, Scope, Ty, Types};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -407,7 +407,7 @@ impl Graph<'_> {
                 } => {
                     let control = contract_syntax::payload_control(tag, attrs);
                     for attr in attrs {
-                        if !HANDLERS.contains(&attr.name.as_str()) {
+                        if !self.types.shapes.is_host_handler(tag, attr) {
                             continue;
                         }
                         let event = contract_syntax::typed_event(&attr.name, control);

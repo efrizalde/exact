@@ -282,3 +282,64 @@ fn changing_case_remeasures_the_displayed_text() {
         assert_eq!(height(&s), lines * 16 * 64);
     }
 }
+
+#[test]
+fn text_root_rolls_back_the_measurement_and_the_published_frame() {
+    use exact_core::layout_seam::{LayoutRefusalKey, SessionInputs};
+    use std::rc::Rc;
+    let run = |factory| {
+        let mut session = SessionInputs {
+            driver: Some(factory),
+            measure: Some(Rc::new(|r| {
+                if r.width < 8. {
+                    return [1., 5., 6.];
+                }
+                let height = if r.width < 50. { 26.25 } else { 13.125 };
+                [30., height, 10.125]
+            })),
+            ..SessionInputs::from(1)
+        }
+        .session();
+        let space = |width| Constraints::new(width * 64, 640 * 64);
+        let id = session
+            .turn(|t| {
+                t.layout_node(
+                    "Label",
+                    None,
+                    LayoutKind::Text,
+                    space(100),
+                    StyleSite::default(),
+                )
+            })
+            .unwrap();
+        let initial = session.layout_output(id).unwrap();
+        let refused = session.resize_roots(&[id], space(4));
+        assert_eq!(
+            refused,
+            Err(CoreVerdict::Refused(RefusalCause::Fault(
+                CoreFault::LayoutRefused(LayoutRefusalKey::Leaf)
+            )))
+        );
+        session.limits().committed_effects = 0;
+        let refused = session.turn(|t| {
+            t.propose_effect(1)?;
+            t.constrain_root(id, space(35))?;
+            t.into_view(|q| q.layout(id))
+        });
+        assert_eq!(
+            refused,
+            Err(CoreVerdict::Refused(RefusalCause::Fault(
+                CoreFault::AllocationRefused
+            )))
+        );
+        assert_eq!(session.layout_output(id), Some(initial));
+        session.resize_roots(&[id], space(35)).unwrap();
+        let resized = session.layout_output(id).unwrap();
+        assert_eq!(resized.rect.height, 26 * 64 + 16);
+        (initial, resized)
+    };
+    assert_eq!(
+        run(exact_core_layout::driver_text_root),
+        run(driver_block_without_inline)
+    );
+}

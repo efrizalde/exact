@@ -107,7 +107,7 @@ fn notes_reaches_each_route_and_names_each_control() {
     assert_eq!(r.execution(), ExecutionOutcome::ZeroDefects);
     assert_eq!(r.coverage(), CoverageOutcome::Incomplete);
     assert!(!r.exit_ok());
-    assert_eq!(r.verdict(), "incomplete (hostless): 9 held, 0 false, 1 unknown");
+    assert_eq!(r.verdict(), "incomplete (hostless): 10 held, 0 false, 1 unknown");
     let line = r.claim(Fact::Reachability).to_string();
     for route in [
         "notes by `open /`",
@@ -221,7 +221,9 @@ fn caltrain_claims(r: &Receipt) {
     assert!(requests.contains("no active failure presentation"), "{requests}");
     assert!(!r.to_string().contains("unread scene"), "{r}");
     assert!(!r.to_string().contains("vm-lowering: unknown"), "{r}");
-    for expected in ["chooseScheme writes only none", "the clock writes only nowMs"] {
+    for expected in
+        ["chooseScheme writes only none", "the clock writes only alertStarted following nowMs"]
+    {
         let p = r
             .properties()
             .iter()

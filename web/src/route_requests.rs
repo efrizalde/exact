@@ -23,6 +23,33 @@ pub(crate) struct Launch {
     pub html: String,
     pub preconnect: String,
     pub sources: BTreeSet<usize>,
+    constant: bool,
+    pub eager: bool,
+}
+
+/// A constant launch and an adjacent inline turn can share one classic script.
+/// The requests still start first. Split activations need their own script boundary.
+pub(crate) fn join_constant_launch(
+    page: &mut crate::projection::Page,
+    census: &crate::census::Census,
+) {
+    if !page.request_head.constant
+        || page.startup_boundary
+        || page.activation_module
+        || census.split_regions
+        || census.tx_split
+        || census.edit_scripts.is_some()
+        || !page.shape_data.is_empty()
+    {
+        return;
+    }
+    if let (Some(launch), Some(turn)) = (
+        page.request_head.html.strip_suffix("</script>"),
+        page.activation.strip_prefix("<script>"),
+    ) {
+        page.activation = format!("{launch}{turn}");
+        page.request_head.html.clear();
+    }
 }
 
 /// Whether a resource may ask at the top route: one whose gate is not false there, a launch
@@ -77,28 +104,16 @@ pub(crate) fn document(
     };
     // Guarded destinations suppress protected visit-owned fetches during Hold while
     // allowing R(guard) root auth resources to launch early at cold boot (`LLP 1212.001` D2).
-    let route_guard_res: Option<BTreeSet<usize>> = if plan
+    let mut guarded = None;
+    for guard in plan
         .route_guards
         .iter()
-        .any(|g| g.route.0 as usize == route)
+        .filter(|g| g.route.0 as usize == route)
     {
-        let mut allowed = BTreeSet::new();
-        for g in plan
-            .route_guards
-            .iter()
-            .filter(|g| g.route.0 as usize == route)
-        {
-            for r in plan.route_guard_resources(g) {
-                allowed.insert(r as usize);
-            }
-        }
-        if allowed.is_empty() {
-            return Ok(Launch::default());
-        }
-        Some(allowed)
-    } else {
-        None
-    };
+        guarded
+            .get_or_insert_with(BTreeSet::new)
+            .extend(plan.route_guard_resources(guard));
+    }
     let own = own_params(plan.route_table(), route);
 
     let draft = Plan::new(plan);
@@ -126,40 +141,40 @@ pub(crate) fn document(
         let index = (plan.resources.iter())
             .position(|r| plan.str(r.name) == row.resource)
             .ok_or("A launch row names a resource")?;
-        if first_page.is_some_and(|first| index >= first) {
+        if first_page.is_some_and(|first| index >= first)
+            || guarded
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(&(index as u32)))
+        {
             continue;
-        }
-        if let Some(allowed) = &route_guard_res {
-            if !allowed.contains(&index) {
-                continue;
-            }
         }
         let (source, fetch) = (plan.fetches.iter().enumerate())
             .find(|(_, f)| plan.str(plan.sources[f.source.0 as usize].name) == row.source)
             .ok_or("A launch row names a declared source")?;
-        let has_secret_or_tpl_header = plan
+        let params = &plan.sources[fetch.source.0 as usize].params;
+        let kinds = || {
+            params
+                .iter()
+                .map(|p| plan.type_(plan.source_params[p.0 as usize].ty).kind)
+        };
+        if plan
             .fetch_parts(fetch.headers)
-            .any(|(_, v)| v.contains('{'));
-        let unsupported_body = !matches!(plan.str(fetch.body), "" | "json" | "graphql");
-        let unsupported_param = plan.sources[fetch.source.0 as usize]
-            .params
-            .iter()
-            .any(|param| {
+            .any(|(_, v)| v.contains('{'))
+            || !matches!(plan.str(fetch.body), "" | "json" | "graphql")
+            || kinds().any(|k| {
                 !matches!(
-                    plan.type_(plan.source_params[param.0 as usize].ty).kind,
+                    k,
                     TypeKind::String
                         | TypeKind::Number
                         | TypeKind::Bool
                         | TypeKind::Record
                         | TypeKind::Option
                 )
-            });
-        if has_secret_or_tpl_header || unsupported_body || unsupported_param {
+            })
+        {
             return Ok(Launch::default());
         }
-        if sources::carried(plan, fetch) {
-            needs_request_helpers = true;
-        }
+        needs_request_helpers |= sources::carried(plan, fetch);
         if origins.len() < 2
             && (row.origin.starts_with("https://") || row.origin.starts_with("http://"))
         {
@@ -168,21 +183,13 @@ pub(crate) fn document(
         // A declared source's `keep` is a native host's (LLP 1162.000 D2): the page asks as
         // it would without it.
         let selected = plan.resources[index].placeholder.is_none();
-        let source_params = &plan.sources[fetch.source.0 as usize].params;
-        let args: Vec<_> = row
+        let mut kinds = kinds();
+        let args = row
             .args
             .iter()
-            .enumerate()
-            .map(|(i, (_, a))| {
-                let kind = source_params
-                    .iter()
-                    .nth(i)
-                    .map(|p| plan.type_(plan.source_params[p.0 as usize].ty).kind)
-                    .unwrap_or(TypeKind::String);
-                js_for_kind(a, kind)
-            })
-            .collect();
-        let args = args.join(",");
+            .map(|(_, arg)| js_for_kind(arg, kinds.next().unwrap_or(TypeKind::String)))
+            .collect::<Vec<_>>()
+            .join(",");
         let call = if selected {
             format!("start({index},{source},[{args}])")
         } else if plan.facts.development {
@@ -207,10 +214,12 @@ pub(crate) fn document(
     }
 
     let helpers = draft.facts.expr_helpers.get().definitions(false, false)?;
+    let eager = !plan.facts.development && mutation::large_view(plan);
     let boot = launch_template(
         include_str!("route-request-launch.js"),
         plan.facts.development,
         compares,
+        eager,
     )?;
     let (dev_cold, caught) = if plan.facts.development {
         ("||globalThis.exactSessionCold", "work.caught++")
@@ -225,13 +234,16 @@ pub(crate) fn document(
         super::ROUTE_ENCODER.trim_end()
     };
     let definitions = super::url_prelude(plan) + encoder;
-    let transport = transport_with_headers(
-        include_str!("request-transport.js"),
-        true,
-        true,
-        false,
-        keep_headers,
-    )?;
+    let options = request_options(",referrer");
+    let send = if eager {
+        let response = response_body(RESPONSE, true, keep_headers)?;
+        format!("return fetch(request.url,options){response};")
+    } else {
+        // Observe a rejection until adoption. Unclaimed requests never read the body.
+        "const reply=fetch(request.url,options);reply.catch(()=>{});return reply;".into()
+    };
+    let transport =
+        format!("function fetchRequest(request,controller,forced,referrer){{{options}{send}}}");
     let formatters = formatters.join(",");
     let name = quote(name);
     let top = if reads_route {
@@ -262,27 +274,21 @@ pub(crate) fn document(
         html,
         preconnect,
         sources,
+        eager,
+        constant: set.rows.iter().all(|row| {
+            matches!(row.gate, Term::Literal(_))
+                && row
+                    .args
+                    .iter()
+                    .all(|(_, arg)| matches!(arg, Term::Literal(_)))
+        }),
     })
 }
 
 fn entry_matches(plan: &Plan, row: &exact_plan::RoutesRow, name: &str) -> bool {
-    let exact_plan::RoutesRow {
-        name: route,
-        pattern: _,
-        render,
-        notfound,
-        parent: _,
-        tab: _,
-        activate: _,
-        paint: _,
-        pages: _,
-        pages_args: _,
-        presentation: _,
-        detents: _,
-    } = row;
-    !notfound
-        && plan.str(*route) == name
-        && matches!(render, RenderPolicy::Request | RenderPolicy::Client)
+    !row.notfound
+        && plan.str(row.name) == name
+        && matches!(row.render, RenderPolicy::Request | RenderPolicy::Client)
 }
 
 /// The places in the route table's parameter record of route `route`'s own path parameters,
@@ -407,21 +413,27 @@ fn js_for_kind(t: &Term, kind: TypeKind) -> String {
 
 /// The launch boot, with its development work counts and its comparison of a held request's
 /// arguments where a row it sends has any.
-fn launch_template(template: &str, development: bool, compares: bool) -> Result<String, String> {
+fn launch_template(
+    template: &str,
+    development: bool,
+    compares: bool,
+    startup: bool,
+) -> Result<String, String> {
     for (marker, count) in [
         ("/*work{*/", 8),
         ("/*}work*/", 8),
         ("/*args{*/", 2),
         ("/*}args*/", 2),
-    ]
-    .into_iter()
-    .chain([("/*}else{*/", 10)])
-    {
+        ("/*settle{*/", 1),
+        ("/*}settle*/", 1),
+        ("/*}else{*/", 11),
+    ] {
         if template.matches(marker).count() != count {
             return Err(format!("Restore the launch alternatives: {marker}"));
         }
     }
     let template = super::select_template(template, "work", development);
+    let template = super::select_template(&template, "settle", startup);
     Ok(super::select_template(&template, "args", compares)
         .lines()
         .map(str::trim)
@@ -431,17 +443,12 @@ fn launch_template(template: &str, development: bool, compares: bool) -> Result<
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Transport {
     pub startup: bool,
+    pub eager: bool,
     pub development: bool,
     pub keyed: bool,
     pub mutations: bool,
     pub app_mutations: bool,
     pub modules: bool,
-}
-
-impl Transport {
-    pub(crate) fn decode_from_row(self) -> bool {
-        (self.startup || self.keyed) && !self.mutations
-    }
 }
 
 const TRACE_REQUEST: &str = "const {request}=entry,forced=entry.forced||false;work.push({ticket,forced,method:request.method,url:request.url,body:request.body,headers:request.headers});";
@@ -677,27 +684,35 @@ pub(crate) fn wire_transport(
     } else {
         "const encode=value=>encodeURIComponent(String(value)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());"
     };
-    let template = include_str!("request-transport.js");
-    let carrier = match (transport.startup, launch) {
-        (true, true) => startup_carrier(
-            "function sendRequest(entry,referrer,held){const {capability,request,forced=false}=entry;(held?.reply??fetchRequest(request,entry.controller=new AbortController(),forced,referrer)).then(reply=>complete(capability,reply));}",
-            true,
-            transport,
-        ),
-        (true, false) => startup_carrier(
-            &transport_with_headers(template, false, normalized, true, keep_headers)?,
-            false,
-            transport,
-        ),
-        (false, true) => {
+    // Only a deferred boot needs to wake on settlement before adoption.
+    let mut response = if transport.eager {
+        String::new()
+    } else {
+        response_body(RESPONSE, launch || normalized, keep_headers)?
+    };
+    if launch || normalized {
+        response.push_str(".then(reply=>complete(capability,reply))");
+    }
+    let carrier = if transport.startup {
+        let sender = if launch {
+            format!("function sendRequest(entry,referrer,held){{const {{capability,request,forced=false}}=entry;(held?.reply??fetchRequest(request,entry.controller=new AbortController(),forced,referrer)){response};}}")
+        } else {
+            let options = request_options(",referrer");
+            format!("function sendRequest(entry,referrer){{const {{capability,request,forced=false}}=entry,controller=entry.controller=new AbortController();{options}fetch(request.url,options){response};}}")
+        };
+        startup_carrier(&sender, launch, transport)
+    } else {
+        let send = if launch {
             let target = if transport.keyed {
                 "resources[e.resource]?.family??e.resource"
             } else {
                 "e.resource"
             };
-            format!("function carry(capability,request,controller,forced){{const e=book.get(capability),held=launch?.take({target},request,forced,routeTop()[2]);if(held)e.controller=held.controller;(held?held.reply:fetchRequest(request,controller,forced)).then(reply=>complete(capability,reply));}}")
-        }
-        (false, false) => transport_with_headers(template, false, normalized, false, keep_headers)?,
+            format!("const e=book.get(capability),held=launch?.take({target},request,forced,routeTop()[2]);if(held)e.controller=held.controller;(held?held.reply:fetchRequest(request,controller,forced))")
+        } else {
+            format!("{}fetch(request.url,options)", request_options(""))
+        };
+        format!("function carry(capability,request,controller,forced){{{send}{response};}}")
     };
     let grant = if transport.startup {
         ";book.set(capability,Object.assign(entry,{capability,status:'Pending'}));"
@@ -709,7 +724,7 @@ pub(crate) fn wire_transport(
         (true, false) => "carry(entry);".into(),
         (false, _) => format!("{TRACE_REQUEST}carry(capability,request,controller,forced);"),
     };
-    let decode = if transport.decode_from_row() {
+    let decode = if !transport.mutations {
         "const row=resources[entry.resource],{source,origin}=row;"
     } else {
         "const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation],source=entry.mutation===undefined?row.source:sourceNames[entry.source],origin=entry.mutation===undefined?row.origin:origins[entry.source];"
@@ -753,74 +768,28 @@ pub(crate) fn wire_transport(
     Ok(source.replace(RETIRE, retirement))
 }
 
-#[cfg(test)]
-fn transport(
-    template: &str,
-    shared: bool,
-    normalized: bool,
-    startup: bool,
-) -> Result<String, String> {
-    transport_with_headers(template, shared, normalized, startup, false)
+const RESPONSE: &str = include_str!("request-transport.js");
+
+fn request_options(referrer: &str) -> String {
+    format!("const options={{method:request.method,headers:request.headers,body:request.body||undefined,signal:controller.signal,redirect:'error',credentials:'omit'{referrer}}};if(request.method==='GET')options.cache=forced?'reload':'default';")
 }
 
-fn transport_with_headers(
-    template: &str,
-    shared: bool,
-    normalized: bool,
-    startup: bool,
-    keep_headers: bool,
-) -> Result<String, String> {
-    for marker in ["/*reply{*/", "/*}else{*/", "/*}reply*/"] {
-        if template.matches(marker).count() != 4 {
+fn response_body(template: &str, normalized: bool, keep_headers: bool) -> Result<String, String> {
+    for (marker, count) in [
+        ("/*reply{*/", 4),
+        ("/*}reply*/", 4),
+        ("/*keep-headers{*/", 1),
+        ("/*}keep-headers*/", 1),
+        ("/*}else{*/", 5),
+    ] {
+        if template.matches(marker).count() != count {
             return Err(format!(
                 "Restore the transport reply alternatives: {marker}"
             ));
         }
     }
-    const KEEP_START: &str = "/*keep-headers{*/";
-    const KEEP_END: &str = "/*}keep-headers*/";
-    if template.matches(KEEP_START).count() != 1 || template.matches(KEEP_END).count() != 1 {
-        return Err("Restore the transport keep-headers markers".into());
-    }
-    let (before_kh, rest_kh) = template.split_once(KEEP_START).unwrap();
-    let (kh_body, after_kh) = rest_kh.split_once(KEEP_END).unwrap();
-    let template = if keep_headers {
-        format!("{before_kh}{kh_body}{after_kh}")
-    } else {
-        format!("{before_kh}{after_kh}")
-    };
-    let (signature, referrer, send) = if shared {
-        (
-            "function fetchRequest(request,controller,forced,referrer)",
-            ",referrer",
-            "return ",
-        )
-    } else if startup {
-        ("function sendRequest(entry,referrer)", ",referrer", "")
-    } else {
-        (
-            "function carry(capability,request,controller,forced)",
-            "",
-            "",
-        )
-    };
-    // Delivery failures belong to the delivery door, outside the fetch rejection path.
-    let finish = if normalized && !shared {
-        ".then(reply=>complete(capability,reply))"
-    } else {
-        ""
-    };
-    let options = format!("const options={{method:request.method,headers:request.headers,body:request.body||undefined,signal:controller.signal,redirect:'error',credentials:'omit'{referrer}}};if(request.method==='GET')options.cache=forced?'reload':'default';");
-    let body = super::select_template(template.trim_end(), "reply", !normalized);
-    let body = active::events::replace_once(&body, "/*request.options*/", &options)?;
-    let body = active::events::replace_once(&body, "/*request.dispatch*/", send)?;
-    let body = active::events::replace_once(&body, "/*request.finish*/", finish)?;
-    let prepare = if startup {
-        "const {capability,request,forced=false}=entry,controller=entry.controller=new AbortController();"
-    } else {
-        ""
-    };
-    Ok(format!("{signature}{{{prepare}{body}}}"))
+    let body = super::select_template(template.trim_end(), "keep-headers", keep_headers);
+    Ok(super::select_template(&body, "reply", !normalized))
 }
 
 #[cfg(test)]

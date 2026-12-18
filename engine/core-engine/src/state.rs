@@ -442,12 +442,42 @@ pub(super) type WallClock =
 /// Live clock source, boot timestamp, and armed timer deadline state.
 #[derive(Default)]
 pub(super) struct ClockState {
+    #[cfg(all(
+        feature = "development",
+        not(exact_core_no_std),
+        not(exact_core_product)
+    ))]
+    pub(super) seek: Option<(f64, usize)>,
     pub(super) clock: Option<Box<dyn FnMut() -> f64>>,
     pub(super) boot_clock: f64,
     #[cfg(any(exact_wall_clock, feature = "development"))]
     pub(super) wall_clock: Option<WallClock>,
     #[cfg(not(exact_core_no_std))]
     pub(super) arm: clock_arm::ClockArm,
+}
+
+impl ClockState {
+    pub(super) fn cutoff(&self, first: Deadline, by_ms: Option<f64>) -> Option<f64> {
+        let end = match (self.authored_seek(), by_ms) {
+            (Some((until, _)), _) => until,
+            (None, Some(delta)) => first.now_ms + delta,
+            (None, None) => first.at_ms.max(first.now_ms),
+        };
+        (first.now_ms..=exact_core_plan::MAX_CLOCK)
+            .contains(&end)
+            .then_some(end)
+    }
+
+    pub(super) fn authored_seek(&self) -> Option<(f64, usize)> {
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        return self.seek;
+        #[cfg(any(not(feature = "development"), exact_core_no_std, exact_core_product))]
+        None
+    }
 }
 
 /// Scene publication, node numbering, projection cache, route entries, and native chrome state.

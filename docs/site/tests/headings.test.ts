@@ -98,7 +98,7 @@ test('get_site_overview serves the loaded build overview without fetching unvers
       '../app.ts', '../constants/site.ts', '../constants/search.ts', '../markdown-fences.ts',
       '../tools/markdown-headings.ts', '../tools/gen.ts', '../tools/descriptions.ts',
       '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
-      '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
+      '../tools/public-hygiene.ts', '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
       '../constants/exact-contract.tmLanguage.json',
     ]) {
       const dest = resolve(dir, 'tests', file);
@@ -261,7 +261,7 @@ test('tools/gen.ts catches broken site-page links, escaped @main paths, malforme
       '../constants/site.ts', '../constants/search.ts', '../markdown-fences.ts',
       '../tools/markdown-headings.ts', '../tools/gen.ts', '../tools/descriptions.ts',
       '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
-      '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
+      '../tools/public-hygiene.ts', '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
       '../constants/exact-contract.tmLanguage.json',
     ]) {
       const dest = resolve(dir, 'tests', file);

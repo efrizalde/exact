@@ -859,10 +859,10 @@ fn no_name_prints_the_card_and_all_prints_every_table() {
         "EmptyState(symbol=\"symbol:sparkles\"",
         "test steps",
         "expect text \"id\"",
-        "ops: a target is a testId",
-        "tap <target>",
+        "ops: exact <verb> [web|ios] drives the app's session",
+        "press <target>",
         "persist",
-        "negative `min` gives the pad its ± key",
+        "negative `min` adds ± to `inputmode=\"decimal\"`",
         "symbol roles: back close",
         "idioms with code",
     ] {

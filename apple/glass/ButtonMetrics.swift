@@ -64,10 +64,9 @@ final class ButtonSnapshot {
   )
     -> Metrics?
   {
-    guard [1, 6, 8, 9, 10, 11].contains(face.style), face.size <= 3 else { return nil }
-    if #unavailable(iOS 26.0) {
-      if (9...11).contains(face.style) && face.size != 0 { return nil }
-    }
+    let glass = (9...12).contains(face.style)
+    guard face.size <= 3, glass || [1, 6, 8].contains(face.style) else { return nil }
+    if #unavailable(iOS 26.0), glass, face.size != 0 { return nil }
     let button = UIButton(type: .system)
     if #available(iOS 17.0, *) {
       button.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory

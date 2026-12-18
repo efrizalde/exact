@@ -1,9 +1,9 @@
 <!--
 `contract vocab` with no name prints the card (LLP 1116.010 D1): what a builder looks up one call at a
-time, in one read, at most 12 KB (`contract/cli/tests/it/vocab.rs` holds it). `docs/card.md` is the same
-text checked in for builders that read files (LLP 1116.011 D1; a test keeps the two identical). `card.rs` generates it from
+time, in one read, at most 12 KB (`contract/cli/tests/it/vocab.rs` holds it). `contract/reference/CARD.md` is the same
+text checked in for builders that read files and for the docs site (LLP 1116.011 D1; a test keeps the two identical). `card.rs` generates it from
 the tables: the functions from the roster and the grammar, the parts from `exact:content`'s calls, the
-steps from docs/recipes/tests.md, the agent's operations from scripts/help.mjs, the symbols from the
+steps from docs/recipes/tests.md, the session's commands from contract/reference/operations.txt (each verb checked against cli/tables/operations.toml), the symbols from the
 schema. This file holds what no table says, and a test checks it against them: every tag, attribute and
 event named below exists, every function it rewrites exists, every `contract` block compiles.
 
@@ -11,7 +11,7 @@ A section is `## name`. `functions`: `name: text` replaces that function's gener
 adds words to it. `tags`: `tag tag | attribute attribute | event event`, checked word by word. `how`: a
 `### title`, its rule, one fence: `contract` lines of an app without its frame (a test puts the file-level lines,
 the component's and the view's in place and compiles it) or `contract-test` (parsed); the `--flags` a rule names
-are checked against scripts/help.mjs.
+are checked against cli/tables/operations.toml.
 -->
 
 ## intro
@@ -183,7 +183,7 @@ action log:
   days = days.concat([formatDate(at, time.utcOffset, "iso")])
 ```
 ### a test, and verify
-Tests start empty. `clock data`/`settle`/`held` land replies/transitions; `reload` keeps storage. `exact verify` checks screens and relaunches (`exact verify ios` last; `--shots <dir>` keeps shots).
+Tests start empty. `clock data`/`settle` land replies/transitions; `reload` keeps storage. `exact test` runs them; `exact verify` walks screens, URLs and replies (`--depth`, `--states`).
 ```contract-test
 test "a pick survives a relaunch":
   tap "pick"

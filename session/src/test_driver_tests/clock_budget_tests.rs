@@ -1,6 +1,85 @@
 use super::*;
 
 #[test]
+fn a_timer_refresh_settles_before_the_clock_leaves_its_deadline() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"type Item = { id: number }
+source getItem() -> Item:
+  url "https://fixture.example/item"
+component App:
+  state seen = 0
+  state recorded = 0
+  state atLoad = -1
+  resource item = getItem() as shape Item else empty()
+  task check mount:
+    after(10, load)
+  task sample mount:
+    after(10, observe)
+  action load:
+    refresh item
+  action observe:
+    atLoad = item.id
+  task reflect when item.id > 0 key=item.id:
+    after(1, record)
+  action record:
+    seen = item.id
+    recorded = performanceNow()
+  view:
+    text "Sample"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("app.test.contract"),
+        r#"answer fetch "https://fixture.example/item" with 200 {"id":0}
+test "single"
+  clock data
+  answer fetch "https://fixture.example/item" with 200 {"id":1}
+  clock +12
+  expect state atLoad == 0
+  expect state seen == 1
+  expect state recorded == 11
+test "split"
+  clock data
+  answer fetch "https://fixture.example/item" with 200 {"id":1}
+  clock +10
+  expect state seen == 0
+  clock +2
+  expect state seen == 1
+  expect state recorded == 11
+test "settle after a partial advance"
+  clock data
+  answer fetch "https://fixture.example/item" with 200 {"id":1}
+  clock +10.5
+  clock data
+  expect state seen == 0
+  clock settle
+  expect state seen == 1
+  expect state recorded == 11
+test "unanswered"
+  expect request GET "https://fixture.example/item"
+  pass fetch "https://fixture.example/item"
+  clock +12
+  expect request GET "https://fixture.example/item"
+  expect state seen == 0
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(
+        outcome.text,
+        "4 tests, 0 failed",
+        "{:?}",
+        failures(&outcome)
+    );
+    let tests = &outcome.result["tests"];
+    assert_eq!(tests[0]["inputs"], tests[1]["inputs"]);
+    assert_eq!(tests[0]["checkpoint"], tests[1]["checkpoint"]);
+}
+
+#[test]
 fn clock_settle_runs_after_one_and_leaves_later_timers_pending() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(
@@ -79,7 +158,17 @@ fn the_clock_limit_counts_both_timers_and_resets_at_each_step() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(
         dir.0.join("app.contract"),
-        r#"component App:
+        r#"type Item = { id: number }
+source getItem() -> Item:
+  url "https://fixture.example/item"
+component App:
+  resource item = getItem() as shape Item else empty()
+  task first mount:
+    after(1, load)
+  task second mount:
+    after(2, load)
+  action load:
+    refresh item
   state t = 0
   state fires = 0
   task tick mount:
@@ -96,7 +185,8 @@ fn the_clock_limit_counts_both_timers_and_resets_at_each_step() {
     .unwrap();
     std::fs::write(
         dir.0.join("app.test.contract"),
-        r#"test "one day later"
+        r#"answer fetch "https://fixture.example/item" with 200 {"id":1}
+test "one day later"
   clock +86400000
   expect state t == 86400000
 test "two half days"
@@ -120,6 +210,11 @@ test "outside the clock range"
         reason.contains("Split the advance into smaller `clock +N` steps"),
         "{reason}"
     );
+    // After two refreshes and 4,093 ticks, only the first of the two
+    // callbacks due at 81,900,000 ms fits. The three replies cost no fires.
+    let inputs = outcome.result["tests"][0]["inputs"].as_array().unwrap();
+    assert_eq!(inputs.len(), 1 + 3 + 4096);
+    assert_eq!(inputs.last().unwrap(), "clock +30000");
     assert!(ran[1].1.is_empty(), "{ran:?}");
     assert_eq!(ran[2].1, ["the Contract test's Clock was refused"]);
 }

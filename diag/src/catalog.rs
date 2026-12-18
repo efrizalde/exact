@@ -116,18 +116,38 @@ pub fn reference() -> String {
     let mut out = String::from(
         "# Diagnostic reference\n\n\
          Generated from `diag/tables/diagnostics.toml` and `diag/fixtures/`; do not edit. \
-         `exact explain <id>` prints the same entry.\n",
+         `exact explain <id>` prints the same entry.\n\nChoose a section by ID prefix.\n\n",
     );
-    for entry in ENTRIES {
+    for (title, prefixes) in SECTIONS {
+        let patterns: Vec<_> = prefixes.iter().map(|p| format!("`{p}*`")).collect();
+        let anchor = reference_anchor(title);
         out.push_str(&format!(
-            "\n<a id=\"{id}\"></a>\n## `{id}`\n\n{title}. {class}, {severity}; emitted by {layer}.\n\n```text\n{body}```\n",
-            id = entry.id.name,
-            title = entry.id.title,
-            class = class_word(entry),
-            severity = severity_word(entry),
-            layer = entry.layer,
-            body = entry.explain().split_once("\n\n").map_or("", |(_, rest)| rest),
+            "- [{title}](#{anchor}): {}\n",
+            patterns.join(", ")
         ));
     }
+    for (title, prefixes) in SECTIONS {
+        out.push_str(&format!("\n## {title}\n"));
+        for prefix in *prefixes {
+            for entry in ENTRIES.iter().filter(|e| e.id.name.starts_with(prefix)) {
+                out.push_str(&format!(
+                    "\n<a id=\"{id}\"></a>\n### `{id}`\n\n{title}. {class}, {severity}; emitted by {layer}.\n\n```text\n{body}```\n",
+                    id = entry.id.name,
+                    title = entry.id.title,
+                    class = class_word(entry),
+                    severity = severity_word(entry),
+                    layer = entry.layer,
+                    body = entry.explain().split_once("\n\n").map_or("", |(_, rest)| rest),
+                ));
+            }
+        }
+    }
     out
+}
+
+/// The Markdown heading fragment used by both generated references.
+pub fn reference_anchor(heading: &str) -> String {
+    let punctuation = |c: char| !c.is_alphanumeric() && !matches!(c, ' ' | '-' | '_');
+    let kept = heading.replace(punctuation, "");
+    kept.trim().to_lowercase().replace(' ', "-")
 }

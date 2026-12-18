@@ -171,3 +171,52 @@ fn check_node_cache(start: u32) {
         arena.release(id);
     }
 }
+
+#[test]
+fn rollback_frees_the_speculative_slot_without_evicting_a_live_offer() {
+    check_rollback_slots([None; 2]);
+    check_rollback_slots([Some(LayoutUnit::from_raw(140)), None]);
+}
+
+fn check_rollback_slots(stretch_fit: [Option<LayoutUnit>; 2]) {
+    use crate::Solver;
+    let arena = FragmentArena::default();
+    let mut cache = NodeCache::new(&arena, NodeKey::default());
+    let input = |epoch| IntrinsicInput {
+        epoch,
+        stretch_fit,
+        ..Default::default()
+    };
+    let store = |cache: &mut NodeCache, solver, epoch| {
+        let id = arena.insert(Fragment {
+            key: (SpaceId(0), epoch),
+            ..Fragment::default()
+        });
+        for kind in [CacheKind::Layout, CacheKind::Measure] {
+            cache.store(solver, kind, id);
+        }
+        arena.release(id);
+        cache.store_intrinsic(solver, input(epoch), MinMaxSizes::default());
+    };
+    let solvers = [Solver::Block, Solver::Grid, Solver::Flex, Solver::Table];
+    for solver in solvers[..3].iter().copied() {
+        store(&mut cache, solver, Epoch(1));
+    }
+    store(&mut cache, Solver::Block, Epoch(2));
+    cache.evict_epochs(Epoch(1), core::cmp::Ordering::Greater);
+    store(&mut cache, Solver::Table, Epoch(1));
+    for solver in solvers {
+        for kind in [CacheKind::Layout, CacheKind::Measure] {
+            assert!(
+                cache.lookup(solver, kind, (SpaceId(0), Epoch(1))).is_some(),
+                "{solver:?} {kind:?}"
+            );
+            assert!(cache.lookup(solver, kind, (SpaceId(0), Epoch(2))).is_none());
+        }
+        assert!(cache.intrinsic(solver, input(Epoch(1))).is_some());
+        assert!(cache.intrinsic(solver, input(Epoch(2))).is_none());
+    }
+    drop(cache);
+    arena.release_queue().drain(usize::MAX);
+    assert_eq!(arena.fragment_count(), 0);
+}

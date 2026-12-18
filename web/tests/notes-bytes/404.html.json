@@ -1,7 +1,8 @@
 {
   "404.html": {
-    "brotli": 913,
+    "brotli": 958,
     "file": "404.html",
-    "raw": 2540
+    "raw": 2649,
+    "reason": "The list stays in layout beneath the not-found page. The first cascade layer clips even explicitly visible descendants, preserves collapsed rows and prevents delayed input on Back (LLP 1172.007.000 D6)."
   }
 }

@@ -24,5 +24,6 @@ component App:
       text sample testId="sample"
       text (starts.toString() + "/" + ends.toString() + "/" + clicks.toString()) testId="counts"
       button "Remove" press=remove
+      button "Hold" width=100 height=40 pointerdown=start pointerup=finish press=select
       for item, i in range(rows) key=i:
         button "Drag" width=100 height=40 contextmenu=menu(i) pointerdown=start pointermove=move pointerup=finish press=select

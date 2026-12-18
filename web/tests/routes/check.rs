@@ -646,10 +646,10 @@ console.log(JSON.stringify(failures.map(r=>({...r,actual:run(r)}))));
         let refusals = if plan.query_params.is_empty() {
             vec![]
         } else {
-            let anchor = "urlDecode(pair.slice(equal+1))";
+            let anchor = "urlDecode(v)";
             let count = source.matches(anchor).count();
             assert_eq!(count, 1, "URL plus seed needs {anchor:?}");
-            let replacement = "urlDecode(pair.slice(equal+1).replaceAll('+','%20'))";
+            let replacement = "urlDecode(v.replaceAll('+','%20'))";
             let seeded = source.replacen(anchor, replacement, 1);
             let refusals = compare(&seeded, &rows);
             assert!(

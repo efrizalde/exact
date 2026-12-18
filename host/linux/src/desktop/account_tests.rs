@@ -4,6 +4,96 @@ use exact_secrets::OAuthMemoryStore;
 use origin::tests::{page, target, wait_for, Pages};
 use std::sync::Mutex;
 
+#[test]
+fn seeded_account_open_observes_close_and_latest_size() {
+    let (send, events) = mpsc::channel();
+    send.send(Action::End).unwrap();
+    assert!(open_at_size::<()>(&events, || panic!("opened after close"))
+        .unwrap()
+        .is_none());
+
+    send.send(Action::Size(540, 480)).unwrap();
+    let result = open_at_size(&events, || {
+        send.send(Action::End).unwrap();
+        Ok(())
+    });
+    assert!(result.unwrap().is_none());
+
+    send.send(Action::Wake).unwrap();
+    send.send(Action::Size(540, 480)).unwrap();
+    let result = open_at_size(&events, || {
+        send.send(Action::Size(620, 440)).unwrap();
+        Ok(())
+    });
+    assert_eq!(result.unwrap(), Some(((), (620, 440))));
+
+    send.send(Action::Size(540, 480)).unwrap();
+    assert_eq!(
+        open_at_size::<()>(&events, || Err("unavailable".into())),
+        Err("unavailable".into())
+    );
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_account_wait_cannot_acknowledge_a_retired_screen() {
+    let window = Window::new();
+    let root = gtk4::Overlay::new();
+    let ground: Ground = glib::Object::new();
+    root.set_child(Some(&ground));
+    window.set_child(Some(&root));
+    let clock = ground.imp();
+    clock.start_account(None, &window, &root);
+    assert!(clock.opening.get().is_none());
+    assert!(clock.can_present());
+
+    clock.start_account(Some(Rc::default()), &window, &root);
+    let wait = clock.opening.get().unwrap();
+    assert!(!wait.status.get_visible());
+    assert!(!clock.can_present());
+    let first = Arc::new(());
+    let stale = Screen::Active(Arc::downgrade(&first));
+    assert!(wait.mount(&stale));
+    assert!(clock.can_present());
+    assert!(wait.delay.take().is_none());
+    drop(first);
+    assert!(!clock.can_present());
+
+    assert!(wait.mount(&Screen::Waiting));
+    window.present();
+    let (tx, rx) = futures_channel::oneshot::channel();
+    let shown = Cell::new(Some(tx));
+    wait.status.connect_visible_notify(move |label| {
+        if label.get_visible() {
+            shown.take().unwrap().send(()).unwrap();
+        }
+    });
+    glib::MainContext::default().block_on(async {
+        let timeout = glib::timeout_future(Duration::from_secs(5));
+        assert!(matches!(
+            select(rx, timeout).await,
+            Either::Left((Ok(()), _))
+        ));
+    });
+    assert!(!wait.mount(&stale));
+    assert!(wait.status.get_visible());
+    assert_eq!(wait.status.accessible_role(), gtk4::AccessibleRole::Status);
+    let text = wait.status.first_child().and_downcast::<Label>().unwrap();
+    assert_eq!(text.accessible_role(), gtk4::AccessibleRole::Label);
+    assert_eq!(text.label(), "Opening account…");
+    assert!(!wait.status.is_focusable());
+    assert!(!wait.status.can_target());
+    assert!(!clock.can_present());
+
+    let next = Arc::new(());
+    assert!(wait.mount(&Screen::Active(Arc::downgrade(&next))));
+    assert!(!wait.status.get_visible());
+    assert!(clock.can_present());
+    assert!(!wait.mount(&stale));
+    assert!(clock.can_present());
+    window.close();
+}
+
 fn signed_in(
     source: &str,
     check: impl FnOnce(&Sender<Action>, &mut Pages, Frame, u64, &SharedStore<OAuthMemoryStore>),
@@ -56,9 +146,11 @@ fn signed_in(
             round: true,
             description: "Sans 12".into(),
         };
-        run(config, &worker_store, authorize, font, channels)
+        let (store, size) = open_at_size(&channels.events, || Ok(worker_store))?.unwrap();
+        run(config, &store, authorize, font, channels, size)
     });
     let send = |action| input.send(action).unwrap();
+    send(Action::Wake);
     send(Action::Size(540, 480));
     let initial = page(&mut pages);
     let sign_in = target(&initial, "Sign in").unwrap();
@@ -75,6 +167,7 @@ fn signed_in(
     let blank = page(&mut pages);
     assert!(matches!(blank.screen, Screen::Waiting));
     assert!(blank.controls.is_empty());
+    assert!(blank.background.is_none());
     assert!(held.screen.expired());
     let next = page(&mut pages);
     let field = target(&next, "New note").expect("first account screen has its rows");
@@ -489,5 +582,37 @@ fn seeded_collection_links_retire_pending_browser_approval_on_lock() {
         let next = wait_for(input, pages, |f| f.size == (510, 460));
         assert!(target(&next, "Sign in").is_some());
         assert!(reply.try_recv().is_err());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_markdown_retires_the_editor_before_a_late_edit() {
+    let source = fixture::NOTES.replace(
+        "input value=title",
+        r#"textarea markup="markdown" value=title"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        let body = editor.controls.iter().find(|c| c.name == "Title").unwrap();
+        assert!(body.multiline && body.meta.markup_markdown);
+        send(Action::Presented(editor.receipt.id));
+        send(Action::Edit(body.target, 1, "**draft**".into()));
+        let draft = wait_for(input, pages, |f| {
+            f.controls.iter().any(|c| c.title == "**draft**")
+        });
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        let blank = page(pages);
+        assert!(matches!(blank.screen, Screen::Waiting));
+        assert!(draft.screen.expired());
+        send(Action::Edit(body.target, 2, "late".into()));
+        send(Action::Press(target(&draft, "Save").unwrap()));
+        send(Action::Size(511, 470));
+        let locked = wait_for(input, pages, |f| f.size == (511, 470));
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(target(&locked, "Title").is_none());
+        assert!(note_ids(&locked).is_empty());
     });
 }

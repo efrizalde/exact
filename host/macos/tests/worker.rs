@@ -104,6 +104,28 @@ fn mac_capture_links_for_a_panel_without_field_keydown() {
 }
 
 #[test]
+fn focus_observers_receive_captured_input_without_keyboard_handlers() {
+    let config = MacosAppConfig::defaults_for("Form");
+    for listener in ["focusin", "focusout"] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state log = ""
+  action visit(e: FocusEvent)
+    log = e.target
+  view
+    column {listener}=visit
+      input id="recipient" aria-label="Recipient"
+"#
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.field_keys && selected.captured.is_some_and(|c| c.shown));
+        assert!(!selected.editor_keys && !selected.key_capture);
+        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
+    }
+}
+
+#[test]
 fn editor_keys_link_only_for_fields_with_key_handlers() {
     let config = MacosAppConfig::defaults_for("Keys");
     for tag in ["input", "textarea"] {

@@ -997,6 +997,26 @@ fn unsupported_numeric_spellings_do_not_compile_as_decimal_prefixes() {
 }
 
 #[test]
+fn an_exact_2_stream_fixture_explains_how_to_run_independent_tests() {
+    let source = r#"answer stream "/events" with 200
+  event "first"
+test "independent":
+  expect no requests
+"#;
+    let err = parse(source).unwrap_err();
+    assert_eq!(err.span, Span::at(1, 8, 14, 0));
+    assert_eq!(
+        err.message,
+        "The Exact 2 `answer stream` fixture prevents this file from running. \
+         Hostless tests cannot script streams. \
+         Use `answer fetch` to answer separate requests one at a time. \
+         Run an independent test in its own file with `exact test FILE`. \
+         Declared event streams run on the web."
+    );
+    assert_eq!(err.id, "syntax-expected-step");
+}
+
+#[test]
 fn midi_bytes_keep_leading_zeroes() {
     parse(
         r#"test "MIDI"

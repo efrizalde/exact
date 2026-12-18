@@ -441,7 +441,7 @@ where
                     .then_some([host.viewport.width, host.viewport.height]);
                 WindowState::new(sample.0, sample.1, points)
             },
-            HostConfig::new(viewport::measure_points(host.platform), column),
+            HostConfig::new(viewport::measure_points::<SELECT>(host.platform), column),
         )
     }
 
@@ -456,7 +456,7 @@ where
         let used = admitted.used();
         // The location table refuses a routes table it cannot open, as the current engine's
         // constructor does; a product without a router links neither.
-        if links.routes.is_some() && plan.router.is_some() {
+        if ROUTES && links.routes.is_some() && plan.router.is_some() {
             exact_core_route::canonical_url(plan, None).map_err(|e| e.to_string())?;
         }
         // Each construction has its own document generation, so no receipt, observation or
@@ -723,8 +723,8 @@ where
         self.log.next_index()
     }
 
-    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) {
-        self.record_with_arrival(cause, verdict, writes, None);
+    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) -> Verdict {
+        self.record_with_arrival(cause, verdict, writes, None)
     }
 
     /// Sample Unix milliseconds and minutes east of UTC at the first elapsed
@@ -777,7 +777,7 @@ where
                     self.go(&canonical, &mut writes)
                 };
                 let turn = self.recorded();
-                self.record(Cause::Open(canonical), verdict, writes);
+                let verdict = self.record(Cause::Open(canonical), verdict, writes);
                 if verdict != Verdict::Accepted {
                     let refused = self.refusal(turn).and_then(LayoutRefusalKey::named);
                     return Err(refused.map_or_else(
@@ -883,9 +883,7 @@ where
             self.calls.reset();
             #[cfg(all(feature = "development", not(exact_core_product)))]
             if let Some(dev) = &mut self.inspect.dev {
-                dev.focused_field = None;
-                dev.tracks_context = false;
-                dev.open_menu = None;
+                dev.opened();
             }
             #[cfg(feature = "app-modules")]
             self.module_samples.clear();
@@ -897,46 +895,15 @@ where
         self.url = canonical.clone();
         self.sync_window_target();
         self.view.status.changed(false);
-        self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
-        Ok(canonical)
-    }
-
-    fn record_with_arrival(
-        &mut self,
-        cause: Cause,
-        verdict: Verdict,
-        writes: Vec<Write>,
-        arrival: Option<Arrival>,
-    ) {
-        let effects = self.work_events();
-        let index = self.recorded();
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let write_count = writes.len();
-        journal::record_with_arrival(
-            &mut self.log.turns,
-            index,
-            &self.url,
-            cause,
-            verdict,
-            writes,
-            effects,
-            arrival,
-        );
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.record_dev_detail(index, None, None, write_count);
-        #[cfg(not(exact_core_no_std))]
-        if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
-            self.timing.arm.commit_arrival(arrival);
-            self.retire_clock_arm();
+        let verdict = self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
+        if verdict != Verdict::Accepted {
+            return Err(Refusal {
+                reason: Reason::Table,
+                detail: format!("opening viewport refused: {verdict:?}"),
+                fix: "check resize and scroll handlers",
+            });
         }
+        Ok(canonical)
     }
 }
 
@@ -1090,13 +1057,7 @@ where
         let arrival = queued.arrival;
         #[cfg(exact_core_no_std)]
         let arrival = None;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let turn_index = self.recorded();
-        self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
+        let verdict = self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
         #[cfg(all(
             feature = "development",
             not(exact_core_no_std),
@@ -1107,7 +1068,7 @@ where
             let dev_secure = secure;
             #[cfg(not(exact_native))]
             let dev_secure = false;
-            self.patch_dev_detail(turn_index, target, handler, old, dev_secure);
+            self.describe_last_turn(target, handler, old, dev_secure);
         }
         if due_verdict != Verdict::Accepted {
             due_verdict

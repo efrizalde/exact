@@ -111,15 +111,10 @@ impl Parser<'_> {
         let hosts = self.test_hosts()?;
         self.eat_block_colon_newline()?;
         let steps = self.block(|p| p.step())?;
-        // The viewport, the date, the zone, the locale and the seed are the
-        // session's: it opens with them, before any other step.
-        let leading = steps
-            .iter()
-            .take_while(|s| !launch_word(s).is_empty())
-            .count();
+        let (launch, rest) = Step::split_launch(&steps);
         // Faults and preferences may also change between steps.
-        let late = steps[leading..].iter().find(|s| {
-            !launch_word(s).is_empty()
+        let late = rest.iter().find(|s| {
+            is_launch(s)
                 && !matches!(
                     s,
                     Step::AnswerFetch { .. }
@@ -138,8 +133,8 @@ impl Parser<'_> {
                 span: late.span(),
             });
         }
-        for (i, a) in steps[..leading].iter().enumerate() {
-            if let Some(first) = steps[..i].iter().find(|b| same_launch(a, b)) {
+        for (i, a) in launch.iter().enumerate() {
+            if let Some(first) = launch[..i].iter().find(|b| same_launch(a, b)) {
                 return duplicate("launch line", launch_word(a), a.span(), first.span());
             }
         }
@@ -596,7 +591,7 @@ impl Parser<'_> {
                 return self.err(
                     "syntax-expected-step",
                     format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
+                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
                     describe(&other)
                 ),
                 )
@@ -928,6 +923,11 @@ impl Parser<'_> {
                     span,
                 }
             }
+            "stored" => Step::Stored {
+                name: self.ident()?.0,
+                value: self.json_value(true)?,
+                span,
+            },
             // `epoch "2026-09-21T12:00:00Z"`, `epoch 1790000000000` or
             // `epoch now` (the machine's clock, read once at launch, for a
             // test against a live backend): the driver's `--epoch`, which its
@@ -1251,7 +1251,7 @@ impl Parser<'_> {
                 return Err(SyntaxError {
                     id: "syntax-expected-step",
                     message: format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
+                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
                 ),
                     span,
                 })
@@ -1264,9 +1264,10 @@ impl Parser<'_> {
 
 /// The words of a test's launch lines, which a test file may also write at
 /// its top level for every test in it.
-pub(super) const LAUNCH: [&str; 11] = [
+pub(super) const LAUNCH: [&str; 12] = [
     "size",
     "at",
+    "stored",
     "epoch",
     "time-zone",
     "locale",
@@ -1284,6 +1285,7 @@ pub(super) fn launch_word(step: &Step) -> &'static str {
         Step::Prefer { .. } => "prefer",
         Step::Size { .. } => "size",
         Step::At { .. } => "at",
+        Step::Stored { .. } => "stored",
         Step::Epoch { .. } => "epoch",
         Step::TimeZone { .. } => "time-zone",
         Step::Locale { .. } => "locale",
@@ -1318,7 +1320,9 @@ pub fn same_launch(a: &Step, b: &Step) -> bool {
     if let (Step::FailCall { source: x, .. }, Step::FailCall { source: y, .. }) = (a, b) {
         return x == y;
     }
-    if let (Step::Prefer { name: x, .. }, Step::Prefer { name: y, .. }) = (a, b) {
+    if let (Step::Prefer { name: x, .. }, Step::Prefer { name: y, .. })
+    | (Step::Stored { name: x, .. }, Step::Stored { name: y, .. }) = (a, b)
+    {
         return x == y;
     }
     let word = launch_word(a);

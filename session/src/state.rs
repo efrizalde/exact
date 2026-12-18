@@ -481,6 +481,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 let engine = self.require_test().and_then(|()| self.engine.read_engine());
                 return Ok(Answer::TestDeadline(engine.map(Deadlines::deadline)));
             }
+            Op::TestClock(step) => Answer::TestClock(
+                self.require_test()
+                    .and_then(|()| self.engine.test_clock(step)),
+            ),
             Op::TestMatches { path, comparison } => {
                 return Ok(Answer::TestMatches(
                     self.require_test()

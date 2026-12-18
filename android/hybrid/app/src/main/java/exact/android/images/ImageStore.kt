@@ -60,6 +60,9 @@ class ImageStore(
         override fun sizeOf(key: ImageCacheKey, value: Bitmap): Int = value.allocationByteCount
     }
     private val diskCache = ImageDiskCache(context.cacheDir)
+    private val appImages = AppImages<ImageCacheKey, Bitmap>(
+        AppFiles.forApp(context.filesDir, context.cacheDir),
+    ) { it.url }
     private val deliveredInSession = ConcurrentHashMap.newKeySet<String>()
     private val failedAssets = ConcurrentHashMap.newKeySet<String>()
     private val failedHttp = ConcurrentHashMap<String, HttpFailureBackoff>()
@@ -196,6 +199,7 @@ class ImageStore(
             liveUrls.add(spec.url)
             requestIfNeeded(spec.url, spec.widthPx, spec.heightPx, spec.fit, spec.priority)
         }
+        appImages.sync(liveUrls)
         val it = flights.entries.iterator()
         while (it.hasNext()) {
             val (url, flight) = it.next()
@@ -209,7 +213,7 @@ class ImageStore(
     /** Non-blocking draw-time lookup (falls back to triggering a load only on dynamic size changes). */
     fun getOrFetch(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int = 0): Bitmap? {
         val key = cacheKey(url, reqWidthPx, reqHeightPx, fit)
-        cache.get(key)?.let { return it }
+        (if (url.startsWith("app:/")) appImages[key] else cache.get(key))?.let { return it }
         if (!shutdown.get()) {
             requestIfNeeded(url, reqWidthPx, reqHeightPx, fit, HTTP_PRIORITY_HIGH)
         }
@@ -219,12 +223,14 @@ class ImageStore(
     private fun requestIfNeeded(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int, priority: Int) {
         if (shutdown.get()) return
         val isHttp = url.startsWith("http://") || url.startsWith("https://")
-        val assetPath = if (isHttp) null else bundledAssetPath(url)
-        if (!isHttp && assetPath == null) return
+        val appFile = url.startsWith("app:/")
+        val assetPath = if (isHttp || appFile) null else bundledAssetPath(url)
+        if (!isHttp && !appFile && assetPath == null) return
         val key = cacheKey(url, reqWidthPx, reqHeightPx, fit)
+        if (appFile && !appImages.wanted(key)) return
         if (cache.get(key) != null) return
         if (assetPath != null && failedAssets.contains(url)) return
-        if (assetPath == null) {
+        if (isHttp) {
             val backoff = failedHttp[url]
             if (backoff != null && isHttpRetrySuppressed(backoff, SystemClock.uptimeMillis())) return
         }
@@ -240,10 +246,12 @@ class ImageStore(
             flights.remove(url, existing)
         }
 
-        if (assetPath != null) {
+        if (appFile || assetPath != null) {
             if (!enqueueDecode(priority) {
                     try {
-                        if (!flight.cancelled && !shutdown.get()) {
+                        if (appFile) {
+                            loadAppImages(flight)
+                        } else if (!flight.cancelled && !shutdown.get()) {
                             decodeAndDeliverAll(flight, null, assetPath, null, null)
                         }
                     } finally {
@@ -452,6 +460,26 @@ class ImageStore(
                     } catch (_: Throwable) {
                     }
                 }
+            }
+        }
+    }
+
+    /** Reads an app file afresh for each demanded size. */
+    private fun loadAppImages(flight: Flight) {
+        val processed = HashSet<ImageCacheKey>(4)
+        var loaded = false
+        while (true) {
+            val key = flight.nextUnprocessedOrComplete(processed) ?: break
+            processed.add(key)
+            if (flight.cancelled || shutdown.get()) return
+            loaded = appImages.load(key, IMAGE_BODY_CEILING_BYTES) { bytes ->
+                decodeBitmap(bytes, null, key.bucketW, key.bucketH, key.fit)?.also { it.prepareToDraw() }
+            } || loaded
+        }
+        if (loaded && !flight.cancelled && !shutdown.get()) {
+            pendingUrls.add(flight.url)
+            if (notifyScheduled.compareAndSet(false, true)) {
+                onBatchReady()
             }
         }
     }

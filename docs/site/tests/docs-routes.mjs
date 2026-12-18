@@ -15,6 +15,32 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     }
   }));
 
+  test('reference bookmarks open the entry in its group and keep the query', () => withPage({}, async page => {
+    for (const [guide, anchor, group] of [
+      ['cli', 'check', '/check-format-and-fix'],
+      ['cli', 'studio-edit', '/studio-scenarios'],
+      ['diagnostics', 'sessionno-target', '/sessions'],
+      ['cli', 'build-for-the-web', ''],
+    ]) {
+      const path = `/docs/reference/${guide}`;
+      const suffix = `?source=bookmark#${anchor}`;
+      await visit(page, path + suffix);
+      const { pathname, search, hash } = new URL(page.url());
+      expect(pathname + search + hash).toBe(path + group + suffix);
+      await headingInView(page, `h-${anchor}`);
+    }
+  }));
+
+  test('the migration guide links directly to the command and its place in the contents', () => withPage({}, async page => {
+    await visit(page, '/docs/migrate');
+    const link = page.getByTestId('article-body').getByRole('link', { name: 'CLI reference' });
+    const href = '/docs/reference/cli/set-up-and-develop#migrate';
+    expect(await link.getAttribute('href')).toBe(href);
+    await link.click();
+    await headingInView(page, 'h-migrate');
+    expect(await page.locator('#toc-list a').allTextContents()).toEqual(['setup', 'update', 'dev', 'module', 'migrate']);
+  }));
+
   test('WebMCP pageAt resolves old root paths via redirects and serves /docs as a home page', () => withPage({}, async page => {
     const call = await visitWithTools(page);
     const origin = getOrigin();

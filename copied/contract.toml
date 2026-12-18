@@ -137,9 +137,9 @@ gate = true
 budget_ms = 400
 measured_ms = 151
 # Processor readings_ms = [130, 132, 151, 128, 128]
-paths = ["contract/reference/operations.txt"]
+paths = ["contract/reference/operations.txt", "contract/reference/CARD.md", "contract/cli/src/vocab", "cli/tables/operations.toml"]
 warm_wall_seconds = 0.143
-passed = 7
+passed = 8
 reason = "Without the command-local profile setting this check passes in 0.121 s; with it, 0.122 s. Single command wall samples include compilation and lock waits. The workspace profile already supplies the Forma optimization; blocking commands share it."
 
 [[copy]]

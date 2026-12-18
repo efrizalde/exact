@@ -382,6 +382,109 @@ component App:
 }
 
 #[test]
+fn authored_paste_appends_plain_text_and_identifies_the_edit() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state query = ""
+  state draft = "🫖 "
+  state source = ""
+  state inserted = ""
+  state caret = 0
+  action edit(value: string):
+    query = value
+  action compose(value: string, event: InputEvent):
+    draft = value
+    source = event.inputType
+    inserted = event.data ?? ""
+    caret = event.selectionEnd
+  view:
+    column:
+      input value=query input=edit aria-label="Search" testId="search"
+      textarea value=draft input=compose aria-label="Draft" testId="draft"
+
+test "paste into a field after typing":
+  type "search" "a"
+  type "search" paste "b"
+  expect state query == "ab"
+test "paste a URL":
+  type "draft" paste "https://example.com"
+  expect state draft == "🫖 https://example.com"
+  expect state source == "insertFromPaste"
+  expect state inserted == "https://example.com"
+  expect state caret == 22
+test "type the same URL":
+  type "draft" "https://example.com"
+  expect state draft == "https://example.com"
+  expect state source == "insertText"
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "app.contract");
+    assert_eq!(out.text, "3 tests, 0 failed", "{:?}", out.findings);
+    assert_eq!(
+        out.result["tests"][0]["inputs"],
+        serde_json::json!(["open /", r#"type search "a""#, r#"type search paste "b""#])
+    );
+}
+
+#[test]
+fn authored_paste_requires_an_editable_field_and_replays_the_insert() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state draft = "a"
+  action edit(text: string):
+    draft = text
+  view:
+    column:
+      input value=draft change=edit aria-label="Title" testId="title"
+      input value=draft input=edit readonly=true aria-label="Locked" testId="locked"
+      input value=draft input=edit disabled=true aria-label="Disabled" testId="disabled"
+      input value=draft input=edit display="none" aria-label="Hidden" testId="hidden"
+      text draft testId="label"
+"#,
+    )
+    .unwrap();
+    let mode = CompileMode::Authored;
+    let test = parse(
+        &dir.0,
+        "test \"paste\"\n  type \"title\" paste \"b\"\n",
+        mode,
+    )
+    .unwrap();
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &test[0],
+        mode,
+        |client, result| {
+            assert!(result.failures.is_empty(), "{result:?}");
+            let after = client.checkpoint();
+            let node = find(client, "title")?.unwrap();
+            for target in ["locked", "disabled", "hidden", "label"] {
+                let step = Step::Clipboard {
+                    target: target.into(),
+                    edit: "paste".into(),
+                    text: "x".into(),
+                    span: Default::default(),
+                };
+                let error = run_step(client, &step).expect_err(target);
+                assert!(error.contains("was refused"), "{target}: {error}");
+            }
+            assert_eq!(read_text(client, node, "title")?, "ab");
+            assert!(matches!(call(client, Op::Reopen(after))?, Answer::Url(_)));
+            let node = find(client, "title")?.unwrap();
+            assert_eq!(read_text(client, node, "title")?, "ab");
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
 fn authored_keyboard_settles_the_committed_overlap_once_and_replays() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(

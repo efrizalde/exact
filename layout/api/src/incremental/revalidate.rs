@@ -65,11 +65,6 @@ impl LayoutJob {
         }
         self.ensure_txn_turn();
         let mut heap = core::mem::take(&mut self.state.txn.scratch_heap);
-        let mut marks = HeldMarks {
-            arena: self.state.arena.clone(),
-            queued: core::mem::take(&mut self.state.txn.scratch_queued),
-            solved_roots: core::mem::take(&mut self.state.txn.scratch_solved),
-        };
         heap.clear();
         // The queue takes its room once, a place for each edited box, so a box queued
         // moves none before it.
@@ -95,7 +90,9 @@ impl LayoutJob {
             {
                 continue;
             }
-            if marks.queued.insert(node) {
+            // Every push marks the node for the whole flush, even after it
+            // leaves the heap. Rollback or retirement clears abandoned marks.
+            if self.state.txn.scratch_queued.insert(node) {
                 let depth = self.depth_of(node, slices).await;
                 heap.push((depth, node));
             }
@@ -103,7 +100,10 @@ impl LayoutJob {
         self.state.txn.dirty_set.reclaim(&self.state.arena);
         let result: Result<(), LayoutRefusal> = async {
             let mut questions = Vec::new();
-            let mut spare = Vec::new();
+            let mut updated = HeldAnswers {
+                arena: self.state.arena.clone(),
+                answers: Vec::new(),
+            };
             while let Some((_, node)) = heap.pop() {
                 slices.charge().await;
                 if !self.tree.contains(node) {
@@ -111,9 +111,6 @@ impl LayoutJob {
                 }
                 // If this node is a root:
                 if let Some((_, space, solver)) = roots.iter().find(|(k, ..)| *k == node) {
-                    if !marks.solved_roots.insert(node) {
-                        continue;
-                    }
                     self.touch_local_with_undo(node);
                     let old_root = self.state.accepted_roots.get(&node).map(|&(_, _, f)| f);
                     let mut root_space = space.clone();
@@ -188,7 +185,7 @@ impl LayoutJob {
                         || obs.questions.is_empty()
                         || !self.tree.contains(parent)
                         || self.tree.style(node).display == Display::None
-                        || marks.queued.contains(&parent)
+                        || self.state.txn.scratch_queued.contains(&parent)
                         // A flex parent may consume sizing keywords that are
                         // invalid when this child is asked as a root.
                         || self.tree.has_unread_keywords(node);
@@ -215,7 +212,7 @@ impl LayoutJob {
                     if let Some(p) = parent.filter(|&p| self.tree.contains(p)) {
                         self.child_changed(node);
                         self.touch_local_with_undo(p);
-                        if marks.queued.insert(p) {
+                        if self.state.txn.scratch_queued.insert(p) {
                             let depth = self.depth_of(p, slices).await;
                             heap.push((depth, p));
                         }
@@ -228,10 +225,6 @@ impl LayoutJob {
                 out.nodes_revalidated += 1;
                 let node_epoch = self.tree.epoch(node);
                 let mut all_equal = true;
-                let mut updated = HeldAnswers {
-                    arena: self.state.arena.clone(),
-                    answers: core::mem::take(&mut spare),
-                };
                 updated.answers.reserve_exact(questions.len());
                 let mut layout_diff: Option<(FragmentId, FragmentId)> = None;
                 let mut layout_run_serial: u64 = 0;
@@ -355,13 +348,12 @@ impl LayoutJob {
                     }
                     self.save_observed_for_txn(node);
                     let obs = self.state.caches.observation_mut(&node).unwrap();
-                    let standing = obs.standing;
-                    obs.clear_questions(&self.state.arena);
-                    // The old list owns no answers after clear_questions.
-                    spare = obs
-                        .questions
-                        .set_from_vec(core::mem::take(&mut updated.answers));
-                    obs.standing = standing;
+                    // Replay replaces each answer in order, including the standing prefix.
+                    for (i, answer) in updated.answers.drain(..).enumerate() {
+                        obs.questions
+                            .replace_at(i, answer)
+                            .release(&self.state.arena);
+                    }
                     if layout_run_serial != 0 {
                         obs.run_serial = layout_run_serial;
                     }
@@ -374,9 +366,10 @@ impl LayoutJob {
                     self.mark_patched_ancestors(node, Some(parent), slices)
                         .await;
                 } else {
+                    updated.clear();
                     self.child_changed(node);
                     self.touch_local_with_undo(parent);
-                    if marks.queued.insert(parent) {
+                    if self.state.txn.scratch_queued.insert(parent) {
                         let depth = self.depth_of(parent, slices).await;
                         heap.push((depth, parent));
                     }
@@ -386,35 +379,12 @@ impl LayoutJob {
         }
         .await;
         heap.clear();
-        marks.reclaim();
+        self.state.txn.scratch_queued.reclaim(&self.state.arena);
         self.state.txn.scratch_heap = heap;
-        self.state.txn.scratch_queued = core::mem::take(&mut marks.queued);
-        self.state.txn.scratch_solved = core::mem::take(&mut marks.solved_roots);
         self.state.txn.flushed_since_turn = true;
         self.retire_isolated();
         result?;
         Ok(out)
-    }
-}
-
-/// Revalidation owns these marks while it can suspend. Returning or dropping the
-/// future leaves their large chunks for the arena to release in parts.
-struct HeldMarks {
-    arena: FragmentArena,
-    queued: NodeMarks,
-    solved_roots: NodeMarks,
-}
-
-impl HeldMarks {
-    fn reclaim(&mut self) {
-        self.queued.reclaim(&self.arena);
-        self.solved_roots.reclaim(&self.arena);
-    }
-}
-
-impl Drop for HeldMarks {
-    fn drop(&mut self) {
-        self.reclaim();
     }
 }
 
@@ -431,10 +401,15 @@ struct HeldAnswers {
     arena: FragmentArena,
     answers: Vec<ObservedEntry>,
 }
-impl Drop for HeldAnswers {
-    fn drop(&mut self) {
+impl HeldAnswers {
+    fn clear(&mut self) {
         for answer in self.answers.drain(..) {
             answer.release(&self.arena);
         }
+    }
+}
+impl Drop for HeldAnswers {
+    fn drop(&mut self) {
+        self.clear();
     }
 }

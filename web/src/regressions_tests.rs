@@ -380,6 +380,29 @@ fn repeated_binding_without_a_repeated_handler_is_refused() {
 }
 
 #[test]
+fn resource_gates_do_not_make_region_reads_local() {
+    let source = r#"source load() -> string:
+  url "https://feed.example/data"
+component App:
+  state enabled = false
+  resource reply = load() when enabled as shape string else empty()
+  derive visible = failed(reply)
+  action toggle:
+    enabled = !enabled
+  view:
+    column:
+      button "Toggle" press=toggle
+      if visible:
+        text "Failed"
+"#;
+    for (condition, local) in [("failed(reply)", false), ("enabled && failed(reply)", true)] {
+        let compiled = contract::compile(&source.replace("failed(reply)", condition)).unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        assert_eq!(active::changing_regions(&plan), local, "{condition}");
+    }
+}
+
+#[test]
 fn regions_reading_local_state_choose_their_publication() {
     let source = r#"component App:
   state rows = [1, 2]

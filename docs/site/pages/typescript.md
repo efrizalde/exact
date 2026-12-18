@@ -109,6 +109,20 @@ test "empty title":
   expect text "save-code" == "Not saved: E_EMPTY"
 ```
 
+## Show a write while it is pending
+
+To update a total on the same tap that sends a write, derive the displayed value in Contract. Suppose each mark adds one to the total and the app sends one mark at a time.
+
+```contract
+  resource total = loadTotal() as shape number else empty()
+  mutation marked as shape bool refreshes total
+  derive shownTotal = pending(marked) ? total + 1 : total
+```
+
+Display `shownTotal` and set `disabled=pending(marked)` on the button that sends `marked`. When the write succeeds or fails, the view goes back to reading `total`. It can show the previous answer until `loadTotal()` answers the refresh.
+
+Named TypeScript sources receive only the arguments in their Contract calls. There is no automatic `overlay` hook. For a calculation in TypeScript, use a second resource that calls `projectTotal(total, pending(marked))`. The view gets the result when that call answers. If several writes can be outstanding, track the proposed changes in state and pass them explicitly. `pending(marked)` only tells you whether any write is pending.
+
 ## Match the types
 
 Contract checks each answer against the type that the resource or mutation names. The function's TypeScript types follow from the Contract types:

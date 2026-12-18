@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(feature = "commands")]
 pub(super) mod links;
+pub(super) mod startup;
 
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
@@ -33,7 +34,7 @@ pub fn run_product(commands: bool) -> Result<(), String> {
     let mut options = Options::collection(commands, plan.plan(), dev);
     options.entry = entry;
     window(app.name.clone(), options, move |font, channels| {
-        run(data_dir(&app)?, app, plan, catalogue, font, channels)
+        run(data_dir(&app)?, app, plan, catalogue, font, channels, dev)
     })
 }
 
@@ -127,61 +128,19 @@ pub(super) fn run(
     catalogue: vector::Catalogue,
     font: text::Font,
     channels: worker::Channels,
+    dev: bool,
 ) -> Result<(), String> {
     let Ok(Action::Size(w, h)) = channels.events.recv() else {
         return Ok(());
     };
-    let mut size = worker::dimensions(w, h)?;
+    let size = worker::dimensions(w, h)?;
     let symbol = font.row;
     let path = directory.join("Origin");
-    let partition = collection_partition(&app.id, &envelope.declaration().name);
-    let collection = CollectionLinks::for_admitted_plan(&envelope);
-    let writer = if collection.has_projected_order() {
-        ProjectedOrigin::LINKS
-    } else {
-        None
+    let mut startup = startup::Startup::new(&channels, size);
+    let Some(mut session) = startup.connect(&app, envelope, path, font, dev)? else {
+        return Ok(());
     };
-    let tell = channels.input.clone();
-    let mut start = exact_origin_start::start_admitted(
-        envelope,
-        ProductLinks { collection, writer },
-        path,
-        move || NativeDirectory::new(partition, Default::default()),
-        exact_engine_origin::descriptor,
-        LIMIT,
-        move || {
-            let _ = tell.send(Action::Wake);
-        },
-        move |launch, selection| {
-            Collecting::from_styled_selection(
-                selection,
-                1,
-                Box::new(font.measurer()),
-                viewport(size),
-                api::desktop_links(),
-                Origin {
-                    app_id: launch.app_id,
-                    epoch: launch.epoch,
-                    draws: Draws::Live(Box::new(draw)),
-                },
-            )
-            .map(Local)
-        },
-    )
-    .map_err(|why| why.message())?;
-    let mut session = loop {
-        let wait = start.deadline().saturating_duration_since(Instant::now());
-        match channels.events.recv_timeout(wait) {
-            Ok(Action::End) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            Ok(Action::Size(w, h)) => size = worker::dimensions(w, h)?,
-            _ => {}
-        }
-        start = match start.pump() {
-            Progress::Waiting(next) => next,
-            Progress::Ready(session) => break session,
-            Progress::Refused(why) => return Err(why.message()),
-        };
-    };
+    let size = startup.size;
     let zero = Instant::now();
     open(&mut session.engine.0, zero, channels.entry.url())?;
     session.engine.0.resize(viewport(size));

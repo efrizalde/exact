@@ -155,47 +155,36 @@ fn tier2_block_frame(kind: &QuestionKind, slot: &LateShaperSlot) -> Box<dyn Solv
     )
 }
 
-#[inline(always)]
-fn finish_tier2_plain(mut reg: SolverRegistry) -> Box<dyn LayoutDriver> {
-    let slot: LateShaperSlot = Rc::new(RefCell::new(None));
-    let slot_for_cfg = slot.clone();
-    reg = reg.with_configured_factory(move |q| {
-        (q.solver == Solver::Block).then(|| Ok(tier2_block_frame(&q.kind, &slot_for_cfg)))
-    });
-    reg.register_measured_leaves();
-    let mut driver = CoreLayoutDriver::new(reg, None);
-    driver.late_shaper = Some(slot);
-    Box::new(driver)
-}
-
-#[inline(always)]
-fn finish_tier2_buttons(mut reg: SolverRegistry) -> Box<dyn LayoutDriver> {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let slot: LateShaperSlot = Rc::new(RefCell::new(None));
-    let flex_factory = reg.flex;
-    let grid_factory = reg.grid;
-    let buttons_for_cfg = buttons.clone();
-    let slot_for_cfg = slot.clone();
-    reg = reg.with_configured_factory(move |q| {
-        if let Some(&(fits, inner)) = buttons_for_cfg.borrow().get(&q.node) {
-            let node = q.node;
-            let slot_btn = slot_for_cfg.clone();
-            return Some(Ok(Box::new(
-                exact_layout_block::ButtonFrame::new(&q.kind, fits, move |k| match inner {
-                    Solver::Flex => flex_factory(node, k),
-                    Solver::Grid => grid_factory(node, k),
-                    _ => Ok(tier2_block_frame(k, &slot_btn)),
-                })
-                .with_clamped_labels(),
-            )));
-        }
-        if q.solver == Solver::Block {
-            return Some(Ok(tier2_block_frame(&q.kind, &slot_for_cfg)));
-        }
+pub(super) fn finish_tier2<const BUTTONS: bool>(mut reg: SolverRegistry) -> Box<dyn LayoutDriver> {
+    let slot = LateShaperSlot::default();
+    let shaper = slot.clone();
+    let buttons = if BUTTONS {
+        let buttons = ButtonMap::default();
+        let button_boxes = buttons.clone();
+        let flex = reg.flex;
+        let grid = reg.grid;
+        reg = reg.with_configured_factory(move |q| {
+            if let Some(&(fits, inner)) = button_boxes.borrow().get(&q.node) {
+                let node = q.node;
+                let slot = shaper.clone();
+                let frame =
+                    exact_layout_block::ButtonFrame::new(&q.kind, fits, move |k| match inner {
+                        Solver::Flex => flex(node, k),
+                        Solver::Grid => grid(node, k),
+                        _ => Ok(tier2_block_frame(k, &slot)),
+                    });
+                return Some(Ok(Box::new(frame.with_clamped_labels())));
+            }
+            (q.solver == Solver::Block).then(|| Ok(tier2_block_frame(&q.kind, &shaper)))
+        });
+        Some(buttons)
+    } else {
+        reg = reg.with_configured_factory(move |q| {
+            (q.solver == Solver::Block).then(|| Ok(tier2_block_frame(&q.kind, &shaper)))
+        });
         None
-    });
-    reg.register_measured_leaves();
-    let mut driver = CoreLayoutDriver::new(reg, Some(buttons));
+    };
+    let mut driver = CoreLayoutDriver::new(reg, buttons);
     driver.late_shaper = Some(slot);
     Box::new(driver)
 }
@@ -206,92 +195,6 @@ pub fn driver_block_with_inline() -> Box<dyn LayoutDriver> {
     let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
     reg.register_measured_leaves();
     Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// Block-only Tier-2 driver with late-bound shaper (`P9`: zero flex, grid, or `ButtonFrame`).
-pub fn driver_block_tier2() -> Box<dyn LayoutDriver> {
-    let reg = SolverRegistry::new(exact_layout_block::block_factory);
-    finish_tier2_plain(reg)
-}
-
-/// Block + flex Tier-2 driver with late-bound shaper (`P9`: zero grid or `ButtonFrame`).
-pub fn driver_flex_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    reg.flex = exact_layout_flex::flex_factory;
-    finish_tier2_plain(reg)
-}
-
-/// Block + row-only flex Tier-2 driver with late-bound shaper.
-pub fn driver_rows_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    reg.flex = exact_layout_flex::row_factory;
-    finish_tier2_plain(reg)
-}
-
-/// Block + `ButtonFrame` Tier-2 driver with late-bound shaper.
-pub fn driver_block_buttons_tier2() -> Box<dyn LayoutDriver> {
-    let reg = SolverRegistry::new(exact_layout_block::block_factory);
-    finish_tier2_buttons(reg)
-}
-
-/// Block + flex + `ButtonFrame` Tier-2 driver with late-bound shaper.
-pub fn driver_flex_buttons_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    reg.flex = exact_layout_flex::flex_factory;
-    finish_tier2_buttons(reg)
-}
-
-/// Block + row-only flex + `ButtonFrame` Tier-2 driver with late-bound shaper.
-pub fn driver_rows_buttons_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    reg.flex = exact_layout_flex::row_factory;
-    finish_tier2_buttons(reg)
-}
-
-/// Block + inline grid/table Tier-2 driver with late-bound shaper.
-pub fn driver_grid_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    table::register_inline_grid_and_table(&mut reg);
-    finish_tier2_plain(reg)
-}
-
-/// Block + inline grid/table + flex Tier-2 driver with late-bound shaper.
-pub fn driver_grid_flex_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    reg.flex = exact_layout_flex::flex_factory;
-    table::register_inline_grid_and_table(&mut reg);
-    finish_tier2_plain(reg)
-}
-
-/// Block + inline grid/table + row-only flex Tier-2 driver with late-bound shaper.
-pub fn driver_grid_rows_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    reg.flex = exact_layout_flex::row_factory;
-    table::register_inline_grid_and_table(&mut reg);
-    finish_tier2_plain(reg)
-}
-
-/// Block + inline grid/table + `ButtonFrame` Tier-2 driver with late-bound shaper.
-pub fn driver_grid_buttons_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    table::register_inline_grid_and_table(&mut reg);
-    finish_tier2_buttons(reg)
-}
-
-/// Block + inline grid/table + row-only flex + `ButtonFrame` Tier-2 driver with late-bound shaper.
-pub fn driver_grid_rows_buttons_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    reg.flex = exact_layout_flex::row_factory;
-    table::register_inline_grid_and_table(&mut reg);
-    finish_tier2_buttons(reg)
-}
-
-/// Full Tier-2 solver set (block + inline + flex + grid/table + `ButtonFrame`) with late-bound shaper.
-pub fn driver_all_tier2() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory);
-    reg.flex = exact_layout_flex::flex_factory;
-    table::register_inline_grid_and_table(&mut reg);
-    finish_tier2_buttons(reg)
 }
 
 /// Attach a session-local host `Shaper` to a Tier-2 `CoreLayoutDriver` constructed by

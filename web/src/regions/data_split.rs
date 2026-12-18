@@ -105,13 +105,13 @@ fn boot(runtime: &str, routes: &[(&str, &str)]) -> String {
     format!(
         concat!(
             "<script>{{const s=document.currentScript,r=s.parentElement,",
-            "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},door))",
-            ".catch(e=>{{door.held?.splice(0);console.error(e)}}),",
-            "door=e=>{{if(!door.held||e.target.closest('a[href]'))return;",
-            "e.preventDefault();e.stopImmediatePropagation();door.held.push([e.target,door.values()]);open();}};",
-            "door.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
+            "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
+            ".catch(e=>{{d.held?.splice(0);console.error(e)}}),",
+            "d=e=>{{if(!d.held||e.target.closest('a[href]'))return;",
+            "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values()]);open();}};",
+            "d.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
             "n=>[n,n.value,n.checked]);",
-            "door.held=[];r.addEventListener('click',door,true);open();}}",
+            "d.held=[];r.addEventListener('click',d,true);open();}}",
             "</script>"
         ),
         runtime = resource::quote(runtime),

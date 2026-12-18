@@ -907,6 +907,12 @@ impl<D: Door> Engine for Collected<D> {
 /// Journal replay rebuilds an engine, which an origin session refuses ([`NO_REMAKE`]): its
 /// replay entries are reached only past that refusal, and refuse.
 impl<D: Door> Carries for Collected<D> {
+    fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        let result = self.engine.test_clock(step);
+        self.post_released();
+        result
+    }
+
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         self.engine.take_calls()
     }

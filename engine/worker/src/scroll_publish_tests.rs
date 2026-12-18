@@ -12,7 +12,12 @@ fn appkit_scroll_publishes_past_queued_observers_and_deliveries() {
     h.worker.deliver(1, reply()).unwrap();
     h.worker.update_scroll_geometry(10, owner, None).unwrap();
     #[cfg(exact_native)]
-    h.worker.post_pointer_coalesced(moved(7, 10)).unwrap();
+    {
+        let target = exact_scene::Target::new(4, 7, 1);
+        let (record, value) = placement_observation(1, 1, target, [1, 1, 1], 0., 120., false);
+        h.worker.post(Event::Observed { record, value }).unwrap();
+        h.worker.post_pointer_coalesced(moved(7, 10)).unwrap();
+    }
     let second = h.worker.post_scroll_or_wake(motion(1, 4, 240.)).unwrap();
     for value in [1u8, 2] {
         h.sibling

@@ -10,9 +10,9 @@ use crate::Seed;
 use exact_engine_api::{Engine, Viewport};
 use exact_session::api::{Answer, Code, Op, Range, Refused};
 use exact_session::client::Client;
-use exact_session::test_driver::{self, CompileMode};
-use exact_session::{Carrying, Hosts, Started};
-use std::path::{Path, PathBuf};
+use exact_session::test_driver::{CompileMode, TestApp};
+use exact_session::{Hosts, Started};
+use std::path::PathBuf;
 
 /// What the session reached: its state key, its checkpoint and its record's inputs.
 #[derive(Clone)]
@@ -34,26 +34,17 @@ impl Drop for Dir {
 /// Replay `path`; when `panics`, its last input must end the session. Where a journal
 /// names that replay as one whose last input ended an earlier process, it is what it reached.
 pub fn replay(
-    app: &Path,
-    carrying: Carrying,
+    app: TestApp<'_>,
     (path, panics): (&[Input], bool),
     (router, journal): (&str, &Journal),
     seed: Option<Seed>,
     read: impl FnOnce(&Client) -> Result<(), String>,
 ) -> Result<Reached, String> {
-    replay_observed(
-        app,
-        carrying,
-        (path, panics),
-        (router, journal),
-        (seed, CompileMode::Verification),
-        read,
-    )
+    replay_observed(app, (path, panics), (router, journal), (seed, CompileMode::Verification), read)
 }
 
 pub(crate) fn replay_observed(
-    app: &Path,
-    carrying: Carrying,
+    app: TestApp<'_>,
     (path, panics): (&[Input], bool),
     (router, journal): (&str, &Journal),
     mode: (Option<Seed>, CompileMode),
@@ -64,7 +55,7 @@ pub(crate) fn replay_observed(
         return Ok(reached.clone());
     }
     let last = path.len() - panics as usize;
-    with_session(app, carrying, mode, |client| {
+    with_session(app, mode, |client| {
         let reached = drive(client, path.split_at(last), router, (journal, &named))?;
         if !panics {
             read(client)?;
@@ -74,19 +65,18 @@ pub(crate) fn replay_observed(
 }
 
 pub(crate) fn with_session<T>(
-    app: &Path,
-    carrying: Carrying,
+    app: TestApp<'_>,
     (seed, mode): (Option<Seed>, CompileMode),
     run: impl FnOnce(&mut Client) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
     let dir = Dir(fresh()?);
     let started = match seed {
         Some(Seed::RestoresPanic) => {
-            let made = app.to_path_buf();
+            let made = app.path.to_path_buf();
             let make = move || mode.engine(&made).map(crate::seed::Panics);
-            exact_session::start_for(Some(app), &dir.0, make, Hosts::default())?
+            exact_session::start_for(Some(app.path), &dir.0, make, Hosts::default())?
         }
-        _ => test_driver::start_replay(&dir.0, app, carrying, mode)?,
+        _ => app.start_replay(&dir.0, mode)?,
     };
     let Started::New(handle) = started else {
         return Err("a session already answered at a fresh directory".into());

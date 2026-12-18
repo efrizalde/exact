@@ -1,4 +1,10 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Build an app-owned module
+
+Check the [standard packages](PACKAGES.md) and the [built-in
+features](BUILTINS.md) first. Build an app-owned module for a platform
+feature that they do not cover.
 
 Start in an app directory with an `app.json` and an `app.contract`. Run
 `exact module new meter`. This adds `local/meter` to `packages` and writes

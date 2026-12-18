@@ -13,6 +13,7 @@ import { decode, descriptionOf, plain, repeatedDescriptionProblems, sectionDescr
 import { repoLinkResolves, repoLinkUrl, resolveAnchor, routeName, routeNamer, slugger, splitDocHeadings, type AnchorTarget, type DocSection } from './headings.ts';
 import { markdownHeadings, pageMarkdown } from './markdown-headings.ts';
 import { siteOverview } from './page-lists.ts';
+import { stripPublishedBanner } from './public-hygiene.ts';
 import { renderBlocksHtml, type Block } from './render-blocks.ts';
 import { promptOf } from './prompts.ts';
 import { defaultVersionLabel, imageSource, localImagePath, repoPath, versionIdProblems } from './snapshot-version.ts';
@@ -300,7 +301,7 @@ for (const declared of versionInputs) {
   const read = (nav: NavPage): Doc => {
     const sourceRaw = readFileSync(join(REPO, repoPath(input.sourcePrefix + nav.source)), 'utf8');
     // The CLI reference links to explicit diagnostic IDs. Publish those headings with the site's slugs.
-    const raw = mainPath(nav.source) ? sourceRaw.replace(/^<a id="[^"]+"><\/a>\n/gm, '') : sourceRaw;
+    const raw = stripPublishedBanner(mainPath(nav.source) ? sourceRaw.replace(/^<a id="[^"]+"><\/a>\n/gm, '') : sourceRaw);
     const text = rewriteGithubDocsUrls(raw)
       .replaceAll('{{START_PROMPT}}', versionStartPrompt);
     const tokens = marked.lexer(text, { gfm: true });
@@ -831,23 +832,25 @@ const allPages = builtVersions.flatMap(built => built.pages);
 const allListed = builtVersions.flatMap(built => built.listed);
 const allDocs = builtVersions.flatMap(built => built.docs);
 
-// A new guide can take over the path while the old guide keeps its section links.
-const movedSections = new Map<string, { path: string; hashes: string[] }>();
+// Bookmarks use the original document's heading IDs. Headings still on that page take precedence.
+const movedHeadings = new Map<string, [string, AnchorTarget][]>();
 for (const doc of latestBuilt.docs) {
-  const from = doc.nav.movedSectionsFrom;
+  const { path, source, split, movedSectionsFrom: from } = doc.nav;
+  if (split && mainPath(source)) {
+    movedHeadings.set(path, [...doc.anchors].filter(([, target]) => target.fragment && target.path !== path));
+  }
   if (!from) continue;
   const current = latestBuilt.docs.find(d => d.nav.path === from);
-  if (!current || current === doc || doc.nav.split || current.nav.split || movedSections.has(from)) {
-    throw new Error(`Cannot forward sections from ${from} to ${doc.nav.path}. Use two distinct, unsplit guides and one destination per path.`);
+  if (!current || current === doc || split || current.nav.split || movedHeadings.has(from)) {
+    throw new Error(`Cannot forward sections from ${from} to ${path}. Use two distinct, unsplit guides and one destination per path.`);
   }
-  const hashes = [...doc.anchors.keys()].filter(id => !current.anchors.has(id)).map(id => '#' + id);
-  movedSections.set(from, { path: doc.nav.path, hashes });
+  movedHeadings.set(from, [...doc.anchors].filter(([id]) => !current.anchors.has(id)));
 }
 
 const toListedEntry = (built: BuiltVersion) => (p: SitePage) => ({
   version: p.version,
   path: p.path,
-  movedSections: movedSections.get(p.path),
+  movedHeadings: movedHeadings.get(p.path),
   route: p.route,
   title: p.title,
   headTitle: built.headTitleOf(p),
