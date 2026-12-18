@@ -2643,6 +2643,14 @@
           "u32"
         ],
         [
+          "stop_always",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
           "x_align",
           "u32",
           [
@@ -5763,6 +5771,7 @@
     "scrollbar_width": "indicators",
     "scroll_snap_type": "snap",
     "scroll_snap_align": "snap",
+    "scroll_snap_stop": "snap",
     "glass_tint": "material",
     "box_shadow": "shadows",
     "background_image": "gradients",

@@ -199,6 +199,20 @@ final class AppearanceChecks {
           .onDrag, .interactiveWithAccessory, .none,
         ]
         check(scroll.keyboardDismissMode == dismissal[stage], "scroll keyboard dismissal")
+        // Give the custom solver a different destination than UIKit. While
+        // paging, even an interrupted drag must keep UIKit's proposed page.
+        if let view = scroll as? SceneScroll {
+          let projection = CGPoint(x: 450, y: 0)
+          view.isPagingEnabled = true
+          view.snapDragOrigin = CGPoint(x: 180, y: 0)
+          var page = projection
+          host.scrollViewWillEndDragging(
+            view, withVelocity: CGPoint(x: 1, y: 0), targetContentOffset: &page)
+          check(page == projection && view.snapDragOrigin == nil, "interrupted native page")
+          host.beginSnapDrag(view)
+          check(!view.isPagingEnabled, "variable stops restore custom snapping")
+          view.snapDragOrigin = nil
+        }
         snap.mode = stage
         for x: CGFloat in [0, 90, 150, 240, 280, 350, 450, 550, 600] {
           var actual = CGPoint(x: x, y: 0)

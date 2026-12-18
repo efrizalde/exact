@@ -185,7 +185,8 @@ fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u
         }
         BindingKind::Style
             if b.id == StyleId::ScrollSnapType as u16
-                || b.id == StyleId::ScrollSnapAlign as u16 =>
+                || b.id == StyleId::ScrollSnapAlign as u16
+                || b.id == StyleId::ScrollSnapStop as u16 =>
         {
             SNAP
         }
@@ -884,6 +885,11 @@ mod rows {
             let row = exact_scene::SnapArea::new(
                 node,
                 owner,
+                u32::from(matches!(
+                    core.computed_style(slot).and_then(|style| style
+                        .extension(exact_core::style_ir::StylePropId::SCROLL_SNAP_STOP)),
+                    Some(exact_core::style_ir::StyleValue::Keyword(1))
+                )),
                 x_align,
                 y_align,
                 dx - left,

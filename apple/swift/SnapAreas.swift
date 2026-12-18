@@ -30,11 +30,32 @@ struct SnapAreas {
     }
   }
 
+  // UIKit pages only to multiples of the viewport. Holes, partial-width
+  // items, scroll padding and optional stops still use the authored solver.
+  func pagesByWidth(_ id: UInt32, _ port: ExactSceneSnapPort, width: CGFloat, content: CGFloat)
+    -> Bool
+  {
+    guard port.axes == 1, port.mandatory != 0, port.padding_left == 0, port.padding_right == 0,
+      width > 0, let areas = groups[id], areas.count > 1,
+      abs(CGFloat(areas.count) * width - content) < 0.5
+    else { return false }
+    var covered = Set<Int>()
+    for area in areas.values {
+      let x = CGFloat(area.x)
+      let page = (x / width).rounded()
+      guard area.stop_always != 0, area.x_align != 0,
+        abs(CGFloat(area.width) - width) < 0.5, abs(x - page * width) < 0.5,
+        page >= 0, page < CGFloat(areas.count), covered.insert(Int(page)).inserted
+      else { return false }
+    }
+    return true
+  }
+
   // Visible edges and proposed position use the same coordinates as the host range.
   // The host supplies all three together when scrolling settles.
   func target(
     _ id: UInt32, _ port: ExactSceneSnapPort, _ proposed: CGPoint,
-    range: CGRect, visible: CGRect
+    range: CGRect, visible: CGRect, dragOrigin: CGPoint? = nil
   ) -> CGPoint {
     guard let areas = groups[id] else { return proposed }
     func axis(_ vertical: Bool, _ projected: CGFloat) -> CGFloat {
@@ -46,6 +67,8 @@ struct SnapAreas {
       let edge = (vertical ? visible.minY : visible.minX) + leading
       let low = vertical ? range.minY : range.minX
       let high = vertical ? range.maxY : range.maxX
+      let origin = dragOrigin.map { vertical ? $0.y : $0.x }
+      var barrier: CGFloat?
       var nearest = projected
       var distance = CGFloat.infinity
       for area in areas.values {
@@ -66,13 +89,22 @@ struct SnapAreas {
           }
         }
         let candidate = max(low, min(high, target))
+        // Momentum cannot pass the first mandatory stop from the touch-down page.
+        // Iterate all areas even after an exact hit: scene rows are unordered.
+        if area.stop_always != 0, let origin {
+          if candidate > origin + 0.5 && candidate <= projected {
+            barrier = min(barrier ?? high, candidate)
+          } else if candidate < origin - 0.5 && candidate >= projected {
+            barrier = max(barrier ?? low, candidate)
+          }
+        }
         let delta = abs(candidate - projected)
         if delta < distance || (delta == distance && candidate < nearest) {
           nearest = candidate
           distance = delta
-          if distance == 0 { break }
         }
       }
+      if let barrier { return barrier }
       return port.mandatory != 0 || distance <= length / 3 ? nearest : projected
     }
     return CGPoint(x: axis(false, proposed.x), y: axis(true, proposed.y))

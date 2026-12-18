@@ -98,11 +98,8 @@ impl StylePropId {
     pub const TEXT_BOX_TRIM: Self = Self(85);
     pub const TEXT_BOX_EDGE: Self = Self(86);
     pub const FIELD_SIZING: Self = Self(87);
-    const LAST: Self = if cfg!(any(not(exact_core_product), exact_button_metrics)) {
-        Self::BUTTON_STYLE
-    } else {
-        Self::FIELD_SIZING
-    };
+    pub const SCROLL_SNAP_STOP: Self = Self(90);
+    const LAST: Self = Self::SCROLL_SNAP_STOP;
     pub fn font_math(self) -> bool {
         matches!(self, Self::FONT_SIZE | Self::LINE_HEIGHT)
     }
@@ -256,6 +253,7 @@ impl StylePropId {
             }
             Self::SCROLL_SNAP_TYPE => matches!(v, Keyword(0..=6)),
             Self::SAFE_AREA => matches!(v, Keyword(0..=63)),
+            Self::SCROLL_SNAP_STOP => matches!(v, Keyword(0..=1)),
             Self::SCROLL_SNAP_ALIGN => matches!(v, Keyword(0..=15)),
             Self::SCROLLBAR_WIDTH | Self::OVERFLOW_WRAP | Self::HYPHENS => {
                 matches!(v, Keyword(0..=2))
@@ -1453,6 +1451,7 @@ impl ComputedStyle {
                 | P::SCROLLBAR_WIDTH
                 | P::SCROLL_SNAP_TYPE
                 | P::SAFE_AREA
+                | P::SCROLL_SNAP_STOP
                 | P::SCROLL_SNAP_ALIGN
                 | P::ASPECT_RATIO
                 | P::OVERFLOW_WRAP

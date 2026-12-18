@@ -149,6 +149,9 @@ extension SessionView: UIScrollViewDelegate {
   func scrollViewWillBeginDragging(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll else { return }
+    #if SNAP
+      beginSnapDrag(scroll)
+    #endif
     (scroll as? CompletionScroll)?.requestedAnimation = false
     reports.scrollingToTop.remove(id)
     if reports.pending[id]?.completed == true {
