@@ -335,9 +335,16 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
         hold = { events: [], contact: contacts.size !== 0 };
         if (!rewind) await old.client.call('hold', {}, budget);
         carried = rewind ? kept.carried : await old.client.call('carry', {}, budget);
+      } else if (genInfo.pageDigest) {
+        const handoff = history.state?.__exactPageReload;
+        if (handoff) {
+          history.replaceState(handoff.state, '');
+          if (handoff.digest === genInfo.digest) kept = handoff.kept;
+        }
+        carried = kept?.carried;
       }
       let result;
-      if (!old || command === 'restart') {
+      if (!carried || command === 'restart') {
         const initial = await client.call('start', {}, budget);
         result = { ...initial, outcome: old ? 'restarted' : 'started' };
       } else {
@@ -377,7 +384,23 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   }
 
   const sse = new EventSource('/dev/reload/stream');
-  const onGeneration = ev => enqueue(() => applyGenerationNow(JSON.parse(ev.data)), ev.lastEventId);
+  const onGeneration = ev => enqueue(async () => {
+    const next = JSON.parse(ev.data);
+    const refresh = active && next.pageDigest !== active.genInfo.pageDigest;
+    const result = await applyGenerationNow(next);
+    if (refresh && result.ok) {
+      // Only a fresh document re-evaluates the author's entire import graph.
+      // Carry the same save through this tab's reload after the candidate draws.
+      try {
+        const state = { digest: next.digest, kept, state: history.state };
+        history.replaceState({ __exactPageReload: state }, '');
+        location.reload();
+      } catch (error) {
+        setStatus(`Page refresh failed: ${error.message}. Reload the page to see the new files.`);
+      }
+    }
+    return result;
+  }, ev.lastEventId);
   const onDiagnostic = ev => enqueue(() => {
     if (!closed) statusBar.textContent = JSON.parse(ev.data).message ?? lastStatus;
   });

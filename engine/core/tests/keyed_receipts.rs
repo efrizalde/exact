@@ -40,6 +40,35 @@ fn order_walk_selects_the_row_from_the_leaf_it_reached() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn a_removal_that_keeps_its_leaf_full_enough_walks_only_the_rank_path() {
+    for n in [33, 80, 529] {
+        let mut tree = CountedOrderTree::default();
+        for i in 0..n {
+            tree.insert_at(i, SlotId::initial(i), i % 3).unwrap();
+        }
+        let id = SlotId::initial(n);
+        let width = tree.rendered_len();
+        tree.insert_at(0, id, 3).unwrap();
+        let before = tree.counters();
+        let start = tree.rank_rendered(id).unwrap();
+        let depth = tree.counters().tree_steps - before.tree_steps;
+        assert_eq!(tree.remove(id), Ok((start, 3)));
+        let after = tree.counters();
+        assert_eq!(after.nodes_split_or_merged, before.nodes_split_or_merged);
+        assert_eq!(
+            after.tree_steps - before.tree_steps,
+            2 * depth,
+            "length {n}"
+        );
+        assert_eq!(tree.rendered_len(), width);
+        let last = SlotId::initial(n - 1);
+        assert_eq!(tree.select_logical(n - 1), Ok(last));
+        assert_eq!(tree.rank_rendered(last), Ok(width - (n - 1) % 3));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn order_walk_inserts_directly_in_a_single_leaf() {
     let mut tree = CountedOrderTree::default();
     let mut widths = Vec::new();

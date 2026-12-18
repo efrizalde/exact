@@ -115,7 +115,7 @@ fn seeded_stationary_pointer_can_pick_the_replacement_at_unmap() {
             at_unmap.set(Some(target.as_ref() == Some(editor.upcast_ref())));
         });
         native::restack(
-            HashMap::from([(fixed.clone(), vec![field.clone().upcast()])]),
+            semantics::siblings(&fixed, vec![field.clone().upcast()]),
             [old.upcast_ref()],
             &overlay,
             &editors,
@@ -332,6 +332,51 @@ fn mounted_field(c: &Control, tx: mpsc::Sender<Action>) -> (Native, Widget) {
         native.widget.first_child().unwrap()
     };
     (native, editor)
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_composition_submit_follows_the_current_hint() {
+    let mut frames = replies(note(), [Action::End]);
+    let field = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.kind == Kind::Field && !c.multiline)
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (mut native, editor) = mounted_field(field, tx);
+    let entry = native.widget.downcast_ref::<gtk4::Entry>().unwrap().clone();
+    let next = Button::new();
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    column.append(&entry);
+    column.append(&next);
+    let window = Window::new();
+    window.set_child(Some(&column));
+    window.present();
+    for advance in [false, true, false] {
+        field.meta.preferences = advance.then(|| {
+            Box::new(exact_core_engine::FieldPreferences {
+                enter_key: Some("next".into()),
+                ..Default::default()
+            })
+        });
+        field.title.push('a');
+        native.apply(field, 0, &mut Default::default());
+        gtk4::prelude::GtkWindowExt::set_focus(&window, Some(&editor));
+        entry.emit_by_name::<()>("activate", &[]);
+        assert!(matches!(rx.try_recv(), Ok(Action::Submit(t, _)) if t == field.target));
+        assert!(rx.try_recv().is_err());
+        let focus = gtk4::prelude::GtkWindowExt::focus(&window).unwrap();
+        assert_eq!(
+            focus,
+            if advance {
+                next.clone().upcast()
+            } else {
+                editor.clone()
+            }
+        );
+    }
+    window.close();
 }
 
 #[gtk4::test]
@@ -1111,5 +1156,66 @@ fn seeded_textarea_hint_stays_out_of_the_document() {
         })
         .collect();
     assert_eq!(edits, ["draft", ""]);
+    window.close();
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_stationary_pointer_survives_a_retiring_row_in_either_order() {
+    use gtk4::StateFlags as Flags;
+    let list = Fixed::new();
+    let window = Window::builder().child(&list).build();
+    let overlay = gtk4::Overlay::new();
+    let editors = native::Editors::default();
+    for child_first in [true, false] {
+        for pressed in [false, true] {
+            let row = Fixed::new();
+            let old = Button::with_label("Open");
+            old.set_size_request(180, 60);
+            row.put(&old, 0., 0.);
+            list.put(&row, 12., 16.);
+            window.present();
+            wait_for_editor_frame(&window);
+            row.unset_state_flags(Flags::PRELIGHT | Flags::ACTIVE);
+            old.unset_state_flags(Flags::PRELIGHT | Flags::ACTIVE);
+            old.set_state_flags(Flags::PRELIGHT, false);
+            if pressed {
+                row.set_state_flags(Flags::PRELIGHT, false);
+                old.set_state_flags(Flags::ACTIVE, false);
+            }
+
+            let new = Button::with_label("Details");
+            new.set_size_request(180, 60);
+            list.put(&new, 12., 16.);
+            let picked = Rc::new(Cell::new(None));
+            let result = picked.clone();
+            let parent = list.clone();
+            let expected = new.clone();
+            old.connect_unmap(move |_| {
+                let hit = parent.pick(30., 40., gtk4::PickFlags::DEFAULT);
+                result.set(Some(
+                    hit.is_some_and(|w| w == expected || w.is_ancestor(&expected)),
+                ));
+            });
+
+            let mut retiring: [&Widget; 2] = [old.upcast_ref(), row.upcast_ref()];
+            if !child_first {
+                retiring.reverse();
+            }
+            native::restack(
+                semantics::siblings(&list, vec![new.clone().upcast()]),
+                retiring,
+                &overlay,
+                &editors,
+            );
+            assert_eq!(
+                picked.get(),
+                Some(!pressed),
+                "child first {child_first}, pressed {pressed}"
+            );
+            assert!(row.parent().is_none() && old.parent().is_none());
+            list.remove(&new);
+        }
+    }
     window.close();
 }

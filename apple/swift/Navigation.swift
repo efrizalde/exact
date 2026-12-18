@@ -195,24 +195,15 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         }
       #endif
       if animateTransitions, mainUncovered, splitColumnCount(outlet) <= 1,
-        let stack = stacks[outlet], let current = nav.topViewController,
-        current.viewIfLoaded?.window != nil, !nav.view.isHidden,
-        nav.visibleViewController === current,
-        nav.transitionCoordinator == nil
+        let stack = stacks[outlet], let current = settledTop(nav)
       {
-        if !stack.isEmpty, stack.count + 1 == nav.viewControllers.count,
-          let layer = current.viewIfLoaded?.layer, departingLayers.contains(layer),
-          nav.viewControllers.dropLast().elementsEqual(stack)
-        {
+        if stagePop(stack, on: nav, from: current, outlet: outlet) {
           #if NATIVE_HINTS && DEVELOPMENT
             worked("navigation-stack", outlet)
           #endif
-          pendingPops[outlet] = stack.last
           continue
         }
-        if stack.last?.parent == nil, stack.count == nav.viewControllers.count + 1,
-          stack.dropLast().elementsEqual(nav.viewControllers)
-        {
+        if singlePush(stack, on: nav) != nil {
           pushes.insert(outlet)
           continue
         }
@@ -261,7 +252,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       }
       if let group = groups[outlet],
         syncSplitColumns(
-          outlet, group, { self.modalEntryController($0) },
+          outlet, group, animatePush: animateTransitions && mainUncovered,
+          { self.modalEntryController($0) },
           { self.makeNavigationController(outlet: $0) })
       {
         continue
@@ -320,7 +312,40 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
     return presenter
   }
-  private func pushAnimated(
+  func settledTop(_ nav: UINavigationController) -> UIViewController? {
+    guard let current = nav.topViewController, current.viewIfLoaded?.window != nil,
+      !nav.view.isHidden, nav.visibleViewController === current, nav.transitionCoordinator == nil
+    else { return nil }
+    return current
+  }
+
+  func stagePop(
+    _ stack: [UIViewController], on nav: UINavigationController, from current: UIViewController,
+    outlet: UInt32
+  ) -> Bool {
+    guard let destination = stack.last, let layer = current.viewIfLoaded?.layer,
+      departingLayers.contains(layer), nav.viewControllers.dropLast().elementsEqual(stack)
+    else { return false }
+    pendingPops[outlet] = destination
+    return true
+  }
+
+  func columnStack(
+    _ stack: [UIViewController], on nav: UINavigationController, column: UInt32
+  ) -> [UIViewController] {
+    column == 1 ? searchDetailStack(nav, stack) ?? stack : stack
+  }
+
+  func singlePush(_ stack: [UIViewController], on nav: UINavigationController) -> UIViewController?
+  {
+    let previous = nav.viewControllers
+    guard stack.count == previous.count + 1, let destination = stack.last,
+      destination.parent == nil, stack.dropLast().elementsEqual(previous)
+    else { return nil }
+    return destination
+  }
+
+  func pushAnimated(
     _ destination: UIViewController, _ entry: ExactSceneEntry?, on nav: UINavigationController
   ) {
     #if NAV_CHROME
@@ -525,10 +550,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           let guardedModalPop = false
         #endif
         if animateTransitions, liveModal, let current = nav.topViewController,
-          let destination = stack.last, destination.parent == nil,
-          stack.count == nav.viewControllers.count + 1,
-          stack.dropLast().elementsEqual(nav.viewControllers),
-          current.viewIfLoaded?.window != nil, nav.visibleViewController === current
+          current.viewIfLoaded?.window != nil, nav.visibleViewController === current,
+          let destination = self.singlePush(stack, on: nav)
         {
           self.pushAnimated(destination, item.entries.last, on: nav)
         } else if liveModal, let outgoing = nav.topViewController, !stack.isEmpty,
@@ -809,9 +832,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   func finishPendingPops() {
     let pops = pendingPops
     pendingPops.removeAll()
-    for outlet in pops.keys {
+    for (outlet, destination) in pops {
       let hidden = pendingBarHidden.removeValue(forKey: outlet)
-      guard let nav = navigation[outlet] else { continue }
+      guard let nav = destination.navigationController,
+        nav.viewControllers.dropLast().last === destination
+      else { continue }
       nav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)
       #if DEVELOPMENT
         if let transition = nav.transitionCoordinator, transition.isAnimated {
@@ -870,6 +895,19 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           nav.viewControllers.count > 1,
           nav.viewIfLoaded?.window != nil
         else { continue }
+        if let owner = splitColumnOwner(nav) {
+          guard animate, mainUncovered, settledTop(nav) === controller,
+            let entries = mainGroups[owner.outlet], entries.last?.column == owner.column
+          else { continue }
+          let column = entries.filter { $0.column == owner.column }
+          let stack = column.compactMap { controllers[$0.visit] }
+          guard stack.count == column.count,
+            nav.viewControllers.dropLast().elementsEqual(
+              columnStack(stack, on: nav, column: owner.column))
+          else { continue }
+          if let layer = controller.viewIfLoaded?.layer { retained.insert(layer) }
+          continue
+        }
         let remaining: [ExactSceneEntry]
         let animatedEligible: Bool
         if let outlet = navigation.first(where: { $0.value === nav })?.key {
@@ -1354,8 +1392,15 @@ private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
 @inline(__always)
 private func applyModalBackGuardsHook<T: UIView, G>(_: T, _: G) {}
 @MainActor @inline(__always)
-func deferPendingNavigationBarHidden(_ view: SessionView, outlet: UInt32, hidden: Bool) -> Bool {
-  view.deferBarHidden(hidden, key: outlet, modal: false)
+func deferPendingNavigationBarHidden(
+  _ view: SessionView, outlet: UInt32, column: UInt32 = 0, hidden: Bool
+) -> Bool {
+  if let nav = view.pendingPops[outlet]?.navigationController {
+    guard (view.splitColumnOwner(nav)?.column ?? 0) == column else { return false }
+  } else if column != 0 {
+    return false
+  }
+  return view.deferBarHidden(hidden, key: outlet, modal: false)
 }
 @MainActor @inline(__always)
 func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool) -> Bool {
@@ -1395,3 +1440,7 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
   -> UISheetPresentationController.Detent.Identifier?
 { nil }
 @inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+
+@inline(__always) private func searchDetailStack<T: UINavigationController>(
+  _ nav: T, _ pages: [UIViewController]
+) -> [UIViewController]? { nil }

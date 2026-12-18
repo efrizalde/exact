@@ -109,117 +109,6 @@ fn direct_use_targets(c: &Component) -> Vec<&str> {
     out
 }
 
-fn all_value_props_read(c: &Component, ct: &ComponentTypes) -> bool {
-    let mut names = BTreeSet::new();
-    for s in &c.states {
-        for e in s.expr.walk() {
-            if let Expr::Ident(n, _) | Expr::Call(n, _, _) = e {
-                names.insert(n.as_str());
-            }
-        }
-    }
-    for d in &c.derives {
-        for e in d.expr.walk() {
-            if let Expr::Ident(n, _) | Expr::Call(n, _, _) = e {
-                names.insert(n.as_str());
-            }
-        }
-    }
-    fn walk_stmts<'a>(stmts: &'a [Stmt], names: &mut BTreeSet<&'a str>) {
-        for s in stmts {
-            match s {
-                Stmt::Assign { expr, .. } | Stmt::Let { expr, .. } => {
-                    for e in expr.walk() {
-                        if let Expr::Ident(n, _) | Expr::Call(n, _, _) = e {
-                            names.insert(n.as_str());
-                        }
-                    }
-                }
-                Stmt::If {
-                    cond,
-                    then,
-                    otherwise,
-                    ..
-                } => {
-                    for e in cond.walk() {
-                        if let Expr::Ident(n, _) | Expr::Call(n, _, _) = e {
-                            names.insert(n.as_str());
-                        }
-                    }
-                    walk_stmts(then, names);
-                    walk_stmts(otherwise, names);
-                }
-                Stmt::Match {
-                    subject,
-                    some,
-                    none,
-                    ..
-                } => {
-                    for e in subject.walk() {
-                        if let Expr::Ident(n, _) | Expr::Call(n, _, _) = e {
-                            names.insert(n.as_str());
-                        }
-                    }
-                    walk_stmts(&some.1, names);
-                    walk_stmts(none, names);
-                }
-                Stmt::MatchArms { subject, arms, .. } => {
-                    for e in subject.walk() {
-                        if let Expr::Ident(n, _) | Expr::Call(n, _, _) = e {
-                            names.insert(n.as_str());
-                        }
-                    }
-                    for a in arms {
-                        walk_stmts(&a.body, names);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    for a in &c.actions {
-        walk_stmts(&a.body, &mut names);
-    }
-    for n in Node::walk(&c.view) {
-        match n {
-            Node::Element {
-                positional, attrs, ..
-            } => {
-                for e in positional.iter().chain(attrs.iter().map(|a| &a.value)) {
-                    for x in e.walk() {
-                        if let Expr::Ident(n, _) | Expr::Call(n, _, _) = x {
-                            names.insert(n.as_str());
-                        }
-                    }
-                }
-            }
-            Node::Use { args, .. } => {
-                for a in args {
-                    for x in a.value.walk() {
-                        if let Expr::Ident(n, _) | Expr::Call(n, _, _) = x {
-                            names.insert(n.as_str());
-                        }
-                    }
-                }
-            }
-            other => {
-                for e in other.exprs() {
-                    for x in e.walk() {
-                        if let Expr::Ident(n, _) | Expr::Call(n, _, _) = x {
-                            names.insert(n.as_str());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    c.props
-        .iter()
-        .zip(&ct.props)
-        .filter(|(_, ty)| !matches!(ty, Ty::Action(_)))
-        .all(|(p, _)| names.contains(p.name.as_str()))
-}
-
 /// Check whether `c` is a strictly closed-interface component that can be checked once
 /// without syntactic expansion during `contract_types::check_with_sites`.
 fn is_closed_candidate(file: &File, c: &Component, ct: &ComponentTypes) -> bool {
@@ -260,10 +149,6 @@ fn is_closed_candidate(file: &File, c: &Component, ct: &ComponentTypes) -> bool 
                 && stmts_pure_local(&a.body)
         });
     if !(props_ok && states_ok && derives_ok && actions_ok) {
-        return false;
-    }
-    // Preserve dispatch-time capture evaluation parity for unread props alongside local actions.
-    if !c.actions.is_empty() && !all_value_props_read(c, ct) {
         return false;
     }
     // Must not use prop defaults (inlining synthesizes missing default args).
@@ -407,32 +292,7 @@ fn all_sites_plain_and_complete(file: &File, closed: &BTreeSet<String>) -> BTree
                             && by_name
                                 .get(name.as_str())
                                 .is_some_and(|target| !target.slot);
-                        // If a multi-yield `slot` wrapper (`children` used >= 2 times) has a
-                        // stateful non-closed child in its fill, expanding that fill inside the
-                        // wrapper would inline the stateful child into a single shared root
-                        // slot unless every stateful component in the fill is also closed.
-                        let fill_has_non_closed_stateful =
-                            by_name.get(name.as_str()).is_some_and(|target| {
-                                let yields = Node::walk(&target.view)
-                                    .filter(|n| matches!(n, Node::Children { .. }))
-                                    .count();
-                                yields >= 2
-                                    && Node::walk(children).any(|ch| match ch {
-                                        Node::Use { name: cn, .. } => {
-                                            !closed.contains(cn)
-                                                && by_name
-                                                    .get(cn.as_str())
-                                                    .is_some_and(|cc| !cc.states.is_empty())
-                                        }
-                                        _ => false,
-                                    })
-                            });
-                        if !plain
-                            || bad
-                            || missing_prop
-                            || unexpected_children
-                            || fill_has_non_closed_stateful
-                        {
+                        if !plain || bad || missing_prop || unexpected_children {
                             tainted.insert(name.clone());
                         }
                     }

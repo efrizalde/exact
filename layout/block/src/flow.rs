@@ -142,15 +142,10 @@ pub(super) fn alignment_offset((position, safe): (SelfPosition, bool), spare: U)
 /// refuses it by name.
 #[inline(never)]
 pub fn requests_alignment(child: &BoxStyle, parent: &BoxStyle) -> bool {
-    let plain = |a: GridAlignment| {
-        matches!(
-            a,
-            GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-        )
-    };
-    !plain(child.grid_item.justify_self)
-        || !plain(parent.grid_container.justify_items)
-        || positioned(child) && !plain(child.grid_item.align_self)
+    !child.rendered_legend
+        && (!plain_align(child.grid_item.justify_self)
+            || !plain_align(parent.grid_container.justify_items)
+            || positioned(child) && !plain_align(child.grid_item.align_self))
 }
 /// `justify-self` of an in-flow block-level box, `auto` taking its parent's
 /// `justify-items`, in the parent's inline direction. An aligned box fits its
@@ -209,12 +204,7 @@ fn resolved_alignment(child: &BoxStyle, parent: &BoxStyle) -> GridAlignment {
 /// Read only by a development frame that leaves out the rule that such a
 /// block's margins adjoin as any block's do.
 fn aligned(s: &BoxStyle, text: &TextStyle, justify: Option<(SelfPosition, bool)>) -> bool {
-    justify.is_some()
-        || !matches!(
-            s.grid_item.align_self,
-            GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-        )
-        || text.text_align != TextAlign::Start
+    justify.is_some() || !plain_align(s.grid_item.align_self) || text.text_align != TextAlign::Start
 }
 impl Child {
     pub fn new(
@@ -238,7 +228,20 @@ impl Child {
         let adjoins = f.adjoins && !float;
         let base = f.cursor();
         let y = if adjoins { base } else { base + sum(strut) };
-        let justify = f.justify.and_then(|rules| (rules.block)(s, parent_style));
+        let justify = if s.rendered_legend {
+            // Chrome uses the legend's text-align, ignoring justify-self
+            // and the fieldset's justify-items. Overflow keeps inline-start.
+            let rtl = parent_writing.direction == Direction::Rtl;
+            let edge = match ctx.tree.text_style(node).text_align {
+                TextAlign::Center => SelfPosition::Center,
+                TextAlign::Right if !rtl => SelfPosition::End,
+                TextAlign::Left if rtl => SelfPosition::End,
+                _ => SelfPosition::Start,
+            };
+            Some((edge, true))
+        } else {
+            f.justify.and_then(|rules| (rules.block)(s, parent_style))
+        };
         let orthogonal = space.orthogonal_flow;
         let block = usize::from(!orthogonal);
         if !float && !f.separate && s.uses_stretch(block) {
@@ -640,7 +643,14 @@ impl Child {
                 }
             }
         }
-        let p = point(x, offset);
+        let (block_offset, advance) = if style.rendered_legend {
+            let border = ctx.tree.style(ctx.node).border;
+            let start = logical::physical_axis_sides(parent_writing, border)[1][0];
+            f.metrics.reserve_legend(start, child_block)
+        } else {
+            (offset, child_block)
+        };
+        let p = point(x, block_offset);
         let mut visual = p;
         if style.position == Position::Relative {
             let basis = f.child_percent_basis();
@@ -706,7 +716,7 @@ impl Child {
                 });
             }
             f.measured &= frag_proof != HeightProof::Unproved;
-            if parent_writing.mode == style.writing.mode {
+            if !style.rendered_legend && parent_writing.mode == style.writing.mode {
                 let last = super::alignment_baseline(style.display, frag_baselines);
                 f.baseline(frag_baselines.first, last, visual.y);
             }
@@ -736,7 +746,7 @@ impl Child {
                 f.cursor = f
                     .cursor
                     .add_unit(offset - self.base)
-                    .add_unit(child_block)
+                    .add_unit(advance)
                     .sub_unit(if f.cleared_end_margin {
                         sum(frag_end_margin_strut)
                     } else {

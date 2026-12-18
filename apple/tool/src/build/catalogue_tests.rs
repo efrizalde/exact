@@ -719,6 +719,9 @@ fn catalogue_configuration_is_keyed_by_position_and_contents() {
 
 #[test]
 fn catalogue_cargo_records_reject_an_undeclared_environment_input() {
+    for name in ["EXACT_CORE_LINKS", "EXACT_ORIGIN_CODE"] {
+        audit::check_build_environment(&format!("cargo:rerun-if-env-changed={name}")).unwrap();
+    }
     audit::check_build_environment(
         "cargo:rerun-if-env-changed=LIBC_BUILD_VERBOSE\ncargo::rerun-if-env-changed=RUSTC_BOOTSTRAP\n",
     ).unwrap();

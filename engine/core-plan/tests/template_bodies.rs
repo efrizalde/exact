@@ -223,3 +223,19 @@ component Label(value: string):
     assert!(p.slots.iter().any(|s| s.owner.is_some()));
     check_lowering(&p);
 }
+
+#[test]
+fn opening_a_closed_arm_keeps_its_plan_paged() {
+    let mut flat = compile(&source(8, false));
+    flat.code.to_mut().resize(64 * 1024, Opcode::Return as u8);
+    let p = Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&flat.encode()).unwrap();
+    assert!(p.is_code_paged());
+    let mut s = start(&p).unwrap();
+    assert_eq!(visible(&s), ["a", "b", "c", "hidden"]);
+    s.action(ActionsId(0), &[]).unwrap();
+    assert_eq!(
+        visible(&s),
+        ["c", "a", "0", "1", "2", "3", "0", "1", "2", "3"]
+    );
+    assert!(!p.is_code_materialized());
+}

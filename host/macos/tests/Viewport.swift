@@ -10,6 +10,9 @@ MainActor.assumeIsolated {
   workerView.needsLayout = true
   workerView.verify(1)
   precondition(workerView.openings == 1)
+  let point = workerView.convert(NSPoint(x: 150, y: workerView.safeAreaInsets.top / 2), to: nil)
+  precondition(point.y > window.contentLayoutRect.maxY)
+  precondition(workerView.superview?.hitTest(point) === workerView, "title bar blocked the page")
   window.contentView = nil
   window.styleMask.remove(.fullSizeContentView)
   let firstView = SessionView(frame: frame)
@@ -59,6 +62,7 @@ MainActor.assumeIsolated {
   view.viewport.applied(view, view.raw, Revision(viewports: [1]))
   precondition(view.fitChanges == 2)
   view.verify(5)
+  precondition(!window.titlebarAppearsTransparent)
   precondition(view.safeAreaInsets.top == 3)
   view.refused = true
   view.additionalSafeAreaInsets = NSEdgeInsets()

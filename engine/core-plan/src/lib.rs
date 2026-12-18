@@ -86,7 +86,7 @@ mod queries;
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
     haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    root_font_command_required, surface_resource_reads, wakelock_required,
+    root_font_command_required, surface_resource_reads,
 };
 mod regions;
 mod sites;
@@ -95,7 +95,7 @@ pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, needs_date_picker, Site,
+    needs_clips, needs_date_picker, needs_switch, Site,
 };
 pub use sites::{
     button_size, button_size_binding, button_sizes, implicit_control_size, measured_button_style,
@@ -182,10 +182,10 @@ pub use links::{
     BORDERS, BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS,
     COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT,
     HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED, LISTS,
-    LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER,
-    PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS,
-    SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS,
-    VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, ORIENTATIONLOCK, PAGINATED,
+    PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
+    SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME,
+    TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
@@ -204,8 +204,59 @@ pub struct Bodies {
     pub lower: BodyLink,
 }
 
+/// The immutable plan's decoder and its matching admission check. Keep the
+/// validation entry private so only a PlanView can supply a validated plan.
+#[derive(Clone, Copy)]
+pub struct Decoder {
+    validate: for<'a> fn(
+        exact_plan::input::PlanView<'a>,
+        bool,
+    ) -> Result<&'a Plan, exact_plan::PlanError>,
+    paged: bool,
+}
+
+impl Decoder {
+    const fn tables(properties: u32) -> u128 {
+        let mut mask = exact_plan::table_id::BASE_MASK;
+        if properties & DECODE_COMPONENTS != 0 {
+            mask |= exact_plan::table_id::COMPONENT_MASK | exact_plan::table_id::FRAMES_MASK;
+        }
+        if properties & PAGINATED != 0 {
+            mask |= exact_plan::table_id::PAGINATED_MASK;
+        }
+        mask
+    }
+
+    pub const fn new(properties: u32, paged: bool) -> Self {
+        const BASE: u128 = Decoder::tables(0);
+        const COMPONENT: u128 = Decoder::tables(DECODE_COMPONENTS);
+        const RESOURCES: u128 = Decoder::tables(PAGINATED);
+        const ALL: u128 = Decoder::tables(DECODE_COMPONENTS | PAGINATED);
+        let validate = match Self::tables(properties) {
+            BASE => Self::check::<BASE, BASE>,
+            COMPONENT => Self::check::<COMPONENT, COMPONENT>,
+            RESOURCES => Self::check::<BASE, RESOURCES>,
+            ALL => Self::check::<COMPONENT, ALL>,
+            _ => unreachable!(),
+        };
+        Self { validate, paged }
+    }
+
+    fn check<const ORDINARY: u128, const RESOURCES: u128>(
+        input: exact_plan::input::PlanView<'_>,
+        pages: bool,
+    ) -> Result<&Plan, exact_plan::PlanError> {
+        if pages {
+            input.validated::<RESOURCES>()
+        } else {
+            input.validated::<ORDINARY>()
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Links {
+    pub decoder: Decoder,
     pub product: Option<&'static Product>,
     /// Present when the plan declares a native clipboard operation, including an unused action.
     pub clipboard: Option<fn(&Plan, ClipboardSite<'_>, bool, &mut Option<bool>) -> bool>,
@@ -257,28 +308,54 @@ pub fn needs_property_words(p: &Plan) -> bool {
     p.bindings.iter().any(|b| word_property(&b))
 }
 
+fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+}
+
+/// Screen requests select independent reducers and host readers (LLP 1172.008.001).
+pub fn wakelock_required(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::Wakelock)
+}
+
+pub fn orientationlock_required(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::Orientationlock)
+}
+
 pub fn sets_root_font(used: &Counts) -> bool {
     used.contains_key(support::ROOT_FONT_KEY)
 }
 
 impl Links {
-    pub const fn with_clipboard_writer(mut self, linked: bool) -> Self {
+    /// Dynamic hosts and products accepting replacement plans can receive larger pools.
+    pub const fn paged_code(&self) -> bool {
+        assert!(
+            !self.decoder.paged || exact_plan::code_pool::PAGING_AVAILABLE,
+            "regenerate the product archive with its current links"
+        );
+        self.decoder.paged
+    }
+
+    const fn with_provider(mut self, bit: u32, linked: bool) -> Self {
         if linked {
-            self.property_mask |= CLIPBOARD_WRITER;
+            self.property_mask |= bit;
         } else {
-            self.property_mask &= !CLIPBOARD_WRITER;
+            self.property_mask &= !bit;
         }
         self
     }
 
-    /// Admit `wakelock` where a consumer of the wake result is linked (LLP 1172.008.001 D2).
-    pub const fn with_wakelock(mut self, linked: bool) -> Self {
-        if linked {
-            self.property_mask |= WAKELOCK;
-        } else {
-            self.property_mask &= !WAKELOCK;
-        }
-        self
+    pub const fn with_clipboard_writer(self, linked: bool) -> Self {
+        self.with_provider(CLIPBOARD_WRITER, linked)
+    }
+
+    pub const fn with_orientationlock(self, linked: bool) -> Self {
+        self.with_provider(ORIENTATIONLOCK, linked)
+    }
+
+    pub const fn with_wakelock(self, linked: bool) -> Self {
+        self.with_provider(WAKELOCK, linked)
     }
 
     /// The Format-7 admitted-table mask for this product (`LLP 1248` D4).
@@ -286,14 +363,7 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        let mut mask = exact_plan::table_id::BASE_MASK;
-        if self.property_mask & DECODE_COMPONENTS != 0 {
-            mask |= exact_plan::table_id::COMPONENT_MASK | exact_plan::table_id::FRAMES_MASK;
-        }
-        if self.property_mask & PAGINATED != 0 {
-            mask |= exact_plan::table_id::PAGINATED_MASK;
-        }
-        mask
+        Decoder::tables(self.property_mask)
     }
 
     pub const fn selection(&self) -> u32 {
@@ -339,10 +409,15 @@ impl Links {
     }
 
     pub const fn inspection_tables<const SELECT: u32>(&self) -> u128 {
-        if self.admits_pages::<SELECT>() {
-            exact_plan::table_id::ALL_MASK
+        let tables = if self.product.is_some() {
+            self.admitted_tables_mask()
         } else {
-            exact_plan::table_id::ALL_MASK & !exact_plan::table_id::PAGINATED_MASK
+            exact_plan::table_id::ALL_MASK
+        };
+        if self.admits_pages::<SELECT>() {
+            tables
+        } else {
+            tables & !exact_plan::table_id::PAGINATED_MASK
         }
     }
 
@@ -414,7 +489,7 @@ impl Links {
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
-                .or_else(|| self.wake_lookup(host, key))
+                .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
@@ -439,16 +514,6 @@ impl Links {
                 // A row with no unit is in the table of the links that select it.
                 .or_else(|| metadata(support::unread_key::<SELECT>(self.property_mask, key)))
         }
-    }
-
-    /// A target admits a wake holder only alongside its selected consumer (LLP 1172.008.001).
-    fn wake_lookup(self, host: AdmissionHost, key: &str) -> Option<Lower> {
-        use AdmissionHost as H;
-        (support::WAKE_ROWS
-            && matches!(host, H::UIKit | H::AppKit | H::AndroidCanvas | H::Portable)
-            && self.property_mask & WAKELOCK != 0
-            && key == support::WAKELOCK_KEY)
-            .then_some(support::WAKELOCK_COLUMN)
     }
 
     pub fn admit(self, p: &Plan) -> Result<Admission, String> {
@@ -531,7 +596,7 @@ impl Links {
     pub fn check_code(self, p: &Plan, code: exact_plan::Code) -> Result<(), String> {
         let mut admission = Admission::default();
         let lookup = self.lookup::<{ u32::MAX }>();
-        code::Scan::default().walk(p.code(code), |i| {
+        code::Scan::default().walk(&p.code_at(code), |i| {
             let name = alloc::format!("{:?}", i.op);
             if !(self.opcodes)(&name) {
                 *admission
@@ -569,8 +634,8 @@ pub use style_selection::{
     grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
     measures_typography, needs_offset_bases, needs_paint_order, plain_text_style, selectable_group,
     selectable_text, selection_binding, style_operand, suppress_focus_ring, uikit_inert,
-    unread_rows, unread_style, unsupported_blocks, uses_selection_group, uses_text_selection,
-    OffsetLink, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    unread_rows, unread_style, unsupported_blocks, uses_selectable_paragraph, uses_selection_group,
+    uses_text_selection, OffsetLink, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{linked_declaration, linked_literal, names_text_style};
 mod style_selection;

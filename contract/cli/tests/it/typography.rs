@@ -3,8 +3,8 @@
 //! exact3 leaves out of fragmentation (the spanning element, pages, regions) is refused by
 //! what it would need.
 
-use crate::exact_runner::{DataError, DataSource, Runner};
 use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Runner};
 use exact_kernel_style::{Hyphens, StyleMask};
 use exact_plan::Value;
 
@@ -267,16 +267,16 @@ fn text_box_trims_a_paragraph_to_its_edges() {
     );
     // 10 pt on a 12 pt line, baseline at 9.6: trimmed to cap and baseline, 7.
     assert_eq!(node("plain").frame.height, 12.0);
-    assert!(
-        (node("both").frame.height - 7.0).abs() < 1e-3,
-        "{:?}",
-        node("both").frame
-    );
-    assert!(
-        (node("start").frame.height - 9.4).abs() < 1e-3,
-        "{:?}",
-        node("start").frame
-    );
+    assert_eq!(node("both").frame.height, 7.0);
+    // The host measures 9.4 pt before placement on the 1/64 px grid (LLP 1190 C4).
+    use exact_kernel_style::mono_text::{
+        AxisOffer, FromStyleRows as _, Monospace, Paragraph, TextRun,
+    };
+    let p = Paragraph::from_style(&style("start"));
+    let lines =
+        Monospace::default().measure(&[TextRun::new("TTI", p.strut)], &p, AxisOffer::MaxContent);
+    assert!((lines.height - 9.4).abs() < 1e-3);
+    assert_eq!(node("start").frame.height, 602.0 / 64.0);
     for (value, says) in [
         ("\"trim-both ideographic\"", "not implemented"),
         ("\"cap cap\"", "not a text-box value"),

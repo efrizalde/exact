@@ -1,6 +1,6 @@
 pub use crate::model_names::display_name;
 use crate::{
-    ahem::{Ahem, Font, GlyphMetric},
+    ahem::{Ahem, Font, GlyphMetric, DEFAULT_SERIF},
     document::{default_display, metadata, Child, Document},
     input::Files,
     model_names::{
@@ -14,10 +14,14 @@ use crate::{
     VIEWPORT,
 };
 use exact_layout::*;
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 mod baseline;
 mod controls;
+mod fieldset;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
@@ -69,6 +73,7 @@ struct Resolved {
     reading: String,
     unstyled: bool,
     only_margins: bool,
+    only_width_and_margins: bool,
     font: FontStyle,
     display: Display,
     border_spacing: [f32; 2],
@@ -101,6 +106,7 @@ mod trim;
 
 pub struct Case {
     tree: SimpleTree,
+    pub unverified_rows: Vec<usize>,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
     pub verified_font: Vec<bool>,
@@ -132,6 +138,7 @@ fn compute(
                 reading: String::new(),
                 unstyled: false,
                 only_margins: false,
+                only_width_and_margins: false,
                 font: parent.map_or(FontStyle::default(), |p| p.font),
                 display: Display::None,
                 border_spacing: [0.; 2],
@@ -183,7 +190,8 @@ fn compute(
                 parent.map_or(WritingMode::HorizontalTb, |style| style.writing.mode)
             });
         let writing = Writing { mode, direction };
-        let rules = cascade.physical(writing);
+        let mut rules = cascade.physical(writing);
+        fieldset::defaults(name, writing, &mut rules)?;
         let control = crate::document::form_control(name);
         if control {
             controls::declarations(&rules)?;
@@ -787,11 +795,18 @@ fn compute(
                 bidi_name(bidi),
             ));
         }
+        let only_width_and_margins = rules.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "width" | "margin-left" | "margin-right" | "margin-top" | "margin-bottom"
+            )
+        });
         styles.push(Resolved {
             css,
             reading,
             unstyled: rules.is_empty(),
-            only_margins: rules.keys().all(|key| key.starts_with("margin-")),
+            only_margins: only_width_and_margins && !rules.contains_key("width"),
+            only_width_and_margins,
             font,
             display,
             border_spacing,
@@ -905,8 +920,12 @@ pub fn convert_with_overrides(
             let align = values::parse_grid_alignment(raw)?;
             style.style.grid_item.justify_self = align;
         }
-        style.text.font.weight = styles[index].font.weight;
-        style.text.font.font = FontId(index.try_into().unwrap());
+        let font = styles[index].font;
+        style.text.font.weight = font.weight;
+        style.text.font.font = match (font.family, font.weight, styles[index].writing.mode) {
+            (Family::Serif, 400, WritingMode::HorizontalTb) => DEFAULT_SERIF,
+            _ => FontId(index.try_into().unwrap()),
+        };
         style.text.text_align = styles[index].text_align;
         style.text.vertical_align = styles[index].vertical_align;
         style.text.unicode_bidi = styles[index].bidi;
@@ -968,6 +987,7 @@ pub fn convert_with_overrides(
             &mut tree.calc,
         )?;
     }
+    fieldset::prepare(doc, &styles, &mut computed)?;
     controls::validate(
         doc,
         &styles,
@@ -984,12 +1004,14 @@ pub fn convert_with_overrides(
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
-        independent_text: flow::independent_leading_text(
+        independent_text: flow::independent_text(
             doc,
             &styles,
             &computed,
             before_boxes.iter().any(Option::is_some),
-        ),
+        )
+        .unwrap_or_default(),
+        unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,
         before_boxes: &before_boxes,
@@ -1007,6 +1029,7 @@ pub fn convert_with_overrides(
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
     add.node(0, None, false)?;
+    let unverified_rows = add.unverified_rows;
     // The harness appends an in-flow log during the first check. It can
     // grow the body and any box that uses the body as its containing block.
     if doc.actions.iter().any(|action| {
@@ -1019,7 +1042,7 @@ pub fn convert_with_overrides(
             .ok_or("script")?;
         if !styles[0].unstyled
             || !styles[body].unstyled
-            || !crate::compare::only_later_sizes(doc, body)
+            || !crate::compare::only_subtree_geometry(doc, |i, _| i > body, |_| false)
         {
             return Err("script".into());
         }
@@ -1050,6 +1073,7 @@ pub fn convert_with_overrides(
     });
     Ok(Case {
         tree,
+        unverified_rows,
         nodes,
         hidden,
         verified_font,
@@ -1067,7 +1091,8 @@ struct Build<'a, 'doc, 'font> {
     doc: &'a Document<'doc>,
     first_float: Option<usize>,
     checks_sticky_offset: bool,
-    independent_text: Option<usize>,
+    independent_text: BTreeSet<usize>,
+    unverified_rows: Vec<usize>,
     styles: &'a [Resolved],
     computed: &'a [parity::Computed],
     before_boxes: &'a [Option<(parity::Computed, String)>],
@@ -1113,35 +1138,6 @@ impl Build<'_, '_, '_> {
         }
     }
 
-    fn subtree_has_text(&self, index: usize) -> bool {
-        if self.styles[index].hidden {
-            return false;
-        }
-        self.doc.elements[index]
-            .children
-            .iter()
-            .any(|child| match child {
-                Child::Text(t) => !css_whitespace(t),
-                Child::Element(id) => self.subtree_has_text(*id),
-            })
-    }
-
-    fn inline_neighbor<'a>(&self, children: impl Iterator<Item = &'a Child>) -> bool {
-        children
-            .filter_map(|child| match child {
-                Child::Text(text) => (!css_whitespace(text)).then_some(true),
-                Child::Element(id) => {
-                    let style = &self.styles[*id];
-                    let is_clear_br =
-                        self.doc.elements[*id].name == "br" && style.clear != ClearSide::None;
-                    (!style.hidden && !style.positioned && style.float == FloatSide::None)
-                        .then_some(inline(style.display) && !is_clear_br)
-                }
-            })
-            .next()
-            .unwrap_or(false)
-    }
-
     fn node(
         &mut self,
         index: usize,
@@ -1154,7 +1150,7 @@ impl Build<'_, '_, '_> {
         let key = self.tree.insert(parent, computed.style.clone());
         self.nodes[index] = key;
         self.tree.set_text_style(key, computed.text.clone());
-        if self.independent_text == Some(index) {
+        if self.independent_text.contains(&index) {
             return Ok(());
         }
         if !style.hidden && style.display == Display::Table {
@@ -1228,6 +1224,9 @@ impl Build<'_, '_, '_> {
             if has_inline_box || (has_inline_atom && self.checks_sticky_offset) {
                 return Err("font".into());
             }
+            if has_inline_atom && !self.independent_text.is_empty() {
+                self.check_unverified_row(index)?;
+            }
             if has_inline_atom && !line_height_zero && !local_scroll {
                 let has_visible_text = node.children.iter().any(|child| {
                     matches!(child, Child::Text(t) if !css_whitespace(t) || maintained_space)
@@ -1243,16 +1242,13 @@ impl Build<'_, '_, '_> {
                     if style.display == Display::TableCell && !self.table_widths_only {
                         return Err("font".into());
                     }
-                    // Atomic-inline boxes with no sibling text still get a line strut
-                    // from their parent. Allow when all inline atoms are self-contained
-                    // (`inline-grid`/`inline-flex`/`inline-block`) whose own subtrees
-                    // contain either no text OR only verified Ahem text (and thus whose
-                    // checked geometry does not depend on proportional fallback metrics;
-                    // browser reading replay verifies every checked box identically!).
+                    // A sibling block has its own lines. The strut supplies
+                    // no glyph advances for text inside an atomic container.
                     let all_atoms_safe = node.children.iter().all(|child| match child {
                         Child::Text(t) => css_whitespace(t) && !maintained_space,
                         Child::Element(id) => {
-                            !self.subtree_has_text(*id)
+                            self.independent_text.contains(id)
+                                || !self.subtree_has_text(*id)
                                 || (self.styles[*id].font.ready(self.doc)
                                     && atomic(self.styles[*id].display))
                         }
@@ -1277,6 +1273,9 @@ impl Build<'_, '_, '_> {
                 }
                 Child::Text(_) => (),
             }
+        }
+        if node.name == "fieldset" {
+            self.fieldset(index, &mut children, key)?;
         }
         if let Some(text) = self.break_text(index, &mut children, key)? {
             children = vec![Child::Text(text)];
@@ -1417,6 +1416,7 @@ impl Build<'_, '_, '_> {
 pub struct LaidOut {
     pub job: LayoutSession,
     pub root: FragmentId,
+    pub unverified_rows: Vec<usize>,
 }
 
 impl Case {
@@ -1448,6 +1448,7 @@ impl Case {
         Ok(LaidOut {
             job,
             root: root_frag,
+            unverified_rows: self.unverified_rows,
         })
     }
 }

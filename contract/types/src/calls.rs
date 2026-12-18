@@ -155,7 +155,8 @@ pub(super) fn infer_call(
                 } else {
                     ""
                 };
-                return err(
+                return crate::err_for_type(
+                    &t,
                     "type-argument",
                     format!(
                         "{} expects `{}`, given `{t}`{text}",

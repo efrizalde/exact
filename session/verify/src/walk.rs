@@ -615,7 +615,7 @@ where
             pairs.push((w.slot, w.value));
         }
     }
-    let observed = key::observe_with_provider(
+    let observed = key::observe(
         engine.url(),
         shown,
         pairs.into_iter(),

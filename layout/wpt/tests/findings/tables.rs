@@ -315,17 +315,34 @@ fn an_empty_block_before_the_label_preserves_later_table_sizes() {
             </div>
         </div>"#;
     admit(page, CHECK);
+    for before in [
+        r#"<div data-expected-height="0"></div>"#,
+        r#"<div style="height:10px" data-expected-height="10"></div>"#,
+    ] {
+        admit(
+            &page.replace("<div></div>", before),
+            "<script>checkLayout('body > div')</script>",
+        );
+    }
+    admit(&page.replace("width:96px", "width:fit-content"), CHECK);
+    admit(
+        page,
+        "<script>t.style.width='80px'; checkLayout('#t')</script>",
+    );
     for dependent in [
-        page.replace("<div></div>", r#"<div style="height:10px"></div>"#),
-        page.replace("<div></div>", r#"<div data-expected-height="0"></div>"#),
+        page.replace(
+            "<div></div>",
+            r#"<div style="float:left;width:20px;height:80px"></div>"#,
+        ),
+        page.replace("<p>", r#"<p data-expected-height="18">"#),
         page.replace("data-expected-height", "data-offset-y"),
-        page.replace("width:96px", "width:fit-content"),
+        format!(r#"<body style="width:fit-content">{page}"#),
     ] {
         refuse(&dependent, CHECK, "font");
     }
     refuse(
         page,
-        "<script>t.style.width='80px'; checkLayout('#t')</script>",
+        "<script>document.body.style.width='fit-content'; checkLayout('#t')</script>",
         "font",
     );
 }

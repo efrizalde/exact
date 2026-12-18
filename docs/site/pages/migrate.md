@@ -36,6 +36,23 @@ app.contract: ready for `contract migrate`.
 - **`app.json`.** Each line names a field by its JSON pointer and says what Exact 3 expects there.
 - **Contract files.** A file marked `ready for contract migrate` uses spellings that Exact 3 retired. A line that gives a line and column needs a manual edit.
 
+## Check Siri and Shortcuts metadata on iOS
+
+Exact 3 has no manifest equivalent for a custom Siri question when a value is missing or an offer to open the app on failure. For a tool named `addItem`, the migration checklist identifies both fields.
+
+```text
+app.json#/intents/tools/addItem/apple/openOnFailure: Remove unknown key `openOnFailure`.
+app.json#/intents/tools/addItem/parameters/name/prompt: Remove unknown key `prompt`.
+```
+
+Remove the parameter's `prompt` and the tool's `apple.openOnFailure`, along with `apple.systemImage` and `apple.tool` if present. For these keys, `exact check` reports `[app-manifest]` and `exact build ios --plan` stops with `build.stamp-refused`.
+
+If you keep a [tool descriptor](../../@main/contract/reference/APP-JSON.md#system-integration), each entry in `intents.tools` needs a `title`. Explain inputs with parameter `title` and `description`. String parameters can name an `entity` and numbers can specify `"type": "integer"`. The only Apple settings are `apple.phrases` (each phrase includes `${applicationName}`) and `apple.authentication` (`required`, `local` or `always`).
+
+The prebuilt iOS host cannot run these tools through Siri or Shortcuts. Run `exact build ios --plan --json` in the app directory. Even with a valid descriptor, the plan reports `stampable: false` with `/intents` and `table.tools` in `native_reasons`. Removing `intents` alone leaves `table.tools`.
+
+To use that host, remove both `intents` and the Contract `tool` declarations. Keep the actions and call them from the app's controls. Ask for missing values and let the user correct an error and retry in the app.
+
 ## Update Contract files
 
 `contract migrate` rewrites one file in place, so run it on a copy or a committed file for each `.contract` file the checklist marks ready. From `exact3`, run the following command.

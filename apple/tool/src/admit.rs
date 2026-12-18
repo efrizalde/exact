@@ -1,5 +1,6 @@
 //! Pure iOS target admission check shared with `exact check ios` (`LLP 1258.003` D4.2/D4.3).
 
+use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
 use exact_plan::{BindingKind, NodesId, NodesRow, Plan};
@@ -34,6 +35,8 @@ impl IosAdmissionRefusal {
 
 const ROTATION_HINT: &str = "On macOS, use a literal rotation around z. On iOS, use one rotate declaration with a literal angle or a Boolean choice between literal angles. If the guard reads a component prop, rotate a wrapper in the caller. Give the dataset literal keys and vary only their values. On a gesture node, rotate around the z axis. Move nonzero rotations off the transformDragFor handle and its ancestors.";
 
+const TRANSITION_HINT: &str = "Use a literal transition list or `none`. On iOS, you can choose among literal lists with the same properties and delay per property. Vary only duration and supported easing, such as `linear` or `ease-out`.";
+
 const SCALE_ORIGIN_HINT: &str = "Remove `transform-origin` from this node. For a scale pivot on iOS or macOS, put `scale` and a literal `transform-origin` on a wrapper. Keep rotation, translation, gestures and layout transitions on the child.";
 
 pub const CONTROL_SIZE_HINT: &str = "Choose small, regular or large for a plain, bordered or bordered-prominent button. With host.ios.minimumOS of 26.0 or later, you can also use glass, prominent-glass, clear-glass or prominent-clear-glass.";
@@ -41,6 +44,7 @@ pub const CONTROL_SIZE_HINT: &str = "Choose small, regular or large for a plain,
 /// Maps well-known refused admission keys to concrete author guidance (`LLP 1258.003` D4.3).
 pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
     for (key, hint) in [
+        ("value.style.transition", TRANSITION_HINT),
         ("value.style.rotate_axis", ROTATION_HINT),
         ("value.style.rotate", ROTATION_HINT),
         ("value.style.transform_origin", SCALE_ORIGIN_HINT),
@@ -208,33 +212,34 @@ pub fn check_ios_plan(
     is_origin: bool,
     check_links: bool,
 ) -> Result<(), Vec<IosAdmissionRefusal>> {
+    let app_error = |key, message, guidance| IosAdmissionRefusal {
+        nodes: Vec::new(),
+        binding: None,
+        key,
+        message,
+        guidance,
+    };
     let manifest = contract::Manifest::read(app_dir).map_err(|message| {
-        vec![IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
-            key: None,
+        vec![app_error(
+            None,
             message,
-            guidance: Some("repair app.json before checking iOS".into()),
-        }]
+            Some("repair app.json before checking iOS".into()),
+        )]
     })?;
     let mut refusals = Vec::new();
     if let Err(message) = fresh_entry(plan, &manifest.json) {
-        refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
-            key: Some("start_url".into()),
+        refusals.push(app_error(
+            Some("start_url".into()),
             message,
-            guidance: Some("use a path declared in the app's routes".into()),
-        });
+            Some("use a path declared in the app's routes".into()),
+        ));
     }
     if let Err(message) = crate::build::haptics::Patterns::for_plan(app_dir, &manifest.json, plan) {
-        refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
-            key: Some("apple.haptics".into()),
+        refusals.push(app_error(
+            Some("apple.haptics".into()),
             message,
-            guidance: Some("check the cue and bundle-relative resource paths in app.json".into()),
-        });
+            Some("check the cue and bundle-relative resource paths in app.json".into()),
+        ));
     }
     let tier2 = !is_origin && crate::selection::needs_tier2_text(plan);
     let has_world = manifest
@@ -243,53 +248,24 @@ pub fn check_ios_plan(
         .and_then(|v| v.as_object())
         .is_some_and(|worlds| !worlds.is_empty());
     let canvas = !has_world && crate::selection::app_drawers_requested(plan, app_dir, false);
-    if let Err(message) =
-        crate::build::clipboard::select(plan, &manifest.json, !is_origin && !canvas && !has_world)
-    {
-        refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
-            key: Some("command.copyText".into()),
-            message,
-            guidance: None,
-        });
+    let standalone = !is_origin && !canvas && !has_world;
+    if let Err(message) = crate::build::clipboard::select(plan, &manifest.json, standalone) {
+        refusals.push(app_error(Some("command.copyText".into()), message, None));
     }
-    // An account-origin product skips the core admission that refuses `orientationlock`
-    // everywhere until a target has a consumer (LLP 1172.008.001 D3).
-    let orientation = exact_schema::PropId::Orientationlock as u16;
-    if is_origin
-        && plan
-            .bindings
-            .iter()
-            .any(|b| b.kind == exact_plan::BindingKind::Prop && b.id == orientation)
-    {
-        refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
-            key: Some("prop.orientationlock".into()),
-            message: "Omit `orientationlock`. This target cannot change the orientation policy for a mounted view.".into(),
-            guidance: None,
-        });
+    let mut check = |refusal: Option<(&str, &str)>| {
+        if let Some((key, message)) = refusal {
+            refusals.push(app_error(Some(key.into()), message.into(), None));
+        }
+    };
+    check(crate::build::sharing::command_refusal(
+        plan, canvas, is_origin,
+    ));
+    if canvas || is_origin {
+        check(exact_apple_stamp::classify::unlinked_list_placement(plan));
     }
-    let wake = if is_origin || canvas || has_world {
-        exact_apple_stamp::classify::unlinked_wakelock(plan)
-    } else {
-        None
-    };
-    let placement = if canvas || is_origin {
-        exact_apple_stamp::classify::unlinked_list_placement(plan)
-    } else {
-        None
-    };
-    let command = crate::build::sharing::command_refusal(plan, canvas, is_origin);
-    for (key, message) in [command, placement, wake].into_iter().flatten() {
-        refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
-            key: Some(key.into()),
-            message: message.into(),
-            guidance: None,
-        });
+    if !standalone {
+        check(exact_apple_stamp::classify::unlinked_wakelock(plan));
+        check(exact_apple_stamp::classify::unlinked_orientationlock(plan));
     }
     if let Some((node, message)) = crate::build::button_metrics::target_error(plan, &manifest) {
         let binding = plan
@@ -305,14 +281,12 @@ pub fn check_ios_plan(
             guidance: Some(message.into()),
         });
     }
-    if (canvas || has_world || is_origin) && crate::build::button_metrics::sized(plan) {
-        refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
-            key: Some("style.control_size".into()),
-            message: crate::build::button_metrics::UNSUPPORTED.into(),
-            guidance: Some("omit -exact-control-size or use a standalone UIKit product".into()),
-        });
+    if !standalone && crate::build::button_metrics::sized(plan) {
+        refusals.push(app_error(
+            Some("style.control_size".into()),
+            crate::build::button_metrics::UNSUPPORTED.into(),
+            Some("omit -exact-control-size or use a standalone UIKit product".into()),
+        ));
     }
     for r in crate::selection::kind_refusals(plan, canvas || has_world) {
         refusals.push(IosAdmissionRefusal {
@@ -342,18 +316,27 @@ pub fn check_ios_plan(
         );
     }
     for (site, name) in crate::selection::style_refusals_for_product(plan, tier2, canvas) {
+        let action = touch_action_refusal(plan, site, name);
+        let touch_binding = action.as_ref().map(|&(id, _)| id);
         refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
+            nodes: touch_binding.map(|_| NodesId(site)).into_iter().collect(),
+            binding: touch_binding,
             key: Some(format!("host.ios.node.{site}.style.{name}")),
-            message: format!("UIKit cannot present {name} on plan node {site}"),
-            guidance: Some(if name.ends_with("DragFor") {
+            message: match action {
+                Some((_, message)) => message,
+                None => format!("UIKit cannot present {name} on plan node {site}"),
+            },
+            guidance: Some(if touch_binding.is_some() {
+                TOUCH_ACTION_HINT.into()
+            } else if name.ends_with("DragFor") {
                 format!("Give {name} one literal ancestor id and bind its release action on the handle. A photo also needs transformgeometry and a clipping parent.")
             } else if canvas && matches!(name, "rotate" | "rotate_axis" | "layout_transition") {
                 let attr = if name == "layout_transition" { "-exact-layout-transition" } else { "rotate" };
                 format!("Remove {attr} from this node or use a product without a Canvas drawer.")
             } else if matches!(name, "rotate" | "rotate_axis") {
                 ROTATION_HINT.into()
+            } else if name == "transition" {
+                TRANSITION_HINT.into()
             } else if name == "transform_origin" {
                 SCALE_ORIGIN_HINT.into()
             } else {
@@ -465,13 +448,7 @@ pub fn check_ios_plan(
             Some(hint) => format!("exact-core-link did not admit plan whole: {raw}; fix: {hint}"),
             None => format!("exact-core-link did not admit plan whole: {raw}"),
         };
-        refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
-            key,
-            message,
-            guidance,
-        });
+        refusals.push(app_error(key, message, guidance));
     }
 
     refusals.is_empty().then_some(()).ok_or(refusals)
@@ -503,6 +480,7 @@ fn check_uikit_nodes(
     // A control already identified by the scene catalogue has more specific guidance.
     let catalogued: BTreeSet<_> = refusals
         .iter()
+        .filter(|r| r.binding.is_none())
         .flat_map(|r| r.nodes.iter().copied())
         .collect();
     let menu_nodes = check_popovers(plan, refusals);

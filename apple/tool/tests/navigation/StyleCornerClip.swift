@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+typealias SceneControlBase = UIControl
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
@@ -266,7 +267,8 @@ extension UIViewController {
 
 final class SceneContent: UIView {
   var top: CGFloat = 153
-  override var safeAreaInsets: UIEdgeInsets { .init(top: top, left: 0, bottom: 34, right: 0) }
+  var bottom: CGFloat = 34
+  override var safeAreaInsets: UIEdgeInsets { .init(top: top, left: 0, bottom: bottom, right: 0) }
 }
 
 struct ExactSceneChrome {
@@ -338,6 +340,22 @@ extension StyleCornerClipMain {
     check(moving == full, "pixel rounding interrupted the title transition")
     if moving != scroll.frame { scroll.frame = moving }
     check(scroll.layer.mask == nil && !scroll.hasClipMask, "retained bounds kept a short mask")
+    // At 3x the origin and height arrive as separate pixel counts.
+    parent.top = 460.0 / 3
+    parent.bottom = 103.0 / 3
+    let fractional = CGRect(x: 0, y: parent.top, width: 390, height: 1969.0 / 3)
+    snapshot.nodes[11]?.frame.size.height = 656.328125
+    snapshot.clips[11]?.height = 656.328125
+    check(
+      host.titleBacking(11, parent, fractional) == full,
+      "fractional safe bottom interrupted the title transition")
+    let gap = CGRect(x: 0, y: parent.top, width: 390, height: 656)
+    snapshot.nodes[11]?.frame.size.height = 656
+    snapshot.clips[11]?.height = 656
+    check(
+      host.titleBacking(11, parent, gap).maxY == gap.maxY,
+      "authored bottom gap was removed")
+    parent.bottom = 34
     parent.top = 101
     snapshot.nodes[11]?.frame.size.height = 709
     snapshot.clips[11]?.height = 709

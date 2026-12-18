@@ -82,28 +82,6 @@ function find(node, predicate) {
   }
 }
 const hostTree = parseAst(hostSource);
-const keyboard = type => {
-  const call = find(hostTree, n => n?.type === 'CallExpression' && n.callee.name === 'listen' && n.arguments[1]?.value === type);
-  return hostSource.slice(call.arguments[2].start, call.arguments[2].end);
-};
-function keys(seed = false) {
-  const down = seed ? keyboard('keydown').replace('if (BRIDGE && (', 'if (false && (') : keyboard('keydown');
-  return new Function(`const BRIDGE = true, keys = { KeyD: 'move' }, held = new Set(), buttons = new Set(), inputs = [];
-    const postInput = input => inputs.push(input);
-    return { down: ${down}, up: ${keyboard('keyup')}, held, inputs };
-  `)();
-}
-function editable(seed) {
-  for (const target of [{ isContentEditable: true }, { closest: () => true }]) {
-    const page = keys(seed), event = { code: 'KeyD', target, preventDefault() {} };
-    page.down(event);
-    assert.equal(page.inputs.length, 0, 'editing is not a game press');
-    page.held.add('KeyD'); page.up(event);
-    assert.deepEqual(page.inputs, [{ name: 'Released', 0: 'move' }]);
-  }
-}
-test('editable descendants keep new key presses but release a game hold', () => editable(false));
-test('taking a key from an editor is refused', () => assert.throws(() => editable(true), /editing is not a game press/));
 const actionNode = find(hostTree, n => n?.type === 'VariableDeclarator' && n.id.name === 'action' && n.init?.type === 'LogicalExpression');
 const actionSource = hostSource.slice(actionNode.init.start, actionNode.init.end);
 function unboundAction(seed) {

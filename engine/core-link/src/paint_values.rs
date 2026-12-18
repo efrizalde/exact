@@ -78,7 +78,7 @@ pub fn plan_uses_foreground_blur(plan: &Plan) -> bool {
 }
 
 pub(crate) fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
-    p.code(b.expr) == [Opcode::None as u8, Opcode::Return as u8]
+    p.code_at(b.expr) == [Opcode::None as u8, Opcode::Return as u8]
 }
 
 pub(crate) fn active_text(text: &str) -> bool {

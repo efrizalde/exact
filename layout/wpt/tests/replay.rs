@@ -252,6 +252,11 @@ mod seeds {
             },
             same("one-call", page("", "", pair, "checkLayout('.t')"), "pass"),
             same(
+                "inline-image-baselines",
+                page("", AHEM, crate::findings::INLINE_IMAGES, READY),
+                "pass",
+            ),
+            same(
                 "vertical-scrollport",
                 simple("", crate::findings::VERTICAL_SCROLLPORT),
                 "pass",
@@ -301,6 +306,19 @@ mod seeds {
             Seed {
                 edit: Some(("display:inline;", "display:block;")),
                 ..same("static-position", static_position, "reading-differs")
+            },
+            Seed {
+                edit: Some(("Paragraph above the grid", "")),
+                ..same(
+                    "missing-paragraph",
+                    simple(
+                        "",
+                        r#"<p>Paragraph above the grid</p>
+                        <div id="t" style="position:absolute;display:grid;grid-template-columns:40px"
+                            data-expected-width="40"></div>"#,
+                    ),
+                    "reading-differs",
+                )
             },
             same(
                 "float-below-viewport",

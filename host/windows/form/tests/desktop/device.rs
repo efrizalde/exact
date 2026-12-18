@@ -9,6 +9,9 @@ use exact_windows_editor::{
 
 #[path = "../../../tests/field/window.rs"]
 mod desktop;
+#[cfg(feature = "markdown")]
+#[path = "../../../tests/field/layout.rs"]
+mod layout;
 #[path = "../../../tests/field/readback.rs"]
 mod readback;
 
@@ -173,13 +176,194 @@ fn seeded_long_markdown_keeps_fresh_pixels_across_a_fence() -> Result<()> {
         "東京の電車と駅 ".repeat(512),
         "春🌱夏🌞秋🍁冬❄️".repeat(96),
     ] {
-        check_fence(hwnd, &paragraph)?;
+        check_fence(hwnd, "", &paragraph)?;
+    }
+    check_fence(hwnd, "~~~rust\nraw\n", &"Latin עברית كتب ".repeat(384))
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_hidden_markdown_waits_only_when_exposed() -> Result<()> {
+    use exact_windows_editor::tsf::{Binding, Motion};
+    use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
+
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let create =
+        |text: &str| Store::multiline(hwnd, Document::new(field, 1, text).unwrap().with_markdown());
+    let paragraph = "Latin עברית كتب ".repeat(4096);
+    for (dpi, pitch) in [(96, 22), (120, 28), (144, 33), (192, 44)] {
+        let hidden = RECT {
+            bottom: AREA.top + pitch,
+            ..AREA
+        };
+        let edge = RECT {
+            bottom: hidden.bottom + 1,
+            ..AREA
+        };
+        let visible = RECT {
+            bottom: hidden.bottom + pitch,
+            ..AREA
+        };
+        // Resize the field itself, then keep it fixed and move the
+        // bottom of the page across the same row boundary.
+        for crop in [false, true] {
+            let field = |line: &Line, shown: RECT| {
+                if crop {
+                    let full = RECT {
+                        bottom: visible.bottom + pitch / 2,
+                        ..visible
+                    };
+                    line.set_vertical_clip(RECT { top: 0, ..full }, shown.bottom);
+                    full
+                } else {
+                    shown
+                }
+            };
+            let store = create(&format!("~~\r\n*Lake* {paragraph}"));
+            let _binding = Binding::focus(&store)?;
+            let line = Line::interactive(hwnd)?;
+            store.select_span(2..2)?;
+            line.paint_for_navigation(&store, field(&line, visible), dpi, Motion::Down)?;
+            let (_, _, before) = read_area(hwnd, &store, visible)?;
+            let compare = |area| -> Result<Vec<u32>> {
+                let (caret, bounds, ink) = read_area(hwnd, &store, area)?;
+                let value = store.value()?;
+                let fresh = create(&value);
+                fresh.select_span(store.selection())?;
+                let reference = Line::new()?;
+                reference.paint(&fresh, field(&reference, area), dpi)?;
+                let (cursor, expected, pixels) = read_area(hwnd, &fresh, area)?;
+                assert_eq!(caret, cursor);
+                assert_eq!(bounds, expected);
+                assert!(ink == pixels, "{dpi} DPI");
+                assert_eq!(store.visible_spans()?, fresh.visible_spans()?);
+                let at = 0..value.encode_utf16().count();
+                assert_eq!(store.span_rects(at.clone())?, fresh.span_rects(at)?);
+                Ok(ink)
+            };
+            // Editing the marker changes the next paragraph's style, but
+            // none of its letters. Only the marker is visible now.
+            store.insert("~")?;
+            let clipped = field(&line, hidden);
+            assert_eq!(line.draw(&store, clipped, dpi, 0)?, 1);
+            compare(hidden)?;
+            let one_more = field(&line, edge);
+            assert_eq!(
+                line.paint(&store, one_more, dpi).unwrap_err().code(),
+                TS_E_NOLAYOUT
+            );
+            assert!(store.owned_caret()?.is_none());
+            layout::finish(hwnd, &line, &store, one_more, dpi)?;
+            compare(edge)?;
+            assert_eq!(line.draw(&store, field(&line, visible), dpi, 0)?, 0);
+            let after = compare(visible)?;
+            let split = ((hidden.right - hidden.left) * pitch) as usize;
+            assert!(
+                before[split..] != after[split..],
+                "stale code ink at {dpi} DPI"
+            );
+            // The new info string keeps the paragraph in code. Preserve
+            // the matching layout across the next edit and reveal.
+            store.insert("rust")?;
+            let clipped = field(&line, hidden);
+            assert_eq!(line.draw(&store, clipped, dpi, 0)?, 1);
+            assert_eq!(line.draw(&store, field(&line, visible), dpi, 0)?, 0);
+            compare(visible)?;
+        }
     }
     Ok(())
 }
 
 #[cfg(feature = "markdown")]
-fn check_fence(hwnd: HWND, paragraph: &str) -> Result<()> {
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_page_clip_keeps_the_full_field_for_movement() -> Result<()> {
+    use exact_windows_editor::tsf::{Binding, Motion};
+    use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
+
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let text = format!("old\r\nabc\r\n{}", "i".repeat(4096));
+    let create = || {
+        let store = Store::multiline(hwnd, Document::new(field, 1, &text).unwrap());
+        // Even the long paragraph fits on one visual line at this width.
+        store.set_wrap_width(65536)?;
+        store.select_span(6..6)?;
+        store.reveal_span(6..6, true)?;
+        Ok::<_, windows::core::Error>(store)
+    };
+    for (dpi, pitch) in [(96, 22), (120, 28), (144, 33), (192, 44)] {
+        let shown = RECT {
+            bottom: AREA.top + pitch,
+            ..AREA
+        };
+        for extra in [pitch / 2, 0] {
+            let area = RECT {
+                bottom: shown.bottom + pitch + extra,
+                ..AREA
+            };
+            let store = create()?;
+            let _binding = Binding::focus(&store)?;
+            let line = Line::interactive(hwnd)?;
+            let reference = Line::new()?;
+            for l in [&line, &reference] {
+                l.set_vertical_clip(RECT { top: 0, ..area }, shown.bottom);
+            }
+            let drawn = line.draw(&store, area, dpi, 0);
+            if extra > 0 {
+                // The last row can leave a gap. Its height determines
+                // how much of the first row must return at the top.
+                assert_eq!(drawn.unwrap_err().code(), TS_E_NOLAYOUT);
+                layout::finish(hwnd, &line, &store, area, dpi)?;
+            } else {
+                assert_eq!(drawn?, 2);
+            }
+            let prior = store.span_rects(0..3)?;
+            assert_eq!(prior.is_empty(), extra == 0);
+            let (caret, _, pixels) = read_area(hwnd, &store, shown)?;
+            let fresh = create()?;
+            reference.paint(&fresh, area, dpi)?;
+            let (expected, _, ink) = read_area(hwnd, &fresh, shown)?;
+            assert!(pixels == ink);
+            assert_eq!(caret, expected);
+            assert_eq!(store.visible_spans()?, fresh.visible_spans()?);
+            assert_eq!(prior, fresh.span_rects(0..3)?);
+
+            if extra == 0 {
+                assert_eq!(
+                    store.navigate(Motion::Down, false).unwrap_err().code(),
+                    TS_E_NOLAYOUT
+                );
+                assert_eq!(store.selection(), 6..6);
+                line.paint_for_navigation(&store, area, dpi, Motion::Down)?;
+            }
+            store.navigate(Motion::Down, false)?;
+            fresh.navigate(Motion::Down, false)?;
+            assert_eq!(store.selection(), fresh.selection());
+            assert!(store.selection().start >= 10);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "markdown")]
+fn check_fence(hwnd: HWND, prefix: &str, paragraph: &str) -> Result<()> {
     use exact_windows_editor::tsf::Binding;
     use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
 
@@ -188,7 +372,8 @@ fn check_fence(hwnd: HWND, paragraph: &str) -> Result<()> {
         generation: 1,
         node: 2,
     };
-    let source = format!("~~\n\n{paragraph}**bold** *italic* ~~gone עברית~~ 🦊");
+    let marker = prefix.len() + 2;
+    let source = format!("{prefix}~~\n\n{paragraph}**bold** *italic* ~~gone עברית~~ 🦊");
     let end = source.encode_utf16().count();
     let create =
         |text: &str| Store::multiline(hwnd, Document::new(field, 1, text).unwrap().with_markdown());
@@ -200,32 +385,16 @@ fn check_fence(hwnd: HWND, paragraph: &str) -> Result<()> {
         store.invalidate_layout();
         store.select_span(end..end)?;
         let request = || line.paint(&store, AREA, dpi);
-        // Submit the emphasized line, then open a fence before accepting
-        // the answer. The paragraph text and wrap width do not change.
+        // Change an opening or closing fence with a layout in flight.
+        // The paragraph text and wrap width do not change.
         for _ in 0..2 {
             assert_eq!(request().unwrap_err().code(), TS_E_NOLAYOUT);
         }
-        store.select_span(2..2)?;
+        store.select_span(marker..marker)?;
         store.insert("~")?;
         let compare = |at: usize| -> Result<()> {
             store.select_span(at..at)?;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while let Err(e) = request() {
-                assert_eq!(e.code(), TS_E_NOLAYOUT);
-                unsafe {
-                    let left = || {
-                        deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_millis() as u32
-                    };
-                    assert!(left() > 0, "Markdown layout did not settle");
-                    while !GetUpdateRect(hwnd, None, false).as_bool() {
-                        assert!(left() > 0, "missing repaint");
-                        MsgWaitForMultipleObjectsEx(None, left(), QS_PAINT, MWMO_INPUTAVAILABLE);
-                    }
-                    ValidateRect(Some(hwnd), None).ok()?;
-                }
-            }
+            layout::draw_at(hwnd, &line, &store, AREA, dpi)?;
             let fresh = create(&store.value()?);
             let full = Line::new()?;
             // Read the first accepted paint before a second request
@@ -245,10 +414,10 @@ fn check_fence(hwnd: HWND, paragraph: &str) -> Result<()> {
             }
             Ok(())
         };
-        for fenced in [true, false, true] {
-            let at = end + usize::from(fenced);
+        for inserted in [true, false, true] {
+            let at = end + usize::from(inserted);
             compare(at)?;
-            if fenced {
+            if inserted {
                 assert!(store.undo()?);
             } else {
                 assert!(store.redo()?);
@@ -313,6 +482,27 @@ fn seeded_headings_keep_unfinished_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_indented_blanks_keep_unfinished_markdown_edits_local() -> Result<()> {
+    markdown_edit("Status *pending")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_inline_backticks_leave_markdown_headings_independent() -> Result<()> {
+    markdown_edit("## Visiting ```the museum```")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_closed_fences_keep_markdown_edits_local() -> Result<()> {
+    markdown_edit("## Code examples")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
@@ -345,7 +535,9 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
+    let examples = first_row == "## Code examples";
     let sections = first_row.starts_with("## ");
+    let indented = first_row == "Status *pending";
     let fenced = first_row.starts_with("~~~");
     let prefix = if first_row.starts_with("- [ ] ") {
         "- [ ] "
@@ -354,11 +546,22 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let row = format!("{prefix}*Report* on visits to the museum");
     for i in 1..16384 {
-        if fenced && i == 16383 {
+        // Leave an outline after the last example to check that parsing
+        // can restart there even without a separating blank line.
+        let sample = examples && i < 16384 - 128;
+        if (fenced && i == 16383) || (sample && i % 4 == 3) {
             writeln!(source, "{:<63}", "~~~").unwrap();
-            break;
+            continue;
+        }
+        if indented && i % 8 == 7 {
+            writeln!(source, "{:62}\r", "").unwrap();
+            continue;
         }
         let text = match i % 8 {
+            0 | 4 if sample => &row,
+            1 | 5 if sample => "~~~rust",
+            2 | 6 if sample => "let name = 7;",
+            6 if indented => first_row,
             0 if sections => first_row,
             7 if sections => "Status *pending",
             _ => &row,
@@ -366,12 +569,15 @@ fn markdown_edit(first_row: &str) -> Result<()> {
         writeln!(source, "{text:<58}{i:05}").unwrap();
     }
     assert_eq!(source.len(), 1 << 20);
-    let edited = 8192 + usize::from(sections);
+    let edited = 8192 + usize::from(sections && !examples);
     let point = edited * 64 + prefix.len() + 2;
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
-    if sections {
+    if examples {
+        assert_eq!(view.context(16321), 16320..16328);
+        assert_eq!(view.context(edited), 8192..8194);
+    } else if sections || indented {
         assert_eq!(view.context(edited), 8192..8200);
     }
     let store = Store::multiline(hwnd, doc);

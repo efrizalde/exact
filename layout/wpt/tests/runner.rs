@@ -193,6 +193,7 @@ pub fn evaluate_scripted(
             }
         }
         *hidden = updated.hidden;
+        laid.unverified_rows = updated.unverified_rows;
         *rtl = updated.rtl;
         let root_node = nodes[0];
         let writing = laid.job.tree().style(root_node).writing;

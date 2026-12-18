@@ -135,6 +135,8 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
         TimedQueries,
     ];
     let verify_only = [
+        AccountScript,
+        OriginScript,
         Account,
         Providers,
         Documents,
@@ -176,4 +178,61 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
             "{provider:?} with routes"
         );
     }
+}
+
+#[test]
+fn seeded_local_notebook_uses_checked_typescript_imports() {
+    notebook_script("fixtures/local", "exact-linux-origin-script");
+}
+
+#[test]
+fn seeded_account_notes_uses_checked_typescript_imports() {
+    notebook_script("release", "exact-linux-account-script");
+}
+
+fn notebook_script(path: &str, runner: &str) {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fixture = super::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../apps/notes")
+        .join(path);
+    fs::copy(fixture.join("app.json"), root.join("app.json")).unwrap();
+    let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    let source = source
+        .replace(
+            "  resource wall",
+            "  resource summary = heading(draft) as shape string else empty()\n  resource wall",
+        )
+        .replace("    column gap=8:", "    column gap=8:\n      text summary");
+    fs::write(root.join("app.contract"), source).unwrap();
+    fs::write(
+        root.join("app.ts"),
+        r#"import type { TypeScriptSources } from "./app.contract";
+import { preview } from "./preview";
+export const heading: TypeScriptSources["heading"] = preview;"#,
+    )
+    .unwrap();
+    let build = || super::compile(root, false, None);
+    let module = root.join("preview.ts");
+    fs::write(&module, "export const preview = (s: string) => s.trim();").unwrap();
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        assert!(build().err().unwrap().contains("EXACT_TS_TOOLS_DIR"));
+        return;
+    }
+    let extra = root.join("app.ibc");
+    fs::write(&extra, "extra bytecode").unwrap();
+    assert!(build().err().unwrap().contains("bytecode"));
+    fs::remove_file(extra).unwrap();
+    let (app, plan, _) = build().unwrap();
+    let presenter = app.provider(&plan);
+    assert_eq!(presenter.runner(), runner);
+    assert!(super::needs_verification(presenter, false));
+    assert!(!super::can_prelaunch(presenter));
+    fs::write(
+        module,
+        "export const preview = (s: string): string => s.length;",
+    )
+    .unwrap();
+    assert!(build().err().unwrap().contains("app.ts"));
 }

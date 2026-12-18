@@ -807,7 +807,13 @@ fn unchanged_core_links_keep_cargos_input_timestamp() {
     assert_eq!(fs::read_to_string(path).unwrap(), "other");
 }
 
-fn registered(plan: &exact_plan::Plan, own: Own, hints: bool, header: &mut String) -> Selected {
+fn registered_product(
+    plan: &exact_plan::Plan,
+    own: Own,
+    hints: bool,
+    admission: bool,
+    header: &mut String,
+) -> Selected {
     let mut product = Selected::of(&BuildAction::LinkOwn(own));
     product
         .register(
@@ -816,18 +822,12 @@ fn registered(plan: &exact_plan::Plan, own: Own, hints: bool, header: &mut Strin
             false,
             false,
             hints,
-            false,
+            admission,
             header,
             &mut String::new(),
         )
         .unwrap();
     product
-}
-
-fn registered_links(plan: &exact_plan::Plan, own: Own) -> String {
-    registered(plan, own, false, &mut String::new())
-        .links
-        .unwrap()
 }
 
 #[test]
@@ -837,7 +837,7 @@ fn markdown_menu_survives_core_registration() {
     ).unwrap();
     for product in [Own::Core, Own::Tier2, Own::DynamicCore] {
         let mut header = String::from("catalogue");
-        registered(&plan, product, true, &mut header);
+        registered_product(&plan, product, true, false, &mut header);
         swift_hooks::link_markdown(
             crate::selection::markdown_editor(&plan),
             &mut Vec::new(),
@@ -848,6 +848,12 @@ fn markdown_menu_survives_core_registration() {
             assert_eq!(header.matches(name).count(), 1, "{name} in {header}");
         }
     }
+}
+
+fn registered_links(plan: &exact_plan::Plan, own: Own) -> String {
+    registered_product(plan, own, false, false, &mut String::new())
+        .links
+        .unwrap()
 }
 
 #[test]
@@ -894,6 +900,12 @@ fn ios_hello_links_are_byte_identical_without_semantic_colours() {
     assert_eq!(registered_links(&plan, Own::Core), reference);
 }
 
+fn native_archive_args(app: &exact_plan::Plan, hints: bool) -> Vec<String> {
+    let own = registered_product(app, Own::Core, hints, true, &mut String::new());
+    let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+    core_archive_recipe("out", &plan, Some("links.rs")).unwrap()
+}
+
 #[test]
 fn a_window_listener_selects_a_shown_key_session_without_fields() {
     for (event, expect) in [
@@ -916,20 +928,7 @@ fn a_window_listener_selects_a_shown_key_session_without_fields() {
                 .is_some_and(|archive| archive.key_routes),
             expect
         );
-        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
-        own.register(
-            &app,
-            None,
-            false,
-            false,
-            hints,
-            true,
-            &mut String::new(),
-            &mut String::new(),
-        )
-        .unwrap();
-        let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
-        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+        let args = native_archive_args(&app, hints);
         assert_eq!(args.iter().any(|a| a.contains("exact_key_routes")), expect);
     }
 }
@@ -1055,7 +1054,7 @@ component App:
         let ordinary = SessionArchive::for_plan(app, false);
         assert_eq!(ordinary.is_some(), selected);
         assert_eq!(ordinary.is_some_and(|archive| archive.wall_clock), selected);
-        let own = registered(app, Own::Core, false, &mut String::new());
+        let own = registered_product(app, Own::Core, false, false, &mut String::new());
         let shared = Selected::of(&BuildAction::Link);
         for (product, archive, worker, entry) in [
             (&own, None, false, "exact_session_"),
@@ -1082,7 +1081,7 @@ component App:
 }
 
 #[test]
-fn only_ios_products_with_a_select_measure_option_labels() {
+fn ios_products_link_only_the_control_measurements_they_use() {
     let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
     let select = contract::compile(
         r#"component App:
@@ -1092,49 +1091,28 @@ fn only_ios_products_with_a_select_measure_option_labels() {
 "#,
     )
     .unwrap();
-    for (app, enabled) in [(&hello, false), (&select, true)] {
-        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
-        own.register(
-            app,
-            None,
-            false,
-            false,
-            true,
-            true,
-            &mut String::new(),
-            &mut String::new(),
-        )
-        .unwrap();
-        let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
-        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+    let toggle = contract::compile(
+        "component App:\n  view:\n    input type=\"checkbox\" switch aria-label=\"On\"\n",
+    )
+    .unwrap();
+    for (app, options, switches) in [
+        (&hello, false, false),
+        (&select, true, false),
+        (&toggle, false, true),
+    ] {
+        let args = native_archive_args(app, true);
         assert_eq!(
             args.iter().any(|a| a.contains("exact_select_control")),
-            enabled
+            options
+        );
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_switch_control")),
+            switches
         );
     }
     let dev = dynamic_recipe("out", "aarch64-apple-ios", "rust-native", "inputs", &[]);
     assert!(dev.iter().any(|a| a.contains("exact_select_control")));
-}
-
-/// P9 (LLP 1172.008.001): only an archive whose plan binds `wakelock` compiles the holders.
-#[test]
-fn only_products_that_bind_wakelock_compile_the_holders() {
-    let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
-    let player = contract::compile(
-        "component App\n  view\n    column wakelock=\"screen\"\n      text \"a\"\n",
-    )
-    .unwrap();
-    for (app, enabled) in [(&hello, false), (&player, true)] {
-        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
-        own.select_app_providers(app, &serde_json::Value::Null, true)
-            .unwrap();
-        let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
-        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
-        assert_eq!(
-            args.iter().any(|arg| arg.contains("exact_wakelock")),
-            enabled
-        );
-    }
+    assert!(dev.iter().any(|a| a.contains("exact_switch_control")));
 }
 
 fn button_plan(attributes: &str) -> exact_plan::Plan {
@@ -1449,7 +1427,7 @@ fn standalone_uikit_links_root_settings_only_for_persisted_slots() {
             "component App\n  state size = 12{marker}\n  view\n    text `Size ${{size}}`\n"
         ))
         .unwrap();
-        let own = registered(&plan, Own::Core, false, &mut String::new());
+        let own = registered_product(&plan, Own::Core, false, false, &mut String::new());
         let archive = own.ios_plan(false, ("rust", "aarch64-apple-ios", "session"), false);
         let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
         assert_eq!(

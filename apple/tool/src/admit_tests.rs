@@ -512,6 +512,18 @@ fn checked_buttons_use_accessibility_without_linking_the_native_switch() {
 }
 
 #[test]
+fn labelled_artwork_uses_accessibility_without_image_assets() {
+    for role in ["img", "image", "unknown IMG heading"] {
+        let (dir, plan) = compile_ios_plan(&format!(
+            "component App:\n  view:\n    column role=\"{role}\" aria-label=\"Chart\":\n      text \"Example\"\n"
+        ));
+        check_ios_plan(&plan, dir.path(), false, false).unwrap();
+        assert!(crate::selection::accessibility(&plan));
+        assert!(!crate::selection::native(&plan, "Image"));
+    }
+}
+
+#[test]
 fn refuses_uikit_unpresented_aria_roles_and_admits_presented_roles() {
     let (dir, alert_plan) = compile_ios_plan(
         "component App:\n  view:\n    main:\n      row(role=\"alert\"):\n        text(\"Failed\")\n",

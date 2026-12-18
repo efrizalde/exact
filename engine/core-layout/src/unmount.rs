@@ -9,7 +9,7 @@ const ORPHANS_A_CALL: usize = 8;
 
 pub(super) enum Unmounting {
     Restoring(SlotId, alloc::vec::IntoIter<SlotId>),
-    Removing(Box<Removing>),
+    Removing(Removing),
 }
 
 /// A box out of the driver's tables whose removal is not complete.
@@ -65,7 +65,7 @@ impl CoreLayoutDriver {
                     orphans = self.job.tree().children(key).to_vec();
                     self.job.txn_remove_begin(key);
                 }
-                Box::new(Removing {
+                Removing {
                     slot: id,
                     old,
                     root_at,
@@ -73,7 +73,7 @@ impl CoreLayoutDriver {
                     old_button,
                     removed: false,
                     orphans: orphans.into_iter(),
-                })
+                }
             }
         };
         debug_assert!(
@@ -137,7 +137,7 @@ impl CoreLayoutDriver {
             was_abs,
             old_button,
             ..
-        } = *unmounting;
+        } = unmounting;
         // A caption leaves its button's list; the captions of a box removed become
         // roots, as the core makes them.
         if old.is_caption {

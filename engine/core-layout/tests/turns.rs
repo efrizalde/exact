@@ -756,3 +756,21 @@ fn replacing_a_leaf_keeps_its_first_line_with_the_source() {
     while stage.driver.rollback_step(&mut Budget::new(1)).is_none() {}
     assert_eq!(stage.driver.state_text(), before);
 }
+
+#[test]
+fn removing_rows_keeps_their_storage_through_rollback() {
+    use exact_core::layout_seam::LayoutDriver;
+    let mut stage = Stage::new();
+    let before = stage.driver.state_text();
+    stage.driver.begin();
+    let mut children = stage.kids.clone().into_iter().rev();
+    // Warm the turn's records, then remove siblings in the same order group.
+    stage.unmount(children.next().unwrap());
+    let mut freed = [0; 16];
+    for count in &mut freed {
+        *count = heap::freed(|| stage.unmount(children.next().unwrap())).1;
+    }
+    assert_eq!(freed, [0; 16], "temporary removal records");
+    while stage.driver.rollback_step(&mut Budget::new(1)).is_none() {}
+    assert_eq!(stage.driver.state_text(), before);
+}

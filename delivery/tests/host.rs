@@ -301,6 +301,55 @@ mod host_session {
     }
 
     #[test]
+    fn session_refusal_recovers_before_first_pixel_and_quarantines_the_revision() {
+        let fixture = Fixture::new();
+        let mut session = launch(&fixture);
+        let good = stage(&mut session, &fixture, 1, b"good");
+        session.activate(good, || Some(NOW)).unwrap();
+        drop(session);
+
+        let mut session = launch(&fixture);
+        session.mark_first_pixel(1).unwrap();
+        assert!(matches!(session.reject_launch(), Err(Error::BootStage)));
+        session.mark_healthy(30_001).unwrap();
+        let bad = stage(&mut session, &fixture, 2, b"unlinked");
+        session.activate(bad, || Some(NOW)).unwrap();
+        drop(session);
+
+        let mut owner = launch(&fixture);
+        assert_eq!(asset(&owner), b"unlinked");
+        assert!(matches!(
+            launch(&fixture).reject_launch(),
+            Err(Error::StaleBoot)
+        ));
+        assert!(matches!(
+            owner.report_unhealthy("early", 1),
+            Err(Error::BootStage)
+        ));
+        let attempt = owner.boot_id().unwrap();
+        assert_eq!(owner.reject_launch().unwrap(), ActiveRelease::Staged(good));
+        assert_eq!(asset(&owner), b"good");
+        assert_ne!(owner.boot_id().unwrap(), attempt);
+        assert!(matches!(
+            owner.activate(bad, || Some(NOW)),
+            Err(Error::Quarantined)
+        ));
+
+        // A different installed binary may also refuse the last good plan.
+        assert_eq!(owner.reject_launch().unwrap(), ActiveRelease::Embedded);
+        assert_eq!(asset(&owner), PLAN);
+        assert!(!owner.crash_marker_slot().is_armed());
+        assert!(matches!(owner.reject_launch(), Err(Error::StaleBoot)));
+        drop(owner);
+        assert_eq!(asset(&launch(&fixture)), PLAN);
+        let refused = fixture.open().quarantined().unwrap();
+        assert_eq!(
+            refused.iter().map(|q| q.release).collect::<Vec<_>>(),
+            [bad, good]
+        );
+    }
+
+    #[test]
     fn report_unhealthy_then_suspend_and_resume_keep_the_recovered_release() {
         let fixture = Fixture::new();
         let mut session = launch(&fixture);

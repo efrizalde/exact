@@ -135,6 +135,7 @@ fn a_refused_order_reservation_preserves_the_turn() {
 fn order_edits_survive_each_allocation_refusal() {
     for (n, removal) in [
         (0, false),
+        (1, false),
         (4, false),
         (6, false),
         (32, false),
@@ -161,7 +162,7 @@ fn order_edits_survive_each_allocation_refusal() {
             let (result, reached) = refuse(0, at, || edit(&mut tree));
             if !reached {
                 assert_eq!(result, Ok(()));
-                assert!(at != 0, "each family exercised a refusal");
+                assert_eq!(at == 0, n == 0, "only a singleton needs no reservation");
                 break;
             }
             assert_eq!(
@@ -177,6 +178,38 @@ fn order_edits_survive_each_allocation_refusal() {
             }
             edit(&mut tree).unwrap();
         }
+    }
+}
+
+#[test]
+fn a_single_row_keeps_its_handle_and_width_without_allocating() {
+    let mut tree = CountedOrderTree::default();
+    let id = SlotId::initial(7);
+    for width in [0, 1, u32::MAX] {
+        let (result, requested) = refuse(0, 0, || {
+            let inserted = tree.insert_at(0, id, width)?;
+            let held = tree.clone();
+            let moved = tree.move_to_post_removal(id, 0)?;
+            let removed = tree.remove(id)?;
+            Ok::<_, CoreFault>((inserted, held, moved, removed))
+        });
+        assert!(!requested);
+        let (inserted, held, moved, removed) = result.unwrap();
+        assert_eq!(inserted, 0);
+        assert_eq!(moved, (0, 0, width));
+        assert_eq!(removed, (0, width));
+        assert!(tree.is_empty());
+        assert_eq!(held.iter().next(), Some(id));
+        assert_eq!(held.rendered_len(), width);
+    }
+    let marker = SlotId::initial(8);
+    for at in [0, 1] {
+        tree.insert_at(0, id, u32::MAX).unwrap();
+        tree.insert_at(at, marker, 0).unwrap();
+        tree.remove(marker).unwrap();
+        let (removed, requested) = refuse(0, 0, || tree.remove(id));
+        assert!(!requested);
+        assert_eq!(removed, Ok((0, u32::MAX)));
     }
 }
 
@@ -828,4 +861,126 @@ fn staging_host_numbers_shares_both_indexes_and_keeps_the_old_generation() {
         candidate.number(&reader, id).unwrap();
     }
     assert_eq!(candidate, whole);
+}
+
+#[test]
+fn new_child_collections_share_insertion_storage() {
+    use exact_core::{
+        keyed::{instances::Instances, text::Row, tree, KeyedEdit},
+        layout_seam::{Constraints, LayoutKind},
+        style_ir::StyleSite,
+        CoreSession,
+    };
+
+    let node = |i: u32, children| tree::Node {
+        row: Row {
+            key: i.to_string(),
+            text: None,
+            test_id: None,
+        },
+        declaration: 1,
+        kind: LayoutKind::Container,
+        fields: vec![],
+        children,
+    };
+    let rows = (0..4)
+        .map(|i| node(i, (0..7).map(|j| node(j, vec![])).collect()))
+        .collect();
+    let mut s = CoreSession::new(17);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let parent = s
+        .turn(|turn| {
+            let parent = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            tree::attach(turn, parent)?;
+            // Count the seven-edit buffers without refusing a request.
+            let bytes = 7 * std::mem::size_of::<KeyedEdit>();
+            REQUEST.set(Some((bytes, usize::MAX)));
+            let result = tree::reconcile(
+                turn,
+                parent,
+                rows,
+                &Instances::default(),
+                &mut Instances::default(),
+                String::as_str,
+                String::eq,
+                |_, _, _, _| Ok(()),
+            );
+            let (_, left) = REQUEST.replace(None).unwrap();
+            result?;
+            assert!(usize::MAX - left <= 1, "{} buffers", usize::MAX - left);
+            Ok(parent)
+        })
+        .unwrap();
+    let parents = s.collection(parent).unwrap();
+    assert_eq!(parents.order().len(), 4);
+    for id in parents.iter() {
+        assert_eq!(s.collection(id).unwrap().order().len(), 7);
+    }
+}
+
+#[test]
+fn a_new_keyed_style_run_reserves_its_declarations_once() {
+    use exact_core::{
+        keyed::{instances::Instances, tree},
+        layout_seam::LayoutKind,
+        scene_delta::Field,
+        style_ir::{StyleOperand, StylePropId as P, StyleValue},
+        CoreSession,
+    };
+    let mut session = CoreSession::new(17);
+    session.set_layout_driver(Some(Box::new(Fixed::new())));
+    let id = session
+        .turn(|t| t.layout_node("", None, LayoutKind::Container, SPACE, Default::default()))
+        .unwrap();
+    common::settle(&mut session);
+    let requests = Cell::new(0);
+    let mut run = |refuse_first: bool| {
+        let fields = [P::WIDTH, P::MIN_HEIGHT, P::MAX_HEIGHT, P::HEIGHT, P::WIDTH]
+            .into_iter()
+            .zip(1..)
+            .map(|(p, n)| (Field::Style(p, true), Some(n)))
+            .collect();
+        session.turn(|t| {
+            t.set_style_value(id, P::WIDTH, None)?;
+            tree::publish_fields(
+                t,
+                id,
+                fields,
+                &Instances::default(),
+                &mut Instances::default(),
+                i32::eq,
+                |field, turn, id, value| {
+                    let Field::Style(p, _) = field else {
+                        unreachable!()
+                    };
+                    let length = value.map(|n| StyleOperand::Value(StyleValue::Length(*n)));
+                    // Only charge the setter, excluding journal snapshots and the cascade.
+                    let limit = if refuse_first { 0 } else { usize::MAX };
+                    REQUEST.set(Some((0, limit)));
+                    let result = turn.set_style_value(id, p, length);
+                    if let Some((_, left)) = REQUEST.replace(None) {
+                        requests.set(requests.get() + (limit - left));
+                    }
+                    result
+                },
+            )
+        })
+    };
+    assert_eq!(
+        run(true),
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::AllocationRefused
+        )))
+    );
+    run(false).unwrap();
+    let style = session.computed_style(id).unwrap();
+    assert_eq!(style.width, StyleValue::Length(5));
+    assert_eq!(style.height, StyleValue::Length(4));
+    assert_eq!(requests.get(), 1);
 }

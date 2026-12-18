@@ -1,9 +1,6 @@
 import AppKit
 import Foundation
 
-/// Single-root pointer tracking (`hoverenter`/`hoverleave` + `NSCursor`), lazy Tab-only
-/// key-view-loop reconstruction, synchronous owed-`focusout` flushing, and canonical W3C
-/// keyboard payload delivery (`LLP 1252` D3, `Exact2 Traps 11, 16, 17, 19, 31`).
 extension SessionView {
   func sequentialKeyView(_ id: UInt32, kind: UInt32) -> NSView? {
     guard let view = workspaceKeyView(self, id) ?? macTabKeyView(views[id]) ?? views[id]
@@ -51,9 +48,7 @@ extension SessionView {
     return false
   }
 
-  /// Rebuilds the closed `nextKeyView` cycle strictly when AppKit requests sequential focus
-  /// traversal (`selectKeyView(following:/preceding:)`, `selectNextKeyView`, `selectPreviousKeyView`).
-  /// Never runs during ordinary non-Tab key turns (`W10`: 0 visits on non-Tab keys).
+  // Only sequential traversal rebuilds the key loop. Ordinary keys never walk it.
   func rebuildKeyViewLoopIfNeeded() {
     guard keyViewLoopDirty, let snapshot, let owner = macInputWindow(self) else { return }
     keyViewLoopDirty = false
@@ -95,8 +90,7 @@ extension SessionView {
     window.makeFirstResponder(self)
   }
 
-  /// Synchronously enqueue any owed `blur` / `focusout` event before processing the next key,
-  /// mouse, IME, or Edit-menu command so rapid blur -> keystroke sequences never drop keys (`D3.3`).
+  // Send any pending focus loss before the next key, pointer, IME or menu event.
   func flushPendingFocusOut() {
     guard let pending = fieldFocus, pending.ending else { return }
     guard snapshot?.node(pending.node)?.generation == pending.generation else {
@@ -106,8 +100,7 @@ extension SessionView {
     deliverMacNodeFocus(pending.node, focused: false)
   }
 
-  /// Resolves hover (`hover-enter = 7`, `hover-leave = 8`) and cursor from one root pointer
-  /// coordinate without per-node `NSTrackingArea`s or `resetCursorRects()` overrides (`D3.2`).
+  // One viewport hit serves both hover and the cursor (LLP 1252 D3).
   func updatePointerTarget(windowPoint: NSPoint, motion: NSEvent? = nil, resting: Bool = false) {
     let hit = contentHit(at: windowPoint)
     // A list moving under a resting pointer hands hover to its row once it settles.
@@ -132,30 +125,22 @@ extension SessionView {
   }
 
   private func updateHover(_ nextId: UInt32?) {
-    let prevId = hoveredNode
+    let previous = hoveredNode
     hoveredNode = nextId
+    guard previous != nextId, let session, let snapshot else { return }
 
-    if prevId != nextId, let session, let snapshot {
-      var posted = false
-      if let prev = prevId, let node = snapshot.node(prev),
-        (node.flags & SceneFlag.nativeHover) != 0,
-        (node.flags & SceneFlag.disabled) == 0, !snapshot.inert(prev)
-      {
-        let target = ExactSceneTarget(
-          revision: snapshot.header.revision, node: prev, generation: node.generation)
-        posted = postAppNativeEvent(session, target, 8, "", snapshot)
-      }
-      if let next = nextId, let node = snapshot.node(next),
-        (node.flags & SceneFlag.nativeHover) != 0,
-        (node.flags & SceneFlag.disabled) == 0, !snapshot.inert(next)
-      {
-        let target = ExactSceneTarget(
-          revision: snapshot.header.revision, node: next, generation: node.generation)
-        if postAppNativeEvent(session, target, 7, "", snapshot) { posted = true }
-      }
-      // Keep leave and enter on the same displayed revision.
-      if posted { take() }
+    func post(_ id: UInt32?, _ event: SceneNativeEvent) -> Bool {
+      guard let id, let node = snapshot.node(id), !snapshot.inert(id),
+        node.flags & (SceneFlag.nativeHover | SceneFlag.disabled) == SceneFlag.nativeHover
+      else { return false }
+      let target = ExactSceneTarget(
+        revision: snapshot.header.revision, node: id, generation: node.generation)
+      return postAppNativeEvent(session, target, event.rawValue, "", snapshot)
     }
+    // Deliver both edges on the same displayed revision.
+    let left = post(previous, .hoverleave)
+    let entered = post(nextId, .hoverenter)
+    if left || entered { take() }
   }
 
   func refreshPointerTarget() {
@@ -194,27 +179,15 @@ extension SessionView {
 
   override func rightMouseDown(with event: NSEvent) {
     flushPendingFocusOut()
-    let local = convert(event.locationInWindow, from: nil)
-    let hit = appContextHit(self, event.locationInWindow)
-    var cur: NSView? = hit
-    var targetId: UInt32?
-    while let v = cur {
-      if let box = v as? SceneBoxView {
-        targetId = box.nodeId
+    let point = event.locationInWindow
+    var view = appContextHit(self, point)
+    while let hit = view {
+      if let id = (hit as? SceneBoxView)?.nodeId ?? macFieldNodeId(hit) ?? macFormControlNodeId(hit)
+      {
+        if triggerContextMenu(for: id, at: convert(point, from: nil)) { return }
         break
       }
-      if let fid = macFieldNodeId(v) {
-        targetId = fid
-        break
-      }
-      if let cid = macFormControlNodeId(v) {
-        targetId = cid
-        break
-      }
-      cur = v.superview
-    }
-    if let targetId, triggerContextMenu(for: targetId, at: local) {
-      return
+      view = hit.superview
     }
     super.rightMouseDown(with: event)
   }
@@ -224,8 +197,6 @@ extension SessionView {
     requestAppContextMenu(self, nodeId, localPoint)
   }
 
-  /// Deliver real keyboard events (`SceneNativeEvent.key = 6`) from `SessionView` or focused
-  /// controls with canonical W3C `key\ncode\nrepeated\ncomposing` payload (`apple/swift/FieldKeys.swift`).
   override func keyDown(with event: NSEvent) {
     if dispatchMacKeyEvent(event) { return }
     super.keyDown(with: event)
@@ -280,25 +251,12 @@ extension SessionView {
         return true
       }
     }
-    // If no Contract key listener handled the event, forward to an active Metal `MacWorldView`
-    //    so WASD/Space/Arrows work immediately on launch without clicking the canvas (`Wave 6d B3`).
-    if forwardMacWorldKey(self, event: event, down: true) {
-      return true
-    }
-    return false
+    return forwardMacWorldKey(self, event: event, down: true)
   }
 
   // Hidden commands have no layout. AppKit sizes native toolbar items separately.
   func hasCommandLayout(_ node: ExactSceneNode, in snapshot: Snapshot) -> Bool {
     node.width > 0 || node.height > 0 || isAppToolbarChromeNode(snapshot, node.node)
-  }
-
-  private func pressTarget(_ id: UInt32, in snapshot: Snapshot) -> ExactSceneNode? {
-    guard let node = snapshot.node(id), snapshot.acceptsTarget(id, generation: node.generation),
-      node.flags & (SceneFlag.pressable | SceneFlag.disabled) == SceneFlag.pressable,
-      hasCommandLayout(node, in: snapshot)
-    else { return nil }
-    return node
   }
 
   func performAccessiblePress(
@@ -307,37 +265,37 @@ extension SessionView {
   ) -> Bool {
     flushPendingFocusOut()
     guard let session, let snapshot else { return false }
-    // A native Back item replaces its covered header control. Send the
-    // same navigation command as the toolbar without pressing through the cover.
+    // The toolbar owns Back while it covers the header button.
     if !shortcut, queuedGeneration == nil, appToolbarBack(self)?.id == id {
       return stillEligible() && performNavigationBack()
     }
-    // AppKit already consumed a queued shortcut. If its target changed, skip
-    // this command without losing the keys waiting behind it.
-    guard let node = pressTarget(id, in: snapshot) else { return queuedGeneration != nil }
+    func pressTarget() -> ExactSceneNode? {
+      guard let node = snapshot.node(id), snapshot.acceptsTarget(id, generation: node.generation),
+        node.flags & (SceneFlag.pressable | SceneFlag.disabled) == SceneFlag.pressable
+      else { return nil }
+      if hasCommandLayout(node, in: snapshot) { return node }
+      guard MacInlineRuns.enabled, macosHasHrefs, let link = views[id] as? SceneLinkTextView
+      else { return nil }
+      if let mouse { return contentHit(at: mouse.locationInWindow) === link ? node : nil }
+      return link.accessibilityFrame().isEmpty ? nil : node
+    }
+    // Skip a stale shortcut without losing the keys queued behind it.
+    guard let node = pressTarget() else { return queuedGeneration != nil }
     if let queuedGeneration, queuedGeneration != node.generation { return true }
     // The edit can remove or disable the command before the press is posted.
     let ready = prepareAppFieldPress(self) {
       self.session == session && self.snapshot === snapshot
-        && pressTarget(id, in: snapshot)?.generation == node.generation
+        && pressTarget()?.generation == node.generation
     }
     guard ready else { return shortcut }
     guard stillEligible() else { return false }
-    let mouseValue: String
+    var mouseValue = ""
     if macMouseActivation != nil, let mouse {
       let p = pointerRoot.convert(mouse.locationInWindow, from: nil)
       mouseValue = "\(p.x),\(p.y),\(macMouseModifiers(mouse)),\(mouse.clickCount)"
-    } else {
-      mouseValue = ""
     }
-    // 1. Check dialog invoker or dialog action part first (`apps/apple-alerts`).
-    if macosHasDialogs && handleAppDialogPress(self, id, snapshot, mouseValue) {
-      return true
-    }
-    // 2. Check authored `href` internal/external navigation (`apps/apple-navigation`).
-    if macosHasHrefs && followAppHref(self, id, snapshot) {
-      return true
-    }
+    if macosHasDialogs && handleAppDialogPress(self, id, snapshot, mouseValue) { return true }
+    if macosHasHrefs && followAppHref(self, id, snapshot) { return true }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: id, generation: node.generation)
     if shortcut {
@@ -363,8 +321,7 @@ func macMouseModifiers(_ event: NSEvent) -> Int {
   return modifiers
 }
 
-/// Format macOS `NSEvent` into the canonical 4-line Exact native key event wire payload:
-/// `<Chord><Key>\n<Code>\n<repeated>\n<composing>` (matching `apple/swift/FieldKeys.swift`).
+// Keep the four keyboard fields in the same order as apple/swift/FieldKeys.swift.
 func macKeyboardPayload(_ event: NSEvent, composing: Bool) -> String {
   let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
   var chord = ""
@@ -482,9 +439,7 @@ extension NSWindow {
   }
 }
 
-/// Window subclass hooking AppKit's real sequential focus traversal entry points
-/// (`selectKeyView(following:/preceding:)`, `selectNextKeyView`, `selectPreviousKeyView`)
-/// so the key-view loop rebuilds lazily only when Tab/Full Keyboard Access/VoiceOver traverses.
+// Tab, Full Keyboard Access and VoiceOver can enter through any traversal method.
 final class ExactWindow: NSWindow {
   weak var sessionView: SessionView?
 
@@ -525,9 +480,7 @@ final class ExactWindow: NSWindow {
     super.becomeKey()
     sessionView?.restoreRootResponder()
     sessionView?.isWindowKey = true
-    if let sessionView {
-      activateAppWindowMenus(sessionView)
-    }
+    if let sessionView { activateAppWindowMenus(sessionView) }
   }
 
   override func resignKey() {

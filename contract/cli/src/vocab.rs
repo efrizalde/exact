@@ -567,8 +567,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
         );
     }
     if let Some(open) = open {
-        // A hyphenated name such as `outline-width` may be a missing CSS property:
-        // name that possibility before suggesting a module.
+        // An author looking up a CSS property may never have intended a module.
         if open == vocab::MODULE_NOTE {
             println!("{name}: not a built-in tag or attribute, so a built-in tag refuses an attribute of that name; {open}");
         } else {

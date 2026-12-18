@@ -1022,8 +1022,21 @@ pub(crate) fn cache_declarations(plan: &Plan) -> &'static str {
     }
 }
 
-pub(crate) fn cache_runtime(plan: &Plan, runtime: String) -> Result<String, String> {
+pub(crate) fn cache_runtime(
+    plan: &Plan,
+    mut runtime: String,
+    shared: bool,
+) -> Result<String, String> {
     if !plan.facts.covered_regions.get() {
+        // A deferred view can supply the caller. Leaf updates also wire the region store.
+        if !shared && !plan.facts.development && !crate::leaf_updates::enabled(plan) {
+            if let Some(start) = runtime.find("\nfunction region(") {
+                let length = runtime[start..]
+                    .find("\nfunction cacheRefuse(")
+                    .ok_or("Expected cache rollback after region")?;
+                runtime.replace_range(start..start + length, "");
+            }
+        }
         return Ok(runtime);
     }
     let runtime = hooks(

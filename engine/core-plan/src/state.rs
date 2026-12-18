@@ -60,7 +60,13 @@ enum Destination {
     Derive(SlotsId, exact_plan::TypesId, DerivesId),
 }
 struct MountedRegion {
-    links: crate::RegionLinks,
+    render: crate::RegionRender,
+    tree: &'static crate::RegionTree,
+    descriptions: Option<&'static crate::DescriptionMargins>,
+    kept_links: Option<crate::KeptLinks>,
+    #[cfg(not(exact_core_product))]
+    hostless_lists: bool,
+    uikit: bool,
     live: Instances<Value>,
     position: RegionPosition,
     row_names: core::cell::OnceCell<bool>,
@@ -88,6 +94,7 @@ struct State {
     #[cfg(test)]
     evaluations: usize,
     data: Option<Box<dyn exact_core_data::Book>>,
+    baked: BTreeMap<usize, data::Baked>,
     order_members: bool,
     schedule: bool,
     mutation_start: usize,
@@ -879,7 +886,7 @@ impl MountedRegion {
             .and_then(|p| (p.links.rows)(p.program));
         let (nodes, mut live, kept) = Self::whole(
             plan,
-            self.links.render,
+            self.render,
             self.program::<SELECT>(),
             program,
             keyed,
@@ -905,7 +912,7 @@ impl MountedRegion {
                 image.siblings.as_deref(),
             )?;
         } else {
-            (self.links.tree.reconcile)(
+            (self.tree.reconcile)(
                 turn,
                 self.position.parent,
                 nodes,
@@ -1053,6 +1060,10 @@ fn install<const DATA: bool, const SELECT: u32>(
             }
         }
         state.commands.push((name, args));
+    }
+    if DATA && !state.baked.is_empty() {
+        let changes = &prepared.candidate.changes;
+        state.baked.retain(|_, b| !changes.contains_key(&b.cell));
     }
     prepared.candidate.install(&mut state.graph);
     if const { SELECT & crate::TIMERS != 0 } && !timer_updates.is_empty() {
@@ -1389,16 +1400,18 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         if !DATA {
             return Err(Trap::Malformed { pc });
         }
-        let plan = self.state.data.as_ref().ok_or(Trap::Malformed { pc })?;
-        let cell =
-            u32::try_from(plan.cell(i as usize, part)).map_err(|_| Trap::Malformed { pc })?;
+        let data = self.state.data.as_ref().ok_or(Trap::Malformed { pc })?;
+        let i = i as usize;
+        let cell = u32::try_from(data.cell(i, part)).map_err(|_| Trap::Malformed { pc })?;
         let value = self.slot(SlotsId(cell), pc)?;
         if matches!(part, exact_core_eval::ResourcePart::Value) {
-            if let Some(items) = plan.aggregate(
-                i as usize,
-                self.questions.and_then(|q| q.get(&(i as usize))),
-            ) {
+            if let Some(items) = data.aggregate(i, self.questions.and_then(|q| q.get(&i))) {
                 return Ok(items.clone());
+            }
+            if let Value::Unit = value {
+                if let Some(baked) = self.state.baked.get(&i) {
+                    return Ok(baked.read(self.state, i, true).clone());
+                }
             }
         }
         Ok(value)

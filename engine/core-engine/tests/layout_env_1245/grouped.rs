@@ -1167,9 +1167,8 @@ component App:
         } else {
             column
         };
-        let mut engine =
-            CoreEngine::product(&plan, 1, inputs, exact_core_link::DYNAMIC.in_column(column))
-                .unwrap_or_else(|err| panic!("{column:?} {err}"));
+        let mut engine = CoreEngine::product(&plan, 1, inputs, exact_core_link::dynamic(column))
+            .unwrap_or_else(|err| panic!("{column:?} {err}"));
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
         sync_snapshot(&mut engine, &mut scene);
@@ -1187,6 +1186,11 @@ component App:
         let expected = ink("reference");
         let red = ink("red");
         assert!(expected.0.is_some(), "{column:?}");
+        if column == Column::Ios {
+            use exact_kernel_style::style::roles;
+            let role = roles::role(reference).and_then(roles::role_of).unwrap();
+            assert_eq!(expected, (Some((role.light, role.dark)), None));
+        }
         assert_ne!(expected, red);
         assert_eq!(ink("override"), red);
         assert_eq!(ink("heading"), expected, "{column:?}");

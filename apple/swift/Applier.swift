@@ -477,7 +477,7 @@ final class SessionView: UIView {
     override func didMoveToWindow() {
       super.didMoveToWindow()
       updateHapticWindow(self)
-      updateWakelockWindow(self)
+      updateScreenWindow(self)
       #if CANVAS
         if window != nil, session == nil, failure == nil {
           do {
@@ -769,7 +769,7 @@ final class SessionView: UIView {
     closeWorkerHost(self)
     closeHapticCommands(self)
     closeClipboardWriter(self)
-    closeWakelock(self)
+    closeScreenRequests(self)
     closeFoldHost(self)
     disposeVideoViews(self)
     disposeNativeViews(self)
@@ -785,13 +785,9 @@ final class SessionView: UIView {
     closeIbexCarrierHost(self)
     closeImageLoadHost(self)
     #if FIELD
-      for (id, view) in views {
-        if let field = view as? UITextField {
-          field.delegate = nil
-          retireField(id, field)
-        } else {
-          disposeTextArea(self, id, view)
-        }
+      for case (let id, let input as TextInputView) in views {
+        input.textInputRetireDelegate()
+        retireField(id, input)
       }
       fieldValues.removeAll()
       dirtyFields.removeAll()
@@ -986,7 +982,6 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func updateHapticWindow<T: UIView>(_: T) {}
 @inline(__always) private func closeFoldHost<T: UIView>(_: T) {}
 @inline(__always) private func disposeAccess<T: UIView>(_: T) {}
-@inline(__always) private func disposeTextArea<T: UIView>(_: T, _: UInt32, _: UIView) {}
 @inline(__always) private func disposeVideoViews<T: UIView>(_: T) {}
 @inline(__always) private func disposeNativeViews<T: UIView>(_: T) {}
 @inline(__always) private func closeMaterialHost<T: UIView>(_: T) {}
@@ -1013,8 +1008,8 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func closeImageLoadHost<T: UIView>(_: T) {}
 
 @inline(__always) private func closeClipboardWriter<T: UIView>(_: T) {}
-@MainActor @inline(__always) private func closeWakelock<T: UIView>(_: T) {}
-@MainActor @inline(__always) private func updateWakelockWindow<T: UIView>(_: T) {}
+@MainActor @inline(__always) private func closeScreenRequests<T: UIView>(_: T) {}
+@MainActor @inline(__always) private func updateScreenWindow<T: UIView>(_: T) {}
 @inline(__always) private func refreshMountedOwners<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func isFixedCoverViewport<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func resolveFontFamilyHook<T: UIView>(_: T, _: UInt32, _ f: UIFont)

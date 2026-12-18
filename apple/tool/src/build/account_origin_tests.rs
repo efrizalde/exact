@@ -1,10 +1,6 @@
 use super::*;
 
-type Select = fn(
-    std::result::Result<contract::Manifest, String>,
-    &[String],
-    &CollectionPlan,
-) -> std::result::Result<Option<String>, String>;
+type Select = fn(&Path, &CollectionPlan) -> std::result::Result<Option<String>, String>;
 
 /// The admitted collection of the app at `dir`, when its plan declares one.
 fn collection(dir: &Path) -> Option<CollectionPlan> {
@@ -43,7 +39,7 @@ fn account_code(dir: &Path, select: Select) -> std::result::Result<Vec<String>, 
         return Ok(Vec::new());
     };
     let (mut header, mut swift, mut sources) = (String::new(), String::new(), Vec::new());
-    let record = select(contract::Manifest::read(dir), &[], &plan)?;
+    let record = select(dir, &plan)?;
     super::super::origin_product::startup(
         &mut header,
         &mut swift,
@@ -85,9 +81,7 @@ fn an_account_app_that_signs_in_selects_the_account_unit_with_its_record() {
     let found = account_code(app.path(), select).unwrap();
     assert_eq!(found.len(), 4, "{found:?}");
     let plan = collection(app.path()).unwrap();
-    let record = select(contract::Manifest::read(app.path()), &[], &plan)
-        .unwrap()
-        .unwrap();
+    let record = select(app.path(), &plan).unwrap().unwrap();
     let lines: Vec<_> = record.lines().collect();
     assert_eq!(
         lines,
@@ -151,7 +145,7 @@ fn an_account_app_that_signs_in_selects_the_account_unit_with_its_record() {
 fn refuses_unsigned(select: Select) -> bool {
     let plan = collection(account_app(true).path()).unwrap();
     let unsigned = account_app(false);
-    match select(contract::Manifest::read(unsigned.path()), &[], &plan) {
+    match select(unsigned.path(), &plan) {
         Err(why) => why.contains("app.json has no `auth` block") && why.contains("`notes`"),
         Ok(_) => false,
     }
@@ -177,11 +171,7 @@ fn an_account_partition_without_a_sign_in_is_refused_at_build() {
 #[test]
 fn seeded_missing_auth_manifest_for_account_origin_is_refused() {
     // The seed: a selection that takes any account envelope for a signed-in one.
-    fn ignoring(
-        _: std::result::Result<contract::Manifest, String>,
-        _: &[String],
-        plan: &CollectionPlan,
-    ) -> std::result::Result<Option<String>, String> {
+    fn ignoring(_: &Path, plan: &CollectionPlan) -> std::result::Result<Option<String>, String> {
         Ok(plan.account_partition().map(|_| "unsigned".to_owned()))
     }
     assert!(!refuses_unsigned(ignoring), "the check passed the seed");
@@ -192,7 +182,7 @@ fn a_malformed_app_json_reports_its_own_error() {
     let app = account_app(true);
     let plan = collection(app.path()).unwrap();
     fs::write(app.path().join("app.json"), "{ \"name\": 7,").unwrap();
-    let refused = select(contract::Manifest::read(app.path()), &[], &plan).unwrap_err();
+    let refused = select(app.path(), &plan).unwrap_err();
     assert!(refused.contains("app.json does not read"), "{refused}");
     assert!(!refused.contains("has no `auth` block"), "{refused}");
 }
@@ -265,6 +255,67 @@ fn an_account_app_with_delivery_names_the_account_scene() {
             "AccountOriginStartup.swift names {needle}"
         );
     }
+}
+
+#[test]
+fn account_sources_require_the_selected_account_archive() {
+    let app = account_app(true);
+    let source = app.path().join("app.contract");
+    let compile = || {
+        origin::compile_for_build(
+            &source,
+            origin::Target::Standalone(app.path(), false),
+            false,
+            |errors| contract::format_compile_errors(&errors).into(),
+        )
+    };
+    let ((plan, _), origin) = compile().unwrap();
+    let missing = origin::admit_engine(&plan, None).unwrap_err();
+    for name in ["exactAccount", "exactSignIn", "exactSignOut"] {
+        assert!(missing.contains(name), "{missing}");
+    }
+    origin::admit_engine(&plan, origin.as_ref()).unwrap();
+    let origin = origin.unwrap();
+    origin.check_view(false, true).unwrap();
+    assert!(origin.check_view(false, false).is_err());
+
+    // A URL opener that waits for a reply is unavailable on every UIKit product.
+    let text = fs::read_to_string(&source)
+        .unwrap()
+        .replace("column:", "column id=\"status\":")
+        .replace(
+            "  action signIn:",
+            "  action signIn:\n    openURL(\"https://example.com/\", \"status\")",
+        );
+    fs::write(&source, text).unwrap();
+    let ((plan, _), origin) = compile().unwrap();
+    let error = origin::admit_engine(&plan, origin.as_ref()).unwrap_err();
+    assert!(error.contains("command.openURL.reply"), "{error}");
+    let compiled = contract::compile_path_collection_mapped(&source).unwrap();
+    let check = origin::admit_ios_collection(&source, compiled)
+        .err()
+        .unwrap();
+    assert!(
+        check.to_string().contains("command.openURL.reply"),
+        "{check}"
+    );
+}
+
+#[test]
+fn a_pkce_manifest_alone_explains_the_account_partition_requirement() {
+    let app = account_app(true);
+    let source = app.path().join("app.contract");
+    fs::write(
+        &source,
+        "component App:\n  resource account = exactAccount()\n  view:\n    text account.state\n",
+    )
+    .unwrap();
+    let error = build_app_from(Options::release(true), "account", &source).unwrap_err();
+    let reason = error.to_string();
+    assert!(
+        reason.contains("exactAccount") && reason.contains("partition account keep-sealed"),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -352,7 +403,7 @@ fn account_app_with(edits: &[(&str, &str)]) -> tempfile::TempDir {
 fn selected(edits: &[(&str, &str)]) -> std::result::Result<Option<String>, String> {
     let app = account_app_with(edits);
     let plan = collection(app.path()).expect("the fixture compiles");
-    select(contract::Manifest::read(app.path()), &[], &plan)
+    select(app.path(), &plan)
 }
 
 #[test]

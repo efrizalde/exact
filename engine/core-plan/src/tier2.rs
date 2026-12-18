@@ -37,12 +37,12 @@ fn is_inline_box_edge_style(id: u32) -> Option<&'static str> {
 }
 
 fn literal_string<'a>(plan: &'a Plan, code: Code) -> Option<&'a str> {
-    let id = crate::direct(plan.code(code), Opcode::Str)?;
+    let id = crate::direct(&plan.code_at(code), Opcode::Str)?;
     Some(plan.str(StrId(id)))
 }
 
 fn pushes_str(plan: &Plan, code: Code, target: &str) -> bool {
-    let bytes = plan.code(code);
+    let bytes = plan.code_at(code);
     let mut at = 0usize;
     while at < bytes.len() {
         let Some(op) = Opcode::from_wire(bytes[at]) else {

@@ -64,7 +64,7 @@ pub use flow::requests_alignment;
 use flow::Child;
 pub use geometry::Metrics as BlockMetrics;
 use geometry::*;
-pub use geometry::{is_inline, positioned, sides, solver};
+pub use geometry::{is_inline, positioned, separate as isolates_floats, sides, solver};
 /// The published line records, read and cut by the columns crate.
 pub mod lines {
     pub use super::line_output::{

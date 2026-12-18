@@ -4,9 +4,13 @@ routes nav:
 component App:
   state value = ""
   state retained = "Retained"
+  state uppercase = false
   action edit(v: string):
-    value = v
+    value = uppercase ? v.toUpperCase() : v
   action clear:
+    value = ""
+  action useUppercase:
+    uppercase = true
     value = ""
   view:
     main display="flex" navigationKey=`${top(nav).id}` width="100%" height="100%":
@@ -22,3 +26,5 @@ component App:
             text `Model: ${value}` testId="model" width=240 height=32
             button press=clear aria-label="Clear" width=96 height=44:
               text "Clear"
+            button press=useUppercase aria-label="Uppercase" testId="uppercase" width=120 height=44:
+              text "Uppercase"

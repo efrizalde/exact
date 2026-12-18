@@ -81,17 +81,15 @@ pub(super) fn stage_bundle_assets(
     let exls = exact_loader::exls::encode_for_plan(plan);
     write_bundle(bundle, canonical, origin, plan, ibc, exls.as_deref())?;
     fs::write(bundle.join("hello.plan"), plan).map_err(|e| e.to_string())?;
-    let exls_path = bundle.join("launch.exls");
-    if let Some(exls_bytes) = &exls {
-        fs::write(&exls_path, exls_bytes).map_err(|e| e.to_string())?;
-    } else if exls_path.exists() {
-        let _ = fs::remove_file(&exls_path);
-    }
-    let asset = bundle.join("app.ibc");
-    if let Some(bytes) = ibc {
-        fs::write(asset, bytes).map_err(|e| e.to_string())?;
-    } else if asset.exists() {
-        fs::remove_file(asset).map_err(|e| e.to_string())?;
+    for (name, bytes) in [("launch.exls", exls.as_deref()), ("app.ibc", ibc)] {
+        let path = bundle.join(name);
+        if let Some(bytes) = bytes {
+            fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        } else if let Err(error) = fs::remove_file(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("could not remove stale {name} ({error})").into());
+            }
+        }
     }
     Ok(())
 }
@@ -152,7 +150,7 @@ pub fn record(
 /// adds only its own code and replaces nothing the app links (P9).
 pub(super) fn link(args: &mut Vec<String>, delivery: bool, simulator: bool) -> Result<()> {
     if delivery {
-        let archive = build_archive(&root(), catalogue::target(simulator), "delivery")?;
+        let archive = build_archive(catalogue::target(simulator), "delivery", None)?;
         args.push(archive.display().to_string());
     }
     Ok(())
@@ -160,13 +158,14 @@ pub(super) fn link(args: &mut Vec<String>, delivery: bool, simulator: bool) -> R
 
 /// Build the same delivery runtime on a non-UIKit Apple target.
 pub fn target_archive(target: &str) -> Result<PathBuf> {
-    build_archive(&root(), target, "delivery")
+    build_archive(target, "delivery", None)
 }
 
 /// Builds the opt-in link unit `exact-apple-<unit>` (`delivery`, `auth` or `account-origin`)
 /// as a static archive for `target` with the device recipe, through its wrapper snapshot like
 /// every device archive. An hourly row builds it in the compiler directory it owns.
-pub(super) fn build_archive(root: &Path, target: &str, unit: &str) -> Result<PathBuf> {
+pub(super) fn build_archive(target: &str, unit: &str, paged_code: Option<bool>) -> Result<PathBuf> {
+    let root = root();
     let library = format!("exact_apple_{}", unit.replace('-', "_"));
     let package = format!("exact-apple-{unit}");
     let name = format!("rust-{unit}");
@@ -180,24 +179,13 @@ pub(super) fn build_archive(root: &Path, target: &str, unit: &str) -> Result<Pat
     let directory = target_dir.to_str().ok_or("the archive path is not UTF-8")?;
     let mut args = rust_archive_in(target, directory, &package);
     args.push("--message-format=json".into());
-    let cargo = catalogue::device_cargo(root, &target_dir, &mut args)?;
-    let output = catalogue::run_recipe_command(root, cargo, "cargo", &args)
+    let mut cargo = catalogue::device_cargo(&root, &target_dir, &mut args)?;
+    if let Some(paged) = paged_code {
+        origin_product::select_code(&mut cargo, paged);
+    }
+    let output = catalogue::run_recipe_command(&root, cargo, "cargo", &args)
         .map_err(|e| format!("{package} build failed for {target}: {e}"))?;
-    output
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| {
-            row["reason"] == "compiler-artifact" && row["target"]["name"] == library.as_str()
-        })
-        .filter_map(|row| {
-            row["filenames"]
-                .as_array()?
-                .iter()
-                .filter_map(|path| path.as_str())
-                .map(PathBuf::from)
-                .find(|path| path.extension().is_some_and(|ext| ext == "a"))
-        })
-        .next()
+    core_product::artifact_archive(&output, &library)
         .ok_or_else(|| format!("Cargo did not report the {package} archive").into())
 }
 
@@ -386,6 +374,20 @@ mod tests {
         assert_eq!(header, C_HEADER);
         assert!(header.contains("exact_delivery_crash_marker_retain"));
         assert!(sources[0].ends_with("apple/delivery/swift/DeliveryHost.swift"));
+    }
+
+    #[test]
+    fn staging_refuses_an_optional_asset_it_cannot_remove() {
+        for name in ["app.ibc", "launch.exls"] {
+            let bundle = tempfile::tempdir().unwrap();
+            let path = bundle.path().join(name);
+            let stage = || stage_bundle_assets(bundle.path(), None, None, b"plan", None);
+            fs::write(&path, b"stale").unwrap();
+            stage().unwrap();
+            assert!(!path.exists());
+            fs::create_dir(&path).unwrap();
+            assert!(stage().unwrap_err().to_string().contains(name));
+        }
     }
 
     #[test]

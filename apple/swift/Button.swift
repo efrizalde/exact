@@ -1,6 +1,6 @@
 import UIKit
 
-final class SceneButton: UIButton {
+final class SceneButton: SceneButtonBase {
   weak var host: SessionView?
   var slop = UIEdgeInsets.zero
   override func tintColorDidChange() {

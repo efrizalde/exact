@@ -66,10 +66,12 @@ pub(super) fn run(request: &Request) -> Outcome {
             "excluded":r.excluded,
             "fleet_sha256":r.fleet_sha256,
             "comparison":r.comparison,
-            "bootstrap_provenance":"unverified"
+            "bootstrap_provenance":"unverified",
+            "plan_decoding":"pending"
         }),
         text: format!(
-            "{state} local set of {} routes, {} excluded. Binary provenance unverified. Fleet {}. Comparison {}",
+            "{state} local set of {} routes, {} excluded. Binary provenance unverified. \
+             Plan decoding pending. Fleet {}. Comparison {}",
             r.changed, r.excluded, r.fleet_sha256, r.comparison
         ),
         ..Outcome::default()
