@@ -335,8 +335,8 @@ export function assertWorkerWasmUrl(code, check = false) {
 }
 export function assertMinifiedJs(file, code, emitted = [file]) {
   const graph = new Set(emitted);
-  for (const m of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|(?:^|[;}\s])import\s*)(['"`])([^'"`]+)\1/g)) {
-    const spec = m[2], target = normId('./' + file, spec)?.slice(2);
+  for (const { path: spec } of new Bun.Transpiler({ loader: 'js' }).scanImports(code)) {
+    const target = normId('./' + file, spec)?.slice(2);
     assert(target && graph.has(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
   }
   const shrunk = minifySync(file, code, { module: true }).code;

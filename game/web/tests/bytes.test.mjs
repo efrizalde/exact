@@ -922,23 +922,19 @@ describe('delivery JavaScript bundling and minification', () => {
       const sound = split.chunks.find(c => c.file === 'sound.mjs');
       assert(!sound.code.includes('.js'), `${label}: emitted reference must not point to .js: ${sound.code}`);
     }
-    // Seeds: import outside emitted chunk graph, escaping root, external bare specifier, and hand-renamed .js entry.
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{a}from"./missing.mjs";export{a};', ['entry.mjs', 'sound.mjs']),
-      /missing\.mjs/,
-    );
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{a}from"../outside.mjs";export{a};', ['entry.mjs', 'sound.mjs']),
-      /outside\.mjs/,
-    );
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{a}from"external-pkg";export{a};', ['entry.mjs', 'sound.mjs']),
-      /external-pkg/,
-    );
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{clicks as e}from"./entry.js";export{e};', ['entry.mjs', 'sound.mjs']),
-      /entry\.js/,
-    );
+    // A field in an emitted game shape can have the same name as a keyword.
+    assertMinifiedJs('entry.mjs', 'export const a=["from",{record:[["x",1]]}];');
+    for (const [code, missing] of [
+      ['import{a}from"./missing.mjs";export{a};', /missing\.mjs/],
+      ['import{a}from"../outside.mjs";export{a};', /outside\.mjs/],
+      ['import{a}from"external-pkg";export{a};', /external-pkg/],
+      ['import{clicks as e}from"./entry.js";export{e};', /entry\.js/],
+      ['import"./side.mjs";', /side\.mjs/],
+      ['export*from"./other.mjs";', /other\.mjs/],
+      ['import(`./later.mjs`);', /later\.mjs/],
+    ]) {
+      assert.throws(() => assertMinifiedJs('sound.mjs', code, ['entry.mjs', 'sound.mjs']), missing);
+    }
   });
 
   test('folded worker bundles strip dead ring encode_fixture, point only at the page wasm, and refuse an unstripped ring seed', async () => {
