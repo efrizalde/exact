@@ -216,8 +216,7 @@ function withoutFlag(source, flag, tag) {
   const replace = node => {
     if (flag === 'EMBED') {
       if (node.type === 'IfStatement' && value(node.test) === false) return text(node.alternate);
-      const folded = value(node);
-      return folded === undefined ? undefined : String(folded);
+      return value(node)?.toString();
     }
     if (node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) return `export const ${flag} = false;`;
     if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
@@ -329,15 +328,16 @@ export function assertWorkerWasmUrl(code, check = false) {
   assert(check ? urls[0].includes('../fixture.wasm') : /^['"`]\.\/fixture\.wasm['"`]$/.test(urls[0]), `wrong worker fixture.wasm URL: ${urls[0]}`);
 }
 export function assertMinifiedJs(file, code, emitted = [file]) {
-  const graph = new Set(emitted);
   // The import scanner reports literal paths only. A computed path has no target we can verify.
-  const literal = ({ source }) => typeof source.value === 'string' || (source.type === 'TemplateLiteral' && !source.expressions.length);
-  const checkImport = node => assert(literal(node), `${file} contains a computed import; fix: use a literal path to a bundled module`);
+  const literal = node => node.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : node.value;
+  const checkImport = ({ source }) => assert(typeof literal(source) === 'string', `${file} contains a computed import; fix: use a literal path to a bundled module`);
   for (const { path: spec } of new Bun.Transpiler({ loader: 'js' }).scanImports(code)) {
     const target = normId('./' + file, spec)?.slice(2);
-    assert(target && graph.has(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
+    assert(target && emitted.includes(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
   }
-  const browserCall = ({ callee }) => assert((callee.object ?? callee).name !== 'require', `${file} calls require; fix: bundle the dependency as a browser module`);
+  const browserGlobal = object => ['globalThis', 'window', 'self'].includes(object?.name);
+  const root = ({ object, property, computed, name }) => browserGlobal(object) ? (computed ? literal(property) : property.name) : object?.name ?? name;
+  const browserCall = ({ callee }) => assert(root(callee) !== 'require', `${file} calls require; fix: bundle the dependency as a browser module`);
   new Visitor({ ImportExpression: checkImport, CallExpression: browserCall }).visit(parseAst(code));
   const shrunk = minifySync(file, code, { module: true }).code;
   assert(code.length <= shrunk.length + 16, `${file} is not minified (${code.length} bytes vs ${shrunk.length} minified); fix: minify delivery JavaScript through rolldown`);
