@@ -224,7 +224,6 @@ impl Built {
             items,
             rows,
             removals,
-            replaces: Vec::new(),
         }
     }
 

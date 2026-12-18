@@ -640,6 +640,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [19, "Reuse unchanged UIKit row content when an inset moves direct scroll children (LLP 1245.000 S3)."],
   [77, "Keep the selected list under the large navigation bar with a full native clip (LLP 1245.000 S3)."],
   [15, "Let UIKit place the large title again when the selected scroll view moves (LLP 1245.000 S3)."],
   [10, "Keep the resting list at UIKit’s adjusted top when a controller selects it (LLP 1245.000 S3)."],

@@ -93,6 +93,9 @@ extension SessionView {
     #elseif STATUS_ANNOUNCEMENTS
       let inertRoots: [UInt32]? = nil
     #endif
+    #if SCROLL || NOTES
+      var translated = Set<UInt32>()
+    #endif
     let shapeFlags = viewShapeFlags() | SceneFlag.stickyTopHeader
     for n in revision.nodes {
       let old = snapshot.node(n.node)
@@ -106,16 +109,24 @@ extension SessionView {
         old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation
         || ((old!.flags ^ n.flags) & shapeFlags) != 0
       if shape || old!.frame != n.frame { geometry.append(n.node) }
-      if old == nil || old!.flags != n.flags || old!.kind != n.kind
-        || old!.generation != n.generation
-      {
-        gates.insert(n.node)
-      }
+      if shape || old?.flags != n.flags { gates.insert(n.node) }
       if shape { replaced.append(n.node) }
       if let old, old.generation != n.generation { generations.append(n.node) }
       // A frame change carries the entire child list. Equal lists already
       // establish every parent link, even when a title moves a long column.
       let oldKids = snapshot.children(n.node)
+      #if SCROLL || NOTES
+        // A moving inset can translate direct rows without changing their content.
+        if !whole, revision.removals.isEmpty, !shape, let old, old.y != n.y,
+          (old.x, old.width, old.height) == (n.x, n.width, n.height),
+          n.children_count == 0, oldKids.isEmpty,
+          let view = views[n.node], view.superview is UIScrollView,
+          (n.kind == SceneKind.text.rawValue && type(of: view) == PlatformLabel.self)
+            || (n.kind == SceneKind.box.rawValue && type(of: view) == PlatformBox.self)
+        {
+          translated.insert(n.node)
+        }
+      #endif
       let start = Int(n.children_offset)
       let children = revision.children[start..<(start + Int(n.children_count))]
       guard !oldKids.elementsEqual(children) else { continue }
@@ -339,14 +350,18 @@ extension SessionView {
       #endif
     #endif
     publishShownInputs(snapshot, session)
-    var touched = Set(revision.nodes.map(\.node))
+    var touched = Set(revision.presented)
     #if APPEARANCE
       touched.formUnion(tierChanged)
     #endif
-    touched.formUnion(revision.presented)
     noteListPlacementsHook(self, revision)
     addVectorTouched(&touched, revision, snapshot)
     addGlyphTextTouched(&touched, revision)
+    #if SCROLL || NOTES
+      let stableTree = !navChanged && !rootsChanged && movedChildren.isEmpty
+      translated.subtract(touched)
+    #endif
+    touched.formUnion(revision.nodes.map(\.node))
     #if APPEARANCE
       if whole { paintOrderNodes.removeAll(keepingCapacity: true) }
       for s in revision.stacking { paintOrderNodes.insert(s.node) }
@@ -398,8 +413,12 @@ extension SessionView {
       let trackViews = watchReadouts
     #endif
     for id in touched {
+      let gated = gates.contains(id)
+      #if SCROLL || NOTES
+        if stableTree && !gated && translated.contains(id) { continue }
+      #endif
       let prev = trackViews ? views[id] : nil
-      update(id, skipAccess: gates.contains(id))
+      update(id, skipAccess: gated)
       guard trackViews, views[id] !== prev else { continue }
       #if COLOUR_SCOPES
         if appliesScopes && views[id] != nil { created.append(id) }

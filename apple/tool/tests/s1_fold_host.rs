@@ -1473,12 +1473,14 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     );
 
     let has_ios_27_1 = stdout.contains("IOS_27_1_APIS_EXECUTED=true");
-    if has_ios_27_1 {
+    {
         let applier_res = run_on_sim(&sim, &applier_bin);
         let applier_out = String::from_utf8_lossy(&applier_res.stdout);
         let applier_err = String::from_utf8_lossy(&applier_res.stderr);
         assert!(
-            applier_res.status.success() && applier_out.contains("FOLD_APPLIER_PASSED"),
+            applier_res.status.success()
+                && applier_out.contains("DIRECT_ROWS_PASSED")
+                && (!has_ios_27_1 || applier_out.contains("FOLD_APPLIER_PASSED")),
             "FoldApplierProbe failed:\nstatus={:?}\nstdout:\n{applier_out}\nstderr:\n{applier_err}",
             applier_res.status
         );

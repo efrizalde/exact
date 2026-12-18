@@ -316,6 +316,13 @@ work. The host posts a new snapshot on a metric change, so a resumable job needs
 no platform call or outstanding measurement ticket. Refused or invalid replies
 end the job before publication and never enter the answer cache.
 
+A measured leaf keeps the last first-line baseline from its content top,
+before the box clamps the baseline to its height. A flush reads it from
+the installed source and retains the published value with the box.
+Restoring a previous source also restores its measurement. Replacing a
+leaf allocates no separate first-line cell
+(`replacing_a_leaf_keeps_its_first_line_with_the_source`).
+
 The box style's `leaf_sizing` distinguishes a control’s intrinsic inline size, a
 font-relative block and a replaced element. Flex and grid read replaced status
 there. The layout tree reports whether a host source is present, so block flow

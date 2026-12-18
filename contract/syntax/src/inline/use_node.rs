@@ -783,9 +783,10 @@ fn prepare_use<'a>(
         child_subst.insert(derive.name.clone(), expr);
     }
     if !owned.is_empty() {
-        (ctx.requests).extend(owned.values().map(|r| (r.clone(), (owner, instance))));
         let thens =
-            super::owned::lift(c, n, &owned, &child_subst, &value_names, *span, routed, ctx);
+            super::owned::lift(c, n, &owned, &child_subst, &value_names, *span, routed, ctx)?;
+        ctx.requests
+            .extend(owned.values().map(|r| (r.clone(), (owner, instance))));
         ctx.extra_actions
             .extend(thens.into_iter().map(|a| (a, instance)));
     }

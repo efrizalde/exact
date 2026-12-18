@@ -84,6 +84,34 @@ fn one_pixel_of_title_motion_keeps_the_rows_on_their_grid() {
 }
 
 #[test]
+fn retiring_a_large_window_releases_node_and_pixel_storage() {
+    use crate::{Acknowledgement, Producer, Tables};
+    let window = |end| {
+        let mut items = vec![node_item(1, 1, 0., 0, (2..=end).collect())];
+        items.extend((2..=end).map(|id| node_item(id, 1, 0., 0, vec![])));
+        Tables { roots: vec![1], items, ..Tables::default() }
+    };
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut grid = PixelGrid::default();
+    producer.walked(window(1024)).unwrap().unwrap();
+    grid.update(producer.snapshot(), true, 2., &[], []);
+    producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();
+    let change = producer.walked(window(64)).unwrap().unwrap();
+    let scene = producer.snapshot();
+    grid.update(scene, false, 2., &[1], change.removals.iter().map(|r| r.key as u32));
+    assert_eq!(scene.tables(), window(64));
+    assert_eq!(grid.origins.len(), 64);
+    for capacity in [
+        scene.items.dense.capacity(),
+        scene.items.index.capacity(),
+        scene.parents.capacity(),
+        grid.origins.capacity(),
+    ] {
+        assert!(capacity <= 4 * 64, "kept capacity {capacity} for 64 nodes");
+    }
+}
+
+#[test]
 fn delta_frames_match_the_absolute_edges_of_a_fresh_tree() {
     let mut s = Snapshot { roots: vec![1], ..Snapshot::default() };
     for id in 1..=96 {

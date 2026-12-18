@@ -536,7 +536,6 @@ impl CoreLayoutDriver {
         if self.is_tier2_text(kind, style) {
             self.job.txn_set_leaf(key, None);
             let meta = self.nodes.find_mut(&slot_key(id)).unwrap();
-            meta.first_line = None;
             meta.leaf_stale = false;
             self.sync_slot_inline_text(id)?;
         } else {

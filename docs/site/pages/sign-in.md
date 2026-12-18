@@ -108,11 +108,29 @@ source me() -> Profile:
   header "Authorization" "Bearer {secret:auth.access_token}"
 ```
 
-- The name is the `auth` block's `secret`, or a name that `app.json` grants with `secret.keep <name>`. Another name is refused with `app-auth-source-secret`.
+- Use the name from `auth.secret` in `app.json` for the access token. It needs no separate grant.
 - A placeholder works only in a header, never in the URL.
 - On iOS the host fills the placeholder from the Keychain as the request leaves. With no token stored, as when no one is signed in, the request is refused before anything is sent. The Keychain item stays on the device and can be read only after the device is first unlocked.
 - When a request gets a 401, or the token has expired, the host refreshes the token once and sends the request again. A refusal of the refresh token (`invalid_grant`) signs the person out.
 - The web refuses a `{secret:…}` header with `web.static-required`. Send the request to the page's own server instead, and let it add the token (see [Sign in on the web](#sign-in-on-the-web)).
+
+### Use another secret in a header
+
+On iOS, a request can use a second header such as `header "X-Device-Key" "{secret:device.key}"`. Declare `secret.keep device.key` in the app's data module. If you put the grant only in `app.json`, the compiler reports `app-auth-source-secret`. The grant lets the host read the secret. The value must already be in the Keychain when the request leaves.
+
+In `app.ts`, export the grants as a single string literal, with one grant per line.
+
+```ts app.ts
+export const grants = "secret.keep device.key";
+```
+
+If the app has no `app.ts` and uses a Rust data crate (`data/Cargo.toml`), return the literal from `grants()` in `data/src/lib.rs`.
+
+```rust data/src/lib.rs
+pub fn grants() -> &'static str {
+    "secret.keep device.key"
+}
+```
 
 ### What the token endpoint returns
 
@@ -186,7 +204,7 @@ With the `Account`, `AuthOutcome` and `Profile` types and the `me()` source from
 
 For an iOS app with an account partition, keep text fields simple. Use `value` and one `input` handler. Omit `submit`, `keycapture`, `keydown` and `hover`, and avoid combining `input` and `change` on one field.
 
-This host also excludes gestures, drag handles, reorder lists, images, vector drawings (`svg`), alerts, dialogs, back guards, `copyText`, `orientationlock`, wake lock, list placement, share commands, `-exact-control-size` and `app.ts`. Run `exact check ios app.contract` to find unsupported features.
+This host also excludes gestures, drag handles, reorder lists, images, vector drawings (`svg`), alerts, dialogs, back guards, `copyText`, `orientationlock`, wake lock, list placement, share commands and `-exact-control-size`. You can [declare grants in `app.ts`](#use-another-secret-in-a-header), but the iOS account host cannot run TypeScript functions or bundle `app.ibc`. Run `exact check ios app.contract` to find unsupported features.
 
 ## Sign in on the web
 
@@ -212,4 +230,8 @@ The web publishes sign-in only for a page without `routes`, without `keep`, and 
 
 ## Standard sign-in packages
 
-Built-in sign-in does not use the `@exact/oauth`, `@exact/sign-in`, `@exact/auth-session` or `@exact/local-auth` packages. Of those, `@exact/auth-session` and `@exact/sign-in` (Apple and Google sign-in) work on the web today, while native hosts refuse them. `exact check` refuses `@exact/oauth` on every host (`manifest-grant-scope-owed`), and `@exact/local-auth`, a biometric check rather than a sign-in, is refused on every host too.
+Built-in sign-in needs no [standard package](../../@main/modules/PACKAGES.md).
+
+- On the web, `@exact/auth-session` opens a sign-in page in a popup. Native hosts refuse the package.
+- `@exact/sign-in` passes `exact check web`, but `signInWithApple` and `signInWithGoogle` fail at runtime with `ClientIdGrantDenied`. Native hosts refuse the package.
+- Every host refuses `@exact/oauth` (`manifest-grant-scope-owed`) and `@exact/local-auth` (a biometric or passcode check).

@@ -230,7 +230,9 @@ fn refresh_is_append_only_preserving_base_table_ids_across_all_catalogues() {
     assert_eq!(pos("ScrollPolicy"), 65);
     assert_eq!(pos("ViewMargins"), 66);
     assert_eq!(pos("ControllerMargins"), 67);
-    assert_eq!(pos("ColourRoles"), 68);
+    assert_eq!(pos("ScrollPosition"), 68);
+    assert_eq!(pos("MarkdownRuns"), 69);
+    assert_eq!(pos("ColourRoles"), 70);
 
     let first_sparse = tables
         .iter()
