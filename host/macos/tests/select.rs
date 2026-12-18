@@ -527,3 +527,48 @@ fn image_results_link_only_the_events_the_image_reads() {
         }
     }
 }
+
+#[test]
+fn seeded_appkit_sheet_check_and_build_agree_on_every_branch() {
+    let app = tempfile::tempdir().unwrap();
+    let config = MacosAppConfig::defaults_for("Sheets");
+    let plan = contract::compile(include_str!("mail/fullscreen.contract")).unwrap();
+    let check = |plan: &exact_plan::Plan, expected: bool| {
+        let report = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
+            .admit_appkit(plan)
+            .unwrap();
+        assert_eq!(report.missing.is_empty(), expected, "{:?}", report.missing);
+        let result = admit_plan(plan, app.path(), false);
+        assert_eq!(result.is_ok(), expected, "{result:?}");
+        for release in [false, true] {
+            let selected = select_for_plan(plan, &config, release);
+            assert!(selected.dialogs && selected.native_hints);
+            let emit = if release {
+                exact_core_link::emit_appkit
+            } else {
+                exact_core_link::emit_appkit_development
+            };
+            let result = emit(
+                plan,
+                selected.archive_plan.images,
+                selected.archive_plan.tier2,
+                selected.native_hints,
+                selected.scene_admission,
+            );
+            assert_eq!(result.is_ok(), expected, "{:?}", result.err());
+        }
+    };
+    check(&plan, true);
+    for (valid, invalid) in [("75% large", "101%"), ("visible", "shown")] {
+        let mut bad = plan.clone();
+        let index = bad.strings.iter().position(|s| s == valid).unwrap();
+        bad.strings.set(index, invalid);
+        check(&bad, false);
+    }
+    let hello = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let selected = select_for_plan(&hello, &config, true);
+    assert!(!selected.dialogs);
+    let (_, swift) = emit_links(&selected);
+    assert!(!swift.contains("dialogAttributes("));
+    assert!(!swift.contains("MacSheetHeight"));
+}

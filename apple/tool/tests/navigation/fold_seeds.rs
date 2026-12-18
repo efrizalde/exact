@@ -3,8 +3,26 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 13] {
+) -> [(PathBuf, &'static str, bool); 16] {
     [
+        (
+            "clipped_title",
+            "bar.setNeedsLayout()",
+            "_ = bar",
+            "contained list clipped the large title without a bar layout",
+        ),
+        (
+            "title_on_resize",
+            "previousTop != newValue.minY",
+            "true",
+            "bottom clearance invalidated the large title",
+        ),
+        (
+            "title_on_sibling",
+            "controller.contentScrollView(for: .top) === self",
+            "true",
+            "unselected list invalidated the large title",
+        ),
         (
             "display_change",
             "old.width == size.height && old.height == size.width",

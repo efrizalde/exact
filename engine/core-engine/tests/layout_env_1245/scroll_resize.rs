@@ -187,6 +187,13 @@ component App
               button press=topEdge testId="top"
                 text "Top"
               column height=1200
+            column position="absolute" inset=0 pointer-events="none" padding-top="var(--exact-safe-area-inset-top, 0px)"
+              column testId="safe" flex=1 position="relative"
+                column testId="rail" position="absolute" right=15 bottom=16 width=76 max-height="calc(100% - 32px)" gap=20
+                  scroll testId="badges" width="100%" min-height=0 flex-shrink=1 pointer-events="auto"
+                    column height=436
+                  button testId="toggle" width=48 height=46 flex-shrink=0 pointer-events="auto" press=bar
+                    text "Badges"
         else
           column navigationKey=`${e.id}` position="absolute" inset=0
 "#;
@@ -245,6 +252,7 @@ fn check_controller_edges(plan: Plan) {
         let list = mounted(&mut engine, &scene, "list");
         assert_eq!(engine.local_safe_area(list).unwrap().top, 70. - top);
         assert_eq!(node_frame(&mut engine, &scene, "bar").1, 70. - top);
+        check_badge_port(&mut engine, &scene, report, top, bottom);
         if action == "bar" && top > 0. {
             assert_eq!(
                 engine.update_controller(sheet, report, None, [16., 16.]),
@@ -265,6 +273,29 @@ fn check_controller_edges(plan: Plan) {
         node_frame(&mut engine, &scene, "sheet"),
         (17., 0., 372., 280.)
     );
+    check_badge_port(&mut engine, &scene, report, 0., 190.);
+}
+
+#[cfg(exact_native)]
+fn check_badge_port(
+    engine: &mut CoreEngine,
+    scene: &Snapshot,
+    report: OwnerSample,
+    top: f32,
+    bottom: f32,
+) {
+    let (_, y, _, height) = node_frame(engine, scene, "safe");
+    // The photo list can start under the bar. The sibling overlay clears it once.
+    let clearance = report.safe_area.top;
+    assert_eq!(top + y, clearance);
+    assert_eq!(height, report.height - bottom - clearance);
+    let (_, start, _, extent) = node_frame(engine, scene, "rail");
+    assert_eq!((start, extent), (16., height - 32.));
+    let badges = mounted(engine, scene, "badges");
+    assert_eq!(engine.local_safe_area(badges).unwrap().top, 0.);
+    let (_, offset, width, visible) = node_frame(engine, scene, "badges");
+    assert_eq!((offset, width, visible), (0., 76., extent - 20. - 46.));
+    assert_eq!(node_frame(engine, scene, "toggle").1, visible + 20.);
 }
 
 #[cfg(exact_native)]

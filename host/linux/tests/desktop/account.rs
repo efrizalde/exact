@@ -125,15 +125,42 @@ fn seeded_collection_commands_require_a_matching_presenter() {
     origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     assert!(origin::decode(&encode(&app, &plain).unwrap()).is_err());
     assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
-    for other in [
-        r#"input type="checkbox" aria-label="Pin""#,
-        r#"input type="date" aria-label="Due""#,
-        r#"button "Other" -exact-menu="file""#,
-    ] {
-        let edited = menu.replace(
+    for base in [&source, &menu] {
+        let controls = base.replace(
             "button \"Done\"",
-            &format!("{other}\n        button \"Done\""),
+            r#"input type="checkbox" aria-label="Pin"
+        input type="checkbox" switch aria-label="Alerts"
+        input type="date" aria-label="Due"
+        input type="time" aria-label="Start"
+        input type="range" aria-label="Priority"
+        select value=title change=typeTitle aria-label="Name":
+          option "Oak"
+        button "Done""#,
         );
-        assert!(compile(&edited).is_err(), "{other}");
+        let (app, plan) = compile(&controls).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v3"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
+    for source in [&source, &menu] {
+        let files = source.replace(
+            "button \"Done\"",
+            r#"input type="file" aria-label="Import"
+        button "Done""#,
+        );
+        let (app, plan) = compile(&files).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v3"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    }
+    let inert = menu.replace(
+        "button \"Done\"",
+        r#"button "Other" -exact-menu="file"
+        button "Done""#,
+    );
+    assert!(compile(&inert).is_err());
 }

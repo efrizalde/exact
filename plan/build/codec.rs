@@ -599,7 +599,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
 
     w.push_str(
-        r#"    /// Borrow the two byte pools while keeping the same hot row and string
+        r#"    /// Borrow the byte and validated string pools while keeping the same hot
     /// lookups as an owned plan. The mapping must live for the whole process.
     pub(crate) fn decode_admitted_mapped<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {
         Self::decode_from_admitted::<ADMITTED>(bytes, Some(crate::input::Lending::Pools(bytes)), None, false)
@@ -741,7 +741,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(
         w,
-        "        let strings = if (pool_mask & 1) != 0 {{ crate::pool::Strings::decode_nonempty(&mut r, bytes, lent)? }} else {{ crate::pool::Strings::default() }};"
+        "        let strings = if (pool_mask & 1) != 0 {{ crate::pool::Strings::decode_nonempty(&mut r, bytes, pools)? }} else {{ crate::pool::Strings::default() }};"
     );
     w.push_str(
         r#"        let mut pool = |bit| -> Result<alloc::borrow::Cow<'static, [u8]>, PlanError> {

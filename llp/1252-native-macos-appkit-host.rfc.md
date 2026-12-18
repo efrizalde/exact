@@ -22,7 +22,7 @@
 | `1252/package-target` | The builder and checker use the macOS package target (D2). | `cargo test -p exact-cli --test table macos_checks_keyboard_overlay_support_for_the_window_host` | holds |
 | `1252/check-scroll` | The checker accepts AppKit scroll padding and margins (D2). | `cargo test -p exact-cli --test table macos_check_recognizes_native_scroll_padding_and_margins` | holds |
 | `1252/scale-origin` | D3 places a view around its literal pivot. Select playback separately from immediate transforms. | `cargo test -p exact-macos --test select mac_scale_pivot` | holds |
-| `1252/opacity-keyframes` | D3 keeps a fade continuous through a safe-area change and removes the interactive view before its exit finishes. | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
+| `1252/opacity-keyframes` | D3 keeps a fade continuous through a safe-area change, turns a keyframe rotation about the view centre, plays a keyframe translation from the static translation and removes the interactive view before its exit finishes. | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
 | `1252/layout-motion` | D3 moves retained cards with a native spring. Reversing during scale preserves their presented edges. Safe-area changes place the grid immediately. | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
 | `1252/transition` | D3 keeps the scaled corner fixed on presented frames, reverses from the displayed pose, runs independent translation, opacity and background color clocks, and stops at the model values on `none`. | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
 | `1252/collection-sides` | A change to the safe sides of a covering window changes column count while preserving the vertical reading position, zero horizontal travel and the cover’s drawing and hit area (D3). | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
@@ -571,6 +571,21 @@ dismissal finishes even when no further scene arrives. Exercise the same
 return without any sheet routes in `mail::fullscreen_dialog_on_main`.
 A queued dismissal callback must leave focus alone after retirement.
 
+An AppKit dialog sheet uses the first height in `navigationDetent`.
+Limit it to the smaller of the presenting view’s height and the window’s
+content layout height so a covering view leaves room for the title bar.
+`large` fills that space, `medium` takes half and percentages use the same
+limit. Clamp point heights and `fit-content` to that limit too. Until the
+content has a height, use 240 points for `fit-content`. Validate
+`navigationGrabber` with the same rules as UIKit. AppKit draws no grabber.
+
+Keep the sheet open when a button edits its content. Present a child
+sheet or alert on the front sheet and dismiss children first. In
+`mail::fullscreen_dialog_on_main`, change the parent’s height with a
+half-height child open. Both windows must resize in place. In a background
+preview the child takes half the parent card’s height while both
+backdrops cover the document.
+
 A route sheet follows its presenter's explicit window appearance for
 the life of the presentation. When the presenter clears the override,
 clear it on the sheet so AppKit can follow the application. A nested
@@ -586,12 +601,20 @@ window frame and toolbar.
 
 These offscreen checks do not establish frontmost VoiceOver behavior.
 
-#### Opacity keyframes
+#### Opacity and transform keyframes
 
 Select the shared Apple track builder only for a plan that uses keyframes.
-AppKit accepts opacity tracks. Check every choice of each entry and exit
-animation. Report the authored binding if any choice uses an unsupported
-track. Keep the clock with the mounted layer and generation across a move,
+AppKit accepts opacity, translation and planar rotation tracks. Check every
+choice of each entry and exit animation. Report the authored binding if
+any choice uses an unsupported track.
+
+Placement applies the static transform. Play the difference between each
+keyframe and that transform. Rotate about the layer centre. On entry and
+exit, only the last animation on each channel plays. Removing it restores
+the earlier track at its current time. Keep infinite animations attached
+when AppKit reorders a layer.
+
+Keep the clock with the mounted layer and generation across a move,
 a change of exit instructions or a new safe area. Removing the declaration clears
 the track. Reduce Motion skips playback and retains a requested final fill.
 
@@ -1543,10 +1566,10 @@ access keep Core on main.
 
 The host keeps one immutable mapping of the bundled plan for the process
 lifetime. When the base address and length both match, the worker can
-borrow that mapping across startup. The decoder lends its bytecode and
-data pools. It keeps decoded rows and strings so a lookup does no extra
-decoding. Other inputs, including delivered plans, retain their own bytes.
-Both paths validate the same tables before admission.
+borrow that mapping across startup. The decoder lends its bytecode, data
+and pre-validated string spans so a lookup does no extra decoding, while
+keeping decoded rows owned. Other inputs, including delivered plans, retain
+their own bytes. Both paths validate the same tables before admission.
 
 The workspace uses its own window worker for input, layout and app
 replies. AppKit owns the split view, table, panels and native editors.

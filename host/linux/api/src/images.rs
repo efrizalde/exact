@@ -16,8 +16,34 @@ pub struct Images {
     /// Installed from the binary section before checking the plan.
     #[serde(skip)]
     pub files: BTreeMap<String, Vec<u8>>,
+    #[serde(skip)]
+    first: Option<Box<FirstFrame>>,
     urls: BTreeSet<String>,
     origins: BTreeSet<String>,
+}
+
+type FirstFrame = BTreeMap<String, std::sync::OnceLock<Checked>>;
+
+#[derive(Clone, Debug)]
+struct Checked {
+    digest: [u8; 32],
+    image: Raster,
+}
+
+/// Only a single desktop window consumes pixels at admission. A command
+/// presenter can clone its catalogue for additional windows.
+pub fn open_window<const MOTION: bool, const DATA: bool>(
+    bytes: &[u8],
+) -> Result<(App, Plan), String> {
+    let (mut header, plan) = unpack_plan(bytes)?;
+    if header.app.images.files.len() > 1
+        && plan.router.is_none()
+        && plan.component_uses.is_empty()
+        && header.app.provider(&plan).base() != Provider::Commands
+    {
+        header.app.images.first = Some(Box::default());
+    }
+    Ok((validate_header::<MOTION, DATA>(header, &plan)?, plan))
 }
 
 pub fn origin(url: &str) -> Option<&str> {
@@ -109,6 +135,36 @@ fn charge(remaining: &mut usize, name: &str, len: usize) -> Result<(), String> {
 }
 
 impl Images {
+    /// Hand checked pixels to the first frame once. Embedders can edit the catalogue.
+    pub fn take_initial(&mut self, path: &str) -> Option<Raster> {
+        let checked = self.first.as_mut()?.remove(path)?.into_inner()?;
+        let digest: [u8; 32] = Sha256::digest(self.files.get(path)?).into();
+        (checked.digest == digest).then_some(checked.image)
+    }
+
+    pub fn has_initial(&self) -> bool {
+        self.first
+            .as_ref()
+            .is_some_and(|slots| slots.values().any(|slot| slot.get().is_some()))
+    }
+
+    pub fn take_initial_fit(&mut self, path: &str, w: u32, h: u32) -> Option<Raster> {
+        let image = &self.first.as_ref()?.get(path)?.get()?.image;
+        if w == 0
+            || h == 0
+            || w > image.width / 4
+            || h > image.height / 4
+            || w * image.height != h * image.width
+        {
+            return None;
+        }
+        self.take_initial(path)
+    }
+
+    pub fn finish_initial(&mut self) {
+        self.first = None;
+    }
+
     pub(super) fn index(&self) -> Result<Vec<(String, usize)>, String> {
         let mut remaining = 16 * MIB;
         let mut files = Vec::with_capacity(self.files.len());
@@ -152,7 +208,7 @@ impl Images {
         self.files.is_empty() && !self.remote()
     }
 
-    fn required(plan: &Plan) -> Result<Self, String> {
+    fn required(plan: &Plan, mut first: Option<&mut FirstFrame>) -> Result<Self, String> {
         let mut images = Self::default();
         for node in plan.nodes.iter() {
             for item in node.bindings.iter().map(|id| plan.binding(id)) {
@@ -160,7 +216,13 @@ impl Images {
                     continue;
                 }
                 if let Some(id) = direct(plan.code(item.expr), Opcode::Str) {
-                    images.require(plan.str(exact_plan::StrId(id)), true)?;
+                    let path = plan.str(exact_plan::StrId(id));
+                    images.require(path, true)?;
+                    if let Some(slots) = first.as_deref_mut() {
+                        if node.arm.is_none() && images.files.contains_key(path) {
+                            slots.entry(path.into()).or_default();
+                        }
+                    }
                     continue;
                 }
                 let mut values = BTreeSet::new();
@@ -216,7 +278,7 @@ impl Images {
     }
 
     fn baked(plan: &Plan) -> Result<Self, String> {
-        let mut images = Self::required(plan)?;
+        let mut images = Self::required(plan, None)?;
         let mut remaining = 16 * MIB;
         for (key, data) in &mut images.files {
             if let Some(name) = key.strip_prefix("symbol:") {
@@ -231,7 +293,7 @@ impl Images {
 
     /// Embedded trials supply a plan without a project directory.
     pub fn symbols(plan: &Plan) -> Result<Self, String> {
-        let images = Self::baked(plan)?;
+        let mut images = Self::baked(plan)?;
         if images.remote() || images.files.keys().any(|key| !key.starts_with("symbol:")) {
             return Err("the world HUD requires self-contained symbols".into());
         }
@@ -241,7 +303,7 @@ impl Images {
 
     /// A source drawing trial reads the same files as the packager.
     pub fn bundled(root: &Path, plan: &Plan) -> Result<Self, String> {
-        let images = Self::collect(root, plan)?;
+        let mut images = Self::collect(root, plan)?;
         if images.remote() {
             return Err("Use only bundled images in a Linux drawing.".into());
         }
@@ -287,8 +349,8 @@ impl Images {
         Ok(images)
     }
 
-    pub(super) fn check(&self, plan: &Plan) -> Result<(), String> {
-        let required = Self::required(plan)?;
+    pub(super) fn check(&mut self, plan: &Plan) -> Result<(), String> {
+        let required = Self::required(plan, self.first.as_deref_mut())?;
         let same_keys = self.files.keys().eq(required.files.keys());
         if !same_keys || self.urls != required.urls || self.origins != required.origins {
             return Err("image catalogue does not match the Linux plan".into());
@@ -335,6 +397,15 @@ impl Images {
         }
         let check = |files: &[(&str, &[u8])]| {
             files.iter().try_for_each(|(name, data)| {
+                if let Some(slot) = self.first.as_ref().and_then(|m| m.get(*name)) {
+                    let image = png(data).map_err(|e| format!("{name}: {e}"))?;
+                    slot.set(Checked {
+                        digest: Sha256::digest(data).into(),
+                        image,
+                    })
+                    .map_err(|_| format!("{name}: repeated initial image"))?;
+                    return Ok(());
+                }
                 png_reader(data)
                     .and_then(finish)
                     .map_err(|e| format!("{name}: {e}"))
@@ -354,6 +425,7 @@ impl Images {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct Raster {
     pub width: u32,
     pub height: u32,

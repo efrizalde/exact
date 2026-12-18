@@ -522,7 +522,8 @@ impl Line {
         let mut normal = None;
         let mut overlay = None;
         let colored = match frame.reuse.take() {
-            Some(Reuse::Plain) => frame.colored,
+            // After painting one clip the rest of the bitmap can still be stale.
+            Some(Reuse::Plain) if local == field => frame.colored,
             Some(Reuse::Layers {
                 normal: base,
                 highlight,
@@ -766,7 +767,9 @@ impl Line {
                 bottom: height,
             };
             let mut restored = false;
-            let area = match old {
+            let empty = [RECT::default(); 2];
+            let all = [field, RECT::default()];
+            let areas = match old {
                 Some((old, ink)) if view.same_ink(&old) => {
                     frame.colored = ink.colored;
                     if focused {
@@ -776,9 +779,9 @@ impl Line {
                         }
                     }
                     if ink.selected == frame.selected {
-                        RECT::default()
+                        empty
                     } else {
-                        field
+                        all
                     }
                 }
                 Some((old, ink))
@@ -798,7 +801,7 @@ impl Line {
                     if restored {
                         frame.colored = true;
                         frame.reuse = Some(Reuse::Plain);
-                        RECT::default()
+                        empty
                     } else {
                         frame.colored = ink.colored;
                         view.repaint_pair(&old, ink.colored)
@@ -806,13 +809,15 @@ impl Line {
                                 visible::retain(self.bitmap.borrow().GetMemoryDC(), a, b, field)
                                     .ok()
                             })
-                            .unwrap_or(field)
+                            .unwrap_or(all)
                     }
                 }
-                _ => field,
+                _ => all,
             };
-            if !IsRectEmpty(&area).as_bool() {
-                frame.colored = self.raster(&view, field, &mut frame, placeholder, area)?;
+            for area in areas {
+                if !IsRectEmpty(&area).as_bool() {
+                    frame.colored = self.raster(&view, field, &mut frame, placeholder, area)?;
+                }
             }
             self.rendered.set(Some(frame));
             if store.document.borrow().revision() != view.revision {

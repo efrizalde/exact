@@ -674,11 +674,6 @@ pub(crate) fn file_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: b
     !canvas && (all_controls || native(plan, "File"))
 }
 
-/// Whether this Apple product links the date and time picker.
-pub fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
-    !canvas && (all_controls || native(plan, "Date") || native(plan, "Time"))
-}
-
 /// Select Swift sources with the complete catalogue. The base catalogue omits Image.
 pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
     let Some(want) = exact_scene_images::Kind::named(kind).filter(|k| k.name() == kind) else {
@@ -690,10 +685,11 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 }
 
 mod fields;
+pub use fields::{date_picker, growing_textarea, textarea};
 pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
+    DatePickers,
 };
-pub use fields::{growing_textarea, textarea};
 
 fn scene_table() -> serde_json::Value {
     serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")

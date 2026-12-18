@@ -77,17 +77,20 @@ impl Package {
     ) -> Result<(api::App, exact_plan::Plan), String> {
         self.prepare(
             |bytes| {
-                let (app, plan) = api::decode_desktop::<
-                    MOTION,
-                    { cfg!(any(feature = "reads", feature = "local")) },
-                >(bytes)?;
+                const DATA: bool = cfg!(any(feature = "reads", feature = "local"));
+                let (app, plan) = api::open_window::<MOTION, DATA>(bytes)?;
                 if provider != app.provider(&plan) || (dev && !app.dev) {
                     return Err("wrong Linux host or launch mode".into());
                 }
                 entry.check(&plan)?;
                 Ok((app, plan))
             },
-            || gtk4::init().map_err(|e| e.to_string()),
+            || {
+                gtk4::init().map_err(|e| e.to_string())?;
+                // The first widget would otherwise wait for GTK to load the theme.
+                let _ = gtk4::Settings::default();
+                Ok(())
+            },
         )
     }
 
@@ -108,8 +111,7 @@ impl Package {
             };
             let display = init();
             let app = check.join().unwrap()?;
-            display?;
-            Ok(app)
+            display.map(|()| app)
         })
     }
 }

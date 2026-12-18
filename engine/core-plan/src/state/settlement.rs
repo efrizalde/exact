@@ -633,7 +633,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     Some((k, rows)) => (k.fns.reads_any)(rows.as_ref(), &changed),
                     None => region.reads.reads_any(&changed),
                 };
-                if reads_changed || !locals.is_empty() || windows.is_some() {
+                if !reads_changed
+                    && !locals.is_empty()
+                    && region.live.unread(&locals)
+                    && windows.is_none_or(|w| !w.reads_changed(&changed))
+                {
+                    region_reads = Some(RegionChange::Unread(locals));
+                } else if reads_changed || !locals.is_empty() || windows.is_some() {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
                     image.questions = Some(&questions);
                     // A family aggregate and each page projection read the
@@ -980,4 +986,16 @@ pub(super) fn region_refusal(plan: &Plan, e: Trap) -> ActionError {
         }
         e => ActionError::Trap(e),
     }
+}
+
+/// Whether the route link admits the router among a turn's folded writes, when there is
+/// one: the router the turn commits, its last assignment. It is one call outside the
+/// staging loop, so a product without a router pays for no check in that loop.
+#[inline(never)]
+fn admits(state: &State, plan: &Plan, writes: &BTreeMap<SlotsId, Value>) -> bool {
+    let Some(value) = plan.router.and_then(|router| writes.get(&router)) else {
+        return true;
+    };
+    (state.routes.as_ref().zip(state.router))
+        .is_some_and(|(routes, link)| link.admits(plan, routes, value))
 }

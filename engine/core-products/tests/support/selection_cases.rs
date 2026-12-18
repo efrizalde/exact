@@ -35,6 +35,32 @@ pub const CASES: &[(&str, &str, &str, &str)] = &[
         "width=\"100%\" height=6 testId=`row-",
     ),
     (
+        "fractional-percent-conditional",
+        r##"component App:
+  state done = 0
+  action setDone(n: number):
+    done = n
+  view:
+    column width=300 padding=48 gap=12:
+      button "Half" press=setDone(3) testId="half"
+      button "Two thirds" press=setDone(4) testId="thirds"
+      button "Five sixths" press=setDone(5) testId="five"
+      text `Done: ${done} of 6` testId="status"
+      for k in [1, 2] key=k:
+        row width=(k == 1 ? 2 : 1) height=4
+      for id in [1] key=id:
+        Meter(done=done)
+component Meter:
+  props:
+    done: number
+  view:
+    row width=300 background-color="#CCCCCC":
+      row width=`${done / 6 * 100}%` height=12 background-color="#0000FF" testId="bar"
+"##,
+        "width=`${done / 6 * 100}%`",
+        "width=\"100%\"",
+    ),
+    (
         "notice-inset",
         r#"fn phone(gap: number) -> string = `calc(env(safe-area-inset-top) + ${gap}px)`
 fn tablet(gap: number) -> string = `max(${gap}px, env(safe-area-inset-top))`

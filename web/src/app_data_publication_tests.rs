@@ -520,3 +520,127 @@ fn rust_app_data_second_export_matches_the_same_typescript_form() {
         );
     }
 }
+
+#[test]
+fn app_sources_bundle_app_ts_without_unused_exports() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    copy_fixture(&app, RESOURCE);
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.exact.fixture.data","name":"Letter count"},"modules":["app-sources"],"env":["TEST_COUNT_LETTER"]}"#,
+    )
+    .unwrap();
+    fs::write(app.join(".env"), "TEST_COUNT_LETTER=a\n").unwrap();
+    fs::write(
+        app.join("app.ts"),
+        r#"import { count } from './count'
+export const unusedEntry = () => 'UNUSED_ENTRY_MARKER'
+export async function countLetters(text: string) {
+  const { letter } = await import('./letter')
+  return count(text, letter())
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("count.ts"),
+        r#"export const count = (text: string, letter: string) => text.split(letter).length - 1
+export const unused = () => 'UNUSED_EXPORT_MARKER'"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("letter.ts"),
+        "export const letter = () => import.meta.env.TEST_COUNT_LETTER ?? 'LAZY_CHUNK_MARKER'",
+    )
+    .unwrap();
+    let out = temp.path().join("out");
+    let (result, paths) = crate::DevSession::default().build_observed(&Build {
+        app: app.clone(),
+        out: out.clone(),
+        development: true,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let app = app.canonicalize().unwrap();
+    for input in ["app.ts", "count.ts", "letter.ts", ".env", ".env.local"] {
+        assert!(
+            paths.contains(&app.join(input)),
+            "missing watch for {input}"
+        );
+    }
+    let modules = out.join("exact-app-modules");
+    let index = fs::read_to_string(modules.join("index.mjs")).unwrap();
+    assert!(index.contains("countLetters") && index.contains("import("));
+    let mut chunks = 0;
+    for file in fs::read_dir(&modules).unwrap() {
+        let file = file.unwrap();
+        let js = fs::read_to_string(file.path()).unwrap();
+        assert!(!js.contains("UNUSED_"), "{js}");
+        assert!(!js.contains("LAZY_CHUNK_MARKER"), "{js}");
+        if file.file_name() != "index.mjs" {
+            assert!(index.contains(file.file_name().to_str().unwrap()));
+            chunks += 1;
+        }
+    }
+    assert_eq!(chunks, 1);
+}
+
+#[test]
+fn seeded_app_sources_reject_unchecked_inputs_before_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    copy_fixture(&app, RESOURCE);
+    let out = temp.path().join("out");
+    let reject = |source: &str, env: &str, detail: &str| {
+        fs::write(app.join("app.json"), format!(
+            r#"{{"app":{{"id":"org.exact.fixture.data","name":"Letter count"}},"modules":["app-sources"],"env":{env}}}"#
+        )).unwrap();
+        fs::write(app.join("app.ts"), source).unwrap();
+        let result = publish(&app, &out, false);
+        assert_ne!(result.exit_code, 0, "published {source}");
+        assert!(
+            result.findings.iter().any(|d| d.message.contains(detail)),
+            "{:?}",
+            result.findings
+        );
+        assert!(!out.exists());
+    };
+    reject(
+        "export function countLetters() { return 'wrong' }",
+        "[]",
+        "contract-ts-typecheck",
+    );
+    reject(
+        "export function countLetters() { return 1 }",
+        r#"["UNUSED"]"#,
+        "UNUSED",
+    );
+    reject(
+        "export function countLetters() { return Number(import.meta.env.UNKNOWN) }",
+        "[]",
+        "UNKNOWN",
+    );
+    let other = temp.path().join("other.js");
+    fs::write(&other, "export function countLetters() { return 1 }").unwrap();
+    reject(
+        &format!(
+            "// @ts-ignore\nexport {{ countLetters }} from {}",
+            serde_json::json!(other)
+        ),
+        "[]",
+        "outside the staged sources",
+    );
+
+    // An explicit web entry wins even when app.ts cannot be compiled.
+    let dir = app.join("modules/web");
+    fs::create_dir_all(&dir).unwrap();
+    let entry = "export function implementation() { return { countLetters() { return 1 } } }";
+    fs::write(dir.join("index.mjs"), entry).unwrap();
+    fs::write(app.join("app.ts"), "invalid TypeScript").unwrap();
+    let result = publish(&app, &out, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    assert_eq!(
+        fs::read_to_string(out.join("exact-app-modules/index.mjs")).unwrap(),
+        entry
+    );
+}

@@ -41,7 +41,11 @@ Use `openURL(url)` to open a new tab or `share(title=, text=, url=)` to ask the 
 
 ### Trusted browser sources
 
-If a source needs browser APIs, opt in with `"modules": ["app-sources"]` in `app.json`. In `modules/web/index.mjs`, export `implementation()` and return an object with a method for each app source. This replaces the pure `app.ts` path for this web build. The module has the page's full origin privileges. Publish only trusted code and keep secrets out of the module and its assets.
+If a source needs browser APIs, opt in with `"modules": ["app-sources"]` in `app.json`. This gives the module the page's full origin privileges. Publish only trusted code and keep secrets out of the module and its assets.
+
+Without a `modules/web` directory, export a function for each source from `app.ts`. The publisher checks the signatures with the TypeScript tools and bundles the selected exports with esbuild. Functions can share module state and load a helper on demand with `await import('./helper')`. Declare public settings in `app.json` with `"env": ["API_BASE_URL"]` and read them directly as `import.meta.env.API_BASE_URL`. The build takes the first value from the environment, `.env.local` or `.env` beside `app.json`. A missing value is `undefined`.
+
+To supply a separate web implementation, export `implementation()` from `modules/web/index.mjs` and return an object with a method for each app source. This entry takes precedence over `app.ts`.
 
 Set `fn.pure = true` on a source method only if it computes its result from its arguments and has no side effects. Once the app module loads, the host can run an ordinary marked read before commit and discard its result on rollback. Paged reads and mutations still start after commit. For all three calls the host rejects streams and promises from marked methods before decoding the reply. Unmarked methods may return promises.
 

@@ -132,6 +132,49 @@ fn paint_rows_keep_the_last_operand_for_each_field() {
 }
 
 #[test]
+fn keyed_width_uses_the_last_binding_on_its_declaration() {
+    use exact_core::style_ir::{StylePropId, StyleValue};
+    use exact_plan::BindingKind;
+
+    for (fields, dynamic) in [
+        ("width=raw height=10", false),
+        ("width=10 height=raw", true),
+    ] {
+        let mut p = plan(&format!(
+            "component App\n  state raw = \"50%\"\n  view\n    column\n      for id in [1] key=id\n        row {fields}\n"
+        ));
+        // Give the two authored dimensions the same property after the authoring check.
+        let (id, key) = p
+            .nodes
+            .iter()
+            .enumerate()
+            .find_map(|(id, node)| {
+                let key = node.bindings.iter().find(|&key| {
+                    let b = p.binding(key);
+                    b.kind == BindingKind::Style && b.id == StyleId::Height as u16
+                })?;
+                Some((id as u32, key))
+            })
+            .unwrap();
+        let height = &mut p.bindings.to_mut()[key.0 as usize];
+        height.id = StyleId::Width as u16;
+        let written = height.written;
+        let operands = crate::baked::mount_operands(&PlanRef::new(p), DYNAMIC, true);
+        for (raw, basis_points) in [("33.33%", 3333), ("66.67%", 6667)] {
+            let value = operands
+                .as_ref()
+                .and_then(|o| o.values())
+                .and_then(|v| v.get(Some(id), StylePropId::WIDTH, written, Literal::Str(raw)));
+            assert_eq!(
+                value,
+                dynamic.then_some(StyleValue::Percent(basis_points)),
+                "{fields}"
+            );
+        }
+    }
+}
+
+#[test]
 fn paint_rows_reuse_the_operation_range_for_repeated_guards() {
     let allocations = |n| {
         let p = plan(&format!(

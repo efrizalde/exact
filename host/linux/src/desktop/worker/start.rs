@@ -39,8 +39,9 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
     #[cfg(feature = "commands")]
     let mut early = Vec::new();
-    // Resolve fonts on this worker while GTK opens the window.
+    // Resolve fonts and fixed image reductions while GTK opens the window.
     let measure = font.prepare(&plan);
+    let images = raster::Opening::prepare(images, &plan, channels.scale);
     let (w, h) = loop {
         match channels.events.recv() {
             Ok(Action::Size(w, h)) => break (w, h),

@@ -204,11 +204,11 @@ impl Provider {
             Self::Regions => "private-regions-v1",
             Self::World(world) => &world.protocol(),
             Self::Origin => "origin-v1",
-            Self::OriginCommands => "origin-commands-v1",
+            Self::OriginCommands => "origin-commands-v3",
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
             #[cfg(feature = "account")]
-            Self::AccountCommands => "account-commands-v1",
+            Self::AccountCommands => "account-commands-v3",
             #[cfg(feature = "script")]
             Self::Script => "script-v7",
             #[cfg(feature = "script")]
@@ -317,17 +317,21 @@ impl App {
             Some(Payload::Documents(..)) => {
                 return MotionWindow::Documents.presenter(interactions(plan, false).motion)
             }
-            Some(Payload::Device(_)) => return Provider::origin(interactions(plan, false).menus),
+            Some(Payload::Device(_)) => {
+                return Provider::origin(interactions(plan, false).collection_commands)
+            }
             #[cfg(feature = "account")]
-            Some(Payload::Account(_)) => return Provider::account(interactions(plan, false).menus),
+            Some(Payload::Account(_)) => {
+                return Provider::account(interactions(plan, false).collection_commands)
+            }
             None => {}
         }
         let Interactions {
             motion,
-            menus,
+            collection_commands,
             other_commands,
         } = interactions(plan, false);
-        let window = menus || other_commands || self.workspace.is_some();
+        let window = collection_commands || other_commands || self.workspace.is_some();
         let mut self_contained =
             self.binding.is_none() && !self.images.remote() && plan.fetches.is_empty();
         let mut viewport = false;

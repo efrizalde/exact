@@ -1209,6 +1209,7 @@ async fn session(
     #[cfg(feature = "commands")]
     let ticket = windows::Ticket::for_port(port.as_ref());
     let channels = worker::Channels {
+        scale: window.scale_factor(),
         drain_on_close,
         system,
         entry,

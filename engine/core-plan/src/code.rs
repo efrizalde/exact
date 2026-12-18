@@ -812,16 +812,19 @@ pub(crate) fn guard_slot<const COMPONENTS: bool>(
     .then_some(slot.ty)
 }
 
+pub(crate) use scalar::boolean_choice;
 #[cfg(not(exact_core_no_std))]
 pub(crate) use scalar::{frame_kind, scalar_choice};
 
-#[cfg(not(exact_core_no_std))]
 mod scalar {
+    use alloc::{
+        collections::{BTreeMap, BTreeSet},
+        vec::Vec,
+    };
     use exact_plan::{
         bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, SlotsId, TypeKind as Kind,
         TypesId,
     };
-    use std::collections::{BTreeMap, BTreeSet};
 
     fn input_type(p: &Plan, arm: Option<ArmsId>, op: Op, id: u32) -> Option<TypesId> {
         match op {
@@ -834,6 +837,11 @@ mod scalar {
         }
     }
 
+    pub(crate) fn boolean_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
+        result(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
+    }
+
+    #[cfg(not(exact_core_no_std))]
     pub(crate) fn scalar_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
         matches!(
             result(p, arm, b, None, &mut BTreeSet::new(), 0),
@@ -1002,6 +1010,7 @@ mod scalar {
 
     // Selection only needs to know what a successfully settled subject can publish.
     // Admission also checks the subject body before trusting its declared type.
+    #[cfg(not(exact_core_no_std))]
     pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
         frame_input(
             p,

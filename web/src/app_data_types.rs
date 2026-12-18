@@ -1,5 +1,5 @@
 //! Check app.ts against this publication's Contract source signatures (LLP 1172.011).
-use super::{app_source, esm::Inputs};
+use super::{esm::Inputs, source_names};
 use exact_diag::{Class, Diagnostic, Id, Range, Severity};
 use exact_js_ts_build::{check_collected, Tools};
 
@@ -9,6 +9,17 @@ pub(crate) const SKIPPED: Id = Id {
     class: Class::Finding,
     severity: Severity::Warning,
 };
+
+pub(crate) fn signatures(
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+) -> Result<(String, Vec<String>), String> {
+    let declarations = map
+        .publication_declarations(plan, true, false)?
+        .ok_or("Missing app.ts source declarations")?;
+    let plan = declarations.widget_sources.as_ref().unwrap_or(plan);
+    Ok((declarations.text, source_names(plan)))
+}
 
 pub(crate) fn check(
     plan: &exact_plan::Plan,
@@ -23,25 +34,14 @@ pub(crate) fn check(
             ))))
         }
     };
-    let declarations = map
-        .publication_declarations(plan, true, false)
-        .and_then(|d| d.ok_or_else(|| "Missing app.ts source declarations".to_string()))
-        .map_err(|message| {
-            crate::diagnostic::refusal(
-                crate::diagnostic::INPUT,
-                message,
-                "Check the Contract sources",
-            )
-        })?;
-    let plan = declarations.widget_sources.as_ref().unwrap_or(plan);
-    let names = plan
-        .sources
-        .iter()
-        .map(|s| plan.str(s.name))
-        .filter(|name| app_source(plan, name))
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    check_collected(&tools, inputs, &declarations.text, &names).map_err(|error| {
+    let (text, names) = signatures(plan, map).map_err(|message| {
+        crate::diagnostic::refusal(
+            crate::diagnostic::INPUT,
+            message,
+            "Check the Contract sources",
+        )
+    })?;
+    check_collected(&tools, inputs, &text, &names).map_err(|error| {
         let mut diagnostic = Diagnostic::new(
             Id {
                 name: error.code,

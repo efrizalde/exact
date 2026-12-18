@@ -905,12 +905,22 @@ fn bar_menu_reader_only_enters_selected_products() {
 #[test]
 fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
     let dir = tempfile::tempdir().unwrap();
-    for (element, expected) in [
-        ("input type=\"date\" aria-label=\"Due\"", true),
-        ("input type=\"time\" aria-label=\"Start\"", true),
-        ("input aria-label=\"Title\"", false),
-        ("select aria-label=\"Sort\":\n      option \"First\"", false),
+    for (element, day, time) in [
+        ("input type=\"date\" aria-label=\"Due\"", true, false),
+        ("input type=\"time\" aria-label=\"Start\"", false, true),
+        (
+            "column:\n      input type=\"date\" aria-label=\"Day\"\n      input type=\"time\" aria-label=\"Start\"",
+            true,
+            true,
+        ),
+        ("input aria-label=\"Title\"", false, false),
+        (
+            "select aria-label=\"Sort\":\n      option \"First\"",
+            false,
+            false,
+        ),
     ] {
+        let expected = day || time;
         let app = contract::compile(&format!("component App:\n  view:\n    {element}\n")).unwrap();
         let mut sources = Vec::new();
         let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
@@ -924,11 +934,18 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
             &mut own,
         )
         .unwrap();
-        assert_eq!(
-            sources.iter().any(|p| p.ends_with("DatePicker.swift")),
-            expected
-        );
-        own.date_picker = hosts.date_picker;
+        for (file, linked) in [
+            ("DatePicker.swift", day),
+            ("TimePicker.swift", time),
+            ("PickerValue.swift", expected),
+        ] {
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with(file)),
+                linked,
+                "{element} {file}"
+            );
+        }
+        own.date_picker = hosts.date_picker.any();
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         assert_eq!(

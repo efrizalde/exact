@@ -23,6 +23,8 @@ pub(super) struct Snapshot {
 #[derive(Debug, Default)]
 pub(super) struct CheckerWork {
     pub(super) allow_ts_extensions: bool,
+    pub(super) env_reads: BTreeSet<String>,
+    pub(super) mounts: SourceMounts,
     bytes: u64,
     expands_types: bool,
 }
@@ -138,12 +140,12 @@ pub(super) fn dependency_directory(root: &Path) -> PathBuf {
     }
 }
 
-fn stage(
+pub(super) fn stage(
     app: &Path,
     entry: &str,
     deps: Option<&Path>,
     roots: Option<&mut PackageRoots>,
-    probes: Option<&mut BTreeSet<PathBuf>>,
+    mut probes: Option<&mut BTreeSet<PathBuf>>,
 ) -> Result<Snapshot, BuildError> {
     let stage = tempfile::tempdir()?;
     let app = app.canonicalize()?;
@@ -151,6 +153,7 @@ fn stage(
         .map(|root| dependency_directory(root).canonicalize())
         .transpose()?;
 
+    let mounts = SourceMounts::load(&app, probes.as_deref_mut())?;
     let mut stager = Stager {
         app,
         dep_root,
@@ -158,7 +161,10 @@ fn stage(
         stage: stage.path().to_path_buf(),
         staged: BTreeSet::new(),
         locals: BTreeMap::new(),
-        work: CheckerWork::default(),
+        work: CheckerWork {
+            mounts,
+            ..Default::default()
+        },
         queue: VecDeque::new(),
         probes,
     };
@@ -176,7 +182,6 @@ fn stage(
     stager.drain()?;
     for (id, runtime) in &stager.locals {
         if let Some(paths) = &mut stager.probes {
-            paths.insert(stager.app.join("app.json"));
             paths
                 .extend(exact_module_schema::local::inputs(&stager.app, id).map_err(bundle_error)?);
         }
@@ -215,6 +220,9 @@ impl Stager<'_> {
         }
         if is_reserved_top_level(rel) {
             return None;
+        }
+        if let Some(mounted) = self.work.mounts.resolve(rel) {
+            return Some(mounted);
         }
         Some((self.app.join(rel), self.app.as_path()))
     }
@@ -334,6 +342,9 @@ impl Stager<'_> {
 
     fn drain(&mut self) -> Result<(), BuildError> {
         while let Some((rel, refs)) = self.queue.pop_front() {
+            if !rel.starts_with("node_modules") {
+                self.work.env_reads.extend(refs.env_reads);
+            }
             let dir = rel.parent().unwrap_or_else(|| Path::new(""));
             for path_ref in refs.reference_paths {
                 self.resolve_relative(dir, &path_ref)?;
@@ -596,6 +607,87 @@ fn normalize_within_dir(dir: &Path, sub: &str) -> Option<PathBuf> {
     joined.starts_with(&dir_norm).then_some(joined)
 }
 
+/// Keep the same mapping for staging and diagnostics even if app.json changes mid-build.
+#[derive(Debug, Default)]
+pub(super) struct SourceMounts(BTreeMap<String, PathBuf>);
+
+impl SourceMounts {
+    fn load(app: &Path, mut probes: Option<&mut BTreeSet<PathBuf>>) -> Result<Self, BuildError> {
+        let manifest = app.join("app.json");
+        if let Some(paths) = &mut probes {
+            paths.insert(manifest.clone());
+        }
+        let bytes = match fs::read(manifest) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(bundle_error(format!("cannot read app.json: {e}"))),
+        };
+        let json: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| bundle_error(format!("repair app.json: {e}")))?;
+        let Some(sources) = json.pointer("/typescript/sources") else {
+            return Ok(Self::default());
+        };
+        let entries = sources.as_object().ok_or_else(|| {
+            bundle_error("app.json typescript.sources must map names to directories")
+        })?;
+        let mut mounts = BTreeMap::new();
+        for (alias, target) in entries {
+            let name = Path::new(alias);
+            if name.file_name() != Some(name.as_os_str())
+                || is_reserved_top_level(name)
+                || alias == "node_modules"
+            {
+                return Err(bundle_error(format!(
+                    "replace {alias:?} in app.json typescript.sources with a single unreserved directory name"
+                )));
+            }
+            let invalid = || {
+                bundle_error(format!(
+                    "app.json typescript.sources.{alias} must name a directory"
+                ))
+            };
+            let rel = target
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(invalid)?;
+            let joined = app.join(rel);
+            let root = match joined.canonicalize() {
+                Ok(path) if path.is_dir() => path,
+                // Watch the declared target even before the directory exists.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => normalize_lexically(&joined),
+                _ => {
+                    if let Some(paths) = probes {
+                        paths.insert(normalize_lexically(&joined));
+                    }
+                    return Err(invalid());
+                }
+            };
+            mounts.insert(alias.clone(), root);
+        }
+        Ok(Self(mounts))
+    }
+
+    pub(super) fn resolve(&self, rel: &Path) -> Option<(PathBuf, &Path)> {
+        let mut parts = rel.components();
+        let root = self.0.get(parts.next()?.as_os_str().to_str()?)?;
+        Some((root.join(parts.as_path()), root))
+    }
+}
+
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn normalize_relative(path: &Path) -> Option<PathBuf> {
     let mut parts = Vec::new();
     for component in path.components() {
@@ -804,6 +896,7 @@ fn collect_types_versions_targets(types_versions: &Value, subpath: Option<&str>)
 #[derive(Default)]
 struct ModuleRefs {
     expands_types: bool,
+    env_reads: BTreeSet<String>,
     specifiers: Vec<String>,
     runtime_locals: BTreeSet<String>,
     reference_paths: Vec<String>,
@@ -831,6 +924,20 @@ impl<'a> Visit<'a> for ModuleRefs {
                 | TSType::TSIntersectionType(_)
         );
         walk::walk_ts_type(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &oxc_ast::ast::StaticMemberExpression<'a>) {
+        if let Expression::StaticMemberExpression(env) = &it.object {
+            if env.property.name == "env" && matches!(env.object, Expression::ImportMeta(_)) {
+                self.env_reads.insert(it.property.name.to_string());
+                return;
+            }
+        }
+        if it.property.name == "env" && matches!(it.object, Expression::ImportMeta(_)) {
+            // A bare env object cannot be replaced by a public literal.
+            self.env_reads.insert(String::new());
+        }
+        walk::walk_static_member_expression(self, it);
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {

@@ -434,9 +434,13 @@ impl Field {
                     _ => return Err(CoreFault::TypeMismatch),
                 };
                 let names = turn.session.layout.names();
-                match literal::value_in(property, value, names)
-                    .or_else(|| turn.baked?.get(property, written, value))
-                {
+                let scalar = literal::value_in(property, value, names);
+                let declaration = if scalar.is_none() && turn.baked.is_some() {
+                    turn.declaration(id)
+                } else {
+                    None
+                };
+                match scalar.or_else(|| turn.baked?.get(declaration, property, written, value)) {
                     Some(typed) => {
                         if let Some(ordinal) = edge {
                             turn.set_style_choice(
@@ -454,7 +458,7 @@ impl Field {
                     None if matches!(value, Literal::Str(s) if literal::clears(s))
                         || turn
                             .baked
-                            .is_some_and(|b| b.clears(property, written, value)) =>
+                            .is_some_and(|b| b.clears(declaration, property, written, value)) =>
                     {
                         if let Some(ordinal) = edge {
                             turn.set_style_choice(id, ordinal, u32::MAX)?;

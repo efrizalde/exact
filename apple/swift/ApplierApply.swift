@@ -276,6 +276,9 @@ extension SessionView {
         entries: navChanged ? Array(entryNodes) : [],
         inert: inertRoots ?? [])
     #endif
+    #if APPEARANCE && SCROLL && VIEWPORT && NAV_CHROME
+      if !whole { addTitleFrames(revision, &geometry) }
+    #endif
     if !whole { addTextBoxFrames(self, revision, &geometry) }
     #if DEVELOPMENT && COLOUR_SCOPES
       if appliesScopes {
@@ -959,9 +962,6 @@ extension SessionView {
         : n.flags & SceneFlag.scrolls != 0
           ? PlatformScroll.self
           : (n.kind == SceneKind.box.rawValue ? PlatformBox.self : PlatformLabel.self)
-      #if IMAGES
-        if n.kind == SceneKind.image.rawValue { type = SceneImageView.self }
-      #endif
       if n.kind == SceneKind.canvas.rawValue, let canvasType = canvasViewType() {
         type = canvasType
       }
@@ -974,36 +974,7 @@ extension SessionView {
       if n.kind == SceneKind.text.rawValue, let glyphType = tier2TextViewType(id) {
         type = glyphType
       }
-      #if VECTORS
-        if n.kind == SceneKind.svg.rawValue { type = SceneVectorView.self }
-      #endif
-      #if FIELD
-        if n.kind == SceneKind.field.rawValue {
-          if n.flags & SceneFlag.fieldMultiline != 0, let areaType = textAreaViewType(self) {
-            type = areaType
-          } else {
-            type = (views[id] as? UITextField).map { Swift.type(of: $0) } ?? PlatformTextField.self
-          }
-        }
-      #endif
-      #if BUTTON
-        if n.kind == SceneKind.button.rawValue { type = SceneButton.self }
-      #endif
-      type = sliderViewType(self, n.kind) ?? type
-      if n.kind == SceneKind.file.rawValue, let picker = filePickerType(self) {
-        type = picker
-      }
-      if n.kind == SceneKind.date.rawValue || n.kind == SceneKind.time.rawValue,
-        let pickerType = datePickerType(self)
-      {
-        type = pickerType
-      }
-      if n.kind == SceneKind.select.rawValue, let selectType = selectViewType(self) {
-        type = selectType
-      }
-      if n.kind == SceneKind.switch.rawValue, let switchType = switchViewType(self) {
-        type = switchType
-      }
+      type = selectedViewType(self, n) ?? type
       #if ACCESSIBILITY
         type = separatorViewType(self, id, type)
         if let progress = progressType(n) { type = progress }
@@ -1037,23 +1008,11 @@ extension SessionView {
         worked("created", id)
         if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
       } else {
-        if let custom = makeSelectViewHook(self, type) ?? makeSwitchViewHook(self, type) {
-          view = custom
-        } else {
-          #if BUTTON
-            view = type == SceneButton.self ? SceneButton(type: .system) : type.init()
-            (view as? SceneButton)?.host = self
-          #else
-            view = type.init()
-          #endif
-        }
+        view = makeControlView(self, type) ?? type.init()
         if n.flags & SceneFlag.pressable != 0 && !isSystemPicker(self, view) {
           (view as? UIControl)?.addTarget(self, action: #selector(press(_:)), for: .touchUpInside)
         }
-        #if FIELD
-          if let field = view as? UITextField { installField(field) }
-          installTextAreaView(self, view)
-        #endif
+        installEditor(self, view)
         #if APPEARANCE
           (view as? SceneScroll)?.host = self
           (view as? SceneBox)?.host = self
@@ -1084,11 +1043,7 @@ extension SessionView {
     applyForegroundBlur(self, id)
     prepareButtonMaterialHook(self, id)
     controlFace(id)
-    selectFaceHook(self, id)
-    sliderFaceHook(self, id)
-    switchFaceHook(self, id)
-    filePickerFace(self, id)
-    datePickerFace(self, id)
+    applyControlFace(self, id, n.kind)
     bindPressFeedback(self, id)
     vectorFace(id)
     hrefFace(id)
@@ -1271,7 +1226,12 @@ extension SessionView {
           // when the label's origin is on a pixel. Never lose a final line.
           backing.size.height = ceil(backing.height * scale) / scale
         }
-        let resolved = stripBacking(object, backing)
+        var resolved = stripBacking(object, backing)
+        #if APPEARANCE && SCROLL && VIEWPORT && NAV_CHROME
+          if object is SceneScroll {
+            resolved = titleBacking(id, target, resolved)
+          }
+        #endif
         if instantFrame {
           UIView.performWithoutAnimation {
             cancelFoldAnimations(self, object.layer, verticalOnly: false)
@@ -1335,8 +1295,7 @@ private func prepareRowRasterApply<T: UIView>(
 @inline(__always) private func finishRowRasterApply<T: UIView>(_: T, _: Snapshot) {}
 // Opt-in multiline textarea hooks (`LLP 1245.000` S2, `P9`); concrete `Links.swift`
 // overloads outrank these only when the plan contains a `textarea`.
-@inline(__always) private func textAreaViewType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always) private func installTextAreaView<T: UIView>(_: T, _: UIView) {}
+@inline(__always) private func installEditor<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func retireTextArea<T: UIView>(_: T, _: UInt32, _: UIView) {}
 @inline(__always)
 func applyTextAreaGate<T: UIView>(_: T, _: UIView, enabled: Bool, node: ExactSceneNode) {}
@@ -1399,23 +1358,12 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func retireBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func mountBoxShadowHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func sliderViewType<T>(_: T, _: UInt32) -> UIView.Type? { nil }
-@inline(__always) private func sliderFaceHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func filePickerType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always) private func filePickerFace<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func datePickerType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always) private func datePickerFace<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func selectViewType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always) private func makeSelectViewHook<T: UIView>(_: T, _: UIView.Type) -> UIView? {
+@inline(__always) private func selectedViewType<T>(_: T, _: ExactSceneNode) -> UIView.Type? { nil }
+@inline(__always) private func applyControlFace<T>(_: T, _: UInt32, _: UInt32) {}
+@inline(__always) private func makeControlView<T: UIView>(_: T, _: UIView.Type) -> UIView? {
   nil
 }
 @inline(__always) private func bindPressFeedback<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func selectFaceHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func switchViewType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always) private func makeSwitchViewHook<T: UIView>(_: T, _: UIView.Type) -> UIView? {
-  nil
-}
-@inline(__always) private func switchFaceHook<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) func syncBoxShadowTransformHook<T: UIView>(
   _: T, _: UInt32, _: CATransform3D
 ) {}

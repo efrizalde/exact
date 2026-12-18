@@ -270,6 +270,15 @@ impl Backend for Device {
         self.view.take_change(target, serial)
     }
 
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let accepted = self
+            .view
+            .pick_files(&mut self.session.engine.0, target, wire)?;
+        self.settle()?;
+        Ok(accepted)
+    }
+
     fn input(&mut self, action: Action) -> Result<(), String> {
         self.view
             .input(&mut self.session.engine.0, &mut self.size, action)?;
@@ -363,7 +372,8 @@ impl Display {
                 engine.take_revision_with_terminal(Some(&self.companion))?
             {
                 if self.scene.header.revision == 0
-                    && api::origin::field_actions(engine.engine().plan())
+                    && (cfg!(feature = "commands")
+                        || api::origin::field_actions(engine.engine().plan()))
                 {
                     self.identity = Some(engine.shown_identity());
                 }
@@ -447,16 +457,71 @@ impl Display {
         if !engine.engine().terminal_handles_field(node, &action) {
             return Ok(());
         }
+        self.shown(engine, target, Event::Field { node, action })
+    }
+
+    fn shown(&self, engine: &mut Collecting, target: Target, event: Event) -> Result<(), String> {
         let identity = self.identity.ok_or("Missing collection presentation")?;
         match engine.post_shown(
             identity,
             self.scene.header.revision,
             target.generation,
-            Event::Field { node, action },
+            event,
         ) {
             Verdict::Queued => Ok(()),
             why => Err(format!("Collection field action refused: {why:?}")),
         }
+    }
+
+    #[cfg(feature = "commands")]
+    pub(super) fn pick_files(
+        &mut self,
+        engine: &mut Collecting,
+        target: Target,
+        wire: &str,
+    ) -> Result<bool, String> {
+        if !engine.engine().posted_is_empty() {
+            return Ok(false);
+        }
+        let Some(file) = engine.engine().picker(target.node).and_then(|p| p.file) else {
+            return Ok(false);
+        };
+        let selection = exact_engine_api::FileSelection {
+            accept: file.accept,
+            multiple: file.multiple,
+            wire: wire.to_owned(),
+        };
+        let before = engine.next_turn_index();
+        self.shown(
+            engine,
+            target,
+            Event::Field {
+                node: target.node,
+                action: FieldAction::Files(Box::new(selection)),
+            },
+        )?;
+        // run() can return an unrelated timer refusal. Only this input's
+        // recorded disposition permits the worker to publish the copies.
+        engine.run();
+        let accepted = engine.turns(before).iter().any(|turn| {
+            let exact_engine_api::Cause::Event(Event::Shown { input, .. }) = &turn.cause else {
+                return false;
+            };
+            turn.verdict == Verdict::Accepted
+                && matches!(input.as_ref(), Event::Field { node, action: FieldAction::Files(_) } if *node == target.node)
+        });
+        if accepted
+            && self.media.is_none()
+            && engine
+                .engine()
+                .plan()
+                .nodes
+                .iter()
+                .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
+        {
+            self.media = Some(Box::default());
+        }
+        Ok(accepted)
     }
 
     pub(super) fn input(
@@ -490,6 +555,32 @@ impl Display {
                 Event::Back
             }
             Action::Press(t) => Event::Press { node: t.node },
+            #[cfg(feature = "commands")]
+            Action::Control(t, edit) => {
+                return self.shown(
+                    engine,
+                    t,
+                    Event::Field {
+                        node: t.node,
+                        action: FieldAction::Control(edit),
+                    },
+                );
+            }
+            #[cfg(feature = "commands")]
+            Action::Choose(t, _, choice) => {
+                return self.shown(
+                    engine,
+                    t,
+                    Event::Field {
+                        node: t.node,
+                        action: FieldAction::Choose(choice),
+                    },
+                );
+            }
+            #[cfg(feature = "commands")]
+            Action::Pick(t, _, text) => {
+                return self.shown(engine, t, Event::Text { node: t.node, text });
+            }
             Action::Editor(t, n, true) if self.identity.is_some() && n > self.focus_serial => {
                 self.focus_serial = n;
                 let initial = engine.engine().terminal_needs_commit(t.node).then(|| {

@@ -915,6 +915,7 @@ struct FoldHostProbeMain {
     native.layoutIfNeeded()
     check(native.contentSize.height > native.bounds.height && native.safeAreaInsets.right >= 84,
       "grouped list must scroll under a side band")
+    exerciseTitleLayout()
     exerciseInsetPolicies(parent.view)
     let initialTop = native.safeAreaInsets.top
     for depth: CGFloat in [8, 16, 24, 8] {

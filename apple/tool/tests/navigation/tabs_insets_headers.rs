@@ -69,6 +69,44 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
             "missed lone native root scroll",
         ));
 
+        for (name, anchor, replacement, expected) in [
+            (
+                "lose-top",
+                "if adjusted != top",
+                "if false",
+                "nomination lost the top edge",
+            ),
+            (
+                "reset-reader",
+                "if atTop, let reader, reader.contentOffset.y == top,",
+                "if let reader,",
+                "nomination moved an interior reader",
+            ),
+            (
+                "overwrite-controller",
+                "reader.contentOffset.y == top,",
+                "true,",
+                "nomination overwrote a controller scroll",
+            ),
+            (
+                "interrupt-gesture",
+                "!reader.isTracking,",
+                "true,",
+                "nomination interrupted tracking",
+            ),
+        ] {
+            assert_eq!(
+                chrome_src.matches(anchor).count(),
+                1,
+                "missing {name} anchor"
+            );
+            fs::write(&seed_files[4], chrome_src.replace(anchor, replacement))
+                .map_err(|e| e.to_string())?;
+            let mutant = tmp.path().join(name);
+            compile_sim_swift(&sdk, &seed_refs, &[], &mutant)?;
+            out.push((name, mutant, expected));
+        }
+
         let host_path = r.join("apple/native-views/NativeViewHost.swift");
         let host_src = fs::read_to_string(&host_path).map_err(|e| e.to_string())?;
         let old = "view is SceneNativeViewContainer || view is UIScrollView";

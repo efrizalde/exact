@@ -364,6 +364,15 @@ reuse line layouts at the same width and scale. Publish the new TSF
 bounds after painting. The system caret moves independently. A change
 of height can require more paragraphs.
 
+When the field gets shorter at the same wrap width, keep the active
+end of the selection in view. Move the text only as far as needed to
+fit that row. If the reader scrolled away from the selection, keep
+the top row at its current position, including any partial clipping.
+[Check both cases](../host/windows/tests/multiline/reflow/jumps.rs)
+with hard line breaks and wrapped emoji at 96 and 144 DPI. After
+growing and shortening the field, the system caret and the last
+character must return to their original screen rectangles.
+
 When scrolling or an automation request takes the active end of the
 selection out of view, remember the document revision and the UTF-16
 position of the cluster at the upper left of the field. If wrapping,
@@ -630,6 +639,35 @@ layouts. Keep the caret and screen geometry live. Discard saved
 pixels on selection, composition, a palette change or a change of
 drawing target. A failed copy leaves the editor free to paint again.
 
+A shorter paragraph can also cost more to paint than to measure.
+After an edit, allow one locally measured paragraph that wraps past
+the bottom of the field to use the same history slots if its text
+can contain emoji. Check for possible emoji only to decide what to
+save. Reuse still requires the same text, effects and positioned
+layouts. Keep the bitmap and layout budgets and give Undo priority.
+
+[Type W, press Backspace and repeat with X](../host/windows/tests/multiline/reflow/jumps.rs)
+after 55 copies of `불🔥떡🍡호랑이🐯콩🌱`. At 96 and 144 DPI, require a
+fresh layout for each new letter. Each Backspace must restore the
+pixels, caret, selection, visible text ranges and final hit without
+measuring or painting the paragraph again.
+
+On Windows 11 x64, append a different phrase on each of eight turns
+and remove it with repeated Backspace. Compare four pairs of optimized
+builds in opposite order for the middle pairs. Use both painters at
+96 and 144 DPI and fields of 406 × 110 and 406 × 220 pixels. In three
+paragraphs with emoji, all 768 returns to the saved text finished
+sooner. Median time through the local graphics flush fell from 16.53
+to 0.12 ms. Insertion still took 17.91 ms at the median for Korean
+with emoji. Across the three samples the median paired cost of
+insertion rose by 0.05 ms.
+
+For mixed Latin, Hebrew and Arabic without emoji the median time
+to remove the phrase rose from 1.60 to 1.74 ms. Repeat with just
+that sample and plain English for 32 turns. Across 4,096 edits the
+median paired changes for each sample and direction were below
+0.01 ms. These measurements exclude delivery to the display.
+
 [Restore a field](../host/windows/tests/multiline/reflow/jumps.rs)
 with 400 repetitions of `👍👍🏾👍🏻❤️🎶🤝` through the widths above,
 then type, undo and redo. Compare every pixel, the caret, text
@@ -796,7 +834,13 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   on system fallback. Check for cancellation at each
   lookup, including a cache hit. The sample determines only when to
   install the callback. DirectWrite still receives the whole paragraph.
-- For dense text avoid repeated scans to the end. Try ending a contiguous
+- From 512 to 1,023 UTF-16 units, shorten searches when pictures
+  and accompanying text cover at least two thirds of the paragraph.
+  Count picture units as for background layout below. Add up to one
+  Han character, kana letter, Hangul syllable or listed punctuation
+  mark per picture unit. From 1,024 units use the same density rule
+  as background layout. Scheduling stays independent of font lookup.
+- For these paragraphs avoid repeated scans to the end. Try ending a contiguous
   [MapCharacters](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_2/nf-dwrite_2-idwritefontfallback-mapcharacters) request between Han characters or before a new [pictograph](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundary_Rules).
   Try 32–64, 128–160 and 512–544 units in order while the run approaches
   the cut. If a window has no such boundary, look immediately after a
@@ -808,6 +852,23 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
 
 [Compare](../host/windows/editor/tests/shaping/reference.rs) face, length, scale and carets
 with full requests. Check pixels at four scales and after font changes.
+
+In a 406 × 110 or 406 × 220 field at 96 and 144 DPI, type W then X
+after 55 copies of `불🔥떡🍡호랑이🐯콩🌱` or 80 of `さ🍣な🍡か🦊`.
+Start each turn with a fresh field. Measure each key through the local
+graphics flush. After one warm-up, run eight turns with each painter
+in four pairs of optimized builds, reversing order in the middle two.
+Compare the pixels, caret, selection bounds and visible ranges.
+
+On Windows 11 x64 all 512 keys per sample finished sooner with
+shorter searches. The 95th percentile fell from 17.58 to 11.34 ms
+for Korean and from 22.94 to 11.00 ms for Japanese. With the mixed
+600-unit [scroll sample](../host/windows/form/tests/desktop/device.rs)
+the median rose from 4.14 to 4.33 ms. With 40 copies of
+`英🇬🇧日🇯🇵韓🇰🇷米🇺🇸` the 95th percentile fell from 78.01 to
+69.49 ms. With a 256-run limit the taller field at 96 DPI still
+exceeded 16 ms. See the [repaint comparison](../host/windows/form/tests/desktop/device.rs) below.
+These times exclude key delivery and display refresh.
 
 For interactive paragraphs taller than the field or scrolled sideways
 by more than its width, [draw runs](../host/windows/editor/src/tsf/line/visible.rs)
@@ -866,23 +927,46 @@ Repaint the exposed strip at the top or bottom. A shift of a full
 field or more requires a complete repaint.
 Remove the matching prefix of runs from both samples, then the matching
 suffix. This keeps a repeated run from matching twice.
-[Redraw](../host/windows/editor/src/tsf/line/bounds.rs) one rectangle enclosing
-the exposed strip and every remaining run in both samples. Round the
-expanded font bounds outward on all sides. Repaint all ink that reaches
-the rectangle in the original draw order, including runs that matched.
+[Enclose the remaining runs](../host/windows/editor/src/tsf/line/bounds.rs)
+from both samples in one rectangle. Round expanded font bounds
+outward on all sides. A deletion at the bottom can uncover a row at
+the top. If the vertical gap between the rectangle and the exposed
+strip is at least three times the strip height, paint the strip and
+rectangle separately. For a smaller gap, enclose both in one draw.
+A second draw costs another pass over the paragraph. In each clip
+repaint all ink that reaches it in the original draw order, including
+runs that matched. Reuse a completed bitmap only after both draws.
 Include brush identity and strikethrough rectangles in the comparison.
 A new decoration gets its own brush. Equal letters can have different
 colors after opening a Markdown code fence. Compare the brushes by
 identity because a selection can temporarily change their colors.
-Sample at most 256 runs including strikes and 2,048 glyphs per layout. Drop samples
-immediately. Repaint on error, incomplete samples, selection,
+[Sample](../host/windows/editor/src/tsf/line/bounds.rs) at most 512 runs
+including strikes and 2,048 glyphs per layout. Drop samples immediately.
+Repaint on error, incomplete samples, selection,
 composition, new fonts, other movement, resize or scale change.
 [Compare pixels](../host/windows/tests/multiline.rs) at four scales with and without wrapping, scroll, undo, stacked
 marks, joined emoji and selections. [Scroll two rows and reverse](../host/windows/form/tests/desktop/device.rs).
 Compare visible ranges, caret, bounds and pixels against a fresh
 paint at each step, including after inserting and deleting the final
-words of a wrapped line. Repeat on software and hardware Direct2D.
+words of a wrapped line. Run at 406 × 110 and 406 × 220 pixels
+with software and hardware Direct2D. Omitting either clip or reusing
+the bitmap after only the first clip must fail the taller comparison.
 Time local flush and presentation separately.
+
+Repeat the two-key test with Han and flags, holding the shorter font
+search fixed. Use heights of 198, 220 and 242 pixels. At 96 DPI in
+the 220-pixel field the 256-run limit forced a full redraw. With
+512 slots, typing W drew a 61 × 28 rectangle in 12 calls. The full
+field took 269 calls. All 128 keystrokes at this
+height and scale finished sooner. The median fell from 67.45 to
+7.15 ms and the 95th percentile from 74.39 to 9.12 ms. At 242 pixels
+the 95th percentile fell from 82.35 to 9.53 ms. The 198-pixel field
+at 96 DPI and all three heights at 144 DPI stayed under 10 ms at that
+percentile.
+
+On x64 a run and its rectangle take 80 bytes. The extra slots cost
+up to 40 KiB across the two temporary vectors. Measure glyph storage
+separately. A glyph with its advance and offset takes 16 bytes.
 
 In a 406 × 110 field, scroll one row three times, reverse one row at
 a time, then scroll three rows and reverse. At 96 and 144 DPI warm
@@ -900,6 +984,27 @@ at the 95th percentile. With plain English and with mixed Latin,
 Hebrew and Arabic the one-row medians pooled across the two
 scales changed by at most 0.04 ms. The three-row hardware median for mixed text
 rose from 1.60 to 1.70 ms. These times exclude display refresh.
+
+To time a wrapping edit, append ` a few more words that wrap to the next row`
+and remove it in one edit. Run in the same two fields at 96 and
+144 DPI. Use the [scroll test](../host/windows/form/tests/desktop/device.rs)
+paragraph, 50 repetitions of the mixed emoji sequence above and
+55 of `불🔥떡🍡호랑이🐯콩🌱`. Include plain English and mixed Latin,
+Hebrew and Arabic as controls. Time from insertion or deletion through
+the local graphics flush. Warm up once and measure eight cycles per
+case in each of four pairs of optimized processes. Run the original
+before the candidate in pairs one and four.
+
+On Windows 11 x64, 320 of 2,560 paired edits qualified for two
+draws. All 320 were deletions and finished sooner. At 96 DPI in
+the taller field the scroll test redrew rows 0–21 and 192–219.
+With Korean and emoji the
+median fell from 55.17 to 29.19 ms in software and from 55.17 to
+33.85 ms on hardware, still over 16 ms. For the scroll test in the
+shorter field the median across painters and scales rose from 14.58
+to 14.80 ms. The shorter field kept a single draw. Drawing twice
+across gaps as small as one strip slowed that case at 144 DPI.
+These times exclude input delivery and display refresh.
 
 Also compare runs in an unwrapped line or a paragraph that fits the
 field. Require the same origin and locally shaped text before and

@@ -202,6 +202,14 @@ where
         if !self.navigates() {
             return self.view.scene.snapshot().inert(node);
         }
+        if self.view.last.is_some()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| self.view.status.offset_only(s.core()))
+        {
+            return self.published_covers(id, node);
+        }
         #[cfg(test)]
         if self.tests.seed == Seed::PresentedScroll {
             return self.view.scene.snapshot().inert(node);

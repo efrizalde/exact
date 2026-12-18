@@ -584,11 +584,21 @@ component Counter(label: string):
     let mut sessions = pair(&p, FRAMES);
     assert_eq!(p.component_defs.len(), 1);
     for id in ["left", "right", "left", "show-left", "show-right"] {
+        let hidden = !id.starts_with("show-");
+        if hidden {
+            super::local_write_tests::mark_local_read(&sessions[1], id);
+        }
+        let before = sessions[0].state.as_ref().unwrap().evaluations;
         let skipped = saved_nodes(&mut sessions, |s| {
             let target = s.target(id).unwrap();
             s.dispatch(target, EventKind::Press, None).unwrap();
         });
-        assert_eq!(skipped, 5 + usize::from(id == "show-right"));
+        if hidden {
+            assert_eq!(sessions[0].state.as_ref().unwrap().evaluations, before);
+            assert!(skipped > 0);
+        } else {
+            assert_eq!(skipped, 5 + usize::from(id == "show-right"));
+        }
     }
     let s = &sessions[0];
     for (id, count) in [("count-left", "2"), ("count-right", "1")] {

@@ -183,11 +183,15 @@ impl List {
             cell.map(|cell| (cell, Rc::new(style)))
         });
         Ok(RenderedChild {
-            style,
             node: nodes::view(self, child, children),
-            reads,
-            bytes,
-            panels: window.facts,
+            mount: Mounted {
+                child,
+                slot: None,
+                style,
+                reads,
+                bytes,
+                panels: window.facts,
+            },
         })
     }
 }

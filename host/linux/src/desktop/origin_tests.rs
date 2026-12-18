@@ -54,6 +54,7 @@ fn device(
     let (frames, mut pages) = unbounded();
     let (input, events) = mpsc::channel();
     let channels = worker::Channels {
+        scale: 1,
         drain_on_close: true,
         system: Default::default(),
         entry,
@@ -364,4 +365,181 @@ fn seeded_collection_commands_recheck_the_winner_and_save_before_close() {
             assert_eq!(notes, ["Maple"]);
         },
     );
+}
+
+#[cfg(feature = "commands")]
+fn saved_by_controls(
+    declarations: &str,
+    controls: &str,
+    edit: impl FnOnce(&Frame, &Sender<Action>),
+) -> Vec<String> {
+    let project = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace("  action add:", &format!("{declarations}\n  action add:"))
+        .replace(r#"button "Add note" press=add testId="add""#, controls);
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let list = wait_for(input, pages, |f| target(f, "New note").is_some());
+            input.send(Action::Presented(list.receipt.id)).unwrap();
+            edit(&list, input);
+        },
+    );
+    let mut saved = vec![];
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let list = wait_for(input, pages, |f| target(f, "New note").is_some());
+            saved = list
+                .controls
+                .iter()
+                .filter_map(|c| c.meta.test_id.as_deref()?.strip_prefix("open-"))
+                .map(str::to_owned)
+                .collect();
+        },
+    );
+    saved.sort();
+    saved
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_range_saves_one_normalized_commit_before_close() {
+    use exact_core_engine::forms::ControlEdit::Adjust;
+    let saved = saved_by_controls(
+        r#"  state level = 0
+  state inputs = 0
+  action preview(v: number):
+    level = v
+    inputs = inputs + 1
+  action commit(v: number):
+    write notes.add(Note(title=`${level}/${v}/${inputs}`, updatedAt=1))"#,
+        r#"input type="range" value=level min=0 max=10 step=2 input=preview change=commit aria-label="Level""#,
+        |list, input| {
+            let t = target(list, "Level").unwrap();
+            for (value, commit) in [(3.8, false), (7.8, false), (7.8, true)] {
+                input
+                    .send(Action::Control(t, Adjust { value, commit }))
+                    .unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["8/8/3"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_toggle_keeps_only_accepted_writes() {
+    use exact_core_engine::forms::ControlEdit::Toggle;
+    // Eight more writes exceed the public turn's limit only if input already wrote.
+    let extra = "    write notes.add(Note(title=\"Overflow\", updatedAt=1))\n".repeat(8);
+    let saved = saved_by_controls(
+        &format!(
+            r#"  state locked = false
+  action lock(v: bool):
+    locked = v
+  action skip(v: bool):
+    write notes.add(Note(title="Disabled", updatedAt=1))
+  action accept(v: bool):
+    write notes.add(Note(title="Input", updatedAt=1))
+  action overflow(v: bool):
+{extra}"#
+        ),
+        r#"input type="checkbox" checked=locked input=lock change=skip disabled=locked aria-label="Lock"
+        input type="checkbox" switch input=accept change=overflow aria-label="Confirm""#,
+        |list, input| {
+            for label in ["Lock", "Confirm"] {
+                input
+                    .send(Action::Control(target(list, label).unwrap(), Toggle))
+                    .unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["Input"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_pickers_validate_ranges_and_consume_each_selection_once() {
+    let saved = saved_by_controls(
+        r#"  action remember(v: string):
+    write notes.add(Note(title=v, updatedAt=1))"#,
+        r#"input type="date" value="2028-02-01" min="2028-02-01" change=remember aria-label="Date"
+        input type="time" value="22:00" min="21:00" max="02:00" change=remember aria-label="Time"
+        input type="date" min="2028-02-01" change=remember aria-label="Later""#,
+        |list, input| {
+            for (name, value) in [
+                ("Date", "2028-02-29"),
+                ("Time", "01:30"),
+                ("Later", "2028-01-31"),
+            ] {
+                let control = list.controls.iter().find(|c| c.name == name).unwrap();
+                let picker = control.picker.as_ref().unwrap();
+                for _ in 0..2 {
+                    input
+                        .send(Action::Pick(control.target, picker.clone(), value.into()))
+                        .unwrap();
+                }
+            }
+        },
+    );
+    assert_eq!(saved, ["01:30", "2028-02-29"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_publish_only_accepted_selections() {
+    let folder = tempfile::tempdir().unwrap();
+    let one = folder.path().join("one.txt");
+    let two = folder.path().join("two.txt");
+    std::fs::write(&one, "1").unwrap();
+    std::fs::write(&two, "22").unwrap();
+    let extra = "    write notes.add(Note(title=\"Overflow\", updatedAt=1))\n".repeat(8);
+    let saved = saved_by_controls(
+        &format!(
+            r#"  action record(files: Picked[]):
+    write notes.add(Note(title=files.slice(0, 2).map(f => f.name).join("+"), updatedAt=2))
+  action overflow(files: Picked[]):
+{extra}"#
+        ),
+        r#"input type="file" input=record aria-label="Single"
+        input type="file" multiple input=record change=overflow aria-label="Save""#,
+        |frame, input| {
+            let choose = |name, paths| {
+                let c = frame.controls.iter().find(|c| c.name == name).unwrap();
+                forms::files::tests::pick(input, c, paths, None)
+            };
+            assert_eq!(
+                choose("Single", vec![two.clone(), one.clone()]).unwrap_err(),
+                "This control cannot receive the selection."
+            );
+            assert_eq!(choose("Save", vec![two, one]).unwrap(), "2 files selected");
+        },
+    );
+    assert_eq!(saved, ["two.txt+one.txt"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_allow_a_caption_without_writing_a_row() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let saved = saved_by_controls(
+        "",
+        r#"input type="file" aria-label="Display only""#,
+        |frame, input| {
+            let control = frame
+                .controls
+                .iter()
+                .find(|c| c.name == "Display only")
+                .unwrap();
+            let name =
+                forms::files::tests::pick(input, control, vec![file.path().into()], None).unwrap();
+            assert_eq!(name, file.path().file_name().unwrap().to_str().unwrap());
+        },
+    );
+    assert!(saved.is_empty());
 }

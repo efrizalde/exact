@@ -49,7 +49,7 @@ fn read_slot(
     id: SlotsId,
     pc: usize,
 ) -> Result<Value, Trap> {
-    let Some((_, value)) = context.owner_slot(id.0) else {
+    let Some(value) = context.render_slot(id.0) else {
         return outer.slot(id, pc);
     };
     if track_owned {

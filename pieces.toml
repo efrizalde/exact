@@ -639,8 +639,12 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [77, "Keep the selected list under the large navigation bar with a full native clip (LLP 1245.000 S3)."],
+  [15, "Let UIKit place the large title again when the selected scroll view moves (LLP 1245.000 S3)."],
+  [10, "Keep the resting list at UIKit’s adjusted top when a controller selects it (LLP 1245.000 S3)."],
   [63, "Keep a full-window controller and its retained frames in the UIKit rotation transaction (LLP 1245.000 S3)."],
   [9, "Keep the UIKit reader in place when padding replaces an authored scroll inset (LLP 1245.000 S3)."],
+  [141, "Present an unselected calendar, share picker delivery and link date and time independently (LLP 1172.001)."],
   [11, "Preserve the gallery reader as a sidebar changes width and UIKit leaves an exact fit (LLP 1245.000 S3)."],
   [21, "Apply the pushed page’s measured layout before the bar settles and keep the hold on Back navigation (LLP 1245.000 S3)."],
   [17, "Track queued native view callbacks and detach a reused Mac container until its new viewport is ready (LLP 1252)."],
@@ -1449,6 +1453,8 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [29, "Check the shown file declaration and decode its Picked list in the collection turn (LLP 1231.000 D22)."],
+  [159, "Record shown form edits and recheck the live choice before change in the same turn (LLP 1231.000 D22)."],
   [69, "Deliver captured field actions as recorded turns with a displayed target and a collection verdict (LLP 1231.000 D10)."],
   [22, "Cover two AppKit clip movements before a list can report velocity and bound the extra rows at both edges (LLP 1270.005)."],
   [4, "Publish named scroll clearance with the default fit and reproject the active inspector at its current width (LLP 1245.000 S3, LLP 1263.001 D1)."],
@@ -3242,7 +3248,7 @@ check = "cargo test -p exact-secrets --features desktop"
 seeded = "cargo test -p exact-secrets --features desktop seeded_"
 interface = "secrets/src/lib.rs"
 ceiling = 1500
-grow = [[132, "Confirm directory attachments on each lease and guard staged credential installation"], [149, "Pin ordinary reads, confirm ancestor links on deletion, and repair credential directories without trusting exposed entries"], [150, "Validate opened credential directories and confirm missing-store ancestry"], [144, "Persist credential directory refusals, validate leaf descriptors, and confirm write ancestry"], [286, "Fence held credentials by directory birth, permissions, and durable attachment, and preserve search-only reads"], [100, "Verify credential attachment and staged files through installation, and recover private directory permissions"], [222, "Persist credential exposure across moves and confirm readiness and ordinary writes durably"], [63, "Keep exposure markers from other writers and flush new Windows store directories durably"], [13, "Treat a sticky credential directory as exposed and skip refused Windows flushes of directories the store did not create"], [9, "Report a refused flush of a directory given a new entry as unknown durability"], [17, "Refuse trailing parent steps before path collapse and avoid Instant::now() on wasm32 memory leases"], [19, "Ask for the OAuth lease without waiting in every store, so a pump never stalls on another holder's lease (LLP 1172.009 E15)"], [49, "Hold a named flight over the OAuth store apart from its lease, which the platform lets go with its process, so one refresh of a token is out across every handle however long it takes (LLP 1146 D2)"], [-131, "Move the Apple Keychain store to the opt-in sign-in unit apple/auth (P9) and share the lease wait"], [414, "Consolidate modules/desktop-secrets into feature-gated secrets::desktop (moved from modules, zero net source growth)"], [-222, "Retire unused secrets/broker feature (decoupling exact-secrets from retired exact-data and exact-data-seam)"], [503, "Percent-encode SecretScope canonical names, parse Android backup-exclusion XML cleanly, harden JournaledFileFallback locking/atomic writes and OAuthFileStore::try_flight pinning/cleanup, and validate Windows blob bounds/UTF-8."], [322, "Select the Linux credential provider once and lease Secret Service records across processes (LLP 1231.000 D23)."]]
+grow = [[132, "Confirm directory attachments on each lease and guard staged credential installation"], [149, "Pin ordinary reads, confirm ancestor links on deletion, and repair credential directories without trusting exposed entries"], [150, "Validate opened credential directories and confirm missing-store ancestry"], [144, "Persist credential directory refusals, validate leaf descriptors, and confirm write ancestry"], [286, "Fence held credentials by directory birth, permissions, and durable attachment, and preserve search-only reads"], [100, "Verify credential attachment and staged files through installation, and recover private directory permissions"], [222, "Persist credential exposure across moves and confirm readiness and ordinary writes durably"], [63, "Keep exposure markers from other writers and flush new Windows store directories durably"], [13, "Treat a sticky credential directory as exposed and skip refused Windows flushes of directories the store did not create"], [9, "Report a refused flush of a directory given a new entry as unknown durability"], [17, "Refuse trailing parent steps before path collapse and avoid Instant::now() on wasm32 memory leases"], [19, "Ask for the OAuth lease without waiting in every store, so a pump never stalls on another holder's lease (LLP 1172.009 E15)"], [49, "Hold a named flight over the OAuth store apart from its lease, which the platform lets go with its process, so one refresh of a token is out across every handle however long it takes (LLP 1146 D2)"], [-131, "Move the Apple Keychain store to the opt-in sign-in unit apple/auth (P9) and share the lease wait"], [414, "Consolidate modules/desktop-secrets into feature-gated secrets::desktop (moved from modules, zero net source growth)"], [-222, "Retire unused secrets/broker feature (decoupling exact-secrets from retired exact-data and exact-data-seam)"], [503, "Percent-encode SecretScope canonical names, parse Android backup-exclusion XML cleanly, harden JournaledFileFallback locking/atomic writes and OAuthFileStore::try_flight pinning/cleanup, and validate Windows blob bounds/UTF-8."], [322, "Select the Linux credential provider once and lease Secret Service records across processes (LLP 1231.000 D23)."], [139, "Recheck pinned Secret Service locks without repeated directory flushes and retain full recovery for changed locks (LLP 1231.000 D23)."]]
 
 [[piece]]
 path = "fs"
@@ -3516,6 +3522,7 @@ seeded = "cargo test -p exact-auth-door seeded_"
 interface = "auth/door/src/lib.rs"
 ceiling = 1750
 grow = [
+  [36, "Collect all account work after following the login once and include requests released by writer answers (LLP 1172.026.006 §8)."],
   [480, "Park bearer requests answered 401 or expired behind one ticketed refresh step without a scan while their engine admits them, give each one shared second chance that a duplicate answer, a cancel before or after it is handed out again, or a retirement ends, send each again once under a newer token whoever committed it, keep a completion landing under a held lease until the record reads, hand any refusal but invalid_grant a retryable failure for the requests of its turn, and keep an answer the store did not take for the next refresh (LLP 1146 D2, LLP 1172.009 E5, E15)."],
   [9, "Show the door's own identity, drawn at random when it opens, and carry it on each capability the door hands out, so the door admits only its own capabilities and the account app.ts carrier binds each runtime to one door (LLP 1172.026.006 §8)."],
   [6, "Tell a host whether the shown partition's writer answered its first read, whatever a refresh waits on, and which sign-in attempt is open, so it shows the account's rows behind an expired login and stops a retired attempt's token exchange (LLP 1172.026.006 §8)."],
@@ -3661,6 +3668,10 @@ grow = [
   [74, "Reuse the pixels of saved Windows color text when the layout and palette still match (LLP 1197 D2)."],
   [129, "Draw adjacent Windows color glyphs together when every pen position stays exact (LLP 1197 D2)."],
   [11, "Reuse overlapping rows when a Windows color paragraph scrolls in either direction (LLP 1197 D2)."],
+  [16, "Keep rows between an exposed edge and a distant Windows text edit when the last word wraps (LLP 1197 D2)."],
+  [2, "Keep the insertion point in a shorter Windows field while preserving a scrolled reading position (LLP 1197 D2)."],
+  [4, "Use Windows edit history for a wrapped emoji paragraph that fits below the worker threshold (LLP 1197 D2)."],
+  [1, "Check Windows run and glyph limits together for text and strikethroughs (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3701,6 +3712,11 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [87, "Publish accepted file selections through the collection writer and revoke the session copies and previews on retirement (LLP 1231.000 D22 and D23)."],
+  [106, "Prepare a fixed reduction while waiting for allocation, then validate the paint and keep the original for resizing (LLP 1231.000 D3)."],
+  [3, "Take checked pixels once for a first frame and release unused buffers (LLP 1231.000 D3)."],
+  [30, "Post native controls through the collection engine with their displayed identity (LLP 1231.000 D22)."],
+  [6, "Collect account work once per Linux turn and wake after synchronous dispatch failures (LLP 1231.000 D23)."],
   [42, "Attach native menus to Linux collection windows and retire them with their screen (LLP 1231.000 D15)."],
   [36, "Check large launch packages while GTK connects to the display and preserve the first refusal (LLP 1231.000 D2)."],
   [-1, "Let a retired field release its edit while GTK retains the entry (LLP 1231.000 D27)."],
@@ -3898,6 +3914,10 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [-4, "Select collection presenters for file controls through the existing control rule (LLP 1231.000 D15)."],
+  [17, "Offer checked pixels for an exact proportional reduction at most one quarter of each side (LLP 1231.000 D3)."],
+  [49, "Keep checked large PNGs for fixed first-frame sources and verify the file digest before reuse (LLP 1231.000 D3)."],
+  [9, "Select versioned collection presenters for native controls and keep file grants separate (LLP 1231.000 D15)."],
   [56, "Distinguish collection menu properties from controls and window requests (LLP 1231.000 D15)."],
   [32, "Check field handlers and distinguish collection presenters that can commit them (LLP 1231.000 D10)."],
   [-1, "Use the existing route support for Linux device collections (LLP 1231.000 D10)."],
@@ -3965,6 +3985,8 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [4, "Preserve the scene frame when AppKit lays out a material backdrop (LLP 1253.000 D7)."],
+  [-2, "Use the pane size comparison for AppKit placement and inspector scroll recovery (LLP 1263.001 D1)."],
   [14, "Apply a primary AppKit scroll inset with its replacement document padding (LLP 1252 D3)."],
   [29, "Keep the editing responder and selection with a live inspector when it changes windows (LLP 1263.001 D1)."],
   [49, "Recover the AppKit inspector reader through changes in native and shared bottom clearance (LLP 1263.001 D1)."],
@@ -4287,6 +4309,7 @@ grow = [
   [2, "Preserve the reading position when a primary AppKit scroll moves between windows (LLP 1252 D3)."],
   [44, "Route local and text drops through the active AppKit window and its field editor (LLPs 1252 D3 and 1263.003 D2)."],
   [23, "Size growing AppKit strips before widening their clip so only the final range limits the reader (LLP 1252 D3)."],
+  [34, "Size AppKit dialog sheets within the presenting window, update their height in place and serialize nested presentations per window (LLP 1252 D3)."],
   [6, "Accept the development handshake in debug drawing presenters (LLP 1231.000 D30)."],
   [-6, "Remove the Linux development handshake allowance from AppKit because the GTK trial has its own exception (LLP 1231.000 D30)."],
   [23, "Preserve native segment identifiers across selection, replacement and accessibility changes (LLP 1252 D3)."],

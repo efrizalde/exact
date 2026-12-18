@@ -473,6 +473,8 @@ impl Layout {
                     && l.revision == revision
                     && l.selection == selection
                     && l.trailing == trailing
+                    && (matches!(requested, Reveal::Reading { .. })
+                        || bounds.bottom - bounds.top >= l.bounds.bottom - l.bounds.top)
             })
             .and_then(|l| l.paragraphs.iter().find(|p| p.y + p.height > 0.));
         let number = match pinned {
@@ -1032,10 +1034,14 @@ impl Layout {
                     || next.paragraphs.iter().any(|q| q.layout == p.layout))
         };
         self.fits_with(None)
-            && self
-                .paragraphs
-                .iter()
-                .any(|p| matches!(p.text, Text::Deferred(_)) && !still_visible(p))
+            && self.paragraphs.iter().any(|p| {
+                (matches!(p.text, Text::Deferred(_)) && !still_visible(p))
+                    || (!moving
+                        && self.paragraphs.len() == 1
+                        && self.wrap_width.is_some()
+                        && p.height > (self.bounds.bottom - self.bounds.top) as f32
+                        && p.text.may_have_pictures())
+            })
     }
 
     pub fn fits_with(&self, other: Option<&Self>) -> bool {

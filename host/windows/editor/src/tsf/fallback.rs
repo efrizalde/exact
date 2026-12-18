@@ -43,6 +43,7 @@ struct Table {
     by_text: Mutex<HashMap<Lookup, Mapping>>,
 }
 
+const MIN_LOCAL_LOOKUP: usize = 512;
 pub(super) const DENSE_PARAGRAPH: usize = 1024;
 
 pub(super) fn bmp_picture(c: u16) -> bool {
@@ -83,7 +84,7 @@ pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> boo
 }
 
 fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
-    if units < DENSE_PARAGRAPH {
+    if units < MIN_LOCAL_LOOKUP {
         return false;
     }
     // Count both units of U+1F000..=U+1FBFF at the leading surrogate.
@@ -94,16 +95,15 @@ fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
         match c {
             0xd83c..=0xd83e => pictures += 2,
             0xfe0f => pictures += 1,
-            c if han(c) => ideographs += 1,
-            c if syllable_or_punctuation(c) => others += 1,
+            c if units >= DENSE_PARAGRAPH && han(c) => ideographs += 1,
+            c if han(c) || syllable_or_punctuation(c) => others += 1,
             c if bmp_picture(c) => pictures += 1,
             _ => (),
         }
     }
-    let score = pictures + ideographs;
-    // Count at most one syllable or punctuation mark per picture unit so
-    // typing beside alternating text and emoji keeps layout off the UI thread.
-    (score + others.min(pictures)) * 3 >= units * 2
+    // Below the worker threshold, count Han only alongside pictures.
+    // Count at most one other qualifying unit per picture unit.
+    (pictures + ideographs + others.min(pictures)) * 3 >= units * 2
 }
 
 impl Table {
@@ -446,7 +446,7 @@ fn label_unit(c: u16) -> bool {
 }
 
 fn frequent(text: &[u16]) -> bool {
-    if text.len() < 512 {
+    if text.len() < MIN_LOCAL_LOOKUP {
         return false;
     }
     // Transitions into and out of kana or Khmer often produce many

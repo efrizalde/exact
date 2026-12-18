@@ -12,7 +12,7 @@ use std::{
 
 #[cfg(test)]
 #[path = "../../../tests/desktop/imports.rs"]
-mod tests;
+pub(in crate::desktop) mod tests;
 
 const MIB: usize = 1024 * 1024;
 const MAX_BYTES: usize = 512 * MIB;
@@ -30,22 +30,28 @@ pub(in crate::desktop) struct Budget {
 }
 
 // A cancelled read from a mounted provider can still block in the kernel.
-struct Reader(Arc<Budget>);
+struct Reader {
+    budget: Arc<Budget>,
+    cancel: gio::Cancellable,
+}
 
 impl Reader {
-    fn start(budget: &Arc<Budget>) -> Option<Arc<Self>> {
+    fn start(budget: &Arc<Budget>, cancel: &gio::Cancellable) -> Option<Arc<Self>> {
         let mut active = budget.readers.lock().unwrap();
         if *active >= 4 {
             return None;
         }
         *active += 1;
-        Some(Arc::new(Self(budget.clone())))
+        Some(Arc::new(Self {
+            budget: budget.clone(),
+            cancel: cancel.clone(),
+        }))
     }
 }
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        *self.0.readers.lock().unwrap() -= 1;
+        *self.budget.readers.lock().unwrap() -= 1;
     }
 }
 
@@ -228,9 +234,19 @@ pub(in crate::desktop) struct Store {
     pub previews: HashMap<String, Preview>,
     used: Usage,
     reading: std::sync::Weak<Reader>,
+    private: Option<Arc<Budget>>,
 }
 
 impl Store {
+    pub(in crate::desktop) fn revoke(&mut self) {
+        // A blocked read or decode still owns its reservation across account changes.
+        self.previews.clear();
+        self.used = Usage::default();
+        if let Some(reader) = self.reading.upgrade() {
+            reader.cancel.cancel();
+        }
+    }
+
     pub(in crate::desktop) fn handle(
         &mut self,
         request: Request,
@@ -254,8 +270,11 @@ impl Store {
                     let _ = reply.send(Err("Wait for the previous import to finish."));
                     return Ok(false);
                 }
-                let group = port.map(|p| p.files.clone()).unwrap_or_default();
-                let Some(busy) = Reader::start(&group) else {
+                let group = match port {
+                    Some(port) => port.files.clone(),
+                    None => self.private.get_or_insert_default().clone(),
+                };
+                let Some(busy) = Reader::start(&group, &cancel) else {
                     let _ = reply.send(Err("Wait for an import to finish in another window."));
                     return Ok(false);
                 };
@@ -289,7 +308,7 @@ impl Store {
                         return Ok(false);
                     }
                 };
-                if !host.pick_files(target.node, &batch.wire)? {
+                if !host.pick_files(target, &batch.wire)? {
                     let _ = reply.send(Err("This control cannot receive the selection."));
                     return Ok(false);
                 }

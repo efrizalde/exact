@@ -32,7 +32,7 @@ pub mod origin;
 pub use artwork::illustration;
 use exact_plan::{BindingKind, Plan};
 use exact_schema::{NodeType, PropId, StyleId};
-pub use images::{origin as http_origin, png, png_pixels, raster, Images, Raster};
+pub use images::{open_window, origin as http_origin, png, png_pixels, raster, Images, Raster};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
@@ -157,7 +157,7 @@ fn viewport_only(plan: &Plan) -> bool {
 #[derive(Default, PartialEq)]
 struct Interactions {
     motion: bool,
-    menus: bool,
+    collection_commands: bool,
     other_commands: bool,
 }
 
@@ -171,19 +171,20 @@ fn command_control(name: &str) -> bool {
 fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     use PropId::*;
     let mut motion = false;
-    let mut menus = false;
+    let mut collection_commands = false;
     let mut other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
     for b in plan.bindings.iter().filter(|b| b.kind == BindingKind::Prop) {
         match PropId::from_wire(b.id) {
             Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
             Some(ReorderFor | ReorderGroup | HeightDragFor) => motion = true,
-            Some(AccessibilityKeyShortcuts) => menus |= !drawing,
-            Some(MenuPlacement | MenuRemove | MenuKeys | Title) => menus = true,
+            Some(AccessibilityKeyShortcuts) => collection_commands |= !drawing,
+            Some(MenuPlacement | MenuRemove | MenuKeys | Title) => collection_commands = true,
             Some(Type) => {
                 if let Some(id) =
                     exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
                 {
-                    other_commands |= command_control(plan.str(exact_plan::StrId(id)));
+                    let name = plan.str(exact_plan::StrId(id));
+                    collection_commands |= command_control(name);
                 }
             }
             _ => {}
@@ -198,7 +199,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     });
     Interactions {
         motion,
-        menus,
+        collection_commands,
         other_commands,
     }
 }
@@ -297,7 +298,7 @@ fn describe_inner(
             vectors.insert(item.site, exact_vector::record::try_encode(&item.record)?);
         }
     }
-    let app = App {
+    let mut app = App {
         world: world::binding(&json)?,
         regions: regions::request(&json)?,
         images: Images::collect(root, plan)?,
@@ -315,7 +316,7 @@ fn describe_inner(
     if let Some(profile) = app.regions {
         profile.validate(&app, plan)?;
     }
-    admit::<true, true>(&app, plan)?;
+    admit::<true, true>(&mut app, plan)?;
     Ok(app)
 }
 
@@ -587,7 +588,7 @@ fn sheet_transitions(p: &Plan) -> Result<std::collections::BTreeSet<u32>, String
     Ok(accepted)
 }
 
-fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<(), String> {
+fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Result<(), String> {
     if app.id.len() > 120
         || !app.id.contains('.')
         || app.id.split('.').any(|s| {
@@ -623,7 +624,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let drawing = false;
     let Interactions {
         motion,
-        menus,
+        collection_commands,
         other_commands,
     } = interactions(p, drawing);
     if motion && (!MOTION || !matches!(presenter, Provider::Motion | Provider::MotionWindow(_))) {
@@ -636,7 +637,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     {
         return Err("Linux application requires a data provider".into());
     }
-    if menus || other_commands || app.workspace.is_some() {
+    if collection_commands || other_commands || app.workspace.is_some() {
         match presenter.base() {
             Provider::Commands => {}
             provider if provider.collection() && !other_commands && app.workspace.is_none() => {}
@@ -1444,9 +1445,14 @@ pub fn decode_for<const MOTION: bool>(bytes: &[u8]) -> Result<(App, Plan), Strin
 pub fn decode_desktop<const MOTION: bool, const DATA: bool>(
     bytes: &[u8],
 ) -> Result<(App, Plan), String> {
+    let (header, plan) = unpack_plan(bytes)?;
+    Ok((validate_header::<MOTION, DATA>(header, &plan)?, plan))
+}
+
+fn unpack_plan(bytes: &[u8]) -> Result<(Header, Plan), String> {
     let (header, payload) = unpack(bytes)?;
-    let p = Plan::decode(payload).map_err(|e| format!("{e:?}"))?;
-    Ok((validate_header::<MOTION, DATA>(header, &p)?, p))
+    let plan = Plan::decode(payload).map_err(|e| format!("{e:?}"))?;
+    Ok((header, plan))
 }
 
 fn unpack(bytes: &[u8]) -> Result<(Header, &[u8]), String> {
@@ -1473,7 +1479,7 @@ fn unpack(bytes: &[u8]) -> Result<(Header, &[u8]), String> {
 }
 
 fn validate_header<const MOTION: bool, const DATA: bool>(
-    header: Header,
+    mut header: Header,
     p: &Plan,
 ) -> Result<App, String> {
     if header.protocol != package_protocol(&header.app, p)
@@ -1481,6 +1487,6 @@ fn validate_header<const MOTION: bool, const DATA: bool>(
     {
         return Err("incompatible Linux application".into());
     }
-    admit::<MOTION, DATA>(&header.app, p)?;
+    admit::<MOTION, DATA>(&mut header.app, p)?;
     Ok(header.app)
 }

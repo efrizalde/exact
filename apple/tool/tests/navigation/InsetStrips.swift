@@ -1105,3 +1105,44 @@ extension FoldHostProbeMain {
     check(host.scrollInsets.applied[11]?.reorder.edges == .zero, "retained a signed margin")
   }
 }
+
+private final class TitleLayoutBar: UINavigationBar {
+  var requests = 0
+  override func setNeedsLayout() {
+    requests += 1
+    super.setNeedsLayout()
+  }
+}
+
+extension FoldHostProbeMain {
+  static func exerciseTitleLayout() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let page = UIViewController()
+    let content = SceneContent(frame: host.bounds)
+    content.tag = 7
+    page.view = content
+    let nav = UINavigationController(navigationBarClass: TitleLayoutBar.self, toolbarClass: nil)
+    nav.viewControllers = [page]
+    let bar = nav.navigationBar as! TitleLayoutBar
+    bar.prefersLargeTitles = true
+    page.navigationItem.largeTitleDisplayMode = .always
+    host.controllers[42] = page
+    let list = ViewportScroll(frame: content.bounds)
+    list.tag = 11
+    host.views[11] = list
+    content.addSubview(list)
+    host.locateScrollInset(11, under: content)
+    page.setContentScrollView(list, for: .top)
+    bar.requests = 0
+    list.frame = CGRect(x: 0, y: 153, width: 390, height: 657)
+    check(bar.requests > 0, "contained list clipped the large title without a bar layout")
+    bar.requests = 0
+    list.frame.size.height -= 40
+    check(bar.requests == 0, "bottom clearance invalidated the large title")
+    let other = UIScrollView()
+    page.setContentScrollView(other, for: .top)
+    bar.requests = 0
+    list.frame.origin.y = 0
+    check(bar.requests == 0, "unselected list invalidated the large title")
+  }
+}

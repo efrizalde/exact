@@ -90,8 +90,8 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 Answer::Profile(cap, reply) => self.door.deliver(&cap, reply),
             };
         }
-        self.door.pump();
-        for step in self.door.take_sign_in() {
+        let outbound = self.door.take_outbound();
+        for step in outbound.sign_in {
             let authorize = self.authorize.clone();
             self.task(move || {
                 let ticket = step.ticket().clone();
@@ -104,7 +104,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 }
             });
         }
-        for work in self.door.take_refresh() {
+        for work in outbound.refresh {
             self.task(move || {
                 Answer::Refresh(
                     work.ticket().clone(),
@@ -112,7 +112,8 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 )
             });
         }
-        for work in self.door.take_work() {
+        let mut again = false;
+        for work in outbound.requests {
             if work.method() != "GET" || work.url() != self.endpoint || !work.body().is_empty() {
                 return Err("Unsupported account request".into());
             }
@@ -124,17 +125,24 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 }
                 request
             });
-            if let Ok(request) = sent {
-                self.task(move || {
+            match sent {
+                Err(exact_engine_api::Verdict::Delayed) => {}
+                Err(_) => again = true,
+                Ok(request) => self.task(move || {
                     let result = request
                         .call()
                         .and_then(reads::response)
                         .unwrap_or_else(reads::failure);
                     Answer::Profile(work.capability().clone(), result)
-                });
+                }),
             }
         }
-        if !self.door.take_calls().is_empty() {
+        // Dispatch can start a refresh or deliver a refusal synchronously.
+        // A busy store already has its own retry deadline.
+        if again {
+            let _ = self.input.send(Action::Wake);
+        }
+        if !outbound.calls.is_empty() {
             return Err("Unsupported account source".into());
         }
         if self.door.failure().is_some() {
@@ -209,6 +217,17 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
 
     fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
         self.view.take_change(target, serial)
+    }
+
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let screen = self.screen();
+        let Some(engine) = self.door.engine() else {
+            return Ok(false);
+        };
+        let accepted = origin::timed(self.zero, || self.view.pick_files(engine, target, wire))??;
+        self.settle()?;
+        Ok(accepted && !screen.expired())
     }
 
     fn input(&mut self, action: Action) -> Result<(), String> {
@@ -330,7 +349,7 @@ fn run<B: LeasedBackend + 'static>(
         session,
         Default::default(),
         Default::default(),
-        Default::default(),
+        api::Images::default(),
         row,
         zero,
         channels,

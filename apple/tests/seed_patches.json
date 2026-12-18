@@ -925,8 +925,8 @@
         "chrome-scroll"
       ],
       "infrastructure": false,
-      "find": "      if !arrangementOwnsBar(self, c) {\n        c.setContentScrollView(\n          scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded), for: .top)\n      }\n",
-      "replace": "      if !arrangementOwnsBar(self, c) {\n        c.setContentScrollView(\n          (column && seeded(\"chrome-scroll\"))\n            ? nil : (scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded)),\n          for: .top)\n      }\n"
+      "find": "        let reader = scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded)\n",
+      "replace": "        let reader = (column && seeded(\"chrome-scroll\")) ? nil : (scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded))\n"
     },
     {
       "file": "Chrome.swift",

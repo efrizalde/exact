@@ -433,7 +433,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         inputs: None,
     };
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
-    #[cfg(not(exact_core_no_std))]
+    #[cfg(any(exact_native, not(exact_core_no_std)))]
     let apple = uikit || host == AdmissionHost::AppKit;
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
@@ -1391,7 +1391,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
-        native.admit(p, uikit, &mut a);
+        native.admit(p, apple, &mut a);
     }
     #[cfg(not(any(exact_native, exact_core_no_std)))]
     if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
@@ -1399,7 +1399,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         for node in p.nodes.iter() {
             for b in node.bindings.iter().map(|id| p.binding(id)) {
                 if b.kind == BindingKind::Prop {
-                    native_tables::check_sheet(p, &node, &b, host == AdmissionHost::UIKit, &mut a);
+                    native_tables::check_sheet(p, &node, &b, apple, &mut a);
                 }
             }
         }

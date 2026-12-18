@@ -10,7 +10,8 @@ pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::
     use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
-        Change(_) => EventKind::Change,
+        Control(exact_engine_api::ControlEdit::Adjust { commit: false, .. }) => EventKind::Input,
+        Change(_) | Control(_) | Choose(_) | Files(_) => EventKind::Change,
         Blur => EventKind::Blur,
         Submit => EventKind::Submit,
     }
@@ -247,6 +248,39 @@ where
         Some(id)
     }
 
+    pub(super) fn accepts_shown(&self, target: Target, input: &Event) -> bool {
+        #[cfg(all(
+            feature = "form-controls",
+            not(any(exact_core_no_std, exact_native, exact_core_product))
+        ))]
+        if matches!(
+            input,
+            Event::Field {
+                action: exact_engine_api::FieldAction::Control(
+                    exact_engine_api::ControlEdit::Adjust { .. }
+                ),
+                ..
+            }
+        ) {
+            // A slider takes adjustments without becoming a press target.
+            return self
+                .displayed(target, |scene, t| {
+                    t.revision <= scene.header.revision
+                        && scene.item(t.node).is_some_and(|item| {
+                            let node = &item.node;
+                            node.generation == t.generation
+                                && Kind::of(node.kind) == Some(Kind::Range)
+                                && node.flags & exact_scene::flag::DISABLED == 0
+                                && !scene.inert(t.node)
+                        })
+                })
+                .is_some();
+        }
+        let _ = input;
+        self.displayed(target, exact_scene::Snapshot::accepts_target)
+            .is_some()
+    }
+
     pub(super) fn displayed(
         &self,
         mut target: Target,
@@ -256,6 +290,9 @@ where
         let id = s.shown_target(&self.view.numbers, target.node, target.generation)?;
         if self.view.status.recovering() || !accepts(&self.view.scene.snapshot(), &target) {
             return None;
+        }
+        if self.view.last.is_some() && self.view.status.offset_only(s.core()) {
+            return Some(id);
         }
         if self.view.status.dirty() && self.plan.router.is_some() {
             // A design replacement discards the base and requires a fresh walk.
@@ -309,32 +346,7 @@ where
             #[cfg(any(exact_core_no_std, exact_native, exact_core_product))]
             Event::Field { .. } => Verdict::AppRefused,
             #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
-            Event::Field { node, action } => {
-                let Some(id) = self.view.numbers.resolve(&session.reader(), *node) else {
-                    return Verdict::Dropped;
-                };
-                {
-                    let reader = session.reader();
-                    if self.view.slot_inert(&reader, id)
-                        || self.view.slot_disabled(&reader, id)
-                        || !matches!(
-                            self.view.sites.site(session.core(), id),
-                            Some((Kind::Field, _))
-                        )
-                    {
-                        return Verdict::Dropped;
-                    }
-                }
-                let kind = field_kind(action);
-                if session.handler(id, kind).is_none() {
-                    return Verdict::Dropped;
-                }
-                let value = match action {
-                    exact_engine_api::FieldAction::Change(text) => Some(Value::str(text)),
-                    _ => None,
-                };
-                self.deliver_action(id, kind, value, writes)
-            }
+            Event::Field { node, action } => self.dispatch_field(*node, action, writes),
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {
@@ -1028,6 +1040,9 @@ where
                 return Verdict::CommitRefused;
             }
         };
+        let offset_only = kind == exact_plan::EventKind::Scroll
+            && changed.is_empty()
+            && session.commands().is_empty();
         let mut did_route_change = false;
         #[cfg(all(
             feature = "development",
@@ -1068,7 +1083,11 @@ where
         }
         let (did_reset, opened_windows) =
             Self::collect_window_commit(session, &mut self.view, &self.window);
-        self.view.status.changed(false);
+        if offset_only {
+            self.view.status.scrolled(session.core());
+        } else {
+            self.view.status.changed(false);
+        }
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
         #[cfg(all(

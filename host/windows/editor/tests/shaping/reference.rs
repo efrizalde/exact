@@ -839,6 +839,31 @@ mod local {
     }
 
     #[test]
+    fn seeded_short_picture_searches_keep_local_carets() -> Result<()> {
+        for (phrase, repeats) in [
+            ("불🔥떡🍡호랑이🐯콩🌱", 55),
+            ("さ🍣な🍡か🦊", 64),
+            ("英🇬🇧日🇯🇵韓🇰🇷米🇺🇸", 40),
+            ("春夏🌱秋冬❄️", 90),
+            ("👍👍🏾👍🏻❤️🎶🤝", 32),
+        ] {
+            let mut text: Vec<_> = phrase.repeat(repeats).encode_utf16().collect();
+            for tail in ["", "W", "X"] {
+                text.extend(tail.encode_utf16());
+                assert!(
+                    Table::for_text(&text, None).is_some_and(|t| t.dense),
+                    "{phrase}"
+                );
+                assert!(!defer_layout(text.len(), text.iter().copied()));
+                compare_layout(&text)?;
+            }
+        }
+        let short = "🦊".repeat(255) + "X";
+        assert!(!dense_fallback(511, short.encode_utf16()));
+        Ok(())
+    }
+
+    #[test]
     fn seeded_pictures_can_end_a_search_before_an_east_asian_label() -> Result<()> {
         for (phrase, expected) in [
             ("春🌱夏🌞秋🍁冬❄️", 33),

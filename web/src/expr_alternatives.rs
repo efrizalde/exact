@@ -7,6 +7,23 @@ use std::{collections::BTreeMap, rc::Rc};
 
 const LIMIT: u8 = 64;
 
+// A nested choice can double the text at each join. Charge intermediate
+// expressions so a probe can stop before printing the next copy.
+const BUDGET: usize = 16 << 20;
+const EXHAUSTED: &str = "expression probe exceeded its work budget";
+
+impl Scope {
+    pub(super) fn spend(&self, bytes: usize) -> super::Checked<()> {
+        let Some(spent) = &self.budget else {
+            return Ok(());
+        };
+        spent.set(spent.get().saturating_add(bytes));
+        (spent.get() <= BUDGET)
+            .then_some(())
+            .ok_or_else(|| EXHAUSTED.into())
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Evidence {
     leaves: u8,
@@ -69,13 +86,12 @@ pub(crate) fn matches(plan: &Plan, code: Code, scope: &Scope, test: fn(&str) -> 
     let mut scope = scope.clone();
     scope.alternatives = true;
     scope.credential_alternatives = Some(test);
-    lower_checked(plan, code, &scope, None, &mut false, None).is_ok_and(|value| {
-        if value.credential.exceeded() {
-            value.credential.literal
-        } else {
-            visit(&value, &test)
-        }
-    })
+    scope.budget = Some(Default::default());
+    match lower_checked(plan, code, &scope, None, &mut false, None) {
+        Ok(value) if value.credential.exceeded() => value.credential.literal,
+        Ok(value) => visit(&value, &test),
+        Err(_) => scope.budget.is_some_and(|spent| spent.get() > BUDGET),
+    }
 }
 
 fn beyond_limit(literal: bool) -> Entry {
@@ -216,24 +232,29 @@ pub(super) fn item_alternatives(
     plan: &Plan,
     scope: &Scope,
     depth: u64,
-    item: &Entry,
-) -> Option<Entry> {
-    let region = plan.region(scope.frame_region(depth)?);
+    item: Entry,
+) -> super::Checked<Entry> {
     let mut outer = scope.clone();
     outer.shift += depth as u32 + 1;
-    let Value::List(items) = constant(plan, region.subject, &outer)? else {
-        return None;
+    let list = scope
+        .frame_region(depth)
+        .and_then(|id| constant(plan, plan.region(id).subject, &outer));
+    let Some(Value::List(items)) = list else {
+        return Ok(item);
     };
     let bounded = scope.credential_alternatives.is_some();
     if bounded && items.len() > LIMIT as usize {
-        return Some(beyond_limit(false));
+        return Ok(beyond_limit(false));
     }
     let known = if bounded { known_value } else { known };
     let mut values = items.iter().cloned().map(known);
-    let mut result = values.next()??;
+    let Some(mut result) = values.next().flatten() else {
+        return Ok(item);
+    };
     for value in values {
-        let yes = value?;
+        let Some(yes) = value else { return Ok(item) };
         let condition = format!("({}==={})", item.js, yes.js);
+        scope.spend(condition.len() + yes.js.len() + result.js.len())?;
         let printed = entry(format!("({condition}?{}:{})", yes.js, result.js), true);
         let condition = Condition {
             js: condition,
@@ -242,39 +263,9 @@ pub(super) fn item_alternatives(
         };
         result = choice(printed, (condition, yes, result), bounded);
     }
-    Some(result)
+    Ok(result)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn alternative_expansion_stops_before_building_the_next_leaf() {
-        for (width, expected, exceeded) in [(2, 4, false), (6, 64, false), (18, 64, true)] {
-            let args: Vec<_> = (0..width)
-                .map(|index| {
-                    let condition = Condition {
-                        js: format!("flag{index}"),
-                        key: None,
-                        taken: None,
-                    };
-                    choice(
-                        Entry::default(),
-                        (condition, Entry::default(), Entry::default()),
-                        true,
-                    )
-                })
-                .collect();
-            let args: Vec<_> = args.iter().collect();
-            let leaves = std::cell::Cell::new(0);
-            let result = lift(&args, false, |_| {
-                leaves.set(leaves.get() + 1);
-                Some(Entry::default())
-            });
-            assert_eq!(leaves.get(), expected);
-            assert_eq!(result.credential.exceeded(), exceeded);
-            eprintln!("{width} choices built {} alternatives", leaves.get());
-        }
-    }
-}
+#[path = "expr_alternatives_tests.rs"]
+mod tests;

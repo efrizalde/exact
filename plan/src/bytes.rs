@@ -6,9 +6,9 @@
 use crate::PlanError;
 use alloc::{borrow::ToOwned, string::String, vec::Vec};
 #[cfg(not(exact_mac_calls))]
-use core::str::from_utf8;
+pub(crate) use core::str::from_utf8;
 #[cfg(exact_mac_calls)]
-use simdutf8::compat::from_utf8;
+pub(crate) use simdutf8::compat::from_utf8;
 
 /// Most rows, strings, or pool bytes one count may announce; a hostile count
 /// is refused before anything is allocated from it. 64 Mi: a large app's code

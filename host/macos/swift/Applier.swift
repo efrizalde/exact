@@ -329,7 +329,7 @@ extension SessionView {
     fades.retire(self, snapshot, removed, whole) { appRowRecycleContainsOld(recyclePlan, $0) }
     let changedRoots = routeRoots.update(self, snapshot, revision)
     refreshShownAuthority(session!, snapshot)
-    if macosHasDialogs { syncAppDialogs(self, snapshot) }
+    if macosHasDialogs { syncAppDialogs(self, snapshot, revision) }
 
     if let session, macosHasTestIdentifiers {
       collectTestIdentifiers(session, &identifierCursor, &testIdSlots, &testIds)

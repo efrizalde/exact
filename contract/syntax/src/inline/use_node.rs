@@ -465,16 +465,6 @@ fn prepare_use<'a>(
             (target, held, binding.map_or(value.span(), |a| a.span)),
         );
     }
-    for action in &c.actions {
-        child_subst.insert(
-            action.name.clone(),
-            Expr::Call(
-                names[&action.name].clone(),
-                captures.iter().map(|(_, value, _)| value.clone()).collect(),
-                *span,
-            ),
-        );
-    }
     // Resolve derives in the child's own scope before substituting
     // parent expressions for props. That distinction is what
     // keeps a parent `a` passed through a prop from being mistaken
@@ -574,16 +564,6 @@ fn prepare_use<'a>(
             ),
             String::new(),
         ));
-        for action in &c.actions {
-            child_subst.insert(
-                action.name.clone(),
-                Expr::Call(
-                    names[&action.name].clone(),
-                    captures.iter().map(|(_, value, _)| value.clone()).collect(),
-                    *span,
-                ),
-            );
-        }
         let local: BTreeSet<_> = c
             .states
             .iter()
@@ -696,6 +676,93 @@ fn prepare_use<'a>(
             .map(|(d, expr)| (*d, subst_expr(expr, &mut base)))
             .collect::<Vec<_>>()
     };
+    let mut actions = Vec::with_capacity(c.actions.len());
+    if !c.actions.is_empty() {
+        let mut scope = BTreeMap::new();
+        for (p, _, source) in &captures {
+            if !source.is_empty() {
+                scope.insert(source.clone(), Expr::Ident(p.name.clone(), p.span));
+            }
+        }
+        for st in &c.states {
+            scope.insert(
+                st.name.clone(),
+                Expr::Ident(names[&st.name].clone(), st.span),
+            );
+        }
+        for r in c.resources.iter().filter(|r| super::reads_device(r)) {
+            scope.insert(
+                r.name.clone(),
+                Expr::Ident(super::hoisted(&c.name, &r.name), r.span),
+            );
+        }
+        scope.extend(action_resource_lookups);
+        for (name, root) in &owned {
+            scope.insert(name.clone(), Expr::Ident(root.clone(), *span));
+        }
+        for (d, expr) in resolve(&scope) {
+            scope.insert(d.name.clone(), expr);
+        }
+        let mut shared = Subst::new(&scope, records)
+            .with_value_only(&value_names)
+            .with_resources(&lifted_resources)
+            .into_calls(&scope);
+        let mut held = BTreeMap::new();
+        for a in &c.actions {
+            // A parameter hides a component name only in the caller.
+            let body = if a.params.iter().any(|p| scope.contains_key(&p.name)) {
+                let mut local = scope.clone();
+                for p in &a.params {
+                    local.remove(&p.name);
+                }
+                let mut caller = Subst::new(&local, records)
+                    .with_value_only(&value_names)
+                    .with_resources(&lifted_resources)
+                    .into_calls(&scope);
+                subst_stmts(&a.body, &mut caller, &names)
+            } else {
+                subst_stmts(&a.body, &mut shared, &names)
+            };
+            // Derives and sibling bodies are already expanded. Only a real
+            // read can introduce a hidden name, even when a parameter hides
+            // a prop or a function has the same name.
+            let body = call_marked(body, &called);
+            let mut params = Vec::new();
+            let mut args = Vec::new();
+            let mut bindings = Vec::new();
+            for (p, value, _) in &captures {
+                if body.iter().any(|s| subst::stmt_occurs(s, &p.name)) {
+                    params.push(p.clone());
+                    args.push(value.clone());
+                    bindings.push(p);
+                } else if p.ty.is_none() {
+                    // A handler can still type a sibling's curried argument
+                    // in its scope without passing it at dispatch.
+                    ctx.sibling_captures
+                        .entry(p.name.clone())
+                        .or_insert_with(|| value.clone());
+                }
+            }
+            let name = &names[&a.name];
+            if !bindings.is_empty() {
+                held.insert(name.as_str(), bindings);
+            }
+            child_subst.insert(a.name.clone(), Expr::Call(name.clone(), args, *span));
+            params.extend(a.params.iter().cloned());
+            actions.push(Action {
+                name: name.clone(),
+                params,
+                requires: Vec::new(),
+                body,
+                span: a.span,
+            });
+        }
+        if !held.is_empty() {
+            for action in &mut actions {
+                bind_captures(&mut action.body, &held);
+            }
+        }
+    }
     for (derive, expr) in resolve(&child_subst) {
         ctx.thunks.push(Thunk {
             name: lifted(&derive.name, n),
@@ -727,71 +794,8 @@ fn prepare_use<'a>(
             instance,
         ));
     }
-    if !c.actions.is_empty() {
-        let held: Vec<_> = captures
-            .iter()
-            .map(|(p, _, _)| (p.name.clone(), p.span))
-            .collect();
-        let mut scope = BTreeMap::new();
-        for (p, _, source) in &captures {
-            if !source.is_empty() {
-                scope.insert(source.clone(), Expr::Ident(p.name.clone(), p.span));
-            }
-        }
-        for st in &c.states {
-            scope.insert(
-                st.name.clone(),
-                Expr::Ident(names[&st.name].clone(), st.span),
-            );
-        }
-        for r in c.resources.iter().filter(|r| super::reads_device(r)) {
-            scope.insert(
-                r.name.clone(),
-                Expr::Ident(super::hoisted(&c.name, &r.name), r.span),
-            );
-        }
-        scope.extend(action_resource_lookups);
-        for (name, root) in &owned {
-            scope.insert(name.clone(), Expr::Ident(root.clone(), *span));
-        }
-        for (d, expr) in resolve(&scope) {
-            scope.insert(d.name.clone(), expr);
-        }
-        let mut shared = Subst::new(&scope, records)
-            .with_value_only(&value_names)
-            .with_resources(&lifted_resources)
-            .into_calls(&scope);
-        for a in &c.actions {
-            // A parameter hides a component name only in the caller.
-            let body = if a.params.iter().any(|p| scope.contains_key(&p.name)) {
-                let mut local = scope.clone();
-                for p in &a.params {
-                    local.remove(&p.name);
-                }
-                let mut caller = Subst::new(&local, records)
-                    .with_value_only(&value_names)
-                    .with_resources(&lifted_resources)
-                    .into_calls(&scope);
-                subst_stmts(&a.body, &mut caller, &names)
-            } else {
-                subst_stmts(&a.body, &mut shared, &names)
-            };
-            ctx.extra_actions.push((
-                Action {
-                    name: names[&a.name].clone(),
-                    params: captures
-                        .iter()
-                        .map(|(param, _, _)| param.clone())
-                        .chain(a.params.iter().cloned())
-                        .collect(),
-                    requires: Vec::new(),
-                    body: call_marked(with_captures(body, &held), &called),
-                    span: a.span,
-                },
-                instance,
-            ));
-        }
-    }
+    ctx.extra_actions
+        .extend(actions.into_iter().map(|a| (a, instance)));
     if !children.is_empty() && !c.slot {
         ctx.refuse(
             "syntax-no-slot",

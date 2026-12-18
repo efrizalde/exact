@@ -76,9 +76,7 @@ pub(super) trait Backend {
     }
     fn settle(&mut self) -> Result<(), String>;
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, _: u32, _: &str) -> Result<bool, String> {
-        Ok(false)
-    }
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String>;
     #[cfg(feature = "origin")]
     fn take_change(&mut self, _: Target, _: u64) -> Option<String> {
         None
@@ -196,8 +194,8 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         self.advance_height(ms)
     }
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, node: u32, wire: &str) -> Result<bool, String> {
-        let delivered = self.engine.pick_files(node, wire)?;
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let delivered = self.engine.pick_files(target.node, wire)?;
         if delivered {
             self.settle()?;
         }

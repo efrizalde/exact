@@ -130,6 +130,37 @@ fn fractional_percent_widths_reach_mounted_rows_in_a_generated_product() {
 }
 
 #[test]
+fn fractional_percent_meter_beside_conditional_width_loop_works_in_generated_product() {
+    const L: Links = include!(concat!(
+        env!("OUT_DIR"),
+        "/fractional-percent-conditional.with.rs"
+    ));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/fractional-percent-conditional.plan"
+    )))
+    .unwrap();
+    let mut engine = CoreEngine::<
+        { L.data.is_some() },
+        { edits(&L) },
+        { routes(&L) },
+        { L.selection() },
+    >::product(&plan, 7, measured(), L)
+    .unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    drain_scene(&mut engine, &mut scene);
+    for (button, expected) in [("half", 150.), ("thirds", 200.01), ("five", 249.99)] {
+        let node = find(&mut engine, button);
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{button}");
+        drain_scene(&mut engine, &mut scene);
+        let width = scene.item(find(&mut engine, "bar")).unwrap().node.width;
+        assert!((width - expected).abs() <= 1. / 64., "{button}: {width}");
+    }
+}
+
+#[test]
 fn route_text_colour_tracks_the_selected_tab() {
     const WITH: Links = include!(concat!(env!("OUT_DIR"), "/route-colour.with.rs"));
     const WITHOUT: Links = include!(concat!(env!("OUT_DIR"), "/route-colour.without.rs"));

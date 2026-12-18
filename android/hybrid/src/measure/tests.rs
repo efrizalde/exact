@@ -310,3 +310,42 @@ component App:
     assert!(press_id(&mut fixed, "btn-short", 50));
     assert_eq!(status_text(&fixed), "Selected 3");
 }
+
+#[test]
+fn measurement_header_packs_the_line_limit_without_aliasing_text_or_flags() {
+    #[derive(Default)]
+    struct Bytes(Vec<u8>);
+    impl Hasher for Bytes {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+        fn finish(&self) -> u64 {
+            self.0.len() as u64
+        }
+    }
+    let mut headers = std::collections::HashSet::new();
+    for text in ["", "A\0", "文🌱"] {
+        for max_lines in [0, 1, 2, line_limit(WhiteSpace::Normal as u32, u32::MAX)] {
+            for (italic, tabular) in [(false, false), (true, false), (false, true), (true, true)] {
+                let key = MeasureKey {
+                    text: Cow::Borrowed(text),
+                    #[cfg(any(feature = "inline-text", not(exact_native)))]
+                    runs: Vec::new(),
+                    size_bits: 0,
+                    weight: 0,
+                    family: 0,
+                    italic,
+                    line_bits: 0,
+                    tabular,
+                    width_bits: 0,
+                    max_lines,
+                };
+                let mut bytes = Bytes::default();
+                key.hash(&mut bytes);
+                let (header, suffix) = bytes.0.split_at(24);
+                assert!(headers.insert(header.to_vec()));
+                assert!(suffix.starts_with(text.as_bytes()));
+            }
+        }
+    }
+}

@@ -722,6 +722,51 @@ fn seeded_three_way_jumps_respect_the_shared_limit() -> Result<()> {
 
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_shorter_field_keeps_the_caret_or_the_reading_position() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let tall = RECT {
+        bottom: RECTANGLE.bottom + 27,
+        ..RECTANGLE
+    };
+    let line = Line::new()?;
+    for text in ["line\n".repeat(40) + "W", "🎶🤝 ".repeat(200) + "W"] {
+        let end = text.encode_utf16().count();
+        let doc = Document::new(FIELD, 1, &text).unwrap();
+        let store = Store::multiline(hwnd, doc);
+        let binding = Binding::focus(&store)?;
+        for dpi in [96, 144] {
+            store.navigate(Motion::End, false)?;
+            line.paint(&store, RECTANGLE, dpi)?;
+            let caret = store.owned_caret()?.unwrap();
+            let last = query(&binding, end as i32 - 1)?;
+            assert_eq!(last.2, Some(end as i32 - 1));
+            line.paint(&store, tall, dpi)?;
+            assert!(store.owned_caret()?.unwrap().top > caret.top);
+            line.paint(&store, RECTANGLE, dpi)?;
+            assert_eq!(store.owned_caret()?, Some(caret));
+            assert_eq!(query(&binding, end as i32 - 1)?, last);
+
+            line.paint(&store, tall, dpi)?;
+            line.draw(&store, tall, dpi, -4)?;
+            assert_eq!(store.owned_caret()?, None);
+            let top = store.visible_spans()?[0].start;
+            let first = query(&binding, top as i32)?;
+            assert!(top > 0 && first.1, "expected a clipped row after scrolling");
+            line.paint(&store, RECTANGLE, dpi)?;
+            assert_eq!(store.visible_spans()?[0].start, top);
+            assert_eq!(query(&binding, top as i32)?, first);
+            assert_eq!(store.owned_caret()?, None);
+            assert_eq!(store.selection(), end..end);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_wrapped_reading_position_survives_reflow() -> Result<()> {
     let _desktop = isolated::enter()?;
     let window = window()?;
@@ -1107,6 +1152,48 @@ fn seeded_distinct_turns_keep_the_pending_queue_bounded() -> Result<()> {
         line.draw(&store, area, 96, turn)?;
     }
     assert_eq!(store.visible_spans()?, rows);
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_backspace_restores_the_previous_wrapped_emoji() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text = "불🔥떡🍡호랑이🐯콩🌱".repeat(55);
+    let end = text.encode_utf16().count();
+    let store = Store::multiline(hwnd, Document::new(FIELD, 1, &text).unwrap());
+    store.enable_history();
+    let binding = Binding::focus(&store)?;
+    let line = Line::interactive(hwnd)?;
+    let picture = || -> Result<_> {
+        let caret = store.owned_caret()?.unwrap();
+        store.clear_caret()?;
+        Ok((
+            caret,
+            query(&binding, end as i32 - 2)?,
+            store.selection(),
+            store.visible_spans()?,
+            pixels_across(hwnd, RECTANGLE, 406)?,
+        ))
+    };
+    for dpi in [96, 144] {
+        store.navigate(Motion::End, false)?;
+        assert_eq!(line.draw_cost(&store, RECTANGLE, dpi, 0)?, (1, false));
+        let initial = picture()?;
+        assert!(initial.3[0].start > 0);
+        for letter in *b"WX" {
+            binding.character(u16::from(letter))?;
+            assert_eq!(line.draw_cost(&store, RECTANGLE, dpi, 0)?, (1, false));
+            assert!(picture()?.4 != initial.4);
+            store.delete(false)?;
+            assert_eq!(line.draw_cost(&store, RECTANGLE, dpi, 0)?, (0, true));
+            assert!(picture()? == initial);
+            assert_eq!(store.value()?, text);
+        }
+    }
     Ok(())
 }
 

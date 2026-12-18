@@ -35,8 +35,6 @@ struct Sample {
     glyphs: usize,
 }
 
-const MAX_RUNS: usize = 256;
-
 struct Paint {
     target: ID2D1DeviceContext7,
     brush: ID2D1SolidColorBrush,
@@ -152,10 +150,10 @@ pub(super) unsafe fn retain(
     old: &Paragraph,
     new: &Paragraph,
     field: RECT,
-) -> Result<RECT> {
+) -> Result<[RECT; 2]> {
     let rise = old.y - new.y;
     if rise.abs() >= field.bottom as f32 || rise.fract() != 0. {
-        return Ok(field);
+        return Ok([field, RECT::default()]);
     }
     let up = rise as i32;
     let overlap = RECT {
@@ -169,11 +167,11 @@ pub(super) unsafe fn retain(
             _ => Err(windows_core::Error::from(E_UNEXPECTED)),
         }
     };
-    let area = bounds::first_change(&sample(old, rise)?, &sample(new, 0.)?, field, up);
-    if up != 0 && area != field {
+    let areas = bounds::first_change(&sample(old, rise)?, &sample(new, 0.)?, field, up);
+    if up != 0 && areas[0] != field {
         ScrollDC(dc, 0, -up, Some(&field), Some(&field), None, None)?;
     }
-    Ok(area)
+    Ok(areas)
 }
 
 // Both software surfaces use physical pixels and the identity transform.
@@ -286,8 +284,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                 Output::Sample(data, _) => {
                     let mut data = data.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
                     let n = run.glyphCount as usize;
-                    if n > 2048 - data.glyphs
-                        || data.runs.len() >= MAX_RUNS
+                    if !bounds::can_sample(data.runs.len(), data.glyphs, n)
                         || run.glyphIndices.is_null()
                         || run.glyphAdvances.is_null()
                     {
@@ -372,7 +369,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
             },
             Output::Sample(data, _) if rect.bottom >= -2. && rect.top <= self.height + 2. => {
                 let mut data = data.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
-                if data.runs.len() >= MAX_RUNS {
+                if !bounds::can_sample(data.runs.len(), data.glyphs, 0) {
                     return Err(E_UNEXPECTED.into());
                 }
                 let area = RECT {
