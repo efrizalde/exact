@@ -16,7 +16,7 @@ import { placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
 assertBunVersion();
 const { rolldown } = await import('./bundler-pin.mjs');
 const { parseAst } = await import('rolldown/parseAst');
-const { minifySync } = await import('rolldown/utils');
+const { minifySync, Visitor } = await import('rolldown/utils');
 export const { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks, embedSource } = await import('./pages.mjs');
 export const NIGHTLY = 'nightly-2026-08-21';
 export const NIGHTLY_CARGO = ['-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
@@ -206,41 +206,36 @@ const disabledFlag = flag => function value(node) {
     if (node.operator === '||' && (a === true || b === true)) return true;
   }
 };
-/** Deletes engine-only embed branches before any authored text is inserted. */
-export function withoutEmbed(source) {
-  const edits = [];
-  const value = disabledFlag('EMBED');
-  const walk = node => {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'IfStatement' && value(node.test) === false) { edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']); return; }
-    const folded = value(node);
-    if (folded !== undefined) { edits.push([node.start, node.end, String(folded)]); return; }
-    for (const child of Object.values(node)) if (Array.isArray(child)) child.forEach(walk); else if (child && typeof child === 'object') walk(child);
-  };
-  walk(parseAst(source));
-  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) source = source.slice(0, start) + text + source.slice(end);
-  return source;
-}
-/** Deletes opt-in GPU feature branches and helpers guarded by `flag` and optional `/* TAG * /` blocks. */
+/** Fold engine flags before inserting authored text. A replacement covers its whole subtree. */
+export const withoutEmbed = source => withoutFlag(source, 'EMBED');
 function withoutFlag(source, flag, tag) {
-  source = source.replace(new RegExp(`/\\* ${tag} \\*/[\\s\\S]*?/\\* ${tag}_END \\*/\\s*`, 'g'), '');
+  if (tag) source = source.replace(new RegExp(`/\\* ${tag} \\*/[\\s\\S]*?/\\* ${tag}_END \\*/\\s*`, 'g'), '');
   if (!flag) return source;
-  const edits = [];
   const value = disabledFlag(flag);
-  const walk = node => {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) { edits.push([node.start, node.end, `export const ${flag} = false;`]); return; }
+  const text = node => node ? source.slice(node.start, node.end) : '';
+  const replace = node => {
+    if (flag === 'EMBED') {
+      if (node.type === 'IfStatement' && value(node.test) === false) return text(node.alternate);
+      const folded = value(node);
+      return folded === undefined ? undefined : String(folded);
+    }
+    if (node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) return `export const ${flag} = false;`;
     if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
       const v = value(node.test);
-      if (v === false) { edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']); return; }
-      if (v === true) { edits.push([node.start, node.end, source.slice(node.consequent.start, node.consequent.end)]); return; }
+      if (v !== undefined) return text(v ? node.consequent : node.alternate);
     }
     if (node.type === 'LogicalExpression') {
       const a = value(node.left), b = value(node.right);
-      if (node.operator === '&&' && (a === false || b === false)) { edits.push([node.start, node.end, 'false']); return; }
-      if ((node.operator === '&&' && a === true) || (node.operator === '||' && a === false)) { edits.push([node.start, node.end, source.slice(node.right.start, node.right.end)]); return; }
-      if (node.operator === '||' && b === false) { edits.push([node.start, node.end, source.slice(node.left.start, node.left.end)]); return; }
+      if (node.operator === '&&' && (a === false || b === false)) return 'false';
+      if ((node.operator === '&&' && a === true) || (node.operator === '||' && a === false)) return text(node.right);
+      if (node.operator === '||' && b === false) return text(node.left);
     }
+  };
+  const edits = [];
+  const walk = node => {
+    if (!node || typeof node !== 'object') return;
+    const replacement = replace(node);
+    if (replacement !== undefined) return edits.push([node.start, node.end, replacement]);
     for (const child of Object.values(node)) if (Array.isArray(child)) child.forEach(walk); else if (child && typeof child === 'object') walk(child);
   };
   walk(parseAst(source));
@@ -335,6 +330,10 @@ export function assertWorkerWasmUrl(code, check = false) {
 }
 export function assertMinifiedJs(file, code, emitted = [file]) {
   const graph = new Set(emitted);
+  // The import scanner reports literal paths only. A computed path has no target we can verify.
+  const literal = ({ source }) => typeof source.value === 'string' || (source.type === 'TemplateLiteral' && !source.expressions.length);
+  const checkImport = node => assert(literal(node), `${file} contains a computed import; fix: use a literal path to a bundled module`);
+  new Visitor({ ImportExpression: checkImport }).visit(parseAst(code));
   for (const { path: spec } of new Bun.Transpiler({ loader: 'js' }).scanImports(code)) {
     const target = normId('./' + file, spec)?.slice(2);
     assert(target && graph.has(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
