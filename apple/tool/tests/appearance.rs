@@ -24,17 +24,32 @@ fn appearance_lease() -> Result<fs::File> {
     Ok(file)
 }
 
+// The shared fixture also runs on hosts that refuse scroll-snap-stop.
+const PAGING_FIXTURE: &str = concat!(
+    include_str!("../../../apps/apple-appearance/app.contract"),
+    r#"      scroll width=100 height=40 flex-shrink=0 scroll-snap-type="x mandatory" overflow-x="auto" overflow-y="hidden":
+        row width=500 height=40:
+          for i in range(5) key=i:
+            column width=100 height=40 flex-shrink=0 scroll-snap-align="start" scroll-snap-stop=(stage == 0 || (stage == 1 && (i == 1 || i == 3)) ? "always" : "normal")
+"#
+);
+
 #[test]
 fn appearance_fixture_retires_the_four_style_refusals() {
-    let p = contract::compile_path(&root().join("apps/apple-appearance/app.contract")).unwrap();
-    assert!(exact_apple_tool::selection::appearance_effects(&p));
-    assert!(exact_apple_tool::selection::style_refusals(&p).is_empty());
+    for plan in [
+        contract::compile_path(&root().join("apps/apple-appearance/app.contract")).unwrap(),
+        contract::compile(PAGING_FIXTURE).unwrap(),
+    ] {
+        assert!(exact_apple_tool::selection::appearance_effects(&plan));
+        assert!(exact_apple_tool::selection::style_refusals(&plan).is_empty());
+    }
 }
 #[test]
 #[ignore = "compares UIKit appearance and snap delegates on an owned simulator"]
 fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result<()> {
     let _lease = appearance_lease()?;
     hourly::catalogue(true)?;
+    let path = appearance_source(PAGING_FIXTURE)?;
     let cases = [
         ("control", ""),
         ("css-alpha", "stage 0 alpha"),
@@ -54,13 +69,14 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
             (false, "release", &cases[..1]),
             (true, "development", &cases[..]),
         ] {
-            let product = build::build_app(
+            let product = build::build_app_from(
                 Options {
                     simulator: true,
                     development,
                     reference: false,
                 },
                 "apple-appearance",
+                &path,
             )?;
             device.install(&product)?;
             for &(seed, expected) in cases {
@@ -167,7 +183,7 @@ fn styled_labels_keep_their_hover_gate() -> Result<()> {
 #[ignore = "checks the UIKit hit target over a Tier-2 button label"]
 fn glyph_text_passes_hits_to_its_button_with_hover_and_visual_style() -> Result<()> {
     let _lease = appearance_lease()?;
-    let path = hover_source(include_str!("appearance/hover-button.contract"))?;
+    let path = appearance_source(include_str!("appearance/hover-button.contract"))?;
     let product = build::build_app_from(
         Options {
             simulator: true,
@@ -203,14 +219,17 @@ fn glyph_text_passes_hits_to_its_button_with_hover_and_visual_style() -> Result<
 }
 
 fn styled_hover_source() -> Result<PathBuf> {
-    hover_source(include_str!("appearance/hover.contract"))
+    appearance_source(include_str!("appearance/hover.contract"))
 }
 
-fn hover_source(fixture: &str) -> Result<PathBuf> {
-    let source = root().join("target/lane/styled-hover");
+fn appearance_source(fixture: &str) -> Result<PathBuf> {
+    let source = root().join("target/lane/appearance");
     fs::create_dir_all(&source).map_err(|error| error.to_string())?;
-    fs::copy(root().join("apps/hello/app.json"), source.join("app.json"))
-        .map_err(|error| error.to_string())?;
+    fs::copy(
+        root().join("apps/apple-appearance/app.json"),
+        source.join("app.json"),
+    )
+    .map_err(|error| error.to_string())?;
     let path = source.join("app.contract");
     fs::write(&path, fixture).map_err(|error| error.to_string())?;
     Ok(path)

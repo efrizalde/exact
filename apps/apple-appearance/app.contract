@@ -67,7 +67,3 @@ component App:
             text "Lakes"
           row min-height=250:
             text (hovering ? "Lake" : "Water")
-      scroll width=100 height=40 flex-shrink=0 scroll-snap-type="x mandatory" overflow-x="auto" overflow-y="hidden":
-        row width=500 height=40:
-          for i in range(5) key=i:
-            column width=100 height=40 flex-shrink=0 scroll-snap-align="start" scroll-snap-stop=(stage == 0 || (stage == 1 && (i == 1 || i == 3)) ? "always" : "normal")
