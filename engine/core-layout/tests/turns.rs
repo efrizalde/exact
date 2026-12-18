@@ -736,3 +736,23 @@ fn equal_measured_leaves_finish_before_the_receipt_walk() {
         }
     }
 }
+
+#[test]
+fn replacing_a_leaf_keeps_its_first_line_with_the_source() {
+    use exact_core::layout_seam::LayoutDriver;
+    let mut stage = Stage::new();
+    let before = stage.driver.state_text();
+    let slot = stage.texts[0];
+    let bytes = 3 * std::mem::size_of::<usize>();
+    stage.driver.begin();
+    stage.driver.set_text(slot, "warm the text edit").unwrap();
+    let (_, cells) = heap::allocations_of_sizes([bytes; 2], || {
+        for text in ["first replacement", "second replacement"] {
+            assert!(stage.driver.set_text(slot, text).unwrap());
+        }
+    });
+    assert_eq!(cells, 0, "separate first-line cells");
+    stage.flush(1);
+    while stage.driver.rollback_step(&mut Budget::new(1)).is_none() {}
+    assert_eq!(stage.driver.state_text(), before);
+}

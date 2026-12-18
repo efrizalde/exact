@@ -9,7 +9,42 @@
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::{flag, Host, Item, Kind, Node, Replace, Revision, Role, Table, Tables};
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+#[cfg(exact_core_no_std)]
+use alloc::collections::{BTreeMap as FastMap, BTreeSet as FastSet};
+use alloc::collections::{BTreeMap, VecDeque};
+use core::ops::Range;
+#[cfg(not(exact_core_no_std))]
+type FastMap<K, V> =
+    std::collections::HashMap<K, V, std::hash::BuildHasherDefault<exact_schema::IdHasher>>;
+#[cfg(not(exact_core_no_std))]
+type FastSet<K> =
+    std::collections::HashSet<K, std::hash::BuildHasherDefault<exact_schema::IdHasher>>;
+
+#[inline]
+fn fast_map_with_capacity<K, V>(cap: usize) -> FastMap<K, V> {
+    #[cfg(not(exact_core_no_std))]
+    {
+        FastMap::with_capacity_and_hasher(cap, Default::default())
+    }
+    #[cfg(exact_core_no_std)]
+    {
+        let _ = cap;
+        FastMap::new()
+    }
+}
+
+#[inline]
+fn fast_set_with_capacity<K>(cap: usize) -> FastSet<K> {
+    #[cfg(not(exact_core_no_std))]
+    {
+        FastSet::with_capacity_and_hasher(cap, Default::default())
+    }
+    #[cfg(exact_core_no_std)]
+    {
+        let _ = cap;
+        FastSet::new()
+    }
+}
 
 /// Node flags that affect concrete UIKit view construction or gesture setup, matching
 /// `apple/swift/RowRecycle.swift` and `apple/tool/src/build/swift_hooks.rs`.
@@ -66,17 +101,9 @@ struct ShapeNode {
 
 type NonLeafKey = (u32, u32, u32);
 
-struct LeavingRow {
+struct RowSlot {
     root: u32,
-    shape: Vec<ShapeNode>,
-    skeleton: Vec<NonLeafKey>,
-    matched: bool,
-}
-
-struct EnteringRow {
-    root: u32,
-    shape: Vec<ShapeNode>,
-    skeleton: Vec<NonLeafKey>,
+    shape: Range<usize>,
     matched: bool,
 }
 
@@ -154,7 +181,7 @@ fn collect_inner(
     }
 
     // Index `rev.nodes` with duplicate-record refusal, matching `RowRecycle.swift:71`.
-    let mut rev_nodes: BTreeMap<u32, &Node> = BTreeMap::new();
+    let mut rev_nodes: FastMap<u32, &Node> = fast_map_with_capacity(rev.nodes.len());
     for n in &rev.nodes {
         if rev_nodes.insert(n.node, n).is_some() {
             return Vec::new();
@@ -162,7 +189,7 @@ fn collect_inner(
     }
 
     let node_table = Table::Node as u32;
-    let mut removed: BTreeSet<u32> = BTreeSet::new();
+    let mut removed: FastSet<u32> = fast_set_with_capacity(rev.removals.len());
     for r in &rev.removals {
         if r.table == node_table {
             removed.insert(r.key as u32);
@@ -174,7 +201,7 @@ fn collect_inner(
 
     // Any node that is both removed and upserted is a generation-only replacement whose
     // parent's child-ID list might be unchanged (so the parent may not appear in `rev.nodes`).
-    let mut replaced_in_place: BTreeSet<u32> = BTreeSet::new();
+    let mut replaced_in_place: FastSet<u32> = fast_set_with_capacity(0);
     for &id in &removed {
         if rev_nodes.contains_key(&id) {
             replaced_in_place.insert(id);
@@ -182,7 +209,7 @@ fn collect_inner(
     }
 
     // Filter to unique live list parents that were not themselves removed.
-    let mut live_parents: Vec<u32> = Vec::new();
+    let mut live_parents: Vec<u32> = Vec::with_capacity(list_parents.len());
     for &p in list_parents {
         if !removed.contains(&p) && !live_parents.contains(&p) {
             live_parents.push(p);
@@ -204,14 +231,16 @@ fn collect_inner(
     }
 
     // A standalone producer can lack the projection that owns the row index.
-    let built_pos: BTreeMap<u32, usize> = if held_pos.is_some() {
-        BTreeMap::new()
+    let built_pos: FastMap<u32, usize> = if held_pos.is_some() {
+        fast_map_with_capacity(0)
     } else {
-        let mut wanted: BTreeSet<u32> = removed.clone();
+        let mut wanted: FastSet<u32> =
+            fast_set_with_capacity(removed.len() + candidate_parents.len() + rev.roles.len());
+        wanted.extend(removed.iter().copied());
         wanted.extend(candidate_parents.iter().copied());
         // A node gaining a list item role can have moved here from another parent.
         wanted.extend(rev.roles.iter().filter(|r| r.role == LISTITEM_ROLE).map(|r| r.node));
-        let mut map = BTreeMap::new();
+        let mut map = fast_map_with_capacity(wanted.len());
         for (idx, item) in held.items.iter().enumerate() {
             #[cfg(test)]
             if let Some(c) = held_visits {
@@ -238,14 +267,16 @@ fn collect_inner(
         }
     };
 
-    let mut rev_roles: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut rev_roles: FastMap<u32, u32> = fast_map_with_capacity(rev.roles.len());
     for r in &rev.roles {
         rev_roles.insert(r.node, r.role);
     }
 
     let mut replaces = Vec::new();
-    let mut used_from: BTreeSet<u32> = BTreeSet::new();
-    let mut used_node: BTreeSet<u32> = BTreeSet::new();
+    let mut used_from: FastSet<u32> = fast_set_with_capacity(0);
+    let mut used_node: FastSet<u32> = fast_set_with_capacity(0);
+    let mut shape_arena: Vec<ShapeNode> = Vec::new();
+    let mut walk_stack: Vec<u32> = Vec::new();
 
     for p in candidate_parents {
         let Some(p_idx) = lookup_held(p) else {
@@ -292,10 +323,14 @@ fn collect_inner(
 
         // Direct entering row wrappers under `p` in `rev` order.
         let mut entering_roots: Vec<u32> = Vec::new();
-        let mut held_kids: BTreeSet<u32> = BTreeSet::new();
-        if parent_changed && matches!(held_pos, Some(Positions::Sorted(_))) {
-            held_kids.extend(held_parent.children.iter().copied());
-        }
+        let held_kids: FastSet<u32> =
+            if parent_changed && matches!(held_pos, Some(Positions::Sorted(_))) {
+                let mut s = fast_set_with_capacity(held_parent.children.len());
+                s.extend(held_parent.children.iter().copied());
+                s
+            } else {
+                fast_set_with_capacity(0)
+            };
         for &c in new_children {
             if used_node.contains(&c) {
                 continue;
@@ -331,8 +366,9 @@ fn collect_inner(
             continue;
         }
 
-        // Build preorder shape + skeleton for each eligible leaving and entering row.
-        let mut leaving: Vec<LeavingRow> = Vec::with_capacity(leaving_roots.len());
+        // Build preorder shapes into the flat arena for each eligible leaving and entering row.
+        shape_arena.clear();
+        let mut leaving: Vec<RowSlot> = Vec::with_capacity(leaving_roots.len());
         for root in leaving_roots {
             let Some(start) = lookup_held(root) else {
                 continue;
@@ -341,6 +377,8 @@ fn collect_inner(
                 &held.items,
                 start,
                 root,
+                &mut shape_arena,
+                &mut walk_stack,
                 #[cfg(test)]
                 seed,
                 #[cfg(test)]
@@ -348,44 +386,76 @@ fn collect_inner(
             ) else {
                 continue;
             };
-            let skeleton = non_leaf_skeleton(&shape);
-            leaving.push(LeavingRow { root, shape, skeleton, matched: false });
+            leaving.push(RowSlot { root, shape, matched: false });
         }
-        let mut entering: Vec<EnteringRow> = Vec::with_capacity(entering_roots.len());
+        let mut entering: Vec<RowSlot> = Vec::with_capacity(entering_roots.len());
         for root in entering_roots {
             let Some(shape) = walk_rev_subtree(
                 rev,
                 &rev_nodes,
                 root,
+                &mut shape_arena,
+                &mut walk_stack,
                 #[cfg(test)]
                 seed,
             ) else {
                 continue;
             };
-            let skeleton = non_leaf_skeleton(&shape);
-            entering.push(EnteringRow { root, shape, skeleton, matched: false });
+            entering.push(RowSlot { root, shape, matched: false });
         }
         if leaving.is_empty() || entering.is_empty() {
             continue;
         }
 
-        // Pass 1: exact preorder shape fingerprint matching (collision-proof via equality).
-        let mut exact_buckets: BTreeMap<u64, VecDeque<usize>> = BTreeMap::new();
+        // Pass 1: exact preorder shape fingerprint matching (collision-proof via equality),
+        // using a flat intrusive bucket list to avoid per-bucket VecDeque allocations.
+        let mut exact_buckets: FastMap<u64, (usize, usize)> = fast_map_with_capacity(leaving.len());
+        let mut next_in_bucket: Vec<usize> = vec![usize::MAX; leaving.len()];
         for (i, row) in leaving.iter().enumerate() {
-            exact_buckets.entry(hash_shape(&row.shape)).or_default().push_back(i);
-        }
-        for ent in &mut entering {
-            let h = hash_shape(&ent.shape);
-            if let Some(bucket) = exact_buckets.get_mut(&h) {
-                if let Some(pos) = bucket.iter().position(|&li| leaving[li].shape == ent.shape) {
-                    let li = bucket.remove(pos).unwrap();
-                    leaving[li].matched = true;
-                    ent.matched = true;
-                    used_from.insert(leaving[li].root);
-                    used_node.insert(ent.root);
-                    replaces.push(Replace::new(ent.root, leaving[li].root));
+            let h = hash_shape(&shape_arena[row.shape.clone()]);
+            match exact_buckets.get_mut(&h) {
+                Some((_, tail)) => {
+                    next_in_bucket[*tail] = i;
+                    *tail = i;
+                }
+                None => {
+                    exact_buckets.insert(h, (i, i));
                 }
             }
+        }
+        let mut matched_count = 0usize;
+        for ent in &mut entering {
+            let ent_slice = &shape_arena[ent.shape.clone()];
+            let h = hash_shape(ent_slice);
+            if let Some(bucket) = exact_buckets.get_mut(&h) {
+                let mut prev = usize::MAX;
+                let mut cur = bucket.0;
+                while cur != usize::MAX {
+                    if &shape_arena[leaving[cur].shape.clone()] == ent_slice {
+                        let nxt = next_in_bucket[cur];
+                        if prev == usize::MAX {
+                            bucket.0 = nxt;
+                        } else {
+                            next_in_bucket[prev] = nxt;
+                        }
+                        if bucket.1 == cur {
+                            bucket.1 = prev;
+                        }
+                        leaving[cur].matched = true;
+                        ent.matched = true;
+                        matched_count += 1;
+                        used_from.insert(leaving[cur].root);
+                        used_node.insert(ent.root);
+                        replaces.push(Replace::new(ent.root, leaving[cur].root));
+                        break;
+                    }
+                    prev = cur;
+                    cur = next_in_bucket[cur];
+                }
+            }
+        }
+        if matched_count == leaving.len() || matched_count == entering.len() {
+            continue;
         }
 
         // Pass 2: symmetric bounded conditional-leaf variant fallback on remaining unmatched rows.
@@ -398,7 +468,7 @@ fn collect_inner(
             let mut root_buckets: BTreeMap<NonLeafKey, VecDeque<usize>> = BTreeMap::new();
             for (i, row) in leaving.iter().enumerate() {
                 if !row.matched {
-                    let r = row.shape[0];
+                    let r = shape_arena[row.shape.start];
                     root_buckets.entry((r.kind, r.tier, r.shape_flags)).or_default().push_back(i);
                 }
             }
@@ -406,7 +476,7 @@ fn collect_inner(
                 if ent.matched {
                     continue;
                 }
-                let r = ent.shape[0];
+                let r = shape_arena[ent.shape.start];
                 if let Some(bucket) = root_buckets.get_mut(&(r.kind, r.tier, r.shape_flags)) {
                     if let Some(li) = bucket.pop_front() {
                         leaving[li].matched = true;
@@ -420,29 +490,43 @@ fn collect_inner(
             continue;
         }
 
-        let mut skel_buckets: BTreeMap<u64, VecDeque<usize>> = BTreeMap::new();
+        let mut skel_arena: Vec<NonLeafKey> = Vec::new();
+        let mut leaving_skels: Vec<Range<usize>> = vec![0..0; leaving.len()];
+        let mut skel_buckets: FastMap<u64, VecDeque<usize>> = fast_map_with_capacity(leaving.len());
         for (i, row) in leaving.iter().enumerate() {
+            if row.matched {
+                continue;
+            }
+            let skel = push_non_leaf_skeleton(&shape_arena[row.shape.clone()], &mut skel_arena);
             // Require at least one non-leaf descendant beyond the listitem wrapper root so
             // flat or unrelated 1-level rows cannot collide on bare `(Box, Nothing, 0)`.
-            if !row.matched && row.skeleton.len() >= 2 {
-                skel_buckets.entry(hash_skeleton(&row.skeleton)).or_default().push_back(i);
+            if skel.len() >= 2 {
+                let h = hash_skeleton(&skel_arena[skel.clone()]);
+                leaving_skels[i] = skel;
+                skel_buckets.entry(h).or_default().push_back(i);
             }
         }
         if skel_buckets.is_empty() {
             continue;
         }
+        let mut ent_skel: Vec<NonLeafKey> = Vec::new();
         for ent in &mut entering {
-            if ent.matched || ent.skeleton.len() < 2 {
+            if ent.matched {
                 continue;
             }
-            let h = hash_skeleton(&ent.skeleton);
+            ent_skel.clear();
+            let ent_shape = &shape_arena[ent.shape.clone()];
+            push_non_leaf_skeleton(ent_shape, &mut ent_skel);
+            if ent_skel.len() < 2 {
+                continue;
+            }
+            let h = hash_skeleton(&ent_skel);
             if let Some(bucket) = skel_buckets.get_mut(&h) {
                 if let Some(pos) = bucket.iter().position(|&li| {
-                    let lv = &leaving[li];
-                    lv.skeleton == ent.skeleton
+                    &skel_arena[leaving_skels[li].clone()] == ent_skel.as_slice()
                         && symmetric_leaf_edits_within(
-                            &lv.shape,
-                            &ent.shape,
+                            &shape_arena[leaving[li].shape.clone()],
+                            ent_shape,
                             MAX_LEAF_EDITS_PER_PARENT,
                             MAX_LEAF_EDITS_PER_ROW,
                         )
@@ -513,76 +597,102 @@ fn walk_held_subtree(
     items: &[Item],
     start: usize,
     root: u32,
+    arena: &mut Vec<ShapeNode>,
+    expected: &mut Vec<u32>,
     #[cfg(test)] seed: PairSeed,
     #[cfg(test)] held_visits: Option<&core::cell::Cell<usize>>,
-) -> Option<Vec<ShapeNode>> {
+) -> Option<Range<usize>> {
     let first = items.get(start)?;
     if first.node.node != root {
         return None;
     }
-    let mut out = Vec::new();
-    let mut expected: Vec<u32> = Vec::new();
+    let arena_start = arena.len();
+    expected.clear();
     expected.push(root);
     let mut cursor = start;
     while let Some(want_id) = expected.pop() {
-        if out.len() >= MAX_ROW_SUBTREE_NODES {
+        if arena.len() - arena_start >= MAX_ROW_SUBTREE_NODES {
+            arena.truncate(arena_start);
             return None;
         }
-        let item = items.get(cursor)?;
+        let Some(item) = items.get(cursor) else {
+            arena.truncate(arena_start);
+            return None;
+        };
         #[cfg(test)]
         if let Some(c) = held_visits {
             c.set(c.get() + 1);
         }
         if item.node.node != want_id {
+            arena.truncate(arena_start);
             return None;
         }
         cursor += 1;
-        out.push(make_shape_node(
+        let Some(shape_node) = make_shape_node(
             root,
             &item.node,
             item.children.len(),
             #[cfg(test)]
             seed,
-        )?);
+        ) else {
+            arena.truncate(arena_start);
+            return None;
+        };
+        arena.push(shape_node);
         for &child in item.children.iter().rev() {
             expected.push(child);
         }
     }
-    Some(out)
+    Some(arena_start..arena.len())
 }
 
 /// Walk an entering subtree in `rev` via `rev_nodes` + `rev.children` in preorder.
 fn walk_rev_subtree(
     rev: &Revision,
-    rev_nodes: &BTreeMap<u32, &Node>,
+    rev_nodes: &FastMap<u32, &Node>,
     root: u32,
+    arena: &mut Vec<ShapeNode>,
+    stack: &mut Vec<u32>,
     #[cfg(test)] seed: PairSeed,
-) -> Option<Vec<ShapeNode>> {
-    let mut out = Vec::new();
-    let mut stack: Vec<u32> = Vec::new();
+) -> Option<Range<usize>> {
+    let arena_start = arena.len();
+    stack.clear();
     stack.push(root);
     while let Some(id) = stack.pop() {
-        if out.len() >= MAX_ROW_SUBTREE_NODES {
+        if arena.len() - arena_start >= MAX_ROW_SUBTREE_NODES {
+            arena.truncate(arena_start);
             return None;
         }
-        let &node = rev_nodes.get(&id)?;
-        let kids = rev_children_slice(rev, node)?;
-        out.push(make_shape_node(
+        let Some(&node) = rev_nodes.get(&id) else {
+            arena.truncate(arena_start);
+            return None;
+        };
+        let Some(kids) = rev_children_slice(rev, node) else {
+            arena.truncate(arena_start);
+            return None;
+        };
+        let Some(shape_node) = make_shape_node(
             root,
             node,
             kids.len(),
             #[cfg(test)]
             seed,
-        )?);
+        ) else {
+            arena.truncate(arena_start);
+            return None;
+        };
+        arena.push(shape_node);
         for &child in kids.iter().rev() {
             stack.push(child);
         }
     }
-    Some(out)
+    Some(arena_start..arena.len())
 }
 
-fn non_leaf_skeleton(shape: &[ShapeNode]) -> Vec<NonLeafKey> {
-    shape.iter().filter(|n| n.children > 0).map(|n| (n.kind, n.tier, n.shape_flags)).collect()
+fn push_non_leaf_skeleton(shape: &[ShapeNode], out: &mut Vec<NonLeafKey>) -> Range<usize> {
+    let start = out.len();
+    out.extend(shape.iter().filter(|n| n.children > 0).map(|n| (n.kind, n.tier, n.shape_flags)));
+    start..out.len()
 }
 
 /// Verify that two preorder subtrees with identical non-leaf skeletons differ only by

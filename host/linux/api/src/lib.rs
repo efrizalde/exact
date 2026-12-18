@@ -204,7 +204,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     }
 }
 
-pub use presenter::{DataWindow, MotionWindow};
+pub use presenter::{field_groups, DataWindow, MotionWindow};
 mod presenter;
 
 #[derive(Deserialize)]
@@ -1350,6 +1350,8 @@ impl Binding {
 struct Header<A = App> {
     schema: Option<String>,
     protocol: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    field_groups: bool,
     app: A,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<(String, usize)>,
@@ -1373,6 +1375,7 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         &mut body,
         &Header {
             protocol: package_protocol(app, plan),
+            field_groups: field_groups(plan),
             schema: app
                 .regions
                 .map(|p| p.digest().to_string())
@@ -1486,6 +1489,7 @@ fn validate_header<const MOTION: bool, const DATA: bool>(
     p: &Plan,
 ) -> Result<App, String> {
     if header.protocol != package_protocol(&header.app, p)
+        || header.field_groups != field_groups(p)
         || header.schema != header.app.binding.as_ref().map(Binding::fingerprint)
     {
         return Err("incompatible Linux application".into());

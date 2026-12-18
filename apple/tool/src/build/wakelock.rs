@@ -22,15 +22,20 @@ pub(super) fn link(
                 .into(),
         );
     }
+    register(prefix, header, registry);
+    let dir = crate::root().join("apple/wakelock");
+    sources.push(dir.join("WakeCombiner.swift"));
+    sources.push(dir.join("Wakelock.swift"));
+    Ok(())
+}
+
+/// Both Apple hosts read the same committed record, including from an AppKit worker.
+pub fn register(prefix: &str, header: &mut String, registry: &mut String) {
     header.push_str(
         "typedef struct { uint64_t incarnation; uint64_t revision; bool held; } ExactWakeRecord;\n",
     );
     writeln!(header, "bool {prefix}wakelock(void *, ExactWakeRecord *);").unwrap();
     writeln!(registry, "let readWakelock = {prefix}wakelock").unwrap();
-    let dir = crate::root().join("apple/wakelock");
-    sources.push(dir.join("WakeCombiner.swift"));
-    sources.push(dir.join("Wakelock.swift"));
-    Ok(())
 }
 
 #[cfg(test)]

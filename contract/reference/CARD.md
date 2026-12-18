@@ -94,7 +94,7 @@ parts: use X from "exact:content"; an option is none or some(…)
   DoneMark(caption="Mon", done=true)
   EmptyState(symbol="symbol:sparkles", title="No habits yet", message="Add one to start a streak.")
   RowText(title="Oat milk", detail="2 in stock", value=some("$3.50"))
-  Badge(label="Full", tint=some("-exact-system-orange"))
+  Badge(label="Requested", tint=some("#fdf1d8"), ink=some("#8a5800"))
   RoundButton(label="Start", tint=some("-exact-system-green"), press=toggle, disabled=false, testId="start")
   AnswerTile(label="Paris", status="idle", press=pick("Paris"), testId="answer-paris")
 

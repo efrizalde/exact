@@ -120,6 +120,13 @@ Without one of the two, a reviewer refuses the change.
   setting before its first launch to reproduce a value the app can no
   longer write. The waiver covers only the test driver and its syntax.
 
+- **Beta Notes voice notes on the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
+  Granted on 2026-12-18 under the owner's delegation for the backlog run,
+  pending the owner's ratification. An app-owned web provider may read,
+  retry and discard a finished `@exact/media` recording through the
+  session's temporary app files. Speech recognition and persistent storage
+  remain outside this waiver.
+
 - **App-owned native modules** (owner waiver 2026-12-14, LLP 1172.008.003).
   Shop item lookup may use app-local packages on web, iOS and Android.
   Qualify macOS independently. Keep the thirteen standard packages locked

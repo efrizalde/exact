@@ -26,6 +26,7 @@ pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::
     use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
+        Hover(_) => EventKind::Hover,
         Dialog(input) if input.command.is_none() => EventKind::Cancel,
         Dialog(_) => EventKind::Press,
         Control(exact_engine_api::ControlEdit::Adjust { commit: false, .. }) => EventKind::Input,
@@ -189,6 +190,34 @@ where
         .is_some_and(|(id, site)| self.is_secure_slot(session, id, site))
     }
 
+    pub(super) fn test_target(&self, name: &str) -> Option<exact_core::SlotId> {
+        let session = self.session.as_ref()?;
+        let first = session.target(name)?;
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        if self.inspect.dev.as_ref().is_some_and(|dev| dev.authored)
+            && self.visible_mount(first).is_none()
+        {
+            // Visits can repeat an ID. Keep a covered match for inspection and
+            // explicit refusal when the active surface has no copy.
+            let mut active = None;
+            session.for_each_test_identifier(|id, key| {
+                if active.is_none()
+                    && key == name
+                    && id != first
+                    && self.visible_mount(id).is_some()
+                {
+                    active = Some(id);
+                }
+            });
+            return active.or(Some(first));
+        }
+        Some(first)
+    }
+
     /// Each text and input value in the node's subtree, in displayed order. A text node
     /// without a text binding contributes nothing; a password field's value is masked.
     pub(super) fn texts(&self, node: u32) -> Result<Vec<String>, Verdict> {
@@ -261,11 +290,12 @@ where
             not(any(exact_core_no_std, exact_native, exact_core_product))
         ))]
         if let Event::Field { action, .. } = input {
-            // A slider or dialog can receive input without being a press target.
+            // Receiving a crossing or a control action need not grant a press.
             use exact_engine_api::{ControlEdit, FieldAction};
             let kind = match action {
-                FieldAction::Control(ControlEdit::Adjust { .. }) => Kind::Range,
-                FieldAction::Dialog(d) if d.command.is_none() => Kind::Box,
+                FieldAction::Hover(_) => None,
+                FieldAction::Control(ControlEdit::Adjust { .. }) => Some(Kind::Range),
+                FieldAction::Dialog(d) if d.command.is_none() => Some(Kind::Box),
                 _ => {
                     return self
                         .displayed(target, exact_scene::Snapshot::accepts_target)
@@ -278,7 +308,7 @@ where
                         && scene.item(t.node).is_some_and(|item| {
                             let node = &item.node;
                             node.generation == t.generation
-                                && Kind::of(node.kind) == Some(kind)
+                                && (kind.is_none() || Kind::of(node.kind) == kind)
                                 && node.flags & exact_scene::flag::DISABLED == 0
                                 && !scene.inert(t.node)
                         })
@@ -568,7 +598,7 @@ where
                 let Some(id) = self.live_native_slot(target, check) else {
                     return Verdict::Dropped;
                 };
-                self.dispatch_focus(id, check, writes)
+                self.dispatch_focus(id, check, writes, Verdict::Accepted)
             }
             NativeEvent::LocalDrop
             | NativeEvent::LocalDropPreviewed

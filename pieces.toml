@@ -640,6 +640,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [19, "Reuse unchanged UIKit row content when an inset moves direct scroll children (LLP 1245.000 S3)."],
   [77, "Keep the selected list under the large navigation bar with a full native clip (LLP 1245.000 S3)."],
   [15, "Let UIKit place the large title again when the selected scroll view moves (LLP 1245.000 S3)."],
   [10, "Keep the resting list at UIKit’s adjusted top when a controller selects it (LLP 1245.000 S3)."],
@@ -1457,6 +1458,8 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
+  [61, "Share mounted focus listeners across native responders, shown fields and companion actions (LLP 1231.000 D27)."],
   [119, "Sequence displayed dialog commands and preserve accepted writes through cancellation and close (LLP 1231.000 D23)."],
   [29, "Check the shown file declaration and decode its Picked list in the collection turn (LLP 1231.000 D22)."],
   [159, "Record shown form edits and recheck the live choice before change in the same turn (LLP 1231.000 D22)."],
@@ -3721,6 +3724,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [10, "Post crossings on listening collection controls through the ordered writer (LLP 1231.000 D10)."],
+  [7, "Verify a desktop package with the selected presenter without opening a display (LLP 1231.000 D27)."],
   [129, "Open the account provider on the worker and withhold paint receipts while GTK shows the opening status (LLP 1231.000 D23 and D24)."],
   [9, "Write inset borders straight to GTK CSS to keep the desktop within its size budget (LLP 1231.000 D3)."],
   [15, "Give GTK the replacement bounds before unmapping a hovered control (LLP 1231.000 D3)."],
@@ -3934,6 +3939,8 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [1, "Select the collection command presenter for hover handlers (LLP 1231.000 D10)."],
+  [16, "Mark packages with field group listeners and admit them in collections (LLP 1231.000 D10)."],
   [8, "Select the collection command editor for Markdown textareas and reject markup on single-line inputs (LLP 1231.000 D10, D15)."],
   [32, "Check collection link destinations and select the link presenter (LLP 1231.000 D10, D15)."],
   [14, "Select the collection command presenter for dialog buttons and handlers (LLP 1231.000 D15)."],
@@ -4009,6 +4016,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [31, "Link AppKit document translation only for eligible scroll plans to keep unused row metadata out of text-only apps (LLP 1253.000 D1)."],
   [49, "Move direct AppKit rows together through the document bounds and place later updates in that coordinate system (LLP 1253.000 D1)."],
   [34, "Carry a scroll column through a top inset change in one AppKit view and recheck its mount when siblings change (LLP 1253.000 D1)."],
   [4, "Preserve the scene frame when AppKit lays out a material backdrop (LLP 1253.000 D7)."],
@@ -4353,6 +4361,7 @@ grow = [
   [7, "Preserve AppKit clip positions when a resized pane reaches a covered edge at unchanged padding (LLP 1252 D3)."],
   [70, "Keep AppKit field materials behind their editors through appearance, size and order changes (LLP 1252 D3)."],
   [66, "Use the lines from the Apple snapshot reader to draw Markdown runs alone and inside paragraphs (LLP 1186.005 D1)."],
+  [91, "Select a standalone AppKit wake reader and share one display assertion across visible windows (LLP 1172.008.001 D2)."],
 ]
 
 [[piece]]

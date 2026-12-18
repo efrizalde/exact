@@ -390,11 +390,9 @@ impl Links {
 
     /// A target admits a wake holder only alongside its selected consumer (LLP 1172.008.001).
     fn wake_lookup(self, host: AdmissionHost, key: &str) -> Option<Lower> {
+        use AdmissionHost as H;
         (support::WAKE_ROWS
-            && matches!(
-                host,
-                AdmissionHost::UIKit | AdmissionHost::AndroidCanvas | AdmissionHost::Portable
-            )
+            && matches!(host, H::UIKit | H::AppKit | H::AndroidCanvas | H::Portable)
             && self.property_mask & WAKELOCK != 0
             && key == support::WAKELOCK_KEY)
             .then_some(support::WAKELOCK_COLUMN)

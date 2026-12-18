@@ -563,27 +563,24 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             changed.insert(cell(&self.plan, resource, ResourcePart::Value));
                         }
                     }
-                    let base = region.links.kept.map(|links| rows::Program {
-                        page_append: if const { DATA && SELECT & crate::PAGINATED != 0 }
-                            && !self.plan.resource_pages.is_empty()
-                            && !questions.is_empty()
-                        {
-                            Some(append::appended)
-                        } else {
-                            None
-                        },
-                        member_questions: if DATA && !questions.is_empty() {
-                            state.data.as_deref().map(|book| (book, &questions))
-                        } else {
-                            None
-                        },
-                        links,
-                        program: region.program::<SELECT>(),
-                        theme: state.theme,
-                        positions: region.positions,
-                        publish: &publish_row,
-                        hook: None,
-                        enclosing: &[],
+                    let base = region.links.kept.map(|links| {
+                        let mut program = rows::Program::new(
+                            state,
+                            links,
+                            region.program::<SELECT>(),
+                            region.positions,
+                            &publish_row,
+                        );
+                        if DATA && !questions.is_empty() {
+                            program.member_questions =
+                                state.data.as_deref().map(|book| (book, &questions));
+                            if const { SELECT & crate::PAGINATED != 0 }
+                                && !self.plan.resource_pages.is_empty()
+                            {
+                                program.page_append = Some(append::appended);
+                            }
+                        }
+                        program
                     });
                     let sites = windows.map(|windows| {
                         core::cell::RefCell::new(windows.sites(
@@ -644,7 +641,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                     .render_whole::<DATA, SELECT>(
                                         &self.plan,
                                         program.as_ref(),
-                                        state.theme,
                                         &mut image,
                                         outer,
                                         turn,

@@ -390,7 +390,6 @@ final class Snapshot {
 
 // Host shims for isolated production Applier/Controls/Borders/Scroll/WorkspaceRules testing.
 let macosHasScroll = true
-let macosCanShiftDocument = true
 let macosHasDialogs = false
 let macosHasTestIdentifiers = false
 let macosHasMaterial = false

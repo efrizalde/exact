@@ -32,6 +32,7 @@ async function onePage(name,width,check,seed=s=>s,options={}){
   await send('Page.enable');await send('Runtime.enable');
   if(options.inject)await send('Page.addScriptToEvaluateOnNewDocument',{source:options.inject});
   if(options.scriptDisabled)await send('Emulation.setScriptExecutionDisabled',{value:true});
+  if(options.contrast)await send('Emulation.setEmulatedMedia',contrastMedia(options.contrast));
   if(options.print)await send('Emulation.setEmulatedMedia',{media:'print'});
   if(options.safeArea)await send('Emulation.setSafeAreaInsetsOverride',{insets:options.safeArea});
   await send('Emulation.setDeviceMetricsOverride',{width,height:options.height||600,deviceScaleFactor:1,mobile:false});
@@ -56,6 +57,49 @@ test('the reduced motion preference updates the declared transition and viewport
    expect(await evaluate("getComputedStyle(document.querySelector('[data-testid=action]')).transitionProperty")).toBe(property);
   }
  });
+});
+const contrastMedia = value => ({features:[{name:'prefers-contrast',value}]});
+test('Badge follows the document contrast preference and preserves literal fills', async () => {
+ for (const [name, initial] of [['contrast','no-preference'], ['contrast-dev','custom']]) {
+  await onePage(name,800,async (evaluate,send) => {
+   expect(await evaluate('guardAdded')).toBe(initial === 'custom' ? 1 : 0);
+   const invalid = await evaluate(`document.body.viewportDoor.deliver(document.body.viewportDoor.capabilities[0],
+    {kind:'Platform',sequence:999,values:[[0,['high']]]})`);
+   expect(invalid).toBe('Shape');
+   const queries = ['custom','less','more'].map(value => '(prefers-contrast: '+value+')');
+   const active = await evaluate('mediaWork');
+   expect(active.registrations.sort()).toEqual([...queries,...queries].sort());
+   expect(active.removals.sort()).toEqual(queries);
+   let ordinary;
+   for (const [index,value] of [initial,'more','less','custom','no-preference'].entries()) {
+    if (index) await send('Emulation.setEmulatedMedia',contrastMedia(value));
+    await fixtureReady({evaluate},name,`document.querySelector('[data-testid=contrast]').textContent===${JSON.stringify(value)}`);
+    const colors = await evaluate(`(() => {
+     const reference = document.createElement('div');
+     reference.style.cssText = 'background:Highlight;color:HighlightText';
+     document.body.append(reference);
+     const pair = node => [getComputedStyle(node.parentElement).backgroundColor,getComputedStyle(node).color];
+     const highlight = [getComputedStyle(reference).backgroundColor,getComputedStyle(reference).color];
+     reference.remove();
+     const labels = [...document.querySelectorAll('div')].filter(n => !n.children.length);
+     const badge = label => pair(labels.find(n => n.textContent === label));
+     return {highlight,roles:['Full','Locked','New'].map(badge),literal:badge('Literal')};
+    })()`);
+    if (value === 'custom') {
+     for (const role of colors.roles) expect(role).toEqual(colors.highlight);
+    } else {
+     ordinary ??= colors.roles;
+     expect(colors.roles).toEqual(ordinary);
+     expect(colors.roles[0][0]).toBe('rgb(255, 141, 40)');
+     expect(colors.roles).not.toContainEqual(colors.highlight);
+    }
+    expect(colors.literal[0]).toBe('rgb(255, 149, 0)');
+    expect(await evaluate('viewportErrors')).toEqual([]);
+   }
+   await evaluate("document.body.dispatchEvent(new Event('exact-retire'))");
+   expect(await evaluate('mediaWork.removals.sort()')).toEqual(active.registrations);
+  }, undefined, {contrast:initial,door:true,inject:mediaProbe('prefers-contrast')});
+ }
 });
 async function cold(name,width,seed){return page(name,width,async e=>{
  const value=await e(`(()=>{const q=${visible};return {content:q('content').map(n=>n.textContent),sidebar:q('sidebar').length,style:q('style').map(n=>getComputedStyle(n).color),size:q('size').map(n=>n.textContent),first:viewportFirstFrame,cls:viewportCLS,errors:viewportErrors};})()`);
@@ -551,15 +595,15 @@ test('an unselected shared action comparison fails its same painted-route accept
 },60000);
 
 const pointerValues = ['fine', 'coarse', 'none'];
-const pointerProbe = `globalThis.pointerWork = {queries:[], registrations:[], removals:[]};
-globalThis.pointerOracle = matchMedia.bind(globalThis);
+const mediaProbe = feature => `globalThis.mediaWork = {queries:[], registrations:[], removals:[]};
+globalThis.mediaOracle = matchMedia.bind(globalThis);
 globalThis.matchMedia = query => {
- const list = pointerOracle(query);
- if (query.startsWith('(pointer:')) {
-  pointerWork.queries.push(query);
+ const list = mediaOracle(query);
+ if (query.startsWith('(${feature}:')) {
+  mediaWork.queries.push(query);
   const add = list.addEventListener.bind(list), remove = list.removeEventListener.bind(list);
-  list.addEventListener = (type, listener) => { if (type === 'change') pointerWork.registrations.push(query); add(type, listener); };
-  list.removeEventListener = (type, listener) => { if (type === 'change') pointerWork.removals.push(query); remove(type, listener); };
+  list.addEventListener = (type, listener) => { if (type === 'change') mediaWork.registrations.push(query); add(type, listener); };
+  list.removeEventListener = (type, listener) => { if (type === 'change') mediaWork.removals.push(query); remove(type, listener); };
  }
  return list;
 };`;
@@ -569,7 +613,7 @@ const touchEmulation = (send, enabled) => send('Emulation.setTouchEmulationEnabl
 async function changeTouch(page, send, enabled) {
  await page.evaluate(() => {
   globalThis.pointerSettled = false;
-  const coarse = (globalThis.pointerOracle ?? matchMedia.bind(globalThis))('(pointer: coarse)');
+  const coarse = (globalThis.mediaOracle ?? matchMedia.bind(globalThis))('(pointer: coarse)');
   coarse.addEventListener('change', () => {
    requestAnimationFrame(() => requestAnimationFrame(() => { globalThis.pointerSettled = true; }));
   }, {once:true});
@@ -578,7 +622,7 @@ async function changeTouch(page, send, enabled) {
  await page.waitForFunction(() => globalThis.pointerSettled, null, {timeout:fixtureDeadlineMs});
  // Disabling touch restores the browser's own primary pointer.
  const matches = await page.evaluate(values => {
-  const oracle = globalThis.pointerOracle ?? matchMedia.bind(globalThis);
+  const oracle = globalThis.mediaOracle ?? matchMedia.bind(globalThis);
   return values.filter(value => oracle('(pointer: '+value+')').matches);
  }, pointerValues);
  expect(matches).toHaveLength(1);
@@ -603,9 +647,9 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
     const send = (method, params) => cdp.send(method, params);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(pointerProbe);
+    await page.addInitScript(mediaProbe('pointer'));
     if (start === 'coarse') await touchEmulation(send, true);
-    const oracle = () => page.evaluate(values => values.filter(value => pointerOracle('(pointer: '+value+')').matches), pointerValues);
+    const oracle = () => page.evaluate(values => values.filter(value => mediaOracle('(pointer: '+value+')').matches), pointerValues);
     const checkStyle = async value => {
      expect(await oracle()).toEqual([value]);
      const color = (onlyStyle ? value === 'none' : value === 'coarse') ? 'rgb(255, 0, 0)' : 'rgb(0, 0, 255)';
@@ -650,7 +694,7 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
     await checkStyle(target);
     if (!onlyStyle) expect(await text()).toEqual(Array(count).fill(shown(target)));
     if (compared) expect(await page.getByTestId('pointer-answer').textContent()).toBe('Unrecorded');
-    const actual = await page.evaluate(() => pointerWork);
+    const actual = await page.evaluate(() => mediaWork);
     const after = await reading();
     const queries = (onlyStyle ? [] : compared ? ['coarse'] : pointerValues).map(value => '(pointer: '+value+')').sort();
     const guard = onlyStyle ? [] : [compared ? '(pointer: coarse)' : '(pointer: coarse),(pointer: none)'];
@@ -669,11 +713,11 @@ async function pointerAcceptance(host, native, seed = s => s, variants = ['point
     if (!onlyStyle) {
      const prior = await reading();
      await page.evaluate(() => {
-      pointerOracle('(pointer: coarse)').addEventListener('change', () =>
+      mediaOracle('(pointer: coarse)').addEventListener('change', () =>
        document.body.dispatchEvent(new Event('exact-retire')), {once:true});
      });
      await changeTouch(page,send,target !== 'coarse');
-     expect((await page.evaluate(() => pointerWork.removals)).sort()).toEqual(observed);
+     expect((await page.evaluate(() => mediaWork.removals)).sort()).toEqual(observed);
      expect(await text()).toEqual(Array(count).fill(shown(target)));
      expect(await reading()).toEqual(prior);
     }

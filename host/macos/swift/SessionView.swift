@@ -119,6 +119,7 @@ final class SessionView: NSView {
   func retireWindow() {
     guard !retired else { return }
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     retireMacStatusItems(self)
     callsStorage = nil
@@ -133,6 +134,7 @@ final class SessionView: NSView {
 
   func teardownForTermination() {
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     openingKeys.stop()
     shortcutInput.cancel()
@@ -364,6 +366,7 @@ final class SessionView: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    syncMacWakelock(self)
     updateWindowTextScale()
     if session != nil { rearmAppClock(self) }
   }
@@ -382,6 +385,7 @@ final class SessionView: NSView {
     guard windowUpdates.drain(self, session) else { return }
     pumpMacCalls(self)
     defer {
+      syncMacWakelock(self)
       if macCoreOffMain {
         if !retired, self.session == session {
           routeOwners.retry(self)

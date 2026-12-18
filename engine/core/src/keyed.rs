@@ -735,6 +735,15 @@ impl Collections {
     }
 }
 impl CoreSession {
+    fn begin_keyed(&mut self, base: ReceiptBase) -> Result<(), CoreFault> {
+        let p = base.parent;
+        self.scratch.journal.before_keyed(&self.keyed)?;
+        self.keyed.edit(p).base.version = base
+            .version
+            .checked_add(1)
+            .ok_or(CoreFault::IntegerOverflow)?;
+        Ok(())
+    }
     pub fn collection(&self, parent: SlotId) -> Option<&KeyedCollection> {
         self.keyed.get(parent)
     }
@@ -845,13 +854,7 @@ impl Turn<'_> {
                 .get(p)
                 .ok_or(CoreFault::StaleBase)?
                 .validate(&receipt)?;
-            s.scratch.journal.before_keyed(&s.keyed)?;
-            s.keyed.edit(p).base.version = receipt
-                .base
-                .version
-                .checked_add(1)
-                .ok_or(CoreFault::IntegerOverflow)?;
-            Ok(())
+            s.begin_keyed(receipt.base)
         })?;
         let result = self.apply_edits(p, receipt.edits);
         if let Err(e) = result {

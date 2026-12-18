@@ -925,6 +925,13 @@ impl<D: DataSource> Runner<D> {
         if self.viewport.preferences == prefs {
             return Ok(None);
         }
+        let mut sample = self.engine.viewport_sample();
+        sample.preferences = prefs.bits();
+        match self.engine.resize_with_sample(sample) {
+            Verdict::Accepted => self.refresh(),
+            Verdict::Idle => {}
+            verdict => return Err(format!("preferences refused: {verdict:?}")),
+        }
         self.viewport.preferences = prefs;
         self.kernel.set_bold_text(prefs.bold_text);
         Ok(Some(CommitReceipt {

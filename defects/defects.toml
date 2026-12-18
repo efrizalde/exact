@@ -183,10 +183,9 @@ expect = "Back dropped focus off field-b onto the root view instead of restoring
 id = "pointer-occlusion-bypass-web-chrome"
 class = "pointer-occlusion-bypass"
 platform = "web-chrome"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a unit that drives a covered target and refuses an input admitted through the cover on web-chrome."
+unit = "web-pointer-occlusion-browser"
+seed = "dialog-show-non-modal"
+expect = "pointer input bypassed modal cover and activated covered-target (release)"
 
 [[defect]]
 id = "pointer-occlusion-bypass-web-safari"

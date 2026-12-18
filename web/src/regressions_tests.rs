@@ -31,6 +31,30 @@ fn refused(request: &Build, feature: &str) -> Diagnostic {
 }
 
 #[test]
+fn badge_selects_only_custom_contrast() {
+    let badge = r#"use Badge from "exact:content"
+component App:
+  view:
+    Badge(label="Full", tint=some("-exact-system-orange"))
+"#;
+    let html = crate::expr_tests::build(badge).unwrap();
+    assert!(html.contains(">Full<"));
+    assert!(html.contains("(prefers-contrast: custom)"));
+    assert!(!html.contains("(prefers-contrast: more)"));
+    assert!(!html.contains("(prefers-contrast: less)"));
+
+    let source = include_str!("../tests/fixtures/viewport/contrast.contract");
+    let wrong = source.replace("prefersContrast: string", "prefersContrast: number");
+    let (_temp, request) = fixture(&wrong);
+    refused(&request, "declare viewport.prefersContrast as string");
+
+    let motion = include_str!("../tests/fixtures/viewport/motion.contract");
+    let html = crate::expr_tests::build(motion).unwrap();
+    assert!(html.contains("prefers-reduced-motion"));
+    assert!(!html.contains("prefers-contrast"));
+}
+
+#[test]
 fn resource_used_by_later_node_names_its_declaration() {
     let source = "component App\n  resource answer = load() as shape string\n  view\n    column\n      text \"First\"\n      text answer\n";
     let (_temp, request) = fixture(source);

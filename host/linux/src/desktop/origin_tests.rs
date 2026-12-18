@@ -226,6 +226,8 @@ collection notes: Note key id origin:
 component Notebook:
   state draft = ""
   state log = ""
+  action visit(tag: string, e: FocusEvent):
+    log = log + tag + e.target
   action enter:
     log = log + "F"
   action typeDraft(v: string):
@@ -237,9 +239,9 @@ component Notebook:
   action save:
     write saved = notes.add(Note(title=draft))
   view:
-    column:
+    column focusin=visit("+") focusout=visit("-"):
       if !pending(notes):
-        input value=draft input=typeDraft change=commit focus=enter blur=leave submit=save aria-label="Title"
+        input id="t" value=draft input=typeDraft change=commit focus=enter blur=leave submit=save aria-label="Title"
         text `Events: ${log}`
       list virtualized=true height=240 estimated-item-height=48:
         for n in notes:
@@ -268,7 +270,7 @@ component Notebook:
             send(Action::Editor(t, 2, false));
             send(Action::Size(520, 470));
             let log = wait_for(input, pages, |f| f.size == (520, 470));
-            assert!(target(&log, "Events: FCAshBFB").is_some());
+            assert!(target(&log, "Events: F+tCAshB-tF+tB-t").is_some());
             send(Action::Presented(log.receipt.id));
             send(Action::Editor(t, 3, true));
             send(Action::Edit(t, 5, "Oak".into()));
@@ -439,6 +441,54 @@ fn saved_by_controls(
     );
     saved.sort();
     saved
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_hover_writes_only_from_live_pointer_targets() {
+    let saved = saved_by_controls(
+        r#"  state trace = ""
+  state locked = false
+  action mark(tag: string, inside: bool):
+    trace = trace + tag + (inside ? "+" : "-")
+  action lock(inside: bool):
+    locked = true
+    trace = trace + (inside ? "L" : "!")
+  action keep(inside: bool):
+    write notes.add(Note(title=trace + (inside ? "in" : "out"), updatedAt=1))"#,
+        r#"column testId="group" hover=mark("G"):
+          button "Lock" hover=lock disabled=locked
+        column pointer-events="none":
+          button "Blocked" hover=mark("B")
+          button "Keep" pointer-events="auto" hover=keep"#,
+        |list, input| {
+            let group = list
+                .controls
+                .iter()
+                .find(|c| c.meta.test_id.as_deref() == Some("group"))
+                .unwrap();
+            assert!(group.group && !group.meta.has_press);
+            let lock = target(list, "Lock").unwrap();
+            let keep = target(list, "Keep").unwrap();
+            let stale = Target {
+                generation: keep.generation + 1,
+                ..keep
+            };
+            for (t, inside) in [
+                (stale, true),
+                (group.target, true),
+                (lock, true),
+                (lock, false),
+                (group.target, false),
+                (target(list, "Blocked").unwrap(), true),
+                (keep, true),
+                (keep, false),
+            ] {
+                input.send(Action::Hover(t, inside)).unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["G+LG-in", "G+LG-out"]);
 }
 
 #[cfg(feature = "commands")]

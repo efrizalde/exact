@@ -61,7 +61,7 @@ pub(crate) mod wall;
 mod windows;
 mod worker;
 pub use entry::LaunchUrl;
-use entry::{new_window, package};
+use entry::{new_window, package_for};
 #[cfg(feature = "commands")]
 mod workspace;
 #[cfg(feature = "world-trial")]
@@ -692,7 +692,7 @@ pub use origin::run_product as run_origin;
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {
     let provider = api::Provider::Sends;
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(api::decode_for::<false>)?;
@@ -743,7 +743,7 @@ pub fn run_timed_queries() -> Result<(), String> {
 
 #[cfg(feature = "queries")]
 fn queries(provider: api::Provider) -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let file = std::env::current_exe()
@@ -771,7 +771,7 @@ pub fn run_providers(
     factories: &[views::Bindings],
 ) -> Result<(), String> {
     let provider = api::Provider::Providers;
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(|data| api::providers::decode(data, identity))?;
@@ -844,7 +844,7 @@ pub fn run<const MOTION: bool, H: Http + 'static>(
     provider: api::Provider,
     open: impl FnOnce(&api::App) -> Result<H, String> + Send + 'static,
 ) -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<MOTION>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.open::<MOTION>(provider, dev, &entry)?;

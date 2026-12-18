@@ -299,7 +299,10 @@ impl CoreLayoutDriver {
                 meta.size = geometry.size;
                 meta.baseline = geometry.baselines.first.unwrap_or(geometry.size.height);
                 meta.interior = box_interior(geometry, meta.kind).map(Rc::new);
-                meta.first_baseline = meta.first_line.as_ref().map_or(0, |c| c.get());
+                meta.first_baseline = meta
+                    .key
+                    .and_then(|key| self.job.tree().measured_leaf(key))
+                    .map_or(0, |leaf| leaf.first_line());
             }
             if let Some((parent, offset)) = placement {
                 let placed = parent.map(|(key, _)| key);

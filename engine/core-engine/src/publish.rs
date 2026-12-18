@@ -545,7 +545,6 @@ where
                     items: staged.items.iter().map(|(_, item)| item).collect(),
                     rows: rows.clone(),
                     removals,
-                    replaces: Vec::new(),
                 };
                 let next = self.view.scene.change(&last.tables.roots, change)?;
                 #[cfg(test)]

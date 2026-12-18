@@ -226,6 +226,14 @@ selection_flags! {
 }
 
 impl SelectedPlan {
+    pub(crate) fn session_prefix(&self) -> &'static str {
+        if self.worker_engine {
+            "exact_worker_"
+        } else {
+            self.captured.map_or("exact_session_", |c| c.prefix())
+        }
+    }
+
     pub(crate) fn collects_menu_rows(&self) -> bool {
         self.native_hints && (self.context_menus || (self.status_items && self.dialogs))
     }
@@ -638,7 +646,7 @@ pub(crate) fn select_with_modules(
         app_modules,
         app_module_views: local_views,
         worker_haptics: false,
-        wakelock: false,
+        wakelock: exact_core_plan::wakelock_required(plan),
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bar_menus: false,
         arrangement: false,

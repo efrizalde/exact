@@ -1,6 +1,6 @@
 //! A session shares a decoded image among the nodes that currently name it.
 use super::*;
-use cairo::ImageSurface;
+use cairo::{Context, Error, Format, ImageSurface, SurfacePattern};
 use exact_core_engine::ImageNodeRow;
 use exact_image_api::ImageSize;
 use std::cell::OnceCell;
@@ -439,8 +439,8 @@ struct Decoded {
 #[derive(Default)]
 struct Pattern {
     preview: Cell<Option<ImageSurface>>,
-    original: OnceCell<Result<cairo::SurfacePattern, cairo::Error>>,
-    small: OnceCell<Result<ImageSurface, cairo::Error>>,
+    original: OnceCell<Result<SurfacePattern, Error>>,
+    small: OnceCell<Result<ImageSurface, Error>>,
 }
 
 impl Decoded {
@@ -464,9 +464,8 @@ impl Decoded {
         let image = Self::native(p);
         let source = Pattern::default();
         let small = image.reduce(&source, w, h).ok()?;
-        let pattern = source.original.into_inner()?.ok()?;
-        let full: ImageSurface = pattern.surface().ok()?.try_into().ok()?;
-        drop(pattern);
+        let original = source.original.into_inner()?.ok()?.surface().ok()?;
+        let full: ImageSurface = original.try_into().ok()?;
         *image.ready.lock().unwrap() = Some((full.take_data().ok()?, small.take_data().ok()?));
         Some(image)
     }
@@ -480,21 +479,36 @@ impl Decoded {
         Rc::new(source)
     }
 
-    fn reduce(&self, source: &Pattern, w: i32, h: i32) -> Result<ImageSurface, cairo::Error> {
-        let surface = ImageSurface::create(cairo::Format::ARgb32, w, h)?;
-        let scaled = cairo::Context::new(&surface)?;
-        scaled.scale(
-            f64::from(w) / f64::from(self.width),
-            f64::from(h) / f64::from(self.height),
-        );
-        self.paint(&scaled, source)?;
+    fn reduce(&self, source: &Pattern, w: i32, h: i32) -> Result<ImageSurface, Error> {
+        let surface = ImageSurface::create(Format::ARgb32, w, h)?;
+        let scaled = Context::new(&surface)?;
+        let (w, h) = (f64::from(w), f64::from(h));
+        // Only the outer ring can sample beyond the original. Avoid the
+        // padding check per sample where it pays for a second draw.
+        let split = w >= 32. && h >= 32.;
+        let inside = || scaled.rectangle(1., 1., w - 2., h - 2.);
+        if split {
+            scaled.rectangle(0., 0., w, h);
+            inside();
+            scaled.set_fill_rule(cairo::FillRule::EvenOdd);
+            scaled.clip();
+        }
+        scaled.scale(w / f64::from(self.width), h / f64::from(self.height));
+        let original = self.paint(&scaled, source)?;
+        if split {
+            scaled.reset_clip();
+            scaled.set_source_surface(original.surface()?, 0., 0.)?;
+            scaled.identity_matrix();
+            inside();
+            scaled.fill()?;
+        }
         Ok(surface)
     }
 
     fn thumbnail(
         &self,
         source: &Pattern,
-        cr: &cairo::Context,
+        cr: &Context,
         (w, h): (i32, i32),
         bounds: [f64; 4],
     ) -> bool {
@@ -523,24 +537,22 @@ impl Decoded {
             }
             self.reduce(source, w, h)
         });
-        let paint = |s: &ImageSurface| {
-            cr.set_source_surface(s, 0., 0.)
-                .and_then(|_| cr.paint())
-                .is_ok()
-        };
+        let paint = |s: &ImageSurface| cr.set_source_surface(s, 0., 0.).and_then(|_| cr.paint());
         if let Some(small) = first.iter().find(|s| fits(s)) {
-            return paint(small);
+            return paint(small).is_ok();
         }
         let mut preview = source.preview.take();
         if preview.is_none() && first.as_ref().is_ok_and(room) {
             preview = self.reduce(source, w, h).ok();
         }
-        let painted = preview.as_ref().is_some_and(|s| fits(s) && paint(s));
+        let painted = preview
+            .as_ref()
+            .is_some_and(|s| fits(s) && paint(s).is_ok());
         source.preview.set(preview);
         painted
     }
 
-    fn paint(&self, cr: &cairo::Context, source: &Pattern) -> Result<(), cairo::Error> {
+    fn paint<'a>(&self, cr: &Context, source: &'a Pattern) -> Result<&'a SurfacePattern, Error> {
         paint_pixels(cr, source, self.width, self.height, || {
             let mut pixels = self.pixels.lock().unwrap();
             pixels.take().expect("one source per decoded image")
@@ -567,33 +579,29 @@ impl Sources {
     }
 }
 
-fn padded(surface: &ImageSurface) -> Result<cairo::SurfacePattern, cairo::Error> {
-    let pattern = cairo::SurfacePattern::create(surface);
+fn padded(surface: &ImageSurface) -> Result<SurfacePattern, Error> {
+    let pattern = SurfacePattern::create(surface);
     pattern.set_extend(cairo::Extend::Pad);
     pattern.status()?;
     Ok(pattern)
 }
 
-fn paint_pixels(
-    cr: &cairo::Context,
-    source: &Pattern,
+fn paint_pixels<'a>(
+    cr: &Context,
+    source: &'a Pattern,
     width: u32,
     height: u32,
     take: impl FnOnce() -> Vec<u8>,
-) -> Result<(), cairo::Error> {
+) -> Result<&'a SurfacePattern, Error> {
     let pattern = source.original.get_or_init(|| {
-        let data = take();
-        let surface = ImageSurface::create_for_data(
-            data,
-            cairo::Format::ARgb32,
-            width as i32,
-            height as i32,
-            (4 * width) as i32,
-        )?;
+        let (w, h) = (width as i32, height as i32);
+        let surface = ImageSurface::create_for_data(take(), Format::ARgb32, w, h, 4 * w)?;
         padded(&surface)
     });
-    cr.set_source(pattern.as_ref().map_err(|e| *e)?)?;
-    cr.paint()
+    let pattern = pattern.as_ref().map_err(|e| *e)?;
+    cr.set_source(pattern)?;
+    cr.paint()?;
+    Ok(pattern)
 }
 
 impl Photo {

@@ -100,25 +100,15 @@ struct NodeMeta {
     baseline: LayoutUnit,
     interior: Option<Rc<LayoutInterior>>,
     participates: bool,
-    /// The cell its measured leaf writes its first line's baseline to at each
-    /// measurement, kept or not.
-    first_line: Option<Rc<Cell<i32>>>,
-    /// That baseline as of the last layout of this box a flush read: a measurement of
-    /// a turn that is rolled back moves the cell and not this.
+    /// Baseline published by the last flush, independent of later speculative measurements.
     first_baseline: i32,
     leaf_stale: bool,
     last_delta: Option<PublishedDelta>,
 }
 const _: () = assert!(core::mem::size_of::<NodeMeta>() <= 176);
 
-/// A box made for a slot: its key, a root's viewport, its shared style and the cell
-/// its measured leaf writes its first line to.
-type NewBox = (
-    NodeKey,
-    Option<NodeKey>,
-    Rc<ComputedStyle>,
-    Option<Rc<Cell<i32>>>,
-);
+/// A slot's box, optional root viewport and shared style.
+type NewBox = (NodeKey, Option<NodeKey>, Rc<ComputedStyle>);
 
 struct DriverJob(Option<LayoutSession>);
 impl core::ops::Deref for DriverJob {
@@ -567,18 +557,16 @@ impl CoreLayoutDriver {
             (parent.is_none() || modal).then(|| self.job.txn_insert(None, viewport_style(space)));
         let host = if modal { viewport } else { parent.or(viewport) };
         let key = self.job.txn_insert_shared(host, box_style.clone());
-        let mut first_line = None;
         if self.uses_measured_leaf(kind, style) {
-            let (leaf, cell) = self.make_leaf(id, kind, style, text, markdown);
+            let leaf = self.make_leaf(id, kind, style, text, markdown);
             self.job.txn_set_leaf(key, Some(leaf));
-            first_line = Some(cell);
         } else {
             self.sync_inline_text(key, kind, style, text);
         }
         if kind == LayoutKind::ButtonBox {
             self.update_button_registration(key, kind, &box_style);
         }
-        Ok((key, viewport, shared, first_line))
+        Ok((key, viewport, shared))
     }
 
     /// A caption that leaves its button becomes a box of the solvers: a root in a
@@ -596,7 +584,7 @@ impl CoreLayoutDriver {
         let space = meta.root_space().unwrap_or_default();
         let markdown = meta.markdown;
         self.save_meta(slot);
-        let (key, viewport, shared, first_line) =
+        let (key, viewport, shared) =
             self.new_box(slot, kind, &style, &text, markdown, parent, space)?;
         self.key_to_slot.insert(key, slot);
         if self.txn_active {
@@ -605,7 +593,6 @@ impl CoreLayoutDriver {
         let is_leaf = self.uses_measured_leaf(kind, &style);
         let meta = self.nodes.find_mut(&slot_key(slot)).unwrap();
         (meta.key, meta.is_caption, meta.style) = (Some(key), false, shared);
-        meta.first_line = first_line;
         if is_leaf {
             self.releafed.push(slot);
         }
@@ -871,7 +858,6 @@ impl LayoutDriver for CoreLayoutDriver {
                 baseline: LayoutUnit::ZERO,
                 interior: None,
                 participates: false,
-                first_line: None,
                 first_baseline: 0,
                 leaf_stale: false,
                 last_delta: None,
@@ -903,7 +889,7 @@ impl LayoutDriver for CoreLayoutDriver {
         if parent.is_none() {
             self.set_viewport_space(space);
         }
-        let (key, viewport, shared, first_line) =
+        let (key, viewport, shared) =
             self.new_box(id, kind, style, &text, false, parent_key, space)?;
         let was_root = viewport.is_some();
         if was_root {
@@ -928,7 +914,6 @@ impl LayoutDriver for CoreLayoutDriver {
                 baseline: LayoutUnit::ZERO,
                 interior: None,
                 participates: false,
-                first_line,
                 first_baseline: 0,
                 leaf_stale: false,
                 last_delta: None,
@@ -1153,17 +1138,14 @@ impl LayoutDriver for CoreLayoutDriver {
         self.update_button_registration(key, kind, &box_style);
         self.job.txn_set_shared_style(key, box_style);
         self.clear_inline_on_kind(id, key, kind, &style);
-        let first_line = if self.uses_measured_leaf(kind, &style) {
-            let (leaf, cell) = self.make_leaf(id, kind, &style, &text, markdown);
+        if self.uses_measured_leaf(kind, &style) {
+            let leaf = self.make_leaf(id, kind, &style, &text, markdown);
             self.job.txn_set_leaf(key, Some(leaf));
-            Some(cell)
         } else {
             self.job.txn_set_leaf(key, None);
             self.sync_slot_inline_text(id)?;
-            None
-        };
+        }
         let meta = self.nodes.find_mut(&slot_key(id)).unwrap();
-        meta.first_line = first_line;
         meta.leaf_stale = false;
         self.releafed.push(id);
         self.table_on_kind(id, old_kind, kind);

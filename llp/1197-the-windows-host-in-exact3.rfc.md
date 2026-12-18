@@ -2709,8 +2709,9 @@ dismissal against the picker window itself.
   - With more than 256 steps left at a line start, give ICU a block
     of complete lines in the requested direction. Look at most 4,096
     Unicode scalars ahead or behind. Stop before a line containing kana
-    so its dictionary sees just that line. Use the ordinary line walk
-    when no complete line fits. Never retain a block after the request.
+    until Windows confirms neutral rules. With a Japanese dictionary,
+    keep giving it one line at a time. Use the ordinary line walk when
+    no complete line fits. Never retain a block after the request.
     [Word break rules WB3 through WB3b](https://www.unicode.org/reports/tr29/#Word_Boundary_Rules)
     separate the lines. Count LF or CRLF as one step. Stop on both
     sides, including before indentation and between empty lines.
@@ -2738,6 +2739,28 @@ dismissal against the picker window itself.
     If [ResolvedLanguage](https://learn.microsoft.com/en-us/uwp/api/windows.data.text.wordssegmenter.resolvedlanguage)
     reports `und`, keep those stops without copying the line into WinRT.
     Language-neutral rules supply no Japanese dictionary joins.
+  - Resolve the language once when opening the segmenter. After `und`,
+    release it and remember the neutral result for this request.
+    From the next line start ICU can group complete lines with kana
+    even with 256 or fewer steps left. Scan at most one scalar per
+    remaining step, up to 4,096 scalars. A failed lookup leaves the
+    language unknown. Retry on the next kana line.
+  - [Check the scan](../host/windows/editor/tests/words.rs) with neutral
+    and unresolved rules in both directions. Compare grouped word
+    moves with individual steps through four copies of the Japanese
+    note, including expanded selections and counts beyond either end.
+    On Windows 11 x64, compare four pairs of optimized builds on fresh
+    stores. Reverse the order in the middle two pairs. Take the median
+    of nine requests after one warmup, then the median across pairs.
+    Check the final offset and count each time. Exclude paint.
+  - To exercise neutral rules on a machine with a Japanese dictionary,
+    request `und` in both test builds. For 720 steps on the note,
+    the median fell from 0.781 to 0.224 ms forward and from 0.749 to
+    0.226 ms backward. For 8,192 steps on 1,024 numbered lines,
+    it fell from 5.87 to 1.45 ms forward and from 6.00 to 1.45 ms
+    backward. With the installed dictionary, the note took 696 steps.
+    Median time went from 3.77 to 3.72 ms forward and from 3.76 to
+    3.70 ms backward.
   - Acquire the [activation factory](https://learn.microsoft.com/en-us/windows/win32/api/roapi/nf-roapi-rogetactivationfactory)
     for one [segmenter](../host/windows/editor/src/tsf/word/japanese.rs).
     Release both on the calling thread before
@@ -3503,6 +3526,71 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      guarantee about a font's shaping context. Before use in a field,
      establish that earlier rows stay valid and check scrolling, text
      services and UI Automation against the same revision.
+
+   - **Field geometry across a restart.** In a separate Windows 11
+     x64 trial keep the original layout up to the restart and one
+     replacement for the rest. Choose the layout by the character
+     under the caret, including the trailing side of a soft wrap.
+     For a pointer use the row under the point. Shift hits and
+     selection boxes back to paragraph coordinates. Join the wrap
+     offsets at the same position. Skip glyphs from the old layout
+     on and after the first replacement row.
+
+     [Compare the edited field](../host/windows/tests/multiline/reflow/dense.rs)
+     with a fresh one at 96, 120, 144 and 192 DPI. Append a word in
+     Hebrew, Arabic or English one character at a time. From the end,
+     move a text range back by one to twenty lines. Select the
+     paragraph. Scroll up twenty rows in pairs and back. Check
+     visible ranges, selection rectangles, text service bounds and
+     point hits, caret and pixels. All 252 scrolled views matched.
+     Drawing the old ending as well changed the pixels. Omitting
+     the offset shift moved the first visible range from 6,294 to
+     160. Keeping just sixteen rows lost the seventeenth line move.
+
+     Time 44 appends as in the last-row trial at 406 × 110 pixels
+     and 96 DPI. Start each run with a fully measured paragraph.
+     Include delivery to the text store, layout, painting, the window
+     copy and GDI flush. Exclude physical input, display refresh and
+     validation. Use four pairs of optimized builds, measuring reuse
+     first in pairs one and four. Discard the first four appends of
+     each run. Report the median of the four 95th percentiles in ms.
+
+     | Paragraph before `draft` | Copies | Full | Reuse |
+     | --- | ---: | ---: | ---: |
+     | `Latin עברית كتب ` | 4,096 | 100.66 | 4.84 |
+     | L and a cycling ASCII capital followed by ` עברית كتب ` | 4,096 | 104.09 | 4.55 |
+     | `A paragraph with words and spaces ` | 1,928 | 10.03 | 2.56 |
+
+     To check sustained typing, append 1,024 characters from the
+     same cycle in the first and third paragraphs. Compare rebuilding
+     when the ending exceeds sixteen rows with starting a replacement
+     at thirteen. Use the existing layout worker with at most one job
+     in flight. Accept a reply only for the same paragraph number,
+     width, font generation and DPI with no decorations. Require its
+     text to remain a prefix of the live text. Rebuild the ending for
+     the current edit before using the reply.
+
+     Over four more pairs, preparing ahead eliminated all eight
+     waits for full layout in each paragraph. For mixed text, median
+     p95 went from 5.18 to 5.14 ms and the slowest edit from 144.27 to
+     9.19 ms. For English they went from 3.10 to 3.11 ms and 18.13 to
+     5.85 ms. Each run used four background layouts per paragraph
+     instead of two on demand.
+
+     In a separate run append 512 characters to the mixed paragraph
+     and delete the last 64 one at a time. After each of the 576
+     edits, compare text, twenty backward line moves, visible ranges,
+     the last character's text service hit, selection rectangles,
+     caret and pixels with full layout. All matched, including the
+     two edits that took a worker reply.
+
+     Keep this path in the trial. [DirectWrite's shaping flag](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_shaping_text_properties)
+     covers splitting a glyph request. It does not establish that an
+     edit leaves earlier rows unchanged in a different paragraph
+     layout. Before use in the preview, bound the eligibility scan,
+     check live composition and external UI Automation across the
+     join, and recover the full layout on renderer failure.
+
    - **Retained memory.** At 572 DIPs and 96 DPI use 1,024 copies of
      the mixed phrase between `東京` and `W`. Change L to Z every
      24 phrases, moving forward 40 times. Read process

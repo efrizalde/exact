@@ -120,6 +120,7 @@ impl From<Trap> for Failure {
 pub(crate) struct Program<'a> {
     pub links: crate::KeptLinks,
     pub program: &'a dyn core::any::Any,
+    pub bodies: &'a Bodies,
     /// Staged member deliveries for direct, index-keyed subjects.
     pub member_questions: Option<(
         &'a dyn exact_core_data::Book,
@@ -403,7 +404,28 @@ fn reading_with<T>(
     Ok((value?, mine))
 }
 
-impl Program<'_> {
+impl<'a> Program<'a> {
+    pub(super) fn new(
+        state: &'a State,
+        links: crate::KeptLinks,
+        program: &'a dyn Any,
+        positions: bool,
+        publish: &'a crate::Repeated<'a>,
+    ) -> Self {
+        Self {
+            links,
+            program,
+            positions,
+            publish,
+            bodies: &state.bodies,
+            theme: state.theme,
+            member_questions: None,
+            page_append: None,
+            hook: None,
+            enclosing: &[],
+        }
+    }
+
     fn window_frames(&self, frames: &[Enclosing]) -> Vec<Enclosing> {
         self.hook.map_or_else(Vec::new, |_| {
             self.enclosing.iter().chain(frames).cloned().collect()

@@ -141,9 +141,44 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
     }
   }
 
-  function contextFor(extension, api) {
+  /*files{*/
+  const files = new Map();
+  function temporaryFile(blob) {
+    const path = `app:/tmp/${crypto.randomUUID()}`;
+    files.set(path, blob);
+    return path;
+  }
+  function fileContext(extension, api) {
+    if (extension === "media") return {temporaryFile};
+    /*local{*/
+    if (extension.startsWith("local/")) {
+      // Preflight checked app:/tmp for each operation this provider declared.
+      const access = new Set(api.grants.map(g => g.name));
+      function lookup(path, capability) {
+        if (!access.has(capability)) throw Object.assign(Error("File access denied"), {code: "EACCES"});
+        const file = files.get(path);
+        if (!file) throw Object.assign(Error("File not found"), {code: "ENOENT"});
+        return file;
+      }
+      const fs = {
+        async readFile(path) {
+          return lookup(path, "fs.read").arrayBuffer();
+        },
+        async rm(path) {
+          lookup(path, "fs.write");
+          files.delete(path);
+        },
+      };
+      return {storage: {fs}};
+    }
+    /*}else{*//*}local*/
+    return {};
+  }
+
+  /*}else{*//*}files*/function contextFor(extension, api) {
     return {
-      config: configs[extension] ?? {},
+      /*files{*/...fileContext(extension, api),
+      /*}else{*//*}files*/config: configs[extension] ?? {},
       grants: api ? grants.split("\n").filter(g => api.grants.some(s => s.name === g.split(/\s+/)[0])).join("\n") : grants,
       foreground: () => typeof document !== "object" || document.visibilityState !== "hidden",
       now: () => (typeof performance === "object" && typeof performance.now === "function" ? performance.now() : Date.now()),
@@ -459,7 +494,8 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
   mounted.destroy = () => {
     if (destroyed) return;
     destroyed = true;
-    /*local{*/
+    /*files{*/files.clear();
+    /*}else{*//*}files*//*local{*/
     for (const lease of calls) lease.abort();
     calls.clear();
     /*}else{*//*}local*/

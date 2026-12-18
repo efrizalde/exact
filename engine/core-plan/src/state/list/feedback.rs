@@ -785,22 +785,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             self.styles.as_ref().and_then(|s| s.paint()),
             region.links.descriptions,
         );
-        let program = rows::Program {
-            member_questions: None,
-            page_append: None,
-            links: region
-                .rows
-                .as_ref()
-                .map(|(links, _)| *links)
-                .or(region.links.kept)
-                .ok_or_else(|| fault(CoreFault::InvalidPlan))?,
-            program: region.program::<SELECT>(),
-            theme: state.theme,
-            positions: region.positions,
-            publish: &publish_row,
-            hook: None,
-            enclosing: &[],
-        };
+        let kept = region
+            .rows
+            .as_ref()
+            .map(|(links, _)| *links)
+            .or(region.links.kept)
+            .ok_or_else(|| fault(CoreFault::InvalidPlan))?;
+        let program = rows::Program::new(
+            state,
+            kept,
+            region.program::<SELECT>(),
+            region.positions,
+            &publish_row,
+        );
         let changes = BTreeMap::new();
         let mut image = Image::<DATA>::new(state, &changes);
         let baked = self.styles.as_ref().and_then(|s| s.values());

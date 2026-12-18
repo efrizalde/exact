@@ -84,6 +84,21 @@ struct Locations {
     uses: Option<ComponentLocations>,
 }
 
+impl Locations {
+    fn read(map: &SourceMap, bytes: &[u8]) -> Result<Self, String> {
+        let (table_bytes, uses) = if map.captures_callers() {
+            (
+                map.development_table_with_uses(bytes, false)?,
+                Some(map.component_locations()?),
+            )
+        } else {
+            (map.verification_table(bytes)?, None)
+        };
+        let table = SourceMap::read_development_table(&table_bytes, bytes)?;
+        Ok(Self { table, uses })
+    }
+}
+
 /// An app compiled once: its plan and its development source map, from which
 /// [`CoreEngine::compiled`] builds each engine without recompiling.
 pub struct Compiled {
@@ -157,16 +172,7 @@ impl Compiled {
     ) -> Result<Self, String> {
         let bytes = plan.encode();
         let declarations = parse_declarations(&map.declarations_json()?);
-        let (table_bytes, uses) = if map.captures_callers() {
-            (
-                map.development_table_with_uses(&bytes, false)?,
-                Some(map.component_locations()?),
-            )
-        } else {
-            (map.verification_table(&bytes)?, None)
-        };
-        let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
-        let mut dev = DevState::new(Locations { table, uses }, DEFAULT_VIEWPORT);
+        let mut dev = DevState::new(Locations::read(map, &bytes)?, DEFAULT_VIEWPORT);
         dev.directory = directory.into();
         dev.declarations = declarations.into();
         Ok(Self {
@@ -1133,6 +1139,16 @@ where
         Ok(())
     }
 
+    fn publish_design(&mut self, plan: Plan, map: SourceMap) -> Result<(), String> {
+        let bytes = plan.encode();
+        let locations = Locations::read(&map, &bytes)?;
+        self.replace_design_plan(&bytes)?;
+        if let Some(dev) = self.inspect.dev.as_mut() {
+            dev.locations = Rc::new(locations);
+        }
+        Ok(())
+    }
+
     pub(super) fn edit_design_token(
         &mut self,
         name: String,
@@ -1143,23 +1159,7 @@ where
         };
         let entry = dev.directory.join("app.contract");
         let development = dev.locations.uses.is_some();
-        let publish = |plan: Plan, map: SourceMap| -> Result<(), String> {
-            let bytes = plan.encode();
-            let (table_bytes, uses) = if map.captures_callers() {
-                (
-                    map.development_table_with_uses(&bytes, false)?,
-                    Some(map.component_locations()?),
-                )
-            } else {
-                (map.verification_table(&bytes)?, None)
-            };
-            let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
-            self.replace_design_plan(&bytes)?;
-            if let Some(dev) = self.inspect.dev.as_mut() {
-                dev.locations = Rc::new(Locations { table, uses });
-            }
-            Ok(())
-        };
+        let publish = |plan, map| self.publish_design(plan, map);
         let edit = if development {
             contract::forma_params::edit_design_token(&entry, &name, &value, publish)
         } else {
@@ -1181,23 +1181,7 @@ where
             return Err(Verdict::AppRefused);
         };
         let entry = dev.directory.join("app.contract");
-        let publish = |plan: Plan, map: SourceMap| -> Result<(), String> {
-            let bytes = plan.encode();
-            let (table_bytes, uses) = if map.captures_callers() {
-                (
-                    map.development_table_with_uses(&bytes, false)?,
-                    Some(map.component_locations()?),
-                )
-            } else {
-                (map.verification_table(&bytes)?, None)
-            };
-            let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
-            self.replace_design_plan(&bytes)?;
-            if let Some(dev) = self.inspect.dev.as_mut() {
-                dev.locations = Rc::new(Locations { table, uses });
-            }
-            Ok(())
-        };
+        let publish = |plan, map| self.publish_design(plan, map);
         let edit = session
             .edit_design_token(&entry, name, value, publish)
             .map_err(|_| Verdict::AppRefused)?;

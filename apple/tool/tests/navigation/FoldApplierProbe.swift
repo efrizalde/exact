@@ -14,6 +14,7 @@ enum SceneTable: UInt32 {
   case entry = 6
   case label = 7
   case authored = 8
+  case scrollextent = 9
 }
 enum SceneKind: UInt32 {
   case box = 0
@@ -75,6 +76,12 @@ struct ExactSceneRemoval {
   var table: UInt32
   var key: UInt64
 }
+struct ExactSceneScrollExtent {
+  var node: UInt32
+  var width: Float
+  var height: Float
+  var keyboard_dismissal: UInt32 = 0
+}
 struct ExactSceneText { var node: UInt32 }
 struct ExactScenePaint { var node: UInt32 = 0 }
 
@@ -85,8 +92,10 @@ final class SceneRevision {
   var children: [UInt32] = []
   var entries: [ExactSceneEntry] = []
   var presented: [UInt32] = []
+  var glyphNodes: [UInt32] = []
   var removals: [ExactSceneRemoval] = []
   var texts: [ExactSceneText] = []
+  var scroll_extents: [ExactSceneScrollExtent] = []
   var paints: [ExactScenePaint] = []
 }
 
@@ -120,6 +129,10 @@ final class Snapshot {
   func parent(_ id: Int64) -> Int64 { id >= 0 ? (parents[UInt32(id)] ?? -1) : -1 }
   func text(_ id: UInt32) -> String { "" }
   func name(_ id: UInt32) -> String { "" }
+  func scrollExtent(_ id: UInt32) -> CGSize {
+    let bottom = children(id).compactMap { nodes[$0]?.frame.maxY }.max() ?? 0
+    return CGSize(width: nodes[id]?.frame.width ?? 0, height: bottom)
+  }
   func font(_ id: UInt32) -> Float? { nil }
   func role(_ id: UInt32) -> SceneRole { .none }
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
@@ -201,7 +214,9 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 ) {}
 @MainActor func refreshFitDetents(_ host: SessionView, _ geometry: [UInt32]) {}
 @MainActor func addVectorTouched(_ touched: inout Set<UInt32>, _ rev: Revision, _ snap: Snapshot) {}
-@MainActor func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ rev: Revision) {}
+@MainActor func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ rev: Revision) {
+  touched.formUnion(rev.glyphNodes)
+}
 @MainActor func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
 @MainActor func bindDragLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
 @MainActor func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
@@ -234,7 +249,10 @@ final class SessionView: UIView {
   var objectIDs: [UInt32] { Array(views.keys) }
 
   func scheduleViewportUpdate() {}
-  func worked(_ kind: String, _ id: UInt32) {}
+  var updates = Set<UInt32>()
+  func worked(_ kind: String, _ id: UInt32) {
+    if kind == "updated" { updates.insert(id) }
+  }
   func prepareRowRecycle(_ scene: Snapshot, _ rev: SceneRevision, _ removed: [UInt32])
     -> RowRecyclePlan
   { [] }
@@ -303,6 +321,7 @@ struct FoldApplierProbeMain {
     }
     func check(_ ok: Bool, _ msg: String) { if !ok { fail(msg) } }
 
+    checkFlatRows(check)
     guard #available(iOS 27.1, *) else {
       print("FOLD_APPLIER_SKIPPED_PRE_27_1")
       exit(0)
@@ -551,5 +570,58 @@ struct FoldApplierProbeMain {
       "the column left the last row behind")
     print("FOLD_APPLIER_PASSED")
     exit(0)
+  }
+
+  private static func checkFlatRows(_ check: (Bool, String) -> Void) {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 669))
+    let list = SessionView(frame: window.bounds)
+    window.addSubview(list)
+    window.isHidden = false
+    list.snapshot = Snapshot()
+    let rows = Array(UInt32(100)..<614)
+    // Insets can translate direct children without changing their content.
+    func flatRows(_ top: Float, _ rev: UInt64, edited: Bool = false) {
+      let change = SceneRevision()
+      change.header = ExactSceneHeader(revision: rev, whole: rev == 3 ? 1 : 0, roots: 1)
+      change.children = [2] + rows
+      if rev == 3 {
+        change.nodes.append(
+          ExactSceneNode(
+            node: 2, flags: SceneFlag.scrolls,
+            children_offset: 1, children_count: UInt32(rows.count), width: 390, height: 669))
+      }
+      for (index, id) in rows.enumerated() {
+        change.nodes.append(
+          ExactSceneNode(
+            node: id,
+            kind: index.isMultiple(of: 2) ? SceneKind.box.rawValue : SceneKind.text.rawValue,
+            y: top + Float(index * 44), width: 390, height: edited && index == 0 ? 48 : 44))
+      }
+      if edited {
+        change.presented = [101]
+        change.glyphNodes = [103]
+      }
+      list.updates.removeAll()
+      _ = try! list.apply(change)
+    }
+    flatRows(106, 3)
+    let port = list.views[2] as! UIScrollView
+    let label = list.views[101] as! UILabel
+    let original = label.convert(CGPoint.zero, to: list)
+    let offset = port.contentOffset
+    let hit = port.convert(CGPoint(x: 24, y: 102), to: list)
+    check(list.hitTest(hit, with: nil) !== list.views[100], "flat row hit too high")
+    flatRows(98, 4)
+    check(
+      list.views[101] === label && label.convert(CGPoint.zero, to: list).y == original.y - 8,
+      "flat label stayed behind")
+    check(port.contentOffset == offset, "translation changed the native offset")
+    check(list.hitTest(hit, with: nil) === list.views[100], "flat row missed moved hit")
+    check(port.contentSize.height == 98 + CGFloat(rows.count * 44), "stale document extent")
+    check(list.updates.isEmpty, "translation reconfigured \(list.updates.count) direct rows")
+    flatRows(106, 5, edited: true)
+    check(list.updates == [100, 101, 103], "size, presentation and glyph changes must update")
+    check(list.views[100]?.bounds.height == 48, "row resize lost")
+    print("DIRECT_ROWS_PASSED")
   }
 }

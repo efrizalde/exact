@@ -1030,6 +1030,9 @@ pub fn core_archive_recipe(
     links_path: Option<&str>,
 ) -> Result<Vec<String>> {
     admit(plan.development, &plan.catalogue, &plan.piece)?;
+    if plan.wakelock && links_path.is_none() {
+        return Err("wakelock requires a per-app archive with generated links".into());
+    }
     let mut args = recipe_for_plan(directory, plan, links_path);
     if plan.debug_info {
         args.push("--config".into());

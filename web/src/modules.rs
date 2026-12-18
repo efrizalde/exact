@@ -258,6 +258,11 @@ impl Modules {
         let local = loaders.keys().any(|id| id.starts_with("local/"));
         let mut runtime =
             crate::routes::select_template(include_str!("modules.js"), "local", local);
+        runtime = crate::routes::select_template(
+            &runtime,
+            "files",
+            assets.contains_key("exact-pkg/media/audio.mjs"),
+        );
         if local {
             runtime.insert_str(0, &format!("{}\n", crate::sanitize::href_runtime_js(&[])));
         }

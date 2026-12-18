@@ -4,6 +4,14 @@ use super::live;
 use super::services;
 use super::{interactions, App, Interactions, Payload, Plan, Provider};
 
+/// An older presenter must reject a bundle even when the listener mounts later.
+pub fn field_groups(plan: &Plan) -> bool {
+    use exact_plan::EventKind::{Focusin, Focusout};
+    plan.handlers
+        .iter()
+        .any(|h| matches!(h.event, Focusin | Focusout))
+}
+
 /// Window services that can also own a gesture runtime (LLP 1231.000 D9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionWindow {

@@ -33,3 +33,35 @@ pub(crate) fn host_rows_by_placement(
             ), row.span));
     }
 }
+
+#[test]
+fn a_keyed_row_reports_only_the_child_request_placement() {
+    let source = "component App:
+  view:
+    column:
+      for id in [1, 2] key=id:
+        Row(id=id)
+
+component Row:
+  props:
+    id: number
+  resource name = getName(id) as shape string
+  view:
+    text name
+";
+    let diagnostics = |source: &str| {
+        let file = contract_syntax::parse(source).unwrap();
+        crate::check_all(&file, false, |_| false, None)
+            .err()
+            .expect("a row cannot own a request")
+            .into_iter()
+            .map(|e| (e.id, e.span.line, e.span.col))
+            .collect::<Vec<_>>()
+    };
+    let placement = ("syntax-child-request-place", 5, 9);
+    assert_eq!(diagnostics(source), [placement]);
+    assert_eq!(
+        diagnostics(&source.replace("Row(id=id)", "Row(id=id)\n      text missing")),
+        [placement, ("type-unknown-name", 6, 12)]
+    );
+}
