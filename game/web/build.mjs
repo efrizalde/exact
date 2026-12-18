@@ -328,7 +328,6 @@ export function assertWorkerWasmUrl(code, check = false) {
   assert(check ? urls[0].includes('../fixture.wasm') : /^['"`]\.\/fixture\.wasm['"`]$/.test(urls[0]), `wrong worker fixture.wasm URL: ${urls[0]}`);
 }
 export function assertMinifiedJs(file, code, emitted = [file]) {
-  // The import scanner reports literal paths only. A computed path has no target we can verify.
   const literal = node => node.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : node.value;
   const checkImport = ({ source }) => assert(typeof literal(source) === 'string', `${file} contains a computed import; fix: use a literal path to a bundled module`);
   for (const { path: spec } of new Bun.Transpiler({ loader: 'js' }).scanImports(code)) {
@@ -336,8 +335,9 @@ export function assertMinifiedJs(file, code, emitted = [file]) {
     assert(target && emitted.includes(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
   }
   const browserGlobal = object => ['globalThis', 'window', 'self'].includes(object?.name);
-  const root = ({ object, property, computed, name }) => browserGlobal(object) ? (computed ? literal(property) : property.name) : object?.name ?? name;
-  const browserCall = ({ callee }) => assert(root(callee) !== 'require', `${file} calls require; fix: bundle the dependency as a browser module`);
+  const loader = node => node.type === 'ChainExpression' ? loader(node.expression)
+    : browserGlobal(node.object) ? (node.computed ? literal(node.property) : node.property.name) : node.object?.name ?? node.name;
+  const browserCall = ({ callee }) => assert(loader(callee) !== 'require', `${file} calls require; fix: bundle the dependency as a browser module`);
   new Visitor({ ImportExpression: checkImport, CallExpression: browserCall }).visit(parseAst(code));
   const shrunk = minifySync(file, code, { module: true }).code;
   assert(code.length <= shrunk.length + 16, `${file} is not minified (${code.length} bytes vs ${shrunk.length} minified); fix: minify delivery JavaScript through rolldown`);
