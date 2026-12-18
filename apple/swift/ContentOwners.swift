@@ -69,9 +69,9 @@ extension SessionView {
     let sheet =
       nav?.presentingViewController?.presentedViewController === nav
       && nav?.presentationController is UISheetPresentationController
-    let useControllerInsets = self.viewportCover || rect == bounds
+    let cover = self.viewportCover
     let safe =
-      useControllerInsets
+      cover || rect == bounds
       ? content.safeAreaInsets
       : UIEdgeInsets(
         top: max(0, rect.minY - bounds.minY), left: max(0, rect.minX - bounds.minX),
@@ -84,7 +84,7 @@ extension SessionView {
       width: Float(bounds.width), height: Float(bounds.height),
       safe_area: ExactSafeAreaInsets(
         top: Float(safe.top), right: Float(safe.right), bottom: Float(safe.bottom),
-        left: Float(safe.left)), cover: useControllerInsets && !sheet ? 1 : 0)
+        left: Float(safe.left)), cover: cover && !sheet ? 1 : 0)
     // The root view’s layout margins already include safe-area clearance.
     let minimum =
       controller.viewRespectsSystemMinimumLayoutMargins

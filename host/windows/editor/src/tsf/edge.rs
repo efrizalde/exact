@@ -3,18 +3,27 @@ use exact_text_tables::{
     GraphemeBreakClass, Script,
 };
 
-pub(super) fn base_letter(c: char) -> bool {
-    c.is_alphabetic()
-        && bidi_class(c) == L
-        && matches!(
-            script(c),
+pub(super) fn letter_rtl(c: char) -> Option<bool> {
+    if !c.is_alphabetic() || grapheme_break_class(c) != GraphemeBreakClass::Other {
+        return None;
+    }
+    match (bidi_class(c), script(c)) {
+        (
+            L,
             Script::Latin
-                | Script::Greek
-                | Script::Cyrillic
-                | Script::Han
-                | Script::Hiragana
-                | Script::Katakana
-        )
+            | Script::Greek
+            | Script::Cyrillic
+            | Script::Han
+            | Script::Hiragana
+            | Script::Katakana,
+        ) => Some(false),
+        (R | AL, Script::Hebrew | Script::Arabic) => Some(true),
+        _ => None,
+    }
+}
+
+pub(super) fn base_letter(c: char) -> bool {
+    letter_rtl(c) == Some(false)
 }
 
 // At either end of a level-zero paragraph, a neutral picture or space

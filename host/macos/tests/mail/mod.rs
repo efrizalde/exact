@@ -461,13 +461,19 @@ component App:
           row height=40:
             text `Message ${i}`
 "#;
+    let nested = source.replace(
+        "testId=\"edges\"",
+        "testId=\"edges\" viewport-fit=\"cover\"",
+    );
     for worker in [false, true] {
-        exercise_list_fixture(
-            worker,
-            "ViewportEdges",
-            source,
-            include_str!("ViewportEdges.swift"),
-        );
+        for document in [source, nested.as_str()] {
+            exercise_list_fixture(
+                worker,
+                "ViewportEdges",
+                document,
+                include_str!("ViewportEdges.swift"),
+            );
+        }
     }
 }
 

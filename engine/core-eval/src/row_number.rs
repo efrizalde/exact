@@ -123,9 +123,7 @@ fn prepare(wire: &[u8], body: &[Step], bank: &mut [f64]) -> Option<Vec<(u8, [u8;
             }
             Opcode::LoadItem if operand == 0 && instruction(i + 1)?.0 == Opcode::Field => {
                 i += 1;
-                if labels[i].is_some() {
-                    return None;
-                }
+                labels[i].is_none().then_some(())?;
                 stack.push(false)?;
                 Field(body[i].operand as u16)
             }
@@ -186,11 +184,8 @@ fn prepare(wire: &[u8], body: &[Step], bank: &mut [f64]) -> Option<Vec<(u8, [u8;
                     _ => return None,
                 };
                 let boolean = stack.pop()?;
-                if boolean && !matches!(math, Eq) {
-                    return None;
-                }
                 let arity = 1 + usize::from(!matches!(math, Neg | Floor | Ceil));
-                if arity == 2 && stack.pop()? != boolean {
+                if (boolean && !matches!(math, Eq)) || (arity == 2 && stack.pop()? != boolean) {
                     return None;
                 }
                 dest = stack.depth;
@@ -208,7 +203,13 @@ fn prepare(wire: &[u8], body: &[Step], bank: &mut [f64]) -> Option<Vec<(u8, [u8;
                 math
             }
         };
-        code.push((dest, inputs, action));
+        // After a local goes out of scope, its register holds the result.
+        // Redirect the preceding writer only if no other path needs this move.
+        if op == Opcode::DropLocal && labels[i].is_none() && code.last()?.0 == dest + 1 {
+            code.last_mut()?.0 = dest;
+        } else {
+            code.push((dest, inputs, action));
+        }
         i += 1;
         next = (op != Opcode::Jump).then_some(stack);
     }

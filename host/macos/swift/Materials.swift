@@ -21,6 +21,7 @@ private enum MacMaterial {
 }
 
 private final class MacMaterialView: NSView {
+  var behindField = false
   fileprivate private(set) var effect: NSView?
   private var tint: (UInt32, UInt32)?
   private var accent = false
@@ -71,10 +72,12 @@ private final class MacMaterialView: NSView {
       view.wantsLayer = true
       return view
     }
-    blur.material = style
-    blur.layer?.cornerRadius = radius
-    blur.layer?.cornerCurve = .continuous
-    blur.layer?.masksToBounds = radius > 0
+    if blur.material != style { blur.material = style }
+    if let layer = blur.layer, layer.cornerRadius != radius {
+      layer.cornerRadius = radius
+      layer.cornerCurve = .continuous
+      layer.masksToBounds = radius > 0
+    }
   }
 
   override func viewDidChangeEffectiveAppearance() {
@@ -114,7 +117,7 @@ func macGlassOwner(_ view: NSView) -> UInt32? {
 
 func isAppBackdropSubview(_ view: NSView) -> Bool {
   if #available(macOS 26.0, *), view is NSGlassEffectContainerView { return true }
-  return view is MacMaterialView
+  return (view as? MacMaterialView)?.behindField == false
 }
 
 // Reopening a panel usually creates new scene IDs. Keep only the two
@@ -202,7 +205,7 @@ extension SessionView {
     }
   }
   let background: MacMaterialView
-  if let mounted = box.subviews.first as? MacMaterialView {
+  if let mounted = box.subviews.first as? MacMaterialView, !mounted.behindField {
     background = mounted
   } else {
     removeAppMaterialFromBox(box)
@@ -221,5 +224,7 @@ extension SessionView {
 }
 
 func refreshAppMaterialAppearance(_ box: SceneBoxView, _ ap: NSAppearance?) {
-  (box.subviews.first as? MacMaterialView)?.updateTint()
+  if let background = box.subviews.first as? MacMaterialView, !background.behindField {
+    background.updateTint()
+  }
 }

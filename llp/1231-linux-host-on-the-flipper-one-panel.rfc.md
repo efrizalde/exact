@@ -83,6 +83,11 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - Text below the clip needs no line breaking. Wrapped text can overflow the box above the clip. Each extra line consumes at least one byte. Skip wrapping when even one line per byte plus the first line, at the scaled cell height, cannot reach the clip. Otherwise test each scaled line against the clip. Stop looking up glyphs once the pen reaches the clip's right edge. Partially visible lines keep the same pixels as a full draw cropped to the clip.
   - For opaque text at scale one, a glyph cell that fits wholly inside a rectangular clip writes its ink bits directly. Compare the result with single-dot fills, including the fallback at clipped edges, rounded corners, and partial alpha.
   - Each edge of a box is moved to the nearest pixel boundary, so boxes that share an edge in layout share it on the display. A pixel is in a shape when its centre is. Nothing is antialiased.
+    Round edges, corner radii and border widths to whole layout pixels,
+    with ties away from zero. Form each edge in layout precision before
+    widening to add the signed half pixel. The next smaller value than
+    half a pixel must still round to zero
+    (`seeded_pixel_snap_preserves_half_steps_and_saturates`).
   - For opaque fills with four equal corners under a rectangular clip, fit the radii once. Each row has equal insets on both sides. Write the intersection of that span and the visible rectangle. The filled pixels must match those selected by inversion, including a clipped or oversized corner.
   - A presenter can collect opaque fills with equal circular corners under rectangular clips. Keep the fitted radius, unclipped box and visible edges in paint order. Cap the list at 65,536 and the longest box edge at 16,384 pixels so doubled distances fit the shader's integer arithmetic. At the first unsupported draw or exceeded bound, replay the prefix into the frame and finish there in the same walk. Input and scroll records are collected on either path.
   - A window can pair its own measurer with a [native label painter](../host/linux/src/paint.rs).

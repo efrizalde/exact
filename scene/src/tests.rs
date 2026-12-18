@@ -364,6 +364,28 @@ fn projected_change(producer: &mut Producer, base: &mut Box<Tables>, value: &str
 }
 
 #[test]
+fn an_unchanged_overlay_keeps_the_displayed_base_when_the_projection_changes() {
+    use alloc::borrow::Cow;
+    let mut producer = Producer::new(1, 1).unwrap();
+    let shown = text("shown");
+    let edited = text("edited");
+    let mut consumer = Snapshot::default();
+    let first = producer.walk_projection(None, Cow::Borrowed(&shown)).unwrap().unwrap();
+    consumer.apply(&first).unwrap();
+    producer.acknowledge(&ack(1)).unwrap();
+    assert!(producer.acknowledged_tables().is_none());
+
+    // Composition hides the edit. The caller now holds the edited projection.
+    assert!(producer.walk_projection(Some(&shown), Cow::Owned(shown.clone())).unwrap().is_none());
+    let change = producer.walk_projection(Some(&edited), Cow::Borrowed(&edited)).unwrap().unwrap();
+    assert_eq!(change.header.base, 1);
+    consumer.apply(&change).unwrap();
+    assert_eq!(consumer.tables(), edited);
+    producer.acknowledge(&ack(2)).unwrap();
+    assert!(producer.acknowledged_tables().is_none());
+}
+
+#[test]
 fn the_projected_base_survives_an_effect_and_a_return_to_whole_comparison() {
     let mut producer = Producer::new(1, 1).unwrap();
     let mut base = Box::new(text("a"));

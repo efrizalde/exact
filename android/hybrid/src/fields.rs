@@ -138,6 +138,20 @@ pub fn encode_field_hints(
     }
 }
 
+/// A UTF-8 byte count bounds the UTF-16 unit count, including surrogate pairs.
+#[cfg(any(test, target_os = "android"))]
+pub(crate) fn java_units<'a>(s: &str, buf: &'a mut [u16]) -> std::borrow::Cow<'a, [u16]> {
+    if s.len() > buf.len() {
+        return s.encode_utf16().collect::<Vec<_>>().into();
+    }
+    let mut n = 0;
+    for unit in s.encode_utf16() {
+        buf[n] = unit;
+        n += 1;
+    }
+    (&buf[..n]).into()
+}
+
 /// Lossless UTF-16 slice decoder used by the JNI bridge (`GetStringLength`/`GetStringRegion`)
 /// and hostless tests. Preserves embedded `U+0000` and astral emoji surrogate pairs; refuses
 /// unpaired surrogates fail-closed (`None`).

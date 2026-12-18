@@ -384,6 +384,10 @@ impl Selected {
         self.own == Some(Own::DynamicCore)
     }
 
+    pub(super) fn is_shared_host(&self) -> bool {
+        self.module_host || self.is_dynamic_core()
+    }
+
     pub(super) fn select_haptic_commands(
         &mut self,
         plan: &exact_plan::Plan,

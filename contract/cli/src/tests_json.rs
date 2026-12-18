@@ -765,6 +765,11 @@ fn state_literal(value: &Expr, s: &mut String) {
         Expr::Number(n, _) => s.push_str(&format!("{n}")),
         Expr::Str(t, _) => q(t, s),
         Expr::Bool(b, _) => s.push_str(&format!("{b}")),
+        Expr::Some(inner, _) => {
+            s.push_str("{\"some\":");
+            state_literal(inner, s);
+            s.push('}');
+        }
         Expr::List(items, _) => {
             s.push('[');
             for (i, item) in items.iter().enumerate() {

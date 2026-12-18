@@ -519,3 +519,350 @@ fn package_views_select_shown_input_before_a_view_mounts() {
     hosts.native_views = true;
     assert!(inputs(&hosts).is_some_and(|inputs| inputs.shown));
 }
+
+#[test]
+fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
+    use super::publication::ProductNames;
+
+    let mut manifest = contract::Manifest::default();
+    let unnamed = ProductNames::for_build(&manifest, false).unwrap();
+    assert_eq!(
+        (unnamed.product.as_str(), unnamed.module.as_str()),
+        ("Hello", "ExactHello")
+    );
+
+    manifest.name = "Plant Life".into();
+    let app = ProductNames::for_build(&manifest, false).unwrap();
+    assert_eq!(
+        (app.product.as_str(), app.module.as_str()),
+        ("Plant Life", "Plant_Life")
+    );
+    assert_eq!(app.bundle_dir(), "Plant Life.app");
+    assert_eq!(app.display_name, None);
+
+    let shared = ProductNames::for_build(&manifest, true).unwrap();
+    assert_eq!(
+        (shared.product.as_str(), shared.module.as_str()),
+        ("Hello", "ExactHello")
+    );
+    assert_eq!(shared.display_name, None);
+
+    manifest.name = "24x7: App".into();
+    let sanitized = ProductNames::for_build(&manifest, false).unwrap();
+    assert_eq!(
+        (sanitized.product.as_str(), sanitized.module.as_str()),
+        ("24x7 App", "_4x7_App")
+    );
+    assert_eq!(sanitized.display_name.as_deref(), Some("24x7: App"));
+
+    manifest.json["short_name"] = "24x7".into();
+    let short = ProductNames::for_build(&manifest, false).unwrap();
+    assert_eq!(short.display_name.as_deref(), Some("24x7"));
+
+    // XML-illegal short_name fails before bundle creation (P13).
+    let mut bad_manifest = contract::Manifest::default();
+    bad_manifest.name = "Notes".into();
+    bad_manifest.json["short_name"] = "N\u{0001}otes".into();
+    let bad_dir = tempfile::tempdir().unwrap();
+    let bad_out = bad_dir.path().join("never-created");
+    let failure = ProductNames::prepare(&bad_out, &bad_manifest, false)
+        .err()
+        .expect("illegal XML scalar in short_name must fail");
+    assert_eq!(failure.class(), exact_diag::Class::Finding);
+    let err = failure.to_string();
+    assert!(err.contains("short_name") && err.contains("U+0001"));
+    let argv: Vec<String> = [
+        "exact-apple-tool",
+        "build",
+        "simulator",
+        "core",
+        "--app",
+        "/tmp/Notes/app.contract",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let outcome = failure.outcome_of(argv.clone());
+    assert_eq!(outcome.findings.len(), 1);
+    assert_eq!(outcome.findings[0].id, crate::failure::CHECK_FAILED.name);
+    assert_eq!(
+        outcome.findings[0].fixes[0].action,
+        exact_diag::Action::Command { argv }
+    );
+    assert!(
+        !bad_out.exists(),
+        "must not create output directory on refusal"
+    );
+
+    // Resident plist options keep prebuilt Hello/ExactHello defaults for any app name.
+    let mut notes = contract::Manifest::default();
+    notes.name = "Notes".into();
+    let resident_opts = super::publication::plist_options(
+        "org.exact.notes",
+        &notes.name,
+        false,
+        false,
+        false,
+        Vec::new(),
+        &notes,
+    );
+    let resident_xml = exact_apple_stamp::plist::render_info_plist(&resident_opts);
+    assert!(resident_xml.contains("<key>CFBundleExecutable</key><string>Hello</string>"));
+    assert!(resident_xml.contains("<key>CFBundleName</key><string>Notes</string>"));
+    assert!(resident_xml
+        .contains("<key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string>"));
+
+    // Shared hosts include dev-device (Own::DynamicCore) and ModuleHost.
+    let dev_device = super::core_product::Selected::of(&super::BuildAction::LinkOwn(
+        super::core_product::Own::DynamicCore,
+    ));
+    assert!(dev_device.is_shared_host());
+    let module_host =
+        super::core_product::Selected::of(&super::BuildAction::ModuleHost(Path::new("/tmp/host")));
+    assert!(module_host.is_shared_host());
+    let core_app = super::core_product::Selected::of(&super::BuildAction::LinkOwn(
+        super::core_product::Own::Core,
+    ));
+    assert!(!core_app.is_shared_host());
+
+    // Dotted product names append `.dSYM` rather than replacing the suffix after `.`.
+    assert_eq!(
+        super::dsym_path(Path::new("/out/App 2.0.app/App 2.0")),
+        Path::new("/out/App 2.0.app/App 2.0.dSYM")
+    );
+
+    // Local provider module collisions resolve once into ProductNames and flow to Info.plist.
+    let mut local_manifest = contract::Manifest::default();
+    local_manifest.name = "LocalFoo".into();
+    local_manifest.json["short_name"] = "Foo Short".into();
+    let resolved = ProductNames::for_build(&local_manifest, false)
+        .unwrap()
+        .with_resolved_module(|m| matches!(m, "LocalFoo" | "LocalFooApp"));
+    assert_eq!(resolved.module, "LocalFooAppApp");
+    let mut local_opts = super::publication::plist_options(
+        "org.exact.localfoo",
+        &resolved.product,
+        false,
+        false,
+        false,
+        Vec::new(),
+        &local_manifest,
+    );
+    resolved.apply(&mut local_opts);
+    let local_xml = exact_apple_stamp::plist::render_info_plist(&local_opts);
+    assert!(local_xml.contains("<key>CFBundleDisplayName</key><string>Foo Short</string>"));
+    assert!(local_xml.contains(
+        "<key>UISceneDelegateClassName</key><string>LocalFooAppApp.SceneDelegate</string>"
+    ));
+}
+
+#[test]
+fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
+    use crate::selection::SymbolIndex;
+
+    // App named SceneSliderDemo or EchoEchoSceneSlider with only AppDelegate must not trigger SceneSlider audit.
+    let clean_nm = "\
+0000000000000060 T _$s15SceneSliderDemo11AppDelegateCACycfC
+0000000000000120 D _$s15SceneSliderDemo11AppDelegateCN
+0000000000000120 D _$s04EchoA11SceneSlider11AppDelegateCN
+00000000000001f0 s __DATA__TtC15SceneSliderDemo11AppDelegate
+0000000000000258 S _$s15SceneSliderDemoMXM
+0000000000000060 T _$s11ImageLoader11AppDelegateCN
+0000000000000060 T _$s12revisionWork11AppDelegateCN
+";
+    let clean = SymbolIndex::parse(clean_nm).unwrap();
+    assert!(!clean.has_root("SceneSlider"));
+    assert!(!clean.has_root("ImageLoader"));
+    assert!(!clean.has_root("revisionWork"));
+    assert!(clean.has_root("AppDelegate"));
+    assert!(crate::selection::image_roots(clean_nm).unwrap().is_empty());
+
+    let zero_mod =
+        SymbolIndex::parse("0000000000000120 D _$s04EchoA11SceneSlider11AppDelegateCN\n").unwrap();
+    assert!(!zero_mod.has_root("SceneSlider"));
+    assert!(zero_mod.has_root("AppDelegate"));
+
+    // Swift acronym word rules keep uppercase+lowercase together (`URLDemo` + `Motion` -> `B` = `Motion`,
+    // `URLDemo` + `own` -> `B` = `own`), plus `AA` same-as-module nominal and member declarations.
+    let acronym_motion =
+        SymbolIndex::parse("0000000000000120 D _$s13URLDemoMotion0B4PoseVN\n").unwrap();
+    assert!(acronym_motion.has_root("MotionPose"));
+    assert!(!acronym_motion.has_root("DemoPose"));
+    let acronym_own =
+        SymbolIndex::parse("00000000000001f0 D _$s11URLDemo_own13SceneDelegateC0B3URLSSSgvpWvd\n")
+            .unwrap();
+    assert!(acronym_own.has_root("ownURL"));
+    assert!(!acronym_own.has_root("DemoURL"));
+    let aa_decl = SymbolIndex::parse("0000000000000120 D _$s10MotionPoseAAVN\n").unwrap();
+    assert!(aa_decl.has_root("MotionPose"));
+
+    // Exact module-name members use `AA` after the nominal context (`ownURL.SceneDelegate.ownURL`,
+    // `revisionWork.SessionView.revisionWork`) while type metadata does not.
+    let own_url_meta =
+        SymbolIndex::parse("0000000000000120 D _$s6ownURL13SceneDelegateCN\n").unwrap();
+    assert!(!own_url_meta.has_root("ownURL"));
+    let own_url_field =
+        SymbolIndex::parse("00000000000001f0 D _$s6ownURL13SceneDelegateCAASSSgvpWvd\n").unwrap();
+    assert!(own_url_field.has_root("ownURL"));
+    let rev_work_meta =
+        SymbolIndex::parse("0000000000000120 D _$s12revisionWork11SessionViewCN\n").unwrap();
+    assert!(!rev_work_meta.has_root("revisionWork"));
+    let rev_work_field = SymbolIndex::parse(
+        "00000000000001f0 D _$s12revisionWork11SessionViewCAASDySSSays6UInt32VGGvpWvd\n",
+    )
+    .unwrap();
+    assert!(rev_work_field.has_root("revisionWork"));
+
+    // Conformance descriptors, protocol witness tables, function signatures, and argument labels
+    // where `AA` qualifies the module or sits under `LabelList` must not emit the module/label as a root.
+    let witness_own_url =
+        SymbolIndex::parse("0000000000000120 D _$s6ownURL13SceneTextAreaCAA0D9InputViewAAWP\n")
+            .unwrap();
+    assert!(!witness_own_url.has_root("ownURL"));
+    assert!(witness_own_url.has_root("SceneTextArea"));
+    assert!(witness_own_url.has_root("TextInputView"));
+
+    let conformance_slider =
+        SymbolIndex::parse("0000000000000120 D _$s11SceneSlider0A8TextAreaCAA0C9InputViewAAMc\n")
+            .unwrap();
+    assert!(!conformance_slider.has_root("SceneSlider"));
+    assert!(conformance_slider.has_root("SceneTextArea"));
+    assert!(conformance_slider.has_root("TextInputView"));
+
+    let fn_sig_own_url = SymbolIndex::parse(
+        "0000000000000120 T _$s6ownURL13shareCommandsyAA17AppleShareDecoderVAA11SessionViewCF\n",
+    )
+    .unwrap();
+    assert!(!fn_sig_own_url.has_root("ownURL"));
+    assert!(fn_sig_own_url.has_root("shareCommands"));
+    assert!(fn_sig_own_url.has_root("AppleShareDecoder"));
+    assert!(fn_sig_own_url.has_root("SessionView"));
+
+    let label_list =
+        SymbolIndex::parse("0000000000000120 T _$s5Notes7perform6ownURLySS_tF\n").unwrap();
+    assert!(label_list.has_root("perform"));
+    assert!(label_list.has_root("String"));
+    assert!(!label_list.has_root("ownURL"));
+
+    // Live SceneSlider inside module SceneSliderDemo uses Swift word substitution (`0aB0`),
+    // MotionPose inside Motion uses trailing literal (`0A4Pose`), revisionWork inside Work
+    // uses subsequent member substitution (`08revisionA0`), and ownURL inside ownURLDemo
+    // uses trailing literal (`0A3URL`).
+    let seeded_nm = "\
+0000000000000120 D _$s15SceneSliderDemo0aB0CN
+0000000000000120 D _$s6Motion0A4PoseVN
+0000000000000120 D _$s4Work11SessionViewC08revisionA033_0123456789ABCDEF0123456789ABCDEFLLSDySSSiGvpfi
+0000000000000120 D _$s10ownURLDemo13SceneDelegateC0A3URLSSSgvpWvd
+0000000000000120 D _$s5Notes11ImageLoaderCN
+0000000000000120 T _exact_host_create
+                 U _OBJC_CLASS_$_UIRefreshControl
+";
+    let seeded = SymbolIndex::parse(seeded_nm).unwrap();
+    assert!(seeded.has_root("SceneSlider"));
+    assert!(seeded.has_root("MotionPose"));
+    assert!(seeded.has_root("revisionWork"));
+    assert!(seeded.has_root("ownURL"));
+    assert!(seeded.has_root("ImageLoader"));
+    assert!(seeded.has_c_symbol("exact_host_create"));
+    assert!(seeded.has_root("UIRefreshControl"));
+    assert_eq!(
+        crate::selection::image_roots(seeded_nm).unwrap(),
+        ["ImageLoader"]
+    );
+
+    // Suffixed image constructor C entry points match while non-underscore lookalikes and
+    // Swift modules containing the constructor text do not.
+    assert_eq!(
+        crate::selection::image_roots("T _exact_images_clock_shown_create_styled_inputs\n")
+            .unwrap(),
+        vec!["exact_images_clock_shown_create"]
+    );
+    assert_eq!(
+        crate::selection::image_roots("T _exact_images_clock_shown_create_guarded_dialogs\n")
+            .unwrap(),
+        vec!["exact_images_clock_shown_create"]
+    );
+    assert!(crate::selection::image_roots(
+        "T _exact_images_clock_shown_createExtra\n0000000000000060 T _$s31exact_images_clock_shown_create11AppDelegateCN\n"
+    )
+    .unwrap()
+    .is_empty());
+
+    // Release marker audit accepts a module named ownURLDemo and rejects a live ownURL member.
+    let release_own_url_demo =
+        SymbolIndex::parse("0000000000000060 T _$s10ownURLDemo13SceneDelegateCN\n").unwrap();
+    let release_expect = || super::publication::MarkerExpectations {
+        flavor: "release",
+        platform: "device",
+        development: false,
+        reference: false,
+        resident: false,
+        launch_marks: false,
+        notes_checks: false,
+        observed: false,
+        own_observed: false,
+        admits_canvas: false,
+        sites_symbol: "exact_session_development_sites",
+    };
+    super::publication::verify_executable_markers(
+        &release_own_url_demo,
+        b"10ownURLDemo13SceneDelegateCN",
+        release_expect(),
+    )
+    .unwrap();
+    super::publication::verify_executable_markers(&witness_own_url, b"", release_expect()).unwrap();
+    super::publication::verify_executable_markers(&fn_sig_own_url, b"", release_expect()).unwrap();
+    let leaked_own_url =
+        SymbolIndex::parse("00000000000001f0 D _$s10ownURLDemo13SceneDelegateC0A3URLSSSgvpWvd\n")
+            .unwrap();
+    assert!(
+        super::publication::verify_executable_markers(&leaked_own_url, b"", release_expect())
+            .unwrap_err()
+            .to_string()
+            .contains("ownURL")
+    );
+    assert!(
+        super::publication::verify_executable_markers(&own_url_field, b"", release_expect())
+            .unwrap_err()
+            .to_string()
+            .contains("ownURL")
+    );
+
+    // Demangler failures surface as typed envelopes (never panicking or returning an empty index).
+    let mut missing = std::process::Command::new("/bin/sh");
+    missing.args([
+        "-c",
+        "echo 'xcrun: error: unable to find utility swift-demangle' >&2; exit 72",
+    ]);
+    let missing_err = crate::selection::symbols::run_demangler(
+        &mut missing,
+        &["_$s6ownURL13SceneDelegateCN".into()],
+    )
+    .unwrap_err();
+    assert_eq!(missing_err.class(), exact_diag::Class::Environment);
+    let env = exact_op::Envelope::new(
+        Some("build"),
+        missing_err.outcome_of(vec!["exact-apple-tool".into()]),
+        exact_op::Receipt {
+            tool: "exact-apple-tool".into(),
+            version: "0".into(),
+            argv: Vec::new(),
+            input: serde_json::Value::Null,
+            elapsed_ms: 0,
+        },
+        false,
+    );
+    assert_eq!(env.exit_code, 3);
+    assert_eq!(env.findings[0].id, crate::failure::ENVIRONMENT.name);
+    assert!(env.findings[0].message.contains("unable to find utility"));
+
+    // A tool that closes stdin early and exits 0 must still fail rather than silently truncating.
+    let mut early_close = std::process::Command::new("/bin/sh");
+    early_close.args(["-c", "exec 0<&-; exit 0"]);
+    let big_batch: Vec<String> = (0..8000)
+        .map(|i| format!("_$s6ownURL13SceneDelegateC{i:06}CN"))
+        .collect();
+    let pipe_err = crate::selection::symbols::run_demangler(&mut early_close, &big_batch)
+        .expect_err("early stdin close must fail instead of returning a partial index");
+    assert!(pipe_err.to_string().contains("closed stdin"));
+}

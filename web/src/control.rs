@@ -3,6 +3,7 @@
 pub(crate) mod admission;
 #[path = "control/facts.rs"]
 mod facts;
+pub(crate) use facts::unconditional;
 #[path = "control/gesture-values.rs"]
 pub(crate) mod gesture_values;
 #[path = "control/needs.rs"]

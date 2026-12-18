@@ -30,6 +30,7 @@ private final class AsciiGlyphTable {
 }
 
 final class TextMeasurementResources {
+  var breaks: CFStringTokenizer?
   private struct Style: Hashable {
     let font: MeasurementFont, height: CGFloat?, alignment: UInt32, mode: NSLineBreakMode
     let spacing: Float, direction: UInt32, useBounds: Bool, hyphenate: Bool
@@ -123,7 +124,7 @@ final class TextMeasurementResources {
     let paragraph = paragraphText(content, p.whitespace)
     let prewrap = p.whitespace == SceneKernelWhiteSpace.prewrap.rawValue
     let final = prewrap ? prewrappedLayout(paragraph) : paragraph
-    let width = fittingWidth(width, final, p.wrap)
+    let width = fittingWidth(width, final, p.wrap, self)
     if useBounds {
       let box = CGSize(
         width: width.isFinite ? CGFloat(width) : .greatestFiniteMagnitude,

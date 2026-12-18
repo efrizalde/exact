@@ -92,6 +92,7 @@ extension SessionView {
     #elseif STATUS_ANNOUNCEMENTS
       let inertRoots: [UInt32]? = nil
     #endif
+    let shapeFlags = viewShapeFlags() | SceneFlag.stickyTopHeader
     for n in revision.nodes {
       let (old, children) = (
         snapshot.node(n.node),
@@ -103,15 +104,9 @@ extension SessionView {
           inertRoots?.append(n.node)
         }
       #endif
-      #if HOVER
-        let shapeFlags =
-          SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline
-      #else
-        let shapeFlags = SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline
-      #endif
       let shape =
         old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation
-        || ((old!.flags ^ n.flags) & (shapeFlags | SceneFlag.stickyTopHeader)) != 0
+        || ((old!.flags ^ n.flags) & shapeFlags) != 0
       if shape || old!.frame != n.frame { geometry.append(n.node) }
       if old == nil || old!.flags != n.flags || old!.kind != n.kind
         || old!.generation != n.generation
@@ -469,6 +464,7 @@ extension SessionView {
     #if SCROLL || NOTES
       #if VIEWPORT && SCROLL
         var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+        var shortened: [UIScrollView] = []
       #endif
       func resizeScroll(_ scroll: UIScrollView, _ id: UInt32, _ size: CGSize) {
         if scroll.contentSize != size {
@@ -499,10 +495,15 @@ extension SessionView {
     var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
     for id in mountOrder(ordered + tailOrdered + frames)
     where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {
+      let framing = frameSet.contains(id)
       #if SCROLL || NOTES
         let mounting = views[id]
         let previousParent = mounting?.superview
-        if mounting is UIScrollView && !(mounting is UITextView) { scrolls.insert(id) }
+        let port = mounting as? UIScrollView
+        #if VIEWPORT && SCROLL
+          let oldHeight = framing ? port?.bounds.height : nil
+        #endif
+        if let port, !(port is UITextView) { scrolls.insert(id) }
         if let scroll = previousParent as? UIScrollView, !(scroll is UITextView) {
           scrolls.insert(UInt32(scroll.tag))
         }
@@ -518,8 +519,13 @@ extension SessionView {
       #endif
       let mountedTarget = mount(
         id, ordering: orderSet.contains(id), tail: tailSet.contains(id),
-        framing: frameSet.contains(id), skipOrder: skipOrder, lastView: &lastView,
+        framing: framing, skipOrder: skipOrder, lastView: &lastView,
         lastLayer: &lastLayer)
+      #if SCROLL && VIEWPORT
+        if let oldHeight, let port, !(port is UITextView), port.bounds.height < oldHeight {
+          shortened.append(port)
+        }
+      #endif
       #if SCROLL && VIEWPORT && NAV_CHROME
         // A reparented group carries its lists without remounting them.
         if !checkScrollRoutes, previousParent !== mountedTarget, let mounting,
@@ -660,6 +666,9 @@ extension SessionView {
       #elseif SCROLL
         applyScrollInsets(cover: cover, barChanges: [], positions: positions)
       #endif
+      #if SCROLL
+        for scroll in shortened { revealResizedEditor(scroll, in: self) }
+      #endif
     #endif
     #if NAV_CHROME
       let coverage =
@@ -706,7 +715,7 @@ extension SessionView {
       let titleCoverageChanged = false
     #endif
     #if VIEWPORT
-      fitViewport(cover: cover)
+      applyViewportFit(cover: cover, revision: revision)
     #endif
     refreshFitDetents(self, geometry)
     applyNativeAppearances(touched, gates)
@@ -891,6 +900,8 @@ extension SessionView {
     if hasLabel || !paragraphOwner(self, id) || role == .none {
       view.accessibilityLabel =
         (role == .none || role == .list || role == .listitem) && !hasLabel ? "" : s.name(id)
+    } else if view is UIControl {
+      nameInlineControl(self, id)
     }
     setSceneTraits(self, view, role.traits(for: n.kind).union(disabled ? .notEnabled : []))
     if !(view is UIImageView) && !isVideoViewHook(self, view) && !isNativeViewHook(self, view) {
@@ -1002,6 +1013,7 @@ extension SessionView {
         {
           type = PlainTypographyLabel.self
         }
+        type = inlineTextType(self, n, type)
         type = textBoxType(self, id, type)
       #endif
       if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
@@ -1370,6 +1382,12 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
   _: T, _: UInt32, _: UIView, _: CGRect, _: Bool
 ) -> Bool { false }
 @inline(__always) private func retireTabBarAccessoryHook<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func nameInlineControl<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func inlineTextType<T: UIView>(
+  _: T, _: ExactSceneNode, _ type: UIView.Type
+)
+  -> UIView.Type
+{ type }
 @inline(__always) private func textBoxType<T: UIView>(_: T, _: UInt32, _ type: UIView.Type)
   -> UIView.Type
 { type }
@@ -1470,3 +1488,4 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
 
 @inline(__always) private func syncControllerMargins<T: UIView>(_: T, _: Revision, _: Bool) {}
 @inline(__always) private func applyViewMargins<T: UIView>(_: T, _: UIView, _: UInt32) {}
+@inline(__always) private func revealResizedEditor<T: UIView>(_: UIScrollView, in _: T) {}

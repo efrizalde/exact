@@ -419,3 +419,46 @@ fn seeded_sparse_fills_follow_their_nodes_across_a_rank_change() {
         );
     }
 }
+
+#[test]
+fn seeded_pixel_snap_preserves_half_steps_and_saturates() {
+    use exact_linux::Rect;
+
+    let below = f32::from_bits(0.5_f32.to_bits() - 1);
+    // Adding half a pixel in single precision puts this value on the wrong side.
+    assert_eq!((below + 0.5) as i32, 1);
+    let check = |x: f32, y: f32, w: f32, h: f32| {
+        let (left, top) = (x.round() as i32, y.round() as i32);
+        let (right, bottom) = ((x + w).round() as i32, (y + h).round() as i32);
+        assert_eq!(
+            Rect::snap(x, y, w, h),
+            Rect {
+                x: left,
+                y: top,
+                w: right.saturating_sub(left).max(0),
+                h: bottom.saturating_sub(top).max(0),
+            },
+            "{x:?} {y:?} {w:?} {h:?}"
+        );
+    };
+    for value in [
+        below,
+        0.0,
+        f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        0.5,
+        f32::from_bits(0.5_f32.to_bits() + 1),
+        1.5,
+        2.5,
+        8_388_607.5,
+        16_777_216.0,
+        i32::MAX as f32,
+        f32::MAX,
+        f32::INFINITY,
+        f32::NAN,
+    ] {
+        check(value, -value, 0.5, 1.0);
+        check(-value, value, value + value, -value);
+        check(0.0, 0.0, value, -value);
+    }
+}

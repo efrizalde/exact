@@ -609,8 +609,8 @@
         "skips-descendants"
       ],
       "infrastructure": false,
-      "find": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n      #if SCROLL || NOTES\n",
-      "replace": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n      if seeded(\"skips-descendants\") && !touched.contains(id) { continue }\n      #if SCROLL || NOTES\n"
+      "find": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n",
+      "replace": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n      if seeded(\"skips-descendants\") && !touched.contains(id) { continue }\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -1519,8 +1519,8 @@
         "field-accessory-without-submit"
       ],
       "infrastructure": false,
-      "find": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      pad, submits\n    else {\n",
-      "replace": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      pad || seeded(\"field-accessory-on-text\"), submits || seeded(\"field-accessory-without-submit\")\n    else {\n"
+      "find": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      field.textContentType != .oneTimeCode, pad, submits\n    else {\n",
+      "replace": "    guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,\n      field.textContentType != .oneTimeCode, pad || seeded(\"field-accessory-on-text\"), submits || seeded(\"field-accessory-without-submit\")\n    else {\n"
     },
     {
       "file": "FieldSubmit.swift",

@@ -852,11 +852,14 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
 
     fs::write(&field_path, &field_src).unwrap();
     fs::write(&area_path, &area_src).unwrap();
-    let commands = include_str!("../../swift/FieldCommands.swift");
-    let focus = include_str!("../../swift/FieldFocus.swift");
-    let selection = include_str!("../../swift/SelectEditorText.swift");
-    let range = include_str!("../../selection/TextReplacement.swift");
-    let replace = include_str!("../../swift/ReplaceText.swift");
+    let commands = [
+        include_str!("../../selection/TextReplacement.swift"),
+        include_str!("../../swift/FieldCommands.swift"),
+        include_str!("../../swift/FieldFocus.swift"),
+        include_str!("../../swift/ReplaceText.swift"),
+        include_str!("../../swift/SelectEditorText.swift"),
+    ]
+    .join("\n");
     let glass = include_str!("../../glass/GlassHost.swift");
     let effect = &glass[glass.find("private final class GlassEffectView").unwrap()
         ..glass.find("/// Opt-in UIKit").unwrap()];
@@ -865,10 +868,6 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let harness = format!(
         r#"{TEXTAREA_HARNESS_SWIFT}
 {commands}
-{focus}
-{selection}
-{range}
-{replace}
 {effect}
 @MainActor private func installMaterial(_ hostView: UIView) -> UIVisualEffectView {{
     let isGroup = false

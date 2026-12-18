@@ -155,3 +155,31 @@ view.syncDatePicker(7)
 precondition(picker.datePickerMode == .date && picker.accessibilityValue == scene.day)
 precondition(picker.actions.count == 1 && view.events.count == 2)
 checkLocalCalendar()
+
+// Epoch days use the Gregorian leap rule even before Apple's calendar cutover.
+let historical = ExactSceneFormControl(flags: 24, min: -171664, max: -171664)
+let clamped = PickerValue(isTime: false, text: "1499-12-31", bounds: historical)
+precondition(PickerValue.display(clamped.chosen, isTime: false) == "1500-01-01")
+precondition(!PickerValue(isTime: false, text: "1500-02-29", bounds: nil).valid)
+precondition(PickerValue(isTime: false, text: "1200-02-29", bounds: nil).valid)
+
+let first = PickerValue(isTime: false, text: "0001-01-01", bounds: nil)
+precondition(first.valid && first.chosen == first.calendar.startOfDay(for: first.chosen))
+if TimeZone.current.identifier == "Pacific/Apia" {
+  let gap = ExactSceneFormControl(flags: 24, min: 15338, max: 15338)
+  precondition(PickerValue(isTime: false, text: "2011-12-30", bounds: gap).emptyRange)
+}
+
+// A range containing only skipped days cannot send an edit, even on a stray action.
+scene.limits = ExactSceneFormControl(flags: 24, min: -141437, max: -141428)
+scene.day = "1582-10-10"
+view.events.removeAll()
+view.syncDatePicker(7)
+precondition(picker.minimumDate == picker.date && picker.maximumDate == picker.date)
+picker.setDate(picker.date, animated: false)
+precondition(view.events.isEmpty)
+scene.limits = nil
+view.syncDatePicker(7)
+precondition(PickerValue.display(picker.date, isTime: false) == "1582-10-15")
+picker.setDate(picker.date, animated: false)
+precondition(view.events == ["controlinput 1582-10-15", "controlchange 1582-10-15"])

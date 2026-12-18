@@ -377,10 +377,7 @@ where
         let live = self.timing.clock.is_some();
         #[cfg(not(exact_core_no_std))]
         let live_start = if live {
-            match pre_sampled_live {
-                Some(sample) => Some(sample),
-                None => self.read_live_now(),
-            }
+            pre_sampled_live.or_else(|| self.read_live_now())
         } else {
             None
         };
@@ -390,9 +387,9 @@ where
             None
         };
         let cutoff = live_start.map_or(end, |sample| end.min(sample));
-        // Every firing in this batch observes the same last published layout.
+        // Only a nonempty batch reads frames. Each firing sees the same publication.
         #[cfg(not(exact_core_no_std))]
-        self.sync_geometry_frames();
+        let mut first = true;
         let mut any_routed = false;
         let mut any_reset = false;
         let mut due_opened = Vec::new();
@@ -409,7 +406,6 @@ where
             Vec<(String, String)>,
             Vec<Option<u64>>,
         )> = Vec::new();
-        let webpage_origin = self.window.webpage_origin.clone();
         // Bound total commits across timestamps on `Event::Clock` seeks as well as live advances,
         // while keeping armed `post_deadline` seeks resumable up to their existing per-timestamp cap.
         let limit_total = live || armed.is_none();
@@ -418,6 +414,11 @@ where
             limit_total,
             live,
             |session, at, due| {
+                #[cfg(not(exact_core_no_std))]
+                if first {
+                    first = false;
+                    Self::refresh_frames(session, &mut self.view, &self.inspect, &self.admitted);
+                }
                 let index = self.log.forgotten + self.log.turns.len() as u64;
                 #[cfg(all(
                     feature = "development",
@@ -481,7 +482,7 @@ where
                             );
                         }
                         let (did_reset, opened) =
-                            Self::collect_window_commit(session, webpage_origin.as_deref());
+                            Self::collect_window_commit(session, &mut self.view, &self.window);
                         any_reset |= did_reset;
                         due_opened.extend(opened);
                         self.view.status.changed(routed);
@@ -569,10 +570,7 @@ where
         );
         #[cfg(not(exact_core_no_std))]
         if live && !live_fired.is_empty() {
-            let done = match pre_sampled_live {
-                Some(sample) => Some(sample),
-                None => self.read_live_now(),
-            };
+            let done = pre_sampled_live.or_else(|| self.read_live_now());
             if let Some(done) = done {
                 if let Some(session) = self.session.as_mut() {
                     let rem = (done - session.now()).max(0.);
@@ -646,7 +644,6 @@ where
             let _ = session.advance(advance_by);
         }
         let index = self.log.forgotten + self.log.turns.len() as u64;
-        let webpage_origin = self.window.webpage_origin.clone();
         let mut any_routed = false;
         let mut any_reset = false;
         let mut due_opened = Vec::new();
@@ -673,7 +670,7 @@ where
                         );
                     }
                     let (did_reset, opened) =
-                        Self::collect_window_commit(session, webpage_origin.as_deref());
+                        Self::collect_window_commit(session, &mut self.view, &self.window);
                     any_reset |= did_reset;
                     due_opened.extend(opened);
                     self.view.status.changed(routed);
@@ -1308,7 +1305,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             );
         }
         let (did_reset, opened) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
+            Self::collect_window_commit(session, &mut self.view, &self.window);
         #[cfg(all(feature = "development", not(exact_core_product)))]
         if !pcs.is_empty() {
             self.attach_write_sources(&mut writes, &pcs);

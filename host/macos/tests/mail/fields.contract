@@ -95,7 +95,7 @@ component App:
           text "Select"
         text(`Step ${step}`, testId="current")
       input(
-        id="subject", text-align=(preview == "" ? "right" : "center"), caret-color="#ed1818", outline="none", appearance="none", font-size=13, font-family="ui-serif", font-style="italic", placeholder="Subject",
+        id="subject", backgroundMaterial=(step < 2 ? "chrome" : "none"), border-radius=12, text-align=(preview == "" ? "right" : "center"), caret-color="#ed1818", outline="none", appearance="none", font-size=13, font-family="ui-serif", font-style="italic", placeholder="Subject",
         box-sizing="border-box", background-color="transparent", border-width=0,
         padding-left=(step == 1 ? 19 : 0), padding-right=(step == 1 ? 7 : 0),
         padding-top=(step == 1 ? 6 : 0), padding-bottom=(step == 1 ? 2 : 0),
@@ -104,7 +104,7 @@ component App:
         ::placeholder:
           color="light-dark(#cc222299, #33df76bf)"
       textarea(
-        id="note", value=note, text-align=(note == "" ? "center" : "right"), tabindex=(step == 6 ? -1 : 0), caret-color="light-dark(#187c35, #bbffaa)", outline="none", appearance="none", placeholder="Write a message",
+        id="note", backgroundMaterial=(step < 2 ? "chrome" : "none"), border-radius=(step == 1 ? 12 : 0), value=note, text-align=(note == "" ? "center" : "right"), tabindex=(step == 6 ? -1 : 0), caret-color="light-dark(#187c35, #bbffaa)", outline="none", appearance="none", placeholder="Write a message",
         font-variant-numeric="tabular-nums", font-size=14,
         box-sizing="border-box", background-color="transparent", border-width=0,
         border-bottom-width=(step == 7 ? 0 : 1), border-bottom-style="solid", border-bottom-color="#ff0000",
@@ -123,7 +123,8 @@ component App:
         text "Filter"
       if showFilter:
         input(
-          id="filter", bind=filterText,
+          id="filter", bind=filterText, backgroundMaterial="chrome", border-radius=12,
+          color-scheme=(filterText == "inx" ? "dark" : "light"),
           padding-left=(filterText == "inx" ? 16 : 10), padding-right=(filterText == "inx" ? 16 : 10),
           box-sizing="border-box", border-width=1, border-style="solid", border-color="#555555",
           aria-label="Filter", testId="filter", width=320, height=30, flex="none"

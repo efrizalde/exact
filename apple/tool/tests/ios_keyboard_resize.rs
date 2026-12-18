@@ -997,6 +997,20 @@ struct KeyboardResizeMain {
       postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
       KeyboardHost.revealCaret(in: list, owner: body, previous: 662, clearance: 662)
       check(list.contentOffset == .zero, "unchanged keyboard reclaimed a manual scroll")
+      // A content resize spends the keyboard clearance in the frame.
+      body.scrollInsets.applied.removeAll()
+      list.contentInset = .zero
+      list.frame = CGRect(x: 0, y: 404, width: 390, height: 100)
+      list.contentOffset = .zero
+      revealEditedCaret(note, in: body)
+      check(list.contentOffset == .zero, "an unrelated port followed the keyboard")
+      list.frame.size.height = 104
+      revealEditedCaret(note, in: body)
+      check(caretVisible(), "an edit stayed below the resized viewport")
+      list.contentOffset = .zero
+      revealResizedEditor(list, in: body)
+      check(caretVisible() && list.contentInset == .zero,
+        "a shorter port must reveal the caret without a second inset")
       phone.isHidden = true
       phone.rootViewController = nil
     #endif
@@ -1174,6 +1188,9 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let idle = kb_src.replace("KeyboardHost.reveal(area, in: scroll)", "return");
     assert_ne!(idle, kb_src);
     let idle_bin = compile_full(tmp.path(), &idle, "keyboard_idle_edit");
+    let resized = kb_src.replace("guard endsAtKeyboard(scroll),", "guard false,");
+    assert_ne!(resized, kb_src);
+    let resized_bin = compile_full(tmp.path(), &resized, "keyboard_resized_port");
     let duplicate_layout = kb_src.replace("previous != clearance", "true");
     assert_ne!(duplicate_layout, kb_src);
     let duplicate_layout_bin =
@@ -1314,6 +1331,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (
+            &resized_bin,
+            "a shorter port must reveal the caret without a second inset",
+        ),
         (
             &idle_bin,
             "typing below the keyboard left the last line covered",

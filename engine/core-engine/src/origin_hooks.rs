@@ -100,21 +100,32 @@ where
 
     /// Only actions that read geometry need the current root-relative frames.
     pub(super) fn sync_geometry_frames(&mut self) {
-        let Some(session) = &self.session else {
-            return;
-        };
-        if !session.needs_geometry(self.admitted.used()) {
+        if let Some(session) = &mut self.session {
+            Self::refresh_frames(session, &mut self.view, &self.inspect, &self.admitted);
+        }
+    }
+
+    pub(super) fn refresh_frames(
+        session: &mut Session<DATA, SELECT>,
+        view: &mut PublicationState<SELECT>,
+        _inspect: &InspectionState,
+        admitted: &Admitted<DATA, SELECT>,
+    ) {
+        use exact_core::scene_delta::StringProperty;
+        use std::collections::BTreeMap;
+        let epoch = session.core().scene_base().head;
+        if !session.needs_geometry(admitted.used()) {
             return;
         }
         // A hostless session can run actions without ever taking a revision.
-        // Read the same settled boxes as a layout assertion in that case.
         #[cfg(all(feature = "development", not(exact_core_product)))]
         let walked;
-        let tables = match &self.view.last {
-            Some(view) => &view.tables,
+        let tables = match &view.last {
+            Some(_) if view.frame_epoch == Some(epoch) => return,
+            Some(last) => &last.tables,
             #[cfg(all(feature = "development", not(exact_core_product)))]
-            None if self.inspect.dev.is_some() => {
-                let Ok(Some(current)) = self.walk() else {
+            None if _inspect.dev.is_some() => {
+                let Ok(current) = Self::walked(session, view, _inspect.dev.as_deref()) else {
                     return;
                 };
                 walked = current;
@@ -122,17 +133,6 @@ where
             }
             None => return,
         };
-        let session = self.session.as_mut().expect("open session");
-        Self::read_action_frames(session, &self.view.numbers, tables);
-    }
-
-    pub(crate) fn read_action_frames(
-        session: &mut Session<DATA, SELECT>,
-        numbers: &exact_core::scene_names::NodeNumbers,
-        tables: &exact_scene::Tables,
-    ) {
-        use exact_core::scene_delta::StringProperty;
-        use std::collections::BTreeMap;
         let reader = session.reader();
         let mut origins = BTreeMap::new();
         let mut layout = BTreeMap::new();
@@ -185,7 +185,7 @@ where
             }
             // Only descendants travel with the document, in the port's own axes.
             let [across, down] = if node.flags & exact_scene::flag::SCROLLS != 0 {
-                Self::travel(session, numbers, row.id)
+                Self::travel(session, &view.numbers, row.id)
             } else {
                 [0.; 2]
             };
@@ -196,6 +196,7 @@ where
             }
         }
         session.set_action_frames(layout, transformed);
+        view.frame_epoch = view.last.as_ref().map(|_| epoch);
     }
 
     /// How far a scroller's content has travelled across and down.
@@ -260,8 +261,8 @@ where
                 &self.view.covered,
             );
         }
-        let webpage_origin = self.window.webpage_origin.clone();
-        let (did_reset, opened) = Self::collect_window_commit(session, webpage_origin.as_deref());
+        let (did_reset, opened) =
+            Self::collect_window_commit(session, &mut self.view, &self.window);
         self.view.status.changed(routed);
         self.apply_window_commit(routed, did_reset, opened);
         Ok(())
@@ -324,7 +325,6 @@ where
             return Verdict::Ended;
         };
         let index = self.log.forgotten + self.log.turns.len() as u64;
-        let webpage_origin = self.window.webpage_origin.clone();
         match session.write_slots(writes, journal_lines) {
             Ok(changed) => {
                 let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
@@ -339,7 +339,7 @@ where
                     );
                 }
                 let (did_reset, opened) =
-                    Self::collect_window_commit(session, webpage_origin.as_deref());
+                    Self::collect_window_commit(session, &mut self.view, &self.window);
                 self.view.status.changed(routed);
                 let recorded: Vec<Write> = changed
                     .into_iter()

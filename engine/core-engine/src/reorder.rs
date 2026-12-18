@@ -42,14 +42,8 @@ where
         else {
             return Verdict::Dropped;
         };
-        let session = self.session.as_mut().expect("mounted session");
-        let sample = {
-            #[cfg(not(exact_core_no_std))]
-            let cached = self.timing.arm.turn_sample;
-            #[cfg(exact_core_no_std)]
-            let cached = None;
-            cached.or_else(|| self.timing.clock.as_mut().map(|clock| clock()))
-        };
+        let sample = self.prepare_input();
+        let session = self.session.as_mut().expect("mounted target");
         let changed = match session
             .dispatch_reorder_drop(target_id, item_val, before_val, record_val, sample)
         {
@@ -87,7 +81,7 @@ where
             }
         }
         let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
+            Self::collect_window_commit(session, &mut self.view, &self.window);
         self.view.status.changed(false);
         self.apply_window_commit(did_route_change, did_reset, opened_windows);
         Verdict::Accepted

@@ -608,7 +608,9 @@ component App:
 }
 
 #[test]
-fn a_plain_back_action_releases_the_native_pop_only_while_enabled() {
+fn only_uikit_releases_an_enabled_plain_back_action_for_native_pop() {
+    use exact_core_plan::{AdmissionHost, StyleColumn};
+
     let source = r#"routes nav:
   home "/":
     detail "/detail"
@@ -632,14 +634,24 @@ component App:
               text "Edit" role="heading" aria-level=2
               button "Done" press=done testId="done"
 "#;
-    for (case, src, intercepts) in [
-        ("plain", source.to_owned(), false),
+    // Only the portable test host can select UIKit by requesting iOS metrics.
+    let host = AdmissionHost::CURRENT;
+    let ios_pop = matches!(host, AdmissionHost::Portable | AdmissionHost::UIKit);
+    for (case, src, column, intercepts) in [
+        ("plain", source.to_owned(), StyleColumn::Ios, !ios_pop),
+        (
+            "web metrics",
+            source.to_owned(),
+            StyleColumn::Web,
+            host != AdmissionHost::UIKit,
+        ),
         (
             "conditional",
             source.replace(
                 "    nav = back(nav)",
                 "    if !editing:\n      nav = back(nav)",
             ),
+            StyleColumn::Ios,
             true,
         ),
         (
@@ -648,11 +660,13 @@ component App:
                 "    nav = back(nav)",
                 "    editing = true\n    nav = back(nav)",
             ),
+            StyleColumn::Ios,
             true,
         ),
         (
             "sheet",
             source.replace("detail \"/detail\"", "detail \"/detail\" modal"),
+            StyleColumn::Ios,
             true,
         ),
     ] {
@@ -662,7 +676,7 @@ component App:
             height: 844.0,
             font: 16.0,
         });
-        inputs.column = exact_core_plan::StyleColumn::Ios;
+        inputs.column = column;
         let mut h = Host {
             engine: CoreEngine::new(&plan, 7, inputs).unwrap(),
             scene: Default::default(),

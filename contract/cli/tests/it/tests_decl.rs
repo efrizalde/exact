@@ -1156,7 +1156,7 @@ fn state_steps_compare_numeric_bounds_and_literal_membership() {
         "offset in",
         "offset in 1 + 2",
         "offset == computed",
-        "offset == [1, 2]",
+        "offset == [1, computed]",
     ] {
         assert!(
             contract::tests(&format!("test \"bad\"\n  expect state {line}\n")).is_err(),
@@ -1410,4 +1410,33 @@ fn tap_and_type_expect_refusal_parse_and_emit_json() {
             assert!(err.message.contains("expect refusal"), "{bad}: {err}");
         }
     }
+}
+
+#[test]
+fn state_literals_preserve_option_and_list_structure() {
+    let tests = contract::tests(
+        r#"test "structured":
+  expect state tags == ["blue", "red"]
+  expect state score == some(-2)
+  expect state marks in [] [some(3), none]
+"#,
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
+    let steps = &json[0]["steps"];
+    assert_eq!(steps[0]["value"], serde_json::json!(["blue", "red"]));
+    assert_eq!(steps[1]["value"], serde_json::json!({"some": -2}));
+    assert_eq!(
+        steps[2]["value"],
+        serde_json::json!([[], [{"some": 3}, null]])
+    );
+    for bad in ["some()", "some(n)", "[1 + 1]", "[some(1), n]", "[1, 2"] {
+        assert!(contract::tests(&format!("test \"bad\"\n  expect state x == {bad}\n")).is_err());
+    }
+    let nested = format!("{}0{}", "[".repeat(100), "]".repeat(100));
+    let bad = format!("test \"bad\"\n  expect state x == {nested}\n");
+    assert_eq!(
+        contract::tests(&bad).unwrap_err().id,
+        "syntax-expression-depth"
+    );
 }

@@ -100,7 +100,7 @@ extension SessionView {
     rows.reserveCapacity(revision.nodes.count)
     // Two records for one node: the snapshot refuses the revision before any view moves.
     for n in revision.nodes where rows.updateValue(n, forKey: n.node) != nil { return [] }
-    let shapeFlags = rowRecycleShapeFlags()
+    let shapeFlags = viewShapeFlags()
     func children(_ n: ExactSceneNode) -> Slice<UnsafeBufferPointer<UInt32>>? {
       let start = Int(n.children_offset)
       let end = start + Int(n.children_count)

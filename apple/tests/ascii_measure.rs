@@ -35,10 +35,18 @@ func makeTabularFont(_ size: CGFloat, weight: NSFont.Weight, italic: Bool = fals
   return NSFont(descriptor: baseDesc.addingAttributes([.featureSettings: [feature]]), size: size)!
 }
 
+func measureSlice(
+  _ table: AsciiGlyphTable, _ bytes: UnsafeBufferPointer<UInt8>, start: Int, count: Int
+) -> CGFloat? {
+  let run = (text_offset: start, text_count: count)
+  guard RUN_BOUNDS else { return nil }
+  return table.size(bytes[start..<(start + count)])?.width
+}
+
 func measureFast(_ table: AsciiGlyphTable, _ text: String) -> CGFloat? {
   let bytes = Array(text.utf8)
   return bytes.withUnsafeBufferPointer { buf in
-    table.measureWidth(buf, start: 0, count: buf.count)
+    measureSlice(table, buf, start: 0, count: buf.count)
   }
 }
 
@@ -53,12 +61,12 @@ func assertBitExact(_ label: String, _ font: NSFont, _ table: AsciiGlyphTable, _
   }
   let reference = (text as NSString).size(withAttributes: [.font: font])
   if fastWidth.bitPattern != reference.width.bitPattern
-    || table.lineHeight.bitPattern != reference.height.bitPattern
+    || table.height.bitPattern != reference.height.bitPattern
     || Float(ceil(fastWidth)).bitPattern != Float(ceil(reference.width)).bitPattern
-    || Float(ceil(table.lineHeight)).bitPattern != Float(ceil(reference.height)).bitPattern
+    || Float(ceil(table.height)).bitPattern != Float(ceil(reference.height)).bitPattern
   {
     fail(
-      "\(label): mismatch for \"\(text)\": fast=(\(fastWidth), \(table.lineHeight)) ref=(\(reference.width), \(reference.height))"
+      "\(label): mismatch for \"\(text)\": fast=(\(fastWidth), \(table.height)) ref=(\(reference.width), \(reference.height))"
     )
   }
 }
@@ -114,20 +122,20 @@ let tabFont17 = makeTabularFont(17, weight: .regular)
 let tabTable17 = AsciiGlyphTable(tabFont17)
 let arena = Array("AV $1,234.56 To".utf8)
 let sliceWidth = arena.withUnsafeBufferPointer { buf in
-  tabTable17.measureWidth(buf, start: 3, count: 9)
+  measureSlice(tabTable17, buf, start: 3, count: 9)
 }
 let expectedSlice = ("$1,234.56" as NSString).size(withAttributes: [.font: tabFont17]).width
 guard let sliceWidth, sliceWidth.bitPattern == expectedSlice.bitPattern else {
   fail("slice measurement mismatch: \(String(describing: sliceWidth)) vs \(expectedSlice)")
 }
 let kerningSlice = arena.withUnsafeBufferPointer { buf in
-  tabTable17.measureWidth(buf, start: 0, count: 2)
+  measureSlice(tabTable17, buf, start: 0, count: 2)
 }
 if kerningSlice != nil {
   fail("expected kerning slice \"AV\" to be rejected")
 }
 let oobSlice = arena.withUnsafeBufferPointer { buf in
-  tabTable17.measureWidth(buf, start: 10, count: 20)
+  measureSlice(tabTable17, buf, start: 10, count: 20)
 }
 if oobSlice != nil {
   fail("expected out-of-bounds slice to be rejected")
@@ -151,7 +159,12 @@ fn run_swift_check(table_source: &str, tag: &str) -> std::process::Output {
         format!("import AppKit\nimport CoreText\n\n{table_source}\n"),
     )
     .unwrap();
-    fs::write(&main_file, HARNESS).unwrap();
+    // The caller now validates the run before handing the table a slice.
+    let (_, guard) = TEXT_MEASURE_TYPOGRAPHY
+        .split_once("if simple, let run = runs.first, ")
+        .expect("simple run guard");
+    let (bounds, _) = guard.split_once('{').expect("simple run body");
+    fs::write(&main_file, HARNESS.replace("RUN_BOUNDS", bounds.trim())).unwrap();
 
     let compile = Command::new("xcrun")
         .args(["swiftc", "-module-cache-path"])
@@ -193,7 +206,7 @@ fn ascii_fast_path_matches_nsstring_bit_exact_and_rejects_kerning() {
 
     // W1 seeded mutation 1: widening the alphabet to include "AV" and "To" admits kerning
     // pairs, which the test must refuse.
-    let alphabet_line = r#"private static let bytes: [UInt8] = Array("0123456789.,+-:%$".utf8)"#;
+    let alphabet_line = r#"var chars = Array("0123456789.,+-:%$".utf16)"#;
     assert_eq!(
         table.matches(alphabet_line).count(),
         1,
@@ -201,7 +214,7 @@ fn ascii_fast_path_matches_nsstring_bit_exact_and_rejects_kerning() {
     );
     let kerning_seed = table.replace(
         alphabet_line,
-        r#"private static let bytes: [UInt8] = Array("0123456789.,+-:%$AVTo ".utf8)"#,
+        r#"var chars = Array("0123456789.,+-:%$AVTo ".utf16)"#,
     );
     let kerning_fail = run_swift_check(&kerning_seed, "seed-kerning");
     assert!(
@@ -210,7 +223,7 @@ fn ascii_fast_path_matches_nsstring_bit_exact_and_rejects_kerning() {
     );
 
     // W1 seeded mutation 2: perturbing glyph advance breaks bit-exact parity with NSString.
-    let advance_line = "if sz.height == baseHeight { adv[code] = sz.width }";
+    let advance_line = "if size.height == height { widths[Int(chars[i])] = size.width }";
     assert_eq!(
         table.matches(advance_line).count(),
         1,
@@ -218,7 +231,7 @@ fn ascii_fast_path_matches_nsstring_bit_exact_and_rejects_kerning() {
     );
     let advance_seed = table.replace(
         advance_line,
-        "if sz.height == baseHeight { adv[code] = sz.width + 0.5 }",
+        "if size.height == height { widths[Int(chars[i])] = size.width + 0.5 }",
     );
     let advance_fail = run_swift_check(&advance_seed, "seed-advance");
     assert!(

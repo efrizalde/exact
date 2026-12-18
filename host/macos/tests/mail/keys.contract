@@ -123,7 +123,7 @@ component App:
           if pane == "search":
             column inert=paused:
               row keydown=search testId="panel":
-                button press=flip testId="search":
+                button press=flip aria-keyshortcuts="Meta+B" testId="search":
                   text "Search"
                 button press=flip keydown=own testId="own":
                   text "Details"

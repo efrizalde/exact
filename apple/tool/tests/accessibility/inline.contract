@@ -1,0 +1,38 @@
+component App:
+  state count = 0
+  action increment:
+    count = count + 1
+  view:
+    column padding=32 gap=16:
+      scroll testId="reader" width=280 height=36 overflow-y="scroll":
+        text testId="line" width=280 font-size=17:
+          text (count == 0 ? "Read the   " : "See ")
+          text "guide" href="https://example.com/" testId="guide"
+          text " or "
+          text "add one" role="button" press=increment testId="inline"
+      column user-select="text":
+        text testId="wrapped" width=(count == 0 ? 116 : 280) font-size=17:
+          text "See "
+          text:
+            text href="https://example.com/map" testId="map":
+              text "park "
+              text "directions" font-weight=700
+          text " now"
+        text testId="actions" width=116 font-size=17:
+          text "Try "
+          text role="button" press=increment testId="more":
+            text "adding "
+            text "another one" font-weight=600
+      text testId="plain" width=280 font-size=17:
+        text "Plain "
+        text "words" font-weight=600
+      text testId="clamped" width=(count == 0 ? 116 : 300) font-size=17 line-clamp=1 text-overflow="ellipsis":
+        text "Some long words "
+        text "hidden" href="https://example.com/hidden" testId="hidden"
+      text testId="partial" width=116 font-size=17 line-clamp=1 text-overflow="ellipsis":
+        text "Go "
+        text "along the entire route" href="https://example.com/route" testId="route"
+      button press=increment testId="standalone":
+        text "Advance"
+      text `Count: ${count}` testId="counter"
+      text "Decoration" aria-hidden=true

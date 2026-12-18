@@ -626,6 +626,7 @@ grow = [
   [14, "Require a linked host for authored scroll policies (LLP 1263.000 D5)."],
   [14, "Require a linked UIKit writer for authored margins (LLP 1263.000 D5.2)."],
   [1, "Select the per-app controller margin writer (LLP 1263.000 D5.3)."],
+  [226, "Derive PRODUCT_NAME and NFC Unicode XID Swift module names, ICU case-folded APFS checks, XML 1.0 plist validation for linked and stamped bundles, manifest_display_entry, and parameterized UISceneDelegateClassName."],
 ]
 
 [[piece]]
@@ -635,6 +636,9 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [4, "Distinguish horizontal document growth from safe-area padding when preserving a reader (LLP 1245.000 S3)."],
+  [9, "Refresh mounted controllers on a viewport fit revision even on pages without scroll views (LLP 1245.000 S3)."],
+  [12, "Refresh mounted UIKit owners on a change of scroll fit, sharing the keyboard report walk (LLP 1245.000 S3)."],
   [6, "Keep UIKit pop gestures on an enabled replacement Back item while respecting horizontal scroll views (LLP 1172.007 E7)."],
   [7, "Select paragraph styles for Markdown labels even without font declarations (LLP 1186.005 D1)."],
   [133, "Keep tab taps and stacking in sync, render optional image effects, report VoiceOver changes and link app SDKs (LLPs 1172.007, 1172.008.003, 1240.003 and 1245.000)."],
@@ -1349,6 +1353,8 @@ grow = [
   [22, "Use the mounted search editor’s keyboard and correction defaults when the app leaves them open (LLP 1263.002 D1)."],
   [42, "Reveal an inline editor’s native caret when a docked keyboard changes the visible area (LLP 1263.002 D2)."],
   [12, "Keep the material on the text view’s bounds and leave its scrolling content under UIKit (LLP 1053.000)."],
+  [51, "Anchor live monotonic uptime at session creation with IEEE-754 deadline rounding guards across captured, worker, and canvas Apple Ibex sessions."],
+  [333, "Derive linked Apple app bundle, executable, and Swift module names from the manifest, classify Mach-O nm symbols via swift-demangle without module-prefix false hits, preserve dotted dSYM paths, preserve rerun argv on linked findings, and attribute confirmed Swift objects in link-map ledgers."],
 ]
 
 [[piece]]
@@ -1413,6 +1419,7 @@ grow = [
   [109, "Check authored state paths on committed turns without advancing the app clock (LLP 1172.025.000)."],
   [138, "Report refused turns and unexpected request failures across authored reloads (LLP 1172.025.000)."],
   [64, "Resolve the authored epoch and time zone once for ordinary and collection tests, including reloads (LLP 1172.025.000 §1.1)."],
+  [119, "Compare lists and options in one committed read and report the first differing item in authored tests (LLP 1172.025.000 §1.3)."],
 ]
 
 [[piece]]
@@ -1422,10 +1429,13 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [10, "Publish window fit only for the document root while keeping local inset rows on each view (LLP 1245.000 S3)."],
+  [-5, "Resolve the bound navigation bar for pages and sheets in the same pass (LLP 1245.000 S3)."],
   [53, "Distinguish an unconditional router pop from a press that must run before UIKit can leave a visit (LLP 1172.023.000 R10)."],
   [37, "Read live lift styles independently of the offered item and share native background roles (LLP 1263.003)."],
   [100, "Carry a local drag only to the visit opened by a live spring link and read that visit without cloning the router (LLP 1263.003)."],
   [33, "Keep overlapping mounted rows after a jump to either list edge and check slot and render counts through a source change (LLP 1270.002)."],
+  [20, "Retain the loaded rows through AppKit bottom padding and check geometry and replacement (LLP 1270.003)."],
   [33, "Project the public card or ordered files separately from a frozen private drag item (LLP 1231.000 D21)."],
   [11, "Freeze public text at lift and check the live receiver before claiming a local release (LLP 1231.000 D21)."],
   [46, "Match stable list windows with two ordered cursors and size placement buffers from the surviving and rendered children (LLP 1190 C3)."],
@@ -2082,6 +2092,7 @@ grow = [
   [51, "Resolve presentation and edge clearance from mounted panes for layout and scene publication (LLP 1263.001 D1 and D2)."],
   [7, "Keep a clipped vertical overflow out of horizontal strips while preserving short native documents (LLP 1172.023.000 §9)."],
   [16, "Expose the root state carry rule and resolve delivery checks only for the live GTK table (LLP 1231.000 D30)."],
+  [-17, "Pass intrinsic width and height directly to the box solvers (LLP 1244 D2)."],
   [198, "Stage retained byte charges, cached field values, and observed reads when refreshing keyed leaf host styles."],
   [27, "Retire stale draw versions and publish the replacement backings together on a scale change (LLP 1231.000 D30)."],
   [3, "Retain the default paint flags for a compact inspector route (LLP 1263.001 D1)."],
@@ -3086,6 +3097,7 @@ grow = [
   [19, "Check that a fixed button supplies the width and local origin of a Tier 2 text caption (LLP 1186)."],
   [111, "Reuse independent block rows on height-only scrollport changes. LLP 1245.000."],
   [262, "Match small sets of displaced fragments before ordering their parents, account for page changes and check bounded storage and live descendants (LLP 1186 E10)."],
+  [-24, "Share intrinsic size checks across flex paths and resolve measured leaves at their used width (3 fewer lines and 21 unused, LLP 1244 D2)."],
 ]
 
 [[piece]]
@@ -3544,6 +3556,8 @@ grow = [
   [2, "Redraw the Windows field when a key changes the destination during layout (LLP 1197 D2)."],
   [40, "Repaint Windows fields on display changes and session transitions (LLP 1197 D2 and D4)."],
   [20, "Admit editable Markdown source in the private Windows form and draw it on the software target (LLP 1197 D2)."],
+  [1, "Use the Windows editor for UI Automation line moves (LLP 1197 D2)."],
+  [-24, "Remove the Windows form loop over individual text range steps (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3602,6 +3616,11 @@ grow = [
   [4, "Recognize left-to-right letters across scripts when checking for repeated Windows font requests (LLP 1197 D2)."],
   [7, "Keep Markdown edits local around paired backticks and exclude padding from the marker count (LLP 1197 D2)."],
   [23, "Resolve Windows selections before layout and distinguish line breaks from font changes on painted rows (LLP 1197 D2)."],
+  [24, "Follow the leading or trailing edge of a letter during Windows arrow movement before layout (LLP 1197 D2)."],
+  [32, "Retain fenced code styles across local Windows edits and recheck possible closing fences (LLP 1197 D2)."],
+  [43, "Keep Windows Markdown list items and their continuations local and recheck changed item boundaries (LLP 1197 D2)."],
+  [65, "Reuse Windows wrap offsets with their layout and move text ranges across a paragraph in one lookup (LLP 1197 D2)."],
+  [29, "Share indexed paragraph jumps between Windows keyboard selection and UI Automation while counting measured wraps (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3643,6 +3662,12 @@ interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
   [184, "Freeze the visible Linux link under the grab point and refresh its lift style between drags (LLP 1231.000 D21)."],
+  [24, "Launch Linux transfer windows with the selected data service (LLP 1231.000 D21)."],
+  [21, "Withdraw the active Linux drag when its window receives Escape (LLP 1231.000 D21)."],
+  [134, "Soften the opaque section behind a native sticky heading in the Linux GTK trial (LLP 1231.000 D3)."],
+  [153, "Reveal a Linux entry or active text line below its section heading on focus, navigation and preedit (LLP 1231.000 D3)."],
+  [18, "Use the displayed row offset to reveal the Linux insertion point through nested scroll views (LLP 1231.000 D3)."],
+  [108, "Keep the candidate window beside a moving Linux editor and reveal marked text in wide entries (LLP 1231.000 D3)."],
   [253, "Observe drag hover, open live Linux links and refresh stationary drops after navigation (LLP 1231.000 D21)."],
   [576, "Deliver HTML and named photos on request and keep completed Linux exports readable after exit (LLP 1231.000 D21)."],
   [84, "Ship the Linux transfer presenter, recheck stationary previews and expire unclaimed releases (LLP 1231.000 D21)."],
@@ -3825,6 +3850,7 @@ interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
   [17, "Check lift shape pairs and background roles on draggable Linux links (LLP 1231.000 D21)."],
+  [40, "Match Linux transfer packages to their window service and runner before launch (LLP 1231.000 D21)."],
   [8, "Select the Linux transfer presenter for routed spring links and check local receiver plans (LLP 1231.000 D21)."],
   [199, "Validate original transfer photos and rich offer shapes in Linux development and release packages (LLP 1231.000 D21)."],
   [118, "Select the transfer presenter and validate links, types and drop handlers at build and load (LLP 1231.000 D21)."],
@@ -3885,6 +3911,8 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [21, "Distinguish content growth from each axis’s padding and credit during AppKit layout (LLP 1252 D3)."],
+  [-11, "Use Core’s opening fit check for both AppKit session modes (LLP 1252 D3)."],
   [250, "Apply signed presentations and observe fresh query and canvas results in the running window (LLP 1231.000 D30)."],
   [-250, "Exclude the GTK signed presentation trial from the AppKit ceiling (LLP 1231.000 D30)."],
   [7, "Preserve the AppKit clip position when only the pane resizes during a fit change (LLP 1252 D3)."],
@@ -4211,6 +4239,7 @@ grow = [
   [4, "Preserve covered AppKit edges when negative content margins shorten clip insets (LLP 1263.000 D5.1)."],
   [7, "Read the AppKit clip range on the listener axis through reconfiguration and reuse (LLP 1172.002 E7)."],
   [7, "Preserve AppKit clip positions when a resized pane reaches a covered edge at unchanged padding (LLP 1252 D3)."],
+  [70, "Keep AppKit field materials behind their editors through appearance, size and order changes (LLP 1252 D3)."],
 ]
 
 [[piece]]

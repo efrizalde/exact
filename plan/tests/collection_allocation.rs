@@ -377,3 +377,65 @@ fn damaged_tail_allocates_no_full_body_copy() {
     );
     assert_eq!(allocations, 0, "{damaged_len}-byte body-sized allocations");
 }
+
+#[test]
+fn repeated_bindings_keep_their_ids_without_retaining_a_row_per_id() {
+    let mut builder = PlanBuilder::new(1, 1);
+    let expr = builder.constant(&Value::Unit);
+    let row = BindingsRow {
+        kind: BindingKind::Prop,
+        id: 0,
+        expr,
+        written: true,
+    };
+    let mut rows = vec![row; 8192];
+    rows[1].written = false;
+    rows[2].kind = BindingKind::Style;
+    rows[3].id = 1;
+    rows[8191].expr = builder.constant(&Value::Bool(true));
+    builder.node(0, None, None, 0, &rows, &[], None);
+    let mut plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    WATCH.with(|watch| watch.set((std::mem::size_of_val(&rows[..]), 0)));
+    let decoded = Plan::decode(&bytes).unwrap();
+    let mut copy = decoded.bindings.clone();
+    let (_, full_tables) = WATCH.with(|watch| watch.replace((0, 0)));
+    assert_eq!(full_tables, 0);
+    assert_eq!(decoded.encode(), bytes);
+    assert!(decoded.bindings.iter().rev().eq(rows.iter().rev().copied()));
+
+    copy.to_mut()[4].id = 9;
+    assert_eq!(copy.get(4).unwrap().id, 9);
+    assert_eq!(copy.get(0), Some(row));
+    assert_eq!(decoded.bindings.get(4), Some(row));
+
+    plan.bindings.to_mut()[8189].expr.len = u32::MAX;
+    assert_eq!(
+        Plan::decode(&plan.encode()),
+        Err(PlanError::BadReference {
+            table: "bindings",
+            row: 8189,
+            field: "expr",
+        })
+    );
+}
+
+#[test]
+fn a_full_binding_dictionary_preserves_the_shared_prefix_and_remaining_rows() {
+    let mut builder = PlanBuilder::new(1, 1);
+    let expr = builder.constant(&Value::Unit);
+    let rows: Vec<_> = (0u16..8192)
+        .map(|i| BindingsRow {
+            kind: BindingKind::Prop,
+            id: i.saturating_sub(2048),
+            expr,
+            written: true,
+        })
+        .collect();
+    builder.node(0, None, None, 0, &rows, &[], None);
+    let plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    let decoded = Plan::decode(&bytes).unwrap();
+    assert_eq!(decoded, plan);
+    assert_eq!(decoded.encode(), bytes);
+}

@@ -10,8 +10,7 @@ use crate::no_std_prelude::*;
 use alloc::collections::{BTreeMap, BTreeSet};
 use exact_core::scene_delta::PendingChange;
 use exact_core::scene_names::StagedNumbers;
-use exact_scene::Table;
-use exact_scene::{Entry, Removal, Rows, Sides};
+use exact_scene::{Entry, Removal, Rows, Sides, Table};
 
 /// Where an item of a splice's new run comes from.
 enum Part {
@@ -605,6 +604,7 @@ impl Built {
 }
 
 impl<const SELECT: u32> Sites<SELECT> {
+    #[cfg(exact_native)]
     pub(super) fn has_press(&self, core: &exact_core::CoreSession, slot: SlotId) -> bool {
         self.site(core, slot).is_some_and(|(_, site)| site.press)
     }
@@ -1133,6 +1133,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         let compared = crate::carried::diff_node_sides(
             u64::from(node),
+            self.stacking,
             &last.tables.sides,
             &fresh,
             &mut built.rows,
