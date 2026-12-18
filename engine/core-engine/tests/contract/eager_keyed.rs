@@ -663,3 +663,35 @@ fn vertical_feed_cannot_pan_sideways_but_its_carousel_can() {
     assert_eq!(extent(scene.tables().roots[0]), (200., 550.));
     assert_eq!(extent(root.children[1]), (360., 100.));
 }
+
+#[test]
+fn mounted_rows_follow_an_authored_length_ramp() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for i in range(2) key=i:
+        row column-gap="-exact-accessibility-stack-gap" flex-wrap="wrap" width=100:
+          view width=20 height=10
+          view width=20 height=10 testId=`item${i}`
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for (font, x) in [(16., 28.), (28., 0.), (16., 28.)] {
+        if !scene.tables().roots.is_empty() {
+            let viewport = exact_engine_api::Viewport { font, ..VIEWPORT };
+            assert_eq!(engine.resize(viewport), Verdict::Accepted);
+        }
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        for name in ["item0", "item1"] {
+            let id = super::find(&mut engine, name).unwrap();
+            assert_eq!(scene.item(id).unwrap().node.x, x, "{name} at {font}");
+        }
+    }
+    let links = exact_core_link::emit(&plan).unwrap();
+    assert!(links.contains("named::LENGTHS_ONLY"));
+}

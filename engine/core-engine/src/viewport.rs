@@ -554,13 +554,15 @@ where
                 not(exact_core_no_std),
                 not(exact_core_product)
             ))]
-            if DRAIN && !WITH_INSETS && self.session.is_some() {
+            if DRAIN && !WITH_INSETS {
                 // The viewport sample itself is replayed between recorded turns.
-                return (
-                    self.present_authored(Verdict::Accepted, &mut Vec::new()),
-                    arrival,
-                );
+                let verdict = self.present_authored(Verdict::Accepted, &mut Vec::new());
+                if verdict != Verdict::Accepted {
+                    return (verdict, arrival);
+                }
             }
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.refresh_orientation();
             (Verdict::Accepted, arrival)
         } else {
             (Verdict::Idle, None)
@@ -835,6 +837,8 @@ where
             }));
         }
         if viewport_changed || published || split_changed || self.session.is_none() {
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.refresh_orientation();
             Verdict::Accepted
         } else {
             Verdict::Idle

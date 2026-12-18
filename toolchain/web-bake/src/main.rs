@@ -137,8 +137,9 @@ fn plan(
     input: &mut impl Read,
     output: &mut impl Write,
     mut args: impl Iterator<Item = String>,
+    fold: bool,
 ) -> Result<(), RustBakeRefusal> {
-    let usage = || protocol("Expected exact-web-bake plan APP PACKAGE");
+    let usage = || protocol("Expected exact-web-bake plan or queries with APP PACKAGE");
     let app = args.next().ok_or_else(usage)?;
     let package = args.next().ok_or_else(usage)?;
     if args.next().is_some() {
@@ -189,7 +190,7 @@ fn plan(
             json!({"work": work.counts(), "elapsed_us": started.elapsed().as_micros()})
         );
     }
-    let plan = entry.fold(baked)?;
+    let plan = if fold { entry.fold(baked)? } else { baked };
     line(output, &json!(format!("{:x}", Sha256::digest(&wasm))))?;
     output.write_all(&plan.encode()).map_err(protocol)?;
     output.flush().map_err(protocol)
@@ -238,7 +239,8 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args().skip(1);
     let result = match args.next().as_deref() {
         Some("snapshot") => snapshot(&mut stdout, args),
-        Some("plan") => plan(&mut stdin, &mut stdout, args),
+        Some("plan") => plan(&mut stdin, &mut stdout, args, true),
+        Some("queries") => plan(&mut stdin, &mut stdout, args, false),
         Some("build") => {
             let work = Work::default();
             build_app(args, compile_publication, |app, package, names| {
@@ -248,7 +250,7 @@ fn main() -> std::process::ExitCode {
             })
         }
         _ => Err(protocol(
-            "Expected exact-web-bake plan APP PACKAGE, build APP or snapshot APP",
+            "Expected exact-web-bake plan APP PACKAGE, queries APP PACKAGE, build APP or snapshot APP",
         )),
     };
     if let Err(error) = result {

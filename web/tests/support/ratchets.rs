@@ -46,3 +46,19 @@ pub fn inline_scripts(html: &str) -> String {
         })
         .collect()
 }
+
+#[allow(dead_code)]
+pub fn assert_script_free(bytes: &[u8]) {
+    let html = std::str::from_utf8(bytes).unwrap().to_ascii_lowercase();
+    assert!(!html.contains("<script"), "static document contains script");
+    assert!(
+        !html.contains("modulepreload"),
+        "static document preloads script"
+    );
+    // Test the emitted attribute tokens, including names other than known handlers.
+    for tag in html.split('<').skip(1).filter_map(|s| s.split('>').next()) {
+        for attr in tag.split_ascii_whitespace().skip(1) {
+            assert!(!attr.split('=').next().unwrap().starts_with("on"), "{tag}");
+        }
+    }
+}

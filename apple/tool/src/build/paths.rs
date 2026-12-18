@@ -74,13 +74,5 @@ pub(super) fn list_fixtures(app_dir: &Path) -> Result<String> {
 
 #[doc(hidden)]
 pub fn build_scroll_only_automation_seed(app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        Options::release(true),
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::LinkScrollOnlyAutomationSeed,
-        None,
-    )
+    Options::release(true).link_standalone(app, source, BuildAction::LinkScrollOnlyAutomationSeed)
 }

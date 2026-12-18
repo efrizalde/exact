@@ -329,7 +329,7 @@ pub fn default_display(name: &str) -> Option<Display> {
         _ if form_control(name) => Display::InlineBlock,
         "html" | "body" | "div" | "p" | "section" | "article" | "main" | "header" | "footer"
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
-        | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" => Display::Block,
+        | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" => Display::Block,
         "span" | "a" | "br" | "code" | "img" | "canvas" | "svg" | "container" | "item" => {
             Display::Inline
         }
@@ -567,6 +567,12 @@ fn harness_after_head(html: &Html, source: &str) -> bool {
 }
 
 impl<'a> Document<'a> {
+    pub fn ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.elements[index].parent, |&parent| {
+            self.elements[parent].parent
+        })
+    }
+
     /// Before checking the first node the harness replaces an existing log's
     /// contents or appends a log that can change sibling selectors.
     pub fn stable_when_logging(&self) -> bool {

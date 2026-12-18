@@ -6,7 +6,12 @@ use super::{
     require, Line, Motion, Reveal, Store,
 };
 use ropey::{Rope, RopeSlice};
-use std::{cell::OnceCell, collections::VecDeque, ops::Range, rc::Rc};
+use std::{
+    cell::{LazyCell, OnceCell},
+    collections::VecDeque,
+    ops::Range,
+    rc::Rc,
+};
 use windows::Win32::{
     Foundation::*,
     Graphics::{Direct2D::ID2D1DCRenderTarget, DirectWrite::*, Gdi::*},
@@ -222,98 +227,91 @@ struct Builder<'a> {
     shaped: usize,
 }
 
-impl Builder<'_> {
-    fn cached(
+impl<'a> Builder<'a> {
+    // After an edit, try the same distance from the start and then
+    // from the end. A copy or move can appear anywhere in a saved view.
+    fn candidates(
         &self,
         number: usize,
         deferred: bool,
-        accepts: impl Fn(&Paragraph, bool) -> bool,
-    ) -> Option<&Paragraph> {
-        let mut views = self.cache.into_iter().flatten();
+    ) -> impl Iterator<Item = (&'a Paragraph, bool)> {
+        let views = self.cache.into_iter().flatten();
         let from_end = self.source.len_lines() - number;
-        let found = views.clone().find_map(|l| {
-            // A splice leaves the prefix at its old index and the suffix
-            // at its old distance from the end, even across hard breaks.
-            let find = |index: usize| {
-                l.paragraphs
-                    .get(index.checked_sub(l.paragraphs[0].number)?)
-                    .filter(|p| accepts(p, l.revision == self.key.revision && index == number))
-            };
-            find(number).or_else(|| {
-                l.line_count
-                    .checked_sub(from_end)
-                    .filter(|&suffix| suffix != number)
-                    .and_then(find)
-            })
+        let revision = self.key.revision;
+        let nearby = views.clone().flat_map(move |view| {
+            let suffix = view
+                .line_count
+                .checked_sub(from_end)
+                .filter(|&n| n != number);
+            std::iter::once(number)
+                .chain(suffix)
+                .filter_map(move |index| {
+                    let p = view
+                        .paragraphs
+                        .get(index.checked_sub(view.paragraphs[0].number)?)?;
+                    Some((p, view.revision == revision && index == number))
+                })
         });
-        if found.is_some() || !deferred {
-            return found;
-        }
-        // A moved paragraph or a copy can miss both positions. Only
-        // the full text can establish a match at a different index.
-        views.find_map(|l| {
-            l.paragraphs.iter().find(|p| {
-                p.number != number && l.line_count - p.number != from_end && accepts(p, false)
-            })
-        })
+        let moved = views.filter(move |_| deferred).flat_map(move |view| {
+            view.paragraphs
+                .iter()
+                .filter(move |p| p.number != number && view.line_count - p.number != from_end)
+                .map(|p| (p, false))
+        });
+        nearby.chain(moved)
     }
 
-    // A cold paragraph outside the clip must not hold up visible text.
-    // Keep warm neighbors for scrolling. A navigation retry needs the
-    // actual offscreen geometry even if that means measuring it now.
-    fn margin(&self, number: usize, above: bool) -> bool {
+    // A navigation retry may need a row beyond the edge of the clip.
+    fn needs_margin(&self, above: bool) -> bool {
         use Motion::*;
-        let needed = match self.navigation {
+        match self.navigation {
             Navigation::Immediate(_) => true,
             Navigation::Queued(Up | Left | PageUp) => above,
             Navigation::Queued(Down | Right | PageDown) => !above,
             _ => false,
-        };
-        if needed || self.renderer.prepare.is_none() {
-            return true;
         }
-        let line = content(self.source.line(number));
-        !background(line)
-            || self
-                .cached(number, true, |p, unchanged| {
-                    unchanged || matches!(&p.text, Text::Deferred(saved) if saved.slice(..) == line)
-                })
-                .is_some()
     }
 
-    fn paragraph(&mut self, number: usize) -> Result<Paragraph> {
+    fn paragraph(&mut self, number: usize, required: bool) -> Result<Option<Paragraph>> {
         let first = self.source.line_to_char(number);
         let start = self.source.char_to_utf16_cu(first);
         let whole = self.source.line(number);
         let next = start + whole.len_utf16_cu();
         let line = content(whole);
-        let text = if self.renderer.prepare.is_some() && background(line) {
+        let deferred = self.renderer.prepare.is_some() && background(line);
+        let text = if deferred {
             Text::Deferred(line.into())
         } else {
             Text::Local(line.chunks().flat_map(str::encode_utf16).collect())
         };
-        let decorate = || match &text {
-            Text::Local(units) => (self.renderer.decorate)(number, units),
-            Text::Deferred(_) => Vec::new(),
-        };
-        #[cfg(feature = "markdown")]
-        let decorations = self
-            .markdown
-            .as_mut()
-            .map_or_else(decorate, |m| m.line(number));
-        #[cfg(not(feature = "markdown"))]
-        let decorations = decorate();
-        let cached = self.cached(number, matches!(text, Text::Deferred(_)), |p, unchanged| {
-            (unchanged || p.text == text)
-                && p.effects().iter().map(|(span, _)| span).eq(&decorations)
+        // An edit above a paragraph can change its styles without
+        // changing the text. Check both before keeping an offscreen row,
+        // but skip styling altogether if its text has no match.
+        let mut candidates = self.candidates(number, deferred);
+        let mut decorations = LazyCell::new(|| {
+            #[cfg(feature = "markdown")]
+            if let Some(markdown) = &mut self.markdown {
+                return markdown.line(number);
+            }
+            match &text {
+                Text::Local(units) => (self.renderer.decorate)(number, units),
+                Text::Deferred(_) => Vec::new(),
+            }
         });
-        let wraps = cached.map(|p| p.wraps.clone()).unwrap_or_default();
+        let cached = candidates.find_map(|(p, unchanged)| {
+            ((unchanged || p.text == text)
+                && p.effects().iter().map(|(span, _)| span).eq(&*decorations))
+            .then_some(p)
+        });
+        if deferred && !required && cached.is_none() {
+            return Ok(None);
+        }
         let (layout, height, effects) = if let Some(p) = cached {
             (p.layout.clone(), p.height, p.effects.clone())
         } else {
             self.shaped += 1;
             let mut brushes = Vec::with_capacity(decorations.len());
-            for span in decorations {
+            for span in decorations.drain(..) {
                 let brush = self.renderer.brush(span.rgba)?;
                 brushes.push((span, brush));
             }
@@ -344,8 +342,8 @@ impl Builder<'_> {
                 )?,
             }
         };
-        Ok(Paragraph {
-            wraps,
+        Ok(Some(Paragraph {
+            wraps: cached.map(|p| p.wraps.clone()).unwrap_or_default(),
             number,
             start,
             next,
@@ -355,18 +353,24 @@ impl Builder<'_> {
             x: 0.,
             y: 0.,
             height,
-        })
+        }))
     }
 
     fn prepend(&mut self, rows: &mut VecDeque<Paragraph>, margin: f32) -> Result<()> {
         while rows[0].number > 0 && rows[0].y > -margin {
             let number = rows[0].number - 1;
-            if rows[0].y <= 0. && !self.margin(number, true) {
+            let required = rows[0].y > 0. || self.needs_margin(true);
+            let Some(mut row) = self.paragraph(number, required)? else {
                 break;
-            }
-            let mut row = self.paragraph(number)?;
+            };
             row.y = rows[0].y - row.height;
             rows.push_front(row);
+        }
+        if rows[0].y > 0. {
+            let shift = rows[0].y;
+            for p in rows {
+                p.y -= shift;
+            }
         }
         Ok(())
     }
@@ -507,7 +511,7 @@ impl Layout {
             },
             shaped: 0,
         };
-        let mut focus = builder.paragraph(number)?;
+        let mut focus = builder.paragraph(number, true)?.ok_or(E_UNEXPECTED)?;
         if let Some(top) = pinned {
             focus.y = top.y;
         } else {
@@ -530,7 +534,10 @@ impl Layout {
                 focus.y = top.clamp(-y, max - y);
             } else {
                 let right = (width - caret_width as f32 - 1.).max(0.);
-                let prior = old.map_or(0., |l| l.paragraphs[0].x);
+                let prior = match reveal {
+                    Reveal::Left(left) => left,
+                    _ => old.map_or(0., |l| l.paragraphs[0].x),
+                };
                 // On long lines GetMetrics can miss the last visible edge
                 // by hundreds of pixels. Scroll in the caret's coordinates.
                 let (edge, _, _) = focus.probe(f32::MAX, focus.height / 2.)?;
@@ -604,21 +611,23 @@ impl Layout {
             _ => (pitch, pitch),
         };
         builder.prepend(rows, above)?;
-        if rows[0].y > 0. {
-            let shift = rows[0].y;
-            for p in rows.iter_mut() {
-                p.y -= shift;
-            }
-        }
+        let at_start = rows[0].number == 0 && rows[0].y == 0.;
+        let shown = self.visible.bottom.saturating_sub(self.bounds.top) as f32;
         while let Some(p) = rows.back() {
             let bottom = p.y + p.height;
-            if p.number + 1 == self.line_count || bottom >= height + below {
+            let remaining = self.line_count - p.number - 1;
+            if remaining == 0 || bottom >= height + below {
                 break;
             }
-            if bottom >= height && !builder.margin(p.number + 1, false) {
-                break;
-            }
-            let mut next = builder.paragraph(p.number + 1)?;
+            // A page can hide the bottom of the field. Keep measuring
+            // if reaching the document end could pull earlier rows
+            // back into view. Each remaining paragraph fills at least one row.
+            let backfill = !at_start && bottom + pitch * (remaining as f32) < height;
+            let hidden = self.visible != RECT::default() && bottom >= shown;
+            let need = (bottom < height && !hidden) || backfill || builder.needs_margin(false);
+            let Some(mut next) = builder.paragraph(p.number + 1, need)? else {
+                return Ok(());
+            };
             next.y = bottom;
             rows.push_back(next);
         }
@@ -629,10 +638,6 @@ impl Layout {
                 p.y += gap;
             }
             builder.prepend(rows, above)?;
-            let shift = rows[0].y.max(0.);
-            for p in rows {
-                p.y -= shift;
-            }
         }
         Ok(())
     }
@@ -955,16 +960,19 @@ impl Layout {
         Ok(joined)
     }
 
+    pub(super) fn row_top(&self, y: f32) -> f32 {
+        let origin = self.paragraphs[0].y;
+        origin + ((y - origin) / self.pitch).round() * self.pitch
+    }
+
     pub(super) fn span_rects(&self, at: Range<usize>) -> Result<Vec<RECT>> {
         let mut rows = Vec::<RECT>::new();
         let mut boxes = self.boxes(at)?;
         // DirectWrite can place a newline a fraction above its text.
         // Use the uniform line pitch before clipping partial rows.
         if self.wrap_width.is_some() {
-            let origin = self.paragraphs[0].y;
             for rect in &mut boxes {
-                let row = ((rect.top as f32 - origin) / self.pitch).round();
-                rect.top = (origin + row * self.pitch).round() as i32;
+                rect.top = self.row_top(rect.top as f32).round() as i32;
                 rect.bottom = rect.top + self.pitch as i32;
             }
         }

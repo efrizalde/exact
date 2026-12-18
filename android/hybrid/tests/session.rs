@@ -544,6 +544,8 @@ fn hybrid_link_keeps_the_version_script_path_in_one_argument() {
     let script = include_str!("../build.sh");
     let helper = &script[script.find("run_locked_cdylib_build() {").unwrap()..];
     let helper = &helper[..helper.find("\n}").unwrap() + 2];
+    let play = &script[..script.find("\nrun_locked_cdylib_build()").unwrap()];
+    let play = &play[play.rfind("\nif [ -n \"$play_input\" ]").unwrap()..];
     let flags = &script[script
         .find("rustflags=\"--cfg exact_android_canvas")
         .unwrap()..script.find("\nlink_extra_flags=").unwrap()];
@@ -579,6 +581,10 @@ import json, os, sys
 from pathlib import Path
 encoded = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
 flags = encoded.split("\x1f") if encoded is not None else os.environ["RUSTFLAGS"].split()
+play = bool(os.environ["play_input"])
+if ("link-arg=-Wl,--build-id=sha1" in flags) != play or (
+        os.environ.get("CARGO_PROFILE_RELEASE_DEBUG") == "line-tables-only") != play:
+    sys.exit("Play needs build IDs and debug lines in both native libraries")
 maps = [f for f in flags if "--version-script" in f]
 if "--profile" in sys.argv:
     path = Path.cwd() / "Project SDK, copy/target/android/jni.map"
@@ -594,10 +600,17 @@ elif maps or "exact_baked_shaders" not in flags or "link-arg=-Wl,-z,max-page-siz
 Path("library.so").touch()
 print(json.dumps(dict(reason="compiler-artifact", target=dict(crate_types=["cdylib"]), filenames=["library.so"])))
 PY
+export play_input=""
 profile=web
 ({})
 export CARGO_ENCODED_RUSTFLAGS="--cfg=inherited"
 profile=release
+play_input="$stage/play"
+use_core=1
+allow_cleartext=0
+origin_set=0
+world_game=plant-life
+{play}
 ({})
 ({})
 "#,

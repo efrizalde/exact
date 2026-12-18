@@ -51,11 +51,6 @@ class ExactActivity : WakeActivity() {
         DELTA,
     }
 
-    private data class DeferredUiCallback(
-        val targetSeq: Long,
-        val action: () -> Unit,
-    )
-
     private class OwnerSettleWaiter(
         var targetAckSeq: Long,
         var followUpAllowed: Boolean,
@@ -64,7 +59,7 @@ class ExactActivity : WakeActivity() {
 
     private val owner = OwnerGate("ExactOwner")
     private val deadlineWake = DeadlineWake(owner, { sessionHandle }, { nowMs() }) { drainOwner() }
-    private val deferredUiCallbacks = ArrayDeque<DeferredUiCallback>(8)
+    private val fieldResults = FieldResults { activityDestroyed }
     private var ownerSettleWaiters: ArrayList<OwnerSettleWaiter>? = null
     private var lastIssuedFlightSeq: Long = 0L
     private var consecutiveDecodeFailures: Int = 0
@@ -465,74 +460,21 @@ class ExactActivity : WakeActivity() {
                 checkInputFrame()
                 owner.post {
                     val h = sessionHandle
-                    var accepted = false
-                    var queued = false
-                    var outcome = DrainOutcome.IDLE
-                    var waitSeq = 0L
-                    if (h != 0L) {
-                        accepted = Native.text(h, rev, nodeId, gen, value, secure, nowMs())
-                        outcome = drainOwner()
-                        if (outcome == DrainOutcome.WITHHELD) {
-                            waitSeq = Native.inFlightSeq(h) + 1L
-                        }
-                        queued = try {
-                            Native.fieldEditQueued(h, rev, nodeId, gen)
-                        } catch (_: UnsatisfiedLinkError) {
-                            false
-                        }
-                    }
-                    postOwnerResult {
-                        if (activityDestroyed) return@postOwnerResult
-                        if (outcome == DrainOutcome.WITHHELD && waitSeq > 0L) {
-                            deferredUiCallbacks.addLast(
-                                DeferredUiCallback(waitSeq) { onSettled(gen, accepted, queued) },
-                            )
-                        } else {
-                            onSettled(gen, accepted, queued)
-                        }
-                    }
+                    val accepted = h != 0L && Native.text(h, rev, nodeId, gen, value, secure, nowMs())
+                    settleField(h, rev, nodeId, gen, accepted, onSettled)
                 }
             },
             onDispatchSubmit = { nodeId, rev, gen, flushText, secure, onSettled ->
                 owner.post {
                     val h = sessionHandle
-                    var accepted = false
-                    var queued = false
-                    var outcome = DrainOutcome.IDLE
-                    var waitSeq = 0L
-                    if (h != 0L) {
-                        val flushOk = if (flushText != null) {
-                            Native.text(h, rev, nodeId, gen, flushText, secure, nowMs())
-                        } else {
-                            true
-                        }
-                        if (flushOk) {
-                            accepted = try {
-                                Native.submit(h, rev, nodeId, gen, nowMs())
-                            } catch (_: UnsatisfiedLinkError) {
-                                false
-                            }
-                        }
-                        outcome = drainOwner()
-                        if (outcome == DrainOutcome.WITHHELD) {
-                            waitSeq = Native.inFlightSeq(h) + 1L
-                        }
-                        queued = try {
-                            Native.fieldEditQueued(h, rev, nodeId, gen)
-                        } catch (_: UnsatisfiedLinkError) {
-                            false
-                        }
+                    val ready = h != 0L &&
+                        (flushText == null || Native.text(h, rev, nodeId, gen, flushText, secure, nowMs()))
+                    val accepted = ready && try {
+                        Native.submit(h, rev, nodeId, gen, nowMs())
+                    } catch (_: UnsatisfiedLinkError) {
+                        false
                     }
-                    postOwnerResult {
-                        if (activityDestroyed) return@postOwnerResult
-                        if (outcome == DrainOutcome.WITHHELD && waitSeq > 0L) {
-                            deferredUiCallbacks.addLast(
-                                DeferredUiCallback(waitSeq) { onSettled(gen, accepted, queued) },
-                            )
-                        } else {
-                            onSettled(gen, accepted, queued)
-                        }
-                    }
+                    settleField(h, rev, nodeId, gen, accepted, onSettled)
                 }
             },
             onDispatchFocus = { nodeId, rev, gen, hasFocus ->
@@ -946,10 +888,22 @@ class ExactActivity : WakeActivity() {
         }
     }
 
-    private fun flushDeferredUiCallbacksThrough(seq: Long) {
-        while (deferredUiCallbacks.isNotEmpty() && deferredUiCallbacks.first().targetSeq <= seq) {
-            deferredUiCallbacks.removeFirst().action()
+    private fun settleField(
+        h: Long,
+        rev: Long,
+        nodeId: Int,
+        gen: Int,
+        accepted: Boolean,
+        onSettled: FieldSettlement,
+    ) {
+        val withheld = h != 0L && drainOwner() == DrainOutcome.WITHHELD
+        val targetSeq = if (withheld) Native.inFlightSeq(h) + 1L else 0L
+        val queued = h != 0L && try {
+            Native.fieldEditQueued(h, rev, nodeId, gen)
+        } catch (_: UnsatisfiedLinkError) {
+            false
         }
+        postOwnerResult(fieldResults.Result(targetSeq, gen, accepted, queued, onSettled))
     }
 
     private fun dispatchSettledWaiters(ready: ArrayList<() -> Unit>) {
@@ -1160,7 +1114,7 @@ class ExactActivity : WakeActivity() {
                         scene.entriesChanged = false
                         syncBackCallback()
                     }
-                    flushDeferredUiCallbacksThrough(flightSeq)
+                    fieldResults.flushThrough(flightSeq)
                     if (!reportedFullyDrawn && settled && scene.roots.isNotEmpty()) {
                         reportedFullyDrawn = true
                         canvasView.postOnAnimation {
@@ -1204,7 +1158,7 @@ class ExactActivity : WakeActivity() {
             val releaseSeq = settledFlightSeq + 1L
             postOwnerResult {
                 if (!activityDestroyed) {
-                    flushDeferredUiCallbacksThrough(releaseSeq)
+                    fieldResults.flushThrough(releaseSeq)
                 }
             }
         }
@@ -1345,17 +1299,37 @@ class ExactActivity : WakeActivity() {
         const val NATIVE_EVENT_BLUR = 5
         fun shouldInterceptBack(predictiveBackEnabled: Boolean): Boolean = predictiveBackEnabled
 
-        fun shouldDispatchFieldEdit(
-            composing: Boolean,
-            value: String,
-            lastDispatched: String?,
-        ): Boolean = !composing && value != lastDispatched
-
         fun shouldSyncFieldText(
             hasFocus: Boolean,
             composing: Boolean,
             currentText: String,
             nodeText: String,
         ): Boolean = !hasFocus && !composing && currentText != nodeText
+    }
+}
+
+// A withheld edit waits for the publication after the one already in flight.
+internal class FieldResults(private val destroyed: () -> Boolean) {
+    private val waiting = ArrayDeque<Result>(8)
+
+    inner class Result(
+        val targetSeq: Long,
+        private val generation: Int,
+        private val accepted: Boolean,
+        private val queued: Boolean,
+        private val onSettled: FieldSettlement,
+    ) : Runnable {
+        override fun run() {
+            if (destroyed()) return
+            if (targetSeq > 0L) waiting.addLast(this) else deliver()
+        }
+
+        fun deliver() = onSettled(generation, accepted, queued)
+    }
+
+    fun flushThrough(seq: Long) {
+        while (waiting.isNotEmpty() && waiting.first().targetSeq <= seq) {
+            waiting.removeFirst().deliver()
+        }
     }
 }

@@ -165,3 +165,109 @@ component Row
     assert_eq!(s.core().table_work().read().ports_visited, before);
     assert_eq!(s.reader().get(text).unwrap().text, "fixed");
 }
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+fn uikit_list(source: &str, height: i32) -> (Session, SlotId) {
+    let plan = contract::compile(source).unwrap();
+    let s = crate::boot_selected(
+        &plan,
+        1,
+        Constraints::new(120 * 64, height * 64),
+        "/",
+        0.,
+        crate::DYNAMIC.in_column(crate::StyleColumn::Ios),
+    )
+    .unwrap();
+    let id = s.target("window").unwrap();
+    (s, id)
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_keeps_mounted_cards_for_the_return_from_either_edge() {
+    let source = r#"component App:
+  state page = 0
+  action replace:
+    page = page + 1
+  view:
+    list virtualized=true listStyle="none" height=96 width=120 estimated-item-height=72 testId="window":
+      for i in range(12) key=`${page}-${i}`:
+        column height=72:
+          for j in range(14) key=j:
+            text `Item ${i}.${j}` height=5
+"#;
+    for option in [
+        "reachstart=replace",
+        "reachend=replace",
+        "scrollFollowEnd=true",
+    ] {
+        let (mut s, id) = uikit_list(
+            &source.replace("listStyle", &format!("{option} listStyle")),
+            96,
+        );
+        for at in [0., 36., 0.] {
+            settle(&mut s, id, at);
+        }
+        assert_eq!(mounted_rows(&s, id), [0, 1, 2], "{option}");
+    }
+    for (edge, direction, first) in [(0., 1., 0), (768., -1., 8)] {
+        let (mut s, id) = uikit_list(source, 96);
+        settle(&mut s, id, edge);
+        assert_eq!(mounted_rows(&s, id).len(), 3, "no extra cards on opening");
+        let quiet = s.window_quiet_interval(id).unwrap();
+        let back = edge + direction * 36.;
+        settle(&mut s, id, back);
+        assert_eq!(mounted_rows(&s, id), (first..first + 4).collect::<Vec<_>>());
+        let slots = |s: &Session| {
+            s.list(id)
+                .unwrap()
+                .mounted
+                .iter()
+                .map(|m| m.slot)
+                .collect::<Vec<_>>()
+        };
+        let before = slots(&s);
+        for at in [edge, edge, back, edge] {
+            settle(&mut s, id, at);
+            assert_eq!(slots(&s), before);
+            if at == edge {
+                assert_eq!(s.window_quiet_interval(id), Some(quiet));
+            }
+            assert_eq!(s.window_position(id), Some((at, 768.)));
+        }
+        s.action(exact_plan::ActionsId(0), &[]).unwrap();
+        drain(&mut s);
+        assert_eq!(
+            mounted_rows(&s, id).len(),
+            3,
+            "no spare cards after replacement"
+        );
+    }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_crossing_a_tall_card_keeps_the_previous_card_for_the_next_report() {
+    let source = r#"component App:
+  view:
+    list virtualized=true listStyle="none" height=800 width=120 estimated-item-height=1768 testId="window":
+      for i in range(12) key=i:
+        view height=1768 testId=`card-${i}`
+"#;
+    let (mut s, id) = uikit_list(source, 800);
+    for at in [0., 240., 2080.] {
+        settle(&mut s, id, at);
+    }
+    assert_eq!(mounted_rows(&s, id), [0, 1, 2, 3]);
+    let card = s.target("card-2").unwrap();
+    // A series of 80-point steps can stay quiet for more than three viewports.
+    assert!(s.window_quiet_interval(id).unwrap().1 >= 5520.);
+    settle(&mut s, id, 5600.);
+    assert_eq!(mounted_rows(&s, id), [2, 3]);
+    assert!(s.window_quiet_interval(id).is_none());
+    settle(&mut s, id, 5680.);
+    assert_eq!(mounted_rows(&s, id), [2, 3, 4]);
+    assert_eq!(s.target("card-2"), Some(card));
+    settle(&mut s, id, 16000.);
+    assert_eq!(mounted_rows(&s, id), [8, 9]);
+}

@@ -277,3 +277,12 @@ fn seeded_dialog_widgets_wait_for_a_modal_frame() {
     assert!(!dialog.is_open());
     assert!(page.is_sensitive());
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_pressable_class_supplies_its_own_css_name() {
+    let button = glib::Object::new::<Pressable>();
+    assert_eq!(button.css_name().as_str(), "exact-pressable");
+    assert_eq!(button.accessible_role(), Ar::Button);
+    assert_eq!(Button::new().css_name().as_str(), "button");
+}

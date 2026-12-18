@@ -15,10 +15,14 @@ module](AUTHORING.md).
 ## Where packages run
 
 Standard packages run on the web. On iOS, Android, macOS and Linux,
-`exact check` refuses a call to a standard package, for example with
-"ios host does not admit `modules.send`". The one exception is
-`writeText` from `@exact/clipboard`, called as a statement. For other
-device features on those targets, build an app-owned module.
+`exact check` refuses calls to standard packages except `writeText`
+from `@exact/clipboard` called as a statement. For other device features
+on those targets, [build an app-owned module](AUTHORING.md).
+
+When `exact check ios` reports `modules.send`, it names each operation
+the host cannot run, even if you imported it under an alias. Adding a
+grant cannot supply a missing implementation. The JSON finding groups
+the related command, send and completion errors under `consequences`.
 
 Some packages also name targets that they do not support. `exact check`
 refuses a call on those targets with `contract-module-target-unsupported`.
@@ -321,6 +325,11 @@ it from an action that a person starts. For `queryLibrary`, add
 `NSPhotoLibraryUsageDescription` under `apple.permissions`. Android refuses
 `queryLibrary` with `contract-module-target-unsupported`. On the web,
 `queryLibrary` passes `exact check` but fails at runtime. Not on Linux.
+
+On iOS, if the images are in Files, use
+`input type="file" accept="image/*" multiple change=picked aria-label="Choose images"`.
+The document picker passes the selected files to
+`action picked(files: Picked[])`. The Photos library needs a separate picker.
 
 ### `@exact/sign-in`
 

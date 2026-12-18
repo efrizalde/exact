@@ -207,6 +207,7 @@ where
     /// Bearer requests waiting on a refresh, and the refresh step.
     pub(crate) refresh: Refreshes,
     refused: Option<StartRefused>,
+    writer_wake: std::sync::Weak<Arc<dyn Fn() + Send + Sync>>,
     /// When a start refused for this door's own held lease is tried again, and how often
     /// it was.
     retry: Option<Instant>,
@@ -284,6 +285,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             kept: None,
             refresh: Refreshes::default(),
             refused: None,
+            writer_wake: std::sync::Weak::new(),
             retry: None,
             retries: 0,
             released: None,
@@ -404,6 +406,29 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
                 Some(retry.map_or(starting.deadline(), |at| at.min(starting.deadline())))
             }
             _ => retry,
+        }
+    }
+
+    /// The refusal keeping the current login outside its partition.
+    pub fn refused_start(&self) -> Option<&StartRefused> {
+        match &self.stage {
+            Stage::Outside(_, under) if under.refused => self.refusal(),
+            _ => None,
+        }
+    }
+
+    /// A prompt belongs to one generation of this door. A timed-out writer
+    /// can still hold the lease until its last callback is dropped.
+    pub fn retry_start(&mut self, generation: u64) {
+        self.follow();
+        if !self.contended
+            && self.generation() == generation
+            && self.writer_wake.strong_count() == 0
+            && self
+                .refused_start()
+                .is_some_and(|why| why.retry() == exact_origin_start::Retry::Later)
+        {
+            self.retry_unlock();
         }
     }
 
@@ -913,7 +938,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
 
     /// Start the account's partition. Its directory refuses every commit once this login's
     /// generation has passed, so the writer's thread fences what was posted before it rose.
-    fn start(&self, snapshot: &AccountSnapshot) -> Result<Starting<Engine>, StartRefused> {
+    fn start(&mut self, snapshot: &AccountSnapshot) -> Result<Starting<Engine>, StartRefused> {
         let account = AccountDirectory::new(&self.config.base, &snapshot.account_key)?;
         let plan = self.decode().map_err(|error| StartRefused {
             name: self.name.clone(),
@@ -929,7 +954,11 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             collection: CollectionLinks::for_admitted_plan(&plan),
             writer,
         };
-        let (opener, wake) = (self.opener.clone(), self.wake.clone());
+        let opener = self.opener.clone();
+        // The door keeps its own wake for future starts. Track just this
+        // writer's copies, including one held past a startup timeout.
+        let wake = Arc::new(self.wake.clone());
+        self.writer_wake = Arc::downgrade(&wake);
         let (directories, fence) = (self.directories.clone(), self.fence());
         exact_origin_start::start_account(
             plan,

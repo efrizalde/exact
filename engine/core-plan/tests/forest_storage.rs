@@ -257,6 +257,16 @@ component Label(value: string):
 
 #[test]
 fn only_mounted_bodies_materialize_once_across_calls_and_remounts() {
+    let mut p = components();
+    check_remounts(&p);
+    p.code.to_mut().resize(64 * 1024, 0);
+    let paged = Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&p.encode()).unwrap();
+    assert!(paged.is_code_paged());
+    check_remounts(&paged);
+    assert!(!paged.is_code_materialized());
+}
+
+fn check_remounts(p: &Plan) {
     thread_local! {
         static CALLS: std::cell::RefCell<Vec<Vec<u8>>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -264,8 +274,7 @@ fn only_mounted_bodies_materialize_once_across_calls_and_remounts() {
         CALLS.with_borrow_mut(|calls| calls.push(bytes.to_vec()));
         lower(bytes)
     }
-    let p = components();
-    let program = (TAB_REGIONS.lower)(&p, counted, None, None, None).unwrap();
+    let program = (TAB_REGIONS.lower)(p, counted, None, None, None).unwrap();
     let forest = program.downcast_ref::<Forest>().unwrap();
     let checked = CALLS.take();
     let mut live = Default::default();
@@ -281,7 +290,7 @@ fn only_mounted_bodies_materialize_once_across_calls_and_remounts() {
         (true, shown, 0),
     ] {
         let (rows, next) = forest
-            .render(&p, &mut Toggle(open), &live, &Default::default(), &mut None)
+            .render(p, &mut Toggle(open), &live, &Default::default(), &mut None)
             .unwrap();
         assert_eq!(
             rows.iter()

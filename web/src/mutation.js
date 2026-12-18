@@ -30,4 +30,4 @@ addEventListener('pagehide',event=>{if(event.persisted)return;hidden=true;/*cloc
 
 function adopt(parent,rows){/*control.adopt-rows*/node.dataset.k=row.key;/*control.adopt-site*/if(row.children/*control.window-adopt*/)adopt(node,row.children);});}
 
-const equal=(a,b)=>a===b||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i])));
+/*turn.equality*/

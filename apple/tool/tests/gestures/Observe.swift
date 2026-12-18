@@ -423,6 +423,15 @@ final class Observe: XCTestCase {
   }
 
   @MainActor
+  private func settle(_ description: String, _ ready: @escaping () -> Bool) {
+    let condition = NSPredicate { _, _ in ready() }
+    expectation(for: condition, evaluatedWith: self)
+    waitForExpectations(timeout: 5) { error in
+      if error != nil { XCTFail(description) }
+    }
+  }
+
+  @MainActor
   func testGroupedDeleteConsumesOneSidewaysDrag() {
     continueAfterFailure = false
     let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.delete-rows-core.release")
@@ -432,13 +441,6 @@ final class Observe: XCTestCase {
     let first = app.staticTexts["Oat bowl 0"]
     let second = app.staticTexts["Eggs 0"]
     let day = app.staticTexts["Day 0"]
-    func settle(_ description: String, _ ready: @escaping () -> Bool) {
-      let condition = NSPredicate { _, _ in ready() }
-      expectation(for: condition, evaluatedWith: app)
-      waitForExpectations(timeout: 5) { error in
-        if error != nil { XCTFail(description) }
-      }
-    }
     settle("The first day should show both rows") { first.exists && second.exists && day.exists }
     let start = day.frame.minX
     let a = first.frame.minX
@@ -461,11 +463,44 @@ final class Observe: XCTestCase {
         abs(first.frame.minX - a) < 1 && abs(second.frame.minX - b) < 1
           && abs(day.frame.minX - start) < 1
       }
-      XCTAssertTrue(app.staticTexts["Page 0"].exists)
-      XCTAssertTrue(app.staticTexts["Idle"].exists)
+      XCTAssertTrue(app.staticTexts["Idle 0 on page 0"].exists)
     }
     swipe(day, by: 285)
-    settle("The next drag should page") { app.staticTexts["Page 1"].exists }
+    settle("The next drag should page") { app.staticTexts["Idle 0 on page 1"].exists }
+  }
+
+  @MainActor
+  func testDeleteRowInPager() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.delete-rows-core.release")
+    app.launch()
+    defer { app.terminate() }
+    let idle = app.staticTexts["Idle 0 on page 0"]
+    settle("The counter should start at zero") { idle.exists }
+    let x = app.staticTexts["Oat bowl 0"].frame.minX
+    let origin = app.coordinate(withNormalizedOffset: .zero)
+    func swipe(_ item: String, by distance: CGFloat) {
+      let label = app.staticTexts[item]
+      XCTAssertTrue(label.isHittable)
+      let start = origin.withOffset(CGVector(dx: 319, dy: label.frame.midY))
+      start.press(
+        forDuration: 0, thenDragTo: start.withOffset(CGVector(dx: -distance, dy: 0)),
+        withVelocity: 900, thenHoldForDuration: 0)
+    }
+    swipe("Disabled 0", by: 280)
+    settle("A disabled swipe should leave the action closed") {
+      idle.exists && abs(app.staticTexts["Disabled 0"].frame.minX - x) < 1
+    }
+    swipe("Eggs 0", by: 280)
+    let once = app.staticTexts["Eggs 1 on page 0"]
+    settle("A full swipe should press once and close the row") {
+      once.exists && abs(app.staticTexts["Eggs 0"].frame.minX - x) < 1
+    }
+    swipe("Oat bowl 0", by: 90)
+    let delete = app.buttons["Oat bowl 0-delete"]
+    settle("A short swipe should only reveal Delete") { delete.isHittable && once.exists }
+    delete.tap()
+    settle("Tapping Delete should press once") { app.staticTexts["Oat bowl 2 on page 0"].exists }
   }
 
   func testDevelopment() { driveGestures("development") }

@@ -866,17 +866,8 @@ fn requests_match_engine() {
     }
     let seen = page(&html, &want["steps"]);
     assert!(compare(&want, &seen), "want {want}\nseen {seen}");
-    if let Some(destination) = std::env::var_os("EXACT_REQUESTS_RECORD") {
-        let target = if destination == "1" {
-            root().join("web/tests/sources-requests.json")
-        } else {
-            destination.into()
-        };
-        std::fs::write(
-            target,
-            json!({"html":html,"engine":want}).to_string() + "\n",
-        )
-        .unwrap();
+    if let Some(path) = std::env::var_os("EXACT_REQUESTS_RECORD") {
+        std::fs::write(path, json!({"html":html,"engine":want}).to_string() + "\n").unwrap();
     }
     println!("REQUESTS_MATCH=7 requests, 11 frames");
 }

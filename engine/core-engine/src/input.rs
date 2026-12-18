@@ -1201,11 +1201,10 @@ where
         if session.commands().is_empty() {
             return;
         }
-        for args in session.drain_named_commands("postMessage") {
-            if let (Some(text), Some(target)) = (
-                args.first().and_then(Value::as_str),
-                args.get(1).and_then(Value::as_str),
-            ) {
+        for (_, args) in
+            session.drain_command_overloads(|name, arity| name == "postMessage" && arity == 2)
+        {
+            if let (Some(text), Some(target)) = (args[0].as_str(), args[1].as_str()) {
                 self.window.surface_messages.push(crate::SurfaceMessage {
                     target: target.to_owned(),
                     text: text.to_owned(),

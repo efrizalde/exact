@@ -14,15 +14,20 @@ pub fn receives(ty: &Ty, decl: &str) -> bool {
 
 /// Why a handler cannot receive a declared view event.
 pub enum Mismatch<'a> {
-    /// The action needs more arguments than the event supplies.
+    /// The unbound parameters do not match the number of event arguments.
     Arity,
     /// The parameter type and the incompatible event argument.
     Argument(&'a Ty, &'a str),
 }
 
-/// A handler may ignore trailing event arguments.
-pub fn check_handler<'a>(params: &'a [Ty], args: &'a [String]) -> Result<(), Mismatch<'a>> {
-    if params.len() > args.len() {
+/// Local providers send the whole payload. Other packages allow a handler
+/// to ignore trailing event arguments.
+pub fn check_handler<'a>(
+    params: &'a [Ty],
+    args: &'a [String],
+    local: bool,
+) -> Result<(), Mismatch<'a>> {
+    if params.len() > args.len() || local && params.len() < args.len() {
         return Err(Mismatch::Arity);
     }
     for (param, arg) in params.iter().zip(args) {

@@ -54,6 +54,8 @@ final class AppViewport {
     } else {
       window.styleMask.remove(.fullSizeContentView)
     }
+    // An opaque title bar takes the hit before AppKit can ask the pressed view about dragging.
+    window.titlebarAppearsTransparent = cover
     fitting = false
     view.routeSheets.fitChanged()
     view.needsLayout = true

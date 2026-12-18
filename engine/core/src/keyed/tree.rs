@@ -419,7 +419,7 @@ pub fn place_with<V: Clone>(
 ) -> Result<Vec<SlotId>, CoreFault> {
     turn.table_work()
         .count(|c| c.rows_reconciled += edits.len() as u64);
-    let mut inserted = Vec::new();
+    let mut slots = Vec::new();
     if !apply_labels(turn, parent, &mut edits, text)? {
         let mut keyed = Vec::with_capacity(edits.len());
         // Take only receipt fields. Keep the bindings and children in the
@@ -436,7 +436,6 @@ pub fn place_with<V: Clone>(
                         at: *at,
                         fields: take_fields(node, text),
                     });
-                    inserted.push(*at);
                 }
                 Placed::Update { id, node } => {
                     let fields = take_fields(node, text);
@@ -455,17 +454,7 @@ pub fn place_with<V: Clone>(
                 .collection(parent)
                 .ok_or(CoreFault::InvalidPlan)?
                 .base();
-            turn.apply_keyed(KeyedReceipt { base, edits: keyed })?;
-        }
-    }
-    let mut slots = Vec::with_capacity(inserted.len());
-    if !inserted.is_empty() {
-        let order = turn
-            .collection(parent)
-            .ok_or(CoreFault::InvalidPlan)?
-            .order();
-        for at in inserted {
-            slots.push(order.select_logical(at)?);
+            turn.apply_batch(base, &mut keyed, Some(&mut slots))?;
         }
     }
     let mut fresh = slots.iter();
@@ -548,7 +537,7 @@ fn publish_from<V: Clone>(
             Ok(())
         };
         if run.len() > 1 {
-            turn.with_style_run(id, peer, apply)?;
+            turn.with_style_run(id, peer, run.len(), apply)?;
         } else {
             apply(turn)?;
             if style(run[0].0) {
@@ -658,6 +647,7 @@ fn descend<V: Clone>(
     // One recent slot per bucket for this walk only. A collision costs a miss.
     let mut peers = [None; 32];
     let mut ids = Vec::new();
+    let mut inserts = Vec::new();
     let mut replaced = siblings::Replaced::default();
     let partial = pending
         .first()
@@ -680,16 +670,29 @@ fn descend<V: Clone>(
         } else {
             let compare = |held: &KeyedRow, node: &Node<V>, _| matches_row(held, node, text);
             let take = |node: &mut Node<V>| take_fields(node, text);
-            if fresh || !turn.update_matching(parent, &mut nodes, compare, take)? {
-                let rows = nodes.iter_mut().map(take).collect();
-                turn.replace_order(parent, rows)?;
-            }
             ids.clear();
-            ids.extend(
-                turn.collection(parent)
+            if fresh {
+                let base = turn
+                    .collection(parent)
                     .ok_or(CoreFault::InvalidPlan)?
-                    .iter(),
-            );
+                    .base();
+                turn.populate(
+                    base,
+                    nodes.iter_mut().map(take),
+                    &mut inserts,
+                    Some(&mut ids),
+                )?;
+            } else {
+                if !turn.update_matching(parent, &mut nodes, compare, take)? {
+                    let rows = nodes.iter_mut().map(take).collect();
+                    turn.replace_order(parent, rows)?;
+                }
+                ids.extend(
+                    turn.collection(parent)
+                        .ok_or(CoreFault::InvalidPlan)?
+                        .iter(),
+                );
+            }
         }
         let mut below = siblings::spans(parts)
             .filter(|part| !part.reuse)

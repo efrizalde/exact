@@ -1,14 +1,8 @@
-//! Every example in the guides compiles (LLP 1086 D10): each fenced
-//! `contract` block in `docs/*.md`, the recipes (`docs/recipes/*.md`, LLP
-//! 1116 D3) and `README.md` compiles with no errors, those a builder copies
-//! (README's, the recipes', start-here's) with no warnings either, and each
-//! `contract-test` block parses. A deliberately partial block is fenced
-//! `text`. A `forma` block is checked as a design, and is the design of
-//! the `contract` blocks after it in its section (LLP 1121 D2). Every
-//! failure is reported in one run. So does every starter
-//! pattern (`docs/patterns/<name>/`, LLP 1116.001 D3), and the async lane
-//! verifies an app `exact new` made, untouched and with each pattern
-//! written into it.
+//! Compile the guides' `contract` examples and parse their `contract-test`
+//! blocks (LLP 1086 D10). Fence partial examples as `text`. A `forma` block
+//! supplies the design for subsequent examples in its section (LLP 1121 D2).
+//! Recipes must also compile without warnings (LLP 1116 D3). The async lane
+//! verifies an `exact new` app with each starter pattern (LLP 1116.001 D3).
 
 use std::path::{Path, PathBuf};
 
@@ -36,8 +30,12 @@ impl Block {
     }
 }
 
-/// `README.md`, every `docs/*.md` and every recipe (`docs/recipes/*.md`),
-/// by path from the repo root.
+const TESTING_GUIDE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/site/pages/testing.md"
+);
+
+/// The Contract reference, its recipes and the testing guide.
 pub(crate) fn documents() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../reference");
     let mut docs: Vec<PathBuf> = ["docs", "docs/recipes"]
@@ -46,6 +44,7 @@ pub(crate) fn documents() -> Vec<PathBuf> {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
         .collect();
+    docs.push(TESTING_GUIDE.into());
     docs.sort();
     docs
 }
@@ -138,6 +137,44 @@ pub(crate) fn blocks() -> Vec<Block> {
         assert!(open.is_none(), "{}: unclosed fence", shown.display());
     }
     out
+}
+
+#[test]
+fn testing_guide_covers_hostless_steps_and_each_example_parses() {
+    let guide = std::fs::read_to_string(TESTING_GUIDE).unwrap();
+    let section = guide.split_once("## Steps\n").unwrap().1;
+    let examples: Vec<_> = section
+        .lines()
+        .take_while(|line| !line.starts_with("## "))
+        .filter_map(|row| row.strip_prefix('|')?.split('|').next())
+        .flat_map(|cell| cell.split('`').skip(1).step_by(2))
+        .collect();
+    for step in [
+        "prefer prefers-reduced-motion",
+        "prefer prefers-color-scheme",
+        "prefer root-font-size",
+        "prefer visibility-state",
+        "prefer safe-area",
+        "rotate",
+        "pick",
+        "expect focused",
+        "expect name",
+        "expect fetch",
+        "expect request",
+        "expect no requests",
+    ] {
+        let prefix = format!("{step} ");
+        assert!(
+            examples
+                .iter()
+                .any(|s| *s == step || s.starts_with(&prefix)),
+            "missing `{step}` in Steps"
+        );
+    }
+    for example in examples {
+        contract::tests(&format!("test \"example\":\n  {example}\n"))
+            .unwrap_or_else(|e| panic!("testing.md: `{example}`: {e}"));
+    }
 }
 
 #[test]

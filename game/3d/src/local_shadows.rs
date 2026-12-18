@@ -10,7 +10,7 @@ use exact_game_core::data::{decimal, Replaced};
 use exact_game_core::math::{tan, Lerp, Pose, Vec3};
 use exact_game_core::{components, Owner, Tick, ViewId};
 use exact_game_render_core::{
-    Changes, Filter, Fitted, FrameAt, FrameData, Pipeline, Records, Registrar, Sampled,
+    Changes, Filter, Fitted, FrameAt, FrameData, Pipeline, PipelineId, Records, Registrar, Sampled,
 };
 use exact_gpu_device::Stages;
 
@@ -162,6 +162,7 @@ pub struct State {
     shadowed: Vec<(Option<ViewId>, Owner)>,
     lights: Vec<TrackedLight>,
     views: Vec<ViewCache>,
+    atlas_depth: Vec<(PipelineId, PipelineId)>,
     pub(crate) work: LocalShadowWork,
     #[cfg(debug_assertions)]
     pub(crate) seed: Option<LocalShadowFault>,
@@ -175,6 +176,7 @@ impl State {
             shadowed: Vec::new(),
             lights: Vec::new(),
             views: Vec::new(),
+            atlas_depth: Vec::new(),
             work: LocalShadowWork::default(),
             #[cfg(debug_assertions)]
             seed: None,
@@ -195,6 +197,13 @@ pub(crate) type SocketLookup<'a> =
 pub struct Hooks {
     pub register: fn(&State, &mut Registrar<'_>, Option<Shadows>, Filter),
     pub read: fn(Pipeline, u32) -> Pipeline,
+    pub split_depth: fn(
+        &mut State,
+        Pipeline,
+        &'static str,
+        &mut dyn FnMut(Pipeline) -> PipelineId,
+    ) -> PipelineId,
+    pub atlas_depth: fn(&State, PipelineId) -> PipelineId,
     #[cfg(not(exact_baked_shaders))]
     pub text: fn(&State, u32, &mut String),
     pub sync: fn(&mut State, &Changes<'_>, &mut Records<'_>),
@@ -211,6 +220,20 @@ pub struct Hooks {
 }
 
 pub(crate) static HOOKS: Hooks = Hooks {
+    // Without sun cascades the atlas shares the camera's pipelines until a fade needs different coverage.
+    split_depth: |state, p, entry, register| {
+        let local = register(p.clone());
+        let view = register(p.fragment(entry));
+        state.atlas_depth.push((view, local));
+        view
+    },
+    atlas_depth: |state, view| {
+        state
+            .atlas_depth
+            .iter()
+            .find(|p| p.0 == view)
+            .map_or(view, |p| p.1)
+    },
     register: |state, r, shadows, filter| {
         r.look::<LampShadow>();
         r.shader_part(19, &[1]);

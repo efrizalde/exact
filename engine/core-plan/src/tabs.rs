@@ -154,11 +154,11 @@ pub(crate) fn panel_sites(p: &Plan) -> Vec<u32> {
     let panel = |n: NodesId| {
         let role = bound(n, PropId::AccessibilityRole).last();
         let role = role.and_then(|b| {
-            let code = p.code(b.expr);
-            crate::direct(code, Opcode::Str).or_else(|| {
-                let id = crate::direct(code, Opcode::LoadDerive)?;
+            let code = p.code_at(b.expr);
+            crate::direct(&code, Opcode::Str).or_else(|| {
+                let id = crate::direct(&code, Opcode::LoadDerive)?;
                 let derive = p.derives.get(id as usize)?;
-                crate::direct(p.code(derive.body), Opcode::Str)
+                crate::direct(&p.code_at(derive.body), Opcode::Str)
             })
         });
         if role.map(|id| p.str(StrId(id))) != Some("tabpanel") {
@@ -205,7 +205,7 @@ pub(crate) fn unwrapped_panels(p: &Plan) -> usize {
         let arm = match (nodes, regions.next(), regions.next()) {
             (0, None, _) => true,
             (0, Some(r), None) => {
-                let subject = crate::code::Scan::default().literal(p.code(r.subject));
+                let subject = crate::code::Scan::default().literal(&p.code_at(r.subject));
                 r.kind == exact_plan::RegionKind::When
                     && matches!(subject, Ok(crate::code::Value::Bool(true)))
             }
@@ -442,7 +442,7 @@ fn lower<const ROWS: u32, const WINDOWS: bool>(
         for b in n.bindings.iter().map(|id| p.binding(id)) {
             let read = READ.iter().position(|prop| *prop as u16 == b.id);
             if let (BindingKind::Prop, Some(read)) = (b.kind, read) {
-                reads.push((read, body(p.code(b.expr))?));
+                reads.push((read, body(&p.code_at(b.expr))?));
             }
         }
         mounted.push(Mounted {

@@ -55,6 +55,20 @@ pub fn package(root: &Path) -> Result<Option<String>, Refusal> {
     Ok(Some(name.to_owned()))
 }
 
+/// A module under rust/ supplies fixed queries. Live exports have a separate carrier.
+pub fn fixed_package(root: &Path) -> Result<Option<String>, Refusal> {
+    if !root.join("rust").is_dir() {
+        return Ok(None);
+    }
+    let name = package(root)?;
+    if name.is_some() && (root.join("app.ibc").exists() || root.join("logic").exists()) {
+        return Err(refuse(
+            "A Rust snapshot cannot supply calls alongside app.ibc or live logic",
+        ));
+    }
+    Ok(name)
+}
+
 pub fn inputs(root: &Path, package: &str) -> Result<String, Refusal> {
     let root = root.canonicalize().map_err(|e| refuse(e.to_string()))?;
     let mut hash = Sha256::new();
@@ -102,14 +116,18 @@ fn closed(
     {
         return Err(refuse("Every app source must have a fixed Rust query"));
     }
-    let baked = entry.evaluate(|request| {
+    entry.evaluate(|request| {
         let bytes = call(request)?;
         Value::from_bytes_bounded(&bytes, (1_000_000, LIMIT))
             .ok()
             .flatten()
             .filter(|value| value.to_bytes() == bytes)
             .ok_or_else(|| refuse("Expected one bounded, canonical answer"))
-    })?;
+    })
+}
+
+fn fold(entry: &Entry<'_>, baked: Plan) -> Result<Plan, Refusal> {
+    let app = |name| !exact_plan::host_owned_source(entry.plan.str(name));
     let mut folded = entry.fold(baked)?;
     if folded.resources.iter().any(|r| app(r.source)) {
         return Err(refuse("A Rust call still needs a runtime provider"));
@@ -127,7 +145,7 @@ pub fn prepare(
 ) -> Result<Vec<u8>, Refusal> {
     let mut calls = Vec::new();
     let mut budget = LIMIT;
-    closed(entry, |request| {
+    let baked = closed(entry, |request| {
         let answer = call(request)?;
         budget = budget
             .checked_sub(request.len() + answer.len())
@@ -136,6 +154,7 @@ pub fn prepare(
         calls.push((STANDARD.encode(request), STANDARD.encode(&answer)));
         Ok(answer)
     })?;
+    fold(entry, baked)?;
     calls.sort_unstable();
     let answers = Answers {
         inputs,
@@ -159,8 +178,23 @@ pub fn excludes_arm(plan: &Plan, arm: exact_plan::ArmsId) -> bool {
 }
 
 pub fn apply(root: &Path, package: &str, plan: &Plan) -> Result<Plan, Refusal> {
-    let root = root.canonicalize().map_err(|e| refuse(e.to_string()))?;
     let entry = Entry::new(plan)?;
+    fold(&entry, replay(root, package, &entry)?)
+}
+
+/// Keep the checked values and argument identities for delivery as individual calls.
+pub fn queries(root: &Path, package: &str, plan: &Plan) -> Result<Plan, Refusal> {
+    match fs::symlink_metadata(root.join("rust/answers.json")) {
+        Ok(_) => replay(root, package, &Entry::new(plan)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            super::rust::invoke(plan, root, package, "queries").map(|(baked, _)| baked)
+        }
+        Err(e) => Err(refuse(e.to_string())),
+    }
+}
+
+fn replay(root: &Path, package: &str, entry: &Entry<'_>) -> Result<Plan, Refusal> {
+    let root = root.canonicalize().map_err(|e| refuse(e.to_string()))?;
     let bytes = read(&root, "rust/answers.json")?;
     let (digest, answers): (String, Answers) =
         serde_json::from_slice(&bytes).map_err(|_| refuse("Malformed Rust answers"))?;
@@ -174,7 +208,7 @@ pub fn apply(root: &Path, package: &str, plan: &Plan) -> Result<Plan, Refusal> {
         return Err(refuse("Damaged or duplicate Rust answers"));
     }
     let mut calls: BTreeMap<_, _> = answers.calls.into_iter().collect();
-    let folded = closed(&entry, |request| {
+    let baked = closed(entry, |request| {
         let answer = calls
             .remove(&STANDARD.encode(request))
             .ok_or_else(|| refuse("Missing Rust answer for these arguments"))?;
@@ -185,7 +219,7 @@ pub fn apply(root: &Path, package: &str, plan: &Plan) -> Result<Plan, Refusal> {
     if !calls.is_empty() {
         return Err(refuse("Unexpected Rust answers"));
     }
-    Ok(folded)
+    Ok(baked)
 }
 
 #[test]

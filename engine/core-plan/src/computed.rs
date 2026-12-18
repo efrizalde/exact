@@ -20,6 +20,8 @@ pub enum Declaration {
     Shadows(crate::paint::ShadowList),
     Gradient(Option<crate::paint::Gradient>),
     EmptyAnim(bool),
+    #[cfg(not(exact_core_no_std))]
+    Transition(crate::presentation::CssList),
     KeyframeAnims(crate::paint::AnimList),
     Paint(crate::paint::PaintOp),
     PlaceholderColour([u32; 2]),
@@ -340,7 +342,8 @@ fn dynamic_style(
 /// complete a unit begun in the variable part of a concatenation.
 pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
     use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
-    let mut reader = exact_plan::bytes::Reader::new(plan.code(binding.expr));
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut possible = true;
     let mut fixed_suffix = false;
     while !reader.is_empty() {
@@ -938,6 +941,8 @@ impl Declaration {
             | Declaration::EmptyShadow
             | Declaration::KeyframeAnims(_)
             | Declaration::EmptyAnim(_) => return Err(CoreFault::InvalidPlan),
+            #[cfg(not(exact_core_no_std))]
+            Declaration::Transition(_) => return Err(CoreFault::InvalidPlan),
             Declaration::Invalid(detail) => {
                 journal.push(format!("view {view}: {detail}"));
                 None
@@ -1107,7 +1112,7 @@ fn node_display<const SELECT: u32>(
         }) {
             continue;
         }
-        match crate::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+        match crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str) {
             Some(id) => {
                 word(p.str(exact_plan::StrId(id)));
             }
@@ -1122,7 +1127,7 @@ fn node_display<const SELECT: u32>(
 
 /// The typed literal a generated style link answers for, including numeric paint rows.
 pub fn literal_value(p: &Plan, b: &BindingsRow) -> Option<Value> {
-    Some(match crate::code::Scan::scalar(p.code(b.expr))? {
+    Some(match crate::code::Scan::scalar(&p.code_at(b.expr))? {
         crate::code::Value::Number(n) => Value::Number(n),
         crate::code::Value::Bool(v) => Value::Bool(v),
         crate::code::Value::Str(s) => Value::str(p.str(s)),

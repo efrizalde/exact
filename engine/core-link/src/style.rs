@@ -64,8 +64,8 @@ pub(crate) fn parse_with_roles_and_themes(
     if value.as_str().and_then(metrics::named).is_some() {
         return None;
     }
-    // The theme reader notes each base name before it reads the scale for it, in the
-    // process's column. The plans admitted define none of their own.
+    // Reject any fallback to the process scale. The column reader substitutes
+    // lengths before the setter runs.
     let (declaration, read) = theme::recorded(|| set(plan, binding, value, allow_roles));
     if read.iter().any(|name| scale::is_base(name)) {
         return None;
@@ -143,14 +143,16 @@ pub(super) fn in_column(
     }
     // A name the design defines is the design's in every column.
     let base = |word: &str| {
+        let value = scale::of(word, column)?;
         let own = plan.theme.iter().any(|row| plan.str(row.name) == word);
-        (!own)
-            .then(|| scale::of(word, column))
-            .flatten()
-            .map(scale::css)
+        (!own).then(|| scale::css(value))
     };
     let text = text.trim();
     base(text)
+        .or_else(|| match exact_core_plan::theme_fixed_scalar(plan, text) {
+            Some((1, name)) => base(name),
+            _ => None,
+        })
         .or_else(|| theme::math_with(text, base))
         .map(|text| Value::str(&text))
 }
@@ -256,19 +258,20 @@ fn set(
         )));
     }
     if matches!(id, K::Transition | K::LayoutTransition) {
-        let text = exact_core_plan::presentation::transition_text(value)?;
-        if text != "none" {
-            // A layout choice carries its duration; the plan fixed the rest of its timing.
-            let seconds = (id == K::LayoutTransition)
-                .then(|| exact_core_plan::presentation::layout_duration(text))
-                .flatten();
-            return Some(seconds.map_or(Declaration::Clear, |s| {
-                Declaration::Paint(super::paint::PaintOp::layout_duration(s.to_bits()))
-            }));
-        }
-        return Some(Declaration::Paint(super::paint::PaintOp::skip_transition(
-            id == K::LayoutTransition,
-        )));
+        use super::paint::PaintOp;
+        use exact_core_plan::presentation::{css_declaration, layout_duration, transition_text};
+        let text = transition_text(value)?;
+        return if text == "none" {
+            Some(Declaration::Paint(PaintOp::skip_transition(
+                id == K::LayoutTransition,
+            )))
+        } else if id == K::Transition {
+            css_declaration(plan, binding, value)
+        } else {
+            Some(layout_duration(text).map_or(Declaration::Clear, |s| {
+                Declaration::Paint(PaintOp::layout_duration(s.to_bits()))
+            }))
+        };
     }
     if id == K::ControlSize {
         use exact_core::style_ir::{
@@ -332,18 +335,16 @@ fn set(
         }
         return Some(Declaration::Palette(colors.into()));
     }
-    if id == K::BackgroundImage {
-        let mut patch = StyleProps::default();
-        set_binding_style(&mut patch, binding, value, plan).ok()?;
-        let RowValue::BackgroundImage(image) = patch.get(id) else {
-            return None;
-        };
-        return paint_values::gradient(image).map(Declaration::Gradient);
-    }
-    if id == K::BoxShadow {
+    if matches!(id, K::BackgroundImage | K::BoxShadow) {
         use super::paint::{ShadowColour, ShadowLayer, ShadowList};
+        if matches!(value, Value::Option(None)) {
+            return Some(Declaration::Clear);
+        }
         let mut patch = StyleProps::default();
         set_binding_style(&mut patch, binding, value, plan).ok()?;
+        if id == K::BackgroundImage {
+            return paint_values::gradient(&patch.background_image).map(Declaration::Gradient);
+        }
         if !patch.mask.has(id) {
             return None;
         }
@@ -466,8 +467,9 @@ fn set(
             });
         if lower.contains("color(--")
             || text.contains("-exact-platform-color(")
-            || (box_property.is_some()
-                && lower.contains("-exact-")
+            || (box_property.is_some_and(|p| {
+                p.border_width_side().is_none() || lower.trim() != "-exact-hairline"
+            }) && lower.contains("-exact-")
                 && !lower.contains("env(-exact-")
                 && !lower.contains("var(--exact-safe-area-inset-")
                 && !exact_kernel_style::style::env::reads_local_region(&lower)
@@ -766,23 +768,23 @@ pub(super) fn metric_with_roles(
 ) -> Option<Declaration> {
     let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
     let is_paint = super::paint::field(id.name()).is_some();
-    if !is_paint {
-        super::style_operand(id)?;
-    }
-    let written = in_column(plan, b, value, column)?;
-    // Keep authored scale tokens separate from compiler-selected row metrics.
-    let row_length = !b.written
-        && value
-            .as_str()
-            .and_then(exact_kernel_style::style::metrics::named)
-            .is_some()
-        && super::style_operand(id).is_some_and(|p| p.font_relative_length());
-    if row_length {
+    let length = !is_paint && super::style_operand(id)?.font_relative_length();
+    let written = in_column(plan, b, value, column);
+    // A ramp can be written directly or supplied by the selected column.
+    if length {
         use exact_kernel_style::style::relative::{named_length, Unit};
-        if let Some(Unit::Ramp(index)) = written.as_str().and_then(named_length) {
+        let text = written.as_ref().unwrap_or(value).as_str();
+        if let Some(Unit::Ramp(index)) = text.and_then(named_length) {
             return Some(Declaration::Set(StyleValue::LengthRamp(index)));
         }
     }
+    let written = written?;
+    let row_length = length
+        && !b.written
+        && value
+            .as_str()
+            .and_then(exact_kernel_style::style::metrics::named)
+            .is_some();
     match parse_metric(plan, b, value, &written, column, allow_roles)? {
         d @ Declaration::Clear => Some(d),
         d @ Declaration::Paint(_) if is_paint => Some(d),
@@ -1065,8 +1067,15 @@ pub(super) fn guards(
         s => {
             let raw = s.as_str()?;
             // Display consumes the keyword itself. A token's colour is never a display value.
-            alias = super::theme_fixed_literal(p, raw)
-                .filter(|&resolved| id != exact_kernel_style::StyleId::Display && resolved != raw)
+            let resolved = super::theme_fixed_literal(p, raw)
+                .filter(|_| id != exact_kernel_style::StyleId::Display);
+            // Both layout and paint pass the base name to the column reader.
+            // Share its arm with direct uses instead of emitting one per alias.
+            let raw = resolved
+                .filter(|name| exact_kernel_style::style::scale::is_base(name))
+                .unwrap_or(raw);
+            alias = resolved
+                .filter(|&s| s != raw)
                 .map(|resolved| (true, format!("v.as_str() == Some({resolved:?})")));
             format!("v.as_str() == Some({raw:?})")
         }
@@ -1097,8 +1106,8 @@ pub(super) fn open_lengths<'a>(
         return Some(out);
     }
     let font = id == StyleId::FontSize;
-    let code = plan.code(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut prefix = None;
     while !reader.is_empty() {
         let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
@@ -1120,7 +1129,7 @@ pub(super) fn open_lengths<'a>(
             continue;
         };
         if exact_core_eval::instruction(&mut tail).ok()?.0 != Opcode::Concat
-            || !returns(code, reader.position() + tail.position())
+            || !returns(&code, reader.position() + tail.position())
         {
             continue;
         }
@@ -1215,8 +1224,8 @@ pub(super) fn open_padding(
     {
         return Some(());
     }
-    let code = plan.code(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut word = None;
     while !reader.is_empty() {
         let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;

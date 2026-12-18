@@ -153,7 +153,8 @@ impl<S: Sole> WindowHook for core::cell::RefCell<S> {
 pub(crate) fn reads_index(p: &Plan) -> bool {
     let mut found = false;
     p.each_code(&mut |c| {
-        let mut r = exact_plan::bytes::Reader::new(p.code(c));
+        let bytes = p.code_at(c);
+        let mut r = exact_plan::bytes::Reader::new(&bytes);
         while !r.is_empty() && !found {
             match exact_core_eval::instruction(&mut r) {
                 Ok((op, _)) => found = op == Opcode::LoadIndex,

@@ -79,12 +79,12 @@ pub(super) fn init<const DATA: bool>(
     let mut slots = Vec::with_capacity(p.timers.len());
     for row in &p.timers {
         let gate = if row.gated {
-            lower(p.code(row.gate))?
+            lower(&p.code_at(row.gate))?
         } else {
             Vec::new()
         };
         let key = if row.keyed {
-            lower(p.code(row.key))?
+            lower(&p.code_at(row.key))?
         } else {
             Vec::new()
         };

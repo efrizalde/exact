@@ -96,9 +96,6 @@ prop.imageSource	An image's source outside the image catalogue: the default scen
 value.prop.accessibilityRole	An initial nonempty role with no recognized token cannot publish a first scene. A later unknown word commits and both scene readers refuse its revision.	Supply a recognized role token.
 value.prop.navigationBar	An unsupported initial native bar word cannot publish a first scene. A later invalid mode commits and both native readers refuse its revision.	Use auto, none or transparent.
 value.prop.rows	A fixed-sizing textarea with three preferred rows needs three line heights. The field receipt supplies two.	Select a textarea layout that applies the preferred row count.
-value.prop.datetime	A time element with an instant supplies formatted text and reserves its layout width.	Select the live time formatter and its reservation.
-value.prop.start	A progress with start and end instants shows the live fraction of their interval, and the reference clears both where they make none.	Select the live time clock for progress intervals.
-value.prop.end	A progress with start and end instants shows the live fraction of their interval, and the reference clears both where they make none.	Select the live time clock for progress intervals.
 value.prop.semanticTag	The result of an open tag binding can select a layout the descriptor cannot represent.	Use a literal tag or a conditional with known tag alternatives.
 value.prop.semanticTag.table	A view tagged table needs a shrink-to-fit table grid, cell tracks and border spacing.	Use explicit grid tracks and gaps on an ordinary view, or select the table layout engine.
 value.prop.semanticTag.tr	A table row places its cells in the enclosing table’s shared tracks.	Use a row with explicit column widths, or select the table layout engine.

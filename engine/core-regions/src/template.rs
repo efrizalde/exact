@@ -252,7 +252,7 @@ impl SoleSite {
         derive
             .checked_sub(p.component_def(caller.def).props.start)
             .and_then(|i| caller.args.iter().nth(i as usize))
-            .is_some_and(|arg| store::literal(p.code(p.arg(arg).expr)).is_some())
+            .is_some_and(|arg| store::literal(&p.code_at(p.arg(arg).expr)).is_some())
     }
 }
 /// Renders a keyed region that is a node's only content, so that its caller can keep it:
@@ -748,7 +748,7 @@ impl Forest {
         let Some(key) = &program.key else {
             return Ok(None);
         };
-        if !delivered::own(p.code(p.regions[region as usize].key)) {
+        if !delivered::own(&p.code_at(p.regions[region as usize].key)) {
             return Ok(None);
         }
         program

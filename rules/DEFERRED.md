@@ -114,6 +114,13 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-18)
 
+- **Request counts and header presence in authored tests** (LLP 1172.025.000 §1.1). Granted on
+  2026-12-18 under the owner's delegation for the backlog run, pending the
+  owner's ratification. A hostless test may count HTTP requests by URL
+  prefix and optional method from its first launch and check for a header
+  name on the last match. The waiver covers only these assertions in the
+  test syntax and driver. Header values remain inaccessible.
+
 - **Accessible names in hostless tests** (LLP 1172.025.000 §1.3). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
   owner's ratification. `expect name` may check the accessible name of a
@@ -166,9 +173,19 @@ Without one of the two, a reviewer refuses the change.
   LLP 1187.003). Each operation is a separate opt-in for the external OpenXR
   host. Exact owns the device and queue, and the host owns the presentation images.
 
+- **UIKit transition choices** (LLP 1207 D8, LLP 1172.012 E1), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The food-log voice control fixture selects a duration and easing for each
+  property or disables playback with `none`. Active lists share the same
+  properties and delays. Adding or removing properties stays deferred.
+
 - **UIKit press haptics and foreground blur** (owner waiver, LLP 1172.012).
   The diary port may request feedback at touch-down and blur the contents of a
   view. Ship press haptics first. Each capability is selected by the app.
+
+- **UIKit length aliases in Forma** (LLP 1190), granted 2026-12-18 under the owner's delegation, pending ratification.
+  A length token may name one base length without axes, conditions or a role
+  override. The app's definition takes precedence over the host scale.
+  Expressions over base lengths remain deferred.
 
 - **Native Contract rotation and layout transitions** (owner waiver 2026-12-13,
   LLP 1172.012 E1 and E4). The diary port uses rotation at eight sites and layout

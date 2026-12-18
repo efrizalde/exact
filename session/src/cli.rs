@@ -65,8 +65,14 @@ pub fn authored_test(request: &Request) -> Outcome {
     run_tests(request, None)
 }
 
-/// The CLI owns the TypeScript toolchain. Device session libraries never link it.
-pub type AppBuilder = fn(&Path, &str, &[String]) -> Result<Vec<u8>, String>;
+pub type RustAnswers = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
+
+/// The CLI owns the compilers. Device session libraries never link them.
+#[derive(Clone, Copy, Debug)]
+pub struct AppBuilder {
+    pub typescript: fn(&Path, &str, &[String]) -> Result<Vec<u8>, String>,
+    pub rust: fn(&Path, &exact_plan::Plan) -> Result<Option<RustAnswers>, String>,
+}
 
 pub fn test_with_builder(request: &Request, build: AppBuilder) -> Outcome {
     run_tests(request, Some(build))

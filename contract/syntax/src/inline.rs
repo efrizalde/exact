@@ -733,6 +733,46 @@ struct Fill {
 }
 
 impl Ctx<'_> {
+    fn retained(&self, name: &str, span: crate::Span) -> bool {
+        self.compiled.is_some_and(|set| set.contains(name))
+            && self
+                .compiled_sites
+                .is_none_or(|sites| sites.contains(&(name.to_owned(), span)))
+    }
+
+    // A framed child owns its state. An inlined child needs the arms around
+    // `children` on the stack when we lift its state (LLP 1017 P4c).
+    fn lifts_state(&self, children: &[Node]) -> bool {
+        if children.is_empty() {
+            return false;
+        }
+        let mut pending = vec![children];
+        let mut seen = BTreeSet::new();
+        while let Some(nodes) = pending.pop() {
+            for node in Node::walk(nodes) {
+                match node {
+                    Node::Use { name, span, .. } if !self.retained(name, *span) => {
+                        let Some(&index) = self.component_index.get(name.as_str()) else {
+                            continue;
+                        };
+                        if seen.insert(index) {
+                            let c = &self.file.components[index];
+                            if !c.states.is_empty() {
+                                return true;
+                            }
+                            pending.push(&c.view);
+                        }
+                    }
+                    Node::Children { .. } | Node::Slot { .. } if self.fill.is_some() => {
+                        return true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
     /// A fresh region tag.
     fn tag(&mut self) -> u32 {
         self.first_root = false;
@@ -940,11 +980,7 @@ fn inline_nodes(
                 args,
                 children,
                 span,
-            } if ctx.compiled.is_some_and(|set| set.contains(name))
-                && ctx
-                    .compiled_sites
-                    .is_none_or(|sites| sites.contains(&(name.clone(), *span))) =>
-            {
+            } if ctx.retained(name, *span) && !ctx.lifts_state(children) => {
                 vnext::inline_compiled_use(name, args, children, *span, subst, ctx, &mut out)
             }
             Node::Use { .. } => {

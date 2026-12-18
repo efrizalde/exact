@@ -26,6 +26,10 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import kotlin.math.roundToInt
 
+internal fun interface FieldSettlement {
+    operator fun invoke(generation: Int, accepted: Boolean, engineQueued: Boolean)
+}
+
 internal fun interface FieldDispatch<T> {
     operator fun invoke(
         nodeId: Int,
@@ -33,7 +37,7 @@ internal fun interface FieldDispatch<T> {
         gen: Int,
         value: T,
         secure: Boolean,
-        onSettled: (generation: Int, accepted: Boolean, engineQueued: Boolean) -> Unit,
+        onSettled: FieldSettlement,
     )
 }
 
@@ -160,7 +164,7 @@ internal class ExactFieldHost(
         }
     }
 
-    private class FieldBinding(val view: ExactEditText, val defaultKeyListener: KeyListener?) {
+    private inner class FieldBinding(val view: ExactEditText, val defaultKeyListener: KeyListener?) : FieldSettlement {
         var generation: Int = Int.MIN_VALUE
         var leftPx: Int = Int.MIN_VALUE
         var topPx: Int = Int.MIN_VALUE
@@ -204,6 +208,13 @@ internal class ExactFieldHost(
         var deferredInputTypeHints: Int? = null
         var predictiveBackTransformed: Boolean = false
         var hasPredictiveBackClip: Boolean = false
+
+        override fun invoke(generation: Int, accepted: Boolean, engineQueued: Boolean) {
+            if (this.generation != generation) return
+            pendingTextPosts = (pendingTextPosts - 1).coerceAtLeast(0)
+            this.engineEditQueued = engineQueued
+            maybeReleaseHeldEngineText(this)
+        }
     }
 
     private var focus: FieldFocus? = null
@@ -691,19 +702,20 @@ internal class ExactFieldHost(
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 if (binding.suppressWatch) return
-                val value = s?.toString() ?: ""
+                val value = s ?: ""
                 if (binding.changeOnlyMode) {
-                    binding.changeDraftDirty = (value != binding.changeDraftOriginal)
+                    binding.changeDraftDirty = !android.text.TextUtils.equals(value, binding.changeDraftOriginal)
                     return
                 }
                 val composing = edit.inImeBatchEdit || (s != null && BaseInputConnection.getComposingSpanStart(s) >= 0)
-                if (!ExactActivity.shouldDispatchFieldEdit(composing, value, binding.lastDispatchedText)) {
-                    if (!composing) maybeReleaseHeldEngineText(binding)
+                if (composing) return
+                if (android.text.TextUtils.equals(value, binding.lastDispatchedText)) {
+                    maybeReleaseHeldEngineText(binding)
                     return
                 }
                 val target = scene.nodes[id] ?: return
                 if (target.inert || target.isDisabled || target.isReadonlyField) return
-                dispatchLiveTextEdit(id, binding, target, value)
+                dispatchLiveTextEdit(id, binding, target, value.toString())
             }
         })
         edit.setOnEditorActionListener { v, actionId, event ->
@@ -753,13 +765,7 @@ internal class ExactFieldHost(
         val secureAtCapture = binding.isSecure
         binding.lastDispatchedText = value
         binding.pendingTextPosts += 1
-        onDispatchText(id, rev, gen, value, secureAtCapture) { settledGen, _, queued ->
-            if (binding.generation == settledGen) {
-                binding.pendingTextPosts = (binding.pendingTextPosts - 1).coerceAtLeast(0)
-                binding.engineEditQueued = queued
-                maybeReleaseHeldEngineText(binding)
-            }
-        }
+        onDispatchText(id, rev, gen, value, secureAtCapture, binding)
     }
 
     private fun flushChangeDraft(id: Int, binding: FieldBinding) {
@@ -775,13 +781,7 @@ internal class ExactFieldHost(
         binding.changeDraftOriginal = value
         binding.lastDispatchedText = value
         binding.pendingTextPosts += 1
-        onDispatchText(id, rev, gen, value, secureAtCapture) { settledGen, _, queued ->
-            if (binding.generation == settledGen) {
-                binding.pendingTextPosts = (binding.pendingTextPosts - 1).coerceAtLeast(0)
-                binding.engineEditQueued = queued
-                maybeReleaseHeldEngineText(binding)
-            }
-        }
+        onDispatchText(id, rev, gen, value, secureAtCapture, binding)
     }
 
     private fun commitAndSubmit(id: Int, binding: FieldBinding, target: SceneNode) {

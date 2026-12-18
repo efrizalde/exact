@@ -45,11 +45,9 @@ pub(super) fn first_word(rule: Lower, word: &str) -> bool {
         Lower::Property(Field::Role) => {
             word.trim().is_empty()
                 || word.split_ascii_whitespace().any(|token| {
-                    token.eq_ignore_ascii_case("img")
-                        || token.eq_ignore_ascii_case("image")
-                        || catalog::ROLES
-                            .iter()
-                            .any(|(name, _)| name.eq_ignore_ascii_case(token))
+                    catalog::ROLES
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case(token))
                 })
         }
         Lower::Property(Field::String(StringProperty::NavigationBar)) if cfg!(exact_native) => {
@@ -151,6 +149,8 @@ fn binding_in<const SELECT: u32>(
                     },
                     false,
                 )),
+                #[cfg(not(exact_core_no_std))]
+                crate::Declaration::Transition(_) => Some(Binding::NoLayout),
                 crate::Declaration::EmptyShadow
                 | crate::Declaration::EmptyAnim(_)
                 | crate::Declaration::Clear => Some(Binding::NoLayout),
@@ -280,7 +280,7 @@ pub fn linked_declaration(
     let rule @ Lower::Style(_) = crate::rule_of(b, None)? else {
         return None;
     };
-    let v = code::Scan::scalar(p.code(b.expr))?;
+    let v = code::Scan::scalar(&p.code_at(b.expr))?;
     match binding::<{ crate::STYLED }>(p, b, rule, v, links)? {
         Binding::Linked(_, v) => Some(crate::Declaration::Set(v)),
         Binding::Clear(_) => Some(crate::Declaration::Clear),
@@ -296,7 +296,7 @@ pub fn names_text_style(p: &Plan, b: &exact_plan::BindingsRow, links: crate::Lin
         return false;
     }
     let rule = Lower::Style(StylePropId::FONT_SIZE);
-    match code::Scan::default().literal(p.code(b.expr)) {
+    match code::Scan::default().literal(&p.code_at(b.expr)) {
         Ok(v) => {
             // Every link is held here: this decides whether the product links the names.
             let names = Some(exact_core::style_ir::named::NAMED_STYLES);
@@ -411,7 +411,7 @@ pub(super) fn scene<const SELECT: u32>(
                 continue;
             }
             let key = binding_name(&b);
-            let v = scan.literal(p.code(b.expr)).map_err(|e| match e {
+            let v = scan.literal(&p.code_at(b.expr)).map_err(|e| match e {
                 code::ExpressionError::Opcode(op) => format!("translation lacks opcode.{op:?}"),
                 code::ExpressionError::Shape => format!("invalid literal expression for {key}"),
             })?;
@@ -449,7 +449,13 @@ pub(super) fn scene<const SELECT: u32>(
             match kind {
                 LayoutKind::Text
                     if links.property_mask & crate::CONTROLS != 0
-                        && nodes.iter().any(|&other| p.node(other).parent == Some(id)) =>
+                        && nodes.iter().any(|&other| p.node(other).parent == Some(id))
+                        && !crate::sites::literal_prop(
+                            p,
+                            &n,
+                            crate::vocab::PropId::SemanticTag,
+                        )
+                        .is_some_and(|tag| p.str(tag) == "time") =>
                 {
                     LayoutKind::Container
                 }

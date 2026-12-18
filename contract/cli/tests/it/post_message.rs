@@ -37,16 +37,11 @@ fn each_post_is_its_own_command_in_order() {
     for seed in ["carrot", "carrot", "tomato"] {
         r.act("buy", vec![Value::str(seed)]).unwrap();
     }
-    let posted: Vec<_> = r
-        .take_commands()
-        .into_iter()
-        .map(|c| (c.name, c.args))
-        .collect();
-    let expected = |seed: &str| {
-        (
-            "postMessage".to_string(),
-            vec![Value::str(&format!("buy {seed}")), Value::str("world")],
-        )
+    assert!(r.take_commands().is_empty());
+    let posted = r.engine.take_surface_messages();
+    let expected = |seed: &str| exact_core_engine::SurfaceMessage {
+        text: format!("buy {seed}"),
+        target: "world".into(),
     };
     assert_eq!(
         posted,
@@ -90,6 +85,7 @@ fn iframe_posts_use_live_ids_without_entering_the_canvas_queue() {
     .unwrap();
     runner.take_commands();
     runner.act("reply", vec![Value::str("pong")]).unwrap();
+    assert!(runner.engine.take_surface_messages().is_empty());
     let commands = runner.take_commands();
     assert_eq!(commands.len(), 2);
     for command in commands {
@@ -134,5 +130,12 @@ fn an_unmounted_declared_canvas_keeps_the_existing_post_protocol() {
     .unwrap();
     runner.take_commands();
     runner.act("buy", vec![Value::str("carrot")]).unwrap();
-    assert_eq!(runner.take_commands()[0].args.len(), 2);
+    assert!(runner.take_commands().is_empty());
+    assert_eq!(
+        runner.engine.take_surface_messages(),
+        [exact_core_engine::SurfaceMessage {
+            text: "buy carrot".into(),
+            target: "world".into(),
+        }]
+    );
 }

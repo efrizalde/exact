@@ -362,6 +362,20 @@ fn unknown_record_fields_name_declared_choices_at_the_original_import() {
     );
 }
 
+fn unknown_type(name: &str, in_scope: &[&str]) -> String {
+    let builtins = "AtomEvent AtomFace ClipboardEvent DOMRect DOMRectReadOnly DragDataItem
+        DragEvent Failure FocusEvent FrameCapture FrameDownload FrameNavigation FrameNewWindow
+        FrameUserPrompt Geometry HistorySwipeEvent InputEvent IntersectionObserverEntry
+        KeyboardEvent KeyboardGeometryEvent MIDIMessageEvent MarkdownSelection MediaMetadata
+        MediaSessionActionDetails MouseEvent Picked PointerEvent ReorderEvent ScrollDragEvent
+        ScrollEvent Selection TextDecorationSpan TextDecorations ToggleEvent WheelEvent";
+    let mut names: Vec<_> = builtins.split_whitespace().collect();
+    names.extend_from_slice(in_scope);
+    names.sort_unstable();
+    let choices = names.join("`, `");
+    format!("unknown type `{name}`; known named types: `number`, `string`, `bool`, `unit`, `action`, `{choices}`")
+}
+
 #[test]
 fn unknown_types_list_named_choices_at_the_original_import() {
     let app = App::new("type-choices");
@@ -381,7 +395,10 @@ fn unknown_types_list_named_choices_at_the_original_import() {
         .unwrap();
     let expected = contract::compile_path(&root).unwrap_err();
     assert_eq!(expected.id, "type-unknown");
-    assert_eq!(expected.message, "unknown type `Contcat`; known named types: `number`, `string`, `bool`, `unit`, `action`, `AtomEvent`, `AtomFace`, `ClipboardEvent`, `Contact`, `DOMRect`, `DOMRectReadOnly`, `DragEvent`, `Failure`, `FocusEvent`, `FrameCapture`, `FrameDownload`, `FrameNavigation`, `FrameNewWindow`, `FrameUserPrompt`, `Geometry`, `HistorySwipeEvent`, `InputEvent`, `IntersectionObserverEntry`, `KeyboardEvent`, `KeyboardGeometryEvent`, `MIDIMessageEvent`, `MarkdownSelection`, `MediaMetadata`, `MediaSessionActionDetails`, `MouseEvent`, `Picked`, `PointerEvent`, `ReorderEvent`, `ScrollDragEvent`, `ScrollEvent`, `Selection`, `TextDecorationSpan`, `TextDecorations`, `ToggleEvent`, `WheelEvent`, `Wrapper`, `Zulu`");
+    assert_eq!(
+        expected.message,
+        unknown_type("Contcat", &["Contact", "Wrapper", "Zulu"])
+    );
     let errors = diagnostics(&app.run(&[root.to_str().unwrap(), "--json"]), 1);
     same_error(&errors[0], &expected);
     assert_eq!(errors[0]["file"], model.to_str().unwrap());
@@ -399,43 +416,28 @@ fn unknown_types_list_named_choices_at_the_original_import() {
 fn type_choices_follow_the_resolver_without_duplicate_or_unavailable_names() {
     let app = App::new("type-choice-namespaces");
     let body = "component App\n  props\n    value: strng\n  view\n    text \"hello\"\n";
-    let primitive_names = "`number`, `string`, `bool`, `unit`, `action`";
-    for prefix in [
-        "",
-        "type string = {}\n",
-        "type Later = {\n  value: number,\n}\n",
+    for (prefix, extra) in [
+        ("", vec![]),
+        ("type string = {}\n", vec![]),
+        ("type Later = {\n  value: number,\n}\n", vec!["Later"]),
+        (
+            "routes nav\n  home \"/\"\n",
+            vec!["Entry", "Params", "Router", "SharedFiles", "Tab"],
+        ),
     ] {
         let root = app.write("app.contract", &format!("{prefix}{body}"));
         let error = contract::compile_path(&root).unwrap_err();
-        // `ClipboardEvent`, `DOMRect`, `DOMRectReadOnly`, `DragEvent`, `KeyboardEvent`, `KeyboardGeometryEvent`, `MIDIMessageEvent`, `MarkdownSelection`,
-        // `MouseEvent`, `Picked`, `PointerEvent`, `ReorderEvent`, `ScrollDragEvent`, `ScrollEvent`, `Selection`,
-        // `ToggleEvent` and `WheelEvent` are the clipboard, `drop`, `key`, `select`, `press`,
-        // file `change`, pointer, `reorderdrop`, scroll, `selectionchange`, `toggle` and wheel payloads
-        // every file can name, `Geometry` what `frame` and `measure` answer, and
-        // `Failure` what `failure(x)` does.
-        let extra = if prefix.contains("Later") {
-            ", `AtomEvent`, `AtomFace`, `ClipboardEvent`, `DOMRect`, `DOMRectReadOnly`, `DragEvent`, `ExactAccount`, `ExactTime`, `Failure`, `FocusEvent`, `FrameCapture`, `FrameDownload`, `FrameNavigation`, `FrameNewWindow`, `FrameUserPrompt`, `Geometry`, `HistorySwipeEvent`, `InputEvent`, `IntersectionObserverEntry`, `KeyboardEvent`, `KeyboardGeometryEvent`, `Later`, `MIDIMessageEvent`, `MarkdownSelection`, `MediaMetadata`, `MediaSessionActionDetails`, `MouseEvent`, `Picked`, `PointerEvent`, `ReorderEvent`, `ScrollDragEvent`, `ScrollEvent`, `Selection`, `TextDecorationSpan`, `TextDecorations`, `ToggleEvent`, `WheelEvent`"
-        } else {
-            ", `AtomEvent`, `AtomFace`, `ClipboardEvent`, `DOMRect`, `DOMRectReadOnly`, `DragEvent`, `ExactAccount`, `ExactTime`, `Failure`, `FocusEvent`, `FrameCapture`, `FrameDownload`, `FrameNavigation`, `FrameNewWindow`, `FrameUserPrompt`, `Geometry`, `HistorySwipeEvent`, `InputEvent`, `IntersectionObserverEntry`, `KeyboardEvent`, `KeyboardGeometryEvent`, `MIDIMessageEvent`, `MarkdownSelection`, `MediaMetadata`, `MediaSessionActionDetails`, `MouseEvent`, `Picked`, `PointerEvent`, `ReorderEvent`, `ScrollDragEvent`, `ScrollEvent`, `Selection`, `TextDecorationSpan`, `TextDecorations`, `ToggleEvent`, `WheelEvent`"
-        };
+        let mut names = vec!["ExactAccount", "ExactTime"];
+        names.extend(extra);
         assert_eq!(error.id, "type-unknown");
-        assert_eq!(
-            error.message,
-            format!("unknown type `strng`; known named types: {primitive_names}{extra}")
-        );
+        assert_eq!(error.message, unknown_type("strng", &names), "{prefix}");
     }
-    let root = app.write("app.contract", &format!("routes nav\n  home \"/\"\n{body}"));
-    let error = contract::compile_path(&root).unwrap_err();
-    assert_eq!(error.id, "type-unknown");
-    assert_eq!(error.message, format!("unknown type `strng`; known named types: {primitive_names}, `AtomEvent`, `AtomFace`, `ClipboardEvent`, `DOMRect`, `DOMRectReadOnly`, `DragEvent`, `Entry`, `ExactAccount`, `ExactTime`, `Failure`, `FocusEvent`, `FrameCapture`, `FrameDownload`, `FrameNavigation`, `FrameNewWindow`, `FrameUserPrompt`, `Geometry`, `HistorySwipeEvent`, `InputEvent`, `IntersectionObserverEntry`, `KeyboardEvent`, `KeyboardGeometryEvent`, `MIDIMessageEvent`, `MarkdownSelection`, `MediaMetadata`, `MediaSessionActionDetails`, `MouseEvent`, `Params`, `Picked`, `PointerEvent`, `ReorderEvent`, `Router`, `ScrollDragEvent`, `ScrollEvent`, `Selection`, `SharedFiles`, `Tab`, `TextDecorationSpan`, `TextDecorations`, `ToggleEvent`, `WheelEvent`"));
     // Field resolution has already seen later declarations, even when it fails
     // while resolving the first shape's fields.
     let root = app.write("app.contract", "type First = {\n  value: Ltaer,\n}\ntype Later = {\n  value: string,\n}\ncomponent App:\n  view:\n    text \"hello\"\n");
     let error = contract::compile_path(&root).unwrap_err();
     assert_eq!(error.id, "type-unknown");
-    assert!(error
-        .message
-        .ends_with("`First`, `FocusEvent`, `FrameCapture`, `FrameDownload`, `FrameNavigation`, `FrameNewWindow`, `FrameUserPrompt`, `Geometry`, `HistorySwipeEvent`, `InputEvent`, `IntersectionObserverEntry`, `KeyboardEvent`, `KeyboardGeometryEvent`, `Later`, `MIDIMessageEvent`, `MarkdownSelection`, `MediaMetadata`, `MediaSessionActionDetails`, `MouseEvent`, `Picked`, `PointerEvent`, `ReorderEvent`, `ScrollDragEvent`, `ScrollEvent`, `Selection`, `TextDecorationSpan`, `TextDecorations`, `ToggleEvent`, `WheelEvent`"));
+    assert_eq!(error.message, unknown_type("Ltaer", &["First", "Later"]));
 }
 
 #[test]
@@ -690,20 +692,6 @@ fn unknown_component_props_report_all_names_and_declared_choices() {
     assert!(diagnostics(&app.run(&[root.to_str().unwrap(), "--json"]), 0).is_empty());
 }
 
-/// Each action's allowlist in the plan, as slot names, in plan order.
-fn plan_writes(plan: &exact_plan::Plan) -> Vec<(String, Vec<String>)> {
-    let name = |id: exact_plan::StrId| plan.strings[id.0 as usize].to_string();
-    plan.actions
-        .iter()
-        .map(|a| {
-            let slots = (a.writes.start..a.writes.start + a.writes.len)
-                .map(|w| name(plan.slots[plan.writes[w as usize].slot.0 as usize].name))
-                .collect();
-            (name(a.name), slots)
-        })
-        .collect()
-}
-
 // @ref LLP 1035.005.000 D1 — effects are inferred; the clause is refused.
 #[test]
 fn an_imported_writes_clause_is_refused_at_its_token_and_symbols_show_the_inferred_effects() {
@@ -774,21 +762,33 @@ fn a_child_action_cannot_write_its_parents_state() {
 
 #[test]
 fn the_plans_allowlist_is_every_slot_the_body_writes_or_sends_in_slot_order() {
-    // Router state, a send, a branch, a repeat; a lifted child's slots stay its own.
     let source = "type Reply = {\n  ok: bool,\n}\nroutes nav:\n  home \"/\"\ncomponent App:\n  state count = 0\n  state waiting = false\n  derive total = count + 1\n  resource data = load() as shape Reply\n  mutation result as shape Reply\n  action submit(value: number):\n    count = value\n    if value > 1:\n      nav = push(nav, \"/\")\n      send result = save()\n    else:\n      count = 0\n      send result = save()\n  action idle:\n    focus(\"save\")\n  view:\n    column:\n      Child()\n      Child()\n      button \"Save\" press=submit(1) testId=\"save\"\ncomponent Child:\n  state hidden = false\n  action hide:\n    hidden = true\n  view:\n    button \"child\" press=hide\n";
-    let writes = plan_writes(&contract::compile(source).unwrap());
-    let of = |name: &str| writes.iter().find(|(n, _)| n == name).unwrap().1.clone();
-    assert_eq!(of("submit"), ["nav", "count", "result"]);
-    assert_eq!(of("idle"), Vec::<String>::new());
-    let hides: Vec<_> = writes
-        .iter()
-        .filter(|(n, _)| n != "submit" && n != "idle")
-        .collect();
-    assert_eq!(hides.len(), 2, "{writes:?}");
-    for (_, slots) in hides {
-        assert_eq!(slots.len(), 1, "{writes:?}");
-        assert!(slots[0].contains("hidden"), "{writes:?}");
-    }
+    let plan = contract::compile(source).unwrap();
+    // Both uses share one action. Its only write must target the frame's own slot.
+    assert_eq!(plan.component_uses.len(), 2);
+    let def = plan.component_uses[0].def;
+    assert_eq!(plan.component_uses[1].def, def);
+    let frame = plan.def_frame(def).unwrap();
+    let writes = |name: &str| {
+        let action = plan
+            .actions
+            .iter()
+            .find(|a| plan.str(a.name) == name)
+            .unwrap();
+        action.writes.iter().map(|w| plan.write(w).slot)
+    };
+    assert_eq!(plan.actions.len(), 3);
+    assert_eq!(
+        writes("submit")
+            .map(|slot| plan.str(plan.slot(slot).name))
+            .collect::<Vec<_>>(),
+        ["nav", "count", "result"]
+    );
+    assert_eq!(writes("idle").count(), 0);
+    let hidden = writes("Child::hide").collect::<Vec<_>>();
+    assert_eq!(hidden, frame.slots.iter().collect::<Vec<_>>());
+    assert_eq!(hidden.len(), 1);
+    assert_eq!(plan.str(plan.slot(hidden[0]).name), "Child::hidden");
 }
 
 #[test]

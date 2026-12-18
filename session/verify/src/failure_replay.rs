@@ -111,7 +111,7 @@ impl Candidate {
                 return Err("the failure test had a refused turn".into());
             }
             read(client)?;
-            let observed = replay::observe(client, ctx.router)?;
+            let observed = replay::observe(client, ctx)?;
             let checkpoint = client.checkpoint();
             let Answer::Record(record) =
                 client.call(Op::Record(Range::Since(None))).map_err(|refused| refused.message)?

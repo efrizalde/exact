@@ -92,7 +92,7 @@ pub(super) fn appended(
     let Some(landing) = projection::landing(book, p, region, questions, len) else {
         return Ok(None);
     };
-    if !exact_core_regions::template::delivered::own(p.code(p.regions[region as usize].key)) {
+    if !exact_core_regions::template::delivered::own(&p.code_at(p.regions[region as usize].key)) {
         return Ok(None);
     }
     if let Some(((suffix, bytes), len)) = landing.append.zip(len) {

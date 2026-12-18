@@ -481,6 +481,9 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         use std::fmt::Write;
         writeln!(runtime, "function platformMeasure(){{return [{values}];}}").unwrap();
     }
+    if projected || scalar_resize {
+        crate::expr::Helper::Equal.require(plan);
+    }
     runtime.push_str(PLATFORM_SAMPLE_START);
     if projected {
         if plan.facts.development {

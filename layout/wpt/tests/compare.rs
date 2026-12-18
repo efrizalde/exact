@@ -1,5 +1,5 @@
 use crate::{
-    document::{js_space, Document},
+    document::{js_space, Document, DomNode},
     model::{display_name, Case, LaidOut},
 };
 use exact_layout::*;
@@ -93,15 +93,26 @@ pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize)
         doc,
         |index| {
             std::iter::once(index)
-                .chain(ancestors(doc, index))
+                .chain(doc.ancestors(index))
                 .any(|i| doc.elements[i].parent == Some(body) && floated(i))
         },
         |_| false,
     )
 }
 
-/// Local offsets require the parent and child to move together. Client sizes
-/// can depend on the pixel-snapped origin even then.
+// Client sizes can depend on the pixel-snapped origin even when the
+// border-box size and the offset from a moving ancestor stay constant.
+fn local_metrics(node: &DomNode, size: impl Fn(usize) -> bool, offset: impl Fn() -> bool) -> bool {
+    ATTRIBUTES.iter().all(|&(name, metric)| {
+        !node.attrs.contains_key(name)
+            || match metric {
+                Metric::OffsetSize(axis) | Metric::Bounds(axis) => size(axis),
+                Metric::Offset(_) => offset(),
+                _ => false,
+            }
+    })
+}
+
 pub fn only_local_geometry(
     doc: &Document<'_>,
     local_size: impl Fn(usize) -> bool,
@@ -109,14 +120,11 @@ pub fn only_local_geometry(
 ) -> bool {
     let local = |i: usize| {
         let node = &doc.elements[i];
-        ATTRIBUTES.iter().all(|&(name, metric)| {
-            !node.attrs.contains_key(name)
-                || match metric {
-                    Metric::OffsetSize(_) | Metric::Bounds(_) => local_size(i),
-                    Metric::Offset(_) => node.parent.is_some_and(&local_parent),
-                    _ => false,
-                }
-        })
+        local_metrics(
+            node,
+            |_| local_size(i),
+            || node.parent.is_some_and(&local_parent),
+        )
     };
     if doc.actions.is_empty() {
         doc.checked.iter().flatten().copied().all(local)
@@ -133,14 +141,17 @@ pub fn only_local_geometry(
     }
 }
 
-/// The DOM is in preorder and `leaf` has no element children. A client
-/// dimension can depend on its snapped origin, unlike a border-box size.
-pub fn only_later_sizes(doc: &Document<'_>, leaf: usize) -> bool {
+pub fn only_subtree_geometry(
+    doc: &Document<'_>,
+    local_size: impl Fn(usize, usize) -> bool,
+    offset_parent: impl Fn(usize) -> bool,
+) -> bool {
     doc.elements.iter().enumerate().all(|(i, node)| {
-        ATTRIBUTES.iter().all(|&(name, metric)| {
-            (i > leaf && matches!(metric, Metric::OffsetSize(_) | Metric::Bounds(_)))
-                || !node.attrs.contains_key(name)
-        })
+        local_metrics(
+            node,
+            |axis| local_size(i, axis),
+            || doc.ancestors(i).any(&offset_parent),
+        )
     })
 }
 
@@ -187,12 +198,6 @@ pub struct Reading {
 
 fn raw_sides(sides: LayoutSides) -> [f64; 4] {
     [sides.top, sides.right, sides.bottom, sides.left].map(LayoutUnit::to_f64)
-}
-
-fn ancestors<'a>(doc: &'a Document<'_>, index: usize) -> impl Iterator<Item = usize> + 'a {
-    std::iter::successors(doc.elements[index].parent, |&parent| {
-        doc.elements[parent].parent
-    })
 }
 
 fn js_number(value: &str) -> f64 {
@@ -349,7 +354,7 @@ impl Checks {
                     return Err("scrolling area".into());
                 }
                 if matches!(metric, Metric::Offset(_) | Metric::Total(_))
-                    && ancestors(doc, index).any(|parent| {
+                    && doc.ancestors(index).any(|parent| {
                         let s = tree.style(nodes[parent]);
                         s.display == Display::Inline && s.position != Position::Static
                     })
@@ -379,6 +384,25 @@ impl Checks {
         select: impl Fn(&str) -> bool,
     ) -> Result<Reading, String> {
         let mut frames = frames(laid);
+        // A baseline at least one em below the top clears the default
+        // serif ascent. Its descent can still change the row's height
+        // and the position of every later line.
+        for &i in &laid.unverified_rows {
+            let key = nodes[i];
+            let em = crate::parity::unit(laid.job.tree().text_style(key).font.size);
+            let lines = frames
+                .get(&key)
+                .and_then(|f| f.fragment.lines)
+                .ok_or("font")?;
+            if !local_metrics(&doc.elements[i], |axis| axis == 0, || true)
+                || !laid
+                    .job
+                    .arena()
+                    .with_lines(lines, |rows| matches!(rows, [row] if row.baseline >= em))
+            {
+                return Err("font".into());
+            }
+        }
         if unsupported_overflow(laid, &frames, rtl) {
             return Err("scrollbar geometry".into());
         }
@@ -684,7 +708,7 @@ fn observe(
         if style.position == Position::Fixed {
             return Some(round(frame.origin[axis]));
         }
-        let parent = ancestors(doc, index).find(|&parent| {
+        let parent = doc.ancestors(index).find(|&parent| {
             doc.elements[parent].name == "body"
                 || tree.style(nodes[parent]).position != Position::Static
                 || (style.position == Position::Static

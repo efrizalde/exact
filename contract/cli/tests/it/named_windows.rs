@@ -4,8 +4,8 @@
 //! a name, are refused. D2: the page's `name` is the window's from the first
 //! settle, and a window opened at a route launches rooted there.
 use crate::exact_runner::time::{launching_with, Launch};
-use crate::exact_runner::{DataError, DataSource, Runner, Value};
-use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Kernel, Runner, Value};
+use exact_engine_api::Engine;
 
 struct NoData;
 impl DataSource for NoData {
@@ -140,7 +140,7 @@ fn a_rooted_router_survives_a_reload() {
     let carried = r.carry();
     let reload = |source: &str, rooted: bool| {
         let plan = contract::bake(contract::compile(source).unwrap(), NoData).unwrap();
-        launching_with(named(Some("compose"), rooted), || {
+        let next = launching_with(named(Some("compose"), rooted), || {
             Runner::boot_carrying(
                 plan,
                 NoData,
@@ -150,14 +150,41 @@ fn a_rooted_router_survives_a_reload() {
                 "/compose",
             )
         })
-        .unwrap()
+        .unwrap();
+        let turns = next.engine.turns(0);
+        assert_eq!(turns.len(), 1, "no intermediate launch at /compose");
+        assert_eq!(turns[0].url, "/m/4");
+        next
     };
-    assert_eq!(
-        text(&reload(ROUTES, true), "where"),
-        "inbox compose,message"
-    );
+    let kept = reload(ROUTES, true);
+    assert_eq!(text(&kept, "where"), "inbox compose,message");
+    assert_eq!(kept.engine.committed_router(), carried.router);
     // Unrooted, the same value is no router this table makes: launched again at its top.
     assert_eq!(text(&reload(ROUTES, false), "where"), "inbox inbox,message");
     let renamed = ROUTES.replace("message \"/m/:id\"", "letter \"/m/:id\"");
     assert_eq!(text(&reload(&renamed, true), "where"), "inbox letter");
+    let changed_root = ROUTES.replace("compose \"/compose\"", "draft \"/compose\"");
+    assert_eq!(text(&reload(&changed_root, true), "where"), "inbox message");
+    let changed_param = ROUTES.replace(":id", ":number");
+    let rebound = reload(&changed_param, true);
+    assert_eq!(text(&rebound, "where"), "inbox compose,message");
+    let router = rebound.engine.committed_router().unwrap();
+    assert_eq!(exact_route::top(&router).unwrap().params["number"], "4");
+}
+
+#[test]
+fn retargeting_replaces_the_root_with_a_fresh_visit_in_the_snapshot() {
+    let mut r = boot(ROUTES, named(Some("compose"), true), "/compose");
+    let first = r.engine.committed_router().unwrap();
+    let visit = exact_route::top(&first).unwrap().id;
+    let snapshot = r.engine.style_snapshot().unwrap();
+    assert_eq!(snapshot.visit_location(visit).as_deref(), Some("/compose"));
+
+    r.host_root("/settings/general").unwrap().unwrap();
+    let snapshot = r.engine.style_snapshot().unwrap();
+    assert_eq!(snapshot.visit_location(visit), None);
+    assert_eq!(
+        snapshot.visit_location(first.next).as_deref(),
+        Some("/settings/general")
+    );
 }

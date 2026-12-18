@@ -2,8 +2,9 @@
 //! and props on the kernel, the keyframes resolved onto the `animation` row,
 //! the longhands composed, and every refusal by its id.
 
-use crate::exact_runner::{DataError, DataSource, Runner};
 use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Runner};
+use crate::style_snapshot::{node, project};
 use exact_kernel_style::{NodeType, PropId, StyleId};
 use exact_motion::{Direction, Easing, FillMode, Property};
 use exact_plan::Value;
@@ -613,9 +614,8 @@ component Tick
 #[test]
 fn stage_one_geometry_transforms_and_classes() {
     use exact_kernel_style::Dimension::{Percent, Points};
-    let r = boot(STAGE1);
-    let k = r.kernel();
-    let node = |id: &str| k.node_by_key(k.find_by_test_id(id)[0]).unwrap();
+    let r = project(STAGE1);
+    let node = |id: &str| node(&r, id);
     let e = node("e");
     assert_eq!(e.node_type, NodeType::SvgEllipse);
     assert_eq!(
@@ -877,8 +877,7 @@ fn d_transitions_and_all_covers_it() {
 
 #[test]
 fn box_transforms_lower_to_their_rows_inline_through_classes_and_choices() {
-    let mut r = boot(
-        r#"style Shifted
+    let src = r#"style Shifted
   transform="translate(0px, 25px)"
 style Scaled
   transform="scale(0.8)"
@@ -910,8 +909,16 @@ component App
       svg testId="svg" transform="scale(0.8)"
         foreignObject width=10 height=10
           view testId="foreign" transform="scale(0.8)"
-"#,
-    );
+"#;
+    let plan = contract::bake(contract::compile(src).unwrap(), NoData).unwrap();
+    let mut r = Runner::boot_native(
+        plan,
+        NoData,
+        Default::default(),
+        "/",
+        &exact_core_plan::native_tables::NativeTables::UIKIT_TEST,
+    )
+    .unwrap();
     let rows = |r: &Runner<NoData>, id: &str| {
         let k = r.kernel();
         let s = &k.node_by_key(k.find_by_test_id(id)[0]).unwrap().style;
@@ -946,12 +953,19 @@ component App
     ] {
         assert_eq!(rows(&r, id), expected, "{id}");
     }
+    let rotated = |r: &Runner<NoData>| {
+        let k = r.kernel();
+        let mixed = k.node_by_key(k.find_by_test_id("choice-mixed")[0]).unwrap();
+        [StyleId::Rotate, StyleId::RotateAxis].map(|row| mixed.style.mask.has(row))
+    };
+    assert_eq!(rotated(&r), [false; 2]);
     // An SVG element keeps the property itself.
     let k = r.kernel();
     let svg = k.node_by_key(k.find_by_test_id("svg")[0]).unwrap();
     assert_eq!(svg.style.transform.matrix(), [0.8, 0.0, 0.0, 0.8, 0.0, 0.0]);
     assert_eq!(svg.style.scale, 1.0);
     r.act("change", vec![]).unwrap();
+    assert_eq!(rotated(&r), [true; 2]);
     for (id, expected) in [
         ("class-choice", shifted),
         ("class-unset", none),

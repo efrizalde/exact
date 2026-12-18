@@ -187,22 +187,18 @@ impl HostSession {
             embedded,
             config.bootstrap.into_trust_state(),
         )?;
+        let version = config.schema_version;
         let mut pinned = None;
         let launch = match accepts {
-            None => store.begin_launch_locked(lock, before, config.schema_version, prior)?,
+            None => store.begin_launch_locked(lock, before, version, prior)?,
             Some(check) => {
                 let mut inspect = |candidate: Result<Generation>| {
                     let accepted = candidate.as_ref().map_or(true, &mut *check);
                     pinned = Some(candidate);
                     accepted
                 };
-                let launch = store.begin_checked(
-                    lock,
-                    before,
-                    config.schema_version,
-                    prior,
-                    Some(&mut inspect),
-                )?;
+                let launch =
+                    store.begin_checked(lock, before, version, prior, Some(&mut inspect))?;
                 // A different process can already own the selected boot.
                 if pinned.is_none() {
                     let selected = store.open_generation(launch.active)?;
@@ -214,10 +210,7 @@ impl HostSession {
                 launch
             }
         };
-        let generation = match pinned {
-            Some(candidate) => candidate?,
-            None => store.open_generation(launch.active)?,
-        };
+        let generation = pinned.unwrap_or_else(|| store.open_generation(launch.active))?;
         let marker = CrashMarkerSlot::default();
         if let Some(id) = launch.boot_id {
             marker.set(Some(store.crash_marker(id)?));
@@ -228,7 +221,7 @@ impl HostSession {
             generation: Some(generation),
             suspended: None,
             marker,
-            schema_version: config.schema_version,
+            schema_version: version,
             first_pixel_ms: None,
             healthy: false,
             live_attempt: None,
@@ -382,17 +375,25 @@ impl HostSession {
         Ok(())
     }
 
+    /// Quarantine an owned launch whose session constructor refused the plan.
+    /// A staged fallback gets its own attempt so the host can check it too.
+    pub fn reject_launch(&mut self) -> Result<ActiveRelease> {
+        self.recover("session-creation", None)
+    }
+
     /// Demotes a live replacement that cannot draw its first frame, or an
     /// unhealthy staged release inside the post-first-pixel stability window,
     /// and re-pins the recovered release so subsequent reads reflect it immediately. The launch
     /// takes the boot record's new activation epoch, so a later suspension resumes against it.
     pub fn report_unhealthy(&mut self, reason: &str, now_ms: u64) -> Result<ActiveRelease> {
-        let Some(id) = self.launch.boot_id else {
-            return match self.launch.active {
-                ActiveRelease::Embedded => Ok(ActiveRelease::Embedded),
-                ActiveRelease::Staged(_) => Err(Error::StaleBoot),
-            };
-        };
+        if self.launch.active == ActiveRelease::Embedded {
+            return Ok(ActiveRelease::Embedded);
+        }
+        self.recover(reason, Some(now_ms))
+    }
+
+    fn recover(&mut self, reason: &str, now_ms: Option<u64>) -> Result<ActiveRelease> {
+        let id = self.launch.boot_id.ok_or(Error::StaleBoot)?;
         let next = self.store.report_unhealthy_launch(
             id,
             reason,
@@ -410,6 +411,9 @@ impl HostSession {
         // reads fail instead of serving the demoted release.
         self.generation = None;
         self.generation = Some(self.store.open_generation(active)?);
+        if let Some(id) = self.launch.boot_id {
+            self.marker.set(Some(self.store.crash_marker(id)?));
+        }
         Ok(active)
     }
 

@@ -83,12 +83,16 @@
   },
   "plant-life-nightly": {
     "total": 381173,
-    "grow": [],
+    "grow": [
+      {"bytes": 797, "for": "Match camera depth to dithered colour while preserving shadows. The renderer adds 133 Brotli bytes to the 381,837-byte page."}
+    ],
     "tierAllowance": {"bytes": 73728, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a model's material draws five pictures from one text (LLP 1183.007 L6), and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
   },
   "plant-life-stable": {
     "total": 431245,
-    "grow": [],
+    "grow": [
+      {"bytes": 1012, "for": "Match camera depth to dithered colour while preserving shadows. The renderer adds 433 Brotli bytes to the 431,824-byte page."}
+    ],
     "tierAllowance": {"bytes": 131072, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and clustered local lamps, 3D particles, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"}
   },
   "look-rows-nightly": {
@@ -168,12 +172,16 @@
   },
   "plant-life-contract-web-nightly": {
     "total": 383475,
-    "grow": [],
+    "grow": [
+      {"bytes": 820, "for": "Match camera depth to dithered colour while preserving shadows. The renderer adds 464 Brotli bytes to the 383,831-byte page."}
+    ],
     "tierAllowance": {"bytes": 72704, "for": "Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
   },
   "plant-life-contract-web-stable": {
     "total": 433452,
-    "grow": [],
+    "grow": [
+      {"bytes": 796, "for": "Match camera depth to dithered colour while preserving shadows. The renderer adds 414 Brotli bytes to the 433,834-byte page."}
+    ],
     "tierAllowance": {"bytes": 131072, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"}
   },
   "starter-3d-nightly": {

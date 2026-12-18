@@ -27,14 +27,14 @@ const _: () = assert!((crate::UNREAD_ROWS | crate::LISTS) & DELIVERED == 0);
 pub fn delivered_regions(p: &Plan) -> Vec<(u32, u32)> {
     let fed = |region: u32| {
         let row = &p.regions[region as usize];
-        let resource = delivered::resource(p.code(row.subject))?;
+        let resource = delivered::resource(&p.code_at(row.subject))?;
         let fed = p.resources.get(resource as usize).is_some_and(|r| {
             r.each.len == 0
                 && p.pagination(exact_plan::ResourcesId(resource)).is_none()
                 && p.type_(r.ty).kind == TypeKind::List
                 && p.fetch_named(p.str(r.source)).is_some()
         });
-        (fed && delivered::own(p.code(row.key))).then_some((region, resource))
+        (fed && delivered::own(&p.code_at(row.key))).then_some((region, resource))
     };
     let mut retained: BTreeSet<_> = kept(p).into_iter().collect();
     if crate::lists::uses_window(p) {
@@ -113,7 +113,7 @@ pub fn delivered_interval(
 ) -> Option<exact_core::keyed::schedule::Interval<NodesId>> {
     let same = |&(region, subject, key): &DeliveredRegion| {
         (p.regions.get(region as usize))
-            .is_none_or(|row| p.code(row.subject) == subject && p.code(row.key) == key)
+            .is_none_or(|row| p.code_at(row.subject) == subject && p.code_at(row.key) == key)
     };
     let own = regions.iter().all(same);
     own.then(|| exact_core_regions::template::interval(p))?

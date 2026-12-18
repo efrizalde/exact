@@ -142,14 +142,16 @@ if [ -n "$export_kit" ] && [ "$use_core:$world_game:$play_input:${CARGO_TARGET_D
     echo "Export a core APK without worlds or Cargo target directory overrides." >&2
     exit 2
 fi
-if [ -n "$play_input" ]; then
-    if [ "$profile:$use_core:$allow_cleartext:$origin_set:$world_game" != "release:1:0:0:" ]; then
-        echo "Play needs a core release without a local origin or world renderer" >&2
-        exit 2
-    fi
+if [ -n "$play_input" ] && [ "$profile:$use_core:$allow_cleartext:$origin_set" != "release:1:0:0" ]; then
+    echo "Play needs a core release without cleartext traffic or a local origin" >&2
+    exit 2
 fi
 
 run_locked_cdylib_build() {
+    if [ -n "$play_input" ]; then
+        export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
+        export RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,--build-id=sha1"
+    fi
     python3 - "$@" <<'PYEOF'
 import fcntl, json, os, shutil, subprocess, sys
 from pathlib import Path
@@ -534,9 +536,6 @@ if ! cmp -s "$stage/jni.map" "$jni_map_file" 2>/dev/null; then
     jni_map_tmp=$(mktemp "$storage/.jni-map.XXXXXX")
     cp "$stage/jni.map" "$jni_map_tmp"
     mv "$jni_map_tmp" "$jni_map_file"
-fi
-if [ -n "$play_input" ]; then
-    rustflags="$rustflags -C link-arg=-Wl,--build-id=sha1"
 fi
 # Admit every plan at build time (P13), including the generic engine.
 link_extra_flags=""

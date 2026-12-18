@@ -203,7 +203,7 @@ impl ColdControls {
 
 pub(crate) fn drain_button(button: &str, action: &str) -> String {
     admission::writer();
-    format!("const log=r._log||[];r._log=r.onclick=null;for(const [target,e] of log)if(e instanceof Event&&e.isTrusted&&target==={button}){action}(e);")
+    format!("const log=r._log||[];r._log=r.onclick=null;for(const [t,e] of log)if(t==={button}&&e instanceof Event&&e.isTrusted){action}(e);")
 }
 
 pub(crate) fn cold_doors(
