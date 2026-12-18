@@ -471,7 +471,7 @@ fn solve_simple_flex_items(
         if cs.flex_outset.is_some() || cs.size[b].is_stretch() {
             return None;
         }
-        let item_align = align(s, cs);
+        let item_align = cs.alignment_in(s);
         let cdeps = cinfo.deps;
         let has_kids = !cinfo.children.is_empty();
         let leaf_src = if !has_kids && cinfo.has_leaf {

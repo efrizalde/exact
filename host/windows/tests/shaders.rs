@@ -251,15 +251,26 @@ fn native_frames(device: &ID3D11Device, context: &ID3D11DeviceContext) {
                     });
                     assert_eq!(rendered.len(), reference.len());
                     let mut changed = 0;
+                    let width = pixels.0 as usize;
                     let mut max = 0;
+                    let mut worst = 0;
                     let mut error = 0u64;
-                    for (&a, &b) in reference.iter().zip(&rendered) {
-                        assert_eq!(b >> 24, 255);
+                    for (i, (&a, &b)) in reference.iter().zip(&rendered).enumerate() {
+                        assert_eq!(
+                            b >> 24,
+                            255,
+                            "{dpi} DPI at ({}, {}), reference {a:08x}, readback {b:08x}",
+                            i % width,
+                            i / width,
+                        );
                         if a != b {
                             changed += 1;
                             for (left, right) in a.to_be_bytes().into_iter().zip(b.to_be_bytes()) {
                                 let delta = left.abs_diff(right);
-                                max = max.max(delta);
+                                if delta > max {
+                                    max = delta;
+                                    worst = i;
+                                }
                                 error += u64::from(delta);
                             }
                         }
@@ -267,7 +278,16 @@ fn native_frames(device: &ID3D11Device, context: &ID3D11DeviceContext) {
                     println!("DPI {dpi} changed {changed}, max {max}, error {error}");
                     // GPU glyph coverage and the tiled WIC blend round differently.
                     // Keep both the worst channel and the total error bounded.
-                    assert!(max <= 12 && error * 100 < rendered.len() as u64);
+                    assert!(
+                        max <= 12 && error * 100 < rendered.len() as u64,
+                        "{dpi} DPI, {labels} labels, max {max} at ({}, {}), \
+                         reference {:08x}, readback {:08x}, total {error} over {} pixels",
+                        worst % width,
+                        worst / width,
+                        reference[worst],
+                        rendered[worst],
+                        rendered.len(),
+                    );
                     Ok((base, batch))
                 },
             )

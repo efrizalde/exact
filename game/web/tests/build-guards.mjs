@@ -72,7 +72,8 @@ async function buildCase({ fault, removedGuard, record, allowance } = {}) {
       `if (kind === '${fault}') sources[entry] += '\\nglobalThis.__equivalenceFault = 1;';\n      const without = await bundleJs(entry, sources, { minify })`);
     if (removedGuard === 'equivalence') source = change(source, source.split('\n').find(line => line.includes('assert(JSON.stringify(files(shipped))')), '');
     if (removedGuard === 'row') source = change(source, source.split('\n').find(line => line.includes('const recorded = recordKind && recordedRow')), '  const recorded = null;');
-    if (removedGuard === 'ceiling') source = change(source, source.split('\n').find(line => line.includes('assert(total.brotli <= tierLimit(game.ceiling')), '');
+    if (removedGuard === 'ceiling') source = change(source, 'total.brotli > limit)', 'false)');
+    if (removedGuard === 'breakdown') source = change(source, 'JSON.stringify(byteTable, null, 2)', 'JSON.stringify({ files: [] })');
     if (removedGuard === 'history') source = change(source, '  assertBridgeExports(exports);', '');
     if (fault === 'subscriber:check/index.html') source = change(source,
       'writeFile(`${dist}/check/index.html`, test.html)',
@@ -95,7 +96,10 @@ async function buildCase({ fault, removedGuard, record, allowance } = {}) {
     const after = JSON.parse(await readFile(recordsFile, 'utf8'));
     const afterLedger = await readFile(ledgerFile, 'utf8');
     const host = await Bun.file(join(dir, 'dist/host.mjs')).exists() ? await readFile(join(dir, 'dist/host.mjs'), 'utf8') : '';
-    return { status, out, err, records: after, key, host, beforeLedger, afterLedger };
+    const report = join(dir, 'dist/bytes.json');
+    const table = record && await Bun.file(report).json();
+    const ledger = table?.ledger && await Bun.file(join(dir, 'dist/ledger.json')).json();
+    return { status, out, err, records: after, key, host, beforeLedger, afterLedger, report, table, ledger };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 export async function historyGuard() {
@@ -134,14 +138,26 @@ export async function missingRowGuard() {
   console.log(JSON.stringify({ guard: 'recorded row lookup', removed: 'REFUSED' }));
 }
 export async function recordGuard() {
-  const accept = async removedGuard => {
-    const result = await buildCase({ record: true, removedGuard });
+  const accept = async (removedGuard, allowance) => {
+    const result = await buildCase({ record: true, removedGuard, allowance });
     assert.notEqual(result.status, 0, 'expected the first over-ceiling record to be refused');
     assert.match(result.err, /above.*ceiling.*--record-allowance \d+ "what exceeds the tier"/);
+    const { table, ledger } = result;
+    assert(table.total && table.files.length, 'a size refusal needs the measured byte table');
+    assert.equal(table.within, false);
+    assert.equal(table.total.brotli, table.files.reduce((sum, row) => sum + row.brotli, 0));
+    assert.equal(ledger.total, table.files.find(row => row.file === 'fixture.wasm').raw);
+    assert.deepEqual(ledger.rows, table.ledger.rows);
+    assert(ledger.functions.length > 0);
+    assert(result.err.includes(result.report) && result.err.includes('ledger.json'));
+    const above = table.total.brotli - table.ceiling - 512;
+    assert(result.err.includes(`remove ${above - (allowance?.bytes ?? 0)} Brotli bytes`));
+    assert(result.err.includes(`--record-allowance ${Math.ceil(above / 1024) * 1024} `));
     assert(!Object.hasOwn(result.records, result.key), 'a refusal writes no byte row');
     assert.equal(result.afterLedger, result.beforeLedger, 'a refusal writes no ledger row');
   };
   await accept();
+  await accept(undefined, { bytes: 1024, for: 'only part of the measured overrun' });
   const allowance = { bytes: 98 * 1024, for: 'a seeded stable baseline over its tier' };
   const blocked = await buildCase({ record: true, allowance, fault: 'webgpu' });
   assert.notEqual(blocked.status, 0, 'a requested browser check must run');
@@ -153,6 +169,7 @@ export async function recordGuard() {
   assert.deepEqual(allowed.records[allowed.key].tierAllowance, allowance);
   const reference = JSON.parse(allowed.afterLedger)[allowed.key];
   assert(reference.total > 0 && !Object.hasOwn(reference, 'functions'), 'a successful recording keeps a compact ledger row');
+  await assert.rejects(accept('breakdown'), /a size refusal needs the measured byte table/);
   await assert.rejects(accept('ceiling'), /expected the first over-ceiling record to be refused/);
   console.log(JSON.stringify({ guard: 'initial record ceiling', removed: 'REFUSED', tierAllowance: 'retained in row' }));
 }

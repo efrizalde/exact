@@ -53,6 +53,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Resolve the picture and list through the live scene before reading ahead.
+    pub fn next_image_sources(&self, list: u32, image: u32, forward: bool) -> Option<Vec<&str>> {
+        let session = self.session.as_ref()?;
+        let reader = session.reader();
+        let list = self.view.numbers.resolve(&reader, list)?;
+        let image = self.view.numbers.resolve(&reader, image)?;
+        session.next_image_sources(list, image, forward)
+    }
+
     // A bundled document belongs to a plan declaration. List instances can share the
     // bytes, but only a live instance can authorize a load or change its layout.
     fn webview_target(&self, session: u64, target: Target) -> Option<(exact_core::SlotId, u32)> {

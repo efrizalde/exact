@@ -375,6 +375,9 @@ fn lower_for_port_tier(
         })
         .unwrap_or_default();
     let mut text_styles = warnings::TextStyles::new();
+    let env_census = crate::components_census::env_enabled();
+    let mut census =
+        (env_census || cx.capture_framing_census).then(|| crate::FramingCensus::new(checked.file));
     let mut selective = if compile_components && origin.is_none() {
         crate::components::prepare_with_expanded_tier(
             checked.file,
@@ -382,10 +385,18 @@ fn lower_for_port_tier(
             full_ex,
             capture != CaptureSites::Verification,
             tier.compiles_frames(),
+            census.as_mut(),
             #[cfg(test)]
             &mut crate::components::AdmissionWork::default(),
         )
     } else {
+        if let Some(c) = &mut census {
+            c.reject_all_unset(if !compile_components {
+                "tier-inline"
+            } else {
+                "collection-origin"
+            });
+        }
         None
     };
     // Hardening fallback (`LLP 1243.002` D4): if frontend checking kept closed components
@@ -413,6 +424,11 @@ fn lower_for_port_tier(
     } else {
         (checked, full_ex, false)
     };
+    if used_fallback {
+        if let Some(c) = &mut census {
+            c.mark_entry_fallback();
+        }
+    }
     if let Some(prep) = &mut selective {
         if !var_tokens.carried_rows().is_empty() {
             crate::var_tokens::carry_view(&mut prep.expanded.root.view, &var_tokens);
@@ -427,6 +443,7 @@ fn lower_for_port_tier(
             )?;
         }
     }
+    let ordinary = origin.is_none();
     let result = lower_with_sites(
         checked.file,
         &checked.types,
@@ -444,10 +461,21 @@ fn lower_for_port_tier(
         #[cfg(test)]
         None,
     );
+    if let Some(c) = &mut census {
+        if let Ok((ref plan, _)) = result {
+            c.finalize(plan, full_ex, selective.as_ref(), used_fallback);
+            if env_census {
+                crate::components_census::emit_env_report(c);
+            }
+        }
+        if cx.capture_framing_census {
+            cx.framing_census = census;
+        }
+    }
     if let Some(cap) = capture_out {
         *cap = cx.take_capture();
     }
-    if let Some(out) = warned {
+    let unnamed = if let Some(out) = warned {
         let mut extra_warnings = asset_warnings;
         if let Some(w) = crate::var_tokens::fallback_warning(&carried_fallbacks) {
             extra_warnings.push(w);
@@ -473,12 +501,20 @@ fn lower_for_port_tier(
             extra_warnings,
         ));
         termination::append_warnings(&result, warn_ref, out);
-        let unnamed = warnings::refusals_view(&warn_ref.expanded.root.view);
-        return finish_lower_result(&cx, result, asset_errors, unnamed);
+        warnings::refusals_view(&warn_ref.expanded.root.view)
+    } else {
+        warnings::refusals_view(&full_ex.root.view)
+    };
+    let (mut plan, mut sites) = finish_lower_result(&cx, result, asset_errors, unnamed)?;
+    // Check every declaration before dropping private entries. Collection
+    // envelopes also refer to actions by id outside the ordinary plan.
+    if ordinary {
+        let ex = selective
+            .as_ref()
+            .map_or(&checked.expanded, |p| &p.expanded);
+        crate::action_bodies::prune(&mut plan, sites.as_mut(), &ex.action_instances);
     }
-    // A control with no name (LLP 1172.024 V11) follows lowering's own refusals.
-    let unnamed = warnings::refusals_view(&full_ex.root.view);
-    finish_lower_result(&cx, result, asset_errors, unnamed)
+    Ok((plan, sites))
 }
 
 /// A fallback expansion takes its declarations and types from the same check.

@@ -458,6 +458,76 @@ With the navigation refresh first, a reader at (91, 91) jumped to (122, 122). Wi
 
 Use the mounted view's safe area while the original position is still available. Keep an attached end through a clearance change. Growing the document by another 90 points on each axis without changing clearance must leave that reader at (122, 122). Check the native clip and the report delivered to the app (LLP 1252 D3).
 
+### R68. A header search field already has a keyboard
+
+On the expanded Duo simulator, typing `e` in the original Landmarks search showed a magnifying glass. The port showed an arrow, a period key and suggestions. The field already belonged to a search controller. Applying the resolved hints for a generic search input overwrote the editor's own keyboard and correction settings. An explicit request for the search keyboard and an omitted input mode resolve to the same hint. Preserve the presence of each override independently (LLP 1263.002 D1).
+
+With the app source unchanged, the magnifying glass returned on the Duo and the compact phone. On the phone the search field and first result had the same frames as the reference. On the Duo, after a 240-point drag, Clear and a second query, the first result started 40⅓ points below the list top, as it did for the first query in both builds. The port reported 323 points of list height up to the keyboard. The reference reported 553 including the covered region. The visible rows agreed.
+
+Back from Info returned to the gallery. Choosing Activities on one landmark and opening the next retained the selection. The 44-point control puts the list at 81 points instead of 71⅓ under the reference's 31-point control (LLP 1263.001 D1). These simulator interactions exercise the native controls. The isolated Contract test can find the shared Activities control but cannot address its native replacement.
+
+### R69. A visible insertion point needs two scroll views
+
+On the 390 by 844 phone simulator, open collection 1002, edit Description and rotate with the keyboard up. The keyboard finished moving while the page still had 20 points of bottom clearance. The new 208-point inset left 104 points between the navigation bar and keyboard. The field started at 244, below the keyboard at 182. Typing changed the text without bringing it into view.
+
+Use the adjusted bounds after the owning scroll view receives its keyboard clearance. A caret alone exposed 45 points of the editor. Asking UIKit to show as much of the field as fits around the caret exposed all 104. Unchanged clearance must leave a subsequent manual scroll alone (LLP 1263.002 D2).
+
+With seven lines, the text view scrolled but the visible lines did not change. The material had moved the native text container into its stationary content view. Remount only scene children. During rotation the backdrop moved 21 points sideways while the frame guide stayed at zero. Follow the editor's visible bounds after native layout (LLP 1053.000).
+
+### R70. A Back identifier can outlive an edit
+
+Open collection 1002 on a 390 by 844 phone. In Edit, drag from x = 2 and x = 123 at y = 409. Both gestures must leave the editor and its text in place. Tap Done, then repeat each drag in a fresh run. Both should return to the menu. A short drag that ends at x = 75 should cancel and leave a subsequent swipe usable.
+
+The enabled control still had a press handler, but its whole body popped the router. Clearing the guard alone left the collection on screen. The identified item hid the system Back button. On the 375 by 667 simulator, setting the identifier on the preceding navigation item's back bar button exposed only `BackButton` to automation. Keep the identified item and let the existing gesture delegates handle the hidden system button (LLP 1172.007 E7). The edge drag, content drag, cancellation followed by retry, and a direct tap on `collection-back` each returned to the menu on the 390 point phone simulator.
+
+### R71. A clear bar releases one edge
+
+On a 390 by 844 phone simulator the gallery’s transparent bar gave the page the full height of the controller. The featured photo measured 398⅔ points and the badge button ended 16 points above the screen edge. Keeping the bottom safe area in the default fit gave the page 810 points. The photo measured 381⅔ points, the first card measured 162 points high and the button cleared the bottom by 50 points. The same app plan produced both sets of measurements. The map still filled all 844 points through its explicit container exclusion (LLP 1245.000 S3).
+
+On the open Duo, keeping the safe sides restored the 547-point link at x = 320. A screenshot still showed blank bands. The scroll view clipped the photo’s background at the same edges as the link. To reproduce the gallery and detail, give each route `-exact-safe-area-ignore="container left right"` and its vertical scroll view border-box padding from the two local side insets. Keep the badge overlay inside the local right inset. The 951-point scroll view can now paint behind the sidebar and the controls while the link keeps its original frame (LLP 1263.001 D2). In landscape on the phone, check the 750-point link at x = 47 and inspect the image on both sides.
+
+### R72. A gallery row keeps its place through a fold
+
+On the Duo simulator, scroll the 658-point row to its end, fold the display, swipe to the end again, reopen, then fold and reopen once more. The visible width changes between 547 and 382 points. In the port the offset followed the end from 111 to 276 points and back on both cycles. The last card stayed 14 points from the trailing edge. The earlier app kept 111 points on the first fold, hiding 151 points of the last card. After the second swipe it returned to 27 points on reopening and zero on the next fold.
+
+Repeat from 58 points inside the row without another swipe. The port held 58 points throughout. The earlier app returned to 27 on reopening. Check both cases. Always aligning to the last card would break the second one.
+
+### R73. Height alone can change the inspector document
+
+Open Info at 390 by 430 and scroll the map list to 144 points. Widen to 1100 by 700, shorten to 1100 by 430, then return to 390 by 430. Repeat with the two wide sizes reversed. The 270-point column kept its width while the document changed from 517.47 to 534.80 points. Counting that difference as a row edit lost the reader. Keeping the distance through both axes restored the same sheet image at 69 and 144 points in both orders. A new scroll to 20 in the short column won on return (LLP 1263.001 D1).
+
+On a Mac without a display, sample the main thread if the probe stalls after opening Info. A place lookup waited inside text input initialization while the app worker was idle. Moving the request to an asynchronous helper still left the service call on the main thread. Using the template’s local coordinate annotations when there was no screen let six sheet runs and three column runs settle within the existing limit. These captures check the rows and their clearance. They cannot establish map tile rendering or place card behavior on a display.
+
+### R74. Tile height sets the last scroll position in Collections
+
+On a 390 by 844 phone simulator, the collapsed bar was 54 points high and the accessible list was 709 points high. The first card still stopped at y = 147⅔ instead of 144⅓. Each of the two grid rows used a 20⅓-point label for its name. Selecting `font="-exact-body"` for the name gave it the body style’s 22-point line. Leave the count in the callout style. This restores a 219-point tile and moves the card by 3⅓ points without changing either inset. On a 375 by 667 phone, the tile height changed from 210 to 211½ points and the card’s final y from 21½ to 18.
+
+Check launch, the end of the list, the return to the top and Back from a collection. At the next larger text size the tile heights are 223 and 215½ points. Compare both rows as well as the title and list. A fixed correction to the scroll offset would leave the second row in the wrong place.
+
+### R75. A safe frame can hide a clipped photo
+
+On the open 951 by 669 display, Favorites starts at x = 320 and its accessible width is 547 points. Both measurements hold even when the last visible photo stops at x = 867. Check the photo below the Add control in the remaining 84 points. Swipe to the end and check that the first card moves from x = 348 to 27 while the badge button stays at (790, 573). Open the badges and check the first earned badge too.
+
+In a contained window let the Collections route ignore the container’s left and right edges. Apply both local safe insets to the vertical list as border-box padding. This leaves UIKit room to draw the horizontal strip through the side bands (LLP 1245.000 S3). Give the separate badge overlay its own right padding and position the button inside the padded area. With the list padding alone the button follows the window edge into the side controls.
+
+### R76. An earned badge must fit its own glass
+
+In a short Collections window, a bottom-aligned column can put the first badge above the page. On an 844 by 390 display the page starts at y = 78 and the first badge started at −148. Keep the toggle 16 points above the bottom of the local safe area. Let just the badges scroll between a 16 point top margin and a 20 point gap above the toggle. Give each badge its own glass so the scroll view clips the effect with its contents.
+
+After rotation, check the first badge at y = 94. Scroll to the last at y = 212 while the toggle stays at y = 308. Rotate back and check that all five fit. On macOS check the native frame after window layout as well as the scene frame. A 76 by 76 scene box could end up 10 by 10 when AppKit fitted the effect (LLP 1253.000 D7).
+
+### R77. Two scroll views share one transparent bar
+
+In the gallery, open the badges and turn the phone sideways. The photo extends behind the transparent bar. Without top padding on the stationary overlay, the first badge starts at the bar’s lower edge and the glass scrolls underneath it. Reading the overlay’s local top inset preserves the 16 point margin above the list (LLP 1263.000 D1). The photo and its scroll view keep their frames.
+
+On both 844 by 390 and 667 by 375 displays the bar ends at y = 78 and the first badge starts at y = 94. Swipe to the last badge and back. The gap above the toggle stays 20 points. On the open 951 by 669 display all five still fit, with the first at y = 117. Check both scroll limits. A stationary toggle alone cannot show whether the list clears the bar.
+
+### R78. A screen distance is not a safe margin
+
+On the map the button ends 16 points above the local safe bottom. Its distance from the window bottom measured 50 points in portrait and 36 in landscape on a phone with a home indicator. On a phone without one it measured 16 in both orientations. A 36 point minimum rejects the second phone and lets a misplaced button pass on the first.
+
+Read the mounted map’s safe layout guide independently (LLP 1245.000 S3). With the window fixed, adding 31 points at the controller bottom moved the expected button bottom from y = 794 to 763 on a 390 by 844 phone. Substituting the window inset left it at 794. Check the right edge and restoration too.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

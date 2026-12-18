@@ -46,6 +46,10 @@ struct Labels {
 }
 
 impl StyledPlatform for Labels {
+    fn measure_single_line_field(&self, request: &Measurement<'_>) -> Metrics {
+        self.platform.measure_single_line_field(request)
+    }
+
     fn measure(&self, request: &Measurement<'_>) -> Metrics {
         let [run] = request.runs else {
             return self.platform.measure(request);
@@ -106,6 +110,13 @@ mod tests {
 
     struct Counter(Rc<Cell<u32>>);
     impl StyledPlatform for Counter {
+        fn measure_single_line_field(&self, request: &Measurement<'_>) -> Metrics {
+            Metrics {
+                height: 22.,
+                ..self.measure(request)
+            }
+        }
+
         fn measure(&self, _: &Measurement<'_>) -> Metrics {
             self.0.set(self.0.get() + 1);
             Metrics {
@@ -153,6 +164,10 @@ mod tests {
         let value = |r: &Measurement<'_>| first.measure(r).width;
         assert_eq!(value(&r), 1.);
         assert_eq!(value(&r), 1., "remeasured identical replacement");
+        let separate = cached(Box::new(Counter(Rc::new(Cell::new(0)))));
+        assert_eq!(separate.measure(&r).height, 12.);
+        assert_eq!(separate.measure_single_line_field(&r).height, 22.);
+        assert_eq!(separate.measure(&r).height, 12.);
         assert_eq!(open().measure(&r).width, 2., "shared windows");
         r.width = AxisOffer::Definite(69.);
         assert_eq!(value(&r), 3.);

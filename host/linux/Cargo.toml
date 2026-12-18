@@ -124,10 +124,11 @@ facts = ["exact-linux-api/facts"]
 queries = ["facts", "dep:exact-engine-carrier", "exact-linux-api/queries"]
 wall-clock = ["desktop", "facts", "dep:exact-origin-state", "dep:getrandom", "exact-linux-api/wall-clock"]
 query-clock = ["wall-clock", "queries", "exact-linux-api/query-clock"]
-commands = ["desktop", "dep:exact-markdown", "exact-core-engine/form-controls"]
+commands = ["desktop", "exact-linux-api/commands", "dep:tempfile", "dep:exact-markdown", "exact-core-engine/form-controls"]
 showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-server", "dep:exact-sdui-wire"]
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
 drag-trial = ["transfers"]
+glass-trial = ["desktop"]
 transfers = ["rustix/process", "dep:tempfile", "dep:scraper", "commands", "exact-linux-api/transfers", "exact-core-engine/typed-drag"]
 reader-trial = ["desktop", "exact-core-engine/document-reader", "dep:tempfile", "dep:webkit6"]
 guest-trial = ["reader-trial", "dep:getrandom", "exact-linux-api/bundled-page"]
@@ -175,6 +176,11 @@ test = false
 name = "exact-linux-account"
 path = "src/account_main.rs"
 required-features = ["account"]
+
+[[bin]]
+name = "exact-linux-account-commands"
+path = "src/account_commands_main.rs"
+required-features = ["account", "commands"]
 test = false
 
 [[example]]
@@ -221,6 +227,11 @@ required-features = ["region-provider"]
 name = "exact-linux-origin"
 path = "src/origin_main.rs"
 required-features = ["origin"]
+
+[[bin]]
+name = "exact-linux-origin-commands"
+path = "src/origin_commands_main.rs"
+required-features = ["origin", "commands"]
 test = false
 
 [[bin]]
@@ -286,6 +297,24 @@ test = false
 name = "exact-linux-desktop"
 path = "src/desktop_main.rs"
 required-features = ["desktop"]
+test = false
+
+[[bin]]
+name = "exact-linux-local-transfer"
+path = "src/local_transfer_main.rs"
+required-features = ["local", "transfers"]
+test = false
+
+[[bin]]
+name = "exact-linux-reads-transfer"
+path = "src/reads_transfer_main.rs"
+required-features = ["reads", "transfers"]
+test = false
+
+[[bin]]
+name = "exact-linux-sends-transfer"
+path = "src/sends_transfer_main.rs"
+required-features = ["sends", "transfers"]
 test = false
 
 [[bin]]

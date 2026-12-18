@@ -6,7 +6,9 @@ struct Revision {
   var controller_margins: [ExactSceneControllerMargins] = []
   var removals: [ExactSceneRemoval] = []
 }
+enum ScenePresentation: UInt32 { case sheet = 1 }
 struct ProbeSnapshot {
+  var entries: [ExactSceneEntry] { [] }
   var header = ExactSceneHeader()
   var generation: UInt32 = 2
   var minimum: ExactSceneControllerMargins?
@@ -24,8 +26,19 @@ struct ProbeSnapshot {
   }
 }
 
+// The fold probe uses page views without presenting a navigation controller.
+struct ProbeSheets {
+  func group(of nav: UINavigationController) -> UInt32? { nil }
+  let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
+  let navigation: [UInt32: UINavigationController] = [:]
+}
+
 extension SessionView {
   var acknowledgement: UInt64? { nil }
+  var modals: ProbeSheets { ProbeSheets() }
+  func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
+    fatalError("unexpected sheet dismissal")
+  }
 }
 
 let readsNativeHierarchy = true

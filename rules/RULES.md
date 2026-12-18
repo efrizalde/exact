@@ -1,6 +1,6 @@
 # Rules
 
-These rules bind every change: P1 to P3 and P9 to P19 of [LLP 1172](../llp/1172-exact-at-full-speed.rfc.md), each with its check, and the three rules of scope below. Until a check exists, a reviewer applies its rule.
+These rules bind every change: P1 to P3 and P9 to P19 of [LLP 1172](../llp/1172-exact-at-full-speed.rfc.md), each with its check, the three rules of scope, and the rules for privacy and for readying a change below. Until a check exists, a reviewer applies its rule.
 
 ## Scope
 
@@ -103,3 +103,9 @@ Every node, style value, write and refusal carries the source range that made it
 Everything here is written as if public: no people's names, no other framework, nothing private.
 
 *Checked by:* the merge queue's privacy check (LLP 1177 §6).
+
+## Readying a change
+
+Before a change is pushed for review, and again on its final diff before it lands, its code is simplified, its tests follow [`TESTING.md`](../TESTING.md), and its prose follows the [writing guidelines](../AGENTS.md#writing).
+
+*Checked by:* review.

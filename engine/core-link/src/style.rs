@@ -32,12 +32,18 @@ pub fn parse(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<Declar
 
 /// Like [`parse`], rejecting platform colour roles when `allow_roles` is `false`
 /// (literal-colour Apple product emission, `LLP 1252` D2.2).
-pub fn parse_literal_colours(
-    plan: &Plan,
-    binding: &BindingsRow,
-    value: &Value,
-) -> Option<Declaration> {
-    parse_with_roles(plan, binding, value, false)
+pub fn parse_literal_colours(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
+    parse_with_roles(plan, b, value, false)
+}
+
+// A bound disabled state selects between implicit grouped button inks.
+pub(super) fn ios_literal(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
+    match (b.written, value.as_str()) {
+        (false, Some("-exact-grouped-action-color" | "-exact-grouped-symbol-tint")) => {
+            metric_literal_colours(plan, b, value, Column::Ios)
+        }
+        _ => parse_literal_colours(plan, b, value),
+    }
 }
 
 pub(crate) fn parse_with_roles_and_themes(
@@ -243,7 +249,7 @@ fn set(
         )));
     }
     if matches!(id, K::Transition | K::LayoutTransition) {
-        let text = value.as_str()?.trim();
+        let text = exact_core_plan::presentation::transition_text(value)?;
         if text != "none" {
             // A layout choice carries its duration; the plan fixed the rest of its timing.
             let seconds = (id == K::LayoutTransition)

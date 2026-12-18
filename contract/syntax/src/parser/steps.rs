@@ -1467,34 +1467,4 @@ impl Parser<'_> {
         self.next();
         Ok(true)
     }
-
-    fn state_literal(&mut self) -> R<Expr> {
-        let start = self.pos;
-        let span = self.peek().span;
-        let mut value = if self.at_punct("-") || matches!(self.peek_kind(), TokenKind::Number(_)) {
-            Expr::Number(self.step_number("a literal number")?, span)
-        } else {
-            match self.next().kind {
-                TokenKind::Str(value) => Expr::Str(value, span),
-                TokenKind::Ident(word) if word == "true" || word == "false" => {
-                    Expr::Bool(word == "true", span)
-                }
-                TokenKind::Ident(word) if word == "none" => Expr::None(span),
-                TokenKind::Punct("[") => {
-                    self.expect_punct("]")?;
-                    Expr::List(Vec::new(), span)
-                }
-                _ => {
-                    return Err(SyntaxError {
-                        id: "syntax-expected-step",
-                        message: "`expect state` takes a number, a string, a bool, `none`, or `[]`"
-                            .into(),
-                        span,
-                    });
-                }
-            }
-        };
-        self.record_expression(start, &mut value);
-        Ok(value)
-    }
 }

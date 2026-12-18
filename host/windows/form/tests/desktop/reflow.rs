@@ -559,7 +559,7 @@ pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
     assert!(row("``")? == before);
     assert!(store.redo()?);
     assert!(row("```")? == code);
-    Ok(())
+    long_markdown(window, note, &text)
 }
 
 fn run(source: &str, trial: Trial<'_>) -> Result<()> {
@@ -909,8 +909,8 @@ pub(super) unsafe fn check(
     }
     assert!(late.is_empty(), "Left waited for layout before {late:?}");
 
-    // A selection crossing a hard break has a known left and right end
-    // even when the paragraphs on either side contain reversed runs.
+    // Compare both active ends before and after layout, across a hard
+    // break and with one visible left-to-right endpoint on the same line.
     for (i, (key, reverse)) in [
         (VK_LEFT, false),
         (VK_RIGHT, false),
@@ -918,10 +918,16 @@ pub(super) unsafe fn check(
         (VK_RIGHT, true),
     ]
     .into_iter()
+    .cycle()
+    .take(8)
     .enumerate()
     {
         let body = "Latin עברית كتب ".repeat(256);
-        let text = format!("אבג{i}{body}\n🦊{body}{i} كتب");
+        let text = match i {
+            0..4 => format!("אבג{i}{body}\n🦊{body}{i} كتب"),
+            4 | 5 => format!("Αθήνα{i}{body} كتب"),
+            _ => format!("אבג{i}{body}東京"),
+        };
         let end = text.encode_utf16().count();
         let at = if key == VK_LEFT { 0 } else { end };
         paste(form, &text)?;
@@ -963,6 +969,51 @@ pub(super) unsafe fn check(
         note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
         assert_eq!(settle(hwnd)?, placed);
         assert_eq!(drain(form, None), [(at..at, "X".into())]);
+    }
+    // Jump back to a word, step into it, then select that letter
+    // from its other side. Replay with painted rows after Undo.
+    for (word, step, back) in [
+        ("draft", VK_RIGHT, VK_LEFT),
+        ("שלום", VK_LEFT, VK_RIGHT),
+        ("كتب", VK_LEFT, VK_RIGHT),
+    ] {
+        let text = format!("{}{word}", "Latin עברית كتب ".repeat(256));
+        let expected = text.encode_utf16().count() - word.encode_utf16().count();
+        paste(form, &text)?;
+        let replace = || -> Result<()> {
+            press(VK_LEFT, true, 1)?;
+            assert_eq!(note.store().selection(), expected..expected);
+            press(step, false, 1)?;
+            press_key(window, note, back, false, true, 1)?;
+            assert_eq!(note.store().selection(), expected..expected + 1);
+            note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+            Ok(())
+        };
+        replace()?;
+        assert!(note.store().preparing());
+        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
+        let placed = settle(hwnd)?;
+        assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        // Undo restores the selected letter, so there is no caret.
+        while note.store().preparing() {
+            paint(hwnd)?;
+        }
+        assert_eq!(
+            note.store().painted_selection().unwrap().0,
+            expected..expected + 1
+        );
+        assert_eq!(
+            drain(form, None),
+            [(
+                expected..expected + 1,
+                word.chars().next().unwrap().to_string()
+            )]
+        );
+        press(VK_END, true, 1)?;
+        settle(hwnd)?;
+        replace()?;
+        assert_eq!(settle(hwnd)?, placed);
+        assert_eq!(drain(form, None), [(expected..expected + 1, "X".into())]);
     }
     // The break before a selected paragraph is outside the selection.
     // Its endpoints may be in visual order only after layout.

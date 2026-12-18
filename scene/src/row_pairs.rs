@@ -475,13 +475,21 @@ fn rev_children_slice<'a>(rev: &'a Revision, node: &Node) -> Option<&'a [u32]> {
     rev.children.get(start..end)
 }
 
-fn make_shape_node(node: &Node, children: usize, #[cfg(test)] seed: PairSeed) -> Option<ShapeNode> {
+fn make_shape_node(
+    root: u32,
+    node: &Node,
+    children: usize,
+    #[cfg(test)] seed: PairSeed,
+) -> Option<ShapeNode> {
     #[cfg(test)]
     let allow_fields = seed == PairSeed::AllowFields;
     #[cfg(not(test))]
     let allow_fields = false;
     if (!allow_fields && node.kind == FIELD_KIND)
-        || matches!(node.kind, CANVAS_KIND | WEBVIEW_KIND | VIDEO_KIND | NATIVE_VIEW_KIND)
+        || matches!(node.kind, CANVAS_KIND | WEBVIEW_KIND | VIDEO_KIND)
+        // AppKit can reuse the wrapper while retiring the native leaf separately.
+        || (node.kind == NATIVE_VIEW_KIND
+            && (!cfg!(exact_host_appkit) || node.node == root || children != 0))
     {
         return None;
     }
@@ -530,6 +538,7 @@ fn walk_held_subtree(
         }
         cursor += 1;
         out.push(make_shape_node(
+            root,
             &item.node,
             item.children.len(),
             #[cfg(test)]
@@ -559,6 +568,7 @@ fn walk_rev_subtree(
         let &node = rev_nodes.get(&id)?;
         let kids = rev_children_slice(rev, node)?;
         out.push(make_shape_node(
+            root,
             node,
             kids.len(),
             #[cfg(test)]

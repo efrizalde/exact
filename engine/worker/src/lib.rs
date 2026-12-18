@@ -58,6 +58,14 @@ pub enum WindowEvent {
     ScrollGeometry(u64, ContentOwnerId, Option<SafeAreaInsets>),
     #[cfg(any(exact_host_appkit, test))]
     Sheet(ContentOwnerId, OwnerSample, Box<SheetGeometry>),
+    #[cfg(any(exact_host_appkit, test))]
+    Inspector(u64, ContentOwnerId, bool),
+    #[cfg(any(exact_host_appkit, test))]
+    Column(
+        ContentOwnerId,
+        OwnerSample,
+        Box<(SheetGeometry, WindowFrames)>,
+    ),
     #[cfg(exact_host_appkit)]
     TextScale(f32),
     PresentedDialogs(Vec<Node>),
@@ -654,6 +662,26 @@ where
         geometry: SheetGeometry,
     ) -> Enqueued {
         let event = WindowEvent::Sheet(owner, sample, Box::new(geometry));
+        self.window(event, Admission::ReserveOrWake)
+    }
+
+    #[cfg(any(exact_host_appkit, test))]
+    pub fn attach_inspector(&self, visit: u64, owner: ContentOwnerId, attached: bool) -> Enqueued {
+        self.window(
+            WindowEvent::Inspector(visit, owner, attached),
+            Admission::ReserveOrWake,
+        )
+    }
+
+    #[cfg(any(exact_host_appkit, test))]
+    pub fn update_column(
+        &self,
+        owner: ContentOwnerId,
+        sample: OwnerSample,
+        geometry: SheetGeometry,
+        frames: WindowFrames,
+    ) -> Enqueued {
+        let event = WindowEvent::Column(owner, sample, Box::new((geometry, frames)));
         self.window(event, Admission::ReserveOrWake)
     }
 

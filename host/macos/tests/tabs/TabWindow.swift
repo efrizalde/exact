@@ -59,12 +59,12 @@ extension ExactMacAppDelegate {
     checkChoice(open, false)
     let recycled = RecycledChoice(nodeId: all.nodeId)
     func checkBezel(_ selected: Bool) {
-      var fonts = MacUpdateFonts()
+      let bezels = MacButtonBezels()
       recycled.reads = 0
       recycled.writes = 0
       for _ in 0..<2 {
         let face = recycled.applyNativeButton(
-          title: "Option", font: .systemFont(ofSize: 13), ink: nil, drawBezel: true, fonts: &fonts)
+          title: "Option", font: .systemFont(ofSize: 13), ink: nil, drawBezel: true, bezels: bezels)
         precondition(face.selectedBezel == selected && face.cell.isBordered != selected)
         recycled.updateLayer()
       }

@@ -151,7 +151,7 @@ impl Admission {
         let swapped = usize::from(vertical(s.writing) != vertical(c.writing));
         let a = c.main ^ swapped;
         let basis = c.item_basis();
-        let alignment = align(parent, s);
+        let alignment = s.alignment_in(parent);
         let auto_margin = s.margin[0] == LengthValue::Auto
             || s.margin[1] == LengthValue::Auto
             || s.margin[2] == LengthValue::Auto

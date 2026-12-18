@@ -121,7 +121,7 @@ jobs:
 
       - name: Test pages, archives, Markdown and worker
         working-directory: docs/site
-        run: bun test --timeout 30000 ./tests/worker.test.ts ./tests/versions.test.ts ./tests/pages.test.ts ./tests/descriptions.test.ts ./tests/headings.test.ts
+        run: bun test --timeout 30000 ./tests/worker.test.ts ./tests/versions.test.ts ./tests/pages.test.ts ./tests/descriptions.test.ts ./tests/headings.test.ts ./tests/navigation-sync.test.ts
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

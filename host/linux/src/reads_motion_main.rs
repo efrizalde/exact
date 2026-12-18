@@ -1,6 +1,6 @@
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
-    exact_linux::desktop::data::reads::<true>()
+    exact_linux::desktop::data::reads::<true, false>()
 }
 #[cfg(not(target_os = "linux"))]
 fn main() -> Result<(), String> {

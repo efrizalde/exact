@@ -298,6 +298,175 @@ fn seeded_wrapped_edge_arrows_match_the_painted_selection() -> Result<()> {
 }
 
 #[test]
+#[ignore = "run on a signed-in Windows desktop"]
+fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let reference = Line::new()?;
+    let body = "Latin עברית كتب ".repeat(256);
+    for (prefix, word, rtl) in [
+        ("ta", "il", false),
+        ("אב", "Greek", false),
+        ("كتب", "Αθήνα", false),
+        ("א", "Київ", false),
+        ("A", "東京", false),
+        ("A", "𠮷い", false),
+        ("e\u{301}", "x", false),
+        ("\u{600}a", "b", false),
+        ("o", "ffice", false),
+        ("ab", "אב", true),
+        ("a(", "א", true),
+        ("A", "كتب", true),
+        ("ب", "لا", true),
+    ] {
+        let text = format!("{body}{prefix}{word}");
+        let start = body.encode_utf16().count() + prefix.encode_utf16().count();
+        let (step, back) = if rtl {
+            (Motion::Left, Motion::Right)
+        } else {
+            (Motion::Right, Motion::Left)
+        };
+        for (wrapped, dpi, width) in [
+            (true, 96, 6),
+            (true, 120, 31),
+            (true, 144, 201),
+            (true, 192, 406),
+            (false, 96, 320),
+        ] {
+            let area = RECT {
+                right: RECTANGLE.left + width,
+                ..RECTANGLE
+            };
+            let store = || {
+                let mut doc = Document::new(FIELD, 1, &text).unwrap();
+                doc.select(start..start).unwrap();
+                Store::open(hwnd, doc, wrapped, None)
+            };
+            for extend in [false, true] {
+                let actual = store();
+                let expected = store();
+                let line = Line::interactive(hwnd)?;
+                assert_eq!(
+                    line.paint(&actual, area, dpi).unwrap_err().code(),
+                    TS_E_NOLAYOUT
+                );
+                for (motion, other) in [(step, back), (back, step)] {
+                    reference.paint(&expected, area, dpi)?;
+                    if wrapped {
+                        let target = actual.edit_target();
+                        assert_eq!(
+                            actual.navigate(other, extend).unwrap_err().code(),
+                            TS_E_NOLAYOUT
+                        );
+                        assert!(actual.edit_target() == target);
+                    }
+                    expected.navigate(motion, extend)?;
+                    actual.navigate(motion, extend).unwrap_or_else(|e| {
+                        panic!("{prefix}|{word}, {dpi}, wrapped={wrapped}: {e:?}")
+                    });
+                    assert!(
+                        actual.edit_target() == expected.edit_target(),
+                        "{prefix}|{word}, {dpi}, wrapped={wrapped}, extend={extend}"
+                    );
+                    assert_eq!(actual.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
+                }
+                assert_eq!(actual.selection(), start..start);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run on a signed-in Windows desktop"]
+fn seeded_pending_collapse_follows_visual_order() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let reference = Line::new()?;
+    let body = "Latin עברית كتب ".repeat(256);
+    for (prefix, selected, suffix, early) in [
+        ("אב", "Word אב", "ג", true),
+        ("אב", "גדה ة東京", "", true),
+        ("", "Αθήνα 🦊 ירושלים", " ", true),
+        ("", "صنعاء Київ", "!", true),
+        ("", "e\u{301}", " ", true),
+        ("o", "f", "fice", true),
+        ("", "𠮷い", "", true),
+        ("", "𠮷 ", "", true),
+        ("ta", "i", "l", true),
+        ("tai", "l", "", true),
+        ("", "אבג", "", false),
+        ("", "كتب", "", false),
+        ("", " \u{200e}", " ", false),
+        ("\u{202e}", "AB", "\u{202c}", false),
+        ("\u{2067}", "AB", "\u{2069}", false),
+        ("\u{2028}", "AB", "", false),
+        ("", "AB\r", "\nnext", false),
+    ] {
+        let before = format!("{body}{prefix}");
+        let text = format!("{before}{selected}{suffix}");
+        let start = before.encode_utf16().count();
+        let range = start..start + selected.encode_utf16().count();
+        for (dpi, width) in [(96, 18), (120, 149), (144, 320), (192, 406)] {
+            let area = RECT {
+                right: RECTANGLE.left + width,
+                ..RECTANGLE
+            };
+            for wrapped in [true, false] {
+                if !wrapped && text.contains('\n') {
+                    continue;
+                }
+                let store = || {
+                    let mut doc = Document::new(FIELD, 1, &text).unwrap();
+                    doc.select(range.clone()).unwrap();
+                    Store::open(hwnd, doc, wrapped, None)
+                };
+                for motion in [Motion::Left, Motion::Right] {
+                    let actual = store();
+                    let line = Line::interactive(hwnd)?;
+                    assert_eq!(
+                        line.paint(&actual, area, dpi).unwrap_err().code(),
+                        TS_E_NOLAYOUT
+                    );
+                    let result = actual.navigate(motion, false);
+                    if early {
+                        result.unwrap_or_else(|e| {
+                            panic!("{selected:?}, {dpi}, wrapped={wrapped}: {e:?}")
+                        });
+                        let expected = store();
+                        reference.paint(&expected, area, dpi)?;
+                        expected.navigate(motion, false)?;
+                        let at = if matches!(motion, Motion::Right) {
+                            range.end
+                        } else {
+                            range.start
+                        };
+                        assert_eq!(
+                            expected.selection(),
+                            at..at,
+                            "{selected:?}, {dpi}, wrapped={wrapped}"
+                        );
+                        assert!(
+                            actual.edit_target() == expected.edit_target(),
+                            "{selected:?}, {dpi}, wrapped={wrapped}"
+                        );
+                    } else {
+                        assert_eq!(result.unwrap_err().code(), TS_E_NOLAYOUT, "{selected:?}");
+                        assert_eq!(actual.selection(), range);
+                    }
+                    assert_eq!(actual.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "run alone on a signed-in Windows desktop"]
 fn seeded_emergency_wrap_never_selects_part_of_an_emoji() -> Result<()> {
     let _desktop = isolated::enter()?;

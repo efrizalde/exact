@@ -1,8 +1,9 @@
 //! Compiled-once component helper lookups and validator (`LLP 1243.002` D1).
 
 use super::{
-    ActionsId, ComponentDefFramesRow, ComponentDefsId, ComponentUseFramesRow, ComponentUsesId,
-    Plan, PlanError, RegionsId, MAX_SITE_DEPTH,
+    ActionsId, ArmsId, ComponentDefFramesRow, ComponentDefsId, ComponentUseFramesRow,
+    ComponentUsesId, ComponentUsesRow, NodesId, NodesRow, Plan, PlanError, RegionsId,
+    MAX_SITE_DEPTH,
 };
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::{vec, vec::Vec};
@@ -18,6 +19,73 @@ impl Plan {
                 uf.slot_arm
                     .is_some_and(|arm| self.arm(arm).region == region)
             })
+    }
+
+    /// Mark every synthetic region once for a pass over a validated plan.
+    pub fn component_regions(&self) -> Vec<bool> {
+        let mut regions = vec![false; self.regions.len()];
+        let bodies = self.component_defs.iter().map(|d| d.arm);
+        let fills = self.component_use_frames.iter().filter_map(|f| f.slot_arm);
+        for arm in bodies.chain(fills) {
+            regions[self.arm(arm).region.0 as usize] = true;
+        }
+        regions
+    }
+
+    /// Identify definition arms separately from other arms in a carrier region.
+    pub fn component_bodies(&self) -> Vec<bool> {
+        let mut bodies = vec![false; self.arms.len()];
+        for def in &self.component_defs {
+            bodies[def.arm.0 as usize] = true;
+        }
+        bodies
+    }
+
+    /// Resolve declaration parents for a batch of nodes in this validated plan.
+    /// Definitions can share an arm. Use the first definition even when it has
+    /// no calls, and the first call to that definition in plan order.
+    pub fn layout_parents(&self) -> impl Fn(&NodesRow) -> Option<NodesId> + '_ {
+        let mut by_arm = Vec::new();
+        if !self.component_defs.is_empty() {
+            let mut first = vec![None; self.component_defs.len()];
+            for caller in self.component_uses.iter().rev() {
+                first[caller.def.0 as usize] = Some(caller);
+            }
+            by_arm.resize(self.arms.len(), None);
+            for (def, caller) in self.component_defs.iter().zip(first).rev() {
+                by_arm[def.arm.0 as usize] = caller;
+            }
+        }
+        move |node| self.declaration_parent(node, |id| by_arm.get(id.0 as usize).copied().flatten())
+    }
+
+    /// Resolve a single declaration without allocating a batch index.
+    pub fn layout_parent(&self, node: &NodesRow) -> Option<NodesId> {
+        self.declaration_parent(node, |id| {
+            let def = self.component_defs.iter().position(|d| d.arm == id)?;
+            self.component_uses.iter().find(|u| u.def.0 as usize == def)
+        })
+    }
+
+    fn declaration_parent<'p>(
+        &'p self,
+        node: &NodesRow,
+        caller: impl Fn(ArmsId) -> Option<&'p ComponentUsesRow>,
+    ) -> Option<NodesId> {
+        let (mut parent, mut arm) = (node.parent, node.arm);
+        while parent.is_none() {
+            let id = arm?;
+            let region = self.region(self.arm(id).region);
+            // Validation requires both body and fill carriers to be roots.
+            // Only a body can continue into a caller.
+            (parent, arm) = if region.parent.is_none() && region.arm.is_none() {
+                let site = caller(id)?;
+                (site.parent, site.arm)
+            } else {
+                (region.parent, region.arm)
+            };
+        }
+        parent
     }
 
     /// If `action` is an action-prop placeholder of a framed component def, return `(def, index)`.
@@ -190,14 +258,14 @@ impl Plan {
                     return Err(bad("component_def_frames", i, "slots"));
                 }
             }
+            // As in def_frame, the first frame determines the arity.
+            let mut arity = vec![0; self.component_defs.len()];
+            for frame in self.component_def_frames.iter().rev() {
+                arity[frame.def.0 as usize] = frame.action_props.len;
+            }
             for (i, uf) in self.component_use_frames.iter().enumerate() {
                 let u = self.component_use(uf.use_id);
-                let expected = self
-                    .component_def_frames
-                    .iter()
-                    .find(|df| df.def == u.def)
-                    .map_or(0, |df| df.action_props.len);
-                if uf.action_args.len != expected {
+                if uf.action_args.len != arity[u.def.0 as usize] {
                     return Err(bad("component_use_frames", i, "action_args"));
                 }
             }

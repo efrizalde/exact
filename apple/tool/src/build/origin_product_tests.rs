@@ -130,14 +130,14 @@ fn check_projected(app: &str, map: &[u8], projected: bool) -> Result<()> {
                     "{app}: unselected projected entry {}",
                     String::from_utf8_lossy(name)
                 )
-                .into())
+                .into());
             }
             (None, true) => {
                 return Err(format!(
                     "{app}: the declared order links no {}",
                     String::from_utf8_lossy(entry)
                 )
-                .into())
+                .into());
             }
             _ => {}
         }
@@ -410,7 +410,13 @@ fn check_ordinary(app: &str, product: &Product, controls: &Path) -> Result<()> {
         .parent()
         .ok_or("product has no build directory")?;
     assert!(!product.bundle.join(origin_product::RESOURCE).exists());
-    same_bytes(app, "Hello.app/Hello", out, &control)?;
+    let executable_rel = product
+        .executable
+        .strip_prefix(out)
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .into_owned();
+    same_bytes(app, &executable_rel, out, &control)?;
     if app == "hello" {
         let expected = fs::read_to_string(control.join("bundle-bytes"))
             .map_err(|error| format!("record the same-path Hello control's bundle-bytes: {error}"))?
@@ -599,7 +605,11 @@ fn check_output(args: &[String], out: &Path) -> Result<()> {
     let Some([_, executable]) = args.windows(2).find(|pair| pair[0] == "-o") else {
         return Err("the origin link seed has no executable output".into());
     };
-    if Path::new(executable) != out.join("Hello.app/Hello") {
+    let path = Path::new(executable);
+    let inside_out = path.parent().is_some_and(|bundle| {
+        bundle.parent() == Some(out) && bundle.extension().is_some_and(|e| e == "app")
+    });
+    if !inside_out {
         return Err("the origin link seed is outside the directory owned by the test".into());
     }
     Ok(())
@@ -676,11 +686,11 @@ fn origin_product_links_once_and_ordinary_products_keep_their_bytes() -> Result<
     refuse(
         same_digest(
             "notes",
-            "Hello.app/Hello",
+            "Notes.app/Notes",
             &artifact(&wrong.executable)?.revision,
             &revision,
         ),
-        "notes: Hello.app/Hello differs from its recorded bytes",
+        "notes: Notes.app/Notes differs from its recorded bytes",
     );
     drop(seed);
 
@@ -855,7 +865,9 @@ fn only_a_declared_order_links_the_projected_fold() -> Result<()> {
     let swapped_out = seed.0.join("swapped");
     fs::create_dir(&swapped_out).map_err(|e| e.to_string())?;
     let swapped = build_seed_of("notebook", &notebook, true, &swapped_out, &|_| {
-        let resource = swapped_out.join("Hello.app").join(origin_product::RESOURCE);
+        let resource = swapped_out
+            .join("Notebook.app")
+            .join(origin_product::RESOURCE);
         fs::write(resource, &timed_envelope).map_err(|e| e.to_string().into())
     })?;
     check_origin_clock(

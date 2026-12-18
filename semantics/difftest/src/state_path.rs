@@ -6,7 +6,18 @@ const MAX_DEPTH: usize = exact_plan::bytecode::MAX_VALUE_DEPTH as usize;
 
 /// Missing roots, fields and indices, and paths through scalars or `none`, have no value.
 pub(crate) fn value<'a>(plan: &Plan, step: &'a [String], path: &str) -> Option<&'a str> {
-    let mut parts = path.split('.');
+    resolve(plan, step, path, false)
+}
+
+/// An explicit some(...) assertion needs the terminal wrapper. A path through
+/// an optional parent still follows the value it contains.
+pub(crate) fn resolve<'a>(
+    plan: &Plan,
+    step: &'a [String],
+    path: &str,
+    keep_option: bool,
+) -> Option<&'a str> {
+    let mut parts = path.split('.').peekable();
     let name = parts.next()?;
     let (kind, mut ty) = plan
         .slots
@@ -29,6 +40,9 @@ pub(crate) fn value<'a>(plan: &Plan, step: &'a [String], path: &str) -> Option<&
     let mut text = step.iter().find_map(|l| l.strip_prefix(&prefix))?;
     let mut depth = 0;
     loop {
+        if keep_option && parts.peek().is_none() {
+            return Some(text);
+        }
         while plan.type_(ty).kind == TypeKind::Option {
             depth += 1;
             if depth > MAX_DEPTH {

@@ -374,7 +374,7 @@ extension SessionView {
   }
 }
 @inline(__always) private func inlineParagraph<T: UIView>(
-  _: T, _: UInt32, _: UILabel, _: CGFloat?, _: NSWritingDirection, _: Bool, _: UInt32
+  _: T, _: UInt32, _: UILabel?, _: CGFloat?, _: NSWritingDirection, _: Bool, _: UInt32
 )
   -> NSAttributedString?
 {

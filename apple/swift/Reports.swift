@@ -257,6 +257,9 @@ extension SessionView: UIScrollViewDelegate {
     let port = Double(axis.across ? scroll.bounds.width : scroll.bounds.height)
     let previous = reports.lastOffset.updateValue(axis.origins, forKey: id)?.along(axis.across)
     let delta = previous.map { offset - $0.position } ?? 0
+    if allowQuiet && !reports.applying && !axis.across && abs(delta) >= 1 {
+      startNearbyImagesHook(self, scroll, delta)
+    }
     var completed = false
     if listens {
       // UIKit can keep the raw origin or clamp it when the safe area changes.
@@ -433,6 +436,8 @@ private func setRowRasterScrolling<T: UIView>(_: T, _: Bool) {}
 private func setRowRasterScrollerActive<T: UIView>(_: T, _: UInt32, _: Bool) {}
 @inline(__always)
 private func checkRowRasterPendingScroll<T: UIView>(_: T, _: UIScrollView) {}
+@inline(__always)
+private func startNearbyImagesHook<T: UIView>(_: T, _: UIScrollView, _: Double) {}
 @inline(__always)
 private func rebalanceImagePriorities<T: UIView>(_: T) {}
 @inline(__always)

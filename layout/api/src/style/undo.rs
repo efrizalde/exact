@@ -485,7 +485,7 @@ impl SimpleTree {
         self.replace_text(k, text);
         if was_nonempty != now_nonempty {
             let th = |on: bool| SubtreeHints {
-                unproven_natural_height: u64::from(on),
+                unproven_natural_height: u32::from(on),
                 ..Default::default()
             };
             self.adjust_crossed(
@@ -738,7 +738,7 @@ impl SimpleTree {
         if n.children.is_empty() && alloc::rc::Rc::ptr_eq(&n.text_style, &self.plain_text) {
             // A measured leaf contributes one block read. Plain text contributes none.
             let mut deps = n.deps;
-            deps.available_block -= u64::from(n.has_leaf);
+            deps.available_block -= u32::from(n.has_leaf);
             return deps;
         }
         n.style.dependencies(&self.calc)
@@ -789,8 +789,8 @@ impl SimpleTree {
             && deps.calc[1] == 0
             && !s.gap[1].reads_basis(calc);
         SubtreeHints {
-            unproven_natural_height: u64::from(!natural_ok),
-            intrinsic_depends_on_block: u64::from(
+            unproven_natural_height: u32::from(!natural_ok),
+            intrinsic_depends_on_block: u32::from(
                 s.aspect_ratio.is_some()
                     || s.writing.mode != WritingMode::HorizontalTb
                     || s.columns.is_some()

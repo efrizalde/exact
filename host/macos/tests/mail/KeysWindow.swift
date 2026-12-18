@@ -180,10 +180,30 @@ extension ExactMacAppDelegate {
         !numbers.contains(index == 0 ? 79 : 0)
       else { fatalError("wrong accessible message order \(numbers)") }
     }
+    let menus = host.menuHostStorage as! MacMenuHost
+    let searchKey = MacKeyChord.parse("Meta+B")!
+    let searchID = find("search")!
+    precondition(menus.shortcutIndex[searchKey] == [searchID])
+    let search = host.views[searchID] as! SceneControlView
+    let frame = search.frame
+    func checkSearch(_ active: Bool) {
+      precondition(host.views[searchID] === search && search.frame == frame)
+      precondition(
+        search.isAccessibilityElement() == active && search.isAccessibilityEnabled() == active)
+      precondition(search.acceptsFirstResponder == active)
+      let center = NSPoint(x: frame.midX, y: frame.midY)
+      precondition((search.hitTest(center) === search) == active)
+      // Pausing changes input and accessibility, but none of the 80 tick frames.
+      guard host.lastApplyPlacementCount < 80 else {
+        fatalError("placed \(host.lastApplyPlacementCount) views including unchanged ticks")
+      }
+    }
     checkElements(true)
     checkMessages(0)
     precondition(window.makeFirstResponder(strip))
     press("pause", "enabled", "Resume")
+    checkSearch(false)
+    precondition(menus.shortcutIndex[searchKey] == nil)
     checkElements(false)
     guard window.firstResponder === strip else { fatalError("hiding Period moved keyboard focus") }
     let arrow = "\u{f703}"
@@ -200,6 +220,8 @@ extension ExactMacAppDelegate {
     send("I")
     checkElements(false)
     press("pause", "enabled", "Pause")
+    checkSearch(true)
+    precondition(menus.shortcutIndex[searchKey] == [searchID])
     checkElements(true)
     precondition(strip.selectedSegment == 1)
     checkMessages(79)
@@ -356,6 +378,23 @@ extension ExactMacAppDelegate {
     guard let draft = (host.views[find("notes")!] as? SceneTextAreaScroll)?.textArea,
       window.makeFirstResponder(draft)
     else { fatalError("cannot focus composer") }
+    let layerID = find("draft-layer")!
+    let draftSelection = NSRange(location: 1, length: 2)
+    draft.setSelectedRange(draftSelection)
+    guard host.views[layerID] == nil else { fatalError("draft layer already mounted") }
+    press("pause", "enabled", "Resume")
+    guard let layer = host.views[layerID], draft.isDescendant(of: layer) else {
+      fatalError("raising the draft did not mount its stacking context")
+    }
+    guard window.firstResponder === draft && draft.selectedRange() == draftSelection else {
+      fatalError("raising draft lost focus or selection")
+    }
+    press("pause", "enabled", "Pause")
+    precondition(host.views[layerID] == nil && !draft.isDescendant(of: layer))
+    guard window.firstResponder === draft && draft.selectedRange() == draftSelection else {
+      fatalError("lowering draft lost focus or selection")
+    }
+    draft.setSelectedRange(NSRange(location: 4, length: 0))
     func delivered(_ result: String) {
       until("composer \(result)") {
         text("deliveries").count >= result.count

@@ -375,3 +375,135 @@ fn seeded_drag_freezes_the_whole_card_and_ordered_collection_at_lift() {
     assert!(engine.begin_drag(&original).unwrap().is_none());
     engine.end_drag(drag).unwrap();
 }
+
+#[test]
+fn seeded_drag_only_a_live_spring_can_carry_the_item_to_another_visit() {
+    let plan = contract::compile(
+        r#"routes nav:
+  home "/":
+    album "/album"
+    shelf "/shelf"
+component App:
+  state href = "/album"
+  state value = "Empty"
+  action change:
+    href = "/shelf"
+  action take(e: DragEvent):
+    value = e.items.map((item) => item.data).join("")
+  view:
+    column:
+      if top(nav).name == "home":
+        link href="/album" draggable=true dataTransfer=DataTransfer(text="Public", type="x-exact/card", data="42"):
+          text "Card"
+        link href=href springload=true:
+          text href
+        link href="/album" springload=false:
+          text "Plain"
+        link href="https://example.org/" springload=true:
+          text "External"
+        button "Change" press=change
+      else:
+        view dropAccept="x-exact/card" drop=take:
+          text top(nav).name
+        text value
+"#,
+    ).unwrap();
+    let show = |engine: &mut exact_core_engine::CoreEngine, scene: &mut Snapshot| {
+        let receipt = received(engine, scene);
+        assert_eq!(engine.acknowledge(receipt), Verdict::Accepted);
+        scene
+            .item(scene.tables().roots[0])
+            .unwrap()
+            .children
+            .to_vec()
+    };
+    for mode in ["ordinary", "spring", "later"] {
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 7, host(VIEWPORT)).unwrap();
+        let mut scene = Snapshot::default();
+        engine.open("/").unwrap();
+        let ids = show(&mut engine, &mut scene);
+        let source = engine.drag_source(ids[0]).unwrap();
+        let mut held = engine.begin_drag(&source).unwrap().unwrap();
+        assert!(engine.spring_link(ids[2]).is_none());
+        assert!(engine.spring_link(ids[3]).is_none());
+        let link = engine.spring_link(ids[1]).unwrap();
+        assert!(engine
+            .open_spring(&link, Some(&mut held), || false)
+            .unwrap()
+            .is_none());
+        assert_eq!(engine.url(), "/");
+        assert_eq!(engine.post(Event::Press { node: ids[4] }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let ids = show(&mut engine, &mut scene);
+        assert!(engine
+            .open_spring(&link, Some(&mut held), || panic!("stale link"))
+            .unwrap()
+            .is_none());
+        assert_eq!(engine.url(), "/");
+        if mode == "ordinary" {
+            engine.open("/shelf").unwrap();
+        } else {
+            let updated = engine.spring_link(ids[1]).unwrap();
+            assert!(engine
+                .open_spring(&updated, Some(&mut held), || true)
+                .unwrap()
+                .is_some());
+        }
+        assert_eq!(engine.url(), "/shelf");
+        let mut ids = show(&mut engine, &mut scene);
+        if mode == "later" {
+            engine.open("/album").unwrap();
+            ids = show(&mut engine, &mut scene);
+        }
+        let target = engine.drop_receiver(ids[0]).unwrap();
+        assert_eq!(
+            engine.drop_item(&mut held, &target, [3.; 4]).unwrap(),
+            mode == "spring"
+        );
+        assert!(!engine.drop_item(&mut held, &target, [3.; 4]).unwrap());
+        engine.end_drag(held).unwrap();
+        if mode == "spring" {
+            let ids = show(&mut engine, &mut scene);
+            assert_eq!(scene.row::<Text>(ids[1]).unwrap().1, "42");
+        }
+    }
+}
+
+#[test]
+fn seeded_drag_lift_style_changes_without_replacing_the_item() {
+    use exact_core_engine::drag::LiftBackground;
+    let plan = contract::compile(r#"component App:
+  state radius = 15
+  action shrink:
+    radius = -1
+  view:
+    column:
+      link href="/" draggable=true dataTransfer=DataTransfer(text="Book") -exact-lift-shape=`inset(-8px round ${radius}px)` -exact-lift-background="-exact-grouped-background":
+        text "Book"
+      button "Shrink" press=shrink
+      link href="/" draggable=true dataTransfer=DataTransfer(text="Pen") -exact-lift-shape="inset(4px)":
+        text "Pen"
+"#).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 7, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let row = scene.item(scene.tables().roots[0]).unwrap();
+    let (link, button, plain) = (row.children[0], row.children[1], row.children[2]);
+    let source = engine.drag_source(link).unwrap();
+    let style = engine.lift_style(link).unwrap();
+    assert_eq!(style.shape, Some((-8., 15.)));
+    assert_eq!(style.background, LiftBackground::Grouped);
+    let inset = engine.lift_style(plain).unwrap();
+    assert_eq!(inset.shape, Some((4., 0.)));
+    assert_eq!(inset.background, LiftBackground::Auto);
+    assert_eq!(engine.post(Event::Press { node: button }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert!(engine.take_revision().unwrap().is_none());
+    let next = engine.lift_style(link).unwrap();
+    assert_eq!(next.shape, None);
+    assert_eq!(next.background, style.background);
+    let held = engine.begin_drag(&source).unwrap().expect("same item");
+    engine.end_drag(held).unwrap();
+}

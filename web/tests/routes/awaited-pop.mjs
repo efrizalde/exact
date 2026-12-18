@@ -76,8 +76,8 @@ async function popHistoryWork(page, size, mode) {
   })()`);
   console.info('HISTORY_POP_WORK',JSON.stringify({mode,size,...work}));
   const {ms,reads,...effects} = work;
-  assert.equal(reads,1,'the final authored Back receipt decodes its destination once');
   assert.equal(effects.requested,1,'a burst submits one initial traversal');
+  assert.equal(reads,1,'the final authored Back receipt decodes its destination once');
   assert.deepEqual(effects,{intermediate:{writes:0,row:`0:${size}`},settled:['/','/','/'],
     row:`0:${size}`,requested:1,traversals:Math.min(2,size),writes:1,receipts:Math.min(2,size),historyWrites:0,errors:[]},'queued receipts publish once across the awaited window');
 }
@@ -494,6 +494,94 @@ async function entryRecordWork(page, size, scroll, mode) {
   assert.ok(work.restore.reads<=3, 'Back shares its decoded entry records');
 }
 
+async function adjacentBack(page, change) {
+  const result=await page.evaluate(`(async()=>{
+    const field=matrix.node('draft');
+    field.focus();
+    const source=navigation.currentEntry;
+    const state=source.getState();
+    state.host='saved';
+    const change=${JSON.stringify(change)};
+    if(change==='visit')state.router.stack.at(-1)[0]+=100;
+    if(change==='scope')state.scope+='other';
+    navigation.updateCurrentEntry({state});
+    matrix.node('push').click();
+    if(change==='restore')dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    if(change==='duplicate')history.pushState(null,'','/detail');
+    if(change==='intervening')navigation.updateCurrentEntry({state:navigation.currentEntry.getState()});
+    (${holdRequests})();
+    matrix.enumerations=matrix.historicalReads=0;
+    matrix.node('back').click();
+    const counts=[matrix.enumerations,matrix.historicalReads,matrix.pendingRequests()];
+    if(matrix.pendingRequests())await matrix.deliver();
+    return {counts,path:location.pathname,same:source===navigation.currentEntry,
+      host:navigation.currentEntry.getState().host,focus:document.activeElement===field};
+  })()`);
+  if(change==='visit'||change==='scope'){
+    assert.deepEqual(result.counts,[1,1,0],'a foreign record cannot select a traversal');
+    assert.equal(result.same,false);
+  }else{
+    assert.deepEqual(result.counts,change?[1,1,1]:[0,0,1],'an adjacent Back uses the last verified push');
+    assert.equal(result.same,true);
+    assert.equal(result.host,'saved');
+    assert.equal(result.focus,true);
+  }
+  assert.equal(result.path,'/');
+}
+
+async function focusHistoryWork(page, mode) {
+  const result = await page.evaluate(`(async()=>{
+    matrix.node('draft').focus();
+    const update=navigation.updateCurrentEntry;
+    const writes=[];
+    navigation.updateCurrentEntry=function(change){
+      writes.push(location.pathname);
+      return update.call(this,change);
+    };
+    async function visit(id, changes){
+      const node=matrix.node(id);
+      node.focus();
+      const entry=navigation.currentEntry;
+      if(changes)update.call(navigation,{state:{...entry.getState(),...changes}});
+      writes.length=0;
+      matrix.node('push').click();
+      const capture=writes.slice();
+      const saved=entry.getState();
+      await navigation.back().finished;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return {capture,focused:document.activeElement===node,focus:saved.focus,
+        visit:saved.focusVisit,frame:saved.focusFrame,host:saved.host,
+        clean:!('visitState' in saved||'kept' in saved)};
+    }
+    try{
+      const first=await visit('draft');
+      const same=await visit('draft',{host:'new'});
+      const other=await visit('bump');
+      const changed=await visit('bump',{focus:other.focus.map(()=>'missing'),host:'newer'});
+      const stale=await visit('bump',{focusVisit:-1});
+      const frame=await visit('bump',{focusFrame:99});
+      const malformed=await visit('bump',{focus:{}});
+      const legacy=await visit('bump',{visitState:['discard'],kept:{}});
+      return {first,same,other,changed,stale,frame,malformed,legacy};
+    }finally{navigation.updateCurrentEntry=update;}
+  })()`);
+  const {first,same,other,changed,stale,frame,malformed,legacy}=result;
+  assert.deepEqual(first.capture,['/','/detail']);
+  assert.deepEqual(same.capture,['/detail'],'repeat focus stamps only the destination');
+  assert.equal(same.host,'new');
+  for(const row of [other,changed,stale,frame,malformed,legacy]){
+    assert.deepEqual(row.capture,['/','/detail'],'a changed departure must be recorded');
+    assert.deepEqual(row.focus,other.focus);
+    assert.equal(row.visit,first.visit);
+    assert.equal(row.frame,first.frame);
+  }
+  assert.notDeepEqual(first.focus,other.focus);
+  assert.equal(legacy.clean,true);
+  assert.equal(changed.host,'newer');
+  for(const row of Object.values(result))assert.equal(row.focused,true);
+  console.info('HISTORY_FOCUS',JSON.stringify({mode,first:first.capture,same:same.capture}));
+}
+
 async function nativeDoubleBack(page, {click,wait}) {
   await click(page, 'push');
   await click(page, 'alternate');
@@ -512,58 +600,70 @@ async function nativeDoubleBack(page, {click,wait}) {
 }
 
 export function awaitedPopTests(test,run,mode,helpers,deadline) {
-  test(`history commits two native Back clicks/${mode}`,
-    ()=>run(({page})=>nativeDoubleBack(page,helpers),mode),deadline);
+  const {check,mutation} = helpers;
+  const adjacent = change => page=>adjacentBack(page,change);
+  for (const change of ['', 'visit', 'scope', 'intervening', 'restore', 'duplicate']) {
+    check('adjacent Back '+(change||'direct'),adjacent(change),{fixture:'window'});
+  }
+  for (const [change,from,to] of [
+    ['', 'at>0&&recentPush?.visit===id', 'false'],
+    ['visit', 'recentPush?.visit===id', 'recentPush'],
+    ['scope', 'from&&record?.scope===routeScope', 'from'],
+    ['restore', 'recentPush=null;', ''],
+    ['intervening', 'recentPush=navigationType===', 'if(navigationType)recentPush=navigationType==='],
+  ]) {
+    const why = change==='visit'||change==='scope' ? 'a foreign record cannot select a traversal' :
+      'an adjacent Back uses the last verified push';
+    check('adjacent Back seed '+(change||'lookup'),adjacent(change),mutation(from,to,why,'window'));
+  }
+  const focus = page=>focusHistoryWork(page,mode);
+  check('focus reuse',focus,{fixture:'window'});
+  for(const [field,from,to] of [
+    ['write','if(fields.focus&&old.router','if(false&&fields.focus&&old.router'],
+    ['key','fields.focus.every((key,i)=>key===old.focus[i])','true'],
+    ['visit','old.focusVisit===fields.focusVisit','true'],
+    ['frame','old.focusFrame===fields.focusFrame','true'],
+    ['cleanup',"!('kept' in old||'visitState' in old)",'true'],
+  ]){
+    const why=field==='write'?'repeat focus stamps only the destination':'a changed departure must be recorded';
+    check('focus reuse seed '+field,focus,mutation(from,to,why,'window'));
+  }
+  const entries = (size,scroll) => page=>entryRecordWork(page,size,scroll,mode);
+  check('two native Back clicks',page=>nativeDoubleBack(page,helpers));
   for (const [fixture,size,scroll] of [['ready',24,true],['many',192,true],['window',24,false],['window-many',192,false]]) {
-    test(`history commits entry record ${fixture}/${mode}`,
-      ()=>run(({page})=>entryRecordWork(page,size,scroll,mode),mode,{fixture}),deadline);
+    check('entry record '+fixture,entries(size,scroll),{fixture});
+    check('draft writes '+fixture,page=>draftHistoryWork(page,size,mode),{fixture});
   }
   for (const [fixture,size] of [['ready-sensitive',24],['many-sensitive',192]]) {
-    test(`history commits sensitive entry record ${fixture}/${mode}`,
-      ()=>run(({page})=>entryRecordWork(page,size,true,mode),mode,{fixture}),deadline);
+    check('sensitive entry record '+fixture,entries(size,true),{fixture});
   }
-  test(`history commits sensitive entry record decode seed/${mode}`, async()=>{
-    const anchor="if(navigationType!=='traverse'){";
-    const seed=html=>once(html,anchor,"if(navigationType==='push')current();"+anchor);
-    await assert.rejects(()=>run(({page})=>entryRecordWork(page,24,true,mode),mode,{fixture:'ready-sensitive',seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='push decodes at most one record per entry');
-  },deadline);
-  for (const [fixture,scroll,anchor,replacement,assertion] of [
-    ['ready',true,'if(fields)writeRecord(fields);',
-      'if(fields?.scroll&&fields.focus){const {scroll,...focus}=fields;writeRecord({scroll});writeRecord(focus);}else if(fields)writeRecord(fields);',
-      'departure records focus and scroll together before stamping the new entry'],
-    ['ready',true,'focus,focusVisit:', 'focus:[],focusVisit:',
-      'departure records focus and scroll together before stamping the new entry'],
-    ['window',false,'current=()=>record??=readRecord()',
-      'current=()=>readRecord()',
-      'Back shares its decoded entry records'],
-  ]) {
-    test(`history commits entry record seed ${fixture}/${mode}`,async()=>{
-      const seed = html => once(html,anchor,replacement);
-      await assert.rejects(()=>run(({page})=>entryRecordWork(page,24,scroll,mode),mode,{fixture,seed}),
-        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===assertion);
-    },deadline);
-  }
+  check('sensitive entry record decode seed',entries(24,true),
+    mutation("if(navigationType!=='traverse'){","if(navigationType==='push')current();$&",
+      'push decodes at most one record per entry','ready-sensitive'));
+  const departure = 'departure records focus and scroll together before stamping the new entry';
+  check('entry record seed ready',entries(24,true),mutation('if(fields)writeRecord(fields);',
+    'if(fields?.scroll&&fields.focus){const {scroll,...focus}=fields;writeRecord({scroll});writeRecord(focus);}else if(fields)writeRecord(fields);',
+    departure,'ready'));
+  check('entry record seed ready',entries(24,true),mutation('focus,focusVisit:','focus:[],focusVisit:',departure,'ready'));
+  check('entry record seed window',entries(24,false),mutation('current=()=>record??=readRecord()',
+    'current=()=>readRecord()','Back shares its decoded entry records','window'));
+  const receipt = kind => page=>adverseReceipt(page,kind,helpers);
   for (const kind of ['host','missed','dropped','replace-throws','traverse-throws','reverse','native-refusal','link','person-hit','refusal-restore']) {
-    test(`history commits adverse receipt ${kind}/${mode}`,()=>run(({page})=>adverseReceipt(page,kind,helpers),mode),deadline);
+    check('adverse receipt '+kind,receipt(kind));
   }
+  const pop = kind => page=>awaitedPop(page,kind,helpers);
   for (const kind of ['two','turn','alternate','replace','other','link','person','native']) {
-    test(`history commits awaited pop ${kind}/${mode}`,()=>run(({page})=>awaitedPop(page,kind,helpers),mode),deadline);
+    check('awaited pop '+kind,pop(kind));
   }
   for (const kind of ['alternate','replace']) {
-    test(`history commits settled receipt presentation ${kind}/${mode}`,
-      ()=>run(({page,frame})=>receiptPresentation(page,kind,{frame},mode),mode),deadline);
-    test(`history commits settled receipt restoration seed ${kind}/${mode}`,async()=>{
-      const seed = html => once(html,/(if\((?:url&&!active|!active&&url)\)\{[\s\S]*?stamp\(url,[^;]+;)/,
-        '$1routeRestore();');
-      await assert.rejects(()=>run(({page,frame})=>receiptPresentation(page,kind,{frame},mode),mode,{seed}),
-        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===
-          'a superseded receipt keeps focus and manual scroll');
-    },deadline);
+    const present = (page,context)=>receiptPresentation(page,kind,context,mode);
+    check('settled receipt presentation '+kind,present);
+    check('settled receipt restoration seed '+kind,present,mutation(
+      /(if\((?:url&&!active|!active&&url)\)\{[\s\S]*?stamp\(url,[^;]+;)/,'$1routeRestore();',
+      'a superseded receipt keeps focus and manual scroll'));
   }
   for (const kind of ['third','replace']) {
-    test(`history commits settled receipt scalar ${kind}/${mode}`,
-      ()=>run(({page,frame})=>receiptScalar(page,kind,{frame}),mode,{fixture:'scalar-pop'}),deadline);
+    check('settled receipt scalar '+kind,(page,context)=>receiptScalar(page,kind,context),{fixture:'scalar-pop'});
   }
   if (mode === 'dev') {
     for (const size of [8,64]) for (const [fixture,first,second,back,push] of [
@@ -580,73 +680,39 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
         error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='superseded receipt reads no retained history');
     },deadline);
   }
-  test(`history commits stale request rejection/${mode}`,
-    ()=>run(({page})=>lateRejection(page),mode),deadline);
-  test(`history commits stale request rejection seed/${mode}`,async()=>{
-    const seed=html=>once(html,'if(pending===request)pending=null;','pending=null;');
-    await assert.rejects(()=>run(({page})=>lateRejection(page),mode,{seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('an old rejection leaves the newer request to the same key pending'));
-  },deadline);
-  test(`history commits two Back expressions/${mode}`,
-    ()=>run(({page})=>doubleBack(page),mode,{fixture:'ready-double'}),deadline);
-  test(`history commits supersession seed/${mode}`,async()=>{
-    const seed = html => once(html,'if(request){','if(request&&active){');
-    await assert.rejects(()=>run(({page})=>awaitedPop(page,'alternate',helpers),mode,{seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='a late receipt does not undo the accepted route');
-  },deadline);
-  for (const [kind, anchor, change, assertion] of [
-    ['host','record=null;if(navigationType', 'if(navigationType)record=null;if(navigationType',
-      'host record changes invalidate the stamp'],
-    ['link', 'function stamp(url,push){', "function stamp(url,push){if(traversing==='link')return;",
-      'routed link ends the outstanding request'],
-  ]) {
-    test(`history commits adverse receipt seed ${kind}/${mode}`,async()=>{
-      const seed = html => once(html,anchor,change);
-      await assert.rejects(()=>run(({page})=>adverseReceipt(page,kind,helpers),mode,{seed}),
-        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===assertion);
-    },deadline);
-  }
-  test(`history commits awaited pop seed extra requests/${mode}`,async()=>{
-    const seed = html => once(html,'if(!pending)routePop(target);',
-      'if(target)routePop(pending?navigation.entries()[historyEntry().index-1]:target);');
-    await assert.rejects(()=>run(({page})=>popHistoryWork(page,16,mode),mode,{seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='a burst submits one initial traversal');
-  },deadline);
-  test(`history commits superseded scalar draft/${mode}`,
-    ()=>run(({page})=>supersededDraft(page),mode,{fixture:'scalar-pop'}),deadline);
-  test(`history commits superseded scalar draft seed/${mode}`,async()=>{
-    const seed = html => once(html,/routeRestore\(\);\s*\}\);/, 'turn(()=>write(0,0));routeRestore();});');
-    await assert.rejects(()=>run(({page})=>supersededDraft(page),mode,{fixture:'scalar-pop',seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the root edit survives a superseded traversal');
-  },deadline);
+  check('stale request rejection',lateRejection);
+  check('stale request rejection seed',lateRejection,mutation('if(pending===request)pending=null;','pending=null;',
+    'an old rejection leaves the newer request to the same key pending'));
+  check('two Back expressions',doubleBack,{fixture:'ready-double'});
+  check('supersession seed',pop('alternate'),mutation('if(request){','if(request&&active){',
+    'a late receipt does not undo the accepted route'));
+  check('adverse receipt seed host',receipt('host'),mutation('record=null;if(navigationType',
+    'if(navigationType)record=null;if(navigationType','host record changes invalidate the stamp'));
+  check('adverse receipt seed link',receipt('link'),mutation('function stamp(url,push){',
+    "function stamp(url,push){if(traversing==='link')return;",'routed link ends the outstanding request'));
+  const burst = size => page=>popHistoryWork(page,size,mode);
+  check('awaited pop seed extra requests',burst(16),mutation('if(!pending)routePop(target);',
+    'if(target)routePop(pending?navigation.entries()[historyEntry().index-1]:target);',
+    'a burst submits one initial traversal'));
+  check('superseded scalar draft',supersededDraft,{fixture:'scalar-pop'});
+  check('superseded scalar draft seed',supersededDraft,mutation(/routeRestore\(\);\s*\}\);/,
+    'turn(()=>write(0,0));routeRestore();});','the root edit survives a superseded traversal','scalar-pop'));
   const compound = html => once(html,'function turn(body){',
     'function turn(body){if(matrix.changeArray){matrix.changeArray=false;read().find(Array.isArray)[0]=7;}');
-  test(`history commits compound stamp/${mode}`,
-    ()=>run(({page})=>compoundStamp(page),mode,{fixture:'scalar-object',seed:compound}),deadline);
-  test(`history commits compound stamp seed/${mode}`,async()=>{
-    const seed = html => once(compound(html),'adopt(r,view());',
-      "if(performance.getEntriesByType('navigation')[0].type==='reload')read().find(Array.isArray)[0]=7;adopt(r,view());");
-    await assert.rejects(()=>run(({page})=>compoundStamp(page),mode,{fixture:'scalar-object',seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='reload initializes the compound root slot');
-  },deadline);
-  for (const [fixture,size] of [['ready',24],['many',192],['window',24],['window-many',192]]) {
-    test(`history commits draft writes ${fixture}/${mode}`,()=>run(({page})=>draftHistoryWork(page,size,mode),mode,{fixture}),deadline);
-  }
+  check('compound stamp',compoundStamp,{fixture:'scalar-object',seed:compound});
+  check('compound stamp seed',compoundStamp,{
+    fixture:'scalar-object',seed:html=>once(compound(html),'adopt(r,view());',
+      "if(performance.getEntriesByType('navigation')[0].type==='reload')read().find(Array.isArray)[0]=7;adopt(r,view());"),
+    refusal:'reload initializes the compound root slot',
+  });
   for (const [fixture,size] of [['scalar-password',8],['scalar-password-many',64]]) {
-    test(`history commits draft writes ${fixture}/${mode}`,()=>run(({page})=>keptHistoryWork(page,size,mode),mode,{fixture}),deadline);
+    check('draft writes '+fixture,page=>keptHistoryWork(page,size,mode),{fixture});
   }
-  test(`history commits draft writes seed/${mode}`,async()=>{
-    const seed = html => once(html,'if(!url&&published&&record?.router===nav)return;','');
-    await assert.rejects(()=>run(({page})=>draftHistoryWork(page,24,mode),mode,{seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='unrelated draft turn writes no history');
-  },deadline);
-  test(`history commits authored Back decode seed/${mode}`,async()=>{
-    const seed = html => once(html,'record?.router===nav','current().router===nav');
-    await assert.rejects(()=>run(({page})=>popHistoryWork(page,1,mode),mode,{fixture:'ready',seed}),
-      error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('the final authored Back receipt'));
-  },deadline);
+  check('draft writes seed',page=>draftHistoryWork(page,24,mode),mutation(
+    'if(!url&&published&&record?.router===nav)return;','','unrelated draft turn writes no history'));
+  check('authored Back decode seed',burst(1),mutation('record?.router===nav','current().router===nav',
+    'the final authored Back receipt decodes its destination once','ready'));
   for (const fixture of ['ready','window']) for (const size of [1,2,16]) {
-    test(`history commits awaited pop law ${fixture}/${size}/${mode}`,
-      ()=>run(({page})=>popHistoryWork(page,size,mode),mode,{fixture}),deadline);
+    check('awaited pop law '+fixture+'/'+size,burst(size),{fixture});
   }
 }

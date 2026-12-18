@@ -54,8 +54,8 @@ fn box_changes_read_each_new_set_of_dimensions_once() {
                 tree.hints(k).node_fixed_px_inline(),
                 !measured && width != 0
             );
-            assert_eq!(tree.deps(k).percentage, [u64::from(width == 0), 0]);
-            assert_eq!(tree.deps(k).available_block, u64::from(measured));
+            assert_eq!(tree.deps(k).percentage, [u32::from(width == 0), 0]);
+            assert_eq!(tree.deps(k).available_block, u32::from(measured));
             assert_eq!(tree.deps(root), tree.deps(k));
         }
         assert_eq!(work, [1; 4]);

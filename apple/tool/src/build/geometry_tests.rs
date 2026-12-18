@@ -151,6 +151,26 @@ component App
 }
 
 #[test]
+fn development_scroll_policy_requires_the_viewport_writer() {
+    for (scroll, viewport) in [(true, false), (false, true), (true, true)] {
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            development: true,
+            native_hints: true,
+            scroll,
+            viewport,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("func scrollPolicyHook("),
+            scroll && viewport,
+            "scroll={scroll}, viewport={viewport}"
+        );
+    }
+}
+
+#[test]
 fn authored_scroll_policy_selects_the_existing_viewport_writer() {
     for (declaration, selected) in [
         ("", false),
@@ -367,4 +387,27 @@ fn controller_minimum_selects_only_the_controller_writer() {
         }
     }
     assert!(contract::compile("component App\n  view\n    column -exact-respects-system-minimum-layout-margins=\"auto\"\n").is_err());
+}
+
+#[test]
+fn a_development_build_links_the_margin_writers_only_with_the_native_scene_tables() {
+    let plan =
+        contract::compile("component App\n  view\n    column\n      text \"Body\"\n").unwrap();
+    for native_hints in [false, true] {
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            window_host: true,
+            development: true,
+            native_hints,
+            owner: owner_policy(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        for row in ["ExactSceneViewMargins", "ExactSceneControllerMargins"] {
+            let (header, _) =
+                crate::build::scene_headers(false, false, native_hints, false, false, false);
+            assert_eq!(header.contains(row), native_hints, "{row} in Scene.h");
+            assert_eq!(out.contains(row), native_hints, "{row} in Links.swift");
+        }
+    }
 }

@@ -322,6 +322,19 @@ impl ScrollContent {
         self.bounds[3] = self.bounds[3].max(bottom.raw());
     }
 
+    // Independent rows keep their overflow inside their margin boxes.
+    // Each bottom edge includes both paddings. A saturated coordinate
+    // cannot tell us where the row would land after a shift.
+    pub(crate) fn adjust_vertical_padding(&mut self, top: U, bottom: U) -> Option<()> {
+        let end = self.bounds[3];
+        let next = end + raw(top) + raw(bottom);
+        if !(0..raw(U::MAX)).contains(&end) || !(0..raw(U::MAX)).contains(&next) {
+            return None;
+        }
+        self.bounds[3] = next;
+        Some(())
+    }
+
     pub fn shift_block(&mut self, shift: U) {
         let edges = &mut self.bounds;
         edges[1] = edges[1].saturating_add(raw(shift));

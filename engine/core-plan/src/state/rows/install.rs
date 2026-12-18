@@ -11,6 +11,7 @@ use crate::vocab::no_std_prelude::*;
 #[derive(Default)]
 pub(super) struct Staged {
     pub(super) offsets: Option<Vec<(u32, i16, i16)>>,
+    pub(super) row_bytes: Vec<(usize, usize)>,
     pub(super) readers: Option<readers::Readers>,
     pub(super) inner: Option<readers::Readers>,
     order: Option<Order>,
@@ -245,6 +246,10 @@ impl Rows {
     /// Install a committed turn's patch: every record moves in as it was staged.
     pub fn install(&mut self, mut patch: Patch, live: &mut Instances<Value>) {
         #[cfg(test)]
+        {
+            self.replaced = patch.replaced.len();
+        }
+        #[cfg(test)]
         if self.stage_late {
             let live = patch.staged.live.take();
             self.prepare(&mut patch);
@@ -317,6 +322,9 @@ impl Rows {
         }
         if let Some(subject) = patch.subject {
             self.subject = subject;
+        }
+        for (i, bytes) in staged.row_bytes {
+            self.kept[i].bytes = bytes;
         }
         self.bytes = patch.bytes;
         for (identity, k, nested) in patch.nested {

@@ -2,10 +2,10 @@
 use super::*;
 use exact_plan::Plan;
 
-fn launch<const MOTION: bool>(
-    window: api::MotionWindow,
+fn launch<const MOTION: bool, const TRANSFER: bool>(
+    window: api::DataWindow,
 ) -> Result<Option<(api::App, Plan, LaunchUrl, bool)>, String> {
-    let provider = window.presenter(MOTION);
+    let provider = window.presenter(MOTION, TRANSFER);
     let Some((bundle, dev, entry)) = package(provider)? else {
         return Ok(None);
     };
@@ -18,9 +18,9 @@ fn launch<const MOTION: bool>(
 }
 
 #[cfg(feature = "local")]
-pub fn local<const MOTION: bool>() -> Result<(), String> {
+pub fn local<const MOTION: bool, const TRANSFER: bool>() -> Result<(), String> {
     use std::sync::{Arc, Mutex};
-    let Some((app, plan, entry, dev)) = launch::<MOTION>(api::MotionWindow::Local)? else {
+    let Some((app, plan, entry, dev)) = launch::<MOTION, TRANSFER>(api::DataWindow::Local)? else {
         return Ok(());
     };
     let store = Arc::new(Mutex::new(crate::local::Local::launch(&app)?));
@@ -45,8 +45,8 @@ impl Http for std::sync::Arc<std::sync::Mutex<crate::local::Local>> {
 }
 
 #[cfg(feature = "reads")]
-pub fn reads<const MOTION: bool>() -> Result<(), String> {
-    let Some((app, plan, entry, dev)) = launch::<MOTION>(api::MotionWindow::Reads)? else {
+pub fn reads<const MOTION: bool, const TRANSFER: bool>() -> Result<(), String> {
+    let Some((app, plan, entry, dev)) = launch::<MOTION, TRANSFER>(api::DataWindow::Reads)? else {
         return Ok(());
     };
     let pool = crate::reads::Reads::open()?;
@@ -57,8 +57,8 @@ pub fn reads<const MOTION: bool>() -> Result<(), String> {
 }
 
 #[cfg(feature = "sends")]
-pub fn sends<const MOTION: bool>() -> Result<(), String> {
-    let Some((app, plan, entry, dev)) = launch::<MOTION>(api::MotionWindow::Sends)? else {
+pub fn sends<const MOTION: bool, const TRANSFER: bool>() -> Result<(), String> {
+    let Some((app, plan, entry, dev)) = launch::<MOTION, TRANSFER>(api::DataWindow::Sends)? else {
         return Ok(());
     };
     let path = data_dir(&app)?.join("submissions");

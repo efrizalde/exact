@@ -204,8 +204,8 @@ fn row_storage_borrows_plain_labels_from_the_receipt() {
                 .unwrap();
             let id = s.collection(p).unwrap().iter().next().unwrap();
             assert_eq!(s.reader().get(id).unwrap().text, label.as_str());
-            // Scene and layout each retain the text. A cloned receipt adds a third copy.
-            assert_eq!(allocations, 2 + usize::from(copy), "{ch}, copy={copy}");
+            // Scene and layout share one text handle. Cloning the receipt copies the label again.
+            assert_eq!(allocations, 1 + usize::from(copy), "{ch}, copy={copy}");
             common::settle(&mut s);
         }
     }

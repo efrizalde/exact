@@ -2,16 +2,19 @@ routes nav:
   map "/"
 component App:
   state open = false
+  state covered = false
   state reading = ""
   action report(value: string):
     reading = value
+  action cover:
+    covered = !covered
   action toggle:
     open = !open
   view:
     main testId="app" viewport-fit="cover" interactive-widget="resizes-visual" navigationKey=`${top(nav).id}` width="100%" height="100%":
       for e in stack(nav) key=e.id:
         column testId="route-map" navigationKey=`${e.id}` navigationBar="transparent" position="absolute" inset=0 -exact-safe-area-ignore="container":
-          landmark-map testId="map" flex=1 width="100%" region="37.79|-122.4|0.2" badge=(open ? "open" : "closed") message=report aria-label="Landmarks" -exact-safe-area-ignore="container keyboard"
+          landmark-map testId="map" flex=1 width="100%" region="37.79|-122.4|0.2" badge=(covered ? "covered" : open ? "open" : "closed") message=report aria-label="Landmarks" -exact-safe-area-ignore="container keyboard"
           column position="absolute" inset=0 pointer-events="none"
             padding-top="var(--exact-safe-area-inset-top, 0px)"
             padding-right="var(--exact-safe-area-inset-right, 0px)"
@@ -19,6 +22,7 @@ component App:
             padding-left="var(--exact-safe-area-inset-left, 0px)"
             column flex=1 position="relative" pointer-events="none":
               text reading pointer-events="none" testId="reading"
+              button "Change insets" press=cover width=144 height=44 pointer-events="auto"
               column position="absolute" right=16 bottom=16 width=74 align-items="center" glassGroup=16 pointer-events="auto" testId="badges":
                 if open:
                   column position="absolute" bottom="calc(100% + 20px)" left=0 right=0 align-items="center":

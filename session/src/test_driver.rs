@@ -4,7 +4,7 @@ use crate::client::Client;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
-use exact_engine_api::{Answered, Event, Question, Verdict};
+use exact_engine_api::{Answered, Event, Question, Reply, Verdict};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
 use std::path::{Path, PathBuf};
@@ -96,25 +96,20 @@ pub fn start_replay(
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
     let tests = contract::tests(source).map_err(|error| error.to_string())?;
-    if tests
-        .iter()
-        .flat_map(|test| &test.steps)
-        .any(|s| matches!(s, Step::FailCall { .. }))
-    {
-        let declared = mode.engine(app)?.own_app_sources();
-        for step in tests.iter().flat_map(|test| &test.steps) {
-            if let Step::FailCall { source, span, .. } = step {
-                if !declared.contains(source) {
-                    let allowed = if declared.is_empty() {
-                        "none".into()
-                    } else {
-                        declared.join(", ")
-                    };
-                    return Err(format!(
-                        "{span}: fail call names undeclared app source {source:?}; declared app sources: {allowed}"
-                    ));
-                }
-            }
+    let sources = std::cell::LazyCell::new(|| mode.engine(app).map(|e| e.own_app_sources()));
+    for step in tests.iter().flat_map(|test| &test.steps) {
+        let Step::FailCall { source, span, .. } = step else {
+            continue;
+        };
+        let declared = sources.as_ref().map_err(Clone::clone)?;
+        if !declared.contains(source) {
+            let allowed = match declared.as_slice() {
+                [] => "none".into(),
+                names => names.join(", "),
+            };
+            return Err(format!(
+                "{span}: fail call names undeclared app source {source:?}; declared app sources: {allowed}"
+            ));
         }
     }
     Ok(tests)
@@ -231,10 +226,12 @@ pub(crate) fn run_case<T>(
         settings: reloads(test).then(Arc::default),
         clock: launch_time(test)?,
     };
-    case.faults.lock().watch_failures = test
-        .steps
-        .iter()
-        .any(|step| matches!(step, Step::ExpectNoFailures { .. }));
+    case.faults.lock().watch_failures = test.steps.iter().any(|step| {
+        matches!(
+            step,
+            Step::ExpectNoFailures { .. } | Step::ExpectRefusal { .. }
+        )
+    });
     let mut warnings = Vec::new();
     let mut close = |handle: crate::Handle| -> Result<(), String> {
         let ended = crate::close(&dir.0).map_err(|refusal| refusal.message)?;
@@ -361,16 +358,9 @@ fn take_work_requests(
         .collect();
     // Injected HTTP requests have already left the session's pending-work queue.
     let table = faults.lock();
-    for hit in &table.hits[*observed_hits..] {
-        if matches!(
-            hit.reply,
-            exact_engine_api::Reply::Response { .. } | exact_engine_api::Reply::Failed { .. }
-        ) {
-            issued.push((
-                hit.work.method.clone(),
-                hit.work.url.clone(),
-                hit.work.body.clone(),
-            ));
+    for Hit { work, reply } in &table.hits[*observed_hits..] {
+        if matches!(reply, Reply::Response { .. } | Reply::Failed { .. }) {
+            issued.push((work.method.clone(), work.url.clone(), work.body.clone()));
         }
     }
     *observed_hits = table.hits.len();
@@ -530,10 +520,11 @@ fn run_lines(
                 value,
                 ..
             } => {
-                let Answer::TestValue(result) = call(client, Op::TestValue(name.clone()))? else {
-                    return Err("the session did not return a test value".into());
+                let request = crate::test_value::request(name, *comparison, value)?;
+                let Answer::TestMatches(result) = call(client, request)? else {
+                    return Err("the session did not return a state assertion".into());
                 };
-                if let Err(why) = crate::test_value::check(result, *comparison, value) {
+                if let Err(why) = result {
                     assertions.push(format!("state {name}: {why}"));
                 }
             }
@@ -597,10 +588,7 @@ fn run_lines(
             }
             Step::ExpectText { target, value, .. } => match find(client, target)? {
                 Some(node) => {
-                    let actual = match call(client, Op::Sync(Question::Text { node }))? {
-                        Answer::Answered(Answered::Texts(text)) => text.join(" "),
-                        _ => return Err(format!("could not read text for {target:?}")),
-                    };
+                    let actual = read_text(client, node, target)?;
                     if actual != *value {
                         assertions.push(format!(
                             "expected text {target:?} to be {value:?}, got Some({actual:?})"
@@ -629,6 +617,12 @@ fn run_lines(
                     assertions.push(format!(
                         "expected wakelock {want}, the session has it {got}"
                     ));
+                }
+            }
+            Step::ExpectRefusal { target, .. } => {
+                watch.observe(client, faults)?;
+                if !watch.refused.remove(target) {
+                    assertions.push(format!("expected a new refused send for {target:?}"));
                 }
             }
             Step::ExpectNoFailures { .. } => {
@@ -698,6 +692,13 @@ fn run_lines(
 
 fn call(client: &Client, op: Op) -> Result<Answer, String> {
     client.call(op).map_err(|refusal| refusal.message)
+}
+
+fn read_text(client: &Client, node: u32, target: &str) -> Result<String, String> {
+    match call(client, Op::Sync(Question::Text { node }))? {
+        Answer::Answered(Answered::Texts(parts)) => Ok(parts.concat()),
+        _ => Err(format!("could not read text for {target:?}")),
+    }
 }
 
 fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
@@ -799,10 +800,7 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
             let node = find(client, target)?
                 .ok_or_else(|| format!("the Contract test found no field {target:?}"))?;
             let text = if *append {
-                let current = match call(client, Op::Sync(Question::Text { node }))? {
-                    Answer::Answered(Answered::Texts(parts)) => parts.join(""),
-                    _ => return Err(format!("could not read field text for {target:?}")),
-                };
+                let current = read_text(client, node, target)?;
                 format!("{current}{text}")
             } else {
                 text.clone()

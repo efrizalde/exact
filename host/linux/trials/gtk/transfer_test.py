@@ -8,6 +8,7 @@ from desktop_test import close, display, find, interaction, spi, until
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
+from Xlib import X, error
 
 
 def exercise(executable):
@@ -39,18 +40,37 @@ def drive(app):
     destination = locate("Drop here").parent
     main = window("Exact Transfer")
     send("windowfocus", main)
+    x11 = display.Display()
     origin = until(app, "the link layout", lambda: center(card))
     target = until(app, "the drop view", lambda: center(destination))
+
+    icon_size = bounds(card)[2:]
 
     def pump():
         context = GLib.MainContext.default()
         while context.pending():
             context.iteration(False)
 
-    def drag(start, end, trail=None, preview=None, cancel=False, revoke=False):
+    def icon_unmapped():
+        pump()
+        for surface in x11.screen().root.query_tree().children:
+            try:
+                if surface.id == int(main) or surface.get_attributes().map_state != X.IsViewable:
+                    continue
+                geometry = surface.get_geometry()
+                if (geometry.width, geometry.height) == icon_size:
+                    return False
+            except (error.BadWindow, error.BadDrawable):
+                continue
+        return True
+
+    def drag(start, end, trail=None, preview=None, cancel=False, revoke=False, escape=False):
         x, y = start
         u, v = end
-        send("mousemove", x, y, "mousedown", 1)
+        # GTK can keep the returning drag icon mapped past drag-end.
+        until(app, "the previous drag icon to unmap", icon_unmapped)
+        send("mousemove", x, y)
+        send("mousedown", 1)
         try:
             # Exceed GTK's lift threshold inside the link, then cross
             # the receiver in several native motion events.
@@ -74,6 +94,9 @@ def drive(app):
             elif preview is not None:
                 get("Trace " + preview + "PC")
                 get("Items 0")
+            if escape:
+                send("key", "Escape")
+                get("Events " + trail + "SE")
             if cancel:
                 send("mousemove", u, v + 160)
                 get("Trace " + preview + "PCcp")
@@ -116,6 +139,7 @@ def drive(app):
     lift.set_actions(Gdk.DragAction.COPY)
     lift.set_content(Gdk.ContentProvider.new_for_value("item-41"))
     lift.connect("drag-end", lambda *args: completed.append(True))
+    lift.connect("drag-cancel", lambda *_: True)
     peer.add_controller(lift)
     peer.present()
     try:
@@ -128,16 +152,21 @@ def drive(app):
         get("Events SDESESDESESE")
         drag(outside, target)
         until(app, "foreign drag completion", lambda: pump() or completed)
-        get("Empty")
-        drag(origin, target, "SDESESDESESE", "PCDpPCDpPCcp")
-        get("Events SDESESDESESESDE")
-        get("item-41")
     finally:
         peer.destroy()
+    send("windowfocus", main)
+    get("Empty")
+    drag(origin, target, "SDESESDESESE", "PCDpPCDpPCcp")
+    get("Events SDESESDESESESDE")
+    get("item-41")
     click(get("Clear"))
     get("Empty")
-    click(get("Revoke on entry"))
-    drag(origin, target, "SDESESDESESESDE", "PCDpPCDpPCcpPCDp", revoke=True)
-    get("Events SDESESDESESESDESE")
+    trail = "SDESESDESESESDE"
+    trace = "PCDpPCDpPCcpPCDp"
+    drag(origin, target, trail, trace, escape=True)
     get("Empty")
-    close(app, display.Display(), main)
+    click(get("Revoke on entry"))
+    drag(origin, target, trail + "SE", trace + "PCcp", revoke=True)
+    get("Events " + trail + "SESE")
+    get("Empty")
+    close(app, x11, main)

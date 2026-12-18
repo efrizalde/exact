@@ -282,3 +282,117 @@ fn check_bars(device: &mut Simulator, app: &str, contract: &str) -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "checks the mounted Duo Lab scroll view and controller on a simulator"]
+fn duo_scroll_policies_follow_the_controller_guide() -> Result<()> {
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "duo-lab",
+    )?;
+    let route = "/safe-areas/scroll-policies";
+    // Button, UIKit adjustment raw value, authored margin, automatic indicators.
+    let samples = [
+        ("launch", 0, 0., true),
+        ("never", 2, 0., true),
+        ("Add 20 points per edge", 2, 20., true),
+        ("Indicators automatic", 2, 20., false),
+        ("always", 3, 20., false),
+        ("Indicators fixed", 3, 20., true),
+        ("scrollable-axes", 1, 20., true),
+        ("Indicators automatic", 1, 20., false),
+        ("automatic", 0, 20., false),
+        ("Indicators fixed", 0, 20., true),
+        ("Add 20 points per edge", 0, 0., true),
+    ];
+    let steps: Vec<_> = samples[1..]
+        .iter()
+        .map(|(label, ..)| json!({"press": label}))
+        .collect();
+    let mut device = Simulator::named(&format!(
+        "fs-ios-duo-safe-area-parity-{}",
+        std::process::id()
+    ))?;
+    let record = super::walk(&mut device, &product, route, &steps, "");
+    device.delete()?;
+    let record = record?;
+    let states = record["walk"].as_array().unwrap();
+    assert_eq!(states.len(), samples.len());
+    for (state, (button, mode, extra, automatic)) in states.iter().zip(samples) {
+        assert_eq!(state["url"], route);
+        let port: ContentScroll = serde_json::from_value(state["contentScroll"].clone()).unwrap();
+        let guide = serde_json::from_value(state["stack"]["contentFrame"].clone()).unwrap();
+        let page = serde_json::from_value(state["stack"]["frame"].clone()).unwrap();
+        eprintln!("{button} guide {guide:?}, {port:?}");
+        assert_eq!(port.mode, mode, "{button}");
+        assert_eq!(port.automatic, automatic, "{button}");
+        assert_eq!(port.vertical, [0., 0.], "{button}");
+        assert!(
+            port.follows_guide(page, guide, extra),
+            "{button}: {page:?} {guide:?} {port:?}"
+        );
+        assert!(
+            state["labels"].as_array().unwrap().iter().any(|label| {
+                label["text"] == "as expected"
+                    && label["shown"] == true
+                    && label["ink"].as_u64().unwrap_or(0) > 0
+            }),
+            "{button}: missing visible verdict"
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ContentScroll {
+    frame: [f64; 4],
+    adjusted: [f64; 2],
+    offset: f64,
+    mode: u8,
+    automatic: bool,
+    vertical: [f64; 2],
+}
+
+impl ContentScroll {
+    fn follows_guide(
+        &self,
+        [_, page_top, _, page_height]: [f64; 4],
+        [_, safe_top, _, safe_height]: [f64; 4],
+        margin: f64,
+    ) -> bool {
+        let [_, top, _, height] = self.frame;
+        let [start, end] = self.adjusted;
+        let near = |a: f64, b: f64| (a - b).abs() <= 0.5;
+        near(top, page_top)
+            && near(height, page_height)
+            && near(self.offset, -start)
+            && near(top + start, safe_top + margin)
+            && near(top + height - end, safe_top + safe_height - margin)
+    }
+}
+
+#[test]
+fn duo_scroll_rejects_missing_or_repeated_clearance() {
+    let guide = [0., 82., 382., 562.];
+    let page = [0., 0., 466., 678.];
+    let mut port = ContentScroll {
+        frame: page,
+        adjusted: [102., 54.],
+        offset: -102.,
+        mode: 2,
+        automatic: true,
+        vertical: [0.; 2],
+    };
+    assert!(port.follows_guide(page, guide, 20.));
+    port.offset = -82.;
+    assert!(!port.follows_guide(page, guide, 20.));
+    for adjusted in [[82., 54.], [102., 34.], [184., 54.], [102., 88.]] {
+        port.adjusted = adjusted;
+        port.offset = -adjusted[0];
+        assert!(!port.follows_guide(page, guide, 20.), "{adjusted:?}");
+    }
+}

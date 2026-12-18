@@ -1,5 +1,58 @@
 use super::*;
 
+/// Rare leaf metadata (live-time reservations, replaced natural sizes, native button chrome)
+/// boxed lazily so plain text leaves pay one null pointer instead of 32 bytes inline.
+pub(super) struct LeafExtras {
+    pub(super) reservation: Option<Rc<str>>,
+    pub(super) natural: Option<(f32, f32)>,
+    pub(super) button_chrome: Option<ButtonChrome>,
+}
+
+impl CoreLeaf {
+    #[inline(always)]
+    pub(super) fn reservation(&self) -> Option<&str> {
+        self.extras.as_deref()?.reservation.as_deref()
+    }
+    #[inline(always)]
+    pub(super) fn natural(&self) -> Option<(f32, f32)> {
+        self.extras.as_deref()?.natural
+    }
+    #[inline(always)]
+    pub(super) fn button_chrome(&self) -> Option<ButtonChrome> {
+        self.extras.as_deref()?.button_chrome
+    }
+
+    pub(super) fn reservation_bounds(
+        &self,
+        measurer: &TextSource,
+        font: MeasureFont<'_>,
+    ) -> Result<Option<(i32, i32)>, LeafFailure> {
+        let Some(res) = self.reservation() else {
+            return Ok(None);
+        };
+        let mut max_w = 0i32;
+        let mut max_h = 0i32;
+        for line in res.lines() {
+            let (mut cand, pts) = measurer
+                .unwrapped(line, font, i32::MAX)
+                .map_err(|_| LeafFailure::InvalidReply)?;
+            if let Some(p) = pts {
+                if p[0] >= 0. {
+                    if let Ok(u) = LayoutUnit::from_f64(f64::from(p[0]), Rounding::Ceil) {
+                        cand.width = cand.width.max(u.raw());
+                    }
+                }
+            }
+            if cand.width < 0 || cand.height < 0 {
+                return Err(LeafFailure::InvalidReply);
+            }
+            max_w = max_w.max(cand.width);
+            max_h = max_h.max(cand.height);
+        }
+        Ok(Some((max_w, max_h)))
+    }
+}
+
 impl crate::CoreLayoutDriver {
     pub(crate) fn clear_reservation(&mut self, id: SlotId) {
         if self.reservations.contains_key(&id) {

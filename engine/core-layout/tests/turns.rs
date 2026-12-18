@@ -504,6 +504,35 @@ fn a_wide_refusal_follows_source_order_and_rollback_restores_it() {
 }
 
 #[test]
+fn removing_a_table_yields_while_restoring_its_flattened_rows() {
+    use exact_core::layout_seam::{LayoutDriver, LayoutKind};
+    use exact_core::style_ir::ComputedStyle;
+
+    let mut stage = Stage::new();
+    stage.driver.begin();
+    let style = ComputedStyle::default();
+    let table = stage.mount(None, LayoutKind::Table, &style, "");
+    let body = stage.mount(Some(table), LayoutKind::TableBody, &style, "");
+    for _ in 0..32 {
+        let row = stage.mount(Some(body), LayoutKind::TableRow, &style, "");
+        stage.mount(Some(row), LayoutKind::TableCell, &style, "");
+    }
+    stage.flush(1);
+    while !stage.driver.commit_step(&mut Budget::new(1)) {}
+    let flattened = |stage: &Stage| {
+        let (job, key) = stage.driver.solver_box(body).unwrap();
+        job.tree().children(key).len()
+    };
+    assert_eq!(flattened(&stage), 0);
+    stage.driver.begin();
+    assert!(!stage.driver.unmount(table).unwrap());
+    stage.unmount(table);
+    assert_eq!(flattened(&stage), 32);
+    while stage.driver.rollback_step(&mut Budget::new(1)).is_none() {}
+    assert_eq!(flattened(&stage), 0);
+}
+
+#[test]
 fn the_driver_restores_wide_child_order() {
     use exact_core::layout_seam::{LayoutDriver, LayoutKind};
     use exact_core::style_ir::ComputedStyle;
@@ -569,10 +598,10 @@ fn a_long_ascii_run_keeps_one_grapheme_table() {
                 .sum::<usize>(),
             scalars
         );
-        // Graphemes and line-break projection (`trim_start`/`trim_end` are `u32`
-        // and 1-to-1 LTR runs omit their cluster map). On 64-bit hosts the
-        // advance prefix has the same allocation size.
-        let expected = 2 + usize::from(std::mem::size_of::<usize>() == std::mem::size_of::<f64>());
+        // Plain ASCII needs one grapheme table and no line-break projection.
+        // The advance prefix (f64) matches its size on 64-bit hosts. Both
+        // trim tables (u32) match it on 32-bit hosts.
+        let expected = if usize::BITS == 64 { 2 } else { 3 };
         assert_eq!(tables, expected, "{bytes}-byte allocations");
         println!(
             "{scalars} scalars, {tables} allocations of {bytes} bytes, {} ns",
@@ -636,4 +665,73 @@ fn set_text_runs_rolls_back_and_commits_whole() {
     driver.set_text_runs(slot, Some(runs)).unwrap();
     while !driver.commit_step(&mut Budget::new(1)) {}
     assert_ne!(driver.state_text(), before);
+}
+
+#[test]
+fn isolated_rows_reuse_question_storage_after_rollback() {
+    let mut page = Page::new();
+    let rows = page.leaves.len();
+    // Each row has one (solver, answer) pair, sized in incremental/observe.rs.
+    let bytes = if cfg!(target_pointer_width = "64") {
+        24
+    } else {
+        16
+    };
+    let mut previous = None;
+    for units in [1, u32::MAX] {
+        page.job.begin_txn();
+        for &node in &page.leaves {
+            page.job.txn_set_leaf(node, Some(leaf(13)));
+        }
+        let (result, allocations) =
+            heap::allocations_of_size(bytes, || page.flush(units, usize::MAX).unwrap().unwrap());
+        assert_eq!((result.full_roots, result.short_circuits), (0, rows as u32));
+        // Only rollback needs one list per row. The flush reuses two more.
+        println!("{allocations} question-sized allocations for {rows} rows");
+        assert!(
+            allocations <= rows + 2,
+            "{allocations} allocations for {rows} rows"
+        );
+        // Each attempt mints fresh fragment ids for the same geometry.
+        let changes: Vec<_> = result
+            .receipts
+            .into_iter()
+            .map(|(node, root, r)| (node, root, r.base_root, r.ops))
+            .collect();
+        assert_eq!(changes.len(), rows);
+        if let Some(prior) = &previous {
+            assert_eq!(&changes, prior);
+        }
+        previous = Some(changes);
+        rolled_back(&mut page.job, units);
+    }
+}
+
+#[test]
+fn equal_measured_leaves_finish_before_the_receipt_walk() {
+    let mut page = Page::new();
+    let count = page.tall.len();
+    for units in [1, u32::MAX] {
+        for height in [16, 19, 16] {
+            page.job.begin_txn();
+            for &node in &page.tall {
+                page.job
+                    .txn_set_leaf(node, Some(worlds::leaf_of(12, height)));
+            }
+            if height == 16 {
+                // Two polls per leaf plus three for the batch. A separate
+                // receipt walk would cost another poll for every leaf.
+                let result = page
+                    .flush(units, 2 * count + 3)
+                    .expect("unchanged leaves started receipt walks")
+                    .unwrap();
+                assert!(result.receipts.is_empty());
+                assert_eq!(result.short_circuits, count as u32);
+            } else {
+                let result = page.flush(units, usize::MAX).unwrap().unwrap();
+                assert!(result.receipts.iter().any(|(_, _, r)| !r.ops.is_empty()));
+            }
+            rolled_back(&mut page.job, units);
+        }
+    }
 }

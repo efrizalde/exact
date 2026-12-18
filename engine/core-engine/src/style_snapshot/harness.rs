@@ -98,8 +98,8 @@ where
                 &self.view.covered,
             );
         }
-        let webpage_origin = self.window.webpage_origin.clone();
-        let (did_reset, opened) = Self::collect_window_commit(session, webpage_origin.as_deref());
+        let (did_reset, opened) =
+            Self::collect_window_commit(session, &mut self.view, &self.window);
         self.view.status.changed(routed);
         self.apply_window_commit(routed, did_reset, opened);
         Ok(())
@@ -168,7 +168,6 @@ where
         let mut due_opened = Vec::new();
         let mut result = Verdict::Accepted;
         let mut stalled_queue = None;
-        let webpage_origin = self.window.webpage_origin.clone();
         while let Some((at, due)) = self.session.as_ref().and_then(Session::due) {
             if at > now
                 || !matches!(
@@ -195,7 +194,7 @@ where
                         );
                     }
                     let (did_reset, opened) =
-                        Self::collect_window_commit(session, webpage_origin.as_deref());
+                        Self::collect_window_commit(session, &mut self.view, &self.window);
                     any_reset |= did_reset;
                     due_opened.extend(opened);
                     self.view.status.changed(routed);

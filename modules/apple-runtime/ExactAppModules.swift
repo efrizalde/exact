@@ -239,6 +239,12 @@ open class ExactNativeInstance {
     fatalError("ExactNativeInstance subclasses must override var view")
   }
 
+  #if !os(macOS)
+    /// UIKit can resize the container with its parent between scene layouts.
+    /// The native view itself always fills the container.
+    open var containerAutoresizingMask: UIView.AutoresizingMask { [] }
+  #endif
+
   public static func encodeProps(_ props: [String: String], structured: Set<String>) throws -> Data
   {
     var values: [String: Any] = props

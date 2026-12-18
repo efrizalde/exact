@@ -123,10 +123,13 @@ component App:
           if pane == "search":
             column inert=paused:
               row keydown=search testId="panel":
-                button press=flip testId="search":
+                button press=flip aria-keyshortcuts="Meta+B" testId="search":
                   text "Search"
                 button press=flip keydown=own testId="own":
                   text "Details"
+              row height=2:
+                for i in rows key=`tick${i}`:
+                  box width=1 height=2 background-color="#336699"
       column aria-hidden=paused:
         row role="radiogroup" aria-label="Period" testId="period" width=200 height=32:
           button role="radio" aria-checked=recent width=100 height=32 press=choose testId="today":
@@ -138,7 +141,8 @@ component App:
         input(type="checkbox", checked=false, aria-label="Read", width=22, height=22, testId="mark")
         input type="checkbox" switch checked=false aria-label="Flag" testId="flag" width=50 height=28
         input(type="range", value=10, min=0, max=100, aria-label="Size", testId="size", width=88, height=24)
-        textarea(bind=draft, keydown=draftKey, aria-label="Notes", testId="notes", width=86, height=30)
+        column z-index=(paused ? "20" : "auto") testId="draft-layer":
+          textarea(bind=draft, keydown=draftKey, aria-label="Notes", testId="notes", width=86, height=30)
         button press=flip testId="details":
           text "Details"
         column:

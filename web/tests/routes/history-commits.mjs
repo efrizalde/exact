@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {countDoors} from '../route-loading/literal-browser.mjs';
 import {attachProbe, probeAnchors, reloadClamp, serve} from './history-server.mjs';
 import awaited from './history-commits-awaited.json';
+import {once} from '../support/differential.mjs';
 import {awaitedPopTests} from './awaited-pop.mjs';
 import {requestLifecycleTests} from './request-lifecycle.mjs';
 import {privacyHistoryPage, visitPrivacyTests} from './visit-privacy.mjs';
@@ -13,6 +14,11 @@ import {assertStackPublication, countResetRows, mountedCases, mountedFallback, m
 const deadline = 120_000;
 const frame = page => page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
 const click = (page, id) => page.evaluate(`void matrix.node(${JSON.stringify(id)}).click()`);
+async function clickAndFrame(page, id) {
+  await click(page, id);
+  await frame(page);
+}
+const scrollActions = {frame,toolbar,click,clickAndFrame,wait};
 const read = page => page.evaluate('matrix.read()');
 const edit = (page, value) => page.evaluate(`matrix.edit(${JSON.stringify(value)})`);
 function initialize({strip, noApi, seed, countWindow, countRetry, mode}, countResetRows) {
@@ -449,24 +455,21 @@ const checks = {
   },
 
   async 'dialog-focus'({page}) {
-    await click(page, 'reveal');
-    await frame(page);
+    await clickAndFrame(page, 'reveal');
     assertFrame('real modal focus has an independent write', await read(page), {modal:true, focus:'1', active:'dialog-field'});
     assert.equal(await page.evaluate('matrix.modals'), 1, 'one modal effect releases');
   },
   async 'arrival-heading'({page}) {
-    await click(page,'alternate');
-    await frame(page);
+    await clickAndFrame(page, 'alternate');
     assertFrame('the destination header receives focus', await read(page),
       {url:'/alternate', view:'/alternate', active:'heading'});
     assert.equal(await page.evaluate('document.activeElement.tabIndex'),-1,'the heading stays out of Tab order');
-    await click(page,'push-effect');
-    await frame(page);
+    await clickAndFrame(page, 'push-effect');
     assertFrame('a dialog opened by navigation owns focus', await read(page),
       {url:'/detail', view:'/detail', modal:true, active:'dialog-field'});
   },
 
-  'retained-scroll-and-focus': ({page}) => retainedScrollAndFocus(page,{click,frame}),
+  'retained-scroll-and-focus': ({page}) => retainedScrollAndFocus(page,scrollActions),
 
   async 'reload-live-offsets'({page}) {
     await page.evaluate("scrollTo(90,330); matrix.node('scroll').scrollTo(70,240); matrix.node('draft').focus({preventScroll:true})");
@@ -482,8 +485,7 @@ const checks = {
     const olderKey = await page.evaluate('navigation.currentEntry.key');
     await set(100);
     await click(page, 'other');
-    await click(page, 'list');
-    await frame(page);
+    await clickAndFrame(page, 'list');
     const initial = (await read(page)).scroll;
     await set(500);
     await click(page, 'other');
@@ -495,8 +497,7 @@ const checks = {
     await frame(page);
     const older = await read(page);
     await click(page, 'other');
-    await click(page, 'list');
-    await frame(page);
+    await clickAndFrame(page, 'list');
     assert.deepEqual([initial, older.url, older.view, older.scroll, (await read(page)).scroll],
       [100, '/', '/', 100, 500], 'entry restore and visit carry retain independent offsets');
   },
@@ -830,8 +831,7 @@ const checks = {
       await open(async page => {
         if (method === 'replaceState') await openDetail(page);
         await page.evaluate('matrix.calls.length=0');
-        await click(page,button);
-        await frame(page);
+        await clickAndFrame(page, button);
         const actual = await page.evaluate('({calls:matrix.calls, modals:matrix.modals})');
         const path = method === 'replaceState' ? '/alternate' : '/detail';
         assert.deepEqual(actual,{calls:[[method,path,path,0]],modals:1},
@@ -1219,15 +1219,15 @@ export function historyCommitTests({test, tab, afterAll}) {
     if (typeof name === 'function') return open((page, origin, server) => name({page, origin, frame, toolbar, wait, server, site: base => join(base,mode,options.fixture), root, mode}));
     if (name === 'reload-restore') return reloadRestore(open,options.variant);
     if (name === 'repeat-restore') return repeatRestore(open,options.variant);
-    if (name === 'mounted-visit') return open(page=>mountedVisit(page, {...options,mode}, {frame,toolbar,click}));
+    if (name === 'mounted-visit') return open(page=>mountedVisit(page, {...options,mode}, scrollActions));
     if (name === 'mounted-fallback') {
-      const {leg,fixture}=options, helpers={frame,toolbar,click,wait};
-      if (['recreated','link','reselect-abort'].includes(leg)) return open(page=>mountedFallback(page,leg,helpers));
-      await open(page=>mountedFinding(page,leg,helpers));
+      const {leg,fixture}=options;
+      if (['recreated','link','reselect-abort'].includes(leg)) return open(page=>mountedFallback(page,leg,scrollActions));
+      await open(page=>mountedFinding(page,leg,scrollActions));
       if (leg==='stack-only-publication') assertStackPublication(join(root,mode,fixture),mode);
       return;
     }
-    if (recoveryNames.includes(name)) return scrollRecovery(open,name,{frame,wait,toolbar,click});
+    if (recoveryNames.includes(name)) return scrollRecovery(open,name,scrollActions);
     if (['retained-back-write','held-release-chunk','supersession','synchronous-history-failure',
       'no-precommit-options','cold-window-restoration'].includes(name)) {
       await checks[name]({open,mode});
@@ -1236,7 +1236,9 @@ export function historyCommitTests({test, tab, afterAll}) {
     }
   }
 
+  const keys = new Set();
   function record(name, mode, options, key) {
+    keys.add(key);
     test('history commits '+key,async () => {
       let failure;
       try { await run(name,mode,options); } catch (error) { failure=error; }
@@ -1247,15 +1249,21 @@ export function historyCommitTests({test, tab, afterAll}) {
     },deadline);
   }
   coldEntryTests(test, run, deadline);
-  const keys = new Set();
-  visitPrivacyTests(test, run, (name,mode,options,key)=>{ keys.add(key); record(name,mode,options,key); }, attachProbe, deadline);
-  mountedCases(test,run,(name,mode,options,key)=>{
-    keys.add(key);
-    record(name,mode,options,key);
-  },deadline);
+  visitPrivacyTests(test, run, record, attachProbe, deadline);
+  mountedCases(test, run, record, deadline);
   for (const mode of ['dev','release']) {
-    requestLifecycleTests(test,run,mode,{wait},deadline);
-    awaitedPopTests(test,run,mode,{click,toolbar,wait},deadline);
+    function check(name, observe, {refusal, ...options} = {}) {
+      test('history commits '+name+'/'+mode, () => {
+        const read = () => run(context=>observe(context.page,context),mode,options);
+        if (!refusal) return read();
+        return assert.rejects(read, error=>error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]===refusal);
+      }, deadline);
+    }
+    function mutation(anchor, change, refusal, fixture) {
+      return {fixture, refusal, seed:html=>once(html,anchor,change)};
+    }
+    requestLifecycleTests(check,mutation);
+    awaitedPopTests(test,run,mode,{click,toolbar,wait,check,mutation},deadline);
     test(`history commits authored scroll marker/${mode}`,()=>run('scroll-marker',mode,{fixture:'scroll-recovery'}),deadline);
     for (const name of recoveryNames) {
       test(`history commits scroll recovery/${mode}/${name}`,()=>run(name,mode),deadline);
@@ -1263,19 +1271,15 @@ export function historyCommitTests({test, tab, afterAll}) {
     for (const [name, options] of specs) {
       if (options?.releaseOnly && mode!=='release') continue;
       const key = `${name}/${mode}`;
-      keys.add(key);
       record(name, mode, options, key);
       if (compatible.has(name)) {
-        const compatibleKey = `${name}/${mode}/compatible`;
-        keys.add(compatibleKey);
-        record(name, mode, {...options,strip:true},compatibleKey);
+        record(name, mode, {...options,strip:true}, key+'/compatible');
       }
     }
   }
   for (const mode of ['dev','release']) for (const panes of [1,2]) {
     for (const [target,late] of [['window','rows'],['element','rows'],['element','pane']]) {
       const key = `late reload/${mode}/${panes}/${target}/${late}`;
-      keys.add(key);
       record('reload-restore',mode,{variant:{panes,target,late}},key);
     }
   }
@@ -1285,22 +1289,12 @@ export function historyCommitTests({test, tab, afterAll}) {
   });
   for (const variant of restoreVariants()) {
     const {mode,split,panes,target,late,freeze,move} = variant;
-    const key = `repeat/${mode}/${split ? 'split' : 'single'}/${panes}/${target}/${late}/${move ? 'move' : freeze ? 'freeze' : 'live'}`;
-    keys.add(key);
-    test('history commits '+key, async()=>{
-      let failure;
-      try {
-        await run('repeat-restore',mode,{variant});
-      } catch (error) { failure=error; }
-      console.info('HISTORY_MATRIX',JSON.stringify({key,status:failure?'fail':'pass', assertion:failure?.message.split('\n',1)[0]}));
-      assertOutcome(key,failure,awaited[key]);
-    },deadline);
-  }
-  for (const variant of restoreVariants()) {
-    const {mode,split,panes,target,late,freeze,move} = variant;
+    const layout = `${mode}/${split ? 'split' : 'single'}/${panes}/${target}`;
+    const key = `repeat/${layout}/${late}/${move ? 'move' : freeze ? 'freeze' : 'live'}`;
+    record('repeat-restore',mode,{variant},key);
     if (freeze || move || late !== (panes ? 'rows' : 'ready')) continue;
     for (const size of [24,192]) {
-      test(`history commits retry law/${mode}/${split ? 'split' : 'single'}/${panes}/${target}/${size}`,
+      test(`history commits retry law/${layout}/${size}`,
         ()=>run('repeat-restore',mode,{variant:{...variant,size,countRetry:true}}),deadline);
     }
   }

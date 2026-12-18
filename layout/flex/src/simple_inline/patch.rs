@@ -1170,7 +1170,7 @@ fn patch_row_wrap_flex(
         height: old_h + dy,
     };
     let di_target_h = (new_line_cross - ch_mt - ch_mb).max(ZERO);
-    let di_stretch = matches!(align(s, cs), AlignItems::Stretch | AlignItems::Normal);
+    let di_stretch = matches!(cs.alignment_in(s), AlignItems::Stretch | AlignItems::Normal);
     let (final_di_id, final_di_run, final_di_sz, final_di_ov, final_di_bl) =
         if di_stretch && di_target_h != nsz[1] {
             ctx.arena.release(new_id);
@@ -1270,7 +1270,7 @@ fn patch_row_wrap_flex(
             let jk = kids[j];
             let jinfo = tree.node_info(jk);
             let jst = jinfo.style;
-            let j_align = align(s, jst);
+            let j_align = jst.alignment_in(s);
             let j_stretch = matches!(j_align, AlignItems::Stretch | AlignItems::Normal)
                 && jst.size[1] == LengthValue::Auto;
             if !j_stretch {

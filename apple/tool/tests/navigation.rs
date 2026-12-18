@@ -5,6 +5,10 @@ mod applier_helpers;
 mod hourly;
 #[path = "navigation/modal_sheet_bounds.rs"]
 mod modal_sheet_bounds;
+#[path = "navigation/readouts.rs"]
+mod readouts;
+#[path = "navigation/tabs_insets_headers.rs"]
+mod tabs_insets_headers;
 use exact_apple_tool::{
     build::{self, Options, Product},
     root,
@@ -207,11 +211,11 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                             .find_map(|row| row["reference"]["header"][3].as_f64())
                     });
                 }
-                // Each of six stages also holds the two outlet comparisons.
+                // Each of six stages also holds the two outlet comparisons, plus two Detail bar readout checks.
                 let counts = if reset == "direct" {
-                    (72, 11)
+                    (74, 11)
                 } else {
-                    (73, 12)
+                    (75, 12)
                 };
                 if !f.is_empty()
                     || row["comparisons"] != counts.0
@@ -451,6 +455,49 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
     let deleted = device.delete();
     result?;
     deleted
+}
+
+#[test]
+#[ignore = "measures automatic scroll insets and authored padding on UIKit"]
+fn automatic_route_insets_only_lay_out_readers() -> Result<()> {
+    hourly::catalogue(true)?;
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "apple-navigation",
+    )?;
+    let mut device = Simulator::named(&format!("navigation-insets-{}", std::process::id()))?;
+    let result = device
+        .install(&product)
+        .and_then(|_| read_navigation(&mut device, &product, &["--automatic-route-insets", "yes"]));
+    let deleted = device.delete();
+    let row = result?;
+    deleted?;
+    assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+    let sequence = row["geometry"].as_array().ok_or("missing inset sequence")?;
+    let [initial, route, window, padded, changed] = sequence.as_slice() else {
+        return Err(format!("expected five inset readings: {row}").into());
+    };
+    for state in sequence {
+        assert_eq!(state["automatic"], true);
+        assert_eq!(state["cover"], true);
+    }
+    let value = |state: &serde_json::Value, key: &str| state[key].as_f64().unwrap();
+    assert!(value(initial, "native") > 0.);
+    assert_eq!(value(route, "native") - value(initial, "native"), 11.);
+    assert_eq!(value(window, "reported") - value(route, "reported"), 13.);
+    for state in [route, window] {
+        for key in ["layouts", "revision", "marker", "ordered"] {
+            assert_eq!(state[key], initial[key], "{key}: {row}");
+        }
+    }
+    assert_eq!(value(changed, "reported") - value(padded, "reported"), 17.);
+    assert_eq!(value(changed, "marker") - value(padded, "marker"), 17.);
+    assert!(value(changed, "layouts") > value(padded, "layouts"));
+    Ok(())
 }
 
 #[path = "navigation/inset_work.rs"]
@@ -834,7 +881,15 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
             },
         )?;
     }
-    Ok(())
+    check_scroll_clearance(
+        "plain-fit",
+        include_str!("navigation/plain_fit.contract"),
+        "--plain-fit",
+        |row| {
+            assert_eq!(row["comparisons"], 13, "{row}");
+            Ok(())
+        },
+    )
 }
 
 #[test]

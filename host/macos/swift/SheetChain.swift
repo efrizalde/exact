@@ -6,9 +6,10 @@ private final class SheetSource {
 
   struct Sample: Equatable {
     let window: WindowSample
-    let presenter: CGRect
+    let embedded: Bool
+    let parent: CGRect
     let session: CGRect
-    let presenterSafe: SIMD4<Float>
+    let parentSafe: SIMD4<Float>
     let sessionSafe: SIMD4<Float>
 
     @MainActor func submit(
@@ -17,19 +18,26 @@ private final class SheetSource {
     ) -> Int32 {
       guard let frames = window.frames else { return -1 }
       var geometry = ExactSheetGeometry(
-        pane: window.rect(frames.content), presenter: window.rect(presenter),
+        pane: window.rect(frames.session), presenter: window.rect(parent),
         session: window.rect(session), display: window.rect(frames.display),
-        presenter_safe: window.edges(presenterSafe), session_safe: window.edges(sessionSafe),
+        presenter_safe: window.edges(parentSafe), session_safe: window.edges(sessionSafe),
         content: window.edges(window.content), screen: window.edges(window.screen),
         has_screen: window.screen == nil ? 0 : 1)
+      if embedded {
+        var document = ExactWindowFrames(
+          session: geometry.session, content: window.rect(frames.content),
+          display: geometry.display, content_safe: window.edges(frames.safe))
+        return reportColumn(handle, id, report, &geometry, &document)
+      }
       return reportSheet(handle, id, report, &geometry)
     }
   }
 
   func sample(_ pane: AppRoutePane, _ host: SessionView, safe: NSEdgeInsets) -> Sample? {
-    guard let sheet = pane.window, sheet.contentView === pane,
-      let parent = sheet.sheetParent, let presenter = parent.contentView,
-      let document = host.window
+    guard let sheet = pane.window, let document = host.window,
+      sheet === document || sheet.contentView === pane,
+      let parent = sheet === document ? document : sheet.sheetParent,
+      let container = sheet === document ? pane.split : parent.contentView
     else { return nil }
     func measure(_ view: NSView, in owner: NSWindow) -> (frame: CGRect, safe: SIMD4<Float>) {
       let screen = owner.convertToScreen(view.convert(view.bounds, to: nil))
@@ -37,11 +45,11 @@ private final class SheetSource {
       let v = view.safeAreaInsets
       return (frame, SIMD4(Float(v.top), Float(v.right), Float(v.bottom), Float(v.left)))
     }
-    let presenting = measure(presenter, in: parent)
-    let session = presenter === host ? presenting : measure(host, in: document)
+    let measured = measure(container, in: parent)
+    let session = container === host ? measured : measure(host, in: document)
     return Sample(
-      window: source.sample(pane, safe: safe), presenter: presenting.frame,
-      session: session.frame, presenterSafe: presenting.safe, sessionSafe: session.safe)
+      window: source.sample(pane, safe: safe), embedded: sheet === document, parent: measured.frame,
+      session: session.frame, parentSafe: measured.safe, sessionSafe: session.safe)
   }
 
   func changed(_ pane: AppRoutePane, _ host: SessionView) {

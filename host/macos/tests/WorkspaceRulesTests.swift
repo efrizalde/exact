@@ -4,6 +4,7 @@ import Foundation
 struct WorkspaceRulesTests {
   static func main() throws {
     for size in [100, 800] { checkProjection(size) }
+    checkMenuInheritance()
     let limits: [ClosedRange<CGFloat>] = [128...420, 160...520]
     var layout = MacWorkspaceLayout()
     layout.widths = ["source": 380, "items": 430]
@@ -95,6 +96,7 @@ struct WorkspaceRulesTests {
     var commands: [UInt32: String] = [2: "Save", 4: "Save As"]
     let others = (0..<size).map { UInt32($0 + 1000) }
     var siblings: [UInt32] = [3] + others + [1]
+    var branch3: [UInt32] = [5, 4]
     var reads: [UInt32] = []
     var orderReads = 0
     var hidden = false
@@ -105,16 +107,18 @@ struct WorkspaceRulesTests {
     ) -> Bool {
       reads.removeAll()
       orderReads = 0
+      let packedRoots = roots + [9999]
       return projection.update(
         whole: whole, candidates: candidates, changed: changed,
-        removed: removed, reordered: reordered, refreshAll: false, roots: roots, inherits: inherits,
+        removed: removed, reordered: reordered, refreshAll: false,
+        roots: packedRoots.prefix(roots.count), inherits: inherits,
         parent: { id in roots.contains(id) ? -1 : ([1: 0, 2: 1, 3: 0, 4: 3, 5: 3][id] ?? -1) },
         children: { id in
           orderReads += 1
           switch id {
           case 0: return siblings
           case 1: return [2]
-          case 3: return [5, 4]
+          case 3: return branch3
           default: preconditionFailure("walked unrelated descendants")
           }
         },
@@ -134,6 +138,8 @@ struct WorkspaceRulesTests {
     precondition(reads == [2] && orderReads == 0, "single command decoded its siblings")
     precondition(!apply(changed: [0], inherits: false))
     precondition(reads.isEmpty && orderReads == 0, "key listeners reread on an ancestor edit")
+    precondition(!apply(changed: [1, 3, others[0]], reordered: true, inherits: false))
+    precondition(reads.isEmpty && orderReads == 0, "non-fork reorder rebuilt projection")
     siblings.reverse()
     precondition(apply(changed: [0], reordered: true, inherits: false))
     precondition(reads.isEmpty && projection.order == [2, 4], "key listener order")
@@ -144,6 +150,12 @@ struct WorkspaceRulesTests {
     commands[5] = "New"
     precondition(apply(candidates: [5]))
     precondition(projection.values == ["disabled Save All", "disabled New", "disabled Save As"])
+    branch3.reverse()
+    precondition(apply(changed: [3], reordered: true, inherits: false))
+    precondition(projection.order == [2, 4, 5], "fork reorder must update listener order")
+    branch3.reverse()
+    precondition(apply(changed: [3], reordered: true, inherits: false))
+    precondition(projection.order == [2, 5, 4], "fork reorder back must restore order")
     commands[2] = nil
     precondition(apply(candidates: [2]))
     precondition(projection.values == ["disabled New", "disabled Save As"])
@@ -159,6 +171,44 @@ struct WorkspaceRulesTests {
     precondition(projection.values == ["two", "one"])
     precondition(apply(roots: [1, 3]) && projection.values == ["one", "two"])
     precondition(apply(whole: true) && projection.values.isEmpty)
+  }
+
+  static func checkMenuInheritance() {
+    var commands = MacProjectionIndex<String>(inheritedChangesIncluded: true)
+    var parent: Int64 = 1
+    var blocked = false
+    var reads = 0
+    func apply(_ changed: Set<UInt32>, whole: Bool = false, refresh: Bool = false) -> Bool {
+      commands.update(
+        whole: whole, candidates: whole ? [4] : [], changed: changed, removed: [],
+        reordered: false, refreshAll: refresh, roots: parent < 0 ? [0, 3] : [0],
+        parent: { id in
+          switch id {
+          case 0: return -1
+          case 3: return parent
+          case 4: return 3
+          default: return 0
+          }
+        },
+        children: { _ in preconditionFailure("only one command path") },
+        read: { id in
+          precondition(id == 4)
+          reads += 1
+          return blocked ? "blocked" : "enabled"
+        })
+    }
+    precondition(apply([], whole: true))
+    precondition(!apply([1]) && reads == 1)
+    // A retained branch moves under an inert container without changing the button.
+    parent = 2
+    blocked = true
+    precondition(apply([3]) && commands.values == ["blocked"])
+    // Promotion to a root only changes the old parent's child list.
+    parent = -1
+    blocked = false
+    precondition(apply([2]) && commands.values == ["enabled"])
+    blocked = true
+    precondition(apply([], refresh: true) && commands.values == ["blocked"])
   }
 
   static func tryPlain(_ data: Data) -> String? {

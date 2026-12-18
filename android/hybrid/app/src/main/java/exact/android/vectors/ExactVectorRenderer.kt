@@ -1,14 +1,52 @@
 package exact.android
 
 import android.content.res.AssetManager
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.ceil
 import kotlin.math.roundToInt
+
+internal class VectorIconCache<T : Any> {
+    private data class Key<T>(
+        val record: T,
+        val width: Float,
+        val height: Float,
+        val dark: Boolean,
+        val ink: Int,
+        val part: Int,
+    )
+
+    // At most 864 KiB of ARGB pixels. Display lists may still reference an evicted bitmap.
+    private val pixels = object : LinkedHashMap<Key<T>, Bitmap>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key<T>, Bitmap>) = size > 24
+    }
+
+    fun clear() = pixels.clear()
+
+    fun raster(
+        record: T,
+        width: Float,
+        height: Float,
+        dark: Boolean,
+        ink: Int,
+        part: Int,
+        draw: (Canvas) -> Unit,
+    ): Bitmap? {
+        if (width !in 1f..96f || height !in 1f..96f) return null
+        return pixels.getOrPut(Key(record, width, height, dark, ink, part)) {
+            val bitmap = Bitmap.createBitmap(ceil(width).toInt(), ceil(height).toInt(), Bitmap.Config.ARGB_8888)
+            draw(Canvas(bitmap))
+            bitmap
+        }
+    }
+}
 
 /**
  * Session-scoped HWUI inline-`<svg>` renderer decoding baked `assets/vectors.bin`
@@ -76,6 +114,8 @@ class ExactVectorRenderer(private val assets: AssetManager) {
     private var catalogueLoaded = false
     private val records = HashMap<Int, VectorRecord>(64)
     private val nodeStates = HashMap<Int, NodeVectorState>(64)
+    private val icons = VectorIconCache<VectorRecord>()
+    private val iconBounds = Rect()
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private var rowColorsScratch = IntArray(8)
@@ -89,6 +129,7 @@ class ExactVectorRenderer(private val assets: AssetManager) {
 
     fun clear() {
         nodeStates.clear()
+        icons.clear()
     }
 
     fun removeNode(nodeId: Int) {
@@ -205,6 +246,32 @@ class ExactVectorRenderer(private val assets: AssetManager) {
             rowColorsScratch
         }
 
+        // A viewBox fixes scale independently of density. A single live paint fits in the key
+        // without retaining or copying the scratch array.
+        if (canvas.isHardwareAccelerated && record.hasViewBox && rowCount <= 1) {
+            val part = if (rowCount == 0) 0 else rowColors[0]
+            val icon = icons.raster(record, wPx, hPx, dark, rootCurrent, part) {
+                paintRecord(it, record, wPx, hPx, density, dark, rootCurrent, rowColors)
+            }
+            if (icon != null) {
+                iconBounds.set(0, 0, icon.width, icon.height)
+                canvas.drawBitmap(icon, null, iconBounds, null)
+                return
+            }
+        }
+        paintRecord(canvas, record, wPx, hPx, density, dark, rootCurrent, rowColors)
+    }
+
+    private fun paintRecord(
+        canvas: Canvas,
+        record: VectorRecord,
+        wPx: Float,
+        hPx: Float,
+        density: Float,
+        dark: Boolean,
+        rootCurrent: Int,
+        rowColors: IntArray,
+    ) {
         val save = canvas.save()
         canvas.clipRect(0f, 0f, wPx, hPx)
         if (record.hasViewBox) {

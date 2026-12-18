@@ -75,6 +75,12 @@ final class SceneImageView: UIImageView {
   var loadedKind: UInt32 { kind }
   private var symbolFont: UIFont?
   private var pixels = CGSize.zero, natural = CGSize.zero
+  var nearbySpec: (url: URL, pixels: CGSize, fit: UInt32, scale: CGFloat)? {
+    guard kind == 0, !lazyLoading, pixels != .zero, let url = URL(string: source),
+      url.scheme == "https" || url.scheme == "http", url.host != nil
+    else { return nil }
+    return (url, pixels, fit, window?.screen.scale ?? UIScreen.main.scale)
+  }
   private var loadPriority: ImagePriority = .visible
   var renewed = false
   #if ACCEPTANCE

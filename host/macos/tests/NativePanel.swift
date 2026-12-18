@@ -112,8 +112,7 @@ final class Panel: ExactNativeInstance {
     try checkRebinding()
   }
 
-  // Scene row pairing currently excludes native subtrees. Exercise a same-tag,
-  // same-props rebind explicitly as well as scroll retirement in the real list.
+  // A recycled container releases its module before any replacement is configured.
   private func checkRebinding() throws {
     var parent = box.superview
     while let view = parent, !(view is SessionView) { parent = view.superview }
@@ -126,6 +125,14 @@ final class Panel: ExactNativeInstance {
     }
     try bind(1)
     let old = container.instance!
+    let source = UInt32.max - 1
+    precondition(session.views[source] == nil)
+    session.views[source] = container
+    let detached = session.detachMacRecycledViews([(source, UInt32.max)])
+    precondition(detached.first?.view === container && session.views[source] == nil)
+    precondition(container.instance == nil && old.view.superview == nil)
+    precondition(!owner.live.contains(ObjectIdentifier(old)))
+    old.events.message("stale")
     try bind(2)
     precondition(container.instance !== old && old.view.superview == nil)
     precondition(!owner.live.contains(ObjectIdentifier(old)))
@@ -137,13 +144,18 @@ final class Panel: ExactNativeInstance {
     precondition(owner.live.remove(ObjectIdentifier(self)) != nil)
     let fixed: CGSize
     switch phase {
+    // A sibling can refuse this revision between factory creation and attachment.
+    // Only the restored panel can satisfy the module's size check in that case.
+    case "scaled" where owner.refused && !owner.updated && box.firstSize == nil:
+      fixed = .zero
     case "scaled":
       fixed = CGSize(width: 120, height: 60)
       owner.scaled = true
     case "temporary": fixed = CGSize(width: 100, height: 50)
     case "auxiliary": fixed = CGSize(width: 80, height: 60)
     case "later": fixed = CGSize(width: 24, height: 24)
-    case "row-0", "row-28": fixed = CGSize(width: 32, height: 32)
+    case "row-0": fixed = CGSize(width: 32, height: 32)
+    case "row-28": fixed = CGSize(width: 48, height: 32)
     default: fixed = .zero
     }
     if fixed != .zero {

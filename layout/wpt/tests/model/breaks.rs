@@ -2,11 +2,11 @@ use super::*;
 
 fn break_run(run: &str) -> bool {
     let bytes = run.as_bytes();
-    bytes.first().is_some_and(u8::is_ascii_alphabetic)
-        && bytes.last().is_some_and(u8::is_ascii_alphabetic)
+    bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
         && bytes
             .iter()
-            .all(|ch| ch.is_ascii_alphabetic() || *ch == b' ')
+            .all(|ch| ch.is_ascii_alphanumeric() || *ch == b' ')
 }
 
 impl Build<'_, '_, '_> {
@@ -138,7 +138,11 @@ impl Build<'_, '_, '_> {
                     }
                     text.push_str(run);
                 }
-                Child::Element(id) if !needs_text && is_break(*id) => {
+                Child::Element(id)
+                    if !needs_text
+                        && is_break(*id)
+                        && self.styles[*id].clear == ClearSide::None =>
+                {
                     // The text engine consumes a forced-break item at U+2028.
                     // The DOM element stays selectable and admits no box observations.
                     text.push('\u{2028}');

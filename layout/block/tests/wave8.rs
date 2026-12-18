@@ -820,6 +820,75 @@ fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
         }
     }
 
+    // The host can change either clearance without resizing the document.
+    // Compare every placement, baseline and scroll range with a fresh layout.
+    for relative in [false, true] {
+        let (mut job, root, _) = build(relative, 20);
+        let port = job.tree().children(root)[0];
+        let (_, full) = at(&mut job, root, 440, 256);
+        for (top, bottom, h, rollback) in [
+            (106., 34., 440, false),
+            (98., 34., 440, false),
+            (47., 34., 2200, false),
+            (47., 0., 440, true),
+            (106., 0., 520, false),
+            (106., 34., 520, false),
+            (0., 0., 400, false),
+        ] {
+            let mut style = job.tree().style(port).clone();
+            style.padding[0] = lpx(top);
+            style.padding[2] = lpx(bottom);
+            job.begin_txn();
+            job.txn_set_style(port, style.clone());
+            let (got, cost) = at(&mut job, root, h, 7);
+            let (mut fresh, other, _) = build(relative, 20);
+            fresh.begin_txn();
+            fresh.txn_set_style(port, style);
+            let (expected, _) = at(&mut fresh, other, h, u32::MAX);
+            assert_same_geometry(job.arena(), got, fresh.arena(), expected);
+            if !relative && (top == 98. || rollback) {
+                assert!(
+                    cost * 4 < full,
+                    "padding change cost {cost}, initial layout {full}"
+                );
+            }
+            if rollback {
+                while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+            } else {
+                while !job.commit_txn(&mut Budget::new(1)) {}
+            }
+        }
+    }
+
+    // A simultaneous width or content edit must invalidate the old placements.
+    for edit_text in [false, true] {
+        let (mut job, root, leaf) = build(false, 20);
+        let port = job.tree().children(root)[0];
+        at(&mut job, root, 440, 256);
+        job.begin_txn();
+        let mut style = job.tree().style(port).clone();
+        style.padding[0] = lpx(51.);
+        if !edit_text {
+            style.padding[1] = lpx(260.);
+        }
+        job.txn_set_style(port, style.clone());
+        if edit_text {
+            job.txn_set_leaf(
+                leaf,
+                Some(Rc::new(FixedTextLeaf {
+                    chars: 400,
+                    line_h: 20,
+                })),
+            );
+        }
+        let (got, _) = at(&mut job, root, 440, 7);
+        let (mut fresh, other, _) = build(false, if edit_text { 400 } else { 20 });
+        fresh.begin_txn();
+        fresh.txn_set_style(port, style);
+        let (expected, _) = at(&mut fresh, other, 440, u32::MAX);
+        assert_same_geometry(job.arena(), got, fresh.arena(), expected);
+    }
+
     // A newly relative row must see the latest height even if the previous
     // resize reused each of the old placements.
     let (mut job, root, _) = build(false, 20);

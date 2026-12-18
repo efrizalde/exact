@@ -47,7 +47,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
     }
 
-    fn require_test(&self) -> Result<(), String> {
+    pub(super) fn require_test(&self) -> Result<(), String> {
         self.test_work
             .as_ref()
             .map(|_| ())

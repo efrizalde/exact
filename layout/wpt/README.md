@@ -290,7 +290,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [CSSOM View §7](https://www.w3.org/TR/cssom-view-1/#extensions-to-the-htmlelement-interface)
 - **Forced breaks.** An unstyled, non-clearing `br` emits a forced break
   in a block or inline-block with normal white space. In a text run, each
-  line contains verified Ahem letters with optional internal spaces.
+  line contains ASCII letters or digits in verified Ahem, with optional
+  internal spaces.
   In an atomic run, each line contains one empty, in-flow inline-block
   with the parent’s writing mode, nonnegative pixel margins, a definite
   block size of at least one parent em and no maximum block size. The

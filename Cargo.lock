@@ -980,6 +980,7 @@ dependencies = [
  "exact-layout",
  "exact-loader",
  "exact-motion",
+ "exact-origin-state",
  "exact-pkg-clipboard",
  "exact-plan",
  "exact-plan-observe",
@@ -1048,6 +1049,7 @@ dependencies = [
  "exact-js-ibex-compile",
  "exact-loader",
  "exact-module-schema",
+ "exact-origin-state",
  "exact-pkg-notifications",
  "exact-plan",
  "exact-toolchain-api",
@@ -1272,12 +1274,15 @@ dependencies = [
  "exact-session-host",
  "exact-toolchain-api",
  "exact-vector",
+ "icu_casemap",
+ "icu_normalizer",
  "libc",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -1508,6 +1513,7 @@ dependencies = [
  "syn 2.0.119",
  "tempfile",
  "toml",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -1740,6 +1746,7 @@ dependencies = [
  "exact-layout",
  "exact-motion",
  "exact-num",
+ "exact-origin-state",
  "exact-plan",
  "exact-scene",
  "serde_json",

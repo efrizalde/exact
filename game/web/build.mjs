@@ -474,6 +474,13 @@ export const deviceFeatures = names => ({
 export function assertBridgeExports(exports) {
   assert(!exports.includes('bridge_new') || exports.includes('bridge_history'), 'the page exports bridge_new without bridge_history; fix: add bridge_history(s, reader) -> u64 = reader.history(s) to the custom calls! list, or use exact_game_web::export_bridge!()');
 }
+export function bridgeImports(shapes) {
+  const fields = ['publications', 'messagesIn', 'messagesOut', 'bridgeWire', 'actions'];
+  const names = new Bun.Transpiler({ loader: 'js' }).scan(shapes).exports;
+  const missing = fields.filter(field => !names.includes(field));
+  assert(!missing.length, `the page exports bridge_new but its schema is missing ${missing.join(', ')}; fix: in examples/schema.rs use exact_game_web::schema::Bridge::new(&ACTIONS).print::<TheGame>(SEED) with your action list or &[] for none`);
+  return `import { encode, decode, encodedSize } from './wire.mjs'; import { ${fields.join(', ')} } from './schema.mjs';`;
+}
 export function assertNoDevelopmentLooks(bytes) {
   const exports = WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(e => e.name), { names } = functionsOf(inspectWasm(bytes));
   assert(!exports.includes('looks') && !names.some(n => /::look_rows::|lend_look_rows|install_look_(rows|part)/.test(n)), 'delivery holds development look installation; fix: bake constants and compile out the install path');
@@ -647,10 +654,8 @@ async function buildPage(argv, game, place) {
   const sourcePath = await ownCopy(await wasmBuild(game.entry));
   const profile = development ? 'debug' : 'release';
   const compiler = await readFile(sourcePath), compilerModule = await WebAssembly.compile(compiler);
-  const schemaBuild = `${dist}/.bridge-schema.mjs`;
-  if (game.embed || game.away) await writeFile(schemaBuild, shapes);
-  const schemaValues = (game.embed || game.away) && await import(schemaBuild);
-  if (game.embed || game.away) { await rm(schemaBuild); written.delete(output(schemaBuild)); }
+  const schemaValues = (game.embed || game.away)
+    && await import(`data:text/javascript;base64,${Buffer.from(shapes).toString('base64')}`);
   if (game.away) assert(schemaValues.messagesIn?.[game.away.topic] === 'U64', 'away topic must take U64 milliseconds; fix: export its message shape');
   await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
   const exports = WebAssembly.Module.exports(compilerModule).map(e => e.name);
@@ -706,7 +711,7 @@ async function buildPage(argv, game, place) {
   const html = startEarly(await readFile(game.html ? join(game.dir, game.html) : 'game/web/index.html', 'utf8'));
   const checkModule = game.check?.module && `./${basename(game.check.module)}`;
   if (checkModule) baseSources[checkModule] = await readFile(join(game.dir, game.check.module), 'utf8');
-  baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? "import { encode, decode, encodedSize } from './wire.mjs'; import { publications, messagesIn, messagesOut, bridgeWire, actions } from './schema.mjs';" : '');
+  baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? bridgeImports(shapes) : '');
   if (bridge) {
     baseSources['./worker-wire.mjs'] = wireMode(baseSources['./wire.mjs'], false);
     baseSources['./bridge-read.mjs'] = wireMode(baseSources['./wire.mjs'], true);
@@ -805,9 +810,6 @@ async function buildPage(argv, game, place) {
   const records = place.records();
   const at = argv.indexOf('--record-allowance'), tierAllowance = at < 0 ? undefined : { bytes: Number(argv[at + 1]), for: argv[at + 2] };
   assert(!tierAllowance || allowanceValid(tierAllowance), '--record-allowance needs whole kibibytes and a reason; fix: pass --record-allowance <a multiple of 1024> "what exceeds the tier"');
-  if (recording && !records[recordKind]) {
-    assert(total.brotli <= tierLimit(game.ceiling, { tierAllowance }), `the first ${recordKind} record is ${total.brotli} bytes, above its ceiling of ${game.ceiling}; fix: remove the bytes, or pass --record-allowance ${(Math.floor((total.brotli - game.ceiling) / 1024) + 1) * 1024} "what exceeds the tier", which is kept in the row and goes in the allowances of game/web/tests/bytes.test.mjs`);
-  }
   const ledgers = JSON.parse(await readFile('game/web/bytes-ledger-recorded.json', 'utf8'));
   const ledgerDelta = compareLedger(wasmLedger, recording && ledgerKind ? wasmLedger : ledgers[ledgerKind], ledgerKind, recordCommand);
   await writeFile(`${dist}/ledger.json`, JSON.stringify({ ...wasmLedger, delta: ledgerDelta }, null, 2) + '\n');
@@ -816,6 +818,9 @@ async function buildPage(argv, game, place) {
   await verifyByteTable(dist, byteTable);
   await writeDisk(claim + '.next', JSON.stringify(byteTable, null, 2) + '\n');
   await rename(claim + '.next', claim);
+  const limit = tierLimit(game.ceiling, { tierAllowance });
+  if (recording && !records[recordKind] && total.brotli > limit)
+    throw Error(`the first ${recordKind} record is ${total.brotli} Brotli bytes, above the limit of ${limit} (ceiling ${game.ceiling}, allowance ${tierAllowance?.bytes ?? 0}, path slack ${SLACK}). See ${claim} for files and ${dist}/ledger.json for raw Wasm sizes. fix: remove ${total.brotli - limit} Brotli bytes${game.own ? '' : `, or pass --record-allowance ${Math.ceil((total.brotli - game.ceiling - SLACK) / 1024) * 1024} "what exceeds the tier"`}`);
   if (argv.includes('--check') && game.check?.example) {
     const { example, wasm: probe, instrument: instrumented } = game.check, { instrument, probing, pictureCheck, soundCheck } = await import('./tests/inject.mjs');
     await mkdir(`${dist}/check`, { recursive: true });

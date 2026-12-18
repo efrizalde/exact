@@ -26,7 +26,8 @@ const FRAMED_ROOTS: &[&str] = &[
     "view", "column", "row", "text", "svg", "progress", "button", "link",
 ];
 
-const SVG_INNER_TAGS: &[&str] = &["g", "path", "circle", "rect", "line", "polyline", "polygon"];
+pub(crate) const SVG_INNER_TAGS: &[&str] =
+    &["g", "path", "circle", "rect", "line", "polyline", "polygon"];
 
 /// Attributes whose lowering depends on enclosing placement or document-root rules.
 const FRAMED_PLACED_ATTRS: &[&str] = &[
@@ -49,14 +50,13 @@ fn framed_placed(a: &Attr) -> bool {
     FRAMED_PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
 }
 
-/// Whether `c` has a closed interface eligible for Slice-B framed lowering (`ComponentTier::Frames`),
-/// ignoring nested `Node::Use` targets (which are validated for DAG + membership in a fixpoint).
+/// Check the closed interface before pruning nested uses. The result records
+/// whether the body needs a frame or why it must stay inline.
 pub(crate) fn framed_candidate(
     c: &Component,
     ct: &ComponentTypes,
     classes: bool,
-    has_action_prop_or_state_or_slot: &mut bool,
-) -> bool {
+) -> Result<bool, &'static str> {
     // Disallow constructs that require root-lifted host infrastructure or ambient context.
     let own = c.resources.is_empty()
         && c.mutations.is_empty()
@@ -68,7 +68,7 @@ pub(crate) fn framed_candidate(
         && c.params.list.is_empty()
         && c.anatomy.is_empty();
     if !own {
-        return false;
+        return Err("has-host-or-ambient-decls");
     }
     // Check that all value props, action prop parameters, local states, derives, and local
     // action parameters have complete types.
@@ -91,7 +91,7 @@ pub(crate) fn framed_candidate(
                 && stmts_pure_local(&a.body)
         });
     if !(props_ok && states_ok && derives_ok && actions_ok) {
-        return false;
+        return Err("incomplete-types-or-impure-action");
     }
     // If a component has local actions, inline expansion captures every value prop in the
     // lifted root action's call expression (evaluated at dispatch), so a prop that is never
@@ -99,69 +99,60 @@ pub(crate) fn framed_candidate(
     // trapping expression (`handler-capture-evaluated-at-dispatch`). Keep components with
     // unread value props alongside local actions inline so dispatch-time trap parity holds.
     if !c.actions.is_empty() && !all_value_props_read(c, ct) {
-        return false;
+        return Err("unread-props-with-local-actions");
     }
     // View root check (single element, optionally wrapped in `Node::WithStyle`).
     let Some(root_tag) = root_element_tag(&c.view) else {
-        return false;
+        return Err("disallowed-view-root");
     };
     let in_svg = root_tag == "svg";
     let mut saw_framed_feature = !c.states.is_empty()
         || !c.actions.is_empty()
         || ct.props.iter().any(|t| matches!(t, Ty::Action(_)));
 
-    let view_ok = Node::walk(&c.view).all(|n| match n {
-        Node::Element { tag, attrs, .. } => {
-            if matches!(tag.as_str(), "button" | "link" | "input") {
-                saw_framed_feature = true;
+    for n in Node::walk(&c.view) {
+        match n {
+            Node::When { .. } | Node::Match { .. } | Node::Each { .. } if in_svg => {
+                return Err("conditional-svg");
             }
-            // Native buttons (`appearance="auto"`) check ancestor `button_context` (e.g.
-            // `popover`, `dialog`, `form`), which differs across call sites
-            // (`native-button-under-popover-child`). Keep native-button components inline.
-            let native_button = tag == "button"
-                && attrs
-                    .iter()
-                    .any(|a| a.name == "appearance" && matches!(&a.value, Expr::Str(s, _) if s == "auto"));
-            !native_button
-                && FRAMED_BODY_TAGS.contains(&tag.as_str())
-                && (in_svg || !SVG_INNER_TAGS.contains(&tag.as_str()))
-                && (!in_svg || tag == "svg" || SVG_INNER_TAGS.contains(&tag.as_str()))
-                && attrs.iter().all(|a| {
-                    !framed_placed(a)
-                        && (classes || a.name != "class")
-                        && !a.value.walk().any(|e| {
+            Node::Element { tag, attrs, .. } => {
+                saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
+                // Native buttons require the caller's popover or dialog context.
+                if tag == "button"
+                    && attrs.iter().any(|a| {
+                        a.name == "appearance" && matches!(&a.value, Expr::Str(s, _) if s == "auto")
+                    })
+                {
+                    return Err("native-button");
+                }
+                if !FRAMED_BODY_TAGS.contains(&tag.as_str())
+                    || (!in_svg && SVG_INNER_TAGS.contains(&tag.as_str()))
+                    || (in_svg && tag != "svg" && !SVG_INNER_TAGS.contains(&tag.as_str()))
+                {
+                    return Err("disallowed-body-tag");
+                }
+                if attrs.iter().any(|a| {
+                    framed_placed(a)
+                        || (!classes && a.name == "class")
+                        || a.value.walk().any(|e| {
                             matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
                         })
-                })
+                }) {
+                    return Err("placed-or-ambient-attr");
+                }
+            }
+            Node::Use { .. } | Node::Children { .. } | Node::WithStyle { .. } => {
+                saw_framed_feature = true;
+            }
+            Node::MatchArms { .. }
+            | Node::Empty(_)
+            | Node::Section { .. }
+            | Node::Slot { .. }
+            | Node::Hole(_) => return Err("disallowed-body-node"),
+            _ => {}
         }
-        Node::Use { .. } => {
-            saw_framed_feature = true;
-            true
-        }
-        Node::Children { .. } => {
-            saw_framed_feature = true;
-            true
-        }
-        Node::WithStyle { .. } => {
-            saw_framed_feature = true;
-            true
-        }
-        // Build-time SVG vector baking (`exact-vector`) requires constant geometry and branch
-        // selection; keep `<svg>` components with conditional children inlined so literal call
-        // arguments fold before vector lowering.
-        Node::When { .. } | Node::Match { .. } | Node::Each { .. } if in_svg => false,
-        Node::MatchArms { .. }
-        | Node::Empty(_)
-        | Node::Section { .. }
-        | Node::Slot { .. }
-        | Node::Hole(_) => false,
-        _ => true,
-    });
-    if !view_ok {
-        return false;
     }
-    *has_action_prop_or_state_or_slot = saw_framed_feature;
-    true
+    Ok(saw_framed_feature)
 }
 
 fn root_element_tag(view: &[Node]) -> Option<&str> {
@@ -272,9 +263,22 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
                 drop_list.push(name.clone());
                 continue;
             };
-            if direct_use_targets(c).into_iter().any(|target| {
-                !keep.contains(target) && (has_children_slot(c) || !inlineable_pure_child(target))
-            }) {
+            let bad_use = Node::walk(&c.view).any(|n| match n {
+                Node::Use {
+                    name: target, args, ..
+                } => {
+                    !keep.contains(target)
+                        && (has_children_slot(c)
+                            || !inlineable_pure_child(target)
+                            || by_name.get(target.as_str()).is_some_and(|child| {
+                                crate::components_svg_tint::has_inline_unproved_svg_tint(
+                                    child, args,
+                                )
+                            }))
+                }
+                _ => false,
+            });
+            if bad_use {
                 drop_list.push(name.clone());
             }
         }
@@ -344,6 +348,37 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
         // Re-prune dependents of dropped nodes.
         prune_nested_dag(file, keep);
     }
+}
+
+/// A shared body needs a definition for each nested call. Drop parents
+/// with uncovered sites, then prune any parents that depend on them.
+pub(crate) fn drop_uncovered_nested_parents(
+    file: &contract_syntax::File,
+    next_keep: &mut BTreeSet<String>,
+    body_sites: &BTreeMap<(&str, Span), BTreeSet<&str>>,
+    site_contexts: &BTreeMap<(String, Span), crate::components::ContextKey>,
+) -> Vec<(String, &'static str)> {
+    let mut bad_parents = BTreeSet::new();
+    for (&(name, span), owners) in body_sites {
+        if !next_keep.contains(name) || site_contexts.contains_key(&(name.to_owned(), span)) {
+            continue;
+        }
+        bad_parents.extend(owners.iter().copied());
+    }
+    if bad_parents.is_empty() {
+        return Vec::new();
+    }
+    let mut dropped = Vec::with_capacity(bad_parents.len());
+    for parent in bad_parents {
+        next_keep.remove(parent);
+        dropped.push((parent.to_owned(), "nested-parent-uncovered-body-site"));
+    }
+    let after_parents = next_keep.clone();
+    prune_nested_dag(file, next_keep);
+    for extra in after_parents.difference(next_keep) {
+        dropped.push((extra.clone(), "nested-dag-pruned"));
+    }
+    dropped
 }
 
 /// Resolve an action-prop argument expression (`actionName` or `actionName(arg0, arg1, ...)`)

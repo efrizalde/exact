@@ -167,8 +167,10 @@ impl Control {
         };
         let access = (!face.secure).then(|| access::Access::new(hwnd, face, store.clone()));
         // Decorations use the software target that owns their brushes.
-        let line = if face.secure || face.markdown {
+        let line = if face.secure {
             Line::new()?
+        } else if face.markdown {
+            Line::interactive(hwnd)?
         } else {
             #[cfg(feature = "gpu-fields")]
             let line = device.line(hwnd)?;

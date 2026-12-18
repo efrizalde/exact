@@ -942,10 +942,7 @@ where
         {
             let fragment = path.split_once('#').map(|(_, part)| part.to_owned());
             if self.engine.open(path).is_ok() {
-                if let Some(target) = fragment {
-                    self.aimed.push((Aimed::Reveal, target));
-                }
-                self.settle()?;
+                self.finish_link(fragment)?;
             }
             return Ok(());
         }
@@ -966,6 +963,13 @@ where
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn finish_link(&mut self, fragment: Option<String>) -> Result<(), String> {
+        if let Some(target) = fragment {
+            self.aimed.push((Aimed::Reveal, target));
+        }
+        self.settle()
     }
 
     fn menu_binding(&self, node: u32) -> Option<exact_core_engine::terminal_menus::Binding> {

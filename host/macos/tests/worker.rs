@@ -60,7 +60,7 @@ fn layout_pan_selects_captured_input_without_pointer_handlers() {
 }
 
 #[test]
-fn stopping_a_key_is_local_to_appkit_keyboard_dispatch() {
+fn stopping_a_key_is_local_to_apple_keyboard_dispatch() {
     let config = MacosAppConfig::defaults_for("Keys");
     for (event, allowed) in [("keydown", true), ("keycapture", true), ("press", false)] {
         let arg = if allowed { "(k: string)" } else { "" };
@@ -71,7 +71,11 @@ fn stopping_a_key_is_local_to_appkit_keyboard_dispatch() {
         let result =
             exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission);
         assert_eq!(result.is_ok(), allowed, "{event}: {:?}", result.err());
-        assert!(exact_core_link::admit_ios(&plan, false).is_err());
+        assert_eq!(
+            exact_core_link::admit_ios(&plan, false).is_ok(),
+            allowed,
+            "{event}"
+        );
         assert!(!selected.host_commands);
     }
 }
@@ -526,6 +530,7 @@ fn open_url_links_independently_of_anchors_and_window_controls() {
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("NSWorkspace.shared.open("), enabled);
         assert_eq!(swift.contains("text.unicodeScalars.append("), enabled);
+        assert!(swift.contains("mutating func consume(_ host: SessionView"));
         assert!(!swift.contains("func appHrefValue("));
         exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
     }
@@ -1375,6 +1380,59 @@ fn only_routed_header_search_links_the_toolbar_editor() {
 }
 
 #[test]
+fn appkit_date_picker_links_with_its_bounds_reader() {
+    let config = MacosAppConfig::defaults_for("Calendar");
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, expected) in [
+        ("date", true),
+        ("time", true),
+        ("range", false),
+        ("text", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    input type=\"{kind}\" aria-label=\"Entry\"\n"
+        ))
+        .unwrap();
+        exact_macos::admit_plan(&plan, dir.path(), false).unwrap();
+        for release in [true, false] {
+            let selected = select_for_plan(&plan, &config, release);
+            assert_eq!(selected.archive_plan.date_picker, expected, "{kind}");
+            let (_, swift) = emit_links(&selected);
+            assert_eq!(swift.contains("NSDatePicker"), expected, "{kind}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_date_picker_round_trips_native_actions_after_reuse() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.swift");
+    let bin = dir.path().join("picker");
+    std::fs::write(&main, include_str!("DatePickerHarness.swift")).unwrap();
+    assert!(Command::new("xcrun")
+        .args([
+            "swiftc",
+            "../../apple/scene/PickerValue.swift",
+            "swift/MacDatePicker.swift"
+        ])
+        .arg(main)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .unwrap()
+        .success());
+    for zone in ["America/Los_Angeles", "Pacific/Kiritimati"] {
+        assert!(Command::new(&bin)
+            .env("TZ", zone)
+            .status()
+            .unwrap()
+            .success());
+    }
+}
+
+#[test]
 fn only_a_press_with_a_trailing_mouse_record_selects_mouse_delivery() {
     let config = MacosAppConfig::defaults_for("Choice");
     let source = r#"component App:
@@ -1404,8 +1462,10 @@ component Choice(id: string, choose: action):
             let plan = contract::compile_at_tier(&src, tier).unwrap();
             let selected = select_for_plan(&plan, &config, true);
             let (_, swift) = emit_links(&selected);
+            let activation = "SceneNativeEvent.activate.rawValue";
             assert_eq!(swift.contains("macMouseActivation: UInt32? = nil"), !wants);
-            assert_eq!(swift.contains("SceneNativeEvent.activate.rawValue"), wants);
+            assert_eq!(swift.contains(activation), wants);
+            assert!(!include_str!("../swift/Input.swift").contains(activation));
             if wants {
                 assert!(selected.native_hints && selected.captured.is_some_and(|c| c.shown));
             }

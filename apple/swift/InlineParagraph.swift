@@ -8,20 +8,17 @@ func paragraphOwner(_ host: SessionView, _ id: UInt32) -> Bool {
 
 @MainActor
 private func paragraphChildren(_ snapshot: Snapshot, _ id: UInt32) -> [UInt32] {
-  guard snapshot.node(id)?.kind == SceneKind.text.rawValue else { return [] }
-  let children = snapshot.children(id)
-  if !children.isEmpty && snapshot.node(snapshot.parent(id))?.kind == SceneKind.text.rawValue {
-    // A nested link has its own accessible control and title.
-    #if HREFS
-      if snapshot.row(id, .href) as ExactSceneHref? != nil { return children }
-    #endif
-    return []
-  }
-  return children
+  guard let node = snapshot.node(id), node.kind == SceneKind.text.rawValue,
+    node.flags & SceneFlag.pressable != 0
+      || snapshot.node(snapshot.parent(id))?.kind != SceneKind.text.rawValue
+  else { return [] }
+  return snapshot.children(id)
 }
 
+@inline(__always) private func truncatedControl<T: UIView>(_: T?) -> Bool { false }
 @MainActor
 func spokenByParagraph(_ host: SessionView, _ id: UInt32, _ automation: Bool) -> Bool {
+  if truncatedControl(host.views[id]) { return true }
   guard let snapshot = host.snapshot, host.views[id] is UILabel,
     snapshot.role(id) == .text, !(automation && host.testIdentifier(id) != nil)
   else { return false }
@@ -40,7 +37,7 @@ func spokenByParagraph(_ host: SessionView, _ id: UInt32, _ automation: Bool) ->
 // Read the committed scene. Sibling labels can still hold the preceding revision.
 @MainActor
 func inlineParagraph(
-  _ host: SessionView, _ id: UInt32, _ label: UILabel, _ height: CGFloat?,
+  _ host: SessionView, _ id: UInt32, _ label: UILabel?, _ height: CGFloat?,
   _ direction: NSWritingDirection, _ hyphenate: Bool, _ white: UInt32
 ) -> NSAttributedString? {
   guard let snapshot = host.snapshot else { return nil }
@@ -69,10 +66,11 @@ func inlineParagraph(
   let content = NSMutableAttributedString(string: "")
   var spoken: String?
   let ownerIsLink = isLink(id)
-  var stack = children.reversed().map { ($0, true, ownerIsLink) }
-  while let (child, include, parentIsLink) = stack.popLast() {
+  var stack = children.reversed().map { ($0, true, ownerIsLink, UInt32?.none) }
+  while let (child, include, parentIsLink, parentControl) = stack.popLast() {
     guard let node = snapshot.node(child), node.kind == SceneKind.text.rawValue else { continue }
     let linked = parentIsLink || isLink(child)
+    let control = node.flags & SceneFlag.pressable != 0 ? child : parentControl
     var speak = include
     if speak {
       var hidden = node.flags & SceneFlag.authoredInert != 0
@@ -89,12 +87,16 @@ func inlineParagraph(
     }
     let nested = snapshot.children(child)
     if !nested.isEmpty {
-      for run in nested.reversed() { stack.append((run, speak, linked)) }
+      for run in nested.reversed() { stack.append((run, speak, linked, control)) }
       continue
     }
     let text = snapshot.text(child)
     if speak { spoken?.append(text) }
     if text.isEmpty { continue }
+    guard let label else {
+      content.mutableString.append(text)
+      continue
+    }
     let run = host.textStyle(child)
     var attributes = lineAttributes(
       host.platformFont(child), height, label.textAlignment, label.lineBreakMode,
@@ -107,6 +109,8 @@ func inlineParagraph(
           host.packedColour(paint.background_light, paint.background_dark)
       }
     #endif
+    // Keep ownership through whitespace collapse, styled descendants and repeated words.
+    if let control { attributes[inlineTarget] = NSNumber(value: control) }
     content.append(NSAttributedString(string: text, attributes: attributes))
   }
   let final = paragraphText(content, white)
@@ -121,3 +125,5 @@ func inlineParagraph(
   }
   return final
 }
+
+let inlineTarget = NSAttributedString.Key("ExactInlineTarget")

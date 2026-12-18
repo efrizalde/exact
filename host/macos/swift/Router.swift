@@ -106,7 +106,9 @@ final class AppRouteRoots {
     for e in entries where !tabbed || entryPresentedStack(e) != 0 {
       if e.modal_group == 0 {
         columns[SlotKey(outlet: e.outlet, column: e.column)] = e.node
-        stacks[e.outlet] = Stack(top: e.node, pushed: stacks[e.outlet] != nil)
+        if e.column != 3 {
+          stacks[e.outlet] = Stack(top: e.node, pushed: stacks[e.outlet] != nil)
+        }
       } else {
         modals[e.modal_group, default: []].append(e)
       }

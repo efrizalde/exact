@@ -43,6 +43,9 @@ exact-schema = { path = "../../kernel/schema" }
 [target.'cfg(exact_canvas_images)'.dependencies]
 exact-svg-parse = { path = "../../svg-parse" }
 
+[target.'cfg(any(exact_wall_clock, not(exact_core_product)))'.dependencies]
+exact-origin-state = { path = "../../engine/origin-state" }
+
 [target.'cfg(exact_root_settings)'.dependencies]
 exact-plan-observe = { path = "../../plan/observe" }
 
@@ -69,6 +72,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_wakelock)',
   'cfg(exact_video)',
   'cfg(exact_dialogs)',
+  'cfg(exact_date_input)',
   'cfg(exact_vectors)',
   'cfg(exact_dynamic_colours)',
   'cfg(exact_no_scene_colours)',
@@ -79,4 +83,5 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_back_fence)',
   'cfg(exact_native_views)',
   'cfg(exact_local_calls)',
+  'cfg(exact_wall_clock)',
 ] }

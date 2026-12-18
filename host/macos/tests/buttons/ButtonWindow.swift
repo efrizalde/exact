@@ -68,16 +68,18 @@ extension ExactMacAppDelegate {
       }
     }
     func checkBezelReuse() {
-      var fonts = MacUpdateFonts()
+      let bezels = MacButtonBezels()
       let regular = NSFont.systemFont(ofSize: 14)
       let large = NSFont.boldSystemFont(ofSize: 22)
+      let context = NSView()
+      context.appearance = NSAppearance(named: .aqua)
       var reads = 0
       func fit(_ title: String, _ font: NSFont, _ expected: NSButton.BezelStyle) {
-        let style = fonts.bezel(title, font) {
+        let style = bezels.bezel(title, font, in: context) {
           reads += 1
           return expected
         }
-        precondition(style == expected)
+        precondition(style == expected, "reused the wrong bezel for \(title) at lookup \(reads)")
       }
       for _ in 0..<24 {
         fit("Open", regular, .push)
@@ -86,16 +88,39 @@ extension ExactMacAppDelegate {
         fit("\u{1f0}", regular, .flexiblePush)
       }
       precondition(reads == 4, "expected one measurement per title spelling and font")
-      for i in 0..<6 { fit(String(i), regular, .push) }
-      fit("5", regular, .push)
-      precondition(reads == 11, "retained more than eight button measurements")
-      fonts = MacUpdateFonts()
+      for i in 0..<12 {
+        fit(String(i), regular, .push)
+        fit("Open", regular, .push)
+      }
+      precondition(reads == 16, "a recurring caption was evicted by changing counters")
+      fit("4", regular, .push)
+      precondition(reads == 17, "retained more than eight button measurements")
+      context.appearance = NSAppearance(named: .darkAqua)
+      fit("Open", regular, .flexiblePush)
+      NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
+        fit("Open", regular, .push)
+      }
+      precondition(reads == 19, "used another appearance's bezel")
+      let owner = NSWindow(
+        contentRect: trail.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+      owner.contentView = context
+      defer { owner.contentView = nil }
       fit("Open", regular, .push)
-      precondition(reads == 12, "retained a bezel after the update")
+      owner.appearance = NSAppearance(named: .aqua)
+      fit("Open", regular, .flexiblePush)
+      precondition(reads == 21, "used a detached measurement or another window appearance")
+      let other = MacButtonBezels()
+      _ = other.bezel("Open", regular, in: context) {
+        reads += 1
+        return .push
+      }
+      precondition(reads == 22, "shared a bezel between sessions")
+      for _ in 0..<2 { fit(String(repeating: "界", count: 86), regular, .push) }
+      precondition(reads == 24, "retained a title over 256 bytes")
     }
-    checkBezelReuse()
+    NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { checkBezelReuse() }
     func checkCaptionUpdates() {
-      var fonts = MacUpdateFonts()
+      let bezels = MacButtonBezels()
       let button = CaptionControl(nodeId: 0, frame: trail.bounds)
       let owner = NSWindow(
         contentRect: button.bounds, styleMask: [.titled], backing: .buffered, defer: false)
@@ -104,7 +129,7 @@ extension ExactMacAppDelegate {
       let font = NSFont.systemFont(ofSize: 14)
       let ink = ExactSceneTextColour(node: 0, light: 0xff00_00ff, dark: 0x00ff_00ff)
       let caption = button.applyNativeButton(
-        title: "Trail", font: font, ink: nil, drawBezel: true, fonts: &fonts)
+        title: "Trail", font: font, ink: nil, drawBezel: true, bezels: bezels)
       owner.display()
       guard let layer = caption.layer else { fatalError("missing caption layer") }
       func update(
@@ -115,7 +140,7 @@ extension ExactMacAppDelegate {
         precondition(!layer.needsDisplay(), "caption remained dirty")
         precondition(
           button.applyNativeButton(
-            title: title, font: font, ink: ink, drawBezel: bezel, fonts: &fonts) === caption
+            title: title, font: font, ink: ink, drawBezel: bezel, bezels: bezels) === caption
         )
         precondition(layer.needsDisplay() == redraw, "unexpected redraw for \(title)")
       }
@@ -126,7 +151,7 @@ extension ExactMacAppDelegate {
         pressed: Bool = false, disabled: Bool = false, selected: Bool = false,
         tinted: Bool = false, bordered: Bool = true
       ) {
-        var batch = MacUpdateFonts()
+        let batch = MacButtonBezels()
         let title = "High pq"
         for _ in 0..<2 {
           let item = CaptionControl(nodeId: 0, frame: trail.bounds)
@@ -134,7 +159,7 @@ extension ExactMacAppDelegate {
           item.setPressed(pressed)
           item.setAccessibilitySelected(selected)
           let face = item.applyNativeButton(
-            title: title, font: large, ink: tinted ? ink : nil, drawBezel: bordered, fonts: &batch)
+            title: title, font: large, ink: tinted ? ink : nil, drawBezel: bordered, bezels: batch)
           let cell = face.cell
           precondition(cell.isHighlighted == pressed && cell.isBordered == (bordered && !selected))
           let style = cell.bezelStyle
@@ -143,7 +168,7 @@ extension ExactMacAppDelegate {
           precondition(cell.bezelStyle == style && cell.cellSize == size)
         }
         var shared = true
-        _ = batch.bezel(title, large) {
+        _ = batch.bezel(title, large, in: NSView()) {
           shared = false
           return .push
         }
@@ -177,7 +202,7 @@ extension ExactMacAppDelegate {
       guard !button.isAccessibilitySelected() else { fatalError("reused button remained selected") }
       button.reads = 0
       let next = button.applyNativeButton(
-        title: "Next", font: font, ink: nil, drawBezel: true, fonts: &fonts)
+        title: "Next", font: font, ink: nil, drawBezel: true, bezels: bezels)
       precondition(!next.selectedBezel && next.cell.isBordered && button.reads == 0)
     }
     checkCaptionUpdates()
@@ -357,12 +382,19 @@ extension ExactMacAppDelegate {
     checkSymbol(true)
     precondition(!macImagesPending(host) && host.snapshot!.header.revision == revision)
     capture("dark.png")
+    let bezels = host.buttonBezels
     for open in [true, false] {
       precondition(badge.accessibilityPerformPress())
       precondition(
         badge === control("badge") && trail === control("trail") && park === control("park"))
       precondition(badge.accessibilityLabel() == (open ? "Close" : "Badges"))
       checkFaces(open)
+      let label = face(spelling)
+      precondition(bezels === host.buttonBezels)
+      let style = bezels.bezel(label.cell.title, label.cell.font!, in: label) {
+        fatalError("updated button did not use the session measurements")
+      }
+      precondition(style == label.cell.bezelStyle)
       let height = control("largeBadge").bounds.height
       precondition(open ? height < badgeHeight : height == badgeHeight)
       checkActivity(open)

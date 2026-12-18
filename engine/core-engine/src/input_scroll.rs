@@ -404,6 +404,7 @@ where
                             .as_mut()
                             .unwrap()
                             .observe_native_offset(id, shown.offset);
+                        self.view.forget_frames();
                     }
                     let dispatched = self.scroll_action(id, offset, shown, false, writes)?;
                     #[cfg(not(exact_native))]
@@ -480,6 +481,9 @@ where
             offset
         };
         self.view.numbers.remember_offset(id, reported);
+        if previous != reported {
+            self.view.forget_frames();
+        }
         let observed = ScrollPosition {
             offset: reported,
             maximum,
@@ -587,7 +591,11 @@ where
                     self.log.refused.push((self.recorded(), reason));
                     Verdict::CommitRefused
                 })?;
-            self.view.status.changed(false);
+            // A window can move within the mounted rows without a scene edit.
+            self.view.forget_frames();
+            self.view
+                .status
+                .scrolled(self.session.as_ref().unwrap().core());
             let reached_kind = if frame.reached_start {
                 Some(exact_plan::EventKind::Reachstart)
             } else if frame.reached {
@@ -834,3 +842,7 @@ pub(crate) fn placement_row<const SELECT: u32>(
         ),
     );
 }
+
+#[cfg(all(test, exact_native))]
+#[path = "scroll_input_tests.rs"]
+mod tests;

@@ -1,6 +1,6 @@
 use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
-use exact_plan::BindingsId;
-use exact_plan::Plan;
+use exact_plan::{BindingsId, Plan};
+use std::{collections::BTreeSet, fmt::Write};
 
 /// Emit product-scoped links for a target native archive whose `exact_native` /
 /// `exact_scene_admission` cfgs are known at build time (independent of the host tool's cfgs).
@@ -155,9 +155,8 @@ pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<St
 }
 
 pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<String, String> {
-    use std::fmt::Write;
     let mut out = String::from("exact_core_plan::Links {\n");
-    let mut bodies = std::collections::BTreeSet::new();
+    let mut bodies = BTreeSet::new();
     if session {
         p.each_code(&mut |row| {
             if row.len > 0 {
@@ -174,6 +173,10 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
         out.push_str(
             "    body: exact_core_eval::lower,\n    opcodes: exact_core_eval::supports,\n",
         );
+        return Ok(out);
+    }
+    if bodies.len() > 4_096 || bodies.iter().map(|b| b.len()).sum::<usize>() > 262_144 {
+        capped_bodies(&mut out, bodies)?;
     } else {
         const MAX_BODY_PATTERNS: usize = 256;
         const MAX_PATTERN_BYTES: usize = 256;
@@ -208,10 +211,51 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
         } else {
             "        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n"
         });
-        // A product's bodies are its admission of instructions.
-        out.push_str("    opcodes: |_| true,\n");
     }
+    // A product's bodies are its admission of instructions.
+    out.push_str("    opcodes: |_| true,\n");
     Ok(out)
+}
+
+/// Large products keep one reference per handler instead of one per instruction.
+/// Check membership before decoding so even a valid foreign operand is refused.
+fn capped_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String> {
+    let mut handlers = BTreeSet::new();
+    out.push_str("    body: |wire| {\n        static BODIES: &[&[u8]] = &[\n");
+    for bytes in bodies {
+        exact_core_eval::resolve_symbols(bytes, |op, call, name| {
+            handlers.insert((op as u8, call.map(|f| f as u8), name));
+        })?;
+        writeln!(out, "            b\"{}\",", bytes.escape_ascii()).unwrap();
+    }
+    out.push_str(
+        r#"        ];
+        if BODIES.binary_search(&wire).is_err() {
+            return Err("unlinked Contract body; regenerate the evaluator links".into());
+        }
+        exact_core_eval::lower_linked(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {
+"#,
+    );
+    for (op, call, name) in handlers {
+        writeln!(
+            out,
+            "            ({op}, {call:?}) => Some(exact_core_eval::{name}),"
+        )
+        .unwrap();
+    }
+    out.push_str("            _ => None,\n        })\n    },\n");
+    Ok(())
+}
+
+#[test]
+fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
+    let mut code = exact_plan::asm::Asm::new();
+    let start = code.label();
+    code.place(start).jump(start);
+    let wire = code.finish();
+    let bodies = BTreeSet::from([wire.as_slice()]);
+    let err = capped_bodies(&mut String::new(), bodies).unwrap_err();
+    assert!(err.contains("backward jump"), "{err}");
 }
 
 pub(super) fn clipboard_admission_link(plan: &Plan) -> &'static str {

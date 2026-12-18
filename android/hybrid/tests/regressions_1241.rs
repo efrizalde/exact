@@ -265,6 +265,42 @@ fn boot_scroll_listener(source: &str) -> (Session, Mirror) {
     (session, mirror)
 }
 
+#[cfg(exact_native)]
+#[test]
+fn authored_scroll_positions_reach_the_host_without_a_layout_change() {
+    let source = r#"component App:
+  state y = 0
+  action move:
+    y = (y == 0 ? 160 : 0)
+  view:
+    column width=320 height=640:
+      button "Move" press=move testId="move"
+      scroll width=240 height=160 scrollTop=y testId="port":
+        column width=240 height=480 flex-shrink=0
+      scroll width=200 height=120 scrollLeft=12.5 scrollTop=4 testId="both":
+        view width=600 height=400 flex-shrink=0
+"#;
+    let (mut session, mut mirror) = boot_scroll_listener(source);
+    let port = mirror.by_test_id("port").unwrap();
+    let both = mirror.by_test_id("both").unwrap();
+    let button = mirror.by_test_id("move").unwrap();
+    assert_eq!(mirror.nodes[&port].requested_scroll, [None, Some(0.)]);
+    assert_eq!(mirror.nodes[&both].requested_scroll, [Some(12.5), Some(4.)]);
+    let generation = mirror.nodes[&port].generation;
+    for (at, y) in [(1, 160.), (2, 0.)] {
+        assert!(session.press(
+            mirror.revision,
+            button,
+            mirror.nodes[&button].generation,
+            at
+        ));
+        let frame = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert!(!frame.whole);
+        assert_eq!(mirror.nodes[&port].generation, generation);
+        assert_eq!(mirror.nodes[&port].requested_scroll, [None, Some(y)]);
+    }
+}
+
 #[test]
 fn scroll_listeners_use_the_engine_axis_even_with_overflow_in_both_directions() {
     let source = r#"component App:
