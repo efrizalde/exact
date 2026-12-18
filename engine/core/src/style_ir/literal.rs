@@ -68,6 +68,23 @@ fn length(property: P, n: f64, signed: bool) -> Option<V> {
     }
 }
 
+/// Pixel line heights must fit the nonnegative fixed-point leading on a text run.
+pub fn pixel_line_height(px: f32) -> Option<V> {
+    length(P::LINE_HEIGHT, f64::from(px), false)
+}
+
+/// A line height in rem, before the host supplies its body size.
+pub fn rem_line_height(number: &str) -> Option<V> {
+    // Rust accepts a trailing decimal point, including before an exponent. CSS requires a digit.
+    if number.split(['e', 'E']).next()?.ends_with('.') {
+        return None;
+    }
+    let n: f64 = number.parse().ok()?;
+    // The kernel first resolves relative lengths at the initial CSS font size.
+    let n = n as f32;
+    (n >= 0. && (n * 16.).is_finite()).then_some(V::Rem(n.to_bits()))
+}
+
 fn literal_colour(s: &str) -> Option<u32> {
     if s.eq_ignore_ascii_case("transparent") {
         return Some(0);
@@ -227,6 +244,7 @@ pub fn value_in(
         {
             Some(V::Factor((n as f32).to_bits()))
         }
+        (P::LINE_HEIGHT, Literal::Str(s)) => (names?.rem_line_height)(s.strip_suffix("rem")?),
         (
             P::WIDTH
             | P::HEIGHT
@@ -304,8 +322,7 @@ pub fn value_in(
             | P::ROW_GAP
             | P::COLUMN_GAP
             | P::GAP
-            | P::BORDER
-            | P::LINE_HEIGHT,
+            | P::BORDER,
             Literal::Str(s),
         ) if s.ends_with("rem") => {
             let n: f32 = s.strip_suffix("rem")?.parse().ok()?;

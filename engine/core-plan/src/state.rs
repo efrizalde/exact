@@ -530,7 +530,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     fn occurrence(&self, id: SlotId) -> Option<&(u32, Context<Value>)> {
         let r = self.state.as_ref()?.region.as_ref()?;
-        let key = self.core.repeated_row(id)?.fields().first()?;
+        let key = self.core.repeated_row(id)?.key(0)?;
         let exact_core::keyed::Scalar::Utf8(key) = key else {
             return None;
         };

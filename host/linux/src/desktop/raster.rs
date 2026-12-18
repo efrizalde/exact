@@ -48,6 +48,7 @@ pub(super) fn deliver(
 }
 
 pub(super) struct Opening {
+    fixed_tree: bool,
     pub(super) inputs: api::Images,
     items: HashMap<String, Arc<Decoded>>,
 }
@@ -55,6 +56,7 @@ pub(super) struct Opening {
 impl From<api::Images> for Opening {
     fn from(images: api::Images) -> Self {
         Self {
+            fixed_tree: false,
             inputs: images,
             items: HashMap::new(),
         }
@@ -67,6 +69,9 @@ impl Opening {
         use exact_schema::{PropId, StyleId};
 
         let mut opening = Self::from(images);
+        // Admission already excludes routes and component instances.
+        // A command window can revoke its entire cache and restart.
+        opening.fixed_tree = !cfg!(feature = "commands") && plan.regions.is_empty();
         if scale != 1 || !opening.inputs.has_initial() {
             return opening;
         }
@@ -93,7 +98,7 @@ impl Opening {
             let path = plan.str(exact_plan::StrId(id));
             if let Some(image) = opening
                 .inputs
-                .take_initial_fit(path, w, h)
+                .take_initial_pixels(path, Some((w, h)), prepare)
                 .and_then(|p| Decoded::reduced(p, w as i32, h as i32))
             {
                 opening.items.insert(path.to_owned(), image);
@@ -104,6 +109,7 @@ impl Opening {
 }
 
 pub(super) struct Cache {
+    fixed_tree: bool,
     prepared: HashMap<String, Arc<Decoded>>,
     notified: HashMap<u32, Outcome>,
     #[cfg(feature = "commands")]
@@ -131,6 +137,7 @@ fn raster_key<'a>(aliases: &'a HashMap<String, String>, source: &'a str) -> &'a 
 impl Cache {
     pub fn new(inputs: impl Into<Opening>, events: Sender<Action>) -> Self {
         let Opening {
+            fixed_tree,
             mut inputs,
             items: prepared,
         } = inputs.into();
@@ -153,6 +160,7 @@ impl Cache {
         Self {
             #[cfg(feature = "commands")]
             imports: Default::default(),
+            fixed_tree,
             prepared,
             aliases,
             inputs,
@@ -260,10 +268,17 @@ impl Cache {
         if self.current.contains_key(url) {
             return;
         }
-        let state = if let Some(image) = self.prepared.remove(url) {
-            self.decoded(Some(image))
-        } else if let Some(image) = self.inputs.take_initial(url) {
-            self.decoded(Some(Decoded::new(image)))
+        let initial = self.prepared.remove(url).or_else(|| {
+            self.inputs
+                .take_initial_pixels(url, None, prepare)
+                .map(Decoded::native)
+        });
+        let state = if let Some(image) = initial {
+            let state = self.decoded(Some(image));
+            if self.fixed_tree && matches!(state, State::Ready(_)) {
+                self.inputs.files.remove(url);
+            }
+            state
         } else if let Some(data) = self.inputs.files.get(url) {
             if url.ends_with(".svg") {
                 match api::illustration(data) {
@@ -274,7 +289,7 @@ impl Cache {
                     Err(_) => State::Failed,
                 }
             } else {
-                let pixels = api::png_pixels(data, opaque, prepare);
+                let pixels = api::png_pixels(data, api::Raster::opaque_pixel, prepare);
                 self.decoded(pixels.ok().map(Decoded::native))
             }
         } else if self.permits(url) {
@@ -388,10 +403,6 @@ impl Cache {
     }
 }
 
-fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
-    u32::from_be_bytes([255, r, g, b]).to_ne_bytes()
-}
-
 fn prepare(mut data: Vec<u8>) -> Vec<u8> {
     let pixels = data.as_chunks_mut::<4>().0;
     // One transparent pixel should only slow down the nearby pixels.
@@ -399,7 +410,7 @@ fn prepare(mut data: Vec<u8>) -> Vec<u8> {
         if block.iter().all(|p| p[3] == 255) {
             for pixel in block {
                 let [r, g, b, _] = *pixel;
-                *pixel = opaque([r, g, b]);
+                *pixel = api::Raster::opaque_pixel([r, g, b]);
             }
         } else {
             for pixel in block {
@@ -448,8 +459,8 @@ impl Decoded {
 
     // Only exclusively owned buffers cross threads. A failed preparation leaves
     // the encoded file in the catalogue for normal decoding.
-    fn reduced(p: api::Raster, w: i32, h: i32) -> Option<Arc<Self>> {
-        let image = Self::new(p);
+    fn reduced(p: (u32, u32, Vec<u8>), w: i32, h: i32) -> Option<Arc<Self>> {
+        let image = Self::native(p);
         let source = Pattern::default();
         let small = image.reduce(&source, w, h).ok()?;
         let full: cairo::ImageSurface = source

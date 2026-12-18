@@ -304,3 +304,10 @@ fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
     fs::write(&deps, "broken").unwrap();
     assert!(read().is_none());
 }
+
+#[test]
+fn a_provider_free_app_can_share_compilers_without_a_reusable_host() {
+    let packages = super::local::Packages::default();
+    assert!(packages.shares_compiler_work());
+    assert!(!packages.can_reuse_host());
+}

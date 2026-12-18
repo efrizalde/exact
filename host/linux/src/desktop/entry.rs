@@ -16,13 +16,7 @@ impl LaunchUrl {
             return Err(usage.into());
         };
         let path = raw.to_str().ok_or(usage)?;
-        if flag != "--url"
-            || path.len() > 8192
-            || !path.starts_with('/')
-            || path.starts_with("//")
-            || path.contains(['#', '\\'])
-            || path.chars().any(|c| c.is_control() || c.is_whitespace())
-        {
+        if flag != "--url" || !api::origin::local_path(path) {
             return Err(usage.into());
         }
         Ok((Self(Some(path.into())), &[]))
@@ -234,4 +228,12 @@ pub(super) fn back_button(
         }
     });
     Some(back)
+}
+
+pub(super) fn launch(url: &str, parent: Option<&gtk4::Window>) {
+    gtk4::UriLauncher::new(url).launch(parent, None::<&gtk4::gio::Cancellable>, |result| {
+        if let Err(error) = result {
+            eprintln!("Could not open link: {error}");
+        }
+    });
 }

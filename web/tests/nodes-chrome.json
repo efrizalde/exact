@@ -90,6 +90,46 @@
    "reason": "link transfers require browser drag delivery"
   },
   {
+   "property": "scrollInsetAdjustment",
+   "reason": "the browser owns native scroll and indicator adjustment"
+  },
+  {
+   "property": "scrollIndicatorAdjustment",
+   "reason": "the browser owns native scroll and indicator adjustment"
+  },
+  {
+   "property": "scrollContentInset",
+   "reason": "the browser owns native scroll and indicator adjustment"
+  },
+  {
+   "property": "scrollVerticalIndicatorInsets",
+   "reason": "the browser owns native scroll and indicator adjustment"
+  },
+  {
+   "property": "scrollHorizontalIndicatorInsets",
+   "reason": "the browser owns native scroll and indicator adjustment"
+  },
+  {
+   "property": "layoutMargins",
+   "reason": "native view margins have no browser counterpart"
+  },
+  {
+   "property": "directionalLayoutMargins",
+   "reason": "native view margins have no browser counterpart"
+  },
+  {
+   "property": "preservesSuperviewLayoutMargins",
+   "reason": "native view margins have no browser counterpart"
+  },
+  {
+   "property": "insetsLayoutMarginsFromSafeArea",
+   "reason": "native view margins have no browser counterpart"
+  },
+  {
+   "property": "respectsSystemMinimumLayoutMargins",
+   "reason": "native view margins have no browser counterpart"
+  },
+  {
    "property": "text",
    "reason": "text content is projected by the element"
   },
@@ -796,6 +836,10 @@
   {
    "property": "tipDone",
    "reason": "this property needs host behaviour beyond an HTML attribute"
+  },
+  {
+   "property": "tabBarMinimize",
+   "reason": "the browser draws the authored tabs without a native tab bar"
   }
  ],
  "View": {

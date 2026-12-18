@@ -921,6 +921,15 @@ where
         self.view.status.changed(routed);
     }
 
+    /// Consume desktop modal effects after the presentation catches up.
+    /// A close and reopen can leave the stack and scene looking unchanged.
+    pub fn take_terminal_dialog_change(&mut self) -> bool {
+        self.session.as_mut().is_some_and(|s| {
+            !s.drain_matching_commands(|name| matches!(name, "showModal" | "close"))
+                .is_empty()
+        })
+    }
+
     pub fn show_terminal_modal(&mut self, id: &str) {
         if let Some(session) = self.session.as_mut() {
             session.open_modal(id);

@@ -504,22 +504,23 @@ impl Paragraph {
             }
             if positioned(s) {
                 if !f.intrinsic() {
-                    let style = self.intern_style(text_style, true);
                     if let Err(refusal) = f.place_alignment(ctx, n) {
                         return Ok(Some(FrameStep::Refuse(refusal)));
                     }
-                    self.push(
-                        ItemKind::AtomicInline {
-                            node: n,
-                            width: Z,
-                            height: Z,
-                            baseline: Z,
-                            vertical_align: VerticalAlign::Baseline,
-                            out_of_flow: f.applies(BlockRule::SpaceBeforePlaceTrails),
-                        },
-                        style,
-                    );
                 }
+                // Its zero-width place can separate two intrinsic contributions.
+                let style = self.intern_style(text_style, true);
+                self.push(
+                    ItemKind::AtomicInline {
+                        node: n,
+                        width: Z,
+                        height: Z,
+                        baseline: Z,
+                        vertical_align: VerticalAlign::Baseline,
+                        out_of_flow: f.applies(BlockRule::SpaceBeforePlaceTrails),
+                    },
+                    style,
+                );
                 return Ok(Some(FrameStep::Continue));
             }
             if s.float != FloatSide::None {

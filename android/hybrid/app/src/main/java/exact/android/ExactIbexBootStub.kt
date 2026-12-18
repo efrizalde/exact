@@ -42,21 +42,8 @@ internal object ExactIbexBoot {
         }
         if (created != 0L) return created
         if (ROOT_SETTINGS) error("Persisted state requires a shared Android app session")
-        if (keptBytes != null) {
-            return try {
-                Native.createWithKept(
-                    plan, keptBytes,
-                    width, height, font, top, right, bottom, left,
-                    measurer,
-                )
-            } catch (_: UnsatisfiedLinkError) {
-                Native.create(
-                    plan, width, height, font, top, right, bottom, left, measurer,
-                )
-            }
-        }
-        return Native.create(
-            plan, width, height, font, top, right, bottom, left, measurer,
+        return Native.createWithKept(
+            plan, keptBytes, width, height, font, top, right, bottom, left, measurer,
         )
     }
 }

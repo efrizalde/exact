@@ -1287,6 +1287,7 @@ extension SessionView {
     // Clip scaling can leave subpixel roundoff at the constrained edge.
     if abs(delta) > 1e-7 && !scroll.adjustingGeometry && scroll.movedGeneration == nil {
       scroll.movedGeneration = node.generation
+      if !axis.across && !scroll.isLiveScrolling { scroll.inspectorReader = MacInspectorReader() }
     }
     // Geometry can change twice during one drag. Keep its pending motion
     // live even if the final axis matches the last delivered one.

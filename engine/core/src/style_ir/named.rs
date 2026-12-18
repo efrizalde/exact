@@ -86,6 +86,7 @@ pub struct Named {
     lengths: &'static [[f32; BODY_COUNT]],
     start: fn(&mut ComputedStyle, Start) -> Result<(), CoreFault>,
     id: fn(&str) -> Option<u16>,
+    pub(super) rem_line_height: fn(&str) -> Option<StyleValue>,
     hold: fn(NamedStyles) -> Box<Held>,
     mark: fn(&mut Held, u32, bool, &mut TxnJournal) -> Result<(), CoreFault>,
     toggle: fn(&mut Held, u32),
@@ -105,6 +106,7 @@ pub const NAMED_STYLES: NamedStyles = &Named {
     lengths: &[],
     start,
     id,
+    rem_line_height: literal::rem_line_height,
     hold,
     mark,
     toggle,
@@ -420,6 +422,20 @@ impl FontStart {
         Ok(())
     }
 }
+#[cfg(any(test, exact_material_type))]
+impl BodyFont {
+    /// Android reports each distinct Material size and line height in dp with the window.
+    pub fn material(dp: [f32; MATERIAL_SP.len()]) -> Option<Self> {
+        if dp.iter().any(|&x| Self::from_points(x).is_none()) || dp.windows(2).any(|p| p[0] > p[1])
+        {
+            return None;
+        }
+        let mut body = Self::from_points(dp[BODY_SP])?;
+        body.material = Some(dp.map(f32::to_bits));
+        Some(body)
+    }
+}
+
 /// Start a style from a named style: its size is the style's row read at the body, kept
 /// in binary32; its weight and leading are the column's, where the box declares none.
 fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
@@ -431,10 +447,17 @@ fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
         body,
     } = named;
     let row = ROWS.get(usize::from(id)).ok_or(MalformedStyle)?;
-    let size = ramp(&row.sizes, body.points());
+    let index = usize::from(column);
+    #[cfg(any(test, exact_material_type))]
+    let measured = body.material.as_ref().map(|dp| {
+        let (face, pitch) = MATERIAL[usize::from(id)];
+        (f32::from_bits(dp[face]), f32::from_bits(dp[pitch]))
+    });
+    #[cfg(not(any(test, exact_material_type)))]
+    let measured: Option<(f32, f32)> = None;
+    let size = measured.map_or_else(|| ramp(&row.sizes, body.points()), |(size, _)| size);
     style.set_font_points(size.min(cap))?;
     style.inherits &= !2;
-    let index = usize::from(column);
     if shorthand {
         style.inherits &= !(32 | 64);
     }
@@ -448,7 +471,9 @@ fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
     if !own_leading && (shorthand || style.text.start.leading_kind == LeadingKind::Fallback) {
         // The preferred font's pitch supplies a ratio, so a capped or
         // inherited size scales its line box along with the face.
-        style.text.start.leading = if index == IOS_COLUMN {
+        style.text.start.leading = if let Some((_, pitch)) = measured {
+            (pitch / size).to_bits()
+        } else if index == IOS_COLUMN {
             (ramp(&row.ios_pitches, body.points()) / size).to_bits()
         } else {
             row.leading[index]
@@ -465,6 +490,45 @@ fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
 #[cfg(test)]
 mod schema_parity_tests {
     use super::*;
+
+    #[test]
+    fn material_uses_the_device_size_and_pitch_for_each_role() {
+        // Android at 420 dpi, font scale 2. The 16 sp body alone loses both ends of the curve.
+        let dp = [
+            22., 24., 26., 28., 34., 35., 36., 37.333332, 39.771427, 43.314285, 50.4,
+        ];
+        let body = BodyFont::material(dp).unwrap();
+        assert_eq!(body.points(), 28.);
+        for (name, face, pitch) in [
+            ("large-title", 43.314285, 50.4),
+            ("title1", 37.333332, 43.314285),
+            ("title2", 36., 39.771427),
+            ("title3", 35., 37.333332),
+            ("headline", 28., 36.),
+            ("body", 28., 36.),
+            ("callout", 28., 36.),
+            ("subheadline", 26., 34.),
+            ("footnote", 24., 28.),
+            ("caption1", 24., 28.),
+            ("caption2", 22., 28.),
+        ] {
+            let id = id(&alloc::format!("-exact-{name}")).unwrap();
+            let mut style = ComputedStyle::default();
+            FontColumn::default()
+                .with_named(Some(NAMED_STYLES))
+                .start(&mut style, (id, f32::MAX), false, false, body)
+                .unwrap();
+            let size = style.text.size(style.font_size);
+            assert_eq!(size, face, "{name}");
+            let line = style.text.start.line_height(size).unwrap();
+            assert!((line - pitch).abs() < 0.00001, "{name}: {line}");
+        }
+        let mut invalid = dp;
+        invalid[7] = f32::NAN;
+        assert!(BodyFont::material(invalid).is_none());
+        invalid[7] = 25.;
+        assert!(BodyFont::material(invalid).is_none());
+    }
 
     #[test]
     fn generated_button_and_inset_constants_match_kernel() {

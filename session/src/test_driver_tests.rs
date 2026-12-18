@@ -81,6 +81,10 @@ fn verification_replay_opens_the_origin_notes_collection() {
         call(&client, Op::TestValue("draft".into())).unwrap(),
         Answer::TestValue(Err(_))
     ));
+    assert!(matches!(
+        call(&client, Op::TestDeadline).unwrap(),
+        Answer::TestDeadline(Err(_))
+    ));
     let check = Op::TestMatches {
         path: "draft".into(),
         comparison: crate::api::TestComparison::Equal(crate::api::TestValue::None),

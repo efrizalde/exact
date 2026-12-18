@@ -607,7 +607,11 @@ fn seeded_a_spent_turn_is_not_caught_or_reported_as_a_guest_error() {
         export function nameGetter() { throw { get name() { for (;;) {} }, message: "m" }; }
         export function messageGetter() { throw { name: "E", get message() { for (;;) {} } }; }
         export function getterOom() {
-            try { void ({ get x() { new Uint8Array(64 << 20); } }).x; } catch { return 42; }
+            // An impossible length throws RangeError. Exhaust the heap with valid allocations.
+            const kept = [];
+            try {
+                void ({ get x() { for (;;) kept.push(new Uint8Array(1 << 20)); } }).x;
+            } catch { return 42; }
         }
         export function rejectedOom() {
             const kept = [];

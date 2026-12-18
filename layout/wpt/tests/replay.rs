@@ -252,7 +252,11 @@ mod seeds {
                 ),
                 "pass",
             ),
-            same("static-position", static_position, "reading-differs"),
+            same("inline-static-position", static_position.clone(), "pass"),
+            Seed {
+                edit: Some(("display:inline;", "display:block;")),
+                ..same("static-position", static_position, "reading-differs")
+            },
             same(
                 "float-below-viewport",
                 simple(

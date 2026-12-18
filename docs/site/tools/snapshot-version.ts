@@ -1,13 +1,50 @@
+import { marked } from 'marked';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import type { NavSection, NavTab } from '../constants/navigation.ts';
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import type { NavPage, NavSection, NavTab } from '../constants/navigation.ts';
 import type { ArchivedVersion } from '../constants/versions.ts';
 import { routeName } from './headings.ts';
 
 const EXCLUDED_TOP_LEVEL = new Set(['diary.md', 'issues.md']);
+const MAIN_PREFIX = '@main/';
+const SITE_PREFIX = 'site/';
 const VERSION_ID = /^[a-z][a-z0-9-]*$/;
+
+function isArchivedPage(page: NavPage): boolean {
+  return !page.landing && !page.hidden && !page.source.startsWith('site/fixtures/') && page.source !== 'site/pages/agents.md';
+}
+
+export function repoPath(source: string): string {
+  return source.startsWith(MAIN_PREFIX) ? source.slice(MAIN_PREFIX.length) : posix.join('docs', source);
+}
+
+function isRelativePath(path: string): boolean {
+  return !!path && path !== '..' && !path.startsWith('../') && !path.includes('\\') && !isAbsolute(path);
+}
+
+// Site images can reach outside docs/ while staying inside the repository.
+export function imageSource(source: string, path: string): string | undefined {
+  const file = posix.join(posix.dirname(repoPath(source)), path);
+  if (!isRelativePath(file)) return;
+  return !source.startsWith(MAIN_PREFIX) && file.startsWith('docs/') ? file.slice(5) : MAIN_PREFIX + file;
+}
+
+export function localImagePath(href: string): string | undefined {
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(href)) return;
+  return href.split(/[?#]/, 1)[0] || undefined;
+}
+
+export function localMarkdownImages(markdown: string): string[] {
+  const images = new Set<string>();
+  marked.walkTokens(marked.lexer(markdown, { gfm: true }), token => {
+    if (token.type !== 'image') return;
+    const path = localImagePath(token.href);
+    if (path) images.add(path);
+  });
+  return [...images];
+}
 
 export type SnapshotOptions = {
   id: string;
@@ -67,7 +104,7 @@ export function stripArchivedNavigation(
   const archivedSections: NavSection[] = navSections
     .map(section => ({
       ...section,
-      pages: section.pages.filter(page => !page.landing && !page.hidden && !page.source.startsWith('site/')),
+      pages: section.pages.filter(isArchivedPage),
     }))
     .filter(section => section.pages.length > 0);
   const keptPages = archivedSections.flatMap(section => section.pages);
@@ -156,7 +193,25 @@ export function findLastCommitForVersion(repoDir: string, id: string): string {
   throw new Error(`Could not find a git commit whose root package.json "name" was "${id}". Pass --from-ref <ref> explicitly.`);
 }
 
-function extractDocsFromRef(repoDir: string, ref: string, stageDir: string) {
+function gitObjectTypeAtRef(repoDir: string, ref: string, relPath: string): string | null {
+  const res = spawnSync('git', ['cat-file', '-t', `${ref}:${relPath}`], { cwd: repoDir, encoding: 'utf8' });
+  if (res.status !== 0) return null;
+  return res.stdout.trim();
+}
+
+function extractPathsFromRef(repoDir: string, ref: string, stageDir: string, paths: string[]) {
+  if (paths.length === 0) return;
+  const archive = spawnSync('git', ['--literal-pathspecs', 'archive', '--format=tar', ref, '--', ...paths], { cwd: repoDir, maxBuffer: 128 * 1024 * 1024 });
+  if (archive.status !== 0) {
+    throw new Error(`git archive failed for ${ref}: ${archive.stderr.toString()}`);
+  }
+  const untar = spawnSync('tar', ['-xf', '-', '-C', stageDir], { input: archive.stdout });
+  if (untar.status !== 0) {
+    throw new Error(`tar extract failed for ${ref}: ${untar.stderr.toString()}`);
+  }
+}
+
+function extractDocsFromRef(repoDir: string, ref: string, stageDir: string, requireNavigation: boolean) {
   const topEntries = execFileSync('git', ['ls-tree', '--name-only', ref, 'docs/'], { cwd: repoDir, encoding: 'utf8' })
     .split('\n')
     .map(line => line.trim())
@@ -168,20 +223,12 @@ function extractDocsFromRef(repoDir: string, ref: string, stageDir: string) {
   }
   const optional = ['docs/recipes', 'docs/site/prompts', 'docs/site/constants/navigation.ts'];
   for (const rel of optional) {
-    const check = spawnSync('git', ['cat-file', '-e', `${ref}:${rel}`], { cwd: repoDir });
-    if (check.status === 0) paths.push(rel);
+    if (gitObjectTypeAtRef(repoDir, ref, rel) !== null) paths.push(rel);
   }
-  if (!paths.includes('docs/site/constants/navigation.ts')) {
+  if (requireNavigation && !paths.includes('docs/site/constants/navigation.ts')) {
     throw new Error(`Commit ${ref} has no docs/site/constants/navigation.ts.`);
   }
-  const archive = spawnSync('git', ['archive', '--format=tar', ref, '--', ...paths], { cwd: repoDir, maxBuffer: 128 * 1024 * 1024 });
-  if (archive.status !== 0) {
-    throw new Error(`git archive failed for ${ref}: ${archive.stderr.toString()}`);
-  }
-  const untar = spawnSync('tar', ['-xf', '-', '-C', stageDir], { input: archive.stdout });
-  if (untar.status !== 0) {
-    throw new Error(`tar extract failed for ${ref}: ${untar.stderr.toString()}`);
-  }
+  extractPathsFromRef(repoDir, ref, stageDir, paths);
 }
 
 export async function snapshotVersion(options: SnapshotOptions) {
@@ -208,14 +255,17 @@ export async function snapshotVersion(options: SnapshotOptions) {
   let resolvedRef: string | undefined;
   let stageDir: string | undefined;
   try {
+    let sourceRepoDir = repoDir;
     let sourceDocsDir = docsDir;
     let sourceSiteDir = siteDir;
+    const needsNavFromDisk = !options.sections || !options.headTitles || !options.tabs;
     if (options.fromGit || options.fromRef) {
       resolvedRef = options.fromRef
         ? execFileSync('git', ['rev-parse', '--verify', `${options.fromRef}^{commit}`], { cwd: repoDir, encoding: 'utf8' }).trim()
         : findLastCommitForVersion(repoDir, id);
       stageDir = mkdtempSync(join(tmpdir(), 'exact-snapshot-ref-'));
-      extractDocsFromRef(repoDir, resolvedRef, stageDir);
+      extractDocsFromRef(repoDir, resolvedRef, stageDir, needsNavFromDisk);
+      sourceRepoDir = stageDir;
       sourceDocsDir = join(stageDir, 'docs');
       sourceSiteDir = join(stageDir, 'docs/site');
     }
@@ -253,19 +303,78 @@ export async function snapshotVersion(options: SnapshotOptions) {
     }
 
     const targetDir = join(docsDir, 'versions', id);
-    if (existsSync(targetDir)) {
-      if (!options.force) {
-        throw new Error(`${targetDir} already exists. Pass --force to overwrite it.`);
+    if (existsSync(targetDir) && !options.force) {
+      throw new Error(`${targetDir} already exists. Pass --force to overwrite it.`);
+    }
+
+    const stripped = stripArchivedNavigation(navSections, navHeadTitles, navTabs);
+    const sources = [...new Set(stripped.sections.flatMap(section => section.pages.map(page => page.source)))]
+      .filter(source => source.startsWith(MAIN_PREFIX) || source.startsWith(SITE_PREFIX));
+    const copiedRepoDocs: string[] = [];
+    const copiedSitePages: string[] = [];
+    for (const source of sources) {
+      const prefix = source.startsWith(MAIN_PREFIX) ? MAIN_PREFIX : SITE_PREFIX;
+      const path = source.slice(prefix.length);
+      if (!isRelativePath(path) || posix.normalize(path) !== path) {
+        throw new Error(`Invalid referenced source "${source}". Use a relative path under ${prefix}.`);
       }
+      (prefix === MAIN_PREFIX ? copiedRepoDocs : copiedSitePages).push(path);
+    }
+    copiedRepoDocs.sort();
+    copiedSitePages.sort();
+
+    const files = new Map<string, string>();
+    const root = realpathSync(sourceRepoDir);
+    function prepare(batch: string[]) {
+      if (!batch.length) return;
+      if (resolvedRef) {
+        const paths = batch.map(repoPath);
+        const tracked = new Set(execFileSync('git', [
+          '--literal-pathspecs', 'ls-tree', '-z', '--name-only', resolvedRef, '--', ...paths,
+        ], { cwd: repoDir, encoding: 'utf8' }).split('\0'));
+        for (const source of batch) {
+          const path = repoPath(source);
+          if (!tracked.has(path)) throw new Error(`Missing referenced source "${source}" (${path}) at commit ${resolvedRef}.`);
+        }
+        extractPathsFromRef(repoDir, resolvedRef, sourceRepoDir, paths);
+      }
+      for (const source of batch) {
+        const file = join(sourceRepoDir, repoPath(source));
+        if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
+          throw new Error(`Missing referenced source "${source}" at ${file}.`);
+        }
+        const path = relative(root, realpathSync(file));
+        if (path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)) {
+          throw new Error(`Referenced source "${source}" is outside the repository.`);
+        }
+        files.set(source, file);
+      }
+    }
+
+    prepare(sources);
+    const images = new Set<string>();
+    for (const [source, file] of files) {
+      for (const path of localMarkdownImages(readFileSync(file, 'utf8'))) {
+        const image = imageSource(source, path);
+        if (image && !files.has(image)) images.add(image);
+      }
+    }
+    prepare([...images]);
+
+    const nextVersions: ArchivedVersion[] = [...keptVersions, { id, label, archived: true, commit }];
+    const updatedRegistry = updateVersionsRegistrySource(readFileSync(versionsFile, 'utf8'), nextVersions, nextCurrent);
+    if (existsSync(targetDir)) {
       rmSync(targetDir, { recursive: true, force: true });
     }
     mkdirSync(targetDir, { recursive: true });
 
     const copiedTopLevel: string[] = [];
-    for (const entry of readdirSync(sourceDocsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!entry.isFile() || !entry.name.endsWith('.md') || EXCLUDED_TOP_LEVEL.has(entry.name)) continue;
-      copyFileSync(join(sourceDocsDir, entry.name), join(targetDir, entry.name));
-      copiedTopLevel.push(entry.name);
+    if (existsSync(sourceDocsDir)) {
+      for (const entry of readdirSync(sourceDocsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!entry.isFile() || !entry.name.endsWith('.md') || EXCLUDED_TOP_LEVEL.has(entry.name)) continue;
+        copyFileSync(join(sourceDocsDir, entry.name), join(targetDir, entry.name));
+        copiedTopLevel.push(entry.name);
+      }
     }
 
     const recipesSrc = join(sourceDocsDir, 'recipes');
@@ -288,14 +397,17 @@ export async function snapshotVersion(options: SnapshotOptions) {
       copiedPrompts = true;
     }
 
-    const stripped = stripArchivedNavigation(navSections, navHeadTitles, navTabs);
+    for (const [source, file] of files) {
+      const destination = join(targetDir, source);
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(file, destination);
+    }
+
     writeFileSync(
       join(targetDir, 'navigation.ts'),
       formatArchivedNavigation(stripped.sections, stripped.headTitles, stripped.tabs),
     );
 
-    const nextVersions: ArchivedVersion[] = [...keptVersions, { id, label, archived: true, commit }];
-    const updatedRegistry = updateVersionsRegistrySource(readFileSync(versionsFile, 'utf8'), nextVersions, nextCurrent);
     writeFileSync(versionsFile, updatedRegistry);
 
     return {
@@ -308,6 +420,8 @@ export async function snapshotVersion(options: SnapshotOptions) {
       copiedTopLevel,
       copiedRecipes,
       copiedPrompts,
+      copiedRepoDocs,
+      copiedSitePages,
       versionsFile,
     };
   } finally {
@@ -361,13 +475,12 @@ if (import.meta.main) {
   try {
     const args = parseArgs(process.argv.slice(2));
     const result = await snapshotVersion(args);
-    console.log(`Snapshotted ${result.copiedTopLevel.length} docs and ${result.copiedRecipes.length} recipes${result.ref ? ` from ${result.ref.slice(0, 10)}` : ''} into ${result.targetDir}; its links to other repository files open at ${result.commit.slice(0, 10)}`);
+    console.log(`Snapshotted ${result.copiedRepoDocs.length} repo guides, ${result.copiedSitePages.length} site pages, ${result.copiedTopLevel.length} top-level docs, and ${result.copiedRecipes.length} recipes${result.ref ? ` from ${result.ref.slice(0, 10)}` : ''} into ${result.targetDir}. Repository links use ${result.commit.slice(0, 10)}.`);
     console.log(`Registered ${result.id} (${result.label}) in ${result.versionsFile}${result.nextVersion ? ` and set CURRENT_DOCS_VERSION = "${result.nextVersion}"` : ''}`);
     console.log('');
-    console.log('Cutover reminders:');
-    console.log('1. Run `bun run build` in docs/site and commit the updated routes block in app.contract.');
-    console.log(`2. Add "!https://exact.expo.dev/docs/${result.id}/**" to Algolia Crawler exclusions.`);
-    console.log('3. Pause or reset exact-docs-watcher before replacing top-level docs/ with the new Latest docs.');
+    console.log('Follow docs/site/CUTOVER.md to verify the archive before replacing Latest.');
+    console.log('Commit the regenerated routes in docs/site/app.contract with the archive.');
+    console.log(`After publishing, add "!https://exact.expo.dev/docs/${result.id}/**" to Algolia Crawler exclusions.`);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

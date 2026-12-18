@@ -24,7 +24,7 @@ fn number(value: &str) -> Option<f32> {
         .filter(|n| n.is_finite() && n.abs() <= 1_000_000.)
 }
 
-fn dimension(value: &str) -> Option<(f32, &'static str)> {
+pub fn dimension(value: &str) -> Option<(f32, &'static str)> {
     for unit in [
         "rem", "vmin", "vmax", "px", "em", "ex", "ch", "vw", "vh", "%",
     ] {

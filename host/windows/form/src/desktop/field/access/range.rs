@@ -240,23 +240,21 @@ impl ITextRangeProvider_Impl for Text_Impl {
         }
     }
     fn FindText(&self, text: &BSTR, backward: BOOL, ignore: BOOL) -> Result<ITextRangeProvider> {
-        let at = self.at();
-        let content = self.owner.live()?.span_text(at.clone(), -1)?;
-        if text.is_empty() {
-            return Err(E_INVALIDARG.into());
-        }
-        let flags = if backward.as_bool() {
+        let backward = backward.as_bool();
+        let flags = if backward {
             FIND_FROMEND
         } else {
             FIND_FROMSTART
         };
-        let found = unsafe { FindStringOrdinal(flags, &content, text, ignore.as_bool()) };
-        if found < 0 {
-            // A successful search without a match returns a null interface.
-            return Err(Error::empty());
-        }
-        let start = at.start + found as usize;
-        range(self.owner.clone(), Some(start..start + text.len()))
+        let found = self
+            .owner
+            .live()?
+            .span_find(self.at(), text.len(), backward, |block| {
+                let index = unsafe { FindStringOrdinal(flags, block, text, ignore.as_bool()) };
+                usize::try_from(index).ok()
+            })?;
+        // A successful search without a match returns a null interface.
+        range(self.owner.clone(), Some(found.ok_or_else(Error::empty)?))
     }
     fn GetAttributeValue(&self, id: UIA_TEXTATTRIBUTE_ID) -> Result<VARIANT> {
         Ok(match self.attribute(id)? {

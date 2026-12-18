@@ -707,6 +707,58 @@ fn an_open_a_solver_refuses_names_the_refusal() {
 }
 
 #[test]
+fn compact_core_and_scene_match_cold_projection_across_open_edit_scroll_and_teardown() {
+    let source = r##"
+component ListApp
+  state items = [1, 2, 3, 4, 5, 6, 7, 8]
+  state selected = 0
+  state shown = true
+  action bump
+    selected = selected + 1
+  action reorder
+    items = [8, 2, 9, 4, 5, 6, 7, 1, 10]
+  action shrink
+    items = [9, 4]
+  action clear
+    shown = false
+  view
+    column width="100%" height="100%" background-color="#ffffff"
+      row padding=8 gap=6
+        text `Selected: ${selected}` font-size=15 color="#111827" testId="header"
+        button "Bump" press=bump testId="bump"
+        button "Reorder" press=reorder testId="reorder"
+        button "Shrink" press=shrink testId="shrink"
+        button "Clear" press=clear testId="clear"
+      if shown
+        list height=200 overflow-y="auto" testId="list" width="100%"
+          for i in items key=`k-${i}`
+            row padding=6 gap=4 background-color="#f9fafb"
+              text `Row ${i}` font-size=14 color="#111827"
+              text `Sub ${i}` font-size=12 color="#6b7280"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut host = booted(&plan);
+    assert_eq!(shown_agrees(&host), None, "initial open");
+
+    #[cfg(debug_assertions)]
+    crate::work_tests::in_place_equals_rebuild(&mut host.engine);
+    for op in [
+        Op::Press("bump"),
+        Op::Press("bump"),
+        Op::Press("reorder"),
+        Op::Scroll("list"),
+        Op::Press("shrink"),
+        Op::Press("clear"),
+    ] {
+        assert!(host.apply(&op).contains("Accepted"), "{op:?}");
+        settle(&mut host).unwrap();
+        #[cfg(debug_assertions)]
+        crate::work_tests::in_place_equals_rebuild(&mut host.engine);
+        assert_eq!(shown_agrees(&host), None, "{op:?}");
+    }
+}
+
+#[test]
 fn seeded_rebuilt_rows_move_the_label_and_clear_only_the_scratch_node() {
     use exact_scene::{Label, PaintOrder, Sides};
     let label = String::from("renamed");

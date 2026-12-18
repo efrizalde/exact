@@ -461,6 +461,12 @@ while focus stays on **Review**. Check that `IsOffscreen` changes
 to false when the field appears. It should stay false while any part
 of the field is visible, including just the border.
 
+In a long draft, put **🦊Oak** near the start and **🦊OAK** near the
+end. Ask UI Automation for **🦊oak** with case ignored. Check that
+forward search returns the first spelling and backward search returns
+the second. Replace the first match and search again. Both directions
+should now find the second match. Undo should restore both spellings.
+
 On a wrapped line, compare the text from the caret to the start of the line with
 the selection after **Shift+Home**. Outside the paragraphs DirectWrite
 has laid out, line navigation follows paragraph breaks. The private

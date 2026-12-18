@@ -134,6 +134,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Install the launch sample before opening, or consume it with the next resize.
+    #[cfg(exact_material_type)]
+    pub fn stage_window_font(&mut self, font: Option<BodyFont>) {
+        if let (None, Some(body)) = (&self.session, font) {
+            self.window.body = body;
+        } else {
+            self.window.next_font = font;
+        }
+    }
+
+    /// Keyboard and fold changes reuse the last committed conversions.
+    #[cfg(exact_material_type)]
+    fn window_font(&mut self, plain: BodyFont) -> BodyFont {
+        let font = self.window.next_font.take().unwrap_or(self.window.body);
+        if font.points() == plain.points() {
+            font
+        } else {
+            plain
+        }
+    }
+
     /// Replace the snapshot only between turns. Every mounted leaf keeps the previous
     /// generation until the transaction that installs its replacement commits.
     #[cfg(exact_button_metrics)]
@@ -385,6 +406,8 @@ where
                 return (Verdict::AppRefused, None);
             }
         };
+        #[cfg(exact_material_type)]
+        let body = self.window_font(body);
         let points = [viewport.width, viewport.height];
         let viewport_changed = next != self.window.viewport
             || body != self.window.body
@@ -584,6 +607,8 @@ where
                 return Verdict::AppRefused;
             }
         };
+        #[cfg(exact_material_type)]
+        let body = self.window_font(body);
         let mut core_env = to_core_env(&sample_in);
         core_env.keyboard_gap = gap.min(sample_in.keyboard_height);
         let Some(next_insets) = core_env.safe_area_units() else {

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 16] {
+) -> [(PathBuf, &'static str, bool); 18] {
     [
         (
             "clipped_title",
@@ -94,6 +94,18 @@ pub fn viewport_seeds(
             "scroll.contentSize.height == prior.size.height + growth",
             "growth.isFinite",
             "an append kept the old inspector clamp",
+        ),
+        (
+            "inspector_frame",
+            "let resized = reflow || prior.height != scroll.bounds.height",
+            "let resized = reflow",
+            "inspector height 564.0 expected 33.0",
+        ),
+        (
+            "inspector_extent",
+            "chrome(route)?.scroll == id, positions[id] == nil",
+            "chrome(route)?.scroll == id",
+            "an append during resize restored the previous reader",
         ),
         (
             "short_inspector",

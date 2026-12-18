@@ -28,7 +28,10 @@ pub fn read(app: &Path) -> Result<Vec<TestDecl>, String> {
             _ => false,
         })
     }
-    Ok(tests.into_iter().filter(|t| asserts(&t.steps)).collect())
+    Ok(tests
+        .into_iter()
+        .filter(|t| asserts(&t.steps) || exact_session::test_driver::host_requirement(t).is_some())
+        .collect())
 }
 
 type Request = (String, String, Vec<u8>);
@@ -192,7 +195,10 @@ pub fn check(
     journal: &Journal,
 ) -> Claim<String> {
     let checked = || -> Result<(Outcome, String), String> {
-        if !test.hosts.is_empty() || calls {
+        if let Some(reason) = exact_session::test_driver::host_requirement(test) {
+            return Err(reason);
+        }
+        if calls {
             return Err("this check needs a hostless test without external app calls".into());
         }
         let schedule = Schedule::from(test)?;

@@ -274,7 +274,7 @@ fn a_test_pinches_holds_a_key_and_indexes_state() {
     ));
     assert!(matches!(
         &t.steps[5],
-        Step::Drag { hold: Some(h), during, .. } if *h == 100.0 && during.as_slice() == ["clock +500"]
+        Step::Drag { hold: Some(h), during, .. } if *h == 100.0 && matches!(during.as_slice(), [contract_syntax::DuringOp::Read(s)] if s == "clock +500")
     ));
     assert!(matches!(
         &t.steps[6],
@@ -1440,3 +1440,5 @@ fn state_literals_preserve_option_and_list_structure() {
         "syntax-expression-depth"
     );
 }
+
+mod pointer;

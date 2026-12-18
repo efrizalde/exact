@@ -40,7 +40,7 @@ component Signup:
 
 - A text field or a `select` passes a `string`, a range a `number`, and a checkbox or switch a `bool`. An optional last parameter of type `InputEvent` adds the selection and the kind of edit.
 - `textarea` takes the same `value`, `input` and `change` as a text field.
-- iOS refuses a plain checkbox. Use a switch, `input type="checkbox" switch`, which every host draws.
+- iOS refuses a plain checkbox. Use `input type="checkbox" switch` for a switch. Android accepts the switch, range and `select` above but does not draw native widgets for them yet. See [Controls on each host](controls.md).
 - The web, iOS and Linux refuse `input type="radio"`. Use a `select` for one choice among several.
 - Linux supports `input type="date"` and `input type="time"`. You can type a value or use the picker.
 
@@ -229,6 +229,8 @@ To let the person reorder the rows of a virtualized list, give each row a grip w
 "Not yet" means that `exact check` accepts the event, but the host does not send it yet.
 
 Declare the gesture on the element that handles it. For a left swipe, use `gesture="swipe(left)" swipeleft=remove`. Linux refuses `touch-action="pan-y"` but accepts this gesture. On Linux, `longpress` works as the first step of a hold and drag (`gesture="long-press(duration=0.35); pan; sequence(0, 1)"`), and `dblclick` works on a photo with `gesture="photo-transform(min-scale=0.6, max-scale=3.0); tap(taps=2); simultaneous(0, 1)"`.
+
+See [Motion and gestures](motion.md#gestures) for the gesture clauses, their defaults and examples of drag handles.
 
 ## Haptics
 

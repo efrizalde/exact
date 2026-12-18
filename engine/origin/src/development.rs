@@ -22,6 +22,11 @@ impl Collecting {
         self.engine.take_revision_with_terminal(previous)
     }
 
+    /// Has a committed action replaced the displayed modal scope?
+    pub fn take_terminal_dialog_change(&mut self) -> bool {
+        self.engine.take_terminal_dialog_change()
+    }
+
     /// Close a presented dialog on a host that admits no Cancel or Close handlers.
     pub fn close_terminal_modal_silently(&mut self, id: &str) -> bool {
         let closed = self.engine.close_terminal_modal_silently(id);

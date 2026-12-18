@@ -158,6 +158,8 @@ impl Occupancy {
 
 pub(crate) struct Placement {
     pub items: Vec<Item>,
+    pub measure_intrinsic_rows: bool,
+    pub intrinsic_grid_mode: Option<WritingMode>,
     pub out_of_flow: Vec<NodeKey>,
     explicit: [i64; 2],
     max_tracks: usize,
@@ -207,6 +209,8 @@ impl Placement {
         let minor = usize::from(flow.axis == GridFlowAxis::Column);
         Ok(Self {
             items: Vec::with_capacity(capacity),
+            measure_intrinsic_rows: false,
+            intrinsic_grid_mode: None,
             out_of_flow: Vec::new(),
             explicit: explicit.map(|n| n as i64),
             max_tracks,
@@ -292,6 +296,14 @@ impl Placement {
                 if matches!(style.position, Position::Absolute | Position::Fixed) {
                     self.out_of_flow.push(node);
                     return Ok(false);
+                }
+                if self
+                    .intrinsic_grid_mode
+                    .is_some_and(|mode| mode.is_vertical() != style.writing.mode.is_vertical())
+                    && orthogonal_fit_reads_edges(style, ctx.tree.calc_table())
+                {
+                    self.measure_intrinsic_rows = true;
+                    self.intrinsic_grid_mode = None;
                 }
                 let axes: [_; 2] = core::array::from_fn(|axis| {
                     placement(style.grid_item.placement[axis], self.explicit[axis])

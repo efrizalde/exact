@@ -3181,6 +3181,14 @@
         [
           "item_count",
           "u32"
+        ],
+        [
+          "minimize",
+          "u32",
+          [
+            0,
+            3
+          ]
         ]
       ],
       "raises": {
@@ -5371,8 +5379,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 238,
-  "admission_version": 239,
+  "native_version": 246,
+  "admission_version": 247,
   "field_traits": {
     "content": [
       [
@@ -6004,8 +6012,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 240,
-  "admission_vector_version": 241,
+  "native_vector_version": 248,
+  "admission_vector_version": 249,
   "vector_kinds": [
     {
       "name": "Svg",

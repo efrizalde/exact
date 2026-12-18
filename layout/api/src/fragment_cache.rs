@@ -64,59 +64,87 @@ struct CacheOverflow {
 
 const _: () = assert!(core::mem::size_of::<CacheOverflow>() <= 24);
 
-/// Bit-exact 32-byte encoding of `(Solver, IntrinsicInput)` with a `bool` niche.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CompactIntrinsicKey {
-    epoch: Epoch,
-    env: EnvRevision,
-    percent_basis: [i32; 2],
-    definite_block: i32,
-    writing: Writing,
-    flags: u8,
-    occupied: bool,
+/// Keep ordinary questions inline. A stretch offer adds two independent
+/// lengths, so only stored questions with that offer need an allocation.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CompactIntrinsicKey {
+    Inline {
+        epoch: Epoch,
+        env: EnvRevision,
+        percent_basis: [i32; 2],
+        definite_block: i32,
+        writing: Writing,
+        flags: u8,
+    },
+    Stretch(crate::Solver, Box<IntrinsicInput>),
 }
 
 impl CompactIntrinsicKey {
     #[inline(always)]
     pub(crate) fn pack(solver: crate::Solver, key: IntrinsicInput) -> Self {
+        if key.stretch_fit != [None; 2] {
+            return Self::Stretch(solver, Box::new(key));
+        }
         let flags = (solver as u8)
             | (u8::from(key.ignore_preferred_inline_size) << 3)
             | (u8::from(key.ignore_inline_bounds) << 4)
             | (u8::from(key.percent_basis[0].is_some()) << 5)
             | (u8::from(key.percent_basis[1].is_some()) << 6)
             | (u8::from(key.definite_block.is_some()) << 7);
-        Self {
+        Self::Inline {
             epoch: key.epoch,
             env: key.env,
-            percent_basis: [
-                key.percent_basis[0].map_or(0, LayoutUnit::raw),
-                key.percent_basis[1].map_or(0, LayoutUnit::raw),
-            ],
+            percent_basis: key.percent_basis.map(|v| v.map_or(0, LayoutUnit::raw)),
             definite_block: key.definite_block.map_or(0, LayoutUnit::raw),
             writing: key.writing,
             flags,
-            occupied: true,
         }
     }
+
+    #[inline]
+    pub(crate) fn matches(&self, solver: crate::Solver, key: IntrinsicInput) -> bool {
+        match self {
+            Self::Stretch(s, input) => *s == solver && **input == key,
+            Self::Inline { .. } => key.stretch_fit == [None; 2] && *self == Self::pack(solver, key),
+        }
+    }
+
+    fn epoch(&self) -> Epoch {
+        match self {
+            Self::Inline { epoch, .. } => *epoch,
+            Self::Stretch(_, input) => input.epoch,
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn unpack_input(&self) -> IntrinsicInput {
-        IntrinsicInput {
-            writing: self.writing,
-            epoch: self.epoch,
-            env: self.env,
-            percent_basis: [
-                (self.flags & (1 << 5) != 0).then(|| LayoutUnit::from_raw(self.percent_basis[0])),
-                (self.flags & (1 << 6) != 0).then(|| LayoutUnit::from_raw(self.percent_basis[1])),
-            ],
-            definite_block: (self.flags & (1 << 7) != 0)
-                .then(|| LayoutUnit::from_raw(self.definite_block)),
-            ignore_preferred_inline_size: self.flags & (1 << 3) != 0,
-            ignore_inline_bounds: self.flags & (1 << 4) != 0,
+        match *self {
+            Self::Stretch(_, ref input) => **input,
+            Self::Inline {
+                writing,
+                epoch,
+                env,
+                percent_basis,
+                definite_block,
+                flags,
+            } => IntrinsicInput {
+                writing,
+                epoch,
+                env,
+                percent_basis: [
+                    (flags & (1 << 5) != 0).then(|| LayoutUnit::from_raw(percent_basis[0])),
+                    (flags & (1 << 6) != 0).then(|| LayoutUnit::from_raw(percent_basis[1])),
+                ],
+                stretch_fit: [None; 2],
+                definite_block: (flags & (1 << 7) != 0)
+                    .then(|| LayoutUnit::from_raw(definite_block)),
+                ignore_preferred_inline_size: flags & (1 << 3) != 0,
+                ignore_inline_bounds: flags & (1 << 4) != 0,
+            },
         }
     }
 }
 
-#[derive(Clone, Copy)]
 struct CompactIntrinsicEntry {
     key: CompactIntrinsicKey,
     sizes: MinMaxSizes,
@@ -150,27 +178,26 @@ struct IntrinsicCache {
 const _: () = assert!(core::mem::size_of::<IntrinsicCache>() <= 48);
 const _: () = assert!(core::mem::size_of::<NodeCache>() <= 72);
 
-fn put_lru_tail<T: Copy>(
+fn put_lru_tail<T>(
     head: &mut Option<T>,
     tail: &mut [Option<T>],
     entry: T,
-    eq: impl Fn(&T) -> bool,
+    eq: impl Fn(&T, &T) -> bool,
 ) -> Option<T> {
     let end = tail
         .iter()
-        .position(|v| v.as_ref().is_some_and(&eq))
+        .position(|v| v.as_ref().is_some_and(|old| eq(old, &entry)))
         .unwrap_or(tail.len() - 1);
-    let evicted = tail[end];
+    let evicted = tail[end].take();
     tail[..=end].rotate_right(1);
-    tail[0] = *head;
-    *head = Some(entry);
+    tail[0] = head.replace(entry);
     evicted
 }
 
 fn put_intrinsic(slots: &mut [Option<CompactIntrinsicEntry>], entry: CompactIntrinsicEntry) {
     let end = slots
         .iter()
-        .position(|v| v.is_some_and(|e| e.key == entry.key))
+        .position(|v| v.as_ref().is_some_and(|e| e.key == entry.key))
         .unwrap_or(slots.len() - 1);
     slots[..=end].rotate_right(1);
     slots[0] = Some(entry);
@@ -214,12 +241,16 @@ impl NodeCache {
             }
         }
         if let Some(intrinsics) = self.intrinsics.as_deref_mut() {
-            if intrinsics.indefinite0.is_some_and(|e| e.key.epoch < epoch) {
+            if intrinsics
+                .indefinite0
+                .as_ref()
+                .is_some_and(|e| e.key.epoch() < epoch)
+            {
                 intrinsics.indefinite0 = None;
             }
             if let Some(over) = intrinsics.overflow.as_deref_mut() {
                 for slot in over.indefinite.iter_mut().chain(over.definite.iter_mut()) {
-                    if slot.is_some_and(|e| e.key.epoch < epoch) {
+                    if slot.as_ref().is_some_and(|e| e.key.epoch() < epoch) {
                         *slot = None;
                     }
                 }
@@ -266,7 +297,7 @@ impl NodeCache {
                     return None;
                 }
                 let full = over.full.get_or_insert_with(Box::default);
-                put_lru_tail(&mut over.measure0, &mut full.measures, entry, |e| {
+                put_lru_tail(&mut over.measure0, &mut full.measures, entry, |e, _| {
                     e.matches(solver, key, &self.arena)
                 })
                 .map(|e| e.fragment)
@@ -411,26 +442,31 @@ impl NodeCache {
         if key.definite_block.is_some() {
             let over = cache.overflow.get_or_insert_with(Box::default);
             put_intrinsic(&mut over.definite, entry);
-        } else if cache.indefinite0.is_some_and(|e| e.key == entry.key)
+        } else if cache
+            .indefinite0
+            .as_ref()
+            .is_some_and(|e| e.key == entry.key)
             || (cache.overflow.is_none() && cache.indefinite0.is_none())
         {
             cache.indefinite0 = Some(entry);
         } else {
             let over = cache.overflow.get_or_insert_with(Box::default);
-            put_lru_tail(&mut cache.indefinite0, &mut over.indefinite, entry, |e| {
-                e.key == entry.key
-            });
+            put_lru_tail(
+                &mut cache.indefinite0,
+                &mut over.indefinite,
+                entry,
+                |e, entry| e.key == entry.key,
+            );
         }
     }
     #[inline]
     pub fn intrinsic(&self, solver: crate::Solver, key: IntrinsicInput) -> Option<MinMaxSizes> {
         let cache = self.intrinsics.as_deref()?;
-        let needle = CompactIntrinsicKey::pack(solver, key);
         let find = |slots: &[Option<CompactIntrinsicEntry>]| {
             slots
                 .iter()
                 .flatten()
-                .find(|e| e.key == needle)
+                .find(|e| e.key.matches(solver, key))
                 .map(|e| e.sizes)
         };
         if key.definite_block.is_some() {
@@ -438,7 +474,8 @@ impl NodeCache {
         }
         cache
             .indefinite0
-            .filter(|e| e.key == needle)
+            .as_ref()
+            .filter(|e| e.key.matches(solver, key))
             .map(|e| e.sizes)
             .or_else(|| find(&cache.overflow.as_deref()?.indefinite))
     }

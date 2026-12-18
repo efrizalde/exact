@@ -5,6 +5,17 @@
 pub enum TapForm {
     /// A press: down and up at the node's middle.
     Press,
+    /// A host hit test at a point measured from the target's top left.
+    PressAt(f64, f64),
+    /// Bring an offer over the target without releasing it.
+    DragEnter(Box<DragOffer>),
+    /// Release over the target and check the host's decision.
+    Drop {
+        /// The offered representations.
+        offer: Box<DragOffer>,
+        /// Whether the target must decline the offer.
+        refused: bool,
+    },
     /// `hover`: a pointer over it.
     Hover,
     /// `dblclick`: two presses, the second a double click.
@@ -46,4 +57,17 @@ pub enum TapForm {
         /// `seekTime` (required there).
         seconds: Option<f64>,
     },
+}
+
+/// Representations requested by an authored target interaction.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DragOffer {
+    /// Paths relative to the test.
+    pub files: Vec<String>,
+    /// Ordered type and data pairs.
+    pub items: Vec<(String, String)>,
+    /// Plain text representation.
+    pub text: Option<String>,
+    /// Link representation.
+    pub url: Option<String>,
 }

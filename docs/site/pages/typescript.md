@@ -181,23 +181,9 @@ ibex stops a call that runs longer than 2 seconds, gives each runtime 64 MiB of 
 
 `exact check web`, `exact check macos` and `exact check linux` compile `app.ts` and refuse what this page lists. `exact check ios` and `exact check android` do not check `app.ts` yet, so check an app for iOS or Android with `exact check macos` or `exact test` too.
 
-If you set `EXACT_TS_TOOLS_DIR`, Exact looks only there for esbuild and TypeScript. Otherwise it looks for `exact/ts-tools/esbuild-0.28.2-tsc-7.0.2` under `$XDG_CACHE_HOME` and then `$HOME/.cache`.
+[Install the TypeScript tools](start.md#typescript-tools) in the cache. Exact looks for `exact/ts-tools/esbuild-0.28.2-tsc-7.0.2` under `$XDG_CACHE_HOME` and then `$HOME/.cache`. If you set `EXACT_TS_TOOLS_DIR`, Exact looks only there for esbuild and TypeScript. Android then needs `bin/exact-ts-build` in the same directory.
 
-If you don't have the tools, install them once from the checkout after building the CLI. On macOS or Linux, use a new directory under `target`. Run the `export` line again in each new shell from the checkout.
-
-```sh
-export EXACT_TS_TOOLS_DIR="$PWD/target/ts-tools"
-(
-  set -e
-  mkdir "$EXACT_TS_TOOLS_DIR"
-  cd "$EXACT_TS_TOOLS_DIR"
-  echo '{}' > package.json
-  bun add --exact esbuild@0.28.2 typescript@7.0.2
-  ln -s node_modules/.bin bin
-)
-```
-
-Without the tools, the web still builds the app and reports `web.ts-check-skipped`. Both `exact check macos` and `exact check linux` fail with `contract-ts-tools-missing` for any `app.ts`. The `exact test` command runs a single-file `app.ts` inline but reports the same error when it imports other files.
+Without the tools, the web still builds the Words example and reports `web.ts-check-skipped`. Both `exact check macos` and `exact check linux` fail with `contract-ts-tools-missing` for any `app.ts`. The `exact test` command runs a single-file `app.ts` inline but reports the same error when it imports other files.
 
 ## Choose where logic goes
 

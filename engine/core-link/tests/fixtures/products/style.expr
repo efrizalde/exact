@@ -1,7 +1,15 @@
+{
+    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {
+        match wire {
+        _ => None,
+        }
+    }
+    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }
 exact_core_plan::Links {
-    body: |wire| match wire {
-        _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
-    },
+    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {
+        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }
+        Err("unlinked Contract body; regenerate the evaluator links".into())
+    } },
     opcodes: |_| true,
     product: Some(&exact_core_plan::Product { flex: false, grid: false, buttons: false, bound_edges: &[] }),
     clipboard: None,
@@ -12,7 +20,7 @@ exact_core_plan::Links {
     routes: None,
     regions: None,
     clips: None,
-    styles: Some(&exact_core_plan::StyleUnit { block: None, display_scope: None, borders: None, named: None, parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {
+    styles: Some(&exact_core_plan::StyleUnit { block: None, display_scope: None, borders: None, line_height: None, named: None, parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {
         0 if b.written == true && v.as_str() == Some("0.875em") => Some(Set(Em(1063256064))),
         47 if b.written == true && v.as_str() == Some("Canvas") => Some(Paint(exact_core_plan::paint::PaintOp::role(exact_core_plan::paint::PaintField::Background, 1))),
         47 if b.written == true && v.as_str() == Some("light-dark(#123456, #abcdef)") => Some(Paint(exact_core_plan::paint::PaintOp::background([305420031, 2882400255]))),
@@ -30,4 +38,5 @@ exact_core_plan::Links {
     theme: None,
     columns: None,
     native: None,
+}
 }

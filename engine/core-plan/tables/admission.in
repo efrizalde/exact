@@ -404,6 +404,7 @@ admission! {
         (PressHaptic, Length),
         (Display, Top),
         (Display, First),
+        (Display, At),
         (Display, Length),
         (TextColor, First),
         (TextColor, Includes),

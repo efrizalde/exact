@@ -194,7 +194,15 @@ impl Fixtures<'_, '_> {
             return Some(Origin::Link(detail.clone()));
         }
         self.served.iter().find_map(|(id, format)| {
-            let rest = message.strip_prefix(id.as_str())?.strip_prefix(": ")?;
+            let rest = message.strip_prefix(id.as_str())?.strip_prefix(':')?;
+            // A linker diagnostic can point to the import in the served module.
+            let rest = rest.strip_prefix(' ').or_else(|| {
+                let (line, rest) = rest.split_once(':')?;
+                let (column, detail) = rest.split_once(": ")?;
+                line.parse::<usize>().ok()?;
+                column.parse::<usize>().ok()?;
+                Some(detail)
+            })?;
             match format {
                 ModuleFormat::Json => Some(Origin::Link(one_line(message))),
                 _ if rest.starts_with("SyntaxError: ") => Some(Origin::Link(one_line(message))),

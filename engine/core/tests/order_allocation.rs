@@ -136,6 +136,7 @@ fn order_edits_survive_each_allocation_refusal() {
     for (n, removal) in [
         (0, false),
         (4, false),
+        (6, false),
         (32, false),
         (48, false),
         (528, false),

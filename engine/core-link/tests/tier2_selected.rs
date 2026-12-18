@@ -945,3 +945,134 @@ component App
     );
     assert_eq!(update(None).unwrap(), absent);
 }
+
+#[test]
+fn open_line_height_tracks_pixels_factors_and_inherited_values() {
+    use exact_core_plan::{
+        Declaration::{Clear, Invalid, Set},
+        StyleValue::{Auto, Factor, Length, Rem},
+    };
+    use exact_plan::Value;
+    let plan = contract::compile(
+        r#"component App:
+  state height = 36
+  view:
+    text "A" line-height=`${height}px`
+"#,
+    )
+    .unwrap();
+    let line = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    use exact_core_plan::open_line_height as open;
+    assert!(exact_core_link::emit(&plan)
+        .unwrap()
+        .contains("LineHeights::PLAIN"));
+    let control = contract::compile(
+        r#"component App:
+  state size = 36
+  action resize:
+    size = size + 1
+  view:
+    column:
+      button "Grow" press=resize
+      text "A" font-size=(size * 0.5) line-height="13px"
+"#,
+    )
+    .unwrap();
+    let linked = exact_core_link::emit(&control).unwrap();
+    assert!(linked.contains("parse_scalar_open"));
+    assert!(!linked.contains("LineHeights::PLAIN"));
+    let full = |v: &Value| (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, v);
+    for (value, expected) in [
+        (Value::str("0px"), Set(Length(0))),
+        (Value::str(" 40.5PX "), Set(Length(2592))),
+        (Value::str("1.25e1px"), Set(Length(800))),
+        (Value::str("40.0000001px"), Set(Length(2560))),
+        (Value::Number(0.), Set(Factor(0))),
+        (Value::Number(1.5), Set(Factor(1.5_f32.to_bits()))),
+        (Value::str("1.25REM"), Set(Rem(1.25_f32.to_bits()))),
+        (
+            Value::str("2.1267e37rem"),
+            Set(Rem(2.1267e37_f32.to_bits())),
+        ),
+        (Value::str("\t.15e1rem\n"), Set(Rem(1.5_f32.to_bits()))),
+        (Value::str(" NORMAL "), Set(Auto)),
+        (Value::str(""), Clear),
+        (Value::str("  "), Clear),
+        (Value::str(" unset "), Clear),
+        (Value::str("InHerit"), Clear),
+    ] {
+        assert_eq!(open(&value), Some(expected), "{value:?}");
+        assert_eq!(open(&value), full(&value), "{value:?}");
+    }
+    for word in ["1.1px", "33554432px"] {
+        let value = Value::str(word);
+        assert_eq!(open(&value), None);
+        assert_eq!(full(&value), None);
+    }
+    for word in [
+        "-1px", "40.px", "NaNpx", "1e999px", "40pxpx", "4é", "40%", "1.5",
+    ] {
+        let value = Value::str(word);
+        assert!(matches!(full(&value), Some(Invalid(_))), "{word}");
+        assert_eq!(open(&value), None, "{word}");
+    }
+    for word in [
+        "1.rem",
+        "1.e2rem",
+        "1.5rem\u{a0}",
+        "\u{b}1rem",
+        "1.5 rem",
+        "2.13e37rem",
+        "3e37rem",
+        "3.4028235e38rem",
+    ] {
+        use exact_core::style_ir::{literal, StylePropId};
+        let value = Value::str(word);
+        assert!(matches!(full(&value), Some(Invalid(_))), "{word:?}");
+        assert_eq!(open(&value), None, "{word:?}");
+        assert_eq!(
+            literal::value(StylePropId::LINE_HEIGHT, literal::Literal::Str(word)),
+            None,
+            "{word:?}"
+        );
+    }
+    for n in [-1., f64::NAN, f64::INFINITY, f64::MAX] {
+        assert_eq!(open(&Value::Number(n)), None);
+    }
+}
+
+#[test]
+fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
+    for (expression, required) in [
+        ("size", false),
+        ("`${size}px`", false),
+        ("`${size}REM`", true),
+        ("unit", true),
+        ("`${unit}m`", true),
+    ] {
+        let source = format!(
+            r#"component App:
+  state size = 2
+  state unit = "40px"
+  action change:
+    unit = size > 3 ? "1.5rem" : "1.5re"
+    size = size + 1
+  view:
+    column:
+      text "A" font-size=20 line-height={expression}
+      button "Go" press=change
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::emit(&plan).unwrap();
+        assert!(links.contains("LineHeights::PLAIN"), "{expression}");
+        assert_eq!(links.contains("BODY_READERS"), required, "{expression}");
+    }
+}

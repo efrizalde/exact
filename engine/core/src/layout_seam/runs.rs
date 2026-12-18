@@ -95,7 +95,7 @@ impl LayoutSeam {
         para_color: u32,
         out: &mut Vec<OwnedTextRun>,
     ) -> Result<(), CoreFault> {
-        let mut cur = self.rows.get(slot).and_then(|r| r.first);
+        let mut cur = self.rows.get(slot).and_then(|r| r.first.get());
         while let Some(child) = cur {
             let Some(row) = self.rows.get(child) else {
                 break;

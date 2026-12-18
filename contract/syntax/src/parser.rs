@@ -16,6 +16,7 @@ mod color_profile;
 mod component;
 mod decls;
 mod decorations;
+mod drag;
 mod enums;
 mod expr;
 mod json;

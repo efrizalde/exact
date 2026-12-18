@@ -216,6 +216,18 @@ pub enum FieldAction {
     Control(ControlEdit),
     Choose(Box<FieldChoice>),
     Files(Box<FileSelection>),
+    Dialog(Box<DialogInput>),
+}
+
+/// A displayed command button, or a dismissal request addressed to the
+/// dialog itself when there is no button. The worker retains the visit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DialogInput {
+    pub command: Option<String>,
+    pub name: String,
+    pub dialog: Node,
+    pub generation: u32,
+    pub top: Option<String>,
 }
 
 /// A shown file field's constraints and the session's Picked metadata.

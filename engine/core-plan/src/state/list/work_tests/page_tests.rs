@@ -68,6 +68,7 @@ fn appending_a_page_keys_only_its_items_and_keeps_the_mounted_window() {
         assert_eq!(count(&s), "64");
         settle(&mut s, id, 240.);
         let mounted = rows(&s, id);
+        let mounts = s.list(id).unwrap().mounts.clone();
         #[cfg(debug_assertions)]
         let reads = |s: &Session| {
             s.state
@@ -100,6 +101,7 @@ fn appending_a_page_keys_only_its_items_and_keeps_the_mounted_window() {
             assert_eq!(count(&s), start.to_string());
             assert_eq!(s.list(id).unwrap().len(), start as usize);
             assert_eq!(rows(&s, id), mounted);
+            assert!(Rc::ptr_eq(&mounts, &s.list(id).unwrap().mounts));
             assert_eq!(s.window_position(id).unwrap().0, 240.);
             if cfg!(debug_assertions) {
                 let visits = after.rows_visited - before.rows_visited;

@@ -11,12 +11,16 @@ fn publish_history_commit_matrix() {
     let manifest = include_str!("history-app.json");
     fs::write(app.join("app.json"), manifest).unwrap();
     let ready = include_str!("history-commits.contract");
-    let closed = ready.replace("dialog id", "dialog overflow=\"auto\" id");
     let small = "range(24)";
     assert_eq!(ready.matches(small).count(), 1, "one retained row fixture");
     let many = ready.replace(small, "range(192)");
     let scroller = "scroll width=320 height=150 overflow=\"auto\"";
     assert_eq!(ready.matches(scroller).count(), 1, "one declared scroller");
+    let disabled = r#"button disabled=true overflow="auto" height=80 testId="disabled-scroll":
+              text "Long label" min-height=700"#;
+    let closed = ready
+        .replace("dialog id", "dialog overflow=\"auto\" id")
+        .replace(scroller, &format!("{disabled}\n            {scroller}"));
     let window = ready.replace(scroller, "column width=320 height=150");
     let window_many = window.replace(small, "range(192)");
     let retained =
@@ -142,10 +146,9 @@ fn publish_history_commit_matrix() {
             "              column",
         );
     let paths_ordinary = paths.replace("type=\"password\"", "type=\"text\"");
-    let paths_earlier = paths.replace(
-        "state draft = \"initial\"",
-        "state draft = \"RowKeyProbe-N7q4\"",
-    );
+    let initial = r#"state draft = "initial""#;
+    let earlier = r#"state draft = "RowKeyProbe-N7q4""#;
+    let paths_earlier = paths.replace(initial, earlier);
     let sensitive_ready = ready.replace("input input=edit", "input type=\"password\" input=edit");
     let sensitive_many = sensitive_ready.replace(small, "range(192)");
     let tabs = paths.replacen(
@@ -202,10 +205,7 @@ fn publish_history_commit_matrix() {
         "list listStyle=\"none\"",
         "list virtualized=true estimated-item-height=96 listStyle=\"none\" display=\"block\" height=130 overflow-y=\"auto\"",
     );
-    let paths_legacy = paths_windowed.replace(
-        "state draft = \"initial\"",
-        "state draft = \"RowKeyProbe-N7q4\"",
-    );
+    let paths_legacy = paths_windowed.replace(initial, earlier);
     let paths_fetched = paths
         .replace(
             "component RecordedPaths:",

@@ -8,6 +8,7 @@ const PANEL: &str = "display=(e.id == top(nav).id ? \"flex\" : \"none\")";
 const INCLUDES: &str = r#"display=(e.name.includes("home") ? "flex" : "none")"#;
 const VISIT: &str = r#"display=(e.id == 1 && ["home@1", "cart@3"].includes(`${e.name}@${e.id}`) ? "none" : "flex")"#;
 const INDEX_OF: &str = r#"display=(e.name.indexOf(top(nav).name) == -1 ? "none" : "flex")"#;
+const AT: &str = r#"display=(t.stack.at(-1)?.name == some(nav.tab) ? "flex" : "none")"#;
 const STARTS_WITH: &str = r#"display=(e.name.startsWith("home") ? "flex" : "none")"#;
 const ENDS_WITH: &str = r#"display=(e.name.endsWith("home") ? "flex" : "none")"#;
 const LENGTH: &str = r#"display=(e.name.length > 0 ? "flex" : "none")"#;
@@ -90,6 +91,7 @@ fn a_panel_requires_a_supported_guard_and_closed_display_values() {
         r#"display=(["home@1", "cart@3"].includes(`${e.name}@${e.id}`) ? `${e.id}` : "flex")"#,
         r#"overflow-x=(`${e.id}` == "1" ? "hidden" : "visible")"#,
         r#"overflow-x=(e.name.indexOf("om") == 1 ? "hidden" : "visible")"#,
+        r#"overflow-x=(t.stack.at(-1) == none ? "hidden" : "visible")"#,
         "overflow-x=(e.id == top(nav).id ? \"hidden\" : \"visible\")",
     ];
     for seed in seeds {
@@ -125,6 +127,7 @@ fn a_panel_requires_a_supported_guard_and_closed_display_values() {
         INCLUDES,
         VISIT,
         INDEX_OF,
+        AT,
         STARTS_WITH,
         ENDS_WITH,
         LENGTH,
@@ -171,6 +174,7 @@ fn links_without_the_block_refuse_the_guard_by_its_keys() {
         INCLUDES,
         VISIT,
         INDEX_OF,
+        AT,
         STARTS_WITH,
         ENDS_WITH,
         LENGTH,
@@ -234,6 +238,7 @@ fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
         INCLUDES,
         VISIT,
         INDEX_OF,
+        AT,
         STARTS_WITH,
         ENDS_WITH,
         LENGTH,
@@ -245,6 +250,7 @@ fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
             matches!(guard, INCLUDES | VISIT)
         );
         assert_eq!(links.contains("calls::index_of"), guard == INDEX_OF);
+        assert_eq!(links.contains("calls::at"), guard == AT);
         assert_eq!(links.contains("calls::starts_with"), guard == STARTS_WITH);
         assert_eq!(links.contains("calls::ends_with"), guard == ENDS_WITH);
         assert_eq!(links.contains("calls::length"), guard == LENGTH);
@@ -261,8 +267,22 @@ fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
     assert!(!links.contains("calls::to_string"));
     let choice = contract::compile(include_str!("fixtures/choice.contract")).unwrap();
     let choice = Plan::decode(&choice.encode()).unwrap();
-    for plan in [page("display=\"flex\""), choice] {
+    let derived = contract::compile(
+        r#"component App:
+  state items: string[2] = ["shop", "news"]
+  derive last = items.at(-1)
+  view:
+    view display=(last == none ? "none" : "flex")
+"#,
+    )
+    .unwrap();
+    for (plan, indexed) in [
+        (page("display=\"flex\""), false),
+        (choice, false),
+        (derived, true),
+    ] {
         let links = exact_core_link::emit(&plan).unwrap();
+        assert_eq!(links.contains("calls::at"), indexed);
         assert_eq!(mask(&links) & block, 0, "{links}");
         for name in &selected {
             assert!(!links.contains(name), "{name}: {links}");
@@ -295,10 +315,12 @@ fn check_tab_switch<const DATA: bool, const SELECT: u32>(
 }
 
 #[test]
-fn retained_panels_follow_index_of_on_a_tab_change() {
-    check_tab_switch(
-        exact_core_link::boot(&page(INDEX_OF), 7, Default::default(), StyleColumn::Web).unwrap(),
-    );
+fn retained_panels_follow_index_of_and_at_on_a_tab_change() {
+    for guard in [INDEX_OF, AT] {
+        check_tab_switch(
+            exact_core_link::boot(&page(guard), 7, Default::default(), StyleColumn::Web).unwrap(),
+        );
+    }
 }
 
 #[test]
@@ -344,7 +366,7 @@ fn a_product_shows_the_panel_its_route_selects() {
         exact_core_plan::boot_linked::<false, SELECT>(&plan, 7, Default::default(), "/", 0., links)
             .unwrap();
     check_tab_switch(session);
-    for guard in [INCLUDES, INDEX_OF, STARTS_WITH, ENDS_WITH, LENGTH] {
+    for guard in [INCLUDES, INDEX_OF, AT, STARTS_WITH, ENDS_WITH, LENGTH] {
         let refused = links.admit_linked::<false, SELECT>(&page(guard)).unwrap();
         assert_eq!(
             refused.missing.keys().collect::<Vec<_>>(),

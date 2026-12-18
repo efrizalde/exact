@@ -58,6 +58,102 @@ impl MeasureLeaf for FixedTextLeaf {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum StretchItem {
+    Empty,
+    Container,
+    Measured,
+}
+
+fn stretch_item_height(
+    solver: Solver,
+    item: StretchItem,
+    align: AlignSelf,
+    budget: u32,
+    lengths: [LengthValue; 3],
+) -> LayoutUnit {
+    let [height, min, max] = lengths;
+    let mut tree = SimpleTree::default();
+    let mut parent = common::sized(100., 100.);
+    if solver == Solver::Grid {
+        parent.display = Display::Grid;
+        parent.grid.columns = vec![GridTrackSize::Length(lpx(100.))];
+        parent.grid.rows = vec![if max.is_stretch() {
+            GridTrackSize::Length(lpx(100.))
+        } else {
+            GridTrackSize::Auto
+        }];
+    }
+    let root = tree.insert(None, parent);
+    let node = tree.insert(
+        Some(root),
+        BoxStyle {
+            leaf_sizing: match item {
+                StretchItem::Measured => LeafSizing::BlockText,
+                _ => LeafSizing::Intrinsic,
+            },
+            align_self: align,
+            size: [LengthValue::Auto, height],
+            min_size: [LengthValue::Auto, min],
+            max_size: [LengthValue::Auto, max],
+            margin: [lpx(5.); 4],
+            padding: [lpx(3.); 4],
+            ..block()
+        },
+    );
+    match item {
+        StretchItem::Measured => tree
+            .set_measured_leaf(
+                node,
+                tree.epoch(node),
+                Some(Rc::new(FixedTextLeaf {
+                    chars: 4,
+                    line_h: 20,
+                })),
+            )
+            .unwrap(),
+        StretchItem::Container => {
+            tree.insert(Some(node), common::sized(10., 10.));
+        }
+        StretchItem::Empty => {}
+    }
+    let mut job = new_session(tree);
+    job.start(root, space(100), solver).unwrap();
+    let id = finish(&mut job, budget).root;
+    let child = job.arena().get(id).children.get(0).unwrap().fragment;
+    job.arena().get(child).size.height
+}
+
+#[test]
+fn stretch_sizes_and_limits_use_the_final_offer_at_both_budgets() {
+    let stretch = LengthValue::Keyword(SizeKeyword::Stretch);
+    let auto = LengthValue::Auto;
+    for (solver, item) in [
+        (Solver::Block, StretchItem::Measured),
+        (Solver::Grid, StretchItem::Measured),
+        (Solver::Grid, StretchItem::Container),
+        (Solver::Grid, StretchItem::Empty),
+    ] {
+        for lengths in [
+            [stretch, auto, auto],
+            [auto, stretch, auto],
+            [lpx(150.), auto, stretch],
+            [auto, stretch, lpx(50.)],
+        ] {
+            for align in [AlignSelf::Start, AlignSelf::Stretch] {
+                for budget in [1, u32::MAX] {
+                    let height = stretch_item_height(solver, item, align, budget, lengths);
+                    assert_eq!(
+                        height,
+                        u(90),
+                        "{solver:?} {item:?} {lengths:?} {align:?} budget {budget}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn assert_same_geometry(a: &FragmentArena, aid: FragmentId, b: &FragmentArena, bid: FragmentId) {
     let fa = a.get(aid);
     let fb = b.get(bid);
@@ -516,6 +612,52 @@ fn float_clear_and_bfc_expansion_match_across_budgets() {
         canonicalize_fragment_tree(j1.arena(), a1.root),
         canonicalize_fragment_tree(j2.arena(), a2.root),
     );
+}
+
+#[test]
+fn a_column_measures_an_orthogonal_items_inline_basis_before_stretch() {
+    let writing = Writing {
+        mode: WritingMode::VerticalRl,
+        ..Default::default()
+    };
+    let stretch = LengthValue::Keyword(SizeKeyword::Stretch);
+    let auto = LengthValue::Auto;
+    for (min, max, width) in [(stretch, auto, 190), (auto, stretch, 55)] {
+        for budget in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    writing,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Stretch,
+                    ..common::sized(100., 200.)
+                },
+            );
+            let item = tree.insert(
+                Some(root),
+                BoxStyle {
+                    padding: [lpct(0.1); 4],
+                    margin: [lpct(0.05); 4],
+                    min_size: [min, auto],
+                    max_size: [max, auto],
+                    ..block()
+                },
+            );
+            tree.insert(Some(item), common::sized(35., 20.));
+            let mut job = new_session(tree);
+            let mut offer = space(100);
+            offer.writing = writing;
+            job.start(root, offer, Solver::Flex).unwrap();
+            let id = finish(&mut job, budget).root;
+            let parent = job.arena().get(id);
+            let child = parent.children.get(0).unwrap();
+            let size = job.arena().get(child.fragment).size;
+            assert_eq!((size.width, size.height), (u(width), u(90)));
+            assert_eq!((child.offset.x, child.offset.y), (u(195 - width), u(5)));
+        }
+    }
 }
 
 /// Wave 8D (D4a): Single-pass non-destructive inline min/max intrinsics produce
