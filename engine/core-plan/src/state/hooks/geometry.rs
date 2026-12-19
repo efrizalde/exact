@@ -8,11 +8,14 @@ pub(in crate::state) struct Geometry {
     pub(super) frames: BTreeMap<String, Rect>,
     /// Only boxes whose visible bounds differ from layout need an entry.
     pub(super) transformed: BTreeMap<String, Rect>,
+    #[cfg(any(exact_mac_selection, not(exact_core_product)))]
     editor_revision: u64,
+    #[cfg(any(exact_mac_selection, not(exact_core_product)))]
     selection: Option<Box<(u32, String, [u32; 2], Rect)>>,
 }
 
 impl Geometry {
+    #[cfg(any(exact_mac_selection, not(exact_core_product)))]
     fn observe(
         &mut self,
         revision: u64,
@@ -47,6 +50,7 @@ impl Geometry {
                 let visible = matches!(op, Stdlib::Frame).then(|| self.transformed.get(id));
                 visible.flatten().or_else(|| self.frames.get(id)).copied()
             }
+            #[cfg(any(exact_mac_selection, not(exact_core_product)))]
             (Stdlib::RangeFrame, [id, Value::Number(a), Value::Number(b)]) => self
                 .selection
                 .as_deref()
@@ -70,6 +74,7 @@ pub fn geometry_record(rect: Option<Rect>) -> Value {
     Value::record(vec![x, y, w, h, Value::Bool(false), unavailable])
 }
 
+#[cfg(any(exact_mac_selection, not(exact_core_product)))]
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn observe_selection(
         &mut self,
@@ -89,5 +94,5 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(exact_mac_selection, not(exact_core_product))))]
 mod tests;

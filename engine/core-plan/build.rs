@@ -184,6 +184,7 @@ fn main() {
     let level = rows(&heading["fields"]).find(|f| f[0] == "level").unwrap();
     let bounds = &level[2];
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_selection)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");

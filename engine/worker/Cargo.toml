@@ -16,4 +16,4 @@ exact-kernel-style = { path = "../../kernel/style" }
 contract = { path = "../../contract/cli" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_host_appkit)', 'cfg(exact_native)', 'cfg(exact_geometry_observers)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_host_appkit)', 'cfg(exact_native)', 'cfg(exact_mac_replacements)', 'cfg(exact_geometry_observers)'] }

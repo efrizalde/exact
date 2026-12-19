@@ -29,10 +29,16 @@ struct WorkerCapability {
 
 use commands::HostWake;
 
+struct ShownInput {
+    identity: ShownIdentity,
+    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
+    sequence: u64,
+}
+
 /// Metadata published atomically alongside each revision so main never blocks on the worker.
 #[derive(Default)]
 struct PublishedMeta {
-    pending_shown: VecDeque<(ShownIdentity, u64)>,
+    pending_shown: VecDeque<ShownInput>,
     #[cfg(exact_wakelock)]
     wakelock: Option<exact_apple_session::WakeRecord>,
     #[cfg(any(test, feature = "worker-haptics"))]
@@ -288,14 +294,12 @@ impl WorkerCore {
                 generation,
                 input,
             } => {
-                let Some((identity, _sequence)) =
-                    self.meta.0.lock().unwrap().pending_shown.pop_front()
-                else {
+                let Some(shown) = self.meta.0.lock().unwrap().pending_shown.pop_front() else {
                     return Verdict::WrongSession;
                 };
-                #[cfg(all(exact_host_appkit, exact_native))]
+                #[cfg(any(exact_mac_selection, exact_mac_replacements))]
                 {
-                    self.requests.input_through = Some(_sequence);
+                    self.requests.input_through = Some(shown.sequence);
                 }
                 #[cfg(exact_mac_reader)]
                 if !self.reader_event_current(&input) {
@@ -304,7 +308,7 @@ impl WorkerCore {
                 return self
                     .loaded
                     .engine
-                    .post_shown(identity, revision, generation, *input);
+                    .post_shown(shown.identity, revision, generation, *input);
             }
             other => self.loaded.post(other),
         }
@@ -1207,7 +1211,7 @@ impl WorkerSession {
         #[cfg(any(exact_host_appkit, test))]
         let editing = match input {
             Event::Text { .. } => true,
-            #[cfg(exact_native)]
+            #[cfg(all(exact_native, exact_mac_replacements))]
             Event::Native {
                 kind: exact_scene::NativeEvent::RangeReplacement,
                 ..
@@ -1231,16 +1235,20 @@ impl WorkerSession {
             worker.post_pointer_coalesced(event)
         };
         match post() {
-            Ok((sequence, replaced)) => {
+            Ok((_sequence, replaced)) => {
                 if replaced {
                     meta.pending_shown.pop_back();
                 }
-                meta.pending_shown.push_back((identity, sequence));
+                meta.pending_shown.push_back(ShownInput {
+                    identity,
+                    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
+                    sequence: _sequence,
+                });
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
                     meta.appkit
                         .edits
-                        .insert(target.node, (target.generation, sequence));
+                        .insert(target.node, (target.generation, _sequence));
                 }
                 if let Some(q) = queued.as_mut() {
                     *q = true

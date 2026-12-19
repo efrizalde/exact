@@ -931,6 +931,8 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
+    pub mac_selection: bool,
+    pub mac_replacements: bool,
     pub mac_markdown: bool,
     pub geometry_observers: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
@@ -1015,6 +1017,12 @@ pub fn core_archive_recipe(
         if plan.mac_markdown {
             extra_cfgs.push("exact_mac_markdown");
         }
+        if plan.mac_selection {
+            extra_cfgs.push("exact_mac_selection");
+        }
+        if plan.mac_replacements {
+            extra_cfgs.push("exact_mac_replacements");
+        }
         if plan.mac_reader {
             extra_cfgs.push("exact_mac_reader");
         }
@@ -1063,6 +1071,7 @@ pub fn build_target_dynamic_core_archive(
         cfgs.extend([
             "exact_host_appkit",
             "exact_mac_markdown",
+            "exact_mac_selection",
             "exact_geometry_observers",
         ]);
     }

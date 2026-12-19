@@ -1,10 +1,13 @@
 struct MacTextReplacement {
+  let multiple: Bool
   private var pending: TextReplacement?
   private var owners = [UInt32: UInt32]()
 
   // Focus and input can publish another scene before the next command.
   @MainActor init(_ host: SessionView, _ ids: @autoclosure () -> [UInt32]) {
-    for id in ids() {
+    let targets = ids()
+    multiple = targets.count > 1
+    for id in targets {
       if let node = host.snapshot?.node(id), macFieldSettled(host, node) {
         owners[id] = node.generation
       }

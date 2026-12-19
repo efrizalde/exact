@@ -19,11 +19,10 @@ pub(crate) struct Scan {
 }
 
 pub(crate) fn any_instruction(plan: &Plan, mut pred: impl FnMut(Instruction) -> bool) -> bool {
-    let (mut hit, mut scan) = (false, Scan::default());
+    let mut hit = false;
     plan.each_code(&mut |code| {
         if !hit {
-            let (bytes, _) = plan.read_code_at(code);
-            scan.walk(&bytes, |ins| hit |= pred(ins));
+            hit = Scan::instructions(&plan.code_at(code)).any(&mut pred);
         }
     });
     hit
@@ -36,14 +35,8 @@ fn action_command(
     id: exact_plan::ActionsId,
     matches: impl Fn(&str) -> bool,
 ) -> bool {
-    let (bytes, _) = plan.read_code_at(plan.action(id).body);
-    let mut hit = false;
-    Scan::default().walk(&bytes, |ins| {
-        if ins.op == Opcode::Command {
-            hit |= matches(plan.str(ins.string.unwrap()));
-        }
-    });
-    hit
+    Scan::instructions(&plan.read_code_at(plan.action(id).body).0)
+        .any(|ins| ins.op == Opcode::Command && ins.string.is_some_and(|id| matches(plan.str(id))))
 }
 
 pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
@@ -138,17 +131,10 @@ fn clipboard_required_for<const PACKAGES: bool>(plan: &exact_plan::Plan) -> bool
     if plan.modules.is_empty() && !plan.strings.iter().any(|s| s == "copyText") {
         return false;
     }
-    let mut scan = Scan::default();
     native_action_entries(plan).any(|action| {
-        let (bytes, _) = plan.read_code_at(plan.action(action).body);
-        let mut writes = false;
-        scan.walk(&bytes, |ins| {
-            writes |= ins.op == Opcode::Command
-                && ins
-                    .string
-                    .is_some_and(|id| clipboard_command_for::<PACKAGES>(plan, plan.str(id)));
-        });
-        writes
+        action_command(plan, action, |name| {
+            clipboard_command_for::<PACKAGES>(plan, name)
+        })
     })
 }
 
@@ -208,23 +194,32 @@ impl Scan {
         }
     }
 
-    pub fn walk(&mut self, bytes: &[u8], mut f: impl FnMut(Instruction)) {
+    pub(crate) fn instructions(bytes: &[u8]) -> impl Iterator<Item = Instruction> + '_ {
         // Called only on a row range accepted by Plan::validate.
         let mut r = Reader::new(bytes);
-        while !r.is_empty() {
-            let (op, args) = exact_core_eval::instruction(&mut r).expect("validated instruction");
-            let i = Instruction {
-                op,
-                operand: args[0],
-                second: args[1],
-                third: args[2],
-                string: op
-                    .operands()
-                    .iter()
-                    .position(|o| matches!(o, exact_plan::Operand::Str))
-                    .map(|at| StrId(args[at] as u32)),
-                function: (op == Opcode::Call).then(|| Stdlib::from_wire(args[0] as u8).unwrap()),
-            };
+        core::iter::from_fn(move || {
+            (!r.is_empty()).then(|| {
+                let (op, args) =
+                    exact_core_eval::instruction(&mut r).expect("validated instruction");
+                Instruction {
+                    op,
+                    operand: args[0],
+                    second: args[1],
+                    third: args[2],
+                    string: op
+                        .operands()
+                        .iter()
+                        .position(|o| matches!(o, exact_plan::Operand::Str))
+                        .map(|at| StrId(args[at] as u32)),
+                    function: (op == Opcode::Call)
+                        .then(|| Stdlib::from_wire(args[0] as u8).unwrap()),
+                }
+            })
+        })
+    }
+
+    pub fn walk(&mut self, bytes: &[u8], mut f: impl FnMut(Instruction)) {
+        for i in Self::instructions(bytes) {
             #[cfg(test)]
             {
                 self.instructions += 1;

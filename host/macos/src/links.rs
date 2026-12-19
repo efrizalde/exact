@@ -863,17 +863,11 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
   if let field = view as? NSTextField & MacBorderSurface {
     field.isEnabled = enabled
     field.isEditable = editable
-    if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }
     if field.font != font { field.font = font }
     field.applyMacAlignment(alignment)
     applyMacFieldBox(field, node, snapshot, dark)
     field.textColor = color
-    if let hints {
-      field.applyPlaceholder(hints.placeholder, colour: phColor, dark: dark)
-    } else {
-      field.applyPlaceholder("", colour: nil)
-    }
-    field.setAccessibilityLabel(name.isEmpty ? nil : name)
+    field.applyPlaceholder(hints?.placeholder ?? "", colour: phColor, dark: dark)
     (field as? SceneTextField)?.fieldHints = hints
 "#,
         );
@@ -888,7 +882,6 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
     let area = areaScroll.textArea
     area.isEditable = editable
     area.isSelectable = enabled
-    if disabled && areaScroll.alphaValue == 1 { areaScroll.alphaValue = 0.45 }
 "#,
         );
         swift.push_str(if selected.markdown_editor {
@@ -912,8 +905,9 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
             swift.push_str("    if hints?.contentSizing == 1 { area.applyGrowingEditor(ts) }\n");
         }
         swift.push_str(
-            r#"    area.setAccessibilityLabel(name.isEmpty ? nil : name)
-  }
+            r#"  }
+  if disabled && view.alphaValue == 1 { view.alphaValue = 0.45 }
+  (scroll?.textArea ?? view).setAccessibilityLabel(name.isEmpty ? nil : name)
   view.setAccessibilityIdentifier(testId ?? "")
   return true
 }

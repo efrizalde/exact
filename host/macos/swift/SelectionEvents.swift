@@ -32,7 +32,7 @@ import AppKit
   private weak var editor: NSTextView?
   private var id: UInt32 = 0
   private var generation: UInt32 = 0
-  private var paragraph = false
+  private var paragraph: Bool { owner is SceneTextView }
   private var scheduled = false
   private var changed = false
   private var last: NSRange?
@@ -47,28 +47,23 @@ import AppKit
   }
 
   func bind(
-    _ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView?, paragraph: Bool
+    _ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView?
   ) {
     guard let node = host.snapshot?.node(id) else { return }
-    if owner === view, self.id == id, generation == node.generation {
-      if self.editor === editor { return }
-    } else {
-      reset()
-    }
+    let sameOwner = owner === view && self.id == id && generation == node.generation
+    if sameOwner && self.editor === editor { return }
+    if !sameOwner { reset() }
     self.host = host
     self.id = id
     self.owner = view
     self.editor = editor
     generation = node.generation
-    self.paragraph = paragraph
     let center = NotificationCenter.default
     center.removeObserver(self)
     guard let editor else { return }
     center.addObserver(
       self, selector: #selector(selectionChanged), name: NSTextView.didChangeSelectionNotification,
       object: editor)
-    center.addObserver(
-      self, selector: #selector(ended), name: NSText.didEndEditingNotification, object: editor)
   }
 
   private func observeClips(_ editor: NSTextView?) {
@@ -84,15 +79,6 @@ import AppKit
     }
   }
 
-  func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {
-    guard let host, let editor else { return }
-    bind(host, id, field, editor, paragraph: false)
-    if let saved, !editor.hasMarkedText(), NSMaxRange(saved) <= editor.string.utf16.count {
-      editor.setSelectedRange(saved)
-    }
-    selectionChanged()
-  }
-
   private var current: Bool {
     guard let host, let owner, !host.retired,
       host.snapshot?.node(id)?.generation == generation,
@@ -102,20 +88,14 @@ import AppKit
     return editor?.isDescendant(of: owner) == true
   }
 
-  @objc private func ended() {
-    observeClips(nil)
-    if host?.editorData.selections.active === self { refresh() }
-  }
-
   @objc func selectionChanged() {
     guard current, let editor else { return }
-    if editor.hasMarkedText() {
+    guard !editor.hasMarkedText() else {
       changed = false
-      refresh()
-    } else {
-      let range = editor.selectedRange()
-      selected(range, direction: saved == range ? direction : "none")
+      return refresh()
     }
+    let range = editor.selectedRange()
+    selected(range, direction: saved == range ? direction : "none")
   }
 
   func selected(_ range: NSRange, direction: String) {
@@ -198,13 +178,9 @@ import AppKit
     guard let layout = editor.textLayoutManager, let content = layout.textContentManager,
       let start = content.location(content.documentRange.location, offsetBy: range.location),
       let end = content.location(start, offsetBy: range.length),
-      let span = NSTextRange(location: start, end: end)
+      let span = NSTextRange(location: start, end: end),
+      layout.textViewportLayoutController.viewportRange?.contains(span) != false
     else { return [] }
-    if let viewport = layout.textViewportLayoutController.viewportRange,
-      !viewport.contains(span)
-    {
-      return []
-    }
     let origin = editor.textContainerOrigin
     var rects = [NSRect]()
     var complete = true

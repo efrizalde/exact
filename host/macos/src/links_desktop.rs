@@ -37,7 +37,7 @@ pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
 }
 "#
     } else {
-        "struct MacDocumentSelection {\n  @inline(__always) func bind(_ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView, paragraph: Bool) {}\n}\n@inline(__always) func clearMacDocumentSelection(_ host: SessionView) {}\n"
+        "struct MacDocumentSelection {\n  @inline(__always) func bind(_ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView) {}\n}\n@inline(__always) func clearMacDocumentSelection(_ host: SessionView) {}\n"
     });
 }
 
@@ -1227,8 +1227,17 @@ struct MacPointerInput {
     if selected.worker_engine
         && (selected.host_commands || selected.dialogs || selected.ordered_keys)
     {
-        header.push_str("void *exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t, uint32_t, uint32_t));\n");
-        header.push_str("void exact_worker_finish_window_updates(void *);\n");
+        header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t, uint32_t, uint32_t));\n");
+        if selected.archive_plan.mac_replacements {
+            header.push_str("void *exact_worker_hold_revisions(void *);\nvoid exact_worker_finish_window_updates(void *);\n");
+            swift.push_str(r#"func holdWorkerEdits(_ session: UnsafeMutableRawPointer, _ edits: MacTextReplacement) -> (() -> Void)? {
+  guard edits.multiple, let batch = exact_worker_hold_revisions(session) else { return nil }
+  return { exact_worker_finish_window_updates(batch) }
+}
+"#);
+        } else {
+            swift.push_str("@inline(__always) func holdWorkerEdits(_ session: UnsafeMutableRawPointer, _ edits: MacTextReplacement) -> (() -> Void)? { nil }\n");
+        }
         swift.push_str(include_str!("../swift/WorkerWindowUpdates.swift"));
         if !selected.dialogs {
             swift.push_str("@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n");

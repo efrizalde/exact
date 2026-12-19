@@ -449,7 +449,7 @@ where
         }
         #[cfg(not(exact_core_no_std))]
         if let Some(revision) = next {
-            #[cfg(all(exact_native, exact_host_appkit))]
+            #[cfg(exact_mac_selection)]
             session.forget_selection_frame();
             self.retire_image_sizes(revision);
         }

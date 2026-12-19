@@ -2203,7 +2203,7 @@ grow = [
   [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
   [85, "Preserve the cutoff and fire count across replies in an authored clock advance (LLP 1172.025.000 §1.1)."],
   [470, "Resolve committed orientation requests and share route visibility with wake (LLP 1172.008.001 D3)."],
-  [37, "Resolve text ranges against the presented revision and cache measured glyph bounds (LLP 1258.001 D3.1)."],
+  [31, "Resolve text ranges against the presented revision and cache measured glyph bounds (LLP 1258.001 D3.1)."],
 ]
 
 [[piece]]
@@ -4434,7 +4434,7 @@ grow = [
   [91, "Select a standalone AppKit wake reader and share one display assertion across visible windows (LLP 1172.008.001 D2)."],
   [5, "Preserve inspector reading distance across local changes to either vertical inset (LLP 1263.001 D1)."],
   [53, "Apply AppKit list placements from the scene and send gesture notices and answers before scroll reports (LLP 1172.002.001 D2, D3)."],
-  [356, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3)."],
+  [351, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3.1)."],
 ]
 
 [[piece]]

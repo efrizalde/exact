@@ -87,12 +87,7 @@ pub enum HostCommand<Id = u32, Target = u32> {
 }
 
 #[cfg(not(exact_core_no_std))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RangeMode {
-    None,
-    Forward,
-    Backward,
-}
+pub use exact_scene::selection_payload::RangeMode;
 
 #[cfg(not(exact_core_no_std))]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,7 +192,6 @@ impl WindowState {
     #[cfg(not(exact_core_no_std))]
     pub(super) fn sibling(&self) -> Self {
         Self {
-            viewport: self.viewport,
             // A sibling has its own native view hierarchy from the first frame.
             env: self.env.as_deref().map(|env| {
                 Box::new(BoxedEnv {
@@ -209,20 +203,12 @@ impl WindowState {
             rooted: self.rooted,
             back_to_first_tab: self.back_to_first_tab,
             webpage_origin: self.webpage_origin.clone(),
-            intents: Vec::new(),
-            surface_messages: Vec::new(),
             app: self.app.clone(),
             seen_auth_epoch: self.seen_auth_epoch,
             is_primary: self.is_primary,
             local_app_scheme: self.local_app_scheme,
-            pending_host_commands: Vec::new(),
-            resolved_host_commands: Vec::new(),
-            in_flight_host_commands: None,
-            points: self.points,
             insets: self.insets,
-            body: self.body,
-            #[cfg(exact_material_type)]
-            next_font: None,
+            ..Self::new(self.viewport, self.body, self.points)
         }
     }
 

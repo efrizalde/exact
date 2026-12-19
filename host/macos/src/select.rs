@@ -110,6 +110,8 @@ selection_flags! {
         debug_info: false,
         appkit_host: true,
         mac_reader: false,
+        mac_selection: true,
+        mac_replacements: false,
         mac_markdown: true,
         geometry_observers: true,
         host_requires_std: true,
@@ -485,6 +487,7 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_markdown: markdown_reader,
+        mac_selection: selection_input,
         geometry_observers,
         host_requires_std: selection_input
             || s.webview
@@ -545,6 +548,7 @@ pub(crate) fn select_with_modules(
                 && exact_core_plan::any_command(plan, |name, _| {
                     matches!(name, "focus" | "blur" | "setRangeText")
                 })));
+    s.archive_plan.mac_replacements = s.worker_engine && s.replace_text;
     s.archive_plan.mac_reader = s.worker_engine && s.webview;
 
     s.worker_font_weights = worker_font_weights(plan);

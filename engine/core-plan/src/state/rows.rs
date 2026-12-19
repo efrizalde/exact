@@ -155,18 +155,7 @@ impl<S: Sole> WindowHook for core::cell::RefCell<S> {
 
 /// Whether any body of the plan reads an occurrence's index.
 pub(crate) fn reads_index(p: &Plan) -> bool {
-    let mut found = false;
-    p.each_code(&mut |c| {
-        let bytes = p.code_at(c);
-        let mut r = exact_plan::bytes::Reader::new(&bytes);
-        while !r.is_empty() && !found {
-            match exact_core_eval::instruction(&mut r) {
-                Ok((op, _)) => found = op == Opcode::LoadIndex,
-                Err(_) => return,
-            }
-        }
-    });
-    found
+    crate::code::any_instruction(p, |ins| ins.op == Opcode::LoadIndex)
 }
 
 /// The frame address of an occurrence of the region at `path`, as its render names it.

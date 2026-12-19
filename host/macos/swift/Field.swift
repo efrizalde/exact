@@ -297,18 +297,13 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface, 
   }
 
   override func becomeFirstResponder() -> Bool {
-    let accepted = super.becomeFirstResponder()
-    if accepted {
-      if let range = interruptedSelection, let editor = activeEditor,
-        window?.keyViewSelectionDirection == .directSelection,
-        NSMaxRange(range) <= editor.string.utf16.count
-      {
-        editor.setSelectedRange(range)
-      }
-      interruptedSelection = nil
-      lineFocused()
+    guard super.becomeFirstResponder() else { return false }
+    if window?.keyViewSelectionDirection == .directSelection {
+      activeEditor?.restoreSavedRange(interruptedSelection)
     }
-    return accepted
+    interruptedSelection = nil
+    lineFocused()
+    return true
   }
 
   func controlTextDidBeginEditing(_ obj: Notification) {
@@ -388,6 +383,7 @@ extension MacSingleLine {
       lastAuthoredValue = finalText
       host?.deliverFieldText(nodeId: nodeId, value: finalText)
     }
+    selectionWatch.refresh()
     host?.noteFieldBlur(nodeId)
   }
 }
@@ -699,6 +695,7 @@ class SceneTextAreaView: NSTextView {
         lastAuthoredValue = editSource
         host?.deliverFieldText(nodeId: nodeId, value: lastAuthoredValue)
       }
+      selectionWatch.refresh()
       host?.noteFieldBlur(nodeId)
     }
     return ok
@@ -711,6 +708,11 @@ class SceneTextAreaView: NSTextView {
 }
 
 extension NSTextView {
+  func restoreSavedRange(_ range: NSRange?) {
+    guard let range, !hasMarkedText(), NSMaxRange(range) <= string.utf16.count else { return }
+    setSelectedRange(range)
+  }
+
   func restoreSelection(_ range: NSRange) {
     let length = string.utf16.count
     setSelectedRange(NSRange(min(range.location, length)..<min(NSMaxRange(range), length)))

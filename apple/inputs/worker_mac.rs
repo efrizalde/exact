@@ -335,6 +335,7 @@ pub(super) struct WindowRequests {
     pub(super) shortcut: Option<u64>,
     projected_shortcut: Option<u64>,
     in_flight: bool,
+    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
     pub(super) input_through: Option<u64>,
 }
 
@@ -422,6 +423,7 @@ impl WorkerCore {
         }
         // Command-only turns can wake AppKit before the mailbox is drained.
         // Cover only inputs consumed by this projection, never newer queued edits.
+        #[cfg(any(exact_mac_selection, exact_mac_replacements))]
         if let Some(through) = self.requests.input_through.take() {
             self.meta.0.lock().unwrap().appkit.settle_edits(through);
         }
@@ -543,14 +545,28 @@ pub unsafe extern "C" fn exact_worker_shortcut(
     }
 }
 
-#[cfg(all(exact_native, exact_host_appkit))]
+#[cfg(exact_mac_replacements)]
 pub struct WindowBatch {
     _hold: exact_engine_worker::RevisionHold<WorkerCapability>,
 }
 
 /// # Safety
+/// Main owns the live session. Release the batch even if a command closes its window.
+#[cfg(exact_mac_replacements)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_hold_revisions(raw: *mut c_void) -> Option<Box<WindowBatch>> {
+    let worker = (&*raw.cast::<WorkerSession>()).worker.as_ref()?;
+    Some(Box::new(WindowBatch {
+        _hold: worker.hold_revisions(),
+    }))
+}
+
+#[cfg(exact_mac_replacements)]
+#[no_mangle]
+pub extern "C" fn exact_worker_finish_window_updates(_batch: Box<WindowBatch>) {}
+
+/// # Safety
 /// Main owns the worker session. The receiver only copies updates during the call.
-/// Release the returned batch after applying its commands, including on window retirement.
 /// A non-null, readable receipt selects just the instant reveals for that scene.
 /// Kind zero carries a dialog command (request zero) or a close decision.
 /// Kind 4 releases a context menu request. Host commands include text commands 61 to 73.
@@ -562,28 +578,16 @@ pub unsafe extern "C" fn exact_worker_take_window_updates(
     shown: *const Acknowledgement,
     ctx: *mut c_void,
     receive: extern "C" fn(*mut c_void, u32, u32, u32, u64, u32, u32, u32),
-) -> Option<Box<WindowBatch>> {
+) {
     let session = &*raw.cast::<WorkerSession>();
     if let Some(ack) = shown.as_ref() {
         let wire = session.meta.0.lock().unwrap().appkit.take_reveals(*ack);
         for (kind, arg) in wire {
             receive(ctx, kind, arg, 0, 0, 0, 0, 0);
         }
-        return None;
+        return;
     }
     let updates = std::mem::take(&mut session.meta.0.lock().unwrap().appkit.updates);
-    // Word 65 commits a replacement. Two replacements can post separate
-    // input turns against the same displayed scene (LLP 1258.001 D3.1).
-    let batch = updates
-        .iter()
-        .filter(|u| matches!(u, WindowUpdate::Host((65, 0..=3))))
-        .nth(1)
-        .and(session.worker.as_ref())
-        .map(|worker| {
-            Box::new(WindowBatch {
-                _hold: worker.hold_revisions(),
-            })
-        });
     for update in updates {
         match update {
             WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0),
@@ -598,12 +602,7 @@ pub unsafe extern "C" fn exact_worker_take_window_updates(
             }
         }
     }
-    batch
 }
-
-#[cfg(all(exact_native, exact_host_appkit))]
-#[no_mangle]
-pub extern "C" fn exact_worker_finish_window_updates(_batch: Option<Box<WindowBatch>>) {}
 
 /// # Safety
 /// The session is live. A nonempty stack supplies count readable node IDs.
@@ -1236,6 +1235,7 @@ pub unsafe extern "C" fn exact_worker_native(
     match exact_apple_session::captured_session::native_input(
         *target, kind, request, value, len, bound,
     ) {
+        #[cfg(exact_mac_selection)]
         // A shared field editor can detach while a newer scene is being applied.
         Ok(Event::Native {
             target,

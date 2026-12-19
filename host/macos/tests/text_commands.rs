@@ -131,3 +131,51 @@ fn macos_replacement_input_links_only_for_a_trailing_record() {
         assert!(!selected.range_frame && !selected.document_selection);
     }
 }
+
+#[test]
+fn only_replacement_workers_link_the_publication_hold() {
+    check_worker(
+        include_str!("../../../apple/inputs/scroll_generation.contract"),
+        false,
+        false,
+    );
+    check_worker(include_str!("mail/replacement.contract"), true, true);
+    for (command, selection) in [
+        (r#"setSelectionRange("draft", 0, 1, "forward")"#, true),
+        (r#"setRangeText("draft", "x", 0, 1, "select")"#, false),
+    ] {
+        let source = format!(
+            r#"component App:
+  action apply:
+    {command}
+  view:
+    column:
+      button "Apply" press=apply
+      input id="draft" aria-label="Draft"
+      list virtualized=true width="100%" height=240 estimated-item-height=48:
+        for i in range(12) key=i:
+          text `Row ${{i}}` height=48
+"#
+        );
+        check_worker(&source, selection, !selection);
+    }
+}
+
+fn check_worker(source: &str, selection: bool, replacements: bool) {
+    let config = MacosAppConfig::defaults_for("Worker");
+    let plan = contract::compile(source).unwrap();
+    let (selected, args) = exact_macos::build::preview_recipe_args(&plan, &config, true).unwrap();
+    assert!(selected.worker_engine);
+    assert_eq!(selected.dialogs, !selection && !replacements);
+    assert_eq!(selected.field, selection || replacements);
+    let (header, links) = emit_links(&selected);
+    assert!(header.contains("exact_worker_take_window_updates"));
+    assert_eq!(
+        header.contains("exact_worker_finish_window_updates"),
+        replacements
+    );
+    assert_eq!(links.contains("exact_worker_hold_revisions"), replacements);
+    let enabled = |cfg: &str| args.iter().any(|arg| arg.contains(cfg));
+    assert_eq!(enabled("exact_mac_selection"), selection);
+    assert_eq!(enabled("exact_mac_replacements"), replacements);
+}

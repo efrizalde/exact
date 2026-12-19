@@ -80,6 +80,8 @@ pub mod row_pairs;
 #[cfg(test)]
 #[path = "row_pairs_tests.rs"]
 mod row_pairs_tests;
+#[cfg(not(exact_core_no_std))]
+pub mod selection_payload;
 mod sides;
 mod snapshot;
 pub mod text;

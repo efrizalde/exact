@@ -305,7 +305,7 @@ where
                 return true;
             }
             let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                || cfg!(exact_host_appkit)
+                || cfg!(exact_mac_selection)
                     && matches!(kind, E::SelectionChange | E::RangeReplacement);
             let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
                 || field_event && node.kind == Kind::Field as u32;
@@ -587,7 +587,7 @@ where
                     }
                     (EventKind::Press, None)
                 };
-                #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+                #[cfg(exact_mac_selection)]
                 if matches!(event, Event::Text { .. }) {
                     self.session.as_mut().unwrap().forget_selection_frame();
                 }
@@ -680,7 +680,7 @@ where
                 let Some(id) = self.live_native_slot(target, check) else {
                     return Verdict::Dropped;
                 };
-                #[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
+                #[cfg(exact_mac_selection)]
                 self.session.as_mut().unwrap().forget_selection_frame();
                 self.dispatch_focus(id, check, writes, Verdict::Accepted)
             }
@@ -770,9 +770,9 @@ where
                 };
                 self.deliver_action(id, event_kind, payload, writes)
             }
-            #[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
+            #[cfg(exact_mac_selection)]
             NativeEvent::SelectionChange | NativeEvent::RangeReplacement => {
-                self.dispatch_selection(target, kind, request, value, writes)
+                self.dispatch_selection(target, event_kind, request, value, writes)
             }
             #[cfg(exact_geometry_observers)]
             NativeEvent::Resize | NativeEvent::Intersect => {
@@ -1409,5 +1409,5 @@ pub(super) mod controls;
 #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
 mod back_guard;
 
-#[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+#[cfg(exact_mac_selection)]
 mod selection;

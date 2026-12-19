@@ -72,6 +72,6 @@ import AppKit
     if text.isSelectable != enabled { text.isSelectable = enabled }
     text.setAccessibilityHidden(view.axHidden)
     text.setAccessibilityIdentifier(view.axIdentifier)
-    text.selectionWatch.bind(host, id, view, text, paragraph: true)
+    text.selectionWatch.bind(host, id, view, text)
   }
 }

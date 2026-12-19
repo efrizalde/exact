@@ -78,12 +78,7 @@ fn optional_word<'a>(args: &'a [Value], default: &'a str) -> Option<&'a str> {
 }
 
 fn range_mode(args: &[Value]) -> Option<RangeMode> {
-    match optional_word(args, "none")? {
-        "none" => Some(RangeMode::None),
-        "forward" => Some(RangeMode::Forward),
-        "backward" => Some(RangeMode::Backward),
-        _ => None,
-    }
+    RangeMode::parse(optional_word(args, "none")?)
 }
 
 // Web IDL converts an unsigned long before HTML checks range order.

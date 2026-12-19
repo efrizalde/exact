@@ -15,7 +15,66 @@ unsafe fn visible(s: *mut c_void) -> Arc<mac::Frame> {
     meta.appkit.visible.clone().unwrap()
 }
 
-#[cfg(all(exact_host_appkit, exact_native))]
+#[cfg(all(exact_host_appkit, exact_native, not(exact_mac_replacements)))]
+#[test]
+fn seeded_dialog_worker_drains_updates_without_inspecting_replacements() {
+    struct Drain {
+        session: *mut c_void,
+        updates: Vec<(u32, bool)>,
+    }
+    extern "C" fn receive(
+        ctx: *mut c_void,
+        kind: u32,
+        _: u32,
+        _: u32,
+        _: u64,
+        _: u32,
+        _: u32,
+        _: u32,
+    ) {
+        unsafe {
+            let drain = &mut *ctx.cast::<Drain>();
+            let idle = exact_worker_settled(drain.session, false);
+            drain.updates.push((kind, idle));
+        }
+    }
+    let plan = contract::compile(include_str!("scroll_generation.contract"))
+        .unwrap()
+        .encode();
+    unsafe {
+        let guard = WorkerGuard(grid_worker(&plan, 14, 16.));
+        let s = guard.0;
+        let wake = attach_wake(s);
+        let frame = wait_revision(s, &wake);
+        let button = node(&frame, exact_scene::flag::PRESSABLE);
+        let target = Target::new(frame.header.revision, button.node, button.generation);
+        let shown = visible(s).shown.unwrap();
+        assert!(exact_worker_press(s, &target, &shown, ptr::null_mut()));
+        wait_revision(s, &wake);
+        settle_ack(s);
+
+        // Seed two commit words in the dialog batch. A replacement scan would
+        // acquire a hold and make the otherwise idle worker report unsettled.
+        let session = &*s.cast::<WorkerSession>();
+        let commit = || mac::WindowUpdate::Host((65, 0));
+        session
+            .meta
+            .0
+            .lock()
+            .unwrap()
+            .appkit
+            .updates
+            .extend([commit(), commit()]);
+        let mut drain = Drain {
+            session: s,
+            updates: Vec::new(),
+        };
+        exact_worker_take_window_updates(s, ptr::null(), ptr::from_mut(&mut drain).cast(), receive);
+        assert_eq!(drain.updates, [(0, true), (65, true), (65, true)]);
+    }
+}
+
+#[cfg(exact_mac_replacements)]
 #[test]
 fn range_commands_keep_one_displayed_revision_across_worker_turns() {
     extern "C" fn receive(
@@ -69,13 +128,14 @@ fn range_commands_keep_one_displayed_revision_across_worker_turns() {
         assert!(exact_worker_press(s, &button, &shown, ptr::null_mut()));
         settle_ack(s);
         let mut commands = 0usize;
-        let batch = exact_worker_take_window_updates(
+        exact_worker_take_window_updates(
             s,
             ptr::null(),
             ptr::addr_of_mut!(commands).cast(),
             receive,
         );
         assert_eq!(commands, 2);
+        let batch = exact_worker_hold_revisions(s).unwrap();
         let replace = |request, record: &str| {
             let mut queued = false;
             exact_worker_native(
@@ -105,7 +165,7 @@ fn range_commands_keep_one_displayed_revision_across_worker_turns() {
     }
 }
 
-#[cfg(all(exact_host_appkit, exact_native))]
+#[cfg(exact_mac_replacements)]
 #[test]
 fn command_only_edits_settle_before_their_window_updates() {
     extern "C" fn receive(
@@ -141,13 +201,12 @@ fn command_only_edits_settle_before_their_window_updates() {
         let settled = || exact_worker_field_settled(s, field.node, field.generation);
         let commands = || {
             let mut words = Vec::<(u32, u32)>::new();
-            let batch = exact_worker_take_window_updates(
+            exact_worker_take_window_updates(
                 s,
                 ptr::null(),
                 ptr::addr_of_mut!(words).cast(),
                 receive,
             );
-            assert!(batch.is_none());
             words
         };
         let mut queued = false;
