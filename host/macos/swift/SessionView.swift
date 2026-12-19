@@ -12,7 +12,7 @@ func macSchemeAppearance(_ scheme: UInt32) -> NSAppearance? {
 }
 
 /// One session owns the window's page and its single tracking area (LLP 1252 D3).
-final class SessionView: NSView {
+final class SessionView: SessionViewBase {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
@@ -437,6 +437,7 @@ final class SessionView: NSView {
         defer { CATransaction.commit() }
         try apply(revision)
         let accepted = acknowledgeAppRevision(self, session, &ack)
+        geometryObservers.applied(self, revision, accepted)
         MacImageResults.finish(self, accepted)
         completeModuleCommands(self, accepted)
         settleMacAccessory(self)
@@ -470,6 +471,7 @@ final class SessionView: NSView {
         }
       }
     } catch {
+      geometryObservers.applied(self, revision, false)
       MacImageResults.finish(self, false)
       completeModuleCommands(self, false)
       // Other factories in this revision may already have queued events.
@@ -660,8 +662,9 @@ final class SessionView: NSView {
     }
     if let error = macProbeSettingsError(self) { return presentRefusal(error) }
     let script = probeArgument("--exact-script")
+    // The last observation can still be on the worker after the main queue drains.
     if script != nil || routeSheets.front != nil || routeSheets.transitioning
-      || nativeViewWorkPending
+      || nativeViewWorkPending || geometryObservers.hasListeners
     {
       runProbeScriptAsync(script ?? "") { [weak self] scriptMetrics in
         self?.finishProbeEmission(
@@ -836,7 +839,9 @@ final class SessionView: NSView {
       while true {
         // Both the next target and the final report depend on the last local turn.
         // Worker wakes and app replies need the main queue to make progress.
-        if routeSheets.probePending || nativeViewWorkPending || !macLocalTurnsSettled(self) {
+        if routeSheets.probePending || nativeViewWorkPending || geometryObservers.scheduled
+          || !macLocalTurnsSettled(self)
+        {
           let limit = localDeadline ?? (.now() + 5)
           guard !retired, DispatchTime.now() < limit else {
             return presentRefusal(
