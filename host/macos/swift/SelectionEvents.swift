@@ -24,7 +24,7 @@ import AppKit
 }
 
 @MainActor func refreshAppSelection(_ host: SessionView) {
-  if macMeasuresRanges { host.selections.active?.refresh() }
+  if macMeasuresRanges { host.editorData.selections.active?.refresh() }
 }
 
 @MainActor final class MacSelectionWatch: NSObject {
@@ -105,7 +105,7 @@ import AppKit
 
   @objc private func ended() {
     observeClips(nil)
-    if host?.selections.active === self { refresh() }
+    if host?.editorData.selections.active === self { refresh() }
   }
 
   @objc func selectionChanged() {
@@ -160,7 +160,7 @@ import AppKit
     if !notify && !macMeasuresRanges { return }
     let measured = !secure && (active || paragraph && range.length > 0)
     observeClips(measured ? editor : nil)
-    if active { host.selections.active = self }
+    if active { host.editorData.selections.active = self }
     if notify { last = range }
     var record =
       "\(offsets.location) \(NSMaxRange(offsets)) \(direction) \(notify ? "change" : "measure")"
@@ -175,7 +175,7 @@ import AppKit
     } else if marked {
       record = "0 0 none measure\n"
     }
-    host.selections.post(host, scene, node, .selectionchange, record)
+    host.editorData.selections.post(host, scene, node, .selectionchange, record)
   }
 
   private func bounds(_ editor: NSTextView, _ range: NSRange, _ host: SessionView) -> [NSRect] {

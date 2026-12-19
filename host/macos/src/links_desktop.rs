@@ -7,14 +7,19 @@ use crate::build::SelectedPlan;
 pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
 
 pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
-    if selected.field_selection || selected.document_selection {
-        swift.push_str(include_str!("../swift/SelectionEvents.swift"));
-        swift.push_str(&format!(
-            "let macMeasuresRanges = {}\n",
-            selected.range_frame
-        ));
+    swift.push_str("@MainActor struct MacEditorData {\n");
+    swift.push_str(if selected.editor_keys {
+        "  weak var delivered: NSEvent?\n"
     } else {
-        swift.push_str("struct MacSelections {}\n@inline(__always) func refreshAppSelection(_ host: SessionView) {}\n");
+        "  var delivered: NSEvent? { nil }\n"
+    });
+    if selected.field_selection || selected.document_selection {
+        swift.push_str("  let selections = MacSelections()\n}\n");
+        swift.push_str(include_str!("../swift/SelectionEvents.swift"));
+        let measure = selected.range_frame;
+        swift.push_str(&format!("let macMeasuresRanges = {measure}\n"));
+    } else {
+        swift.push_str("}\n@inline(__always) func refreshAppSelection(_ host: SessionView) {}\n");
     }
     swift.push_str(if selected.field_selection {
         include_str!("../swift/SelectionCommands.swift")
@@ -1212,10 +1217,7 @@ struct MacPointerInput {
             "@inline(__always) func macEditorHasKeyCapture(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> Bool { false }\n"
         });
         swift.push_str(
-            r#"struct MacEditorKeys {
-  weak var delivered: NSEvent?
-}
-@MainActor func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool {
+            r#"@MainActor func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool {
   guard event.type == .keyDown, event.window == nil || event.window === window,
     let editor = window.firstResponder as? NSTextView, macInputWindow(host) === window,
     let session = host.session, let snapshot = host.snapshot,
@@ -1235,7 +1237,7 @@ struct MacPointerInput {
   let target = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: node.generation)
   guard host.shortcutInput.postKey(host, session, target, snapshot, event, composing: composing)
   else { return false }
-  host.editorKeys.delivered = event
+  host.editorData.delivered = event
   host.take()
   // A search handler owns Escape. Native cancellation can revert the draft before
   // the worker returns its blur. The input method still owns marked text.
@@ -1246,8 +1248,7 @@ struct MacPointerInput {
         );
     } else {
         swift.push_str(
-            r#"struct MacEditorKeys { var delivered: NSEvent? { nil } }
-@inline(__always) func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool { false }
+            r#"@inline(__always) func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool { false }
 "#,
         );
     }

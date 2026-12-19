@@ -139,7 +139,7 @@ fn editor_keys_link_only_for_fields_with_key_handlers() {
             assert!(!selected.key_capture && !swift.contains("SceneFlag.keyCapture"));
             assert_eq!(selected.editor_keys, expected, "{tag} {handler}");
             assert_eq!(
-                swift.contains("host.editorKeys.delivered = event"),
+                swift.contains("host.editorData.delivered = event"),
                 expected
             );
         }

@@ -31,6 +31,6 @@ extension TextReplacement {
     let offsets = (draft as? SceneTextAreaView)?.sourceSelection(result).1 ?? result
     let record =
       "\(text.utf8.count)\n\(text)\(offsets.location) \(NSMaxRange(offsets)) none measure\n\(draft.lastAuthoredValue)"
-    host.selections.post(host, scene, row, .rangereplacement, record)
+    host.editorData.selections.post(host, scene, row, .rangereplacement, record)
   }
 }

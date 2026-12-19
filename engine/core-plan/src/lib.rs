@@ -486,17 +486,8 @@ impl Links {
             let selected = SELECT & self.property_mask;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
             let terminal = self.style_column == Some(StyleColumn::Terminal);
-            if host == AdmissionHost::Gtk
-                && key.strip_prefix("command.").and_then(text_method).is_some()
-            {
-                return Some(Lower::Metadata);
-            }
-            if support::APPKIT_SELECTION.contains(&key) {
-                return metadata(
-                    appkit
-                        && !cfg!(exact_core_no_std)
-                        && (!key.starts_with("command.") || selected & HOST_COMMANDS != 0),
-                );
+            if appkit && !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
+                return metadata(!key.starts_with("command.") || selected & HOST_COMMANDS != 0);
             }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
@@ -511,6 +502,7 @@ impl Links {
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
                 .or_else(|| metadata(uikit && key == "handlers.event.scrolldragstart"))
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))

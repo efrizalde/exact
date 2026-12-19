@@ -59,6 +59,7 @@ fn selection_links_follow_the_owner() {
         assert_eq!(selected.range_frame, node.contains("edited"));
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("struct MacFieldCommand {"), field);
+        assert_eq!(swift.contains("MacSelections"), field || reader);
         assert_eq!(swift.contains("class MacParagraph"), reader);
         let replace = command.starts_with("setRangeText");
         assert_eq!(
