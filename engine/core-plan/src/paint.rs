@@ -688,6 +688,113 @@ pub struct PaintRows {
     ) -> Option<PaintInputs<'a>>,
 }
 impl PaintRows {
+    fn ensure(&self, plan: &Plan, declaration: u32) -> u64 {
+        if declaration as usize >= plan.nodes.len() {
+            return 1;
+        }
+        let cached = self.cache.borrow().tag(declaration);
+        if cached != 0 {
+            return cached;
+        }
+        let mut cache = self.cache.borrow_mut();
+        let tag = (self.prepare_node)(self, plan, &mut cache, declaration);
+        let page = declaration as usize / PAGE_SIZE;
+        if cache.pages.len() <= page {
+            cache.pages.resize_with(page + 1, || None);
+        }
+        cache.pages[page].get_or_insert_with(|| Box::new([0; PAGE_SIZE]))
+            [declaration as usize % PAGE_SIZE] = tag;
+        tag
+    }
+
+    pub(crate) fn warm(&self, plan: &Plan, order: &[NodesId]) {
+        for id in order {
+            self.ensure(plan, id.0);
+        }
+    }
+
+    pub(crate) fn has_any_row(&self, plan: &Plan) -> bool {
+        let mut cache = self.cache.borrow_mut();
+        (0..plan.nodes.len() as u32).any(|id| (self.prepare_node)(self, plan, &mut cache, id) >= 2)
+    }
+
+    pub(crate) fn reads_body(&self, plan: &Plan, id: u32) -> bool {
+        if !self.has_corner {
+            return false;
+        }
+        let tag = self.ensure(plan, id);
+        let cache = self.cache.borrow();
+        let reads = |op: &Op| matches!(op, Op::RootScalar(_));
+        cache.slice(tag).is_some_and(|sources| {
+            sources.iter().any(|source| match *source {
+                Source::Fixed(i) => self.ops.get(i).is_some_and(reads),
+                Source::Choice(_, at) => cache.choices[at as usize]
+                    .ops
+                    .clone()
+                    .any(|i| self.ops.get(i).is_some_and(reads)),
+                Source::Dynamic(ordinal) => is_corner_style(ordinal),
+                Source::Translate(..) => false,
+            })
+        })
+    }
+
+    fn link_body_paint(&self, plan: &Plan, core: &mut CoreSession, order: &[NodesId]) {
+        let declarations: BTreeSet<_> = (0..plan.nodes.len() as u32)
+            .filter(|&id| {
+                plan.node(NodesId(id)).bindings.iter().any(|b| {
+                    let b = plan.binding(b);
+                    b.kind == BindingKind::Style && may_read_body(plan, b)
+                }) && self.reads_body(plan, id)
+            })
+            .collect();
+        if declarations.is_empty() {
+            core.clear_body_paint();
+            return;
+        }
+        let slots: BTreeSet<_> = order
+            .iter()
+            .enumerate()
+            .filter_map(|(i, id)| declarations.contains(&id.0).then_some(i as u32))
+            .collect();
+        core.link_body_paint(move |slot, declaration| match declaration {
+            Some(id) => declarations.contains(&id),
+            None => slots.contains(&slot),
+        });
+    }
+
+    pub(crate) fn has_regional(&self) -> bool {
+        self.mounted || self.dynamic
+    }
+
+    pub(crate) fn regional_choice(
+        &self,
+        plan: &Plan,
+        declaration: u32,
+        ordinal: u16,
+        value: Literal<'_>,
+    ) -> Option<u32> {
+        let tag = self.ensure(plan, declaration);
+        let cache = self.cache.borrow();
+        if let Some(c) = cache.choice_for(tag, ordinal) {
+            return match value {
+                Literal::Number(n) => cache.keys.number(c, n),
+                Literal::Str(s) => cache.keys.string(c, s),
+                Literal::Bool(_) => None,
+            };
+        }
+        let binding = cache
+            .dynamic_bindings
+            .get(&(declaration, ordinal))
+            .copied()?;
+        drop(cache);
+        let val = match value {
+            Literal::Number(n) => Value::Number(n),
+            Literal::Str(s) => Value::str(s),
+            Literal::Bool(b) => Value::Bool(b),
+        };
+        self.intern_binding(plan, &binding, &val)
+    }
+
     pub(crate) fn intern_binding(
         &self,
         plan: &Plan,
@@ -972,114 +1079,6 @@ fn read<'a, const BOUND: bool>(
 
 type Literal<'a> = exact_core::style_ir::literal::Literal<'a>;
 
-impl PaintRows {
-    fn ensure(&self, plan: &Plan, declaration: u32) -> u64 {
-        if declaration as usize >= plan.nodes.len() {
-            return 1;
-        }
-        let cached = self.cache.borrow().tag(declaration);
-        if cached != 0 {
-            return cached;
-        }
-        let mut cache = self.cache.borrow_mut();
-        let tag = (self.prepare_node)(self, plan, &mut cache, declaration);
-        let page = declaration as usize / PAGE_SIZE;
-        if cache.pages.len() <= page {
-            cache.pages.resize_with(page + 1, || None);
-        }
-        cache.pages[page].get_or_insert_with(|| Box::new([0; PAGE_SIZE]))
-            [declaration as usize % PAGE_SIZE] = tag;
-        tag
-    }
-
-    pub(crate) fn warm(&self, plan: &Plan, order: &[NodesId]) {
-        for id in order {
-            self.ensure(plan, id.0);
-        }
-    }
-
-    pub(crate) fn has_any_row(&self, plan: &Plan) -> bool {
-        let mut cache = self.cache.borrow_mut();
-        (0..plan.nodes.len() as u32).any(|id| (self.prepare_node)(self, plan, &mut cache, id) >= 2)
-    }
-
-    pub(crate) fn reads_body(&self, plan: &Plan, id: u32) -> bool {
-        if !self.has_corner {
-            return false;
-        }
-        let tag = self.ensure(plan, id);
-        let cache = self.cache.borrow();
-        let reads = |op: &Op| matches!(op, Op::RootScalar(_));
-        cache.slice(tag).is_some_and(|sources| {
-            sources.iter().any(|source| match *source {
-                Source::Fixed(i) => self.ops.get(i).is_some_and(reads),
-                Source::Choice(_, at) => cache.choices[at as usize]
-                    .ops
-                    .clone()
-                    .any(|i| self.ops.get(i).is_some_and(reads)),
-                Source::Dynamic(ordinal) => is_corner_style(ordinal),
-                Source::Translate(..) => false,
-            })
-        })
-    }
-
-    fn link_body_paint(&self, plan: &Plan, core: &mut CoreSession, order: &[NodesId]) {
-        let declarations: BTreeSet<_> = (0..plan.nodes.len() as u32)
-            .filter(|&id| {
-                plan.node(NodesId(id)).bindings.iter().any(|b| {
-                    let b = plan.binding(b);
-                    b.kind == BindingKind::Style && may_read_body(plan, b)
-                }) && self.reads_body(plan, id)
-            })
-            .collect();
-        if declarations.is_empty() {
-            core.clear_body_paint();
-            return;
-        }
-        let slots: BTreeSet<_> = order
-            .iter()
-            .enumerate()
-            .filter_map(|(i, id)| declarations.contains(&id.0).then_some(i as u32))
-            .collect();
-        core.link_body_paint(move |slot, declaration| match declaration {
-            Some(id) => declarations.contains(&id),
-            None => slots.contains(&slot),
-        });
-    }
-
-    pub(crate) fn has_regional(&self) -> bool {
-        self.mounted || self.dynamic
-    }
-
-    pub(crate) fn regional_choice(
-        &self,
-        plan: &Plan,
-        declaration: u32,
-        ordinal: u16,
-        value: Literal<'_>,
-    ) -> Option<u32> {
-        let tag = self.ensure(plan, declaration);
-        let cache = self.cache.borrow();
-        if let Some(c) = cache.choice_for(tag, ordinal) {
-            return match value {
-                Literal::Number(n) => cache.keys.number(c, n),
-                Literal::Str(s) => cache.keys.string(c, s),
-                Literal::Bool(_) => None,
-            };
-        }
-        let binding = cache
-            .dynamic_bindings
-            .get(&(declaration, ordinal))
-            .copied()?;
-        drop(cache);
-        let val = match value {
-            Literal::Number(n) => Value::Number(n),
-            Literal::Str(s) => Value::str(s),
-            Literal::Bool(b) => Value::Bool(b),
-        };
-        self.intern_binding(plan, &binding, &val)
-    }
-}
 #[path = "paint_choices.rs"]
 mod choice;
 use choice::{Choices, Keys};
