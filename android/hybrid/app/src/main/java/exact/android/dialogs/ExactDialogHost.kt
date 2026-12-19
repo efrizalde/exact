@@ -202,6 +202,13 @@ internal class ExactDialogHost(
         return false
     }
 
+    fun topCanvas(): ExactCanvasView? = presented[topmostPresentedId()]?.sheetCanvas
+
+    // Finish the sheets after a reveal has replaced any scroll write in the same scene.
+    fun onSceneUpdated() {
+        for (held in presented.values) held.sheetCanvas?.onSceneUpdated()
+    }
+
     private fun topmostPresentedId(): Int {
         for (i in openOrder.size - 1 downTo 0) {
             val id = openOrder[i]
@@ -238,10 +245,7 @@ internal class ExactDialogHost(
     }
 
     fun syncAccessibilityTrackingBeforeDelta() {
-        val topId = topmostPresentedId()
-        if (topId != 0) {
-            presented[topId]?.sheetCanvas?.syncAccessibilityTrackingBeforeDelta()
-        }
+        topCanvas()?.syncAccessibilityTrackingBeforeDelta()
     }
 
     private fun notifySheetSurfaceActivity() {
@@ -546,6 +550,7 @@ internal class ExactDialogHost(
                     if (held.isAlert) {
                         updateAlert(held, spec, darkMode)
                     } else {
+                        held.sheetCanvas?.applyAuthoredScroll()
                         updateSheet(held, spec, darkMode)
                     }
                     if (!hostPaused && held.dialog.isShowing && held.backCallback == null) {
@@ -1262,6 +1267,7 @@ internal class ExactDialogHost(
                 detentState.selectIndex(preserved!!.ownSelectedDetentIndex)
             }
             presented[spec.node] = record
+            sheetCanvas.applyAuthoredScroll()
             updateSheet(record, spec, darkMode, density)
             dialog.show()
             if (recreatedSameSheet) {
@@ -1382,7 +1388,7 @@ internal class ExactDialogHost(
         record.sheetCanvas?.let { cv ->
             cv.isDarkMode = darkMode
             cv.renderRootOverride = spec.node
-            cv.onSceneUpdated()
+            cv.syncGesturesFromScene()
         }
         record.sheetFieldHost?.sync(darkMode)
         val pb = record.predictiveBack

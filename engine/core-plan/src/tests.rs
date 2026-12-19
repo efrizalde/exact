@@ -645,7 +645,7 @@ component App:
         } else {
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
-        if !apple && host != AdmissionHost::Gtk {
+        if host == AdmissionHost::Portable {
             for edge in ["top", "right", "bottom", "left"] {
                 assert!(expected.remove(&format!("style.scroll_margin_{edge}")));
                 assert!(expected.remove(&format!("style.scroll_padding_{edge}")));

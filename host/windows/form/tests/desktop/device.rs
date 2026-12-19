@@ -646,6 +646,13 @@ fn seeded_closed_fences_keep_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_table_edits_stay_in_their_row() -> Result<()> {
+    markdown_edit("Report | Visits")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
@@ -678,6 +685,7 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
+    let table = first_row.contains('|');
     let appendix = first_row == "## Visit report";
     let examples = first_row == "## Code examples";
     let sections = first_row.starts_with("## ");
@@ -690,11 +698,19 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     } else {
         ""
     };
-    let row = format!("{prefix}*Report* on visits to the museum");
+    let row = if table {
+        "*Report* | Visits".to_owned()
+    } else {
+        format!("{prefix}*Report* on visits to the museum")
+    };
     for i in 1..16384 {
         // Leave an outline after the last example to check that parsing
         // can restart there even without a separating blank line.
         let sample = examples && i < 16384 - 128;
+        if table && i == 1 {
+            writeln!(source, "{:<63}", "--- | ---").unwrap();
+            continue;
+        }
         if (fenced && i == 16383)
             || (sample && i % 4 == 3)
             || (appendix && matches!(i, 16376 | 16383))
@@ -723,7 +739,9 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
-    if examples {
+    if table {
+        assert_eq!(view.context(edited), 8192..8193);
+    } else if examples {
         assert_eq!(view.context(16321), 16320..16328);
         assert_eq!(view.context(edited), 8192..8194);
     } else if sections || indented {

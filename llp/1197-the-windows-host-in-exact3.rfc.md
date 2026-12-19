@@ -2894,13 +2894,30 @@ dismissal against the picker window itself.
   - Otherwise try breaks every 32 lines. Use them only if every group
     rules out escapes and quotes and the parser pairs every marker for
     emphasis, strikethrough or inline code within its group. If that
-    fails, split only at explicit markers. A pipe or possible fence
-    prevents both splits because a table or code can hide a marker.
-    Use the block parser to recognize a possible fence, including the
-    indentation limit and the restriction on backticks in the info
-    string. When one occurs, index actual fence lines by their byte
-    offsets from the block pass. This skips inline styling and excludes
-    marker text consumed by a table or a longer fence.
+    fails, split only at explicit markers. A possible fence or table
+    alignment line prevents both splits. A pipe in ordinary prose
+    alone does not. Use the block parser to check fence indentation
+    and backticks in the info string. When either kind of block is
+    possible, [classify the lines](../markdown/src/block.rs) before
+    scanning inline markup. A table row can contain an apparent
+    opening fence. A code sample can contain an entire table.
+  - A table header and alignment line stay together. Give each data
+    row its own layout group. [Style the cells](../markdown/src/style.rs)
+    with the same inline parser used for the whole table. Delimiters
+    cannot pair across cells. Keep these groups on a split or join
+    within the data rows if each resulting line still contains a pipe.
+    An escaped pipe counts for this purpose. Recheck the block when
+    a row loses its last pipe, the line after the table gains one or
+    the header or alignment line changes.
+    [Compare with a full parse](../host/windows/editor/tests/markdown.rs)
+    through each edit, including a row that becomes a code fence.
+    In a [1 MiB table](../host/windows/form/tests/desktop/device.rs)
+    of 16,384 lines at 96 DPI, replace one letter of the emphasized
+    first cell on the middle row. Require one line of context, one
+    new layout and identical pixels after restoring the letter.
+    On Windows 11 x64 the 95th percentile through the GDI flush fell
+    from 20.06 ms with 16,385 lines of context to 0.71 ms with one.
+    Use the four paired runs below. These times exclude display refresh.
   - Group prose up to the opening fence using the usual rules for
     headings and independent groups. Inline spans end at the opener,
     so layout can stop there. Keep the preceding prose and

@@ -176,7 +176,7 @@ fn reveal<const DATA: bool, const SELECT: u32>(
         }
     };
     let (target, position) = match args {
-        [name, block, inline, behavior] => (
+        [name, block, inline, behavior] if !cfg!(exact_list_reveals) => (
             RevealTarget::Element(name.as_str()?.to_owned()),
             options(block, inline, behavior),
         ),
@@ -212,6 +212,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// The canvas needs row coordinates with the frame. Keep URLs subject
+    /// to acknowledgement, refusal and account changes until settlement.
+    #[cfg(exact_list_reveals)]
+    pub fn take_list_reveals(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
+        if let Some((ack, commands)) = &mut self.window.in_flight_host_commands {
+            if *ack == shown {
+                out.extend(commands.extract_if(.., |c| matches!(c, Reveal(..) | RevealInsets(..))));
+            }
+        }
+    }
+
     /// Drain host commands in order (LLP 1258.001 D3).
     pub(super) fn collect_host_commands(&mut self, origin: Option<exact_core::SlotId>) {
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
@@ -220,6 +231,7 @@ where
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        let apple = cfg!(any(exact_host_appkit, target_os = "ios"));
         let hostless_lists = Self::HOST_REVEALS && session.hostless_lists();
         let drained = session.drain_command_overloads(|name, n| {
             // The authored list settles keyed reveals after measuring its rows.
@@ -228,11 +240,10 @@ where
             }
             matches!(name, "setScheme" | "focus" | "blur")
                 || (NATIVE_SHARE && name == "share")
-                || (cfg!(any(exact_host_appkit, target_os = "ios"))
+                || (apple
                     && (matches!(name, "selectText" | "setRangeText")
-                        || (name == "openURL" && n == 1)))
-                || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
-                || (exact_core_plan::ANDROID_URL_BRIDGE && name == "openURL" && n == 1)
+                        || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)))
+                || ((apple || exact_core_plan::ANDROID_URL_BRIDGE) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
                 || (cfg!(exact_host_appkit)
                     && (exact_core_plan::appkit_command(name)

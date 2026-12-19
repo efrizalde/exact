@@ -413,7 +413,7 @@ where
 {
     // A native reveal owns both the list window seek and the post-apply scroll.
     const HOST_REVEALS: bool = cfg!(all(
-        any(exact_host_appkit, target_os = "ios"),
+        any(exact_host_appkit, exact_list_reveals, target_os = "ios"),
         not(exact_core_no_std)
     )) && SELECT & exact_core_plan::HOST_COMMANDS != 0;
 

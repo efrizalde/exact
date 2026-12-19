@@ -101,6 +101,36 @@ extension ExactMacAppDelegate {
         fatalError("detail did not scroll")
       }
       let rev = host.snapshot!.header.revision
+      let pauseButton = host.views[find("pause")!]!
+      let editButton = host.views[find("edit")!]!
+      func checkTabClearance() {
+        let top = pane.safeAreaInsets.top
+        let saved = pane.contentView.bounds.origin
+        let y = pauseButton.convert(pauseButton.bounds, to: pane.flippedDoc).minY
+        pane.moveClip(to: CGPoint(x: 0, y: y - top / 2))
+        func edge() -> CGFloat { pauseButton.convert(pauseButton.bounds, to: pane).minY }
+        guard top > 0, edge() < top else { fatalError("Pause should start under the toolbar") }
+        for live in [true, false] {
+          pane.isLiveScrolling = live
+          precondition(window.makeFirstResponder(editButton))
+          let before = edge()
+          window.selectKeyView(preceding: editButton)
+          guard window.firstResponder === pauseButton, abs(edge() - (live ? before : top)) <= 0.5
+          else { fatalError("Shift-Tab left Pause at \(edge()) under \(top) points of toolbar") }
+        }
+        let visible = pane.contentView.bounds.origin
+        window.selectKeyView(following: pauseButton)
+        precondition(
+          window.firstResponder === editButton && pane.contentView.bounds.origin == visible)
+        window.selectKeyView(preceding: editButton)
+        window.selectKeyView(preceding: pauseButton)
+        guard let draft = host.views[find("draft")!] as? SceneTextAreaScroll,
+          window.firstResponder === draft.textArea,
+          abs(draft.convert(draft.bounds, to: pane).minY - top) <= 0.5
+        else { fatalError("Shift-Tab did not expose the draft below the toolbar") }
+        precondition(window.makeFirstResponder(host))
+        pane.moveClip(to: saved)
+      }
       for fixed in [true, false] {
         guard host.performAccessiblePress(find("toggle")!) else { fatalError("toggle refused") }
         until("change padding source") {
@@ -111,6 +141,7 @@ extension ExactMacAppDelegate {
           reading.credit.top == (fixed ? 0 : 32),
           abs(pane.flippedDoc.convert(NSPoint.zero, to: nil).y - position) <= 0.5
         else { fatalError("padding change replaced the scene, scroll view or row position") }
+        checkTabClearance()
       }
       if visit == 1 {
         guard host.performAccessiblePress(find("hold")!) else { fatalError("minimum refused") }
@@ -983,8 +1014,19 @@ extension ExactMacAppDelegate {
       sendKey("\u{19}", code: 48, to: paneWindow, modifiers: .shift)
       precondition(paneWindow.firstResponder === head)
       precondition(paneWindow.makeFirstResponder(nil))
+      let strip = mounted("sheet-strip") as! SceneScrollView
+      let list = mounted("sheet-list") as! SceneScrollView
+      strip.moveClip(to: .zero)
+      list.moveClip(to: .zero)
+      precondition(done.convert(done.bounds, to: strip).minX >= strip.bounds.maxX)
+      precondition(done.convert(done.bounds, to: list).minY >= list.bounds.maxY)
       sendKey("\u{19}", code: 48, to: paneWindow, modifiers: .shift)
       precondition(paneWindow.firstResponder === done, "Shift-Tab missed the last control")
+      for port in [strip, list] {
+        guard port.bounds.contains(done.convert(done.bounds, to: port)) else {
+          fatalError("Shift-Tab left Done outside its scroll view")
+        }
+      }
       paneWindow.selectNextKeyView(nil)
       precondition(paneWindow.firstResponder === head)
       paneWindow.selectPreviousKeyView(nil)

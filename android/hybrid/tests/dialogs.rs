@@ -1074,6 +1074,14 @@ fn android_dialog_source_contracts_p9_selection_and_line_caps_hold() {
     assert!(ax_kt.contains("renderRootOverride"));
     assert!(field_kt.contains("renderRootOverride"));
 
+    // Sheet setup runs before the row command. Finishing the canvas there would
+    // report an intermediate scrollTop and could unmount the requested row.
+    let update_sheet = real.split_once("private fun updateSheet(").unwrap().1;
+    let update_sheet = update_sheet.split_once("private fun ").unwrap().0;
+    assert!(!update_sheet.contains(".onSceneUpdated()"));
+    let after_reveal = activity_kt.split_once("canvas?.revealRows(").unwrap().1;
+    assert!(after_reveal.contains("dialogHost.onSceneUpdated()"));
+
     // 1,500-line source cap invariant across touched files.
     for (name, src) in [
         ("src/lib.rs", &lib_rs),
