@@ -229,12 +229,55 @@ fn keyboard_recipes_keep_typing_or_dismiss_on_submit() {
 }
 
 #[test]
-fn the_paging_columns_recipe_ignores_leave_and_loads_until_the_last_page() {
-    use crate::exact_runner::{Event, Runner};
-    use crate::exact_runner::{Kernel, Offer};
-    use exact_plan::Value;
+fn intersect_help_and_paging_guide_match_native_admission() {
+    use crate::vocab::{stdout, vocab};
+    use exact_core_plan::{AdmissionHost, StyleColumn};
 
-    let source = blocks()
+    let text = stdout(&vocab(&["intersect", "intersect-margin"]));
+    let entries: serde_json::Value = serde_json::from_str(&stdout(&vocab(&[
+        "--json",
+        "intersect",
+        "intersect-margin",
+        "responsive-columns",
+    ])))
+    .unwrap();
+    let note = entries[0]["attribute"]["note"]
+        .as_str()
+        .expect("intersect help");
+    assert_eq!(entries[1]["attribute"]["note"], note);
+    assert_eq!(text.matches(note).count(), 2, "{text}");
+    let guide = entries[2]["recipe"]["text"].as_str().unwrap();
+    for help in [note, guide] {
+        for term in [
+            "Only the web delivers `intersect`",
+            "iOS",
+            "`reachend=`",
+            "`list virtualized=true`",
+            "`scroll=`",
+        ] {
+            assert!(help.contains(term), "missing {term} in {help}");
+        }
+    }
+    let plan = contract::compile(&paging_columns()).unwrap();
+    for (name, host, column) in [
+        ("iOS", AdmissionHost::UIKit, StyleColumn::Ios),
+        ("macOS", AdmissionHost::AppKit, StyleColumn::Web),
+        ("Android", AdmissionHost::AndroidCanvas, StyleColumn::Web),
+        ("Linux", AdmissionHost::Gtk, StyleColumn::Web),
+    ] {
+        let admission = exact_core_link::dynamic_images(column)
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap();
+        assert_eq!(
+            admission.missing.get("handlers.event.intersect"),
+            Some(&1),
+            "{name}"
+        );
+    }
+}
+
+fn paging_columns() -> String {
+    blocks()
         .into_iter()
         .find(|block| {
             block.doc.ends_with("recipes/responsive-columns.md")
@@ -242,9 +285,17 @@ fn the_paging_columns_recipe_ignores_leave_and_loads_until_the_last_page() {
                 && block.body.starts_with("component Feed\n")
         })
         .expect("paging columns example")
-        .body;
+        .body
+}
+
+#[test]
+fn the_paging_columns_recipe_ignores_leave_and_loads_until_the_last_page() {
+    use crate::exact_runner::{Event, Runner};
+    use crate::exact_runner::{Kernel, Offer};
+    use exact_plan::Value;
+
     let mut runner = Runner::boot(
-        contract::compile(&source).unwrap(),
+        contract::compile(&paging_columns()).unwrap(),
         (),
         Kernel::with_monospace(),
         Default::default(),

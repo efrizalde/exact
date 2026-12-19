@@ -295,7 +295,7 @@ fn describe_inner(
         .iter()
         .any(|n| n.node_type == NodeType::Svg as u8)
     {
-        let (records, errors) = exact_vector::lower::lower_plan(plan, None);
+        let (records, errors) = exact_vector::lower::lower_catalogue(plan, None, false);
         if let Some(error) = errors.first() {
             return Err(format!(
                 "SVG site {}: {}. {}",

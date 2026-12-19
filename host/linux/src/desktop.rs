@@ -384,13 +384,13 @@ impl WindowState {
         self.transfers.reset(frame.receipt.id);
         let ordering = !frame.parts.is_empty();
         let mut parts = frame.parts;
-        let mut old = std::mem::take(&mut self.widgets);
+        let mut old = native::refill(&mut self.widgets, frame.controls.len());
         let focused = old
             .iter()
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
         let mut focus = None;
         let mut autofocus = None;
-        let mut siblings = HashMap::<Fixed, native::Siblings>::new();
+        let mut siblings = native::Siblings::new();
         let mut headers = Vec::new();
         #[cfg(feature = "showcase")]
         let mut covered = std::collections::HashSet::new();
@@ -458,14 +458,10 @@ impl WindowState {
                 }
                 if popup {
                     self.layers.root.add_overlay(&new.widget);
-                } else {
-                    pending = scroll::NewRow::put(
-                        self.container(c.parent, c.modal),
-                        &new.widget,
-                        &c,
-                        controls.as_slice().first(),
-                        &old,
-                    );
+                } else if ready.is_none() {
+                    let parent = self.container(c.parent, c.modal);
+                    let next = controls.as_slice().first();
+                    pending = scroll::NewRow::put(parent, &new.widget, &c, next, &old);
                 }
                 new
             };
@@ -517,20 +513,16 @@ impl WindowState {
                 });
             }
             let container = self.container(c.parent, c.modal);
-            siblings
-                .entry(container.clone())
-                .or_default()
-                .push(native.widget.clone());
-            if let Some(rest) = &native.pose {
+            if let Some(row) = ready {
+                row.show(container, &native.widget, c.rect);
+            } else if let Some(rest) = &native.pose {
                 let pose = photo::Pose::from_control(&c)?;
                 rest.set(pose);
                 pose.apply(container, &native.widget);
             } else if pending.is_none() {
                 place(container, &native.widget, c.rect);
             }
-            if let Some(row) = ready {
-                row.show();
-            }
+            native::record(&mut siblings, container, &native.widget);
             if let Some(sticky) = c.sticky {
                 if let Some(port) = self
                     .widgets

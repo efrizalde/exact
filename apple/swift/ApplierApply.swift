@@ -806,7 +806,8 @@ extension SessionView {
     #endif
     announceModal()
     #if ALERTS
-      dialogues.refresh(replaced: Set(generations), animated: prevAnim && !whole)
+      dialogues.refresh(
+        replaced: Set(generations), reframed: frameSet, animated: prevAnim && !whole)
     #endif
     #if STATUS_ANNOUNCEMENTS
       postStatus(inertNodes)

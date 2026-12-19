@@ -508,11 +508,12 @@ impl TurnScratch {
         pop_vec(&mut self.timers, w.timers, &mut budget);
         while self.splices.len() > w.splices && budget > 0 {
             if let Some(last) = self.splices.last_mut() {
+                let edits = last.edits.len();
+                let cut = edits.min(budget);
+                last.edits.truncate(edits - cut);
+                budget -= cut;
                 if !last.edits.is_empty() {
-                    pop_vec(&mut last.edits, 0, &mut budget);
-                    if !last.edits.is_empty() {
-                        break;
-                    }
+                    break;
                 }
             }
             self.splices.pop();

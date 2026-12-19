@@ -3,12 +3,9 @@ import AppKit
 extension PixelGrid {
   // Snap in scene coordinates before converting to the document's local space.
   @MainActor func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
-    var rect = snapRect(frame, origin: origin)
-    if macScrollDocumentNode(parent) != nil {
-      rect.origin.x += parent.bounds.minX
-      rect.origin.y += parent.bounds.minY
-    }
-    return rect
+    let rect = snapRect(frame, origin: origin)
+    guard macScrollDocumentNode(parent) != nil else { return rect }
+    return rect.offsetBy(dx: parent.bounds.minX, dy: parent.bounds.minY)
   }
 }
 
@@ -22,12 +19,9 @@ extension PixelGrid {
     guard
       row.kind == SceneKind.box.rawValue || row.kind == SceneKind.button.rawValue
         || row.kind == SceneKind.pressable.rawValue || row.kind == SceneKind.text.rawValue,
-      (before.generation, before.kind, before.flags, before.width, before.height)
-        == (row.generation, row.kind, row.flags, row.width, row.height),
       !grid.changesAlignment(from: before, to: row),
       let doc = host.views[row.node]?.superview, let port = macScrollDocumentNode(doc),
-      snapshot.parent(row.node) == Int64(port),
-      row.children_count > 0 || snapshot.firstChild(row.node) == nil
+      snapshot.parent(row.node) == Int64(port)
     else { return }
     let delta = CGPoint(
       x: CGFloat(row.x) - CGFloat(before.x), y: CGFloat(row.y) - CGFloat(before.y))

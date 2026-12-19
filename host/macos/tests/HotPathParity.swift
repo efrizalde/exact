@@ -212,6 +212,9 @@ final class Revision {
   var paintorders: [UInt32: ExactScenePaintOrder] = [:]
   var presented: [UInt32] = []
   var raising: [UInt32] = []
+  struct Transform { let node: UInt32 }
+  var transforms: [Transform] = []
+  var roles: [ExactSceneAuthored] = []
 }
 
 final class Snapshot {
@@ -405,8 +408,9 @@ let macValuedMask: UInt32 = 1
 
 struct MacBackground {
   var active = false
-  mutating func configure(_ s: Snapshot, _ n: ExactSceneNode) {}
-  mutating func reset() {}
+  var configurations = 0
+  mutating func configure(_ s: Snapshot, _ n: ExactSceneNode) { configurations += 1 }
+  mutating func reset() { configurations = 0 }
   mutating func detach() {}
   func painted(_ l: CALayer) {}
 }
@@ -477,15 +481,18 @@ final class AppSceneControl: SceneControlView {}
 final class SceneTextView: SceneIdentifiedView {
   struct Label { var runs = MacInlineRuns() }
   var label: Label?
+  var configurations = 0
   var axHidden = false
   var backgroundTransition = MacBackground()
   func configure(
     text: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool,
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
     clamp: Int, ellipsis: Bool, whitespace: UInt32, paint: ExactScenePaint?, runs: MacInlineRuns
-  ) {}
+  ) {
+    configurations += 1
+  }
   func refreshAppearance(font: NSFont, decoration: UInt32, spacing: Float) {}
-  func resetForRecycle() {}
+  func resetForRecycle() { configurations = 0 }
 }
 
 final class SceneLinkTextView: SceneControlView {
@@ -1270,6 +1277,56 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(list.flippedDoc.bounds.origin == .zero)
   precondition(button.accessibilityFrame() == original.offsetBy(dx: 84, dy: -8))
   precondition(row.convert(row.bounds, to: list).minX == 26)
+
+  // The tick and both labels move. Only one label also changes its paint.
+  func labels(_ offset: Float, whole: Bool = false, paint: ExactScenePaint? = nil) {
+    try! host.apply(
+      makeRevision(&revNum, whole: whole, roots: [1]) { rev, add in
+        if whole {
+          add(1, .box, 0, 0, 0, 240, 100, [2, 3, 4])
+          rev.paints[4] = cardPaint
+        }
+        add(2, .text, 0, offset, 0, 40, 20, [])
+        add(3, .text, 0, 60, offset, 40, 20, [])
+        add(4, .box, 0, offset, 24, 1, 10, [])
+        if let paint {
+          rev.paints[3] = paint
+          rev.presented = [3]
+          rev.raising = [3]
+        } else if !whole && snap.paints[3] != nil {
+          rev.removals.append(ExactSceneRemoval(table: SceneTable.paint.rawValue, key: 3))
+        }
+      })
+  }
+  labels(0, whole: true)
+  let horizontal = host.views[2] as! SceneTextView
+  let vertical = host.views[3] as! SceneTextView
+  let tick = host.views[4] as! SceneBoxView
+  labels(1)
+  precondition(horizontal.frame.minX == 1 && vertical.frame.minY == 1)
+  precondition(
+    horizontal.configurations == 1 && vertical.configurations == 1,
+    "moving a label configured its text again")
+  labels(2, paint: cardPaint)
+  labels(3)
+  precondition(horizontal.frame.minX == 3 && vertical.frame.minY == 3)
+  precondition(horizontal.configurations == 1 && vertical.configurations == 3)
+  precondition(
+    tick.frame.minX == 3 && tick.backgroundTransition.configurations == 1,
+    "tick at \(tick.frame.minX) configured \(tick.backgroundTransition.configurations) times")
+
+  try! host.apply(
+    makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
+      rev.transforms = [.init(node: 2)]
+      rev.raising = [2]
+    })
+  precondition(host.lastApplyPlacementCount == 1 && horizontal.configurations == 1)
+  try! host.apply(
+    makeRevision(&revNum, whole: false, roots: [1]) { _, add in
+      add(1, .box, SceneFlag.authoredInert, 0, 0, 240, 100, [2, 3, 4])
+      add(2, .text, 0, 4, 0, 40, 20, [])
+    })
+  precondition(horizontal.frame.minX == 4 && horizontal.axHidden && vertical.axHidden)
 }
 
 MainActor.assumeIsolated {

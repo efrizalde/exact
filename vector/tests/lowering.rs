@@ -93,6 +93,22 @@ fn the_implicit_empty_drawing_counts_toward_the_arm_limit() {
 }
 
 #[test]
+fn a_bound_svg_name_stays_out_of_the_uikit_drawing() {
+    let source = r##"component App:
+  state label = "Food"
+  view:
+    svg width=30 height=30 viewBox="0 0 30 30" aria-label=label:
+      circle cx=15 cy=15 r=10 fill="#ff0000"
+"##;
+    let named = contract::compile(source).unwrap();
+    let plain = contract::compile(&source.replace(" aria-label=label", "")).unwrap();
+    let drawing = exact_vector::bake_uikit(&named).unwrap();
+    assert_eq!(drawing, exact_vector::bake_uikit(&plain).unwrap());
+    let refusal = exact_vector::bake(&named).unwrap_err();
+    assert!(refusal.contains("accessible name") && refusal.contains("literal"), "{refusal}");
+}
+
+#[test]
 fn a_fill_bound_to_state_is_a_row() {
     let plan = contract::compile(
         "component App\n  state on = false\n  view\n    svg width=24 height=24 viewBox=\"0 0 24 24\" color=(on ? \"red\" : \"blue\")\n      rect width=4 height=4 fill=(on ? \"red\" : \"blue\") stroke=\"currentColor\"\n",

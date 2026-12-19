@@ -1,4 +1,4 @@
-//! Project the scene into GTK widgets. Signal closures are bound to one shown target.
+//! Project the scene into GTK widgets. Each activation belongs to one shown target.
 pub(super) mod aim;
 use super::*;
 use exact_scene::{state, Role};
@@ -145,6 +145,7 @@ glib::wrapper! {
 
 #[derive(Default)]
 struct PressableData {
+    click: std::cell::OnceCell<Box<dyn Fn(&Button)>>,
     fill: Cell<u32>,
     caption: RefCell<Option<(String, pango::AttrList, Option<text::Run>)>>,
 }
@@ -162,7 +163,14 @@ impl ObjectSubclass for PressableData {
 }
 
 impl ObjectImpl for PressableData {}
-impl ButtonImpl for PressableData {}
+impl ButtonImpl for PressableData {
+    fn clicked(&self) {
+        self.parent_clicked();
+        if let Some(click) = self.click.get() {
+            click(self.obj().upcast_ref());
+        }
+    }
+}
 impl WidgetImpl for PressableData {
     #[allow(deprecated)]
     fn snapshot(&self, snapshot: &gtk4::Snapshot) {
@@ -417,6 +425,7 @@ struct GroupData {
     #[cfg(feature = "glass-trial")]
     surface: Cell<glass::Surface>,
     passive: Cell<bool>,
+    single: Cell<bool>,
 }
 
 #[glib::object_subclass]
@@ -501,14 +510,20 @@ pub(super) fn structure(role: Role) -> Option<Ar> {
     })
 }
 
+fn standalone_image(c: &Control) -> bool {
+    (c.graphic.is_some() || c.photo.is_some()) && !matches!(c.kind, Kind::Pressable | Kind::Button)
+}
+
+fn gesture_data(c: &Control) -> Option<&String> {
+    c.meta.dataset.as_ref().filter(|_| c.meta.has_gesture)
+}
+
 fn role(c: &Control) -> Option<Ar> {
     #[cfg(feature = "canvas-trial")]
     if c.kind == Kind::Canvas {
         return Some(Ar::Group);
     }
-    if (c.graphic.is_some() || c.photo.is_some())
-        && !matches!(c.kind, Kind::Pressable | Kind::Button)
-    {
+    if standalone_image(c) {
         return Some(Ar::Img);
     }
     Some(match c.role {
@@ -646,24 +661,39 @@ pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
 
-#[derive(Default)]
-pub(super) struct Siblings {
-    first: Option<Widget>,
-    pub tail: Vec<Widget>,
+// Rebuilding a full list from zero moves the retained widgets at each growth.
+// Covered descendants need no native entry, and the next screen may be smaller.
+pub(super) fn refill(map: &mut HashMap<Target, Native>, count: usize) -> HashMap<Target, Native> {
+    let next = HashMap::with_capacity(map.len().min(count));
+    std::mem::replace(map, next)
 }
 
-impl Siblings {
-    pub fn push(&mut self, widget: Widget) {
-        if self.first.is_none() {
-            self.first = Some(widget);
-        } else {
-            self.tail.push(widget);
+pub(super) type Siblings = HashMap<Fixed, (Widget, Vec<Widget>)>;
+
+// A lone bare button has no projected descendants to retire. If a later
+// sibling arrives this frame, the button still heads the physical children.
+pub(super) fn record(order: &mut Siblings, parent: &Fixed, child: &Widget) {
+    if let Some(group) = parent.downcast_ref::<Group>() {
+        let only = &group.imp().single;
+        if only.take() {
+            order.insert(parent.clone(), (parent.first_child().unwrap(), Vec::new()));
+        } else if child.is::<Pressable>()
+            && child.next_sibling().is_none()
+            && parent.first_child().as_ref() == Some(child)
+        {
+            only.set(true);
+            return;
         }
+    }
+    if let Some((_, rest)) = order.get_mut(parent) {
+        rest.push(child.clone());
+    } else {
+        order.insert(parent.clone(), (child.clone(), Vec::new()));
     }
 }
 
 pub(super) fn restack<'a>(
-    siblings: HashMap<Fixed, Siblings>,
+    siblings: Siblings,
     retired: impl IntoIterator<Item = &'a Widget, IntoIter: Clone>,
     root: &gtk4::Overlay,
     editors: &Editors,
@@ -677,25 +707,17 @@ pub(super) fn restack<'a>(
         if flags.is_empty() {
             continue;
         }
-        let mut ancestor = gone.parent();
-        while let Some(widget) = ancestor {
-            if let Some(parent) = widget.downcast_ref::<Fixed>() {
-                if siblings.contains_key(parent) {
-                    *pending.entry(parent.clone()).or_insert(Flags::empty()) |= flags;
-                    break;
-                }
-            }
-            ancestor = widget.parent();
+        if let Some(parent) = std::iter::successors(gone.parent(), WidgetExt::parent)
+            .filter_map(|w| w.downcast::<Fixed>().ok())
+            .find(|parent| siblings.contains_key(parent))
+        {
+            *pending.entry(parent).or_insert(Flags::empty()) |= flags;
         }
     }
     for (parent, flags) in pending {
         if flags == Flags::PRELIGHT {
-            parent.layout_manager().unwrap().allocate(
-                &parent,
-                parent.width(),
-                parent.height(),
-                parent.baseline(),
-            );
+            let layout = parent.layout_manager().unwrap();
+            layout.allocate(&parent, parent.width(), parent.height(), parent.baseline());
         }
     }
     for gone in retired {
@@ -703,16 +725,14 @@ pub(super) fn restack<'a>(
         let parent = gone.parent();
         if parent.as_ref() == Some(root.upcast_ref()) {
             root.remove_overlay(gone);
-            continue;
-        }
-        if let Some(parent) = parent.and_downcast::<Fixed>() {
+        } else if let Some(parent) = parent.and_downcast::<Fixed>() {
             parent.remove(gone);
         }
     }
     // A departing sibling can make every following child look out of order.
-    for (container, children) in siblings {
+    for (container, (first, children)) in siblings {
         let mut previous = None;
-        for child in children.first.iter().chain(&children.tail) {
+        for child in std::iter::once(&first).chain(&children) {
             if child.prev_sibling().as_ref() != previous {
                 child.insert_after(&container, previous);
             }
@@ -914,13 +934,11 @@ impl Editors {
 
 impl Native {
     pub fn container(&self) -> &Fixed {
-        if let Some(scroll) = &self.scroll {
-            &scroll.content
-        } else if let Some(child) = &self.content {
-            child
-        } else {
-            self.widget.downcast_ref().unwrap()
-        }
+        self.scroll
+            .as_ref()
+            .map(|scroll| &scroll.content)
+            .or(self.content.as_ref())
+            .unwrap_or_else(|| self.widget.downcast_ref().unwrap())
     }
 
     pub fn reusable(&self, c: &Control) -> bool {
@@ -940,14 +958,11 @@ impl Native {
         let canvas = cfg!(feature = "canvas-trial") && c.kind == Kind::Canvas;
         self.menu == c.menu
             && self.handle.as_ref().map(|m| &m.binding) == c.handle.as_ref().map(|h| &h.binding)
-            && self.dataset.as_ref() == c.meta.dataset.as_ref().filter(|_| c.meta.has_gesture)
+            && self.dataset.as_ref() == gesture_data(c)
             && self.content.is_some() == (c.group && (c.kind == Kind::Pressable || canvas))
             && self.kind == c.kind
             && self.role == c.role
-            && ((c.photo.is_some() || c.graphic.is_some())
-                && !canvas
-                && !matches!(c.kind, Kind::Pressable | Kind::Button))
-                == self.widget.is::<DrawingArea>()
+            && (!canvas && standalone_image(c)) == self.widget.is::<DrawingArea>()
             && self.parent == c.parent
             && (c.multiline || c.port.is_some()) == self.widget.is::<ScrolledWindow>()
             && (c.kind != Kind::Progress
@@ -1019,11 +1034,7 @@ impl Native {
             }
             #[cfg(feature = "reader-trial")]
             Kind::WebView => reader.as_ref().unwrap().widget(),
-            _ if (c.photo.is_some() || c.graphic.is_some())
-                && !matches!(c.kind, Kind::Pressable | Kind::Button) =>
-            {
-                DrawingArea::new().upcast()
-            }
+            _ if standalone_image(c) => DrawingArea::new().upcast(),
             Kind::Scroll => scroll.as_ref().unwrap().window.clone().upcast(),
             Kind::Field if c.multiline => {
                 let field = hints::new();
@@ -1119,7 +1130,7 @@ impl Native {
                 let menu = c.menu.clone();
                 #[cfg(all(feature = "commands", feature = "origin"))]
                 let link = c.link.clone();
-                button.connect_clicked(move |_button| {
+                let click = move |_button: &Button| {
                     #[cfg(all(feature = "commands", feature = "origin"))]
                     if let Some(link) = &link {
                         return link.activate(_button, target, &tx);
@@ -1129,7 +1140,12 @@ impl Native {
                         None => Action::Press(target),
                     };
                     let _ = tx.send(action);
-                });
+                };
+                if let Some(bare) = button.downcast_ref::<Pressable>() {
+                    bare.imp().click.get_or_init(|| Box::new(click));
+                } else {
+                    button.connect_clicked(click);
+                }
                 button.upcast()
             }
         };
@@ -1171,12 +1187,7 @@ impl Native {
             drawing: raster::Drawing::default(),
             parent: c.parent,
             pose: None,
-            dataset: c
-                .meta
-                .dataset
-                .as_ref()
-                .filter(|_| c.meta.has_gesture)
-                .cloned(),
+            dataset: gesture_data(c).cloned(),
             kind: c.kind,
             menu: c.menu.clone(),
             #[cfg(all(feature = "commands", feature = "origin"))]
@@ -1200,6 +1211,7 @@ impl Native {
             #[cfg(feature = "glass-trial")]
             glass::apply(group, c);
             group.imp().passive.set(c.passive);
+            group.imp().single.set(false);
             // Fixed clips by default, including a child's shadow and focus ring.
             w.set_overflow(if c.passive && !c.meta.height_owner {
                 gtk4::Overflow::Visible
@@ -1469,14 +1481,11 @@ impl Native {
             if let Some(icon) = c.symbol {
                 button.set_icon_name(icon);
             } else {
-                let text = button
-                    .child()
-                    .and_then(|child| child.downcast::<Label>().ok())
-                    .unwrap_or_else(|| {
-                        let text = label(gtk4::Align::Center);
-                        button.set_child(Some(&text));
-                        text
-                    });
+                let text = button.child().and_downcast::<Label>().unwrap_or_else(|| {
+                    let text = label(gtk4::Align::Center);
+                    button.set_child(Some(&text));
+                    text
+                });
                 text.set_text(&c.title);
                 text::apply(&text, c);
             }

@@ -1,6 +1,58 @@
 use super::SwiftHooks;
 
 #[test]
+fn scroll_drag_start_selects_only_the_uikit_delegate_and_shown_input() {
+    let source = r#"component App:
+  state moving = false
+  action grab:
+    moving = true
+  view:
+    scroll height=120 scrolldragstart=grab:
+      text (moving ? "Moving" : "Today")
+"#;
+    for (binding, listens) in [("scrolldragstart=grab", true), ("", false)] {
+        let plan = contract::compile(&source.replace("scrolldragstart=grab", binding)).unwrap();
+        crate::admit::admit_ios_plan(&plan, &crate::root(), false).unwrap();
+        let reports = crate::selection::reports(&plan);
+        let native_hints = crate::selection::native_hints(&plan);
+        assert_eq!(reports, listens);
+        assert_eq!(native_hints, listens);
+        let inputs = crate::build::CapturedInputs::for_plan(&plan, false, true, false, false);
+        assert_eq!(inputs.unwrap().shown, listens);
+        let mut sources = Vec::new();
+        crate::build::captured_inputs::add_event_sources(&mut sources, &plan, false, false, false);
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("NativeInput.swift")),
+            listens
+        );
+        for (canvas, origin) in [(true, false), (false, true)] {
+            let refusal = crate::build::sharing::command_refusal(&plan, canvas, origin);
+            assert_eq!(refusal.is_some(), listens);
+        }
+        let mut links = String::new();
+        SwiftHooks {
+            scroll: true,
+            native_hints,
+            row_recycle: reports,
+            owner: crate::build::swift_hooks::owner_policy(&plan),
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(links.contains(".scrolldragstart"), listens);
+        assert!(!links.contains("typealias PlatformScroll = CompletionScroll"));
+        assert_eq!(
+            exact_core_link::emit_appkit(&plan, false, false, true, true).is_err(),
+            listens
+        );
+    }
+    let column = contract::compile(&source.replace("scroll height", "column height")).unwrap();
+    let refusals = crate::admit::admit_ios_plan(&column, &crate::root(), false).unwrap_err();
+    assert!(refusals
+        .iter()
+        .any(|r| r.message.contains("handlers.scrolldragstart-target")));
+}
+
+#[test]
 fn scroll_edge_hooks_are_emitted_only_when_selected() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);

@@ -473,9 +473,11 @@ fn seeded_pixel_snap_preserves_half_steps_and_saturates() {
     let below = f32::from_bits(0.5_f32.to_bits() - 1);
     // Adding half a pixel in single precision puts this value on the wrong side.
     assert_eq!((below + 0.5) as i32, 1);
+    // On Windows GNU, roundf can also round this neighbour up. Widen each finished edge.
+    let nearest = |n: f32| f64::from(n).round() as i32;
+    assert_eq!([below, -below, 0.5, -0.5].map(nearest), [0, 0, 1, -1]);
     let check = |x: f32, y: f32, w: f32, h: f32| {
-        let (left, top) = (x.round() as i32, y.round() as i32);
-        let (right, bottom) = ((x + w).round() as i32, (y + h).round() as i32);
+        let [left, top, right, bottom] = [x, y, x + w, y + h].map(nearest);
         assert_eq!(
             Rect::snap(x, y, w, h),
             Rect {

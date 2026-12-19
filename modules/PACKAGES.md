@@ -286,13 +286,14 @@ Schedules local notifications.
 | `subscribePush` | none | `PushSubscription` | `notifications.push` |
 | `unsubscribePush` | none | none | `notifications.push` |
 
-`PushSubscription` is `{ token: string, apnsEnvironment: string? }`. On
-Android, `permissions` needs `android.permission.POST_NOTIFICATIONS` for
-`scheduleLocal`, and `subscribePush` and `unsubscribePush` are refused with
-`contract-module-target-unsupported`. On the web, `scheduleLocal` shows a
-notification only when the site already has notification permission, and no
-operation asks for it. `subscribePush` and `unsubscribePush` pass
-`exact check` on the web but fail at runtime.
+`PushSubscription` is `{ token: string, apnsEnvironment: string? }`.
+On the web, `scheduleLocal` requires notification permission for the site.
+The package does not request it. On Android, add
+`android.permission.POST_NOTIFICATIONS` to `permissions` for `scheduleLocal`.
+
+Web and Android target checks and builds refuse `subscribePush` and
+`unsubscribePush` with `contract-module-target-unsupported`. Windows, macOS
+and Linux have no notification provider and refuse all three operations.
 
 ### `@exact/oauth`
 

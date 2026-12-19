@@ -260,27 +260,30 @@ enum HostText {
     Custom(Box<dyn TextMeasurer>),
 }
 
-/// Cloneable, `'static` handle to the session's host text measurer.
+/// Host measurements shared by the session's layout leaves.
 #[derive(Default, Clone)]
-pub struct TextSource(
-    Option<Rc<HostText>>,
-    #[cfg(exact_button_metrics)] Option<Rc<ButtonMetrics>>,
-);
+pub struct TextSource {
+    host: Option<Rc<HostText>>,
+    #[cfg(exact_button_metrics)]
+    buttons: Option<Rc<ButtonMetrics>>,
+    #[cfg(exact_switch_control)]
+    pub switch_size: Option<[i32; 2]>,
+}
 
 impl TextSource {
     #[cfg(exact_button_metrics)]
     pub fn buttons(&self) -> Option<&Rc<ButtonMetrics>> {
-        self.1.as_ref()
+        self.buttons.as_ref()
     }
 
     /// The session uses the built-in hostless grid.
     pub fn uses_default_grid(&self) -> bool {
-        self.0.is_none()
+        self.host.is_none()
     }
 
     /// The session uses a custom host `TextMeasurer` rather than the built-in grid or platform host.
     pub fn uses_custom_measurer(&self) -> bool {
-        matches!(self.0.as_deref(), Some(HostText::Custom(_)))
+        matches!(self.host.as_deref(), Some(HostText::Custom(_)))
     }
 }
 
@@ -288,7 +291,7 @@ impl core::ops::Deref for TextSource {
     type Target = dyn TextMeasurer;
 
     fn deref(&self) -> &Self::Target {
-        match self.0.as_deref() {
+        match self.host.as_deref() {
             Some(HostText::Platform(host)) => host,
             Some(HostText::Custom(host)) => host.as_ref(),
             None => &MONOSPACE,
@@ -352,6 +355,8 @@ pub struct SessionInputs {
     pub measure: Option<MeasurePoints>,
     #[cfg(exact_button_metrics)]
     pub buttons: Option<Rc<ButtonMetrics>>,
+    #[cfg(exact_switch_control)]
+    pub switch_size: Option<[i32; 2]>,
     pub column: named::FontColumn,
     pub body: BodyFont,
     pub border_grid: Option<BorderGrid>,
@@ -376,6 +381,8 @@ impl From<u64> for SessionInputs {
             measure: None,
             #[cfg(exact_button_metrics)]
             buttons: None,
+            #[cfg(exact_switch_control)]
+            switch_size: None,
             column: Default::default(),
             body: Default::default(),
             border_grid: None,
@@ -391,25 +398,8 @@ impl From<u64> for SessionInputs {
 impl SessionInputs {
     pub fn with_column(id: u64, index: usize) -> Option<Self> {
         Some(Self {
-            id,
-            #[cfg(exact_mac_markdown)]
-            markdown_runs: None,
-            viewport_points: None,
-            insets: [0; 4],
-            layout_env: None,
-            viewport_preferences: 0,
-            measure: None,
-            #[cfg(exact_button_metrics)]
-            buttons: None,
             column: named::FontColumn::from_index(index)?,
-            body: Default::default(),
-            border_grid: None,
-            driver: None,
-            native_button_sizing: false,
-            #[cfg(exact_tier2_text)]
-            driver_instance: None,
-            #[cfg(exact_tier2_text)]
-            shaper_attach: None,
+            ..Self::from(id)
         })
     }
     /// A session with every link: the border reader and the named styles' reader.
@@ -432,13 +422,15 @@ impl SessionInputs {
             result.layout.markdown_runs = self.markdown_runs;
         }
         result.layout.border_grid = self.border_grid;
-        result.layout_links.text.0 = self
-            .measure
-            .map(|f| Rc::new(HostText::Platform(points::PlatformText(f))));
-        #[cfg(exact_button_metrics)]
-        {
-            result.layout_links.text.1 = self.buttons;
-        }
+        result.layout_links.text = TextSource {
+            host: self
+                .measure
+                .map(|f| Rc::new(HostText::Platform(points::PlatformText(f)))),
+            #[cfg(exact_button_metrics)]
+            buttons: self.buttons,
+            #[cfg(exact_switch_control)]
+            switch_size: self.switch_size,
+        };
         result.layout_links.native_button_sizing = self.native_button_sizing;
         result.set_layout_factory(self.driver);
         result
@@ -518,7 +510,7 @@ impl CoreSession {
     }
     pub fn with_text_measurer(session_id: u64, measurer: Box<dyn TextMeasurer>) -> Self {
         let mut s = Self::new(session_id);
-        s.layout_links.text.0 = Some(Rc::new(HostText::Custom(measurer)));
+        s.layout_links.text.host = Some(Rc::new(HostText::Custom(measurer)));
         s
     }
     /// The layout driver reported scrollport bounds on flush. A scroll reads only the settled row.
@@ -586,9 +578,9 @@ impl CoreSession {
         &mut self,
         next: Rc<ButtonMetrics>,
     ) -> Result<(), crate::CoreVerdict> {
-        let old = self.layout_links.text.1.replace(next);
+        let old = self.layout_links.text.buttons.replace(next);
         if let Err(fault) = self.remeasure_text() {
-            self.layout_links.text.1 = old;
+            self.layout_links.text.buttons = old;
             return Err(fault);
         }
         Ok(())
