@@ -711,13 +711,7 @@ extension SessionView {
     positions.apply(self, revision, touched)
     drainMacWorldCommands(self)
 
-    for id in newlyMountedIds {
-      guard let node = snapshot.node(id), (node.flags & SceneFlag.autofocus) != 0,
-        (node.flags & SceneFlag.disabled) == 0, !snapshot.inert(id)
-      else { continue }
-      focusMacNodeById(id, notifyEngine: true)
-      break
-    }
+    applyMacAutofocus(newlyMountedIds, in: snapshot, notifyEngine: true, revision: revision)
 
     if focusTopologyChanged {
       keyViewLoopDirty = true
@@ -761,8 +755,27 @@ extension SessionView {
     return self
   }
 
+  func applyMacAutofocus(
+    _ ids: [UInt32], in snapshot: Snapshot, notifyEngine: Bool, revision: Revision? = nil
+  ) {
+    var candidates = ids.filter { id in
+      guard let node = snapshot.node(id) else { return false }
+      return node.flags & (SceneFlag.autofocus | SceneFlag.disabled) == SceneFlag.autofocus
+        && !snapshot.inert(id)
+    }
+    // Incremental updates come from a set. Competing targets can have different mounted parents.
+    if let revision, revision.header.whole == 0, candidates.count > 1 {
+      candidates = orderedSubtree(
+        candidates, bottomUp: false, in: snapshot, revision: revision, fromRoots: true)
+    }
+    for id in candidates {
+      if focusMacNodeById(id, notifyEngine: notifyEngine) { return }
+    }
+  }
+
   private func orderedSubtree(
-    _ ids: [UInt32], bottomUp: Bool, in snapshot: Snapshot, revision: Revision
+    _ ids: [UInt32], bottomUp: Bool, in snapshot: Snapshot, revision: Revision,
+    fromRoots: Bool = false
   ) -> [UInt32] {
     guard ids.count > 1 else { return ids }
     let targetSet = Set(ids)
@@ -773,13 +786,11 @@ extension SessionView {
     for id in ids {
       var cur = id
       while active.insert(cur).inserted {
-        let p = snapshot.parent(cur)
-        if p < 0 {
+        guard let pid = UInt32(exactly: snapshot.parent(cur)) else {
           hasRoot = true
           break
         }
-        let pid = UInt32(p)
-        if !targetSet.contains(pid) && views[pid] != nil {
+        if !fromRoots && !targetSet.contains(pid) && views[pid] != nil {
           parents.insert(pid)
           break
         }

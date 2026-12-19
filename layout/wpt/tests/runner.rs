@@ -230,6 +230,13 @@ pub fn evaluate_scripted(
                     .insert(prop.clone(), value.clone());
                 dirty = true;
             }
+            ScriptAction::WidthClass { index, width, .. } => {
+                inline_overrides
+                    .entry(*index)
+                    .or_default()
+                    .insert("width".into(), width.clone());
+                dirty = true;
+            }
             ScriptAction::SetDataAttr {
                 target,
                 attr,

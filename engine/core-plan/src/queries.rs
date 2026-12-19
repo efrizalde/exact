@@ -1,6 +1,6 @@
 use crate::code::{any_instruction, Scan};
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
-use exact_plan::{BindingKind, Code, EventKind, MutationMode, Opcode, Plan};
+use exact_plan::{BindingKind, Code, EventKind, MutationMode, Opcode, Plan, Stdlib};
 use exact_schema::{PropId, StyleId};
 
 /// Inspect the command name and argument count, including compiled action bodies.
@@ -11,9 +11,7 @@ pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool
 }
 
 pub fn uses_range_frame(plan: &Plan) -> bool {
-    any_instruction(plan, |ins| {
-        ins.function == Some(exact_plan::Stdlib::RangeFrame)
-    })
+    any_instruction(plan, |ins| ins.function == Some(Stdlib::RangeFrame))
 }
 
 pub fn open_url_required(plan: &Plan) -> bool {

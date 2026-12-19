@@ -170,6 +170,16 @@ pub fn only_subtree_geometry(
         })
 }
 
+pub fn only_item_edges(doc: &Document<'_>, grid: usize) -> bool {
+    doc.elements.iter().all(|node| {
+        ATTRIBUTES.iter().all(|&(name, metric)| {
+            !node.attrs.contains_key(name)
+                || (node.parent == Some(grid)
+                    && matches!(metric, Metric::Margin(_) | Metric::Padding(_)))
+        })
+    })
+}
+
 pub fn checked_size_axis(
     doc: &Document<'_>,
     body: usize,
@@ -362,6 +372,18 @@ impl Checks {
             }
             let style = tree.style(nodes[index]);
             let mut assertions = Vec::new();
+            let serializable_edge = |value: LengthValue| {
+                integer_px(value)
+                    || (value.is_percentage()
+                        && !hidden[index]
+                        && matches!(style.position, Position::Static | Position::Relative)
+                        && node.parent.is_some_and(|p| {
+                            matches!(
+                                tree.style(nodes[p]).display,
+                                Display::Grid | Display::InlineGrid
+                            )
+                        }))
+            };
             for (attribute, metric) in ATTRIBUTES {
                 let raw = overrides
                     .and_then(|m| m.get(attribute))
@@ -383,10 +405,12 @@ impl Checks {
                 {
                     return Err("inline CSSOM geometry".into());
                 }
-                if matches!(metric, Metric::Margin(side) if !integer_px(style.margin[side])) {
+                if matches!(metric, Metric::Margin(side) if !serializable_edge(style.margin[side]))
+                {
                     return Err("margin serialization".into());
                 }
-                if matches!(metric, Metric::Padding(side) if !integer_px(style.padding[side])) {
+                if matches!(metric, Metric::Padding(side) if !serializable_edge(style.padding[side]))
+                {
                     return Err("padding serialization".into());
                 }
                 if matches!(metric, Metric::Scroll) && (!hidden[index] || index == 0) {
@@ -455,7 +479,7 @@ impl Checks {
             let index = *index;
             let mut count_element = false;
             for check in checks.iter().filter(|check| select(check.attribute)) {
-                let actual = observe(doc, nodes, hidden, laid, &frames, index, check.metric);
+                let actual = observe(doc, nodes, hidden, laid, &frames, index, check.metric)?;
                 count_element = true;
                 reading.expectations += 1;
                 let (equal, expected) = match &check.value {
@@ -669,10 +693,17 @@ pub fn width_difference(
     }
     let frames = frames(laid);
     let read = |metric| observe(doc, nodes, hidden, laid, &frames, index, metric);
-    match (read(Metric::OffsetSize(0)), read(Metric::Client(0))) {
+    match (read(Metric::OffsetSize(0))?, read(Metric::Client(0))?) {
         (Actual::Number(offset), Actual::Number(client)) => Ok(offset - client),
         _ => Err("script".into()),
     }
+}
+
+fn whole_pixels(value: f64, reason: &'static str) -> Result<Actual, &'static str> {
+    if value.fract() != 0. {
+        return Err(reason);
+    }
+    Ok(Actual::Text(value.to_string()))
 }
 
 fn observe(
@@ -683,32 +714,41 @@ fn observe(
     frames: &HashMap<NodeKey, BoxGeometry>,
     index: usize,
     metric: Metric,
-) -> Actual {
+) -> Result<Actual, &'static str> {
     let tree = laid.job.tree();
     let style = tree.style(nodes[index]);
     if metric == Metric::Display {
-        return Actual::Text(display_name(&doc.elements[index].name, style.display).into());
+        return Ok(Actual::Text(
+            display_name(&doc.elements[index].name, style.display).into(),
+        ));
     }
     let frame = frames.get(&nodes[index]);
     if let Metric::Margin(side) = metric {
-        let LengthValue::Px(value) = style.margin[side] else {
-            unreachable!()
-        };
-        return Actual::Text(px_string(value));
+        if let LengthValue::Px(value) = style.margin[side] {
+            return Ok(Actual::Text(px_string(value)));
+        }
+        // A grid area is the item's containing block. Its inline size
+        // survives in the published fragment's space, even for a zero-width item.
+        let fragment = &frame.ok_or("margin serialization")?.fragment;
+        let basis = laid.job.arena().space(fragment.key.0).padding_basis();
+        let value = resolve_length(style.margin[side], basis, tree.calc_table())
+            .ok()
+            .flatten()
+            .ok_or("margin serialization")?;
+        return whole_pixels(value.to_f64(), "margin serialization");
     }
     if hidden[index] {
-        return if let Metric::Padding(side) = metric {
-            match style.padding[side] {
-                LengthValue::Px(value) => Actual::Text(px_string(value)),
-                _ => unreachable!(),
-            }
-        } else {
-            Actual::Number(0.)
-        };
+        if let Metric::Padding(side) = metric {
+            let LengthValue::Px(value) = style.padding[side] else {
+                return Err("padding serialization");
+            };
+            return Ok(Actual::Text(px_string(value)));
+        }
+        return Ok(Actual::Number(0.));
     }
     if let Metric::Client(axis) = metric {
         if index == 0 {
-            return Actual::Number(f64::from(crate::VIEWPORT[axis]));
+            return Ok(Actual::Number(f64::from(crate::VIEWPORT[axis])));
         }
     }
     if matches!(metric, Metric::Client(_) | Metric::Scroll)
@@ -716,10 +756,10 @@ fn observe(
         && !style.leaf_sizing.is_replaced()
     {
         // A client box excludes inlines. Non-client inline geometry is refused at admission.
-        return Actual::Number(0.);
+        return Ok(Actual::Number(0.));
     }
     let Some(frame) = frame else {
-        return Actual::Missing;
+        return Ok(Actual::Missing);
     };
     let f = &frame.fragment;
     let size = [f.size.width.to_f64(), f.size.height.to_f64()];
@@ -766,7 +806,7 @@ fn observe(
         Metric::OffsetSize(axis) => round(size[axis]),
         Metric::Offset(axis) | Metric::Total(axis) => {
             let Some(offset) = offset(axis) else {
-                return Actual::Missing;
+                return Ok(Actual::Missing);
             };
             offset
                 + if matches!(metric, Metric::Total(_)) {
@@ -777,8 +817,10 @@ fn observe(
         }
         Metric::Client(axis) => round(client(axis)),
         Metric::Bounds(axis) => size[axis],
-        Metric::Padding(side) => return Actual::Text(raw_sides(f.padding)[side].to_string()),
+        Metric::Padding(side) => {
+            return whole_pixels(raw_sides(f.padding)[side], "padding serialization")
+        }
         Metric::Display | Metric::Margin(_) | Metric::Scroll => unreachable!(),
     };
-    Actual::Number(value)
+    Ok(Actual::Number(value))
 }

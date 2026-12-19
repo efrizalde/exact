@@ -192,7 +192,7 @@ fn compute(
             });
         let writing = Writing { mode, direction };
         let mut rules = cascade.physical(writing);
-        fieldset::defaults(name, writing, &mut rules)?;
+        crate::model_names::element_defaults(name, writing, &mut rules)?;
         let control = crate::document::form_control(name);
         if control {
             controls::declarations(&rules)?;
@@ -732,7 +732,7 @@ fn compute(
         } else if !viewport {
             let computed = Overflow::computed_pair(overflow);
             if computed[0] == computed[1] {
-                if computed[0] != Overflow::Visible {
+                if computed[0] != Overflow::Visible || name == "hr" {
                     emit("overflow", overflow_name(computed[0]));
                 }
             } else {
@@ -993,13 +993,12 @@ pub fn convert_with_overrides(
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
-        independent_text: flow::independent_text(
+        independent_text: flow::labels(
             doc,
             &styles,
             &computed,
             before_boxes.iter().any(Option::is_some),
-        )
-        .unwrap_or_default(),
+        )?,
         unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,

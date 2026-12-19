@@ -436,6 +436,7 @@ css/css-grid/grid-definition/grid-auto-fit-rows-001.html	pass	33	1
 css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html	pass	8	1
 css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html	pass	4	1
 css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html	pass	16	8
+css/css-grid/grid-definition/grid-change-intrinsic-size-with-auto-repeat-tracks-001.html	pass	8	8
 css/css-grid/grid-definition/grid-percentage-auto-rows-indefinite-height-003.html	fails	4	1
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-002.html	pass	4	1
 css/css-grid/grid-items/grid-item-border-box-sizing-001.html	pass	8	1
@@ -446,6 +447,7 @@ css/css-grid/grid-items/grid-item-min-contribution-behaves-as-auto-001.html	pass
 css/css-grid/grid-items/grid-item-min-contribution-fit-content-001.html	fails	1	1
 css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html	pass	2	1
 css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html	pass	4	1
+css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html	pass	1	1
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html	pass	2	1
 css/css-grid/grid-model/grid-container-padding-border-size-001.html	pass	6	1
 css/css-grid/grid-model/grid-container-rows-or-columns-only-001.html	pass	2	1
@@ -470,6 +472,7 @@ css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-s
 css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-003.html	pass	1	1
 css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-004.html	pass	1	1
 css/css-grid/layout-algorithm/grid-find-fr-size-gutters-002.html	pass	6	1
+css/css-grid/layout-algorithm/grid-flex-rows-container-height-change-001.html	pass	2	1
 css/css-grid/layout-algorithm/grid-flex-tracks-item-with-border-001.html	pass	3	1
 css/css-grid/layout-algorithm/grid-intrinsic-width-minmax-tracks-001.html	fails	35	1
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-001.html	pass	4	1

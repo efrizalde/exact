@@ -83,6 +83,9 @@ fn range_mode(args: &[Value]) -> Option<RangeMode> {
 
 // Web IDL converts an unsigned long before HTML checks range order.
 fn selection_offset(value: f64) -> u32 {
+    if !cfg!(exact_host_appkit) {
+        return value as u32;
+    }
     value.trunc().rem_euclid(4_294_967_296.0) as u32
 }
 
@@ -93,11 +96,7 @@ fn replacement(args: &[Value]) -> Option<Box<TextReplacement>> {
         [Value::Number(start), Value::Number(end), mode @ ..]
             if start.is_finite() && end.is_finite() && *start >= 0.0 && start <= end =>
         {
-            let range = if cfg!(exact_host_appkit) {
-                [*start, *end].map(selection_offset)
-            } else {
-                [*start as u32, *end as u32]
-            };
+            let range = [*start, *end].map(selection_offset);
             if range[0] > range[1] {
                 return None;
             }

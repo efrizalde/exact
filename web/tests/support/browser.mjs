@@ -1,3 +1,6 @@
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tool} from '../../../tools/browser/paths.mjs';
 
@@ -5,6 +8,28 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 
 export function webPublisher(configured) {
   return configured ?? tool(root, 'exact', ['--locked', '-p', 'exact-cli', '--bin', 'exact']);
+}
+
+export function publishGestures() {
+  const publisher = webPublisher(process.env.EXACT_WEB_PUBLISHER);
+  const dir = mkdtempSync(join(tmpdir(), 'exact-gestures-'));
+  const out = join(dir, 'dist');
+  try {
+    const build = Bun.spawnSync(
+      [publisher, '--static-web', 'build', 'apps/apple-gestures', '--out', out, '--json'],
+      {cwd: root, stdout: 'pipe', stderr: 'pipe'},
+    );
+    if (build.exitCode !== 0 || JSON.parse(build.stdout.toString()).verdict !== 'pass') {
+      throw new Error(build.stdout.toString() + build.stderr.toString());
+    }
+    return {
+      wasmBytes: readFileSync(join(out, 'motion.wasm')),
+      moduleText: readFileSync(join(out, 'exact-motion.mjs'), 'utf8'),
+      html: readFileSync(join(out, 'index.html'), 'utf8'),
+    };
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 }
 
 export const fixtureDeadlineMs = 20000;

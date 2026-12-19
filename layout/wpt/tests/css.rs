@@ -283,6 +283,26 @@ fn declarations(input: &mut Parser<'_>) -> Result<Vec<RawDeclaration>, String> {
 pub struct Rule(Selectors, Result<Vec<RawDeclaration>, String>);
 
 impl Rule {
+    pub fn unchanged_except_width(
+        &self,
+        old: ElementRef<'_>,
+        new: ElementRef<'_>,
+        target: bool,
+    ) -> bool {
+        if self.0.before_specificity(old) != self.0.before_specificity(new) {
+            return false;
+        }
+        if self.0.specificity(old) == self.0.specificity(new) {
+            return true;
+        }
+        target
+            && self.1.as_ref().is_ok_and(|declarations| {
+                declarations
+                    .iter()
+                    .all(|d| !d.important && d.expanded.iter().all(|(name, _)| name == "width"))
+            })
+    }
+
     pub fn reads_id(&self) -> bool {
         self.0
             .normal

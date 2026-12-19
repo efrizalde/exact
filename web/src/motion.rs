@@ -19,27 +19,19 @@ pub(crate) struct Motion {
 
 impl Motion {
     pub(crate) fn detect(plan: &exact_plan::Plan) -> Self {
-        let layout_pan = plan
-            .handlers
-            .iter()
-            .any(|h| matches!(h.event, EventKind::Pan | EventKind::Panrelease));
+        let handles = |event| plan.handlers.iter().any(|h| h.event == event);
         let has_event = plan.handlers.iter().any(|h| is_motion_event(h.event));
         let has_prop = plan.bindings.iter().any(|b| {
             b.kind == BindingKind::Prop
                 && (matches!(b.id, x if x == PropId::ReorderFor as u16 || x == PropId::ReorderGroup as u16)
                     || crate::events::dataset_mentions(plan, &b, "exact-gesture"))
         });
+        let wasm = has_event || has_prop;
         Self {
-            enabled: layout_pan || has_event || has_prop,
-            wasm: has_event || has_prop,
-            reorder: plan
-                .handlers
-                .iter()
-                .any(|h| h.event == EventKind::Reorderdrop),
-            photo_geometry: plan
-                .handlers
-                .iter()
-                .any(|h| h.event == EventKind::Transformgeometry),
+            enabled: wasm || handles(EventKind::Pan) || handles(EventKind::Panrelease),
+            wasm,
+            reorder: handles(EventKind::Reorderdrop),
+            photo_geometry: handles(EventKind::Transformgeometry),
         }
     }
 
@@ -140,6 +132,42 @@ fn read_module(path: &Path, motion: &Motion) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+// Cargo can treat an older checkout as fresh in a shared target. The exports
+// alone do not identify the recognizer code linked into a module.
+fn motion_build(root: &Path, target: &Path) -> std::io::Result<(PathBuf, Command)> {
+    let mut files = BTreeMap::new();
+    let mut paths =
+        Vec::from(["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"].map(PathBuf::from));
+    for package in ["web/motion", "motion", "color", "num"] {
+        paths.extend(["src", "Cargo.toml"].map(|p| Path::new(package).join(p)));
+    }
+    while let Some(path) = paths.pop() {
+        let input = root.join(&path);
+        let ty = input.symlink_metadata()?.file_type();
+        if ty.is_dir() {
+            for entry in std::fs::read_dir(input)? {
+                paths.push(path.join(entry?.file_name()));
+            }
+        } else if ty.is_file() {
+            files.insert(path.to_string_lossy().into_owned(), std::fs::read(input)?);
+        } else {
+            return Err(std::io::Error::other("unexpected motion source type"));
+        }
+    }
+    let digest = crate::witness::canonical_artifact_digest(&files);
+    let target = target.join("web-motion").join(digest);
+    let mut cargo = Command::new("cargo");
+    cargo
+        .current_dir(root)
+        .args(["rustc", "--locked", "--offline", "--release"])
+        .args(["--target", "wasm32-unknown-unknown"])
+        .args(["-p", "exact-web-motion", "--lib", "--crate-type", "cdylib"])
+        // Cargo can store dependency fingerprints separately from final artifacts.
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_BUILD_BUILD_DIR", &target);
+    Ok((target, cargo))
+}
+
 fn locate_motion_wasm(_app: &Path, motion: &Motion) -> Result<Vec<u8>, String> {
     if let Some(path) = std::env::var_os("EXACT_WEB_MOTION_WASM") {
         return read_module(Path::new(&path), motion);
@@ -164,28 +192,17 @@ fn locate_motion_wasm(_app: &Path, motion: &Motion) -> Result<Vec<u8>, String> {
         .unwrap_or_else(|| root.join("target"));
     let target = std::path::absolute(target)
         .map_err(|error| format!("Cannot locate the motion.wasm target directory: {error}"))?;
-    let module = target.join("wasm32-unknown-unknown/release/exact_web_motion.wasm");
-    let current = read_module(&module, motion);
-    if current.is_ok() || !root.join("web/motion/Cargo.toml").is_file() {
-        return current;
+    let wasm = "wasm32-unknown-unknown/release/exact_web_motion.wasm";
+    if !root.join("web/motion/Cargo.toml").is_file() {
+        return read_module(&target.join(wasm), motion);
     }
-    let build = Command::new("cargo")
-        .current_dir(root)
-        .args([
-            "rustc",
-            "--locked",
-            "--offline",
-            "--release",
-            "--target",
-            "wasm32-unknown-unknown",
-            "-p",
-            "exact-web-motion",
-            "--lib",
-            "--crate-type",
-            "cdylib",
-            "--target-dir",
-        ])
-        .arg(&target)
+    let (target, mut cargo) =
+        motion_build(root, &target).map_err(|e| format!("Cannot read motion sources: {e}"))?;
+    let module = target.join(wasm);
+    if let Ok(bytes) = read_module(&module, motion) {
+        return Ok(bytes);
+    }
+    let build = cargo
         .output()
         .map_err(|error| format!("Cannot build the required motion.wasm: {error}"))?;
     if !build.status.success() {
@@ -255,58 +272,75 @@ pub(crate) fn dynamic_style(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn hello_emits_zero_motion_assets_or_script() {
+    fn a_recognizer_edit_gets_a_new_wasm_target() -> std::io::Result<()> {
+        use std::{ffi::OsStr, fs};
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        for package in ["web/motion", "motion", "color", "num"] {
+            fs::create_dir_all(root.join(package).join("src"))?;
+            fs::write(root.join(package).join("Cargo.toml"), "")?;
+        }
+        for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
+            fs::write(root.join(file), "")?;
+        }
+        fs::create_dir(root.join("motion/src/gesture"))?;
+        let file = root.join("motion/src/gesture/runtime.rs");
+        fs::write(&file, "old")?;
+        let (first, _) = motion_build(root, root)?;
+        fs::write(&file, "new")?;
+        let (second, cargo) = motion_build(root, root)?;
+        assert_ne!(second, first);
+        let env: BTreeMap<_, _> = cargo.get_envs().collect();
+        for key in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+            assert_eq!(env[OsStr::new(key)], Some(second.as_os_str()), "{key}");
+        }
+        fs::write(file, "old")?;
+        assert_eq!(motion_build(root, root)?.0, first);
+        fs::write(root.join("rust-toolchain.toml"), "new pin")?;
+        assert_ne!(motion_build(root, root)?.0, first);
+        Ok(())
+    }
+
+    fn publish(name: &str, motion: bool) -> String {
         let temp = tempfile::tempdir().unwrap();
-        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
-        let out = temp.path().join("hello");
+        let output = temp.path().join(name);
         let result = crate::build_unmeasured(&crate::Build {
-            app,
-            out: out.clone(),
+            app: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../apps")
+                .join(name),
+            out: output.clone(),
             development: false,
             fragment: None,
         });
-        assert_eq!(
-            result.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            result.findings
-        );
-        assert!(!out.join("exact-motion.mjs").exists());
-        assert!(!out.join("motion.wasm").exists());
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(!html.contains("exact-motion.mjs"));
+        let verdict = result.verdict;
+        assert_eq!(verdict, exact_op::Verdict::Pass, "{:?}", result.findings);
+        for asset in ["motion.wasm", "exact-motion.mjs"] {
+            let path = output.join(asset);
+            assert_eq!(path.exists(), motion, "{asset}");
+            assert!(!motion || path.is_file(), "{asset}");
+        }
+        std::fs::read_to_string(output.join("index.html")).unwrap()
+    }
+
+    #[test]
+    fn hello_emits_zero_motion_assets_or_script() {
+        assert!(!publish("hello", false).contains("exact-motion.mjs"));
     }
 
     #[test]
     fn apple_gestures_builds_on_static_web_with_motion_runtime() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/apple-gestures");
-        let out = temp.path().join("gestures");
-        let result = crate::build_unmeasured(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(
-            result.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            result.findings
-        );
-        assert!(out.join("exact-motion.mjs").is_file());
-        assert!(out.join("motion.wasm").is_file());
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = publish("apple-gestures", true);
         assert!(html.contains("/exact-motion.mjs"), "{html}");
-        assert!(
-            html.contains("swipe(both, knee=64, commit=110, resistance=0.2)"),
-            "{html}"
-        );
-        assert!(
-            html.contains("detents(translate, -220, -110, 0, resistance=0.2, scroll=handoff)"),
-            "{html}"
-        );
+        for gesture in [
+            "swipe(both, knee=64, commit=110, resistance=0.2)",
+            "detents(translate, -220, -110, 0, resistance=0.2, scroll=handoff)",
+        ] {
+            assert!(html.contains(gesture), "{html}");
+        }
         assert!(
             html.contains("data-reorderfor") || html.contains("single-list"),
             "{html}"

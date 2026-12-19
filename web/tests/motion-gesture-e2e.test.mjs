@@ -1,30 +1,11 @@
-import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import { engine } from '../src/motion-runtime.js';
+import { publishGestures } from './support/browser.mjs';
 
-function loadRealMotionWasm() {
-  const repoRoot = resolve(import.meta.dir, '../..');
-  const target = process.env.CARGO_TARGET_DIR || resolve(repoRoot, 'target');
-  const prebuilt = resolve(target, 'wasm32-unknown-unknown/release/exact_web_motion.wasm');
-  if (existsSync(prebuilt)) {
-    return new Uint8Array(readFileSync(prebuilt));
-  }
-  const built = Bun.spawnSync(
-    ['cargo', 'rustc', '--release', '--target', 'wasm32-unknown-unknown', '--lib', '-p', 'exact-web-motion', '--crate-type', 'cdylib',
-      '--message-format=json-render-diagnostics'],
-    { cwd: repoRoot, stdout: 'pipe', stderr: 'inherit' },
-  );
-  if (built.exitCode !== 0) {
-    throw new Error(`failed to build exact-web-motion cdylib wasm (exit ${built.exitCode})`);
-  }
-  const wasmPath = built.stdout.toString().split('\n')
-    .flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } })
-    .filter((row) => row.reason === 'compiler-artifact' && row.target?.name === 'exact_web_motion')
-    .flatMap((row) => row.filenames).find((file) => file.endsWith('.wasm'));
-  if (!wasmPath) throw new Error('Cargo reported no exact-web-motion wasm module');
-  return new Uint8Array(readFileSync(wasmPath));
-}
+let wasmBytes;
+beforeAll(() => {
+  ({wasmBytes} = publishGestures());
+}, 60_000);
 
 function makeFakeElement(id) {
   return {
@@ -40,7 +21,6 @@ function makeFakeElement(id) {
 
 describe('Real exact-web-motion WASM + web/src/motion-runtime.js E2E (LLP 1215.001 / 1215.002 / 1241 D4)', () => {
   test('executes real Rust WASM detent sheet, haptic, spring lowering, swipe, and visibility wiring', async () => {
-    const wasmBytes = loadRealMotionWasm();
     const animateOps = [];
     const sheet = makeFakeElement('sheet-7');
     const card = makeFakeElement('card-8');
@@ -167,9 +147,8 @@ describe('Real exact-web-motion WASM + web/src/motion-runtime.js E2E (LLP 1215.0
 });
 
 test('percentage translate springs settle in the untransformed border box', async () => {
-  const bytes = loadRealMotionWasm();
   const previous = globalThis.__files;
-  globalThis.__files = () => bytes;
+  globalThis.__files = () => wasmBytes;
   try {
     const values = ['20px', '10%', '0px 50%'];
     const views = new Map(values.map((_, i) => [i + 1, { offsetWidth: 200, offsetHeight: 40 }]));
@@ -196,8 +175,7 @@ test('percentage translate springs settle in the untransformed border box', asyn
 
 async function translationFrames(cases) {
   const previous = globalThis.__files;
-  const bytes = loadRealMotionWasm();
-  globalThis.__files = () => bytes;
+  globalThis.__files = () => wasmBytes;
   const views = new Map();
   const samples = [];
   let motion;

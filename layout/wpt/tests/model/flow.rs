@@ -34,10 +34,23 @@ fn text_only(children: &[Child]) -> bool {
             .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
 }
 
+pub(super) fn labels(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    has_generated_boxes: bool,
+) -> Result<BTreeSet<usize>, String> {
+    if let Some(resize) = &doc.grid_resize {
+        return grid_labels::labels(doc, styles, computed, resize, has_generated_boxes)
+            .ok_or_else(|| "grid resize context".into());
+    }
+    Ok(independent_text(doc, styles, computed, has_generated_boxes).unwrap_or_default())
+}
+
 /// In normal block flow the lines in one block can move a sibling without
 /// changing its available width or indefinite height basis (CSS 2 §9.4.1,
 /// §10.3.3, §10.5). Both browser documents still lay out every line.
-pub(super) fn independent_text(
+fn independent_text(
     doc: &Document<'_>,
     styles: &[Resolved],
     computed: &[parity::Computed],

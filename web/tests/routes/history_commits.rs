@@ -18,8 +18,14 @@ fn publish_history_commit_matrix() {
     assert_eq!(ready.matches(scroller).count(), 1, "one declared scroller");
     let disabled = r#"button disabled=true overflow="auto" height=80 testId="disabled-scroll":
               text "Long label" min-height=700"#;
+    let optional = r#"        if draft == "":
+          scroll width=80 height=40 overflow="auto" testId="optional-list":
+            text "Pick" width=300 min-height=200
+"#;
+    let input = "        input focus=dialogFocus";
     let closed = ready
         .replace("dialog id", "dialog overflow=\"auto\" id")
+        .replace(input, &format!("{optional}{input}"))
         .replace(scroller, &format!("{disabled}\n            {scroller}"));
     let window = ready.replace(scroller, "column width=320 height=150");
     let window_many = window.replace(small, "range(192)");
@@ -84,6 +90,12 @@ fn publish_history_commit_matrix() {
             &format!("            if panes || e.name == \"other\":\n              {scroller} testId=\"scroll\":\n                text \"Element content\" height=2000 width=1200 min-height=2000"),
         );
     let split = include_str!("history-commits-split.contract");
+    let popover = format!(
+        r#"{split}      {scroller} testId="scroll":
+        text "Content" min-height=1200
+      column popover="manual":
+{optional}"#
+    );
     let split_sensitive = split.replace("input input=edit", "input type=\"password\" input=edit");
     let split_marker = split.replace("state draft = \"\"", "state draft = \"const view=\"");
     let extent = "text \"Other content\" height=";
@@ -448,6 +460,7 @@ component Stack:
         ("mounted-ready", &mounted),
         ("mounted-many", &mounted_many),
         ("split", split),
+        ("split-popover", &popover),
         ("split-sensitive", &split_sensitive),
         ("split-scroll", &cold),
         ("split-marker", &split_marker),

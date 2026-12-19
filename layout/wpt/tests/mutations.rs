@@ -9,6 +9,7 @@ use regex::Regex;
 use std::{collections::BTreeMap, sync::LazyLock};
 
 mod grid;
+pub(crate) use grid::resize::grid_load;
 
 const MAX_ACTIONS: usize = 256;
 
@@ -22,6 +23,12 @@ pub enum ScriptAction {
         target: ElementRef,
         prop: String,
         value: String,
+    },
+    /// A class replacement whose sole cascade change is the grid's width.
+    WidthClass {
+        index: usize,
+        class: String,
+        width: String,
     },
     /// Set a `data-*` expectation attribute on element `target`.
     SetDataAttr {
@@ -72,11 +79,23 @@ impl ElementRef {
     }
 }
 
+pub enum GridChecks {
+    SizesAndOffsets,
+    Edges,
+}
+
+/// Recheck these measurements after each edit before leaving sibling text unmeasured.
+pub struct GridResize {
+    pub grid: usize,
+    pub checks: GridChecks,
+}
+
 /// Actions in execution order, including any expanded size loop.
 pub struct ParsedScript {
     pub actions: Vec<ScriptAction>,
     pub has_done_call: bool,
     pub guard: Option<String>,
+    pub grid_resize: Option<GridResize>,
 }
 
 const LINE_END: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
@@ -401,27 +420,15 @@ pub fn parse_script(
                 if !source.trim_start().starts_with("function") {
                     return Err(error);
                 }
-                box_sizing_recheck(body, doc).ok_or(error)
+                box_sizing_recheck(body, doc)
+                    .or_else(|| grid::resize::track_edits(body, doc))
+                    .ok_or(error)
             });
         }
     } else if entry.is_none() && Input(source).word() != Some("function") {
         return parse_mutation_body(source, allow_style_change, doc);
     }
-    // The cascade precedes both the helper's writes and the harness log.
-    // An authored class must not pick up another element's ::before rule
-    // or change the first class match in the reading.
-    if allow_style_change
-        || doc
-            .rules
-            .iter()
-            .any(|rule| rule.reads_attributes() || rule.reads_later_siblings())
-        || doc
-            .elements
-            .iter()
-            .filter_map(|node| node.attrs.get("class"))
-            .flat_map(|names| names.split(crate::css::space))
-            .any(|class| class.starts_with(crate::reading::BEFORE_CLASS))
-    {
+    if allow_style_change || !grid::stable_targets(doc) {
         return Err("script".into());
     }
     grid::parse(source, entry, doc).ok_or_else(|| "script".into())
@@ -665,6 +672,7 @@ fn box_sizing_recheck(source: &str, doc: &Document<'_>) -> Option<ParsedScript> 
         actions,
         has_done_call: false,
         guard: guard.map(str::to_owned),
+        grid_resize: None,
     })
 }
 
@@ -816,6 +824,7 @@ fn parse_mutation_body(
             ],
             has_done_call: false,
             guard: None,
+            grid_resize: None,
         });
     }
     let mut vars: BTreeMap<String, ElementRef> = BTreeMap::new();
@@ -1096,6 +1105,7 @@ fn parse_mutation_body(
         actions,
         has_done_call,
         guard: None,
+        grid_resize: None,
     })
 }
 

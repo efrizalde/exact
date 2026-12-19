@@ -133,6 +133,12 @@ mod seeds {
                 ),
             )
         };
+        let auto_repeat = page(
+            "",
+            "",
+            crate::findings::track_resizing::AUTO_REPEAT,
+            crate::findings::track_resizing::RESIZE,
+        );
         let static_position = page(
             "",
             AHEM,
@@ -329,6 +335,11 @@ mod seeds {
                 ),
                 edit: None,
                 status: "reading-differs",
+            },
+            same("resize-grid", auto_repeat.clone(), "pass"),
+            Seed {
+                edit: Some(("#sheet.narrow{width:min-content!important}", "")),
+                ..same("frozen-grid-width", auto_repeat, "reading-differs")
             },
             same("one-call", page("", "", pair, "checkLayout('.t')"), "pass"),
             same(

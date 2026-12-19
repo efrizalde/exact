@@ -38,9 +38,10 @@ for any other path. It loads each admitted document at 800 by 600 CSS px and
 checks the window, root client and scroll dimensions at every checker call.
 It then loads the converter's reading of the document. This keeps the same
 elements, attributes, text and scripts. Each `style` attribute holds the
-computed style the converter handed to the engine, with no author sheet
-remaining. For every node each checker call
-visits, the browser must compute the same boxes, client and scroll sizes,
+computed style the converter handed to the engine. The reading drops author
+sheets. It generates rules for supported pseudo-elements and for the grid
+width change described below. For every node each checker call visits,
+the browser must compute the same boxes, client and scroll sizes,
 display, padding and margins in both documents, and must use every declaration
 of the reading. The width and height expectations must also agree, since a
 script can derive them from boxes outside the checker's visits. A file that
@@ -79,12 +80,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   response headers are refused. The DOM is depth-checked before conversion.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
-  headings `h1` through `h6`, `pre`, `fieldset` and `legend`,
+  headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
   inline display for `span a code` and the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
   The body starts with 8 px margins, paragraphs with 1 em block margins, and figures
-  with 1 em block and 40 px inline margins. The flow and section elements with HTML
+  with 1 em block and 40 px inline margins. A horizontal rule has 0.5 em
+  block margins, automatic inline margins, a 1 px inset border and hidden
+  overflow. The flow and section elements with HTML
   isolation defaults use `unicode-bidi:isolate`. These are user-agent defaults, so
   author CSS can override them. Headings have bold weight and level-specific
   relative sizes and margins. Preformatted blocks preserve whitespace and have
@@ -231,11 +234,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   sequence can run at the end of the body, from the body's load event, or inside a
   `document.fonts.ready` callback at either site. Inline `window.onload`
   assignments and `window.addEventListener("load", …)` accept a parameterless
-  function or arrow block containing the same checks. Named handlers cannot
-  reuse the implicit `event` or `arguments` bindings. Global functions must
-  leave the checker, harness and browser observer bindings intact. This
-  includes built-ins such as `Array` and `Reflect`, the harness callbacks
-  and the observer's `add_completion_callback` registration. The optional
+  function or arrow block containing the same checks. Inline scripts and
+  `onload` attributes allow ASCII and the JavaScript line terminators U+2028
+  and U+2029. Named handlers cannot reuse the implicit `event` or `arguments`
+  bindings. Global functions must leave the checker, harness and browser
+  observer bindings intact. These include built-ins such as `Array` and
+  `Reflect`, the harness callbacks and the observer's
+  `add_completion_callback` registration. The optional
   `setup({explicit_done:true})` must be inline after `testharness.js` and before checks.
   No line terminator may stand between an arrow function's parameters and its
   arrow. Exactly the last call in a static sequence completes the harness.
@@ -264,13 +269,39 @@ refuse lost matches by name, and the ordinary replay names new matches.
   change attributes and the harness can append a log before measuring.
   Each checker selector must end in a class or an ID other than `#log`
   so a later call cannot select the new log. Reserve the class prefix
-  `exact-before-` in markup and checker selectors. The browser reading
-  uses those classes to apply each element's `::before` style.
+  `exact-before-` in markup, class replacements and checker selectors.
+  The browser reading uses those classes to apply each element's `::before` style.
   Refuse computed arguments and edits that replace an important declaration
   or change the calculation table. Auto-placement also requires that the
   page has no existing harness log.
   [CSS Grid 2 §8.5](https://www.w3.org/TR/css-grid-2/#auto-placement-algo) ·
   [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
+
+  Changing the grid height between a length and `auto` recomputes the
+  flex fraction even when the grid sits in a fixed-height block. With
+  4 px minimums and no content, 1fr and 2fr rows measure 36 and 72 px at
+  108 px, then 4 and 8 px at automatic height.
+  [CSS Grid 2 §12.7](https://www.w3.org/TR/css-grid-2/#algo-flex-tracks)
+
+  A named load listener can resize an item and replace one class token
+  to switch between intrinsic grid widths. Recompute the cascade for both
+  class lists. Only the grid's width may change, and each check must still
+  select that grid alone. A counted loop over literal records can set
+  sizes and offsets to check on the direct items. Require unique IDs,
+  a relatively positioned horizontal grid directly under the body and
+  local measurements. Plain sibling text and an initially empty harness
+  log can shift the grid without changing the items' offsets from it.
+  The reading applies the new width through a rule scoped to the grid's
+  ID and replacement class. Removing the rule must fail browser replay.
+  [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
+
+  A load handler can look up the sole grid of a class, read an offset,
+  replace literal row or column lists and check the same class. Require a
+  horizontal grid directly under the body. Only the direct items' margins
+  and padding may be checked. Sibling text can shift the grid vertically
+  without changing the inline sizes of the items' grid areas. Keep the
+  text in both browser documents and refuse rules that read attributes or
+  later siblings, generated boxes and a preexisting harness log.
 
   A named load handler that waits for fonts may iterate pairs of literal
   track limits with nested `forEach` calls. The minimum list extends the
@@ -685,7 +716,14 @@ block have perpendicular inline axes. The projection uses the box's own
 inline basis for those margins.
 [CSS Position 3 §3.4](https://www.w3.org/TR/css-position-3/#sticky-pos)
 
-Padding and margin string checks admit only fixed integer px values.
+Padding and margin string checks accept integer pixel lengths. For a
+visible in-flow grid item they also accept percentages that resolve to
+whole pixels. Read padding from the published fragment and resolve
+margins against its grid area's inline size after each layout. All four
+sides use that basis, including on an orthogonal item. Compare the
+resulting string exactly after removing `px`.
+[CSS Grid 2 §6.4](https://www.w3.org/TR/css-grid-2/#item-margins) ·
+[CSSOM §9](https://drafts.csswg.org/cssom/#resolved-values)
 
 The layout viewport is 800 by 600 CSS px. Root overflow, or body overflow
 when the root is visible on both axes, propagates to the viewport. The
