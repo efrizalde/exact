@@ -487,6 +487,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
             .iter()
             .any(|b| exact_core_plan::presentation::rotates(&b))
         || press_haptics(plan)
+        || scroll_drag_start(plan)
         || exact_apple_stamp::classify::system_bars(plan)
         || authored_native_hints(plan)
         // The placement table is native (LLP 1172.002.001).
@@ -707,7 +708,7 @@ fn gesture_carried_style(id: u32) -> bool {
         || id == exact_schema::StyleId::Opacity as u32
         || id == exact_schema::StyleId::TouchAction as u32
 }
-/// Translation styles select the styled measurement and presentation link.
+/// A wrapped sheet heading needs the styled presenter to centre each line.
 pub fn text_styles(plan: &exact_plan::Plan) -> bool {
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
@@ -715,7 +716,7 @@ pub fn text_styles(plan: &exact_plan::Plan) -> bool {
                 && exact_scene_images::uikit_style(b.id.into())
                     .is_some_and(|r| r.3 && !(r.2 && !b.written && has_heading(plan, &n)))
         })
-    })
+    }) || exact_core_plan::native_tables::needs_sheet_headers(plan)
 }
 pub use exact_core_plan::{format_tier2_promotion_diagnostic, tier2_carried_style, Tier2Promotion};
 
@@ -847,6 +848,12 @@ pub(crate) fn style_refusals_for_product(
         .collect()
 }
 
+pub(crate) fn scroll_drag_start(plan: &exact_plan::Plan) -> bool {
+    plan.handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Scrolldragstart)
+}
+
 /// Lists read offsets for windowing and edges. Plain scrollers need reports
 /// only for authored callbacks (LLP 1172.005 E2).
 pub fn reports(plan: &exact_plan::Plan) -> bool {
@@ -856,7 +863,9 @@ pub fn reports(plan: &exact_plan::Plan) -> bool {
         || plan.handlers.iter().any(|handler| {
             matches!(
                 handler.event,
-                exact_plan::EventKind::Scroll | exact_plan::EventKind::Scrollend
+                exact_plan::EventKind::Scroll
+                    | exact_plan::EventKind::Scrollend
+                    | exact_plan::EventKind::Scrolldragstart
             )
         })
 }

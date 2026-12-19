@@ -7,7 +7,7 @@ pub fn bake(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(plan, false)
 }
 
-/// UIKit also updates retained shape layers from rows naming their target node.
+/// UIKit also reads bound names and updates retained shape layers from the scene.
 pub fn bake_uikit(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(plan, true)
 }
@@ -15,8 +15,8 @@ pub fn bake_uikit(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
 /// App-owned catalogue: entry count, then (site, byte count, bytes).
 /// A zero byte count names an earlier site instead. Paint row sites are relative to the root.
 /// Refusals are collected before any bytes are published.
-fn bake_catalogue(plan: &exact_plan::Plan, bound_shapes: bool) -> Result<Vec<u8>, String> {
-    let (records, refused) = lower::lower_catalogue(plan, None, bound_shapes);
+fn bake_catalogue(plan: &exact_plan::Plan, uikit: bool) -> Result<Vec<u8>, String> {
+    let (records, refused) = lower::lower_catalogue(plan, None, uikit);
     if !refused.is_empty() {
         return Err(refused
             .iter()

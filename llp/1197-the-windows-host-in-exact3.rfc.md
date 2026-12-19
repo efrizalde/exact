@@ -1007,6 +1007,34 @@ color paragraphs had no consistent gain. Korean with emoji took
 44.89 and 43.87 ms for insertion, with 18 of 32 pairs faster.
 These times exclude input delivery and display refresh.
 
+For a field with several paragraphs, [repaint the changed runs](../host/windows/editor/src/tsf/viewport.rs)
+when exactly one layout changes and every paragraph keeps its origin.
+This includes the first paragraph even if its first lines have scrolled
+above the field. A new wrap that moves a later paragraph requires a full
+repaint. Unchanged paragraphs can have ink inside the damaged rectangle.
+Draw that ink in its original order.
+
+[Edit the first paragraph](../host/windows/form/tests/desktop/device.rs)
+above stacked accents, Japanese, emoji and flags. Include a replacement
+that wraps, then shorten the line again. Scroll the start of a wrapped
+paragraph out of view and change the last digit. Compare the pixels,
+caret, selection bounds and visible ranges with a fresh paint at 96,
+120, 144 and 192 DPI on software and hardware Direct2D. Reusing the
+old glyphs for the edited line must fail both comparisons.
+
+On one Windows 11 x64 PC, replace the digit in `Plan 0` above 12
+copies of a line in a 406 × 220 field. Use `英🇬🇧日🇯🇵韓🇰🇷米🇺🇸`,
+`불🔥떡🍡호랑이🐯콩🌱` and `North end of the lake trail`. Alternate
+1 and 0. Run four pairs of optimized builds, with the updated build
+first in the middle two. At 96 and 144 DPI on each painter, discard
+two warmups and measure ten edits per build and line in each pair.
+
+All 320 paired edits above color text and 154 of 160 above English
+finished sooner. At 96 DPI above the Korean line, the 95th percentile
+of 40 edits fell from 16.04 to 1.66 ms in software and from 18.96 to
+3.09 ms on hardware. Time from insertion through GDI flush excludes
+keyboard delivery and display refresh.
+
 If a wrapped color paragraph exceeds the field height both before
 and after an edit, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
 Match font, size, origin, direction, measuring mode, glyphs, advances and offsets.
@@ -1558,6 +1586,24 @@ rows, defer the last paragraph until Down needs it. With room for
 another half row, measure it before paint and show the bottom half
 of the preceding row. Match a full layout for both caret positions
 and the selection after Down.
+
+[Clip the top of the field](../host/windows/form/tests/desktop/device.rs)
+and edit the second paragraph before the first paint. A preceding
+paragraph can wait if it ends above the visible area and the preceding
+hard lines, at one row each, fill the space above the edit. Otherwise
+measure it. When the first paragraph fits on one line, a field two
+and a half rows high must move the second row up by half a row.
+
+At all four scales, show only the last row of a two-row field. Check
+the edit without waiting, then reveal one pixel or press Up. Both
+need the preceding layout. Check the selection after Up. Compare
+pixels, the caret, selection bounds, visible ranges and text rectangles
+with a full layout on software and in the hardware field trial.
+For a scroll or explicit reveal, keep the first row of the full
+field available to anchor the reading position across a rewrap.
+Reveal the last line with the selection at the start of the
+document. Check that the hidden first line is measured and that
+the selection stays put.
 
 At a hard break, Right from the measured row enters the next paragraph
 at its first visual position. Down from column zero does the same. Left

@@ -1171,6 +1171,10 @@ fn text_styles_link_for_authored_text_styles_and_headings() {
     for (body, expected) in [
         ("text \"Hello\"", false),
         ("h1 \"Title\"", false),
+        (
+            "dialog id=\"sheet\"\n      header\n        text \"Title\" role=\"heading\"",
+            true,
+        ),
         ("h1 \"Title\" font-weight=600", true),
         ("text \"Medium\" font-weight=500", true),
         ("text \"Centered\" text-align=\"center\"", true),

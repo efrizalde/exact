@@ -417,6 +417,7 @@ struct GroupData {
     #[cfg(feature = "glass-trial")]
     surface: Cell<glass::Surface>,
     passive: Cell<bool>,
+    single: Cell<bool>,
 }
 
 #[glib::object_subclass]
@@ -653,22 +654,32 @@ pub(super) fn refill(map: &mut HashMap<Target, Native>, count: usize) -> HashMap
     std::mem::replace(map, next)
 }
 
-#[derive(Default)]
-pub(super) struct Siblings {
-    last: Option<Widget>,
-    pub earlier: Vec<Widget>,
-}
+pub(super) type Siblings = HashMap<Fixed, (Widget, Vec<Widget>)>;
 
-impl Siblings {
-    pub fn push(&mut self, widget: Widget) {
-        if let Some(previous) = self.last.replace(widget) {
-            self.earlier.push(previous);
+// A lone bare button has no projected descendants to retire. If a later
+// sibling arrives this frame, the button still heads the physical children.
+pub(super) fn record(order: &mut Siblings, parent: &Fixed, child: &Widget) {
+    if let Some(group) = parent.downcast_ref::<Group>() {
+        let only = &group.imp().single;
+        if only.take() {
+            order.insert(parent.clone(), (parent.first_child().unwrap(), Vec::new()));
+        } else if child.is::<Pressable>()
+            && child.next_sibling().is_none()
+            && parent.first_child().as_ref() == Some(child)
+        {
+            only.set(true);
+            return;
         }
+    }
+    if let Some((_, rest)) = order.get_mut(parent) {
+        rest.push(child.clone());
+    } else {
+        order.insert(parent.clone(), (child.clone(), Vec::new()));
     }
 }
 
 pub(super) fn restack<'a>(
-    siblings: HashMap<Fixed, Siblings>,
+    siblings: Siblings,
     retired: impl IntoIterator<Item = &'a Widget, IntoIter: Clone>,
     root: &gtk4::Overlay,
     editors: &Editors,
@@ -682,25 +693,17 @@ pub(super) fn restack<'a>(
         if flags.is_empty() {
             continue;
         }
-        let mut ancestor = gone.parent();
-        while let Some(widget) = ancestor {
-            if let Some(parent) = widget.downcast_ref::<Fixed>() {
-                if siblings.contains_key(parent) {
-                    *pending.entry(parent.clone()).or_insert(Flags::empty()) |= flags;
-                    break;
-                }
-            }
-            ancestor = widget.parent();
+        if let Some(parent) = std::iter::successors(gone.parent(), WidgetExt::parent)
+            .filter_map(|w| w.downcast::<Fixed>().ok())
+            .find(|parent| siblings.contains_key(parent))
+        {
+            *pending.entry(parent).or_insert(Flags::empty()) |= flags;
         }
     }
     for (parent, flags) in pending {
         if flags == Flags::PRELIGHT {
-            parent.layout_manager().unwrap().allocate(
-                &parent,
-                parent.width(),
-                parent.height(),
-                parent.baseline(),
-            );
+            let layout = parent.layout_manager().unwrap();
+            layout.allocate(&parent, parent.width(), parent.height(), parent.baseline());
         }
     }
     for gone in retired {
@@ -713,9 +716,9 @@ pub(super) fn restack<'a>(
         }
     }
     // A departing sibling can make every following child look out of order.
-    for (container, children) in siblings {
+    for (container, (first, children)) in siblings {
         let mut previous = None;
-        for child in children.earlier.iter().chain(&children.last) {
+        for child in std::iter::once(&first).chain(&children) {
             if child.prev_sibling().as_ref() != previous {
                 child.insert_after(&container, previous);
             }
@@ -917,13 +920,11 @@ impl Editors {
 
 impl Native {
     pub fn container(&self) -> &Fixed {
-        if let Some(scroll) = &self.scroll {
-            &scroll.content
-        } else if let Some(child) = &self.content {
-            child
-        } else {
-            self.widget.downcast_ref().unwrap()
-        }
+        self.scroll
+            .as_ref()
+            .map(|scroll| &scroll.content)
+            .or(self.content.as_ref())
+            .unwrap_or_else(|| self.widget.downcast_ref().unwrap())
     }
 
     pub fn reusable(&self, c: &Control) -> bool {
@@ -1203,6 +1204,7 @@ impl Native {
             #[cfg(feature = "glass-trial")]
             glass::apply(group, c);
             group.imp().passive.set(c.passive);
+            group.imp().single.set(false);
             // Fixed clips by default, including a child's shadow and focus ring.
             w.set_overflow(if c.passive && !c.meta.height_owner {
                 gtk4::Overflow::Visible

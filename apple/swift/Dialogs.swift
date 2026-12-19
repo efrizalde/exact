@@ -324,15 +324,18 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     return owner
   }
   private final class SheetController: UIViewController {
+    weak var configuredSheet: UISheetPresentationController?
     var heights: String?
   }
 
-  private func configure(_ controller: SheetController, _ row: ExactSceneDialog) {
+  private func configure(
+    _ controller: SheetController, _ row: ExactSceneDialog, resized: Bool = false
+  ) {
     guard let sheet = controller.sheetPresentationController else { return }
     let id = row.node
     let heights = row.has_detents == 0 ? "" : text(id)
     // Replacing detents on an unrelated revision can reset the user's selected height.
-    if controller.heights != heights {
+    if controller.configuredSheet !== sheet || controller.heights != heights {
       var detents: [UISheetPresentationController.Detent] = []
       for word in (heights.isEmpty ? "fit-content" : heights).split(separator: " ") {
         switch word {
@@ -363,7 +366,12 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         }
       }
       sheet.detents = detents
+      controller.configuredSheet = sheet
       controller.heights = heights
+    } else if resized, controller.presentingViewController != nil, !controller.isBeingDismissed,
+      heights.isEmpty || heights.contains("fit-content")
+    {
+      sheet.invalidateDetents()
     }
     let visible = row.grabber == 1 || (row.grabber == 0 && sheet.detents.count > 1)
     if sheet.prefersGrabberVisible != visible { sheet.prefersGrabberVisible = visible }
@@ -533,7 +541,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       host.departingLayers.insert(view.layer)
     }
   }
-  func refresh(replaced: Set<UInt32>, animated: Bool? = nil) {
+  func refresh(replaced: Set<UInt32>, reframed: Set<UInt32> = [], animated: Bool? = nil) {
     guard let host = host, let s = host.snapshot else { return }
     let ids = activeDialogIDs(in: s, host: host)
     handlers = handlers.filter { key, _ in
@@ -715,7 +723,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         DialogHost.scheduleAlertActionDeduplication(alert)
       } else if let sheet = controllers[id] as? SheetController, let r = row(id), r.kind == 1 {
         sheet.viewIfLoaded?.accessibilityLabel = s.name(id)
-        if !fresh { configure(sheet, r) }
+        if !fresh { configure(sheet, r, resized: reframed.contains(id)) }
       }
       if fresh && row(id)?.commanded == 0 { show(id, animated: animated) }
     }
@@ -814,7 +822,13 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       setController(id, replacement)
       controller = replacement
     }
-    let dialogKind = row(id)?.kind
+    let dialog = row(id)
+    // Dismissal can clear the modal flag and replace the presentation controller.
+    if let sheet = controller as? SheetController, let dialog {
+      sheet.view.accessibilityViewIsModal = true
+      configure(sheet, dialog)
+    }
+    let dialogKind = dialog?.kind
     if let host, let dialogKind, dialogKind == 2 || dialogKind == 3 {
       configurePopoverAnchor(
         for: controller, invoker: invoker, invokerGen: capturedInvokerGen, in: host,

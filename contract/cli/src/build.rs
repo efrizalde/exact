@@ -90,8 +90,7 @@ struct Options<'a> {
     /// `--stdin-as`: stdin's text is instead read as if saved at this file,
     /// one the input uses (the unsaved buffer of a file built with its app).
     stdin_as: Option<&'a str>,
-    /// A widget entry's kind (LLP 1126 D2): its plan instead of the app's,
-    /// compiled as the bake compiles it from `app.json` beside the input.
+    /// Select a widget, activity or watch plan declared in `app.json`.
     entry: Option<&'a str>,
     /// `--surface terminal`: the terminal's lowering of a GUI source, for
     /// measuring it on the terminal host (LLP 1121 stage 11 C), which runs
@@ -190,7 +189,6 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-/// `--entry`: the named widget's plan, from `app.json` beside the input.
 fn build_entry(options: &Options, kind: &str, output: &str) -> ExitCode {
     let (input, json) = (options.input, options.json);
     let dir = parent(Path::new(input));
@@ -338,7 +336,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             return report(
                 &error(
                     "contract-typescript-unsupported",
-                    "widget entries do not support TypeScript data modules".into(),
+                    format!("The {kind} entry does not support TypeScript data modules. Build the main app without `--entry` to use `app.ts`."),
                     module.to_str(),
                 ),
                 options.json,

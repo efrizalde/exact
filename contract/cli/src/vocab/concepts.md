@@ -1030,7 +1030,7 @@ routes nav
 
 component App
   state query = ""
-  state notes = ["Groceries", "Ideas", "Recipes"]
+  state notes: string[3] = ["Groceries", "Ideas", "Recipes"]
   derive shown = notes.filter(n => n.toLowerCase().includes(query.trim().toLowerCase()))
   action search(v: string)
     query = v
@@ -1103,13 +1103,16 @@ component App
 
 More: docs/recipes/list-rows.md
 
-**A search tab.** The root tab that says `rel="search"` (HTML's link type for "an interface
-for searching") is the app's search tab, a destination of its own: it stays `role="tab"`, and is written last. On iOS 18 and later it is a
-`UISearchTab` with the tab's own symbol and label; its root route's header `input
-type="search"` is its field, which UIKit moves into the bar when the tab is selected. With
-`autofocus` on that field, iOS 26 sets the tab apart at the bar's trailing end and opens the
-field each time the tab is selected; without it, the tab is one among the others. The web,
-the Mac's sidebar and the other hosts keep the tab where it is written.
+**A search tab.** Add `rel="search"` to the last root tab and keep `role="tab"`. On iOS 18
+and later, UIKit shows a `UISearchTab` with the tab's own symbol and label.
+
+With no search field, iOS 26.5 sets the tab apart at the trailing end of the bar.
+iOS 27.0 and 27.2 group it with the other tabs. The web, the Mac's sidebar and the
+other hosts keep the tab where it is written.
+
+To add a search field, put `input type="search"` in the `header` of the tab's root route.
+On iOS, `autofocus` only requests focus when the field appears. In the example below,
+tapping Speakers on iOS 27.0 opens the field and the tab stays grouped.
 
 ```contract
 routes nav
@@ -1136,7 +1139,7 @@ component App
                   text (e.name == "home" ? "Home" : "Speakers") role="heading" aria-level=1
                   if e.name == "find"
                     input type="search" autofocus value=query input=edit placeholder="Search speakers"
-                      testId="speaker-search"
+                      aria-label="Search speakers" testId="speaker-search"
                 scroll flex=1 min-height=0
                   text query
       row role="tablist"
@@ -1152,8 +1155,8 @@ component App
 
 - A field on a list's own screen filters that list (`contract vocab search`); a search tab
   searches the app. Never push a route for the bar's search.
-- `role="search"` on a tab  is refused: a tablist owns only tabs. A second
-  `rel="search"`, or one not on the last tab, is a warning.
+- A tablist accepts only tabs, so `role="search"` on a tab is an error. A second
+  `rel="search"`, or one before the last tab, triggers a warning.
 - A test taps the tab and types its field: `tap "tab-find"`, `type "speaker-search" "One"`.
 
 More: docs/recipes/tabs.md

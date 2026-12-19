@@ -329,7 +329,7 @@ fn seeded_list_item_joins_with_its_pressable() {
     let child = &mut children[0];
     child.rect.x = 15;
     assert_eq!(child.parent, Some(row.target));
-    let group = mount(row);
+    let mut group = mount(row);
     let button = mount(child);
     let list = Fixed::new();
     let first = Rc::new(Cell::new(None));
@@ -362,23 +362,47 @@ fn seeded_list_item_joins_with_its_pressable() {
             .1,
         72.
     );
+    let mut order = HashMap::new();
+    native::record(&mut order, group.container(), &button.widget);
+    assert!(order.is_empty(), "a lone button needs no order entry");
+    group.apply(row, 0, &mut Default::default());
+    native::record(&mut order, group.container(), &button.widget);
+    assert!(order.is_empty(), "the next frame must start a fresh order");
     let extra = Label::new(Some("Later"));
     group.container().put(&extra, 16., 24.);
+    native::record(&mut order, group.container(), extra.upcast_ref());
+    button.widget.insert_after(group.container(), Some(&extra));
+    native::restack(order, [], &gtk4::Overlay::new(), &Default::default());
     assert_eq!(
         button.widget.next_sibling().as_ref(),
         Some(extra.upcast_ref::<Widget>())
     );
+    group.apply(row, 0, &mut Default::default());
+    let mut order = HashMap::new();
+    native::record(&mut order, group.container(), &button.widget);
+    assert!(
+        order.contains_key(group.container()),
+        "a retiring sibling still needs the container"
+    );
+    native::restack(
+        order,
+        [extra.upcast_ref()],
+        &gtk4::Overlay::new(),
+        &Default::default(),
+    );
+    assert!(extra.parent().is_none());
+    assert_eq!(button.widget.parent().as_ref(), Some(&group.widget));
     list.remove(&group.widget);
     assert!(scroll::NewRow::put(&list, &group.widget, row, None, &old).is_none());
     assert_eq!(list.first_child().as_ref(), Some(&group.widget));
 }
 
-pub(super) fn siblings(parent: &Fixed, children: Vec<Widget>) -> HashMap<Fixed, native::Siblings> {
-    let mut group = native::Siblings::default();
+pub(super) fn siblings(parent: &Fixed, children: Vec<Widget>) -> native::Siblings {
+    let mut order = native::Siblings::new();
     for child in children {
-        group.push(child);
+        native::record(&mut order, parent, &child);
     }
-    HashMap::from([(parent.clone(), group)])
+    order
 }
 
 #[gtk4::test]
@@ -388,15 +412,11 @@ fn seeded_single_child_keeps_sibling_storage_inline() {
     let button = Button::new();
     row.put(&button, 0., 0.);
     let mut order = siblings(&row, vec![button.clone().upcast()]);
-    let children = order.get_mut(&row).unwrap();
-    assert_eq!(children.earlier.capacity(), 0);
+    assert_eq!(order[&row].1.capacity(), 0);
     let label = Label::new(None);
     row.put(&label, 0., 0.);
-    children.push(label.clone().upcast());
-    assert_eq!(
-        children.earlier.as_slice(),
-        [button.clone().upcast::<Widget>()]
-    );
+    native::record(&mut order, &row, label.upcast_ref());
+    assert_eq!(order[&row].1.as_slice(), [label.clone().upcast::<Widget>()]);
     button.insert_after(&row, Some(&label));
     native::restack(order, [], &gtk4::Overlay::new(), &Default::default());
     assert_eq!(

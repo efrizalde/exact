@@ -933,13 +933,14 @@ final class SessionView: UIView {
         let dismissal = UIScrollView.KeyboardDismissMode(rawValue: mode) ?? .none
         if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
         var size = snapshot.scrollExtent(id)
-        // UIKit can round the port down to a pixel boundary. A wider child still
-        // needs its full travel even when the scene has no explicit width.
+        // Fit a short document to the pixel-aligned port. Authored margins
+        // extend travel even when the document fits before applying them.
         if scroll.maximumZoomScale == 1, (scrollRow?.width ?? 0) == 0,
           let owner = snapshot.node(id), size.width <= owner.frame.width
         {
           let inset = scroll.adjustedContentInset
-          size.width = min(size.width, max(0, scroll.bounds.width - inset.left - inset.right))
+          let clearance = inset.left + inset.right - appliedScrollMarginWidth(self, id)
+          size.width = min(size.width, max(0, scroll.bounds.width - clearance))
         }
         resize(scroll, id, size)
         #if APPEARANCE
@@ -949,6 +950,8 @@ final class SessionView: UIView {
     }
   #endif
 }
+@inline(__always)
+private func appliedScrollMarginWidth<T: UIView>(_: T, _: UInt32) -> CGFloat { 0 }
 @inline(__always)
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
 

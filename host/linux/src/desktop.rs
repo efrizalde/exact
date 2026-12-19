@@ -390,7 +390,7 @@ impl WindowState {
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
         let mut focus = None;
         let mut autofocus = None;
-        let mut siblings = HashMap::<Fixed, native::Siblings>::new();
+        let mut siblings = native::Siblings::new();
         let mut headers = Vec::new();
         #[cfg(feature = "showcase")]
         let mut covered = std::collections::HashSet::new();
@@ -517,10 +517,7 @@ impl WindowState {
                 });
             }
             let container = self.container(c.parent, c.modal);
-            siblings
-                .entry(container.clone())
-                .or_default()
-                .push(native.widget.clone());
+            native::record(&mut siblings, container, &native.widget);
             if let Some(rest) = &native.pose {
                 let pose = photo::Pose::from_control(&c)?;
                 rest.set(pose);

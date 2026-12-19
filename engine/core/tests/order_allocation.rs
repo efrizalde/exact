@@ -182,6 +182,69 @@ fn order_edits_survive_each_allocation_refusal() {
 }
 
 #[test]
+fn replacing_all_children_builds_only_the_retained_spans() {
+    use exact_core::splices::*;
+    #[cfg(target_pointer_width = "64")]
+    assert!(std::mem::size_of::<PendingSplices>() <= 96);
+    let parent = SlotId::initial(90);
+    let mut order = ChildOrder::default();
+    let ids = [4, 7, 1].map(|slot| SlotId {
+        slot,
+        generation: 3,
+    });
+    for (n, limit) in [(1, 0), (2, 0), (3, 2), (2, 0), (1, 0), (0, 0)] {
+        let base = SceneBase {
+            acknowledged: 2,
+            frozen: Some(3),
+            head: 4,
+        };
+        REQUEST.set(Some((0, usize::MAX)));
+        let pending = PendingSplices::new(base, parent, order.clone());
+        let (_, left) = REQUEST.replace(None).unwrap();
+        assert_eq!(left, usize::MAX);
+        let insert = ids[..n].to_vec();
+        let edits = [SpliceEdit::Replace {
+            index: 0,
+            remove: order.len(),
+            insert: insert.clone(),
+        }];
+        let turn = |anchors| TurnSplices {
+            base,
+            parent,
+            anchors,
+            edits: &edits,
+            head: 5,
+        };
+        let anchors = [(0, SlotId::initial(4))];
+        assert!(matches!(
+            coalesce_splices(&pending, turn(&anchors)),
+            Err(CoreFault::StaleBase)
+        ));
+        REQUEST.set(Some((0, usize::MAX)));
+        let next = coalesce_splices(&pending, turn(&[]));
+        let (_, left) = REQUEST.replace(None).unwrap();
+        let next = next.unwrap();
+        assert!(
+            usize::MAX - left <= limit,
+            "length {n} allocated {}",
+            usize::MAX - left
+        );
+        assert_eq!(next.encoded_len(), 21 + 8 * n);
+        assert_eq!(
+            next.records(),
+            [D2Splice {
+                parent,
+                index: 0,
+                remove_count: order.len(),
+                inserted_slice: insert
+            }]
+        );
+        assert_eq!(next.order().len(), n as u32);
+        order = next.order().clone();
+    }
+}
+
+#[test]
 fn a_single_row_keeps_its_handle_and_width_without_allocating() {
     let mut tree = CountedOrderTree::default();
     let id = SlotId::initial(7);
