@@ -1335,7 +1335,11 @@ extension FoldHostProbeMain {
   static func exerciseInsetPolicies(_ parent: UIView) {
     appendedRows()
     appendedCards()
+    nativeInsets(parent)
     exchangedInsets(parent)
+  }
+
+  private static func nativeInsets(_ parent: UIView) {
     let port = ProbeScroll(frame: parent.bounds, collectionViewLayout: UICollectionViewFlowLayout())
     let rows = ProbeRows()
     port.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")

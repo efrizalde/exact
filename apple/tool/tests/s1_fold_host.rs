@@ -1473,28 +1473,28 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     );
 
     let has_ios_27_1 = stdout.contains("IOS_27_1_APIS_EXECUTED=true");
-    {
-        let applier_res = run_on_sim(&sim, &applier_bin);
-        let applier_out = String::from_utf8_lossy(&applier_res.stdout);
-        let applier_err = String::from_utf8_lossy(&applier_res.stderr);
-        assert!(
-            applier_res.status.success()
-                && applier_out.contains("DIRECT_ROWS_PASSED")
-                && (!has_ios_27_1 || applier_out.contains("FOLD_APPLIER_PASSED")),
-            "FoldApplierProbe failed:\nstatus={:?}\nstdout:\n{applier_out}\nstderr:\n{applier_err}",
-            applier_res.status
-        );
-    }
+    let applier_res = run_on_sim(&sim, &applier_bin);
+    let applier_out = String::from_utf8_lossy(&applier_res.stdout);
+    let applier_err = String::from_utf8_lossy(&applier_res.stderr);
+    assert!(
+        applier_res.status.success()
+            && applier_out.contains("DIRECT_ROWS_PASSED")
+            && (!has_ios_27_1 || applier_out.contains("FOLD_APPLIER_PASSED")),
+        "FoldApplierProbe failed:\nstatus={:?}\nstdout:\n{applier_out}\nstderr:\n{applier_err}",
+        applier_res.status
+    );
+    let mut failures = 0;
     for (seed, expected, ios_27_1_only) in seeds {
         if ios_27_1_only && !has_ios_27_1 {
             continue;
         }
         let result = run_on_sim(&sim, &seed);
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            !result.status.success() && stderr.contains(expected),
-            "expected {seed:?} to fail with {expected:?}, got {}: {stderr}",
-            result.status
-        );
+        let status = result.status;
+        if status.success() || !stderr.contains(expected) {
+            eprintln!("{seed:?} expected {expected:?}, got {status}: {stderr}");
+            failures += 1;
+        }
     }
+    assert_eq!(failures, 0, "unexpected fold probe results");
 }
