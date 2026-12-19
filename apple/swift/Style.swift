@@ -220,10 +220,11 @@ extension SessionView {
     return true
   }
   func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
-    // Boxes and controls get their style before their new bounds. Use the size
-    // from the same publication as the clip and paint, even on first mount.
+    // Style can precede placement. Take the size from the same publication as the clip and paint.
     var bounds = view.bounds
-    if view is SceneBox || view is SceneControl, let node = snapshot?.node(id) {
+    if view is SceneBox || view is SceneControl || isVectorViewHook(self, view),
+      let node = snapshot?.node(id)
+    {
       bounds.size = node.frame.size
     }
     return bounds
@@ -807,6 +808,8 @@ private func clipVideoCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 private func clipNativeViewCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 @inline(__always)
 private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+@inline(__always)
+private func isVectorViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 @inline(__always)
 private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 @inline(__always) private func paintInspectorSheet<T: UIView>(_: T, _: UInt32) {}

@@ -1008,6 +1008,11 @@ impl SwiftHooks {
         if self.switch_control {
             out.push_str(&super::swift_link::switch_hooks(self.colour_scopes));
         }
+        if self.vectors {
+            out.push_str(
+                "@MainActor @inline(__always) func isVectorViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVectorView }\n",
+            );
+        }
         if self.video {
             out.push_str(
                 "@MainActor @inline(__always) func videoViewType(_ view: SessionView) -> UIView.Type? { SceneVideoView.self }\n\

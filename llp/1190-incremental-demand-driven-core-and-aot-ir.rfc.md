@@ -497,6 +497,11 @@ A created or updated record shares the current row with the reader. An unpublish
 
 For each touched parent keep a counted sequence of spans referencing the acknowledged order, with inserted spans referencing new slot handles. The tree shares untouched base ranges. Split spans at touched boundaries, trim deletions, insert new spans and join adjacent compatible ranges. Resolve each edit against the **current projected sequence**, including all length changes from earlier edits. A move edit supplies its destination index **after** removal of the moved span (including handles in the unsent suffix), cutting the identified live span and reinserting it at that post-removal destination. Touching an already edited range retains the identity of its surviving and inserted portions. Overlapping deletes remove their still-live intersections once when composed from valid successive heads. A request to delete a required handle missing from its stated head is stale.
 
+Stage a parent's first child edit in the turn's reusable batch buffer.
+A second edit reserves room for both before moving the first. Both
+representations expose one slice to the composer and reset to the
+same edit count on rollback (`a_lone_child_edit_stays_in_the_turn_buffer`).
+
 After checking the base, parent, head and anchors, a single replacement
 of the whole current order keeps no earlier child spans or move origins.
 Keep the acknowledged length for the removal count. A whole base or
@@ -541,7 +546,7 @@ label keeps its unwrapped measurement and, when requested, the minimum
 width. A partial answer rules out reuse as a single fixed-width offer.
 Reservations, styled runs and custom measurers take the full query.
 
-The layout driver table in `exact-core-layout` defines each pair of measured and inline constructors and the names the link generator emits. A plan selects its flex mode (none, rows or full), grid and button support at build time. The product links only the selected constructor.
+The layout driver table in `exact-core-layout` defines each pair of measured and inline constructors and the names the link generator emits. A plan selects its flex mode (none, rows or full), grid and button support at build time. The product links only the selected constructor. The measured button driver keeps one finished inner flex solver for reuse across buttons. The solver clears its references and resets for the new question. The button frame and its content validation remain specific to each question.
 
 A generated Tier-1 product with one unstyled literal text root can settle its frame without a block solver. The root fills the viewport width at the origin. The driver copies text in bounded steps and asks the same leaf measurer as block layout, with the same one-unit fitting allowance. It measures again when the width or font changes or the host invalidates text metrics. A refused turn restores the previous offer, font and published frame together. The generator and admission both check `plain_text_root` so a replacement plan cannot acquire children, style or state under these links. Terminal and Tier-2 products keep their own drivers. Measurement and publication reach the Markdown parser only in products with the column that carries markup.
 
@@ -1355,6 +1360,11 @@ Measure the old AppKit list window and restore the anchor before choosing its ne
 A clip can enter the padding while still showing rows. Compute the available lead from the same row bounds used for mounting. A port in leading padding starts at row zero. A port in trailing padding ends at the last row. Keep the physical scroll position for the host. In a 728-point viewport with 36-point rows and four and eight points of padding, `mac_padded_list_keeps_loaded_rows_for_a_turn_at_either_edge` checks that four 300-point steps back from either edge stay covered without mounting another row at the turn.
 
 A scroll can leave the same rows and spacers in place. When the port and body font match, compare the ordered row indices and the positions and sizes of all spacers. Keep the keyed instances if the window matches and measurement subscriptions neither reset nor change membership. Otherwise place the window just computed. If a local edit drops the last read of a cell, retire that subscription even when the rows match. A later write to the cell visits no list.
+
+Build the fields of a list wrapper in one allocation for a short key.
+A row fills ten positions and a spacer fills four
+(`wrapper_fields_fill_one_buffer`). A retained row whose position or
+set size changes needs these fields alone. Keep its existing mount key.
 
 Share mounted rows and slot generations with the staged list until placement changes them. An offscreen append that only resizes a spacer keeps the generation map. When the list grows into view, each new row gets a generation and each retained row keeps its own.
 

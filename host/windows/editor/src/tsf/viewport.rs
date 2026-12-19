@@ -1082,7 +1082,7 @@ impl Layout {
                     return None;
                 }
                 if a.layout != b.layout {
-                    if pair.is_some() || a.y <= 0. {
+                    if pair.is_some() {
                         return None;
                     }
                     pair = Some((a, b));
