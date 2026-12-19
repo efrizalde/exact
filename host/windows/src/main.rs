@@ -15,7 +15,7 @@ fn main() -> Result<(), String> {
             .ok_or("usage: exact-windows --check-module <logic.dll> <app.plan>")?;
         let bytes =
             std::fs::read(&plan_path).map_err(|e| format!("cannot read {plan_path:?}: {e}"))?;
-        let calls = exact_windows::ModuleCalls::load(std::path::Path::new(&dll), &bytes)?;
+        let calls = exact_windows::ModuleCalls::load(std::path::Path::new(&dll), &bytes, None)?;
         println!(
             "native module ok: {} ({})",
             dll.to_string_lossy(),

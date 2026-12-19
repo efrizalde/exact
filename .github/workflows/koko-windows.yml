@@ -35,6 +35,8 @@ jobs:
           key: koko-windows-${{ hashFiles('Cargo.lock') }}
       - name: Module handshake and call path (in-process fixture)
         run: "cargo test --locked -p exact-windows --lib module::"
+      - name: Announced topics cross the logic ABI
+        run: "cargo test --locked -p exact-logic-abi an_announced_topic"
       - name: Build preview host and forms runner
         run: |
           cargo build --locked --release -p exact-windows

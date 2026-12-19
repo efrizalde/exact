@@ -66,6 +66,13 @@ pub trait Calls {
     /// function that would wait (for a device, a child process, the network) answers
     /// later, so that the display keeps drawing and taking keys meanwhile.
     fn call(&mut self, source: &str, arguments: &[Value], answer: Answer);
+
+    /// Sources whose mounted resources are asked again on this
+    /// settle, because the module announced a topic they watch
+    /// changed (LLP 1016.002). Taken once; `None` asks nothing.
+    fn take_refresh(&mut self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 impl Calls for () {
@@ -492,8 +499,18 @@ where
             // What a function answered at once is here already; the rest arrives later.
             let mail = self.mailbox.take();
             self.deliveries += mail.len() as u64;
-            let quiet =
-                calls.is_empty() && work.is_empty() && commands.is_empty() && mail.is_empty();
+            // A topic announce since the last pass re-asks the
+            // resources watching it, with no input turn needed.
+            let refresh = self.calls.take_refresh().unwrap_or_default();
+            if !refresh.is_empty() {
+                let refs: Vec<&str> = refresh.iter().map(String::as_str).collect();
+                self.engine.refresh_terminal_sources(&refs)?;
+            }
+            let quiet = calls.is_empty()
+                && work.is_empty()
+                && commands.is_empty()
+                && mail.is_empty()
+                && refresh.is_empty();
             for arrived in mail {
                 match arrived {
                     Mail::Called(call, reply) => {

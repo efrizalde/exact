@@ -9,7 +9,9 @@
 //! frames keep folding into the module after the resource's first
 //! value commits. Resource targets thread through from the plan
 //! so the module can bind its socket to the owning resource;
-//! mutation calls may send on the open socket.
+//! mutation calls may send on the open socket. A topic the
+//! module announces (`native.changed`) re-asks the resources
+//! watching it, so daemon events refresh the UI live.
 use crate::carrier::{read_socket, write_socket, Carrier, SocketConn, SocketRead, SOCKET_IDLE};
 use display::{Answer, Calls};
 use exact_data_seam::{
@@ -17,7 +19,7 @@ use exact_data_seam::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// One loaded module session speaking bounded byte requests.
@@ -58,6 +60,10 @@ pub struct ModuleSession<M: RawModule> {
     store: Store,
     carrier: Carrier,
     resources: HashMap<String, usize>,
+    /// Sources watching each topic, learned from their answers.
+    watchers: HashMap<String, Vec<String>>,
+    /// Where an announce sends the sources to re-ask.
+    on_refresh: Option<Box<dyn Fn(Vec<String>) + Send>>,
     stream: Option<Stream>,
     next_ticket: u64,
     pub app_id: String,
@@ -85,6 +91,8 @@ impl<M: RawModule> ModuleSession<M> {
             store: Store::new(&grants, []),
             carrier: Carrier::new(&app_id, &grants),
             resources,
+            watchers: HashMap::new(),
+            on_refresh: None,
             stream: None,
             next_ticket: 1,
             app_id,
@@ -133,7 +141,47 @@ impl<M: RawModule> ModuleSession<M> {
         };
         self.store.set_socket_call(SocketCall::None);
         self.drain_socket_ops();
+        self.note_topics(source);
         answer
+    }
+
+    /// Where an announce sends the sources to re-ask.
+    pub fn set_on_refresh(&mut self, on_refresh: Box<dyn Fn(Vec<String>) + Send>) {
+        self.on_refresh = Some(on_refresh);
+    }
+
+    /// Record what this call watched; if it announced a topic,
+    /// send its watchers to be re-asked. The dispatching source
+    /// and the stream's owner never re-ask themselves: a re-ask
+    /// of the stream would restart the socket.
+    fn note_topics(&mut self, source: &str) {
+        for topic in self.store.take_topics() {
+            let watchers = self.watchers.entry(topic).or_default();
+            if !watchers.iter().any(|w| w == source) {
+                watchers.push(source.to_string());
+            }
+        }
+        let announced = self.store.take_announced();
+        if announced.is_empty() {
+            return;
+        }
+        let stream_source = self.stream.as_ref().map(|stream| stream.source.as_str());
+        let mut refresh: Vec<String> = Vec::new();
+        for topic in &announced {
+            for watcher in self.watchers.get(topic).into_iter().flatten() {
+                if watcher != source
+                    && Some(watcher.as_str()) != stream_source
+                    && !refresh.contains(watcher)
+                {
+                    refresh.push(watcher.clone());
+                }
+            }
+        }
+        if !refresh.is_empty() {
+            if let Some(on_refresh) = &self.on_refresh {
+                on_refresh(refresh);
+            }
+        }
     }
 
     /// Write what the last call staged on the open socket. A
@@ -418,8 +466,8 @@ impl<M: RawModule> ModuleSession<M> {
                 }
                 let mapper = SocketCall::Mapper(Socket::new(resource, ticket));
                 match self.dispatch(&source, &args, Some(&outcome), mapper) {
-                    // A frame's value folds into module state; the
-                    // engine re-asks resources on its own turns.
+                    // A frame's value folds into module state; a
+                    // topic it announces re-asks its watchers.
                     Ok(SeamAnswer::Now(_)) => {}
                     Ok(answer) => self.drive(&source, &args, answer, None, 0),
                     Err(error) => eprintln!("exact-windows: {source} frame parse: {error}"),
@@ -526,6 +574,8 @@ struct Job {
 pub struct ModuleCalls {
     jobs: Option<mpsc::Sender<Job>>,
     app_id: Option<String>,
+    /// Sources an announce asked to re-ask, until the next settle.
+    refresh: Arc<Mutex<Vec<String>>>,
 }
 
 impl ModuleCalls {
@@ -533,16 +583,36 @@ impl ModuleCalls {
         Self {
             jobs: None,
             app_id: None,
+            refresh: Arc::default(),
         }
     }
 
     /// Load `path`, bind it to `plan`, and start its worker. A
     /// configured module that fails to load is an error, never a
-    /// silent degradation.
-    pub fn load(path: &Path, plan: &[u8]) -> Result<Self, String> {
+    /// silent degradation. `wake` posts the tick that settles a
+    /// queued announce refresh.
+    pub fn load(
+        path: &Path,
+        plan: &[u8],
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, String> {
         let raw = DllModule::load(path)?;
-        let session = ModuleSession::open(raw, plan)
+        let mut session = ModuleSession::open(raw, plan)
             .map_err(|e| format!("native module {}: {e}", path.display()))?;
+        let refresh: Arc<Mutex<Vec<String>>> = Arc::default();
+        let queued = refresh.clone();
+        session.set_on_refresh(Box::new(move |sources| {
+            let mut queue = queued.lock().unwrap_or_else(|e| e.into_inner());
+            for source in sources {
+                if !queue.contains(&source) {
+                    queue.push(source);
+                }
+            }
+            drop(queue);
+            if let Some(wake) = &wake {
+                wake();
+            }
+        }));
         eprintln!(
             "exact-windows: native module {} loaded ({})",
             path.display(),
@@ -574,6 +644,7 @@ impl ModuleCalls {
         Ok(Self {
             jobs: Some(tx),
             app_id: Some(app_id),
+            refresh,
         })
     }
 
@@ -581,7 +652,7 @@ impl ModuleCalls {
     /// `EXACT_WINDOWS_DEGRADE`. Unset means no module.
     pub fn from_env(plan: &[u8]) -> Result<Self, String> {
         match std::env::var_os("EXACT_WINDOWS_MODULE") {
-            Some(path) if !path.is_empty() => Self::load(&PathBuf::from(path), plan),
+            Some(path) if !path.is_empty() => Self::load(&PathBuf::from(path), plan, None),
             _ => Ok(Self::none()),
         }
     }
@@ -613,6 +684,11 @@ impl Calls for ModuleCalls {
                  (set EXACT_WINDOWS_MODULE to the logic dll)"
             ))),
         }
+    }
+
+    fn take_refresh(&mut self) -> Option<Vec<String>> {
+        let queued = std::mem::take(&mut *self.refresh.lock().unwrap_or_else(|e| e.into_inner()));
+        (!queued.is_empty()).then_some(queued)
     }
 }
 
@@ -811,11 +887,16 @@ mod tests {
     struct FixtureData {
         socket_resource: Option<usize>,
         frames: Arc<Mutex<Vec<String>>>,
+        native: exact_data_seam::Native,
+        rows_asks: Arc<Mutex<usize>>,
     }
 
     impl DataSource for FixtureData {
         fn app_id(&self) -> &str {
             "test.fixture"
+        }
+        fn native(&self) -> Option<exact_data_seam::Native> {
+            Some(self.native.clone())
         }
         fn grants(&self) -> &str {
             "net.fetch http:\nnet.websocket ws:"
@@ -875,6 +956,18 @@ mod tests {
                 ))),
                 "fetched" => Ok(SeamAnswer::Later(Request::get(&arg(0)))),
                 "link" => Ok(SeamAnswer::Later(Request::socket(&arg(0)))),
+                "rows" => {
+                    store.observe_topic("daemon");
+                    *self.rows_asks.lock().unwrap() += 1;
+                    let word = self
+                        .frames
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| "none".into());
+                    Ok(SeamAnswer::Now(Value::record(vec![Value::str(&word)])))
+                }
                 "sendIt" => {
                     if let Some(resource) = self.socket_resource {
                         store.stage_socket(resource, SocketOp::Text("hello".into()));
@@ -911,6 +1004,7 @@ mod tests {
                 }
                 ("link", Outcome::Message(message)) => {
                     self.frames.lock().unwrap().push(message.data.clone());
+                    self.native.changed("daemon");
                     Ok(SeamAnswer::Now(Value::from(message.data)))
                 }
                 ("link", Outcome::Closed { .. } | Outcome::Failed { .. }) => {
@@ -947,8 +1041,8 @@ mod tests {
 
     fn session(frames: Arc<Mutex<Vec<String>>>) -> ModuleSession<Fixture> {
         let data = FixtureData {
-            socket_resource: None,
             frames,
+            ..Default::default()
         };
         let raw = Fixture(exact_logic_abi::Session::new(data));
         ModuleSession::open(raw, &plan_bytes()).unwrap()
@@ -1077,5 +1171,105 @@ mod tests {
         );
         server.join().unwrap();
         assert_eq!(seen.lock().unwrap().as_slice(), ["ping", "hello"]);
+    }
+    /// The engine end of the announce: a socket frame folds, the
+    /// module announces the topic its rows watch, and the next
+    /// settle re-asks them with no input turn in between.
+    #[test]
+    fn a_socket_frame_announce_refreshes_watching_resources_live() {
+        struct FixtureCalls {
+            session: Arc<Mutex<ModuleSession<Fixture>>>,
+            refresh: Arc<Mutex<Vec<String>>>,
+        }
+        impl Calls for FixtureCalls {
+            fn call(&mut self, source: &str, args: &[Value], answer: Answer) {
+                self.session.lock().unwrap().call(
+                    source,
+                    args,
+                    Box::new(move |result| answer.give(result)),
+                );
+            }
+            fn take_refresh(&mut self) -> Option<Vec<String>> {
+                let queued = std::mem::take(&mut *self.refresh.lock().unwrap());
+                (!queued.is_empty()).then_some(queued)
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            // The open parse stages "ping"; answer it, then hold
+            // the socket open until the test drops it.
+            loop {
+                match socket.read() {
+                    Ok(tungstenite::Message::Text(text)) if text == "ping" => {
+                        socket
+                            .send(tungstenite::Message::Text("pong".into()))
+                            .unwrap();
+                    }
+                    Ok(tungstenite::Message::Close(_)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let plan = contract::compile(&format!(
+            "type Reply = {{ ok: bool }}\n\
+             type Word = {{ word: string }}\n\
+             component App:\n\
+             \x20 resource link = link(\"ws://{addr}/ws\") as shape Reply\n\
+             \x20 resource rows = rows() as shape Word\n\
+             \x20 view:\n\
+             \x20   column:\n\
+             \x20     text (pending(rows) ? \"waiting\" : rows.word) testId=\"rows\"\n\
+             \x20     text (pending(link) ? \"waiting\" : \"linked\") testId=\"link\"\n"
+        ))
+        .unwrap();
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let rows_asks = Arc::new(Mutex::new(0usize));
+        let data = FixtureData {
+            frames: frames.clone(),
+            rows_asks: rows_asks.clone(),
+            ..Default::default()
+        };
+        let mut session =
+            ModuleSession::open(Fixture(exact_logic_abi::Session::new(data)), &plan.encode())
+                .unwrap();
+        let refresh: Arc<Mutex<Vec<String>>> = Arc::default();
+        let queued = refresh.clone();
+        session.set_on_refresh(Box::new(move |sources| {
+            queued.lock().unwrap().extend(sources);
+        }));
+        let session = Arc::new(Mutex::new(session));
+        let calls = FixtureCalls {
+            session: session.clone(),
+            refresh: refresh.clone(),
+        };
+        let mut host = display::Host::boot(plan, "/", calls, (), (320, 240)).unwrap();
+        host.frame().unwrap();
+        assert_eq!(host.text("rows").as_deref(), Some("none"));
+        assert_eq!(*rows_asks.lock().unwrap(), 1);
+
+        // The daemon frame arrives and folds on pump; nothing is
+        // pressed, typed or otherwise interacted with.
+        for _ in 0..100 {
+            session.lock().unwrap().pump();
+            if !frames.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(frames.lock().unwrap().as_slice(), ["pong"]);
+        assert_eq!(refresh.lock().unwrap().as_slice(), ["rows"]);
+
+        host.settle().unwrap();
+        host.frame().unwrap();
+        assert_eq!(host.text("rows").as_deref(), Some("pong"));
+        assert_eq!(*rows_asks.lock().unwrap(), 2);
+        drop(host);
+        drop(session);
+        let _ = server.join();
     }
 }

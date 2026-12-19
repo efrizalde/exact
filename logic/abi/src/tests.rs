@@ -1172,3 +1172,40 @@ fn a_listener_and_a_byte_stream_are_refused_at_the_module_seam() {
         "a byte stream cannot cross the Rust module seam yet"
     );
 }
+
+/// A topic announced through `native.changed` during a call
+/// crosses the seam: the host store records it as announced, so
+/// the host can re-ask the resources watching it (LLP 1016.002).
+#[test]
+fn an_announced_topic_reaches_the_host_store() {
+    #[derive(Default)]
+    struct Announcer {
+        native: exact_data_seam::Native,
+    }
+    impl DataSource for Announcer {
+        fn query(&mut self, _: &str, _: &[Value]) -> Result<Value, DataError> {
+            unreachable!()
+        }
+        fn native(&self) -> Option<exact_data_seam::Native> {
+            Some(self.native.clone())
+        }
+        fn answer(
+            &mut self,
+            _store: &mut Store,
+            _source: &str,
+            _args: &[Value],
+        ) -> Result<Answer, DataError> {
+            self.native.changed("daemon");
+            self.native.changed("daemon");
+            Ok(Answer::Now(Value::Unit))
+        }
+    }
+    let mut module = Session::new(Announcer::default());
+    let mut store = Store::new("", []);
+    module
+        .dispatch(&call_request(None, &store, "fold", &[], None).unwrap())
+        .unwrap();
+    call_reply(module.output(), &mut store).unwrap();
+    assert_eq!(store.take_announced(), ["daemon"]);
+    assert!(store.take_announced().is_empty());
+}

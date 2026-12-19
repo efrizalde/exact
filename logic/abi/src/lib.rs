@@ -942,10 +942,22 @@ pub fn call_reply(data: &[u8], store: &mut Store) -> Result<Answer, DataError> {
         }
         let sockets = read_socket_ops(&mut r)?;
         let result = read_result(&mut r)?;
+        // Topics the module announced during the call
+        // (`native.changed`, LLP 1016.002), appended after the
+        // result; a module built before they crossed sends none.
+        let announced = if r.is_empty() {
+            Vec::new()
+        } else {
+            (0..r.count().map_err(error)?)
+                .map(|_| r.string().map_err(error))
+                .collect::<Result<Vec<_>, _>>()?
+        };
         end(&r)?;
-        Ok((observed, topics, entropy, writes, sockets, result))
+        Ok((
+            observed, topics, entropy, writes, sockets, announced, result,
+        ))
     };
-    let (observed, topics, entropy, writes, (ops, overload), result) =
+    let (observed, topics, entropy, writes, (ops, overload), announced, result) =
         decode().map_err(DataError::Unavailable)?;
     if observed {
         store.observe_external_read();
@@ -977,6 +989,11 @@ pub fn call_reply(data: &[u8], store: &mut Store) -> Result<Answer, DataError> {
     if let Some(why) = overload {
         store.note_socket_overload(why);
     }
+    // What changed while the call ran: the host re-asks the
+    // resources watching each announced topic (LLP 1016.002).
+    for topic in &announced {
+        store.announce_topic(topic);
+    }
     result
 }
 
@@ -984,13 +1001,27 @@ pub fn call_reply(data: &[u8], store: &mut Store) -> Result<Answer, DataError> {
 pub struct Session<D> {
     data: D,
     output: Vec<u8>,
+    /// Topics announced through `native.changed` since the last
+    /// call reply carried them to the host.
+    announced: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 impl<D: DataSource> Session<D> {
     /// Construct one data source for one host session.
     pub fn new(data: D) -> Self {
+        let announced = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        if let Some(native) = data.native() {
+            let queue = announced.clone();
+            native.on_changed(Some(std::sync::Arc::new(move |topic: &str| {
+                let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+                if !queue.iter().any(|t| t == topic) {
+                    queue.push(topic.to_owned());
+                }
+            })));
+        }
         Self {
             data,
             output: Vec::new(),
+            announced,
         }
     }
     /// Borrow the last output until the next dispatch.
@@ -1093,6 +1124,12 @@ impl<D: DataSource> Session<D> {
                 }
                 encode_socket_ops(&mut w, &mut store);
                 encode_result(&mut w, result);
+                let announced =
+                    std::mem::take(&mut *self.announced.lock().unwrap_or_else(|e| e.into_inner()));
+                w.u32(announced.len() as u32);
+                for topic in &announced {
+                    w.string(topic);
+                }
             }
             5 => {
                 let source = r.string().map_err(error)?;

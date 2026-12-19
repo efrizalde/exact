@@ -364,13 +364,19 @@ impl Display {
         };
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = Box::new(display::font::Measurer);
-        let calls = match &program.module {
-            Some(path) => ModuleCalls::load(path, &program.app.plan().encode())?,
-            None => ModuleCalls::none(),
-        };
         // One wake for the engine and the answer mailbox: an
         // async module answer posts the tick that delivers it.
+        // An announce refresh queued by the module wakes it too.
         let wake = Arc::new(wake);
+        let module_wake = wake.clone();
+        let calls = match &program.module {
+            Some(path) => ModuleCalls::load(
+                path,
+                &program.app.plan().encode(),
+                Some(Arc::new(move || module_wake())),
+            )?,
+            None => ModuleCalls::none(),
+        };
         let engine_wake = wake.clone();
         let host = Host::boot_window_measured(
             &program.app,
