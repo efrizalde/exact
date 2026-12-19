@@ -565,13 +565,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     Some((k, rows)) => (k.fns.reads_any)(rows.as_ref(), &changed),
                     None => region.reads.reads_any(&changed),
                 };
-                if !reads_changed
-                    && !locals.is_empty()
-                    && region.live.unread(&locals)
-                    && windows.is_none_or(|w| !w.reads_changed(&changed))
-                {
+                let inputs_changed =
+                    reads_changed || windows.is_some_and(|w| w.reads_changed(&changed));
+                if !inputs_changed && !locals.is_empty() && region.live.unread(&locals) {
                     region_reads = Some(RegionChange::Unread(locals));
-                } else if reads_changed || !locals.is_empty() || windows.is_some() {
+                } else if inputs_changed || !locals.is_empty() {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
                     image.questions = Some(&questions);
                     // A family aggregate and each page projection read the

@@ -224,7 +224,7 @@ extension SessionView {
 
     if snapshot == nil { snapshot = Snapshot() }
     guard let snapshot else { return }
-    let recyclePlan = prepareAppRowRecycle(self, snapshot, revision, removed)
+    let recyclePlan = prepareMacRowRecycle(snapshot, revision, removed)
     // Send leave while the retiring hover target still belongs to the displayed revision.
     if let hov = hoveredNode, let session, let hNode = snapshot.node(hov),
       (hNode.flags & SceneFlag.nativeHover) != 0,
@@ -382,8 +382,8 @@ extension SessionView {
 
     var dirtyParentViews: [ObjectIdentifier: NSView] = [:]
     func markDirtyParent(_ view: NSView) { dirtyParentViews[ObjectIdentifier(view)] = view }
-    revisitAppScrollOrder(self, &dirtyParentViews)
-    let detachedRecycled = detachAppRecycledViews(self, recyclePlan)
+    scrollReports.revisitOrder(&dirtyParentViews)
+    let detachedRecycled = detachMacRecycledViews(recyclePlan)
     let retiring = whole ? views.keys.filter { snapshot.node($0) == nil } : removed
     let recycle = (!retiring.isEmpty || !retiredViews.isEmpty) && rowRecycleAllowed
     if !recycle && !retiredViews.isEmpty { retiredViews = MacRetiredViews() }
@@ -426,7 +426,7 @@ extension SessionView {
       let unlink = view.superview.map { !retiringViews.contains(ObjectIdentifier($0)) } ?? false
       detachView(view, recycle: recycle && unlink, unlink: unlink)
     }
-    adoptAppRecycledViews(self, detachedRecycled)
+    adoptMacRecycledViews(detachedRecycled)
 
     var dialogsChanged = !whole && appDialogRowsChanged(revision)
     let updates: [UInt32]
@@ -629,8 +629,7 @@ extension SessionView {
       placedCount += 1
       let extentDirty = whole || dialogsChanged || scrollExtentDirty.contains(id)
       if macosHasDialogs && isExternallyHostedAppDialog(self, id) {
-        updateAppScrollExtent(
-          view, snapshot.scrollExtent(id), revision: revision, extentDirty: extentDirty)
+        updateAppScrollExtent(view, snapshot.scrollExtent(id), extentDirty: extentDirty)
         continue
       }
       let (targetParent, frame, absOrigin, surface) = cachedPlacement(id, node)
@@ -657,8 +656,7 @@ extension SessionView {
         attachedOrMoved = true
       }
       updateAppScrollExtent(
-        view, snapshot.scrollExtent(id), revision: revision, paneSize: snapped.size,
-        extentDirty: extentDirty
+        view, snapshot.scrollExtent(id), paneSize: snapped.size, extentDirty: extentDirty
       ) {
         if !placedBeforeAttachment && placeMacView(view, snapped, id, snapshot) {
           attachedOrMoved = true

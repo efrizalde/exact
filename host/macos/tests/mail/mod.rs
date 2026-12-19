@@ -2,6 +2,7 @@
 pub(super) mod clipboard;
 mod load;
 mod network;
+mod placement;
 mod retained;
 mod store;
 mod video;

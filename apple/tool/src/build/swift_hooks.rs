@@ -1270,11 +1270,7 @@ impl SwiftHooks {
                     "  @inline(__always) func allowsRetiredAlertHandler() -> Bool { false }\n",
                 );
             }
-            if self.dialog_access_fixture {
-                out.push_str("  func auditDialogDetached(_ host: SessionView) { auditDialogTree(\"detached\", host) }\n");
-                out.push_str("  func auditDialogInnerCover(_ content: SceneContent) { auditDialogTree(\"inner-cover\", content) }\n");
-                out.push_str("  func auditDialogFocus(_ phase: String, _ labels: [String]) { dialogAccessAudit(phase, labels) }\n");
-            } else {
+            if !self.dialog_access_fixture {
                 out.push_str(
                     "  @inline(__always) func auditDialogDetached(_ host: SessionView) {}\n",
                 );

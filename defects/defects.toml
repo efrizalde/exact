@@ -155,10 +155,9 @@ awaited = "Add a seeded focus loss on Back or dismissal caught by the restored e
 id = "dropped-back-or-dismissal-focus-ios-simulator"
 class = "dropped-back-or-dismissal-focus"
 platform = "ios-simulator"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a seeded focus loss on Back or dismissal caught by the restored element check on ios-simulator."
+unit = "apple-sheet-dismissal-focus-defect"
+seed = "misdirects-sheet-editor-focus"
+expect = "Alternate received the next digit after sheet dismissal"
 
 [[defect]]
 id = "dropped-back-or-dismissal-focus-iphone"

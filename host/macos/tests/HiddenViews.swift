@@ -120,3 +120,36 @@ private func checkHiddenContainer() {
   precondition(label.superview === host && !label.isHiddenOrHasHiddenAncestor)
   precondition(host.hiddenByScene.isEmpty)
 }
+
+@MainActor
+private func checkInheritedState(_ host: SessionView, _ revNum: inout UInt64) {
+  try! host.apply(
+    makeRevision(&revNum, whole: true, roots: [1]) { _, add in
+      add(1, .box, 0, 0, 0, 240, 100, [2])
+      add(2, .box, 0, 0, 0, 240, 100, [3])
+      add(3, .scroll, SceneFlag.scrolls, 0, 0, 240, 100, [4, 5])
+      add(4, .text, 0, 0, 0, 40, 20, [])
+      add(5, .pressable, SceneFlag.pressable, 0, 30, 80, 30, [])
+    })
+  let scroller = host.views[3] as! SceneScrollView
+  let label = host.views[4] as! SceneTextView
+  let action = host.views[5] as! SceneBoxView
+  precondition(host.views[2] == nil)
+  for (blocked, reader) in [(true, false), (false, false), (true, true)] {
+    if reader { label.addSubview(NSView()) }
+    try! host.apply(
+      makeRevision(&revNum, whole: false, roots: [1]) { _, add in
+        add(1, .box, blocked ? SceneFlag.authoredInert : 0, 0, 0, 240, 100, [2])
+      })
+    precondition(
+      scroller.isAccessibilityElement() != blocked && label.axHidden == blocked,
+      "scroll or text visibility did not follow inertness")
+    precondition(
+      action.isDisabled == blocked && action.isAccessibilityEnabled() != blocked,
+      "button enablement did not follow inertness")
+    let placements = reader ? 1 : 0
+    precondition(
+      label.configurations == 1 + placements && host.lastApplyPlacementCount == placements,
+      "inherited state caused \(host.lastApplyPlacementCount) placements")
+  }
+}

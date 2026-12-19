@@ -165,13 +165,13 @@ pub fn unmounted_geometry(
 /// Maximum number of due items a single clock advance may fire.
 pub const TIMER_FIRE_LIMIT: usize = 4096;
 
-/// A single observation of a mounted list, shared by direct and worker presentation.
+/// A mounted list's logical row count and end tolerance, shared by direct and worker
+/// presentation. Its placement reaches a host as scene requests (LLP 1172.002.001).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ListPlacement {
+pub struct ListRows {
     pub count: usize,
-    /// Cumulative displacement of the reading row across keyed edits and measurements.
-    pub shift: f64,
-    /// Exclusive distance from the native end that follows growth. Zero disables following.
+    /// Exclusive distance from the native end within which a reader follows it. Zero for
+    /// a list that does not follow its end.
     pub end_slack: f64,
 }
 

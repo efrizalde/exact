@@ -7,6 +7,12 @@
 use crate::build::SelectedPlan;
 use contract_types::url::{allowed_schemes, UrlSink};
 
+/// Only standalone products with captured sessions can answer placement requests.
+pub(crate) fn list_placement_prefix(selected: &SelectedPlan) -> Option<&'static str> {
+    (selected.scroll && selected.virtual_lists && !selected.origin && selected.captured.is_some())
+        .then(|| selected.session_prefix())
+}
+
 pub(crate) fn emit_optional_host_links(
     selected: &SelectedPlan,
     header: &mut String,
@@ -38,18 +44,36 @@ struct MacScrollGeometry {
 "#,
         );
     }
-    if selected.scroll {
-        if selected.captured.is_some() && selected.virtual_lists && !selected.origin {
-            let prefix = selected.session_prefix();
-            header.push_str(&format!(
-                "size_t {prefix}list_placement_v2(void *, uint32_t, double *, double *);\n"
-            ));
-            swift.push_str(&format!(
-                "let appListPlacement = {prefix}list_placement_v2\n"
-            ));
-        } else {
-            swift.push_str("func appListPlacement(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ shift: UnsafeMutablePointer<Double>?, _ endSlack: UnsafeMutablePointer<Double>?) -> Int { 0 }\n");
+    if let Some(prefix) = list_placement_prefix(selected) {
+        let worker = selected.worker_engine;
+        let result = if worker { "bool" } else { "void" };
+        let discard = if worker { "_ = " } else { "" };
+        header.push_str(&format!(
+            "size_t {prefix}list_rows(void *, uint32_t, double *);\n\
+             bool {prefix}placed(void *, uint64_t, uint32_t, const ExactSceneTarget *, uint32_t, uint32_t, uint32_t, double, double, bool);\n\
+             {result} {prefix}place_lists(void *, double);\n"
+        ));
+        swift.push_str(&format!(
+            r#"let appListRows = {prefix}list_rows
+let appListPlaced = {prefix}placed
+/// Core publishes placement requests once the host answers them, at this display's pixel.
+@MainActor func enableAppListPlacement(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
+  let scale = host.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 0
+  {discard}{prefix}place_lists(session, scale > 0 ? 1 / Double(scale) : 0)
+}}
+"#
+        ));
+    } else {
+        if selected.scroll {
+            swift.push_str(
+                r#"@inline(__always) func appListRows(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ endSlack: UnsafeMutablePointer<Double>?) -> Int { 0 }
+@inline(__always) func appListPlaced(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32, _ applied: Double, _ offset: Double, _ cancelled: Bool) -> Bool { true }
+"#,
+            );
         }
+        swift.push_str(
+            "@inline(__always) func enableAppListPlacement(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}\n",
+        );
     }
     if selected.archive_plan.images && selected.symbol_paint {
         swift.push_str(exact_scene_images::SYMBOL_INK_SWIFT);
@@ -457,8 +481,7 @@ struct MacSectionHeaders {
     swift.push_str(if selected.scroll && selected.reveal {
         include_str!("../swift/Reveal.swift")
     } else {
-        "struct MacReveal { @inline(__always) func apply(_ host: SessionView, _ id: UInt32, _ kind: UInt32) {} }
-"
+        "struct MacReveal { @inline(__always) func apply(_ host: SessionView, _ id: UInt32, _ kind: UInt32) {} }\n"
     });
     if selected.scroll {
         swift.push_str(include_str!("../swift/StripReader.swift"));
@@ -494,7 +517,7 @@ func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
   return macScrollPath(hit).contains(where: macScrollIsLive)
 }
 func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView {
-  let s = SceneScrollView(nodeId: id, frame: .zero)
+  let s = SceneScrollView(nodeId: id)
   s.host = host
   return s
 }
@@ -506,9 +529,6 @@ func macScrollDocumentNode(_ view: NSView) -> UInt32? {
 }
 @MainActor func deferAppScrollOrder(_ parent: NSView, _ desired: [NSView]) -> Bool {
   macCoreOffMain && (parent as? FlippedDocumentView)?.deferOrder(desired) == true
-}
-@MainActor func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {
-  (host.scrollReportsStorage as? MacScrollReports)?.revisitOrder(&parents)
 }
 func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool {
   guard let scroll = view as? SceneScrollView else { return false }
@@ -539,11 +559,7 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
       hidden: node.flags & SceneFlag.scrollbarHidden != 0,
       thin: node.flags & SceneFlag.scrollbarThin != 0)
   }
-  if macosHasSnap, let snap = snapshotSnapPortRow(snapshot, id) {
-    scroll.snapAxis = snap.axes
-  } else {
-    scroll.snapAxis = 0
-  }
+  scroll.snapAxis = macosHasSnap ? (snapshotSnapPortRow(snapshot, id)?.axes ?? 0) : 0
   if let paint: ExactScenePaint = snapshot.row(id, .paint) {
     let r = CGFloat(paint.top_left_x)
     scroll.applyRoundedClip(
@@ -559,26 +575,14 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
   scroll.syncAccessibility(label: label == nil ? "" : snapshot.name(id), identifier: testId ?? "", hidden: axHidden)
   return true
 }
-func resetRecycledMacScroll(_ view: NSView, oldId: UInt32, newId: UInt32, host: SessionView) {
-  (view as? SceneScrollView)?.resetForRecycle(oldId: oldId, newId: newId, host: host)
-}
 @MainActor func forwardBoxWheelToScrollOwner(_ box: NSView, _ event: NSEvent) -> Bool {
   guard let owner = macScrollOwner(box) else { return false }
   owner.scrollWheel(with: event)
   return true
 }
-func cancelAppScrollReports(_ host: SessionView) {
-  (host.scrollReportsStorage as? MacScrollReports)?.cancel()
-}
-func appScrollQuietHits(_ host: SessionView) -> Int {
-  (host.scrollReportsStorage as? MacScrollReports)?.quietHitCount ?? 0
-}
-func appScrollPostedCount(_ host: SessionView) -> Int {
-  (host.scrollReportsStorage as? MacScrollReports)?.postedCount ?? 0
-}
 func scriptAppScroll(_ host: SessionView, _ id: UInt32, _ offset: Double) -> Bool {
   guard let scroll = host.views[id] as? SceneScrollView else { return false }
-  scroll.isLiveScrolling = true
+  if !scroll.isLiveScrolling { scroll.beginScrollGesture() }
   let axis = scroll.mainAxis()
   let clamped = max(0, min(axis.maximum, offset))
   let pt = axis.across ? NSPoint(x: clamped, y: 0) : NSPoint(x: 0, y: clamped)
@@ -593,17 +597,8 @@ func scriptAppScrollSettle(_ host: SessionView, _ id: UInt32) -> Bool {
   scroll.finishScrollSettle()
   return true
 }
-func prepareAppRowRecycle(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32]) -> MacRowRecyclePlan {
-  host.prepareMacRowRecycle(snapshot, revision, removed)
-}
 func appRowRecycleContainsOld(_ plan: MacRowRecyclePlan, _ id: UInt32) -> Bool {
   plan.contains { $0.old == id }
-}
-func detachAppRecycledViews(_ host: SessionView, _ plan: MacRowRecyclePlan) -> MacRecycledViews {
-  host.detachMacRecycledViews(plan)
-}
-func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
-  host.adoptMacRecycledViews(detached)
 }
 "#,
         );
@@ -614,30 +609,34 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
 @inline(__always) func revealMacKeyView(
   _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
 ) {}
+struct MacScrollReports {
+  var quietHitCount: Int { 0 }
+  var postedCount: Int { 0 }
+  func cancel() {}
+  func revisitOrder(_ parents: inout [ObjectIdentifier: NSView]) {}
+}
+extension SessionView {
+  var scrollReports: MacScrollReports { MacScrollReports() }
+  @inline(__always) func prepareMacRowRecycle(_ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32]) -> Int { 0 }
+  @inline(__always) func detachMacRecycledViews(_ plan: Int) -> Int { 0 }
+  @inline(__always) func adoptMacRecycledViews(_ detached: Int) {}
+}
+@inline(__always) func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
 @inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
 @inline(__always) func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }
 @inline(__always) func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
 @inline(__always) func macScrollDocumentContainer(_ view: NSView) -> NSView? { nil }
 @inline(__always) func macScrollDocumentNode(_ view: NSView) -> UInt32? { nil }
 @inline(__always) func deferAppScrollOrder(_ parent: NSView, _ desired: [NSView]) -> Bool { false }
-@inline(__always) func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {}
 @inline(__always) func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
-  paneSize: CGSize? = nil, extentDirty: Bool? = nil, place: () -> Void = {}
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
+  extentDirty: Bool = true, place: () -> Void = {}
 ) { place() }
 @inline(__always) func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool { false }
-@inline(__always) func resetRecycledMacScroll(_ view: NSView, oldId: UInt32, newId: UInt32, host: SessionView) {}
 @inline(__always) func forwardBoxWheelToScrollOwner(_ box: NSView, _ event: NSEvent) -> Bool { false }
 @discardableResult @inline(__always) func flushAppScrollReports(_ host: SessionView, beforeDrop: Bool = false) -> Bool { true }
-@inline(__always) func cancelAppScrollReports(_ host: SessionView) {}
-@inline(__always) func appScrollQuietHits(_ host: SessionView) -> Int { 0 }
-@inline(__always) func appScrollPostedCount(_ host: SessionView) -> Int { 0 }
 @inline(__always) func scriptAppScroll(_ host: SessionView, _ id: UInt32, _ y: Double) -> Bool { false }
 @inline(__always) func scriptAppScrollSettle(_ host: SessionView, _ id: UInt32) -> Bool { false }
-@inline(__always) func prepareAppRowRecycle(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32]) -> Int { 0 }
-@inline(__always) func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
-@inline(__always) func detachAppRecycledViews(_ host: SessionView, _ plan: Int) -> Int { 0 }
-@inline(__always) func adoptAppRecycledViews(_ host: SessionView, _ detached: Int) {}
 "#,
         );
     }

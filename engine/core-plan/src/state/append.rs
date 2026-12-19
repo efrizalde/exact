@@ -66,8 +66,7 @@ pub(super) fn committed<'a>(p: &Plan, state: &'a State, id: DerivesId) -> Option
     derived.alias?;
     let resource = projection::resource_at(p.slots.len(), derived.slot.0 as usize)?;
     let book = state.data.as_deref()?;
-    let cache = book.page_projections(resource)?;
-    cache.committed(id.0 as usize, book.aggregate(resource, None)?)
+    projection::committed(book, resource, id.0 as usize)
 }
 
 pub(super) type Link = fn(

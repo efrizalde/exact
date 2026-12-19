@@ -18,6 +18,7 @@ enum SceneTable: UInt32 {
   case authored = 12
   case label = 13
   case slop = 14
+  case scrollplacement = 15
   case site = 16
   case transform = 17
   case boxshadow = 18
@@ -135,6 +136,11 @@ struct ExactSceneScrollExtent {
   var node: UInt32 = 0
   var width: Float = 0
   var height: Float = 0
+}
+
+struct ExactSceneScrollPlacement {
+  var node, sequence, input_epoch, kind, run: UInt32
+  var total: Float
 }
 
 struct ExactSceneDialog {
@@ -635,12 +641,6 @@ func isAppBackdropSubview(_ v: NSView) -> Bool { false }
 func isFormControlSceneKind(_ kind: UInt32) -> Bool { false }
 func macHeaderCovered(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func macTabContainer(_ s: Snapshot, _ id: UInt32) -> Bool { false }
-func prepareAppRowRecycle(_ h: SessionView, _ s: Snapshot, _ r: Revision, _ rm: [UInt32]) -> Int {
-  0
-}
-func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
-func detachAppRecycledViews(_ h: SessionView, _ plan: Int) -> Int { 0 }
-func adoptAppRecycledViews(_ h: SessionView, _ d: Int) {}
 func postAppNativeEvent(
   _ s: UnsafeMutableRawPointer, _ t: ExactSceneTarget, _ k: Int32, _ m: String, _ snap: Snapshot
 ) -> Bool { false }
@@ -652,7 +652,12 @@ func collectTestIdentifiers(
   _ s: UnsafeMutableRawPointer, _ c: inout UInt64, _ sl: inout [UInt32: UInt64],
   _ ids: inout [UInt32: String]
 ) {}
-func revisitAppScrollOrder(_ h: SessionView, _ p: inout [ObjectIdentifier: NSView]) {}
+extension SessionView {
+  func prepareMacRowRecycle(_ s: Snapshot, _ r: Revision, _ rm: [UInt32]) -> Int { 0 }
+  func detachMacRecycledViews(_ plan: Int) -> Int { 0 }
+  func adoptMacRecycledViews(_ d: Int) {}
+}
+func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
 @MainActor func retireAppBoxShadow(_ h: SessionView, _ id: UInt32) { h.shadows.retire(id) }
 func addGlyphTextTouched(_ set: inout Set<UInt32>, _ r: Revision) {}
 func addVectorTouched(_ set: inout Set<UInt32>, _ r: Revision, _ s: Snapshot) {}
@@ -797,10 +802,14 @@ func resolveMacFont(
   _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32, _ family: UInt32
 ) -> NSFont { NSFont.systemFont(ofSize: size) }
 func macClippedRowImage(_ v: NSView) -> Bool { false }
-func appListPlacement(
-  _ s: UnsafeMutableRawPointer, _ id: UInt32, _ shift: UnsafeMutablePointer<Double>?,
-  _ slack: UnsafeMutablePointer<Double>?
+func appListRows(
+  _ s: UnsafeMutableRawPointer, _ id: UInt32, _ slack: UnsafeMutablePointer<Double>?
 ) -> Int { 0 }
+func appListPlaced(
+  _ raw: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
+  _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32,
+  _ applied: Double, _ offset: Double, _ cancelled: Bool
+) -> Bool { true }
 func snapMacScrollTarget(_ h: SessionView, _ id: UInt32, _ sc: SceneScrollView, _ p: CGPoint)
   -> CGPoint
 { p }
@@ -1457,35 +1466,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
     })
   precondition(horizontal.frame.minX == 4 && horizontal.axHidden && vertical.axHidden)
   precondition(vertical.configurations == 3, "inertness reconfigured a stationary label")
-  try! host.apply(
-    makeRevision(&revNum, whole: true, roots: [1]) { _, add in
-      add(1, .box, 0, 0, 0, 240, 100, [2])
-      add(2, .box, 0, 0, 0, 240, 100, [3])
-      add(3, .scroll, SceneFlag.scrolls, 0, 0, 240, 100, [4, 5])
-      add(4, .text, 0, 0, 0, 40, 20, [])
-      add(5, .pressable, SceneFlag.pressable, 0, 30, 80, 30, [])
-    })
-  let scroller = host.views[3] as! SceneScrollView
-  let label = host.views[4] as! SceneTextView
-  let action = host.views[5] as! SceneBoxView
-  precondition(host.views[2] == nil)
-  for (blocked, reader) in [(true, false), (false, false), (true, true)] {
-    if reader { label.addSubview(NSView()) }
-    try! host.apply(
-      makeRevision(&revNum, whole: false, roots: [1]) { _, add in
-        add(1, .box, blocked ? SceneFlag.authoredInert : 0, 0, 0, 240, 100, [2])
-      })
-    precondition(
-      scroller.isAccessibilityElement() != blocked && label.axHidden == blocked,
-      "scroll or text visibility did not follow inertness")
-    precondition(
-      action.isDisabled == blocked && action.isAccessibilityEnabled() != blocked,
-      "button enablement did not follow inertness")
-    let placements = reader ? 1 : 0
-    precondition(
-      label.configurations == 1 + placements && host.lastApplyPlacementCount == placements,
-      "inherited state caused \(host.lastApplyPlacementCount) placements")
-  }
+  checkInheritedState(host, &revNum)
 }
 
 MainActor.assumeIsolated {
