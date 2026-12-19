@@ -755,17 +755,8 @@ where
     /// Live generation of host node `node` in the current mounted session, if mounted.
     pub fn node_generation(&self, node: u32) -> Option<u32> {
         let session = self.session.as_ref()?;
-        let style_reader = session.style_reader();
-        let reader = style_reader.reader();
-        let id = self.view.numbers.resolve(&reader, node)?;
-        let row = reader.get(id)?;
-        Some(if const { SELECT & exact_core_plan::WINDOWS != 0 } {
-            style_reader
-                .list_generation(id)
-                .unwrap_or(row.mount_generation)
-        } else {
-            row.mount_generation
-        })
+        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        self.slot_generation(id)
     }
 
     /// A companion can still show the old frame after an action covers or removes a scroller.

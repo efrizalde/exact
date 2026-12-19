@@ -83,6 +83,11 @@ function installProbe() {
   function countPositionWrites() {
     const windowWrites = countWindowWrites();
     let paneWrites = 0;
+    const scroll = Element.prototype.scrollTo;
+    Element.prototype.scrollTo = function (...args) {
+      paneWrites++;
+      return scroll.apply(this, args);
+    };
     for (const axis of ['scrollLeft', 'scrollTop']) {
       const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, axis);
       Object.defineProperty(Element.prototype, axis, {...descriptor, set(value) {
@@ -474,7 +479,8 @@ async function keyboardBeforeReset(page, seed, followLink = true) {
     node('before-field').focus({preventScroll:true});
   });
   await page.keyboard.press('Tab');
-  await page.evaluate(() => scrollProbe.browserFrame());
+  // WebKit reveals the input's text on a later frame. The fixture has no inset around that text.
+  await page.waitForFunction(() => scrollY > 0, null, {polling:16,timeout:5000});
   assert.deepEqual(await page.evaluate(fieldStatus), [true, true], 'Tab brings the off-screen control into view before placement');
   await page.evaluate(async ({seed, followLink}) => {
     const {click, set, settle, release, finished} = scrollProbe;
@@ -566,7 +572,11 @@ function unchangedBeforeReset(abort) {
       });
       click(abort ? 'other' : 'replace');
       const cancelled = abort ? await cancellation : false;
-      if (seed) node('shared-scroll').scrollTop = node('shared-scroll').scrollTop;
+      if (seed) {
+        const pane = node('shared-scroll');
+        if (abort) pane.scrollTo(pane.scrollLeft, pane.scrollTop);
+        else pane.scrollTop = pane.scrollTop;
+      }
       const after = snapshot(), placementWrites = writes();
       release();
       await settle();
@@ -860,18 +870,20 @@ async function literalRoute(page, fixture, mode) {
   }
 }
 
-async function postWriteRefusal(page, mode, wheel) {
-  const trace = await page.evaluate(async wheel => {
+async function postWriteRefusal(page, mode, variant) {
+  const trace = await page.evaluate(async variant => {
     const {click, node, set, hold, release, settle} = scrollProbe;
     const pane = node('pane');
     const offsets = () => [scrollY, pane.scrollTop];
     set(600);
     pane.scrollTop = 320;
     const before = offsets();
-    const scroll = window.scrollTo;
+    const target = variant === 'pane' ? pane : window;
+    if (variant) pane.style.scrollBehavior = document.documentElement.style.scrollBehavior = 'smooth';
+    const scroll = target.scrollTo;
     let refusedOn;
-    window.scrollTo = (...args) => {
-      scroll.apply(window, args);
+    target.scrollTo = (...args) => {
+      scroll.apply(target, args);
       if (location.pathname === '/detail') {
         refusedOn = [location.pathname, node('route')?.textContent, !!node('detail')];
         throw new DOMException('placement refused after writing the destination', 'InvalidStateError');
@@ -879,14 +891,14 @@ async function postWriteRefusal(page, mode, wheel) {
     };
     hold();
     try { click('advance'); }
-    finally { window.scrollTo = scroll; }
+    finally { target.scrollTo = scroll; }
     const task = offsets();
-    if (wheel) pane.dispatchEvent(new WheelEvent('wheel', {bubbles:true}));
+    if (variant === 'wheel') pane.dispatchEvent(new WheelEvent('wheel', {bubbles:true}));
     release();
     await settle();
     return {before, task, settled:offsets(), refusedOn, samePane:pane === node('pane'),
       verdict:document.body.exact?.verdict};
-  }, wheel);
+  }, variant);
   assert.deepEqual(trace.before, [600,320], 'the departing shared pane and window reach their offsets');
   assert.deepEqual(trace.refusedOn, ['/detail','/detail',true], 'placement refuses after Detail is written');
   if (mode === 'development') assert.equal(trace.verdict, 'CommitRefused');
@@ -969,29 +981,18 @@ const taskPlacement = [
   }),
 ];
 const placementChecks = [
-  // Name, fixture, journey, intended result, assertion, observed result.
-  ['keyboard-no-departure', keyboard, page => keyboardBeforeReset(page, false, false), [true,true], 'the reset leaves the tabbed-to control in view', [true,false]],
-  ...[false,true].map(wheel => [
-    'post-write-refusal' + (wheel ? '-wheel' : ''), 'post-write-refusal',
-    (page, mode) => postWriteRefusal(page, mode, wheel), [[600,320],[600,320]],
-    'a turn refused after the page is written preserves the live offsets', [[0,0],[0,0]],
+  // Name, fixture, journey, expected result, assertion, optional profiles.
+  ['keyboard-no-departure', keyboard, page => keyboardBeforeReset(page, false, false), [true,true], 'the reset leaves the tabbed-to control in view'],
+  ...['', 'wheel', 'pane'].map(variant => [
+    'post-write-refusal' + (variant && '-' + variant), 'post-write-refusal',
+    (page, mode) => postWriteRefusal(page, mode, variant), [[600,320],[600,320]],
+    'a turn refused after the page is written preserves the live offsets',
   ]),
   ['cold-link-placement', 'cold-link-placement', coldLinkPlacement, [[0,0,0],true],
-    "a cold document's first link places its screen in the frame as well", [[0,0,250],false], '/', ['release']],
+    "a cold document's first link places its screen in the frame as well", ['release']],
 ];
 
 const label = (name, engine, mode) => `scroll ownership ${name}/${engine}/${mode}`;
-export function scrollOwnershipAwaited(rows) {
-  const assertions = new Map(placementChecks.map(([name, , , , assertion, , , profiles = modes]) =>
-    [name, {assertion, profiles}]));
-  return Object.fromEntries(rows.flatMap(([id, name]) => {
-    assert.ok(assertions.has(name), `unknown awaited scroll ownership journey ${name}`);
-    const {assertion, profiles} = assertions.get(name);
-    return engines.flatMap((engine, index) => profiles.map((mode, leg) =>
-      [label(name, engine, mode), [id + profiles.length * index + leg, assertion]]));
-  }));
-}
-
 export function scrollOwnershipTests({test, afterAll}) {
   let root, host, publicationError;
   const literalFixtures = ['apple-appearance', 'literal-store', 'literal-link'];
@@ -1253,7 +1254,7 @@ export function scrollOwnershipTests({test, afterAll}) {
         await observe(fixture, '/', page => literalRoute(page, fixture, mode), engine, mode, false, mutate);
         const html = readFileSync(join(root, 'sites', fixture, mode, 'index.html'), 'utf8');
         const source = mutate ? mutate(html) : html;
-        const taskParts = ['function routeScrollRestore(restore,task)', '(task?apply=>apply():requestAnimationFrame)',
+        const taskParts = ['function routeScrollRestore(restore,task)', '(task?placeNow:requestAnimationFrame)',
           'routeScrollRestore(false,true);'];
         assert.deepEqual(taskParts.map(part => source.includes(part)), expected, assertion);
       };
@@ -1423,13 +1424,10 @@ export function scrollOwnershipTests({test, afterAll}) {
     test(label('tab-inside-back-window-only', engine, mode), () => checkWindowOnly(), 30_000);
     if (engine === 'chromium') test(label('seed-back-receipt-window-offset', engine, mode), () =>
       seededFailure(() => checkWindowOnly('wrong-window'), nativeOffset, 421, 420), 30_000);
-    for (const [name, fixture, journey, expected, assertion, observed, entry = '/', profiles = modes] of placementChecks) {
+    for (const [name, fixture, journey, expected, assertion, profiles = modes] of placementChecks) {
       if (!profiles.includes(mode)) continue;
       test(label(name, engine, mode), async () => {
-        const actual = await observe(fixture, entry, page => journey(page, deliveries.get(fixture) ?? mode), engine, mode, false);
-        if (observed !== undefined && !isDeepStrictEqual(actual, expected)) {
-          assert.deepEqual(actual, observed, `${name} observes the listed placement failure`);
-        }
+        const actual = await observe(fixture, '/', page => journey(page, deliveries.get(fixture) ?? mode), engine, mode, false);
         assert.deepEqual(actual, expected, assertion);
       }, 30_000);
     }

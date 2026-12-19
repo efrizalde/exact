@@ -138,8 +138,9 @@ function initialize({strip, noApi, seed, countWindow, countRetry, mode}, countRe
       if (node.dataset.testid?.startsWith('scroll')) matrix.elementWrites.push([node.dataset.testid, key]);
     };
     Element.prototype.scrollTo = function(...args) {
-      note(this, 'pair');
-      return elementScroll.apply(this, args);
+      const result = elementScroll.apply(this, args);
+      note(this, [this.scrollLeft, this.scrollTop]);
+      return result;
     };
     for (const key of ['scrollTop', 'scrollLeft']) {
       const property = Object.getOwnPropertyDescriptor(Element.prototype, key);
@@ -380,6 +381,7 @@ const checks = {
   async 'toolbar-back-twice'({page}) {
     await page.evaluate("void Object.assign(matrix.node('scroll'),{ariaHidden:'true',scrollTop:320})");
     await openDetail(page);
+    await frame(page);
     await page.evaluate("matrix.node('disabled-scroll').scrollTop=210");
     await click(page, 'alternate');
     assertFrame('second toolbar setup accepts its push', await read(page), {url:'/alternate', view:'/alternate'});
@@ -964,7 +966,7 @@ async function reloadRestore(open, {panes,target,late}) {
     assert.deepEqual(actual,goal,'the reloaded page settles its late offsets');
     assert.deepEqual(await page.evaluate('matrix.errors'),[],'late reload reports no browser errors');
     assert.equal(writes.window,target === 'window' ? 1 : 0,'late reload writes only its held window');
-    assert.deepEqual(writes.panes,target === 'window' ? [] : ids.map(id=>[id,'pair']),
+    assert.deepEqual(writes.panes,target === 'window' ? [] : ids.map((id,i)=>[id,[0,goal[i+1]]]),
       'late reload writes each held pane once');
   },{fixture:`restore-0-${panes}-24`,countWindow:true});
 }
@@ -1027,12 +1029,7 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
         });
       });`);
     if (seed === 'drop-window') await page.evaluate('window.scrollTo=()=>{}');
-    if (seed === 'drop-element') await page.evaluate(`(() => {
-      for(const key of ['scrollLeft','scrollTop']){
-        const property=Object.getOwnPropertyDescriptor(Element.prototype,key);
-        Object.defineProperty(Element.prototype,key,{...property,set(){}});
-      }
-    })()`);
+    if (seed === 'drop-element') await page.evaluate('Element.prototype.scrollTo=()=>{}');
     server.hold=true;
     await toolbar(page,-1);
     const published = await wait(page, "matrix.text('route')==='/other'");
@@ -1064,12 +1061,7 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
     const ms = await page.evaluate('performance.now()-matrix.receipt');
     const observed = {mode,split,panes,target,late,freeze,move,size,actual,expected:goal,counts,ms,frozen};
     console.info('HISTORY_LATE_WORK',JSON.stringify(observed));
-    // Removing the split fixture's clamp changes CSS outside the observed root.
-    // Record the positions reached by the live continuation on that selection.
-    const settled = countRetry && split && late === 'rows'
-      ? target === 'element' ? [0,...ids.map(()=>300)] : goal.map(()=>0)
-      : goal;
-    assert.deepEqual(actual,settled,'repeat restore settles every owned offset');
+    assert.deepEqual(actual,goal,'repeat restore settles every owned offset');
     assert.deepEqual(await extents(page),cold,'the settled repeat matches cold row and pane extents');
     assert.deepEqual(await page.evaluate('matrix.errors'),[],'repeat restore reports no browser errors');
     if (countRetry) {
@@ -1091,8 +1083,10 @@ async function repeatRestore(open, {mode, split, panes, target, late, freeze, mo
     }
     const expectedWindow = target === 'window' && late !== 'ready' ? 1 : 0;
     assert.equal(counts.window,expectedWindow,'repeat restore writes the window only for a late held offset');
-    const expectedElements = target === 'window' ? [] : ids.slice(move ? 1 : 0);
-    assert.deepEqual(counts.elements,expectedElements.map(id=>[id,'pair']),'repeat restore writes each pending pane once');
+    // A 450px row in the 150px pane reaches 300px while its remaining rows are absent.
+    const clamped = target === 'element' && late === 'rows' ? ids.map(id=>[id,[0,300]]) : [];
+    const restored = target === 'element' ? ids.map((id,i)=>[id,[0,goal[i+1]]]).slice(move?1:0) : [];
+    assert.deepEqual(counts.elements,[...clamped,...restored],'repeat restore writes each reachable pair once');
   }, {fixture,cache:freeze,countWindow:true,countRetry,seed});
 }
 

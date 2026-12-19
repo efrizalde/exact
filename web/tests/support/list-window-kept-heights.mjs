@@ -413,8 +413,8 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
   const positionWrites = async (port, mode, seed = false) => {
     const name = seed ? '-extra-write' : '-position-writes';
     changeDocument(port + '-' + mode + '-kept-write-sequence', name, html => {
-      if (seed) html = once(html, 'node.scrollLeft=x;node.scrollTop=y;',
-        'node.scrollLeft=x;node.scrollTop=y;if(restore)windowLists.get(node)?.move(y);');
+      if (seed) html = once(html, 'place(node,x,y);',
+        'place(node,x,y);if(restore)windowLists.get(node)?.move(y);');
       return once(html, /return;let waiting(?:=false)?;/,
         '$&if(restore)window.startPlacementAtOrigin();');
     });
@@ -434,15 +434,10 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
     console.log(JSON.stringify({ port, mode, seed, ...reading }));
     return reading;
   };
-  // Both ports first reset to the origin. The restored position is written
-  // by the element scroller or the document, respectively.
-  const mainWrites = {
-    element: [['scrollLeft', 0], ['scrollTop', 0], ['scrollLeft', 0], ['scrollTop', 804]],
-    document: [['scrollLeft', 0], ['scrollTop', 0], ['scrollLeft', 0], ['scrollTop', 0],
-      ['document scrollTo', {left: 0, top: 844, behavior: 'instant'}]],
-  };
   const sameWrites = (port, { writes, pixels, recorded }) => {
-    expect(writes, 'same rows use the full position-write sequence').toEqual(mainWrites[port]);
+    const target = port === 'element' ? 804 : 844;
+    expect(writes, 'same rows use the full position-write sequence')
+      .toEqual([[port+' scrollTo', {left: 0, top: target, behavior: 'instant'}]]);
     expect(pixels, 'same rows settle at the saved offset').toEqual([recorded, recorded]);
   };
   const comparing = process.env.EXACT_WINDOW_COMPARE === 'main';
@@ -463,22 +458,19 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       const probe = once(html, 'function windowRows(node,row){', `
         window.waitingForPosition=()=>routeScrollWaiting!==null;
         window.armLateWrites=node=>{
-          const descriptor=Object.getOwnPropertyDescriptor(Element.prototype,'scrollTop');
           const state=windowLists.get(node),writes=window.lateWrites=[];
-          Object.defineProperty(node,'scrollTop',{
-            get(){return descriptor.get.call(this);},
-            set(y){
-              descriptor.set.call(this,y);
-              if(y>0)writes.push({y,accepted:descriptor.get.call(this),current:state.indexed===state.next});
-            },
-          });
+          const scroll=node.scrollTo;
+          node.scrollTo=function(at){
+            scroll.call(this,at);
+            if(at.top>0)writes.push({y:at.top,accepted:this.scrollTop,current:state.indexed===state.next});
+          };
           return state;
         };
         function windowRows(node,row){`);
       if (seed === 'old-comparison') return once(once(probe,
         'const next=windowRestore(windowLists.get(node),entry.key,y);', 'const originalY=y;const next=windowRestore(windowLists.get(node),entry.key,y);'),
-        'node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||Math.abs(node.scrollTop-y)>=1)',
-        'node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||Math.abs(node.scrollTop-originalY)>=1)');
+        'place(node,x,y);if(node.scrollLeft!==x||Math.abs(node.scrollTop-y)>=1)',
+        'place(node,x,y);if(node.scrollLeft!==x||Math.abs(node.scrollTop-originalY)>=1)');
       if (seed === 'finish-on-pixel') return once(probe,
         'if(next===undefined)waiting=true;else y=next;', 'y=next??y;');
       if (seed === 'ignore-wheel') return once(probe,

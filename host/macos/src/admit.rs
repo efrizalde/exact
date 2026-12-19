@@ -6,7 +6,7 @@
 use crate::{build::select_for_plan, MacosAppConfig};
 pub use exact_apple_tool::admit::format_refusal_guidance;
 use exact_core_plan::AdmissionSite;
-use exact_plan::{BindingsRow, EventKind, NodesId, Plan};
+use exact_plan::{BindingsRow, EventKind, Plan};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -63,12 +63,9 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
         "remove `refresh=`/`refreshing=` on macOS or target iOS",
     );
     report(
-        (0..)
-            .zip(plan.nodes.iter())
-            .filter_map(|(index, node)| {
-                let id = NodesId(index);
+        exact_core_plan::native_tables::listeners(plan, EventKind::Selectionchange)
+            .filter_map(|(id, node)| {
                 (node.node_type != exact_schema::NodeType::TextInput as u8
-                    && crate::select::handles_event(plan, &node, EventKind::Selectionchange)
                     && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, id))
                 .then_some(AdmissionSite::Node(id))
             })

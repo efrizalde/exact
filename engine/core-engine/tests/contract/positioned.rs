@@ -36,13 +36,10 @@ fn relative_percent_offset_tracks_the_parent_height_and_the_inset() {
             (40., 20., 2),
             (40., 10., 0),
         ] {
-            let ack = received(&mut engine, &mut scene);
-            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            super::present(&mut engine, &mut scene);
             #[cfg(feature = "development")]
             if next == 2 {
-                engine.replace_design_plan(&plan.encode()).unwrap();
-                let ack = received(&mut engine, &mut scene);
-                assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+                super::replace_layout(&mut engine, &mut scene, &plan.encode());
             }
             let root = scene.item(scene.tables().roots[0]).unwrap();
             assert_eq!(root.node.height, height);
@@ -186,8 +183,7 @@ fn viewport_zero_minima_keep_an_absolute_child_at_the_resized_corner() {
             assert_eq!(engine.resize(size), Verdict::Accepted);
         }
         let (width, height) = (size.width, size.height);
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
         let root = scene.item(scene.tables().roots[0]).unwrap();
         assert_eq!((root.node.x, root.node.y), (0., 0.));
         assert_eq!((root.node.width, root.node.height), (width, height));

@@ -30,7 +30,7 @@ pub fn accepts(prop: PropId) -> Option<&'static str> {
 pub fn host_note(name: &str) -> Option<&'static str> {
     match name {
         "intersect" | "intersect-margin" => Some(
-            "Only the web delivers `intersect`. Use it on a virtualized row or a keyed marker as in `contract vocab responsive-columns`. IntersectionObserver reports on mount and on entry or exit at threshold 0, relative to the nearest scroller or the viewport. The optional final IntersectionObserverEntry has isIntersecting (bool) and intersectionRatio (number). `intersect-margin` sets rootMargin with one to four literal px or % lengths and defaults to 0px. For paging on iOS, put `reachend=` on a `list virtualized=true` with one direct keyed `for`. Use `scroll=` for offsets.",
+            "The web and macOS deliver `intersect`. Use it on a virtualized row or a keyed marker as in `contract vocab responsive-columns`. IntersectionObserver reports on mount and on entry or exit at threshold 0, relative to the nearest scroller or the viewport. The optional final IntersectionObserverEntry has isIntersecting (bool) and intersectionRatio (number). `intersect-margin` sets rootMargin with one to four literal px or % lengths and defaults to 0px. For paging on iOS, put `reachend=` on a `list virtualized=true` with one direct keyed `for`. Use `scroll=` for offsets.",
         ),
         "wakelock" => Some(
             r#""screen" requests an awake display while the element is mounted and displayed on a visible route. An ancestor with `display: none`, a closed `dialog` or a route a stack keeps under its top hides it; a sheet over its route does not. "none" withdraws the request. Standalone UIKit apps and Android keep the display awake while a foreground window's session holds a request. In standalone AppKit apps, a visible window counts even when another app has focus. Hiding, fully covering or miniaturizing the window withdraws its contribution. Tests read the session request with `expect wakelock held` or `expect wakelock released`. The web refuses this property at target admission (LLP 1172.008.001)."#,
@@ -169,7 +169,7 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[
 
 /// The compiler and target emitters share the collection-edge refusal.
 pub fn collection_edge_refusal(event: &str) -> String {
-    format!("`{event}` belongs to a virtualized list (LLP 1010). Write `list virtualized=true` with one direct keyed `for`. Only a non-empty collection reports edges. A plain list lays out all its children and has no collection window. For a plain feed or masonry on the web, place an `intersect=` marker after the columns as in `contract vocab responsive-columns`.\nview intersect=loadMore intersect-margin=\"0px 0px 800px 0px\"\n  height=1")
+    format!("`{event}` belongs to a virtualized list (LLP 1010). Write `list virtualized=true` with one direct keyed `for`. Only a non-empty collection reports edges. A plain list lays out all its children and has no collection window. For a plain feed or masonry on the web or macOS, place an `intersect=` marker after the columns as in `contract vocab responsive-columns`.\nview intersect=loadMore intersect-margin=\"0px 0px 800px 0px\"\n  height=1")
 }
 
 /// What `transform` is on a box (LLP 1055.000 D5), printed by `contract

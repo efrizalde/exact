@@ -211,7 +211,7 @@ object PlainStubParityTest {
         check(!EXACT_FIELD_SIZING_ENABLED) { "stub build must compile with EXACT_FIELD_SIZING_ENABLED=false" }
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
-        check(!LIST_REVEALS)
+        check(!LIST_REVEALS && !FIELD_COMMANDS)
         val s = SceneState()
         val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         check(s.applyDelta(empty.putLong(1L).putInt(1).put(1.toByte()).array()) == null)
@@ -350,11 +350,34 @@ object PlainStubParityTest {
     for class in ["PlacementStubKt", "PlacementStub", "PlacementNative"] {
         fs::remove_file(stub_classes.join(format!("exact/android/{class}.class"))).unwrap();
     }
+    fs::remove_file(stub_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
     let android = stub_classes.join("exact/android");
+    fs::remove_file(android.join("SceneCommandsKt.class")).unwrap();
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
     assert!(!android.join("SettingsNative.class").exists());
+    // D8 keeps unused methods and the callbacks Kotlin generates for them.
+    for entry in fs::read_dir(&android).unwrap() {
+        let file = entry.unwrap().path();
+        if file.extension().is_some_and(|ext| ext == "class") {
+            let bytes = fs::read(&file).unwrap();
+            for name in [
+                "readSceneCommands",
+                "applyFieldCommand",
+                "focusCommand",
+                "FieldCommandsStubKt",
+                "ListRevealsStubKt",
+            ] {
+                assert!(
+                    !bytes
+                        .windows(name.len())
+                        .any(|part| part == name.as_bytes()),
+                    "plain host retained {name} in {file:?}"
+                );
+            }
+        }
+    }
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
         let host = classes.join("exact/android");
         for name in ["GrowingEditText.class", "OpenUrlNative.class"] {
@@ -467,6 +490,8 @@ object PlainStubParityTest {
     );
     fs::remove_file(stub_video_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/SceneCommandsKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ScrollSnapStubKt.class")).unwrap();
     let stub_video_facade =
         stub_video_classes.join("exact/android/ExactNativeViewHostStubKt.class");

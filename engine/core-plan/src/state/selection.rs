@@ -4,6 +4,24 @@ use crate::vocab::no_std_prelude::*;
 use exact_core::layout_seam::LayoutDriver;
 use exact_plan::{Opcode, Plan};
 
+pub(super) fn event_args(
+    kind: exact_plan::EventKind,
+    args: &[exact_plan::Value],
+    remaining: usize,
+) -> &[exact_plan::Value] {
+    use exact_plan::EventKind::*;
+    // Component arguments are bound first. Reorder always supplies item and neighbour.
+    let count = match kind {
+        Pointerdown | Pointermove | Pointerup if remaining == 0 => 0,
+        #[cfg(exact_geometry_observers)]
+        Resize | Intersect => remaining,
+        Input | Change | Selectionchange => remaining,
+        Reorderdrop => remaining.max(2),
+        _ => args.len(),
+    };
+    &args[..args.len().min(count)]
+}
+
 pub fn direct(body: &[u8], load: Opcode) -> Option<u32> {
     let [op, a, b, c, d, ret] = *body else {
         return None;

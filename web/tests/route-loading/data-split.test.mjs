@@ -230,7 +230,7 @@ async function clickCounts(browser, seed) {
 async function clearedEarly(browser, seed, next = false) {
   let reading;
   await withPublicationHost(sites.read.out, async origin => {
-    const {page, errors, modules} = await openPage(browser);
+    const {page, errors} = await openPage(browser);
     await serveItems(page);
     await seed?.(page);
     let release;
@@ -241,9 +241,10 @@ async function clearedEarly(browser, seed, next = false) {
     await page.keyboard.type('A');
     await page.getByTestId('clear').click();
     if (next) await page.getByTestId('destination').click();
+    await page.getByTestId('clear').evaluate(button =>
+      button.addEventListener('click', () => { window.clearReplayed = true; }, {once: true}));
     release();
-    for (let wait = 0; wait < 200 && modules.length < 2; wait++) await page.waitForTimeout(50);
-    await page.waitForTimeout(800);
+    await page.waitForFunction(() => window.clearReplayed);
     reading = {value: await page.getByTestId('draft').inputValue(), errors};
     await page.close();
   });
@@ -404,7 +405,9 @@ for (const engine of Object.keys(engines)) {
       await page.getByTestId('row-2').click();
       await titled(page, 'Ideas');
       await page.getByTestId('title').fill('Ideas, kept');
+      const saved = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith('/notes/2'));
       await page.getByTestId('save').click();
+      assert.ok((await saved).ok());
       await titled(page, 'Ideas, kept');
       assert.deepEqual(saves.map(s => s.title), ['Ideas, kept']);
       assert.equal(modules.length, opened, 'later visits fetch nothing: ' + modules.join(' '));
@@ -671,7 +674,8 @@ test('the typing check refuses a boot that refuses typed text', async () => {
 }, 120000);
 test('the typing check refuses an activation that cannot adopt the typed field', async () => {
   lostTyped(await typedEarly(await suiteBrowser('chromium', engines.chromium), page => seedRuntime(page, sites.notes, text =>
-    replaceOnce(text, 'r.exactLaunchScript?.remove();', 'self.regionSeeded=1;'))));
+    replaceOnce(text, 'r.exactLaunchScript?.remove();',
+      "r.exactLaunchScript?.remove();self.regionSeeded=1;r.querySelector('[data-testid=title]').remove();"))));
 }, 120000);
 test('click counts expose a replay that synthesizes a plain click', async () => {
   await clickCounts(await suiteBrowser('chromium', engines.chromium), page => seedRuntime(page, sites.read, text =>

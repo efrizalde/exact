@@ -128,7 +128,7 @@ test('A4 cold routing refuses malformed context and canonicalizes an unused quer
   }, {admitted: true});
 });
 
-test('A5 Forward from a read-only document restores a draft', async () => {
+test('A5 Forward keeps a private draft only in its live document', async () => {
   const code = base({state: '  state title = "Read only"\n  state draft = ""\n',
     actions: '  action edit(value: string)\n    draft = value\n',
     opening: '        text title\n' + item,
@@ -137,12 +137,16 @@ test('A5 Forward from a read-only document restores a draft', async () => {
     await open();
     await clickRoute(page, 'open', 'item');
     await page.getByTestId('draft').fill('Retained');
+    assert.equal(await page.getByTestId('echo').textContent(), 'Retained');
+    await page.evaluate(() => { self.draftDocument = true; });
     await page.goBack();
     await page.getByTestId('root').waitFor();
     await page.goForward();
     await page.getByTestId('echo').waitFor({state: 'attached'});
-    return page.getByTestId('echo').textContent();
-  }, 'Retained', {admitted: false});
+    const live = await page.evaluate(() => Boolean(self.draftDocument));
+    assert.equal(await page.getByTestId('echo').textContent(), live ? 'Retained' : '');
+    return page.evaluate(() => JSON.stringify(navigation.entries().map(e => e.getState())).includes('Retained'));
+  }, false, {admitted: true});
 });
 
 test('A6 a second template named __proto__ paints', async () => {
@@ -188,9 +192,9 @@ test('A9 a literal link opens under a policy that blocks eval', async () => {
     assert.equal(await page.evaluate(() => typeof NavigationPrecommitController), 'undefined');
     await clickRoute(page, 'open', 'item');
     assert.deepEqual(documents, ['/'], 'a policy that blocks eval opens the link in the same document');
-    const {continuation, templates} = publication.regions;
-    assert.deepEqual([...new Set(transfers)].sort(), [continuation, templates.home, templates.item].sort(),
-      'the first link loads its continuation and both templates as modules');
+    const {press, continuation, templates} = publication.regions;
+    assert.deepEqual([...new Set(transfers)].sort(), [press, continuation, templates.home, templates.item].sort(),
+      'the link and its press loader import only the selected modules');
   }, {csp: true});
 });
 

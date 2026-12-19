@@ -603,17 +603,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             let (action, mut args, context) = s.invocation(target, kind, None)?;
-            // Resolve forwarded and bound arguments before deciding which optional
-            // event arguments fit. A reorder always supplies the item and its neighbour.
-            use EventKind::*;
             let remaining = (s.plan.action(action).params.len as usize).saturating_sub(args.len());
-            let count = match kind {
-                Input | Change | Selectionchange => remaining,
-                Reorderdrop => remaining.max(2),
-                Pointerdown | Pointermove | Pointerup if remaining == 0 => 0,
-                _ => extra_args.len(),
-            };
-            args.extend_from_slice(&extra_args[..count.min(extra_args.len())]);
+            args.extend_from_slice(selection::event_args(kind, extra_args, remaining));
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }

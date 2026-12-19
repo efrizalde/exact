@@ -140,12 +140,11 @@ extension SessionView {
   }
 
   func detachRecycledViews(_ pairs: RowRecyclePlan) -> RecycledViews {
-    guard !pairs.isEmpty else { return [] }
     var detached: RecycledViews = []
     detached.reserveCapacity(pairs.count)
     for (old, new) in pairs {
-      var keptView: UIView?
-      if let view = views.removeValue(forKey: old) {
+      let keptView = views.removeValue(forKey: old)
+      if let view = keptView {
         containerAccess.remove(ObjectIdentifier(view))
         resetRecycledCommon(old, view, next: new)
         resetRecycledImage(old, view)
@@ -154,7 +153,6 @@ extension SessionView {
         resetRecycledSelectHook(self, view)
         resetRecycledVector(old, view)
         resetRecycledInput(old, view)
-        keptView = view
       }
       let keptLayer = detachRecycledLayer(old)
       if let keptLayer { cancelFoldPaintTree(self, keptLayer) }
@@ -182,37 +180,39 @@ extension SessionView {
   func recycledPairedChildren(_ plan: RowRecyclePlan, _ snapshot: Snapshot) -> Set<UInt32> {
     guard !plan.isEmpty else { return [] }
     let pairedNew = Set(plan.map(\.new))
-    return Set(
-      plan.map(\.new).filter { id in
-        let p = snapshot.parent(id)
-        return p >= 0 && pairedNew.contains(UInt32(p)) && views[id]?.superview != nil
-          && views[id]?.superview === views[UInt32(p)]
-      })
+    return pairedNew.filter { id in
+      let p = snapshot.parent(id)
+      guard p >= 0, pairedNew.contains(UInt32(p)), let parent = views[UInt32(p)] else {
+        return false
+      }
+      return views[id]?.superview === parent
+    }
   }
 }
-private func resetRecycledLabel<T: UIView>(_: T, _: UIView) {}
-private func resetRecycledVideo<T: UIView>(_: T, _: UIView) {}
-private func resetRecycledNativeView<T: UIView>(_: T, _: UIView) {}
-private func resetRecycledMaterial<T: UIView>(_: T, _: UInt32, _: UIView) {}
-private func resetRecycledBoxShadow<T: UIView>(_: T, _: UInt32) {}
-private func resetRecycledTransform<T: UIView>(_: T, _: UInt32, _: UIView) {}
-private func resetRecycledScrollEdge<T: UIView>(_: T, _: UInt32, _: UIView) {}
-private func resetRecycledRefreshHook<T: UIView>(_: T, _: UInt32, _: UIView) {}
-private func resetRecycledMotion<T: UIView>(_: T, _: UInt32, _: UIView) {}
-private func resetPooledLayerMotion<T: UIView>(_: T, _: CALayer) {}
+private func resetRecycledLabel(_: some UIView, _: UIView) {}
+private func resetRecycledVideo(_: some UIView, _: UIView) {}
+private func resetRecycledNativeView(_: some UIView, _: UIView) {}
+private func resetRecycledMaterial(_: some UIView, _: UInt32, _: UIView) {}
+private func resetRecycledBoxShadow(_: some UIView, _: UInt32) {}
+private func resetRecycledTransform(_: some UIView, _: UInt32, _: UIView) {}
+private func resetRecycledScrollEdge(_: some UIView, _: UInt32, _: UIView) {}
+private func resetRecycledRefreshHook(_: some UIView, _: UInt32, _: UIView) {}
+private func resetRecycledMotion(_: some UIView, _: UInt32, _: UIView) {}
+private func resetPooledLayerMotion(_: some UIView, _: CALayer) {}
 private func resetPooledLayerScope<T>(_ layer: T) {}
 
-@inline(__always) private func resetRecycledSelectHook<T: UIView>(_: T, _: UIView) {}
+private func resetRecycledSelectHook(_: some UIView, _: UIView) {}
 
-@inline(__always) private func resetGradient<T: UIView>(_: T) {}
+private func resetGradient(_: some UIView) {}
 
-@inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
+private func paragraphOwner(_: some UIView, _: UInt32) -> Bool { false }
 
-@inline(__always) private func resetRecycledParagraph<T: UIView>(_: T, _: UIView) {}
-@inline(__always) private func resetViewMargins<T: UIView>(_: T, _: UIView) {}
-@MainActor @inline(__always)
-private func chromeOwnsReadoutView<T: UIView>(_: T, _: UInt32, _: UIView) -> Bool { false }
-@MainActor @inline(__always) private func cancelFoldViewAnimations<T: UIView>(_: T, _: UIView) {}
-@MainActor @inline(__always) private func cancelFoldPaintTree<T: UIView>(_: T, _: CALayer) {}
+private func resetRecycledParagraph(_: some UIView, _: UIView) {}
+private func resetViewMargins(_: some UIView, _: UIView) {}
+@MainActor private func chromeOwnsReadoutView(_: some UIView, _: UInt32, _: UIView) -> Bool {
+  false
+}
+@MainActor private func cancelFoldViewAnimations(_: some UIView, _: UIView) {}
+@MainActor private func cancelFoldPaintTree(_: some UIView, _: CALayer) {}
 
-@inline(__always) private func resetInspectorCard<T: UIView>(_: T, _: UInt32, _: UIView) {}
+private func resetInspectorCard(_: some UIView, _: UInt32, _: UIView) {}

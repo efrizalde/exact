@@ -137,6 +137,27 @@ func workerTextFrame(
     crate::reader::emit(selected, &mut header, &mut swift);
     crate::native_views::emit(selected, &mut header, &mut swift);
     emit_font_links(selected, &mut swift);
+    if selected.archive_plan.geometry_observers {
+        swift.push_str(if selected.worker_engine && !selected.origin {
+            "func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.authority != nil }\n"
+        } else {
+            "func geometryCanDefer(_ scene: Snapshot) -> Bool { false }\n"
+        });
+        swift.push_str(include_str!("../swift/GeometryObservers.swift"));
+    } else {
+        swift.push_str(
+            r#"
+typealias SessionViewBase = NSView
+extension SessionView {
+  @inline(__always) var geometryObservers: SessionView { self }
+  @inline(__always) var hasListeners: Bool { false }
+  @inline(__always) var scheduled: Bool { false }
+  @inline(__always) func applied(_ host: SessionView, _ revision: Revision, _ accepted: Bool) {}
+  @inline(__always) func moved(_ host: SessionView, _ root: UInt32) {}
+}
+"#,
+        );
+    }
     if selected.page_zoom && !selected.origin {
         swift.push_str(include_str!("../swift/PageZoom.swift"));
         swift.push_str(if selected.dialogs && selected.native_hints {
@@ -328,7 +349,8 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
                 r#"
 private func postShownInput(
   _ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot,
-  requireRun: Bool = false, send: (inout ExactSceneTarget, OpaquePointer, inout Bool) -> Bool
+  requireRun: Bool = false, acceptRun: Bool = false,
+  send: (inout ExactSceneTarget, OpaquePointer, inout Bool) -> Bool
 ) -> Bool {
   guard let authority = snapshot.authority else { return false }
   var t = target
@@ -337,7 +359,7 @@ private func postShownInput(
   guard queued else { return !requireRun }
   var ran = false
   let ok = exact_session_run_shown(session, &ran)
-  return !requireRun || (ok && (macCoreOffMain || ran))
+  return acceptRun ? ok : !requireRun || (ok && (macCoreOffMain || ran))
 }
 func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {
   postShownInput(session, target, snapshot) { exact_session_press(session, &$0, $1, &$2) }
@@ -357,16 +379,22 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
 "#,
             );
             if selected.native_hints {
-                swift.push_str(
-                    r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {
-  postShownInput(session, target, snapshot) { t, authority, queued in
-    Array(value.utf8).withUnsafeBufferPointer {
+                let accept = if selected.archive_plan.geometry_observers && !selected.worker_engine
+                {
+                    ", acceptRun: kind == EXACT_GEOMETRY_RESIZE || kind == EXACT_GEOMETRY_INTERSECT"
+                } else {
+                    ""
+                };
+                swift.push_str(&format!(
+                    r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {{
+  postShownInput(session, target, snapshot{accept}) {{ t, authority, queued in
+    Array(value.utf8).withUnsafeBufferPointer {{
       exact_session_native(session, &t, authority, kind, request, $0.baseAddress, $0.count, &queued)
-    }
-  }
-}
-"#,
-                );
+    }}
+  }}
+}}
+"#
+                ));
             }
         } else {
             swift.push_str(
@@ -576,26 +604,7 @@ func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ 
 }
 
 fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
-    for (name, enabled) in [
-        ("macosHasTypography", selected.typography),
-        ("macosHasSceneAdmission", selected.scene_admission),
-        ("macosHasVisualEffects", selected.visual_effects),
-        ("macosHasScrollIndicators", selected.scroll_indicators),
-        ("macosHasSnap", selected.snap),
-        ("macosHasScroll", selected.scroll),
-        ("macosHasTestIdentifiers", selected.test_identifiers),
-        ("macosHasRouter", selected.router),
-        ("macosHasDialogs", selected.dialogs),
-        ("macosHasToggleEvents", selected.toggle_events),
-        ("macosHasNavChrome", selected.nav_chrome),
-        ("macosHasHrefs", selected.hrefs),
-        ("macosHasMaterial", selected.material),
-        ("macosHasMultiWindow", selected.multi_window),
-        ("macosUsesOrigin", selected.origin),
-    ] {
-        swift.push_str(&format!("let {name}: Bool = {enabled}\n"));
-    }
-
+    selected.emit_swift_flags(swift);
     swift.push_str(if selected.scroll && !selected.transform && !selected.pinned_headers {
         include_str!("../swift/DocumentMotion.swift")
     } else {
