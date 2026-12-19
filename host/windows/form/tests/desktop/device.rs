@@ -634,6 +634,13 @@ fn seeded_inline_backticks_leave_markdown_headings_independent() -> Result<()> {
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_edits_before_a_distant_fence_stay_local() -> Result<()> {
+    markdown_edit("## Visit report")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_closed_fences_keep_markdown_edits_local() -> Result<()> {
     markdown_edit("## Code examples")
 }
@@ -671,6 +678,7 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
+    let appendix = first_row == "## Visit report";
     let examples = first_row == "## Code examples";
     let sections = first_row.starts_with("## ");
     let indented = first_row.ends_with("Status *pending");
@@ -687,7 +695,10 @@ fn markdown_edit(first_row: &str) -> Result<()> {
         // Leave an outline after the last example to check that parsing
         // can restart there even without a separating blank line.
         let sample = examples && i < 16384 - 128;
-        if (fenced && i == 16383) || (sample && i % 4 == 3) {
+        if (fenced && i == 16383)
+            || (sample && i % 4 == 3)
+            || (appendix && matches!(i, 16376 | 16383))
+        {
             writeln!(source, "{:<63}", "~~~").unwrap();
             continue;
         }

@@ -275,6 +275,40 @@ pub(crate) fn list_marker(s: &str) -> Option<ListMarker> {
     Some(marker)
 }
 
+/// Whether any line could open a fence outside a table or code block.
+pub fn has_fence_marker(source: &str) -> bool {
+    source.lines().any(|line| fence(line).is_some())
+}
+
+/// Byte offsets of actual fence lines, including any leading spaces.
+/// Use the block pass alone so indexing a document need not style its text.
+pub fn fence_byte_offsets(source: &str) -> impl Iterator<Item = usize> {
+    let blocks = if has_fence_marker(source) {
+        scan(source)
+    } else {
+        Vec::new()
+    };
+    blocks
+        .into_iter()
+        .filter(|block| block.kind == BlockKind::Fence)
+        .map(|block| block.range.start)
+}
+
+#[test]
+fn seeded_table_rows_and_code_are_not_fences() {
+    for line in ["    ~~~", "> ~~~", "```a`b", "## ```code```"] {
+        assert!(!has_fence_marker(line), "{line}");
+    }
+    let table = "City | Visits\r\n--- | ---\r\n~~~ | 東京\r\n";
+    assert!(has_fence_marker(table));
+    let code = "   ````rust\r\n```\r\n~~~\r\n````more\r\n";
+    let source = format!("{table}{code}  `````");
+    assert_eq!(
+        fence_byte_offsets(&source).collect::<Vec<_>>(),
+        [table.len(), table.len() + code.len()]
+    );
+}
+
 /// An opening or closing fence: (character, length, info string).
 fn fence(s: &str) -> Option<(u8, usize, &str)> {
     let t = s.trim_start_matches(' ');

@@ -1398,6 +1398,7 @@ grow = [
   [-6, "Share selection checks and generated tier rules while refreshing moved UIKit highlights (LLP 1172.023.000)."],
   [61, "Resolve compiler-supplied grouped cards against UIKit inspector material and restore scene colors on release or reuse (LLP 1263.001)."],
   [3, "Size native view clips from the published allocation before UIKit placement (LLP 1172.001)."],
+  [24, "Keep full-height UIKit strips on the mounted pixel grid and retain the last visible card through rotation (LLP 1245.000 S3)."],
 ]
 
 [[piece]]
@@ -3467,6 +3468,7 @@ grow = [
   [294, "Sample committed layout boxes for painting, touch and accessibility in apps that select Android layout motion (LLP 1172.012 E4)."],
   [181, "Deliver committed clipboard writes in order and discard requests from a previous foreground session."],
   [211, "Seed and refresh standalone Android exactTime wall clock, UTC offset, time zone, and locale behind P9 exact_wall_clock (LLP 1027.000.000)."],
+  [15, "Carry the sizing bit in Android field hints and reject growing textareas when the editor is absent (LLP 1245.001 D3)."],
 ]
 
 [[piece]]

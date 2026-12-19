@@ -10,7 +10,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 36] {
+) -> [(PathBuf, &'static str, bool); 38] {
     [
         (
             "clipped_title",
@@ -101,6 +101,18 @@ pub fn viewport_seeds(
             "guard moved || previous != nil else { return }",
             "if !moved && previous == nil { contentOffset.x = bounds.minX }",
             "idle gallery wrote its offset",
+        ),
+        (
+            "gallery_end",
+            "prior.sameCardsAtEnd,",
+            "false,",
+            "taller gallery misplaced reader at 40.0",
+        ),
+        (
+            "gallery_append",
+            "right && sameChildren &&",
+            "right &&",
+            "taller gallery misplaced reader at 110.0",
         ),
         (
             "trailing_strip",
@@ -572,6 +584,12 @@ pub fn compile_applier_probe(
     // Also verify omitting the reversal apply or disabling its animation fails FoldApplierProbe.
     let probe_src = fs::read_to_string(&probe_path).unwrap();
     for (name, old, new, expected) in [
+        (
+            "explicit_strip_height",
+            "width: 840, height: 0",
+            "width: 840, height: 183.390625",
+            "strip gained travel from pixel alignment",
+        ),
         (
             "fold_applier_seed_skip_reverse",
             "sendFold(active: false)\n    _ = try! hostView.apply(r3)",

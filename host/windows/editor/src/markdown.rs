@@ -53,7 +53,7 @@ impl Index {
     fn retain_code(&mut self, text: &Rope, old: Range<usize>) -> bool {
         let end = text.len_lines() - (self.blocks.len_chars() - old.end);
         if !self.blocks.slice(old.clone()).chars().all(|c| c == BODY)
-            || possible_fence(&lines(text, old.start..end).to_string())
+            || md::has_fence_marker(&lines(text, old.start..end).to_string())
         {
             return false;
         }
@@ -69,7 +69,9 @@ impl Index {
     fn retain(&mut self, text: &Rope, group: Range<usize>, marked: bool) -> bool {
         let end = text.len_lines() - (self.blocks.len_chars() - group.end);
         let size = end - group.start;
-        if size > 2 * GROUP {
+        // A deletion from a marked section can run through the opening
+        // fence. Its old closer may now open a different code block.
+        if size > 2 * GROUP || self.blocks.slice(group.clone()).chars().any(|c| c == FENCE) {
             return false;
         }
         let part = lines(text, group.start..end).to_string();
@@ -169,7 +171,7 @@ fn independent(source: &str) -> bool {
             _ => {}
         }
     }
-    if possible_fence(source) {
+    if md::has_fence_marker(source) {
         return false;
     }
     if markers == 0 && brackets == 0 && !source.contains("://") {
@@ -205,7 +207,7 @@ fn independent(source: &str) -> bool {
 // Inline formatting can cross continuation lines. Only split before
 // explicit block markers, which a table or code fence could hide.
 fn marked_breaks(source: &str, mut marks: String) -> Option<String> {
-    if source.contains('|') || possible_fence(source) {
+    if source.contains('|') || md::has_fence_marker(source) {
         return None;
     }
     for (i, raw) in source.split_terminator('\n').skip(1).enumerate() {
@@ -220,13 +222,17 @@ fn groups(text: RopeSlice<'_>, source: &str, breaks: &str) -> (String, String) {
     let mut blocks = breaks.to_owned();
     let mut marks = breaks.to_owned();
     let slice = |lo, hi| &source[text.line_to_byte(lo)..text.line_to_byte(hi)];
-    let mut end = 0;
+    let mut next = 0;
     for block in breaks.split_inclusive('\n') {
-        let start = end;
-        end += block.len();
-        if block.len() <= 2 * GROUP || block.contains([FENCE, BODY]) {
+        let start = next;
+        next += block.len();
+        // The opener ends all inline spans, but must stay in the
+        // same block as the preceding text in case it is edited.
+        let block = block.split_once(FENCE).map_or(block, |(prose, _)| prose);
+        if block.len() <= 2 * GROUP {
             continue;
         }
+        let end = start + block.len();
         let part = slice(start, end);
         // One marker per full chunk bounds a section to less than two
         // chunks. These breaks survive unfinished emphasis while typing.
@@ -244,25 +250,15 @@ fn groups(text: RopeSlice<'_>, source: &str, breaks: &str) -> (String, String) {
             blocks.replace_range(start..end, &cuts);
             marks.replace_range(start..end, &cuts);
         }
+        if end < next {
+            marks.replace_range(end - 1..end, "\n");
+        }
     }
     (blocks, marks.replace([FENCE, BODY, MARKED], "\n"))
 }
 
-fn possible_fence(source: &str) -> bool {
-    source.lines().any(|line| {
-        let start = line.trim_start_matches(' ');
-        start.starts_with("```") || start.starts_with("~~~")
-    })
-}
-
 fn restarts(source: &str, count: usize) -> String {
-    let parsed = possible_fence(source).then(|| style(source));
-    let mut fences = parsed
-        .iter()
-        .flat_map(|doc| &doc.paragraphs)
-        .filter(|p| p.kind == md::ParagraphKind::Fence)
-        .map(|p| p.range.start as usize)
-        .peekable();
+    let mut fences = md::fence_byte_offsets(source).peekable();
     let mut inside = false;
     let mut start = 0;
     let mut cuts = String::with_capacity(count);
@@ -277,9 +273,7 @@ fn restarts(source: &str, count: usize) -> String {
             _ if md::is_blank_line(line) => '\n',
             _ => ' ',
         });
-        if fences.peek().is_some() {
-            start += line.encode_utf16().count();
-        }
+        start += line.len();
     }
     cuts
 }

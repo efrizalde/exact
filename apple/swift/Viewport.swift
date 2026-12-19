@@ -56,7 +56,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       }
     }
 
-    private var canRestoreStrip: Bool {
+    fileprivate var canRestoreStrip: Bool {
       !isTracking && !isDragging && !isDecelerating && contentInsetAdjustmentBehavior == .automatic
     }
 
@@ -198,7 +198,8 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       let atBottom: Bool
       var top, bottom: Bool
       var left, right: Bool
-      @MainActor init(_ scroll: UIScrollView) {
+      let sameCardsAtEnd: Bool
+      @MainActor init(_ scroll: UIScrollView, sameChildren: Bool = false) {
         offset = scroll.contentOffset
         let inset = scroll.adjustedContentInset
         leading = CGPoint(x: inset.left, y: inset.top)
@@ -210,6 +211,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         left = offset.x <= -inset.left + Self.edgeTolerance
         right =
           !left && offset.x >= size.width + inset.right - scroll.bounds.width - Self.edgeTolerance
+        sameCardsAtEnd =
+          right && sameChildren && sameLayoutLength(size.height, height)
+          && (scroll as? ViewportScroll)?.stripReader?.end != false
       }
     }
     struct Policy: Equatable {
@@ -617,6 +621,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
             restoreScrollOrigin(scroll, returning, rebase: true)
           }
         }
+        var resizedStrip = false
         if measured != nil, let port = scroll as? ViewportScroll {
           let sides = stripSides(port, lists)
           let changing = sides != port.stripInsets
@@ -627,6 +632,17 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           }
           if changing || port.stripReader != nil {
             port.stripPosition(sides, &returning)
+          }
+          // The document grows before the pane. A later sample sees the
+          // old end as an interior offset when the same cards get taller.
+          if let prior = positions[id], prior.sameCardsAtEnd, port.canRestoreStrip,
+            port.bounds.height > prior.height,
+            sameLayoutLength(port.contentSize.height, port.bounds.height),
+            port.contentSize.width > prior.size.width
+          {
+            port.stripReader = nil
+            resizedStrip = true
+            returning = prior
           }
           if changing { port.extendStrip(sides) }
           // A plain group can stop UIKit's propagation. Use the same
@@ -731,7 +747,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         // leaves the reader in place unless a list requests a new position.
         let width = position.size.width + shift.x + (padding.right - old.padding.right)
         let height = position.size.height + shift.y + (padding.bottom - old.padding.bottom)
-        if position.right && scroll.contentSize.width > width {
+        if position.right && scroll.contentSize.width > width && !resizedStrip {
           position.right = false
         }
         if position.bottom && scroll.contentSize.height > height {

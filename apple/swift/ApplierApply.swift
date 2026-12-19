@@ -521,7 +521,7 @@ extension SessionView {
         guard scroll.contentSize != size else { return }
         #if VIEWPORT && SCROLL
           if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) {
-            positions[id] = .init(scroll)
+            positions[id] = .init(scroll, sameChildren: oldChildren[id] == nil)
           }
         #endif
         scroll.contentSize = size

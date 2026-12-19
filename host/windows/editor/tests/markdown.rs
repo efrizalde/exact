@@ -277,7 +277,11 @@ fn check_styles(doc: &Document, source: &str, add: &str) {
     let mut view = doc.markdown().unwrap();
     let mut offset = 0;
     for (n, line) in source.split_inclusive('\n').enumerate() {
-        let units = line.trim_end_matches(['\r', '\n']).encode_utf16().count();
+        let content = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        let units = content.encode_utf16().count();
         let mut actual = vec![0; units];
         for run in view.line(n) {
             let flags = (u8::from(run.italic) * md::ITALIC)
@@ -535,4 +539,34 @@ fn seeded_closing_fence_restores_independent_markdown_sections() {
         }
         assert_eq!(old.context(84), 83..85);
     }
+}
+
+#[test]
+fn seeded_prose_before_a_fence_keeps_its_own_styles() {
+    let section = "## Report\r\n*unfinished 🦊\r\n";
+    let prefix = section.repeat(80);
+    let start = prefix.encode_utf16().count();
+    let mut source = format!("{prefix}~~~rust\r\n*code*\r\n~~~\r\n# After\r\n");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let mut previous = "~~~rust";
+    for marker in ["~~~rust", "~~", "~~~\r", "~~~", "    ~~~", "```", "~~~rust"] {
+        doc.replace(start..start + previous.len(), marker).unwrap();
+        source.replace_range(prefix.len()..prefix.len() + previous.len(), marker);
+        let view = doc.markdown().unwrap();
+        assert_eq!(view.context(81), 80..82, "{marker}");
+        if marker.starts_with("~~~") {
+            assert_eq!(view.context(159), 158..160);
+        }
+        check_styles(&doc, &source, marker);
+        previous = marker;
+    }
+
+    // Deleting across the opener can make the closer open a new block.
+    let cut = 79 * section.len();
+    let at = source[..cut].encode_utf16().count();
+    let end = source.find("*code*").unwrap();
+    doc.replace(at..source[..end].encode_utf16().count(), "## Visit\n")
+        .unwrap();
+    source.replace_range(cut..end, "## Visit\n");
+    check_styles(&doc, &source, "remove opener");
 }

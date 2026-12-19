@@ -111,6 +111,13 @@ fn from_plan(
     if exact_core_link::plan_uses_hrefs(plan) {
         return Err("Android external links require --cfg exact_native --cfg exact_hrefs".into());
     }
+    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_field_sizing))))]
+    if exact_core_link::plan_uses_growing_textarea(plan) {
+        return Err(
+            "Android field-sizing=\"content\" requires --cfg exact_native --cfg exact_field_sizing"
+                .into(),
+        );
+    }
     #[cfg(not(exact_core_product))]
     check_colour_boot_admission(
         plan,
