@@ -672,6 +672,9 @@ fn build_at(
         }
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
+            if owner.bar_width {
+                sources.push(root().join("apple/swift/AdjacentBar.swift"));
+            }
             if owner.sidebar && paths::sdk_version(&sdk)? >= (27, 0) {
                 sources.push(root().join("apple/swift/TabSidebar.swift"));
             }

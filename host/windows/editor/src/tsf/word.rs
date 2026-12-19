@@ -41,14 +41,18 @@ impl Document {
         // Replace individual UTF-16 units so ICU returns document offsets.
         // Break inside numbers and identifiers, preserving punctuation width.
         // Give thin spaces and related gaps the same stops as zero-width space.
+        let normalize = |unit| match unit {
+            0x002c | 0x002e | 0x005f | 0x00b7 | 0x060c | 0x066b | 0x066c => u16::from(b'!'),
+            0xff0c | 0xff0e | 0xff1b | 0xff3f => 0xff01,
+            0x1680 | 0x2000..=0x200a | 0x202f | 0x205f => 0x200b,
+            _ => unit,
+        };
         for chunk in line.chunks() {
-            text.extend(chunk.encode_utf16().map(|unit| match u8::try_from(unit) {
-                Ok(b',' | b'.' | b'_' | 0xb7) => u16::from(b'!'),
-                Err(_) if matches!(unit, 0x60c | 0x66b | 0x66c) => u16::from(b'!'),
-                Err(_) if matches!(unit, 0xff0c | 0xff0e | 0xff1b | 0xff3f) => 0xff01,
-                Err(_) if matches!(unit, 0x1680 | 0x2000..=0x200a | 0x202f | 0x205f) => 0x200b,
-                _ => unit,
-            }));
+            if chunk.is_ascii() {
+                text.extend(chunk.bytes().map(u16::from).map(normalize));
+            } else {
+                text.extend(chunk.encode_utf16().map(normalize));
+            }
         }
         text
     }
@@ -192,12 +196,10 @@ impl Store {
     ) -> Result<Rc<[usize]>> {
         let doc = self.document.borrow();
         let revision = doc.revision();
-        let cached = self
-            .words
-            .borrow()
-            .as_ref()
-            .filter(|w| w.revision == revision && w.valid.contains(&point))
-            .map(|w| w.stops.clone());
+        let cached = self.words.borrow().as_ref().and_then(|words| {
+            (words.revision == revision && words.valid.contains(&point))
+                .then(|| words.stops.clone())
+        });
         // At the start of a cached line all its stops lie to the right.
         let neutral = matches!(dictionary, Some(Rules::Neutral));
         if (count > LOCAL_STEPS || neutral)
@@ -213,7 +215,9 @@ impl Store {
         }
         self.words.take();
         let (base, text) = doc.word_line(point)?;
-        let kana = text.iter().any(japanese::kana);
+        // Test the whole buffer with bitwise OR so the compiler can
+        // check several units at once on lines without kana.
+        let kana = text.iter().fold(false, |seen, u| seen | japanese::kana(u));
         let local = !kana && count <= LOCAL_STEPS && text.len() > 2 * RADIUS;
         let mut stops = doc.icu(base, &text, point, local)?;
         // A long word or punctuation run can cover the whole lookbehind.
@@ -222,11 +226,9 @@ impl Store {
         }
         if kana && !neutral {
             drop(doc);
-            let open = || japanese::segmenter("ja-JP");
             let read = |rules: &Rules| japanese::spans(rules, &text);
-            let lookup = || japanese::lookup(dictionary, open, read);
-            let result = japanese::checked(|| self.word_state(), lookup)?;
-            let Ok(spans) = result else {
+            let lookup = || japanese::lookup(dictionary, || japanese::segmenter("ja-JP"), read);
+            let Ok(spans) = japanese::checked(|| self.word_state(), lookup)? else {
                 return Ok(stops.into());
             };
             let mut spans = spans.into_iter().peekable();

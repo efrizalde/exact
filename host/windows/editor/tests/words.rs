@@ -504,6 +504,36 @@ fn seeded_word_search_agrees_with_the_whole_line() -> Result<()> {
 }
 
 #[test]
+fn seeded_word_stops_survive_mixed_rope_chunks() -> Result<()> {
+    let _ole = Ole::enter()?;
+    let phrase = "今日は東京です ";
+    let short = at(phrase, 0);
+    let width = phrase.encode_utf16().count();
+    for (prefix, first) in [("ab_3.14\t", "ab"), ("🦊\u{2009}🦊\t", "🦊")] {
+        let mut line = prefix.repeat(2048);
+        let start = line.encode_utf16().count();
+        line.push_str(phrase);
+        line.push_str(&prefix.repeat(2048));
+        let store = at(&line, start + width);
+        assert_eq!(store.span_words(0, 1, false)?, (2, 1));
+        assert_eq!(store.span_words(2, 1, false)?, (3, 1));
+        assert_eq!(store.span_words(3, -1, false)?, (2, -1));
+        for i in 0..width {
+            for (offset, count) in [(i, 1), (i + 1, -1)] {
+                let (to, moved) = short.span_words(offset, count, false)?;
+                assert_eq!(
+                    store.span_words(start + offset, count, false)?,
+                    (start + to, moved)
+                );
+            }
+        }
+        store.navigate(Motion::WordRight, true)?;
+        assert_eq!(store.selected_text()?, first);
+    }
+    Ok(())
+}
+
+#[test]
 fn seeded_word_moves_cross_a_partial_line_of_stops() -> Result<()> {
     let text = "🦊\r\n".to_owned() + &"red a x ".repeat(32768) + "\r\nend";
     let offset = |word: usize| 4 + word / 3 * 8 + [0, 4, 6][word % 3];

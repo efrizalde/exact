@@ -58,6 +58,35 @@ let readsVerticalBarEdge = true
 }
 
 extension FoldHostProbeMain {
+  static func verifyBarWidths() {
+    let content = CGRect(x: 80, y: 10, width: 600, height: 700)
+    let left = CGRect(x: 0, y: 50, width: 80, height: 600)
+    let right = left.offsetBy(dx: 680, dy: 0)
+    let first = CGRect(x: 80, y: 0, width: 300, height: 720)
+    let last = first.offsetBy(dx: 300, dy: 0)
+    func side(_ page: CGRect, _ rail: CGRect) -> UInt32 {
+      adjoiningSide(page: page, content: content, rail: rail, pixel: 0.5)
+    }
+    check(side(first, left) == 2 && side(first, right) == 1, "first pane saw a distant bar")
+    check(side(last, left) == 1 && side(last, right) == 3, "last pane saw a distant bar")
+    check(side(last.offsetBy(dx: -0.5, dy: 0), right) == 3, "lost a pixel at the edge")
+    check(side(last.offsetBy(dx: -1, dy: 0), right) == 1, "crossed the adjoining pixel")
+    check(side(last, right.offsetBy(dx: 0, dy: 660)) == 1, "no vertical overlap")
+    check(side(content, .null) == 1 && side(content, content) == 1, "covered or hidden bar")
+    let bounds = CGRect(x: 0, y: 0, width: 760, height: 720)
+    for onLeft in [true, false] {
+      func inset(_ n: CGFloat) -> UIEdgeInsets {
+        UIEdgeInsets(top: 0, left: onLeft ? n : 0, bottom: 0, right: onLeft ? 0 : n)
+      }
+      for (shift, safe): (CGFloat, CGFloat) in [(80, 12), (0, 116), (16, 84)] {
+        let split = sidebarSplit(
+          bounds, child: bounds.inset(by: inset(shift)),
+          inherited: inset(24), safe: inset(safe), extra: inset(12))
+        check(split.remainder == bounds.inset(by: inset(80)), "wrong sidebar edge or width")
+      }
+    }
+  }
+
   static func verifyNativeChain(_ host: SessionView, _ content: UIView) {
     let owner = probe_band(0)
     let raw = content.safeAreaInsets
@@ -98,6 +127,16 @@ extension FoldHostProbeMain {
       probe_band(2).relation == 2 && probe_band(3).relation == 3 && probe_band(4).relation == 4
         && probe_band(4).available == 1 && probe_band(4).frame.width == Float(window.bounds.width),
       "related views did not follow parents")
+    verifyBarWidths()
+    if #available(iOS 18.0, *) {
+      check(
+        probe_band(0).bar_side == 1 && probe_band(0).bar_width == 0
+          && probe_band(1).bar_side == 0, "clear allocation or parent was misreported")
+      var empty = ExactNativeBand()
+      let unloaded = UIViewController()
+      readAdjacentBar(unloaded, &empty)
+      check(!unloaded.isViewLoaded && empty.bar_side == 0, "loaded an offscreen page")
+    }
     check(probe_band(0).sidebar_available == 0, "invented a sidebar outside tabs")
     #if compiler(>=6.4)
       if #available(iOS 27.0, *), hasHingeSDK {

@@ -57,6 +57,15 @@ type KeyboardRow = {
 type KeyboardFrame = { x: number, y: number, width: number, height: number }
 type KeyboardEdges = { top: bool, right: bool, bottom: bool, left: bool }
 type KeyboardFacts = { guide: KeyboardFrame?, occupancy: KeyboardFrame?, near: KeyboardEdges?, away: KeyboardEdges? }
+type SideWidths = { left: number, right: number }
+type FoldObservations = { bar: SideWidths? }
+type FoldBox = { observations: FoldObservations? }
+fn barWidth(box: FoldBox) -> string =
+  match box.observations {
+  case some(o) => match o.bar { case some(v) => `${v.left} left · ${v.right} right`, case none => "Unavailable" },
+  case none => "Waiting"
+  }
+
 type EditorBox = { keyboard: KeyboardFacts? }
 
 fn keyboardGuide(box: EditorBox) -> string =
@@ -148,6 +157,7 @@ component DuoLab:
   resource rows = imageRows() as shape ImageRow[]
   resource doc = document() as shape Document
   resource feed = feed() as shape FeedRow[]
+  resource foldBox = exactGeometry("fold-title") as shape FoldBox
   resource editorBox = exactGeometry("keyboard-editor") as shape EditorBox
   resource keyboardRows = keyboardRows() as shape KeyboardRow[]
   state arrangementSeed = ArrangementSettings(layout="split", titleDisplay="automatic", barMinimization="automatic", safeAreaAdjustment="automatic", contentScroll="automatic")
@@ -454,20 +464,20 @@ component DuoLab:
                   if entry.name == "fold":
                     if twoAcross || (!twoDown && viewport.width >= 700):
                       column testId="pane-list" width=(twoAcross ? "env(viewport-segment-width 0 0)" : "50%") height="100%" box-sizing="border-box" padding-top="env(-exact-safe-area-corners-inset-top)" padding-bottom="env(-exact-safe-area-corners-inset-bottom)" padding-left="env(-exact-safe-area-corners-inset-left)":
-                        Facts(viewport=viewport)
+                        Facts(viewport=viewport, bar=barWidth(foldBox))
                         ItemList(items=items, selected=selected, choose=choose)
                       column testId="pane-detail" position="absolute" top=0 left=(twoAcross ? "env(viewport-segment-left 1 0)" : "50%") width=(twoAcross ? "env(viewport-segment-width 1 0)" : "50%") height="100%" box-sizing="border-box" padding-top="env(-exact-safe-area-corners-inset-top)" padding-right="env(-exact-safe-area-corners-inset-right)" padding-bottom="env(-exact-safe-area-corners-inset-bottom)" background-color="-exact-secondary-background":
                         Detail(items=items, selected=selected)
                     else:
                       if twoDown:
                         column testId="pane-list" width="100%" height="env(viewport-segment-height 0 0)" box-sizing="border-box" padding-top="env(-exact-safe-area-corners-inset-top)" padding-right="env(-exact-safe-area-corners-inset-right)" padding-left="env(-exact-safe-area-corners-inset-left)":
-                          Facts(viewport=viewport)
+                          Facts(viewport=viewport, bar=barWidth(foldBox))
                           ItemList(items=items, selected=selected, choose=choose)
                         column testId="pane-detail" position="absolute" left=0 top="env(viewport-segment-top 0 1)" bottom=0 width="100%" box-sizing="border-box" padding-right="env(-exact-safe-area-corners-inset-right)" padding-bottom="env(-exact-safe-area-corners-inset-bottom)" padding-left="env(-exact-safe-area-corners-inset-left)" background-color="-exact-secondary-background":
                           Detail(items=items, selected=selected)
                       else:
                         column testId="pane-list" flex=1 min-height=0 width="100%" box-sizing="border-box" padding-top="env(-exact-safe-area-corners-inset-top)" padding-right="env(-exact-safe-area-corners-inset-right)" padding-left="env(-exact-safe-area-corners-inset-left)":
-                          Facts(viewport=viewport)
+                          Facts(viewport=viewport, bar=barWidth(foldBox))
                           ItemList(items=items, selected=selected, choose=choose)
                         column testId="pane-detail" flex=1 min-height=0 width="100%" box-sizing="border-box" padding-right="env(-exact-safe-area-corners-inset-right)" padding-bottom="env(-exact-safe-area-corners-inset-bottom)" padding-left="env(-exact-safe-area-corners-inset-left)" background-color="-exact-secondary-background":
                           Detail(items=items, selected=selected)
@@ -564,10 +574,11 @@ component DuoLab:
 
 component Facts:
   props:
+    bar: string
     viewport: Viewport
   view:
     column padding-left=16 padding-right=16 padding-top=12 gap=2:
-      text "Fold" class=Title padding=0 testId="fold-title"
+      text "Fold" id="fold-title" class=Title padding=0 testId="fold-title"
       row gap=8 align-items="baseline":
         text "device-posture" class=Note padding=0
         text viewport.devicePosture class=Fact testId="fact-posture"
@@ -580,6 +591,9 @@ component Facts:
       row gap=8 align-items="baseline":
         text "viewport" class=Note padding=0
         text `${viewport.width}×${viewport.height}` class=Fact testId="fact-size"
+      row gap=8 align-items="baseline":
+        text "Side bar" class=Note padding=0
+        text bar class=Fact testId="fact-bar"
 
 component ItemList:
   props:

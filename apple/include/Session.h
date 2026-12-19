@@ -192,6 +192,8 @@ typedef struct {
     uint8_t keyboard_kind; // Unreported, resting, docked or floating on the first entry.
     uint8_t keyboard_tracking, keyboard_near, keyboard_away; // Presence and two masks in top, right, bottom, left order.
     ExactSegmentRect keyboard_frame; // Allocation coordinates, before clipping.
+    uint32_t bar_side; // Unreported, clear, left or right on the first entry.
+    float bar_width;
 } ExactNativeBand;
 int32_t exact_session_update_controller_chain(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t);
 // Submit a controller's regions in the same placement report as its safe area.

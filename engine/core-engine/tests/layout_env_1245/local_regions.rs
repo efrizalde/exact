@@ -1232,3 +1232,75 @@ component App
         );
     }
 }
+
+#[test]
+fn geometry_bar_tracks_the_adjoining_controller_even_inside_a_narrow_reader() {
+    use exact_core_plan::NativeBand;
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Observed = { bar: Insets? }
+type Box = { observations: Observed?, generation: number }
+fn describe(b: Box) -> string = match b.observations { case some(o) => match o.bar { case some(v) => `${v.top} ${v.right} ${v.bottom} ${v.left}`, case none => "none" }, case none => "absent" }
+component App
+  resource card = exactGeometry("card") as shape Box
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      column id="card" position="absolute" top=100 left=126 width=32 height=32
+      text describe(card) testId="result"
+      text `${card.generation}` testId="generation"
+"#,
+    );
+    let sample = sample_at(390., 844.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let mut band = NativeBand {
+        available: 1,
+        ..Default::default()
+    };
+    let mut last = String::new();
+    for (side, width, expected) in [
+        (0, 0., "none"),
+        (1, 0., "0 0 0 0"),
+        (2, 84.5, "0 0 0 84.5"),
+        (3, 84.5, "0 84.5 0 0"),
+        (3, 72., "0 72 0 0"),
+        (1, 0., "0 0 0 0"),
+        (0, 0., "none"),
+    ] {
+        band.bar_side = side;
+        band.bar_width = width;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "result"), expected);
+        let generation = node_text(&mut engine, &scene, "generation");
+        assert_ne!(generation, last);
+        last = generation;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::Idle
+        );
+    }
+    for (side, width) in [
+        (0, 1.),
+        (1, 1.),
+        (2, 0.),
+        (3, -1.),
+        (4, 1.),
+        (2, f32::NAN),
+        (3, f32::INFINITY),
+    ] {
+        band.bar_side = side;
+        band.bar_width = width;
+        assert!(!NativeBand::valid_chain(&[band]));
+    }
+    band.bar_side = 2;
+    band.bar_width = 80.;
+    assert!(!NativeBand::valid_chain(&[band, band]));
+    band.available = 0;
+    assert!(!NativeBand::valid_chain(&[band]));
+}

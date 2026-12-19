@@ -822,9 +822,15 @@ boundaries independently and reports how many moves differ. It also
 checks Japanese movement after an editor closes and a new thread opens
 another editor.
 
+The first command also checks a Japanese phrase between long runs of
+tab-separated text. The phrase has the same word boundaries as it does
+on its own. In the surrounding text, check that Ctrl+Right in
+`ab_3.14` stops before and after the underscore.
+
 The second command measures the first Ctrl+Left on a long line and 100
-repeats. A field remembers word positions for one unchanged line, up
-to 65,536 positions. These measurements exclude keyboard delivery,
+repeats. The first move prepares the whole line for Windows. The field
+remembers up to 65,536 word positions for one unchanged line. Editing it
+invalidates those positions. The timings exclude keyboard delivery,
 layout and paint.
 
 ```powershell

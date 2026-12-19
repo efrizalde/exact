@@ -267,6 +267,7 @@ component App
         assert_eq!(policy.enabled, edge || sidebar, "{field}");
         assert_eq!(policy.vertical_bar, edge);
         assert_eq!(policy.sidebar, sidebar);
+        assert!(!policy.bar_width);
         assert!(!policy.chain);
         assert!(!policy.owner_keyboard && !policy.regions && !policy.inset_padding);
         assert!(!selection::native_chain(&plan));
@@ -516,4 +517,24 @@ fn inline_editor_uses_only_selected_scroll_credit() {
             assert_eq!(out.contains("?.reorder.edges"), field && !attr.is_empty());
         }
     }
+}
+
+#[test]
+fn bar_width_selects_only_the_allocation_and_edge_changes() {
+    let plan = contract::compile(
+        r#"
+type Insets = { left: number, right: number }
+type Observed = { bar: Insets? }
+type Box = { available: bool, observations: Observed? }
+component App
+  resource box = exactGeometry("probe") as shape Box
+  view
+    text `${box.available}` id="probe"
+"#,
+    )
+    .unwrap();
+    let policy = owner_policy(&plan);
+    assert!(policy.enabled && policy.bar_width && policy.samples_bands());
+    assert!(!policy.chain && !policy.sidebar && !policy.keyboard_guide);
+    assert!(!policy.regions && !policy.inset_padding);
 }

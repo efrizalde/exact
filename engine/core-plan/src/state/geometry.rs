@@ -22,6 +22,7 @@ pub(crate) struct Reading {
     guide: Option<[i32; 4]>,
     vertical_bar_edge: u8,
     sidebar_available: u8,
+    bar: Option<[i32; 4]>,
     generation: u64,
 }
 
@@ -141,6 +142,12 @@ pub fn geometry_chrome(plan: &Plan) -> (bool, bool) {
             .any(|row| wants(plan, row, "chrome", name))
     };
     (reads("verticalBarEdge"), reads("sidebarAvailable"))
+}
+
+pub fn geometry_bar(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| wants(plan, row, "observations", "bar"))
 }
 
 fn wants_tracking(plan: &Plan, row: &ResourcesRow) -> bool {
@@ -323,7 +330,7 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
                     "keyboard" => reading.keyboard.map(|k| [0, 0, k.bottom, 0]),
                     "readableContentGuide" => reading.guide,
                     "keyboardUndocked" => reading.keyboard.and_then(|k| k.followed),
-                    "bar" => None,
+                    "bar" => reading.bar,
                     _ => return None,
                 };
                 fields.optional(edges, band.is_some(), |ty| {
@@ -437,6 +444,7 @@ struct Entry {
     wants_guide: bool,
     wants_edge: bool,
     wants_sidebar: bool,
+    wants_bar: bool,
     reading: Reading,
     answer: Value,
 }
@@ -469,9 +477,11 @@ impl Samples {
             if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
                 let wants_guide = wants_guide(plan, row);
                 let wants_edge = wants(plan, row, "chrome", "verticalBarEdge");
+                let wants_bar = wants(plan, row, "observations", "bar");
                 let wants_sidebar = wants(plan, row, "chrome", "sidebarAvailable");
                 chain |= plan.str(row.source) == "exactNativeChain"
                     || wants_edge
+                    || wants_bar
                     || wants_sidebar
                     || wants_guide;
                 safe |= plan
@@ -493,6 +503,7 @@ impl Samples {
                         wants_guide,
                         wants_edge,
                         wants_sidebar,
+                        wants_bar,
                         scroll,
                         reading: Reading::default(),
                         answer,
@@ -781,6 +792,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             guide: None,
             vertical_bar_edge: 0,
             sidebar_available: 0,
+            bar: None,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
             minimum: frame.owner.and_then(|owner| {
@@ -856,10 +868,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .and_then(|id| self.read_box(id, document))
                         .unwrap_or_default()
                 };
-                if let Some(frame) = reading
-                    .frame
-                    .filter(|_| entry.wants_edge || entry.wants_sidebar || entry.wants_guide)
-                {
+                if let Some(frame) = reading.frame.filter(|_| {
+                    entry.wants_bar || entry.wants_edge || entry.wants_sidebar || entry.wants_guide
+                }) {
                     if let Some(owner) = target
                         .and_then(|id| self.native_chain(id, bands.as_ref()))
                         .and_then(|chain| chain.first().copied())
@@ -868,6 +879,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             if let Some(keys) = &mut reading.keyboard {
                                 keys.follow(&owner, frame);
                             }
+                        }
+                        if entry.wants_bar && owner.bar_side != 0 {
+                            let width = (f64::from(owner.bar_width) * 64. + 0.5) as i32;
+                            reading.bar = Some(match owner.bar_side {
+                                2 => [0, 0, 0, width],
+                                3 => [0, width, 0, 0],
+                                _ => [0; 4],
+                            });
                         }
                         if entry.wants_edge {
                             reading.vertical_bar_edge = owner.vertical_bar_edge;
@@ -928,6 +947,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         wants_guide: entry.wants_guide,
                         wants_edge: entry.wants_edge,
                         wants_sidebar: entry.wants_sidebar,
+                        wants_bar: entry.wants_bar,
                         answer: project(&reading),
                         reading,
                     },
