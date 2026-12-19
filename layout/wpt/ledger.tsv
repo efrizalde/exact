@@ -3,10 +3,10 @@ css/CSS2	18	14	0	4	0	0	c88f42b1bfb934c13b063091ba354ac5eba0110bc8ead752fe9f25d59
 css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc0597323470cf5dc7047e
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	136	0	99	0	0	36fd44bf3db89320c813fa63a37951cd2f3eb145938e2cf6cf22c80b4723599d
+css/css-flexbox	235	138	0	97	0	0	a4fe9c0bfbac41caf3b0972b00e938a27645b6beb977f234d0c5060acedd9f35
 css/css-grid	574	255	0	319	0	0	e4f1dd80e690e29b79cd520da27fccc3c28ddb42d5d5d58ddb70a74776a582a4
 css/css-position	4	0	0	4	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-sizing	100	51	0	49	0	0	2286b8dd3439b8dd58da052183cb6e30c72133a9a66c4c1e99bdb1a79446b215
+css/css-sizing	100	54	0	46	0	0	b216a5e6352c3c8e60403701d3501d7a4725976a44765cfbce5d3deaefaa6be2
 css/css-values	10	9	0	1	0	0	53dc9650de7888f7becf426dcb9f3ae79083a4967c90b084454850a698937400
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -192,6 +192,7 @@ css/css-flexbox/flexbox-lines-must-be-stretched-by-default.html
 css/css-flexbox/flexbox_justifycontent-center-overflow.html
 css/css-flexbox/flexbox_justifycontent-rtl-001.html
 css/css-flexbox/flexbox_justifycontent-rtl-002.html
+css/css-flexbox/flexbox_width-change-and-relayout-children.html
 css/css-flexbox/flexbox_width-wrapping-column.html
 css/css-flexbox/flexitem-no-margin-collapsing.html
 css/css-flexbox/flexitem-stretch-image.html
@@ -227,6 +228,7 @@ css/css-flexbox/multiline-min-preferred-width.html
 css/css-flexbox/orthogonal-writing-modes-and-intrinsic-sizing.html
 css/css-flexbox/percentage-heights-011.html
 css/css-flexbox/percentage-heights-012.html
+css/css-flexbox/percentage-max-width-cross-axis.html
 css/css-flexbox/percentage-size.html
 css/css-flexbox/relayout-align-items.html
 css/css-flexbox/stretch-after-sibling-size-change.html
@@ -501,6 +503,7 @@ css/css-sizing/min-max-width-contribution-box-sizing.html
 css/css-sizing/replaced-keyword-max-width-contribution.html
 css/css-sizing/replaced-min-width-greater-than-max-width.html
 css/css-sizing/stretch/aspect-ratio-1.html
+css/css-sizing/stretch/auto-margins-1.html
 css/css-sizing/stretch/content-contribution-001.html
 css/css-sizing/stretch/flex-item-height-001.html
 css/css-sizing/stretch/flex-item-height-002.html
@@ -510,8 +513,10 @@ css/css-sizing/stretch/flex-line-002.html
 css/css-sizing/stretch/flex-line-003.html
 css/css-sizing/stretch/flex-line-004.html
 css/css-sizing/stretch/flex-line-005.html
+css/css-sizing/stretch/flex-stretch-min-max-cross-001.html
 css/css-sizing/stretch/grid-item-height-001.html
 css/css-sizing/stretch/indefinite-1.html
+css/css-sizing/stretch/indefinite-2.html
 css/css-sizing/stretch/indefinite-5.html
 css/css-sizing/stretch/indefinite-6.html
 css/css-sizing/stretch/replaced-stretch-height-001.html

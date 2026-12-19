@@ -79,6 +79,9 @@ pub(super) fn independent_text(
     }) {
         return None;
     }
+    if let Some(text) = super::definite::text(doc, styles, computed, body) {
+        return Some(text);
+    }
     // The DOM is in preorder. Descend only through blocks whose width
     // comes from their containing block or an explicit length.
     let mut groups = vec![false; styles.len()];

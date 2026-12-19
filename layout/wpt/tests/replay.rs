@@ -362,6 +362,33 @@ mod seeds {
                 "pass",
             ),
             same(
+                "stretched-column-text-overflow",
+                simple(
+                    "",
+                    &format!(
+                        r#"<div style="display:flex;flex-direction:column;width:200px">
+                            <div id="t" style="max-width:60%" data-expected-width="120">{}</div>
+                        </div>"#,
+                        "W".repeat(200)
+                    ),
+                ),
+                "fails",
+            ),
+            Seed {
+                edit: Some(("max-height:stretch;", "max-height:none;")),
+                ..same(
+                    "row-text-stretch-limit",
+                    simple(
+                        "",
+                        r#"<div style="display:flex;width:150px;height:80px">
+                            <div id="t" style="height:140px;max-height:stretch"
+                                data-expected-height="80">A line of text</div>
+                        </div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            same(
                 "anonymous-line-overflow",
                 simple(
                     "",

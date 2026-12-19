@@ -380,6 +380,34 @@ refuse lost matches by name, and the ordinary replay names new matches.
   original expectations and every assignment by an auto-placement helper.
   Both browser replays retain the text and check viewport overflow.
 
+  A text block's own size can also be independent of its lines. Check
+  one axis per document under an unstyled root and body. Require horizontal
+  flow, visible overflow, normal whitespace and plain serif text in leaf
+  blocks. Exclude intrinsic widths, preferred ratios, floats, generated
+  boxes and rules that depend on later siblings or style attributes. Both
+  browser documents retain the text and must fit the viewport.
+
+  For width, follow the available space through blocks and single-line
+  flex columns. A column item with automatic width must stretch without
+  automatic inline margins. In a 240 px column, a stretched item with a
+  10% left margin and `max-width:60%` is 144 px wide. Check only border-box
+  widths below the body and horizontal offsets from a relatively positioned
+  block parent. An existing harness log must be an empty, unstyled `div`
+  directly under the body with only its ID. Allow scripts to change only
+  width or height and recheck the constraints at each layout read.
+  An edit to an expectation could add a check on the unmeasured axis.
+
+  For height, allow blocks and single-line flex rows directly under the
+  body and block items in those rows. Require whole pixels for heights,
+  vertical padding and row widths. Align inline flex rows to the top.
+  A height limit can be in whole pixels or `stretch`. A row's intrinsic
+  width could change that limit through percentage margins. Check only
+  border-box heights and the client heights of direct body children.
+  Refuse scripted edits.
+  [CSS 2 §10.3.3](https://www.w3.org/TR/CSS22/visudet.html#blockwidth) ·
+  [CSS Sizing 4 stretch fit](https://drafts.csswg.org/css-sizing-4/#stretch-fit-sizing) ·
+  [CSS Flexbox §9.4](https://www.w3.org/TR/css-flexbox-1/#cross-sizing)
+
   An unstyled `pre` directly under the body can separate relatively
   positioned blocks. Leave its text unshaped only in static documents
   without floats or out-of-flow boxes. Every checked box must be inside
