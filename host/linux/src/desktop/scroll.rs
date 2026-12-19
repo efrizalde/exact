@@ -38,6 +38,43 @@ pub(super) fn mounted_rows(scene: &exact_scene::Snapshot, children: &[u32]) -> O
     (start < end).then_some((start, end))
 }
 
+// Publish a new passive list item as soon as its first button has a name and size.
+pub(super) struct NewRow(Fixed, Widget, crate::Rect);
+
+impl NewRow {
+    pub fn put(
+        parent: &Fixed,
+        widget: &Widget,
+        row: &Control,
+        next: Option<&Control>,
+        old: &HashMap<Target, Native>,
+    ) -> Option<Self> {
+        if row.passive
+            && row.role == exact_scene::Role::Listitem
+            && next.is_some_and(|child| {
+                child.parent == Some(row.target)
+                    && child.kind == Kind::Pressable
+                    && child.role == exact_scene::Role::Button
+                    && !child.group
+                    && child.handle.is_none()
+                    && child.sticky.is_none()
+                    && !child.meta.has_gesture
+                    && child.meta.popover.is_none()
+                    && !old.contains_key(&row.target)
+                    && !old.contains_key(&child.target)
+            })
+        {
+            return Some(Self(parent.clone(), widget.clone(), row.rect));
+        }
+        parent.put(widget, 0., 0.);
+        None
+    }
+
+    pub fn show(self) {
+        self.0.put(&self.1, self.2.x.into(), self.2.y.into());
+    }
+}
+
 #[derive(Default)]
 struct Rows {
     bounds: Cell<Option<(i32, i32)>>,
@@ -381,19 +418,22 @@ impl Drop for Candidate {
     }
 }
 
+pub(super) fn input_context(field: &Widget) -> Option<gtk4::IMContext> {
+    field
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|c| c.downcast::<gtk4::EventControllerKey>().ok())
+        .find_map(|k| k.im_context())
+}
+
 impl Candidate {
     fn follow(field: &Widget) -> Option<Self> {
         if !field.has_focus() {
             return None;
         }
         let clock = field.frame_clock()?;
-        let context = field
-            .observe_controllers()
-            .iter::<glib::Object>()
-            .flatten()
-            .filter_map(|c| c.downcast::<gtk4::EventControllerKey>().ok())
-            .find_map(|k| k.im_context())?
-            .downgrade();
+        let context = input_context(field)?.downgrade();
         let weak = field.downgrade();
         let input = context.clone();
         let last = Cell::new(None);
@@ -587,8 +627,19 @@ fn stop_kinetic(port: &Viewport) {
 }
 
 pub(super) fn reveal(widget: &Widget, focus: bool) {
-    if focus {
-        widget.grab_focus();
+    // Asking an already focused entry for focus selects its entire value.
+    if focus
+        && !widget
+            .downcast_ref::<gtk4::Entry>()
+            .and_then(|entry| entry.delegate())
+            .is_some_and(|text| text.is_focus())
+    {
+        // A text area's scroll container can take focus from its editor.
+        if let Some(view) = native::editor(widget) {
+            view.grab_focus();
+        } else {
+            widget.grab_focus();
+        }
     }
     let mut child = widget.clone();
     let mut next = child.parent();

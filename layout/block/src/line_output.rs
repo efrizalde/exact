@@ -302,11 +302,8 @@ impl LineOutput {
         }
         offset.x = offset.x + inline_shift;
         if !phantom {
-            f.baseline(
-                Some(line.baseline),
-                Some(line.baseline),
-                offset.y + line.block,
-            );
+            let baseline = logical::line_offset(f.space.writing.mode, line.height, line.baseline);
+            f.baseline(Some(baseline), Some(baseline), offset.y + line.block);
         }
         f.lines
             .get_or_insert_with(|| Box::<Pending>::default())
@@ -594,13 +591,15 @@ impl LineOutput {
                     },
                 });
 
-            let pos = translate(offset, point(a.inline, line.block + a.top));
             if let Some(&id) = fragments.get(&a.node) {
                 let style = ctx.tree.style(a.node);
                 let parent_writing = ctx.tree.style(ctx.node).writing;
                 let calc = ctx.tree.calc_table();
                 let m = sides(style.margin, f.metrics.inner(0), calc)?;
                 let lm = logical::LogicalMargins::from_physical(parent_writing, m);
+                let top =
+                    logical::line_offset(parent_writing.mode, line.height - a.size.height, a.top);
+                let pos = translate(offset, point(a.inline, line.block + top));
                 let mut at = translate(pos, point(lm.inline_low, lm.block_start));
                 if style.position == Position::Relative {
                     // CSS 2 §9.4.3: the box moves after the line is laid
@@ -614,6 +613,7 @@ impl LineOutput {
                 }
                 f.place(ctx, id, at);
             } else {
+                let pos = translate(offset, point(a.inline, line.block + a.top));
                 let (static_position, static_writing) = self.static_position(f, ctx, a.node, pos);
                 let static_rect = f.place_alignment(ctx, a.node).ok().flatten();
                 f.extras().pending_oof.push_back(OutOfFlow {

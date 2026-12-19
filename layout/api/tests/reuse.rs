@@ -126,20 +126,38 @@ fn block_measurements_keep_the_offer_that_can_stretch_a_line_or_track() {
 }
 
 #[test]
-fn positioned_padding_keeps_the_containing_inline_basis_in_the_key() {
-    let mut space = ConstraintSpace {
+fn orthogonal_layout_and_intrinsic_keys_keep_the_parent_inline_size() {
+    let item = |inline| ConstraintSpace {
+        percent_basis: [Some(u(200)), Some(u(inline))],
         orthogonal_flow: true,
-        percent_basis: [Some(u(200)), Some(u(300))],
         ..Default::default()
     };
-    let deps = SubtreeDeps {
-        percentage: [1, 0],
-        ..Default::default()
-    };
-    let a = space.normalize(&deps);
-    assert_eq!(a.padding_basis(), Some(u(300)));
-    space.percent_basis[1] = Some(u(400));
-    assert_ne!(a, space.normalize(&deps));
+    for deps in [
+        SubtreeDeps {
+            percentage: [1, 0],
+            ..Default::default()
+        },
+        SubtreeDeps {
+            calc: [1, 0],
+            ..Default::default()
+        },
+    ] {
+        let key = |inline| {
+            item(inline).intrinsic_input(Epoch(1)).normalize_for(
+                Solver::Block,
+                &deps,
+                SubtreeHints::UNPROVEN,
+                &BoxStyle::default(),
+                false,
+            )
+        };
+        assert_eq!(item(120).normalize(&deps).padding_basis(), Some(u(120)));
+        assert_ne!(item(100).normalize(&deps), item(120).normalize(&deps));
+        assert_ne!(key(100), key(120));
+        assert_eq!(key(120).constraint_space().padding_basis(), Some(u(120)));
+    }
+    let none = SubtreeDeps::default();
+    assert_eq!(item(100).normalize(&none), item(120).normalize(&none));
 }
 
 #[test]

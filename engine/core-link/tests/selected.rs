@@ -327,6 +327,10 @@ const COLUMNS: [(&str, &str); 5] = [
 
 fn generated_mask(p: &Plan) -> u32 {
     let links = exact_core_link::emit(p).unwrap();
+    property_mask(&links)
+}
+
+fn property_mask(links: &str) -> u32 {
     links
         .lines()
         .find_map(|line| {
@@ -343,6 +347,7 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
         (false, ""),
         (true, " scroll=moved"),
         (true, " scrollend=settled"),
+        (true, " scrolldragstart=settled"),
     ] {
         for (hidden, visibility) in [(false, ""), (true, r#" visibility="hidden""#)] {
             for wrapper in ["", "view height=200\n        "] {
@@ -358,7 +363,17 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
       {wrapper}text "Label"{visibility}
 "#
                 );
-                let mask = generated_mask(&contract::compile(&source).unwrap());
+                let plan = contract::compile(&source).unwrap();
+                let mask = if callback.contains("scrolldragstart") {
+                    assert!(
+                        exact_core_link::emit_uikit(&plan, false, false, false, false).is_err()
+                    );
+                    property_mask(
+                        &exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap(),
+                    )
+                } else {
+                    generated_mask(&plan)
+                };
                 assert_eq!(
                     (mask & SCROLL_ACTIONS != 0, mask & HIDDEN_TEXT != 0),
                     (scroll, hidden),
@@ -1157,15 +1172,18 @@ fn grid_insets_and_native_tables_are_selected_by_use() {
         "refuse an inset declaration before boot"
     );
 
-    if cfg!(exact_native) {
-        for (markup, bit) in [
-            ("input aria-label=\"Name\" enterkeyhint=\"next\"", 1),
-            ("main viewport-fit=\"cover\"", 2),
-            ("view opacity=0.5", 8),
-            ("scroll height=100 scroll-snap-type=\"x mandatory\"", 64),
-        ] {
-            let plan =
-                contract::compile(&format!("component App\n  view\n    {markup}\n")).unwrap();
+    for (markup, bit) in [
+        ("input aria-label=\"Name\" enterkeyhint=\"next\"", 1),
+        ("main viewport-fit=\"cover\"", 2),
+        ("view opacity=0.5", 8),
+        ("scroll height=100 scroll-snap-type=\"x mandatory\"", 64),
+    ] {
+        let plan = contract::compile(&format!("component App\n  view\n    {markup}\n")).unwrap();
+        assert_eq!(
+            exact_core_plan::native_tables::uses_scroll_snap(&plan),
+            bit == 64
+        );
+        if cfg!(exact_native) {
             assert_eq!(exact_core_plan::native_tables::selection(&plan), bit);
             let generated = exact_core_link::emit(&plan).unwrap();
             assert!(

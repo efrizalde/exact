@@ -92,7 +92,7 @@ pub struct HostFacts {
     /// Only a subscribed host supplies this field. A baked page has focus.
     pub window_page: Option<Page>,
     /// Fixed before opening the route, including the root's initial tasks.
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     pub window_name: Option<String>,
     pub activities_json: Option<String>,
     pub surfaces: BTreeMap<String, String>,
@@ -111,7 +111,7 @@ impl Default for HostFacts {
             delivery: DeliveryFacts::default(),
             activities_linked: false,
             window_page: None,
-            #[cfg(exact_host_appkit)]
+            #[cfg(any(exact_host_appkit, not(exact_core_product)))]
             window_name: None,
             activities_json: None,
             surfaces: BTreeMap::new(),
@@ -143,7 +143,7 @@ pub fn literal_target<'a>(plan: &'a Plan, row: &ResourcesRow) -> Option<&'a str>
     if row.args.len != 1 {
         return None;
     }
-    let code = plan.code(plan.arg(row.args.iter().next()?).expr);
+    let code = plan.code_at(plan.arg(row.args.iter().next()?).expr);
     if code.len() != 6 || code[0] != Opcode::Str as u8 || code[5] != Opcode::Return as u8 {
         return None;
     }
@@ -253,6 +253,9 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
         return None;
     }
     let page = facts.window_page.unwrap_or_default();
+    let window_name = if cfg!(exact_host_appkit) { "main" } else { "" };
+    #[cfg(any(exact_host_appkit, not(exact_core_product)))]
+    let window_name = facts.window_name.as_deref().unwrap_or(window_name);
     let fields = record
         .fields
         .iter()
@@ -260,10 +263,7 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
             let field = plan.field(i);
             let name = plan.str(field.name);
             let value = match name {
-                #[cfg(exact_host_appkit)]
-                "name" => Value::str(facts.window_name.as_deref().unwrap_or("main")),
-                #[cfg(not(exact_host_appkit))]
-                "name" => Value::str(""),
+                "name" => Value::str(window_name),
                 "canShare" if NATIVE_SHARE => Value::Bool(true),
                 "platform" if cfg!(target_os = "ios") => Value::str("ios"),
                 "platform" if cfg!(target_os = "macos") => Value::str("macos"),

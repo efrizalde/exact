@@ -199,7 +199,7 @@ final class SessionView: UIView {
   func testIdentifier(_ id: UInt32) -> String? { nil }
   func projectBackTestIdentifier(_ id: UInt32, native: Bool) {}
   func syncSplitColumns(
-    _ outlet: UInt32, _ entries: [ExactSceneEntry],
+    _ outlet: UInt32, _ entries: [ExactSceneEntry], animatePush _: Bool,
     _ build: (ExactSceneEntry) -> UIViewController,
     _ makeNav: (UInt32) -> UINavigationController
   ) -> Bool { false }

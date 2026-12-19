@@ -2,8 +2,8 @@
 //! (CSS Values 4 §10.8–§10.10). `cssparser` handles CSS tokenization; numeric
 //! values are read from the source as `f64` because its tokens store `f32`.
 //!
-//! Unsupported: `em`/`rem` (font resolution happens after commit) and unit
-//! algebra beyond multiplying or dividing a length by a number.
+//! These calculations exclude `em`. Products and quotients can scale
+//! a length by a number.
 
 use super::super::env::{self, EnvRefusal};
 use super::super::{Dimension, ViewportUnit};
@@ -142,12 +142,25 @@ pub fn parse(text: &str) -> Result<Option<Dimension>, Refused> {
 }
 
 pub(crate) fn font_length(text: &str, id: crate::StyleId) -> Option<super::Comparison> {
+    font_tree(text, id, None).map(super::Comparison::intern)
+}
+
+/// Parse a font size around one interpolated CSS number. Only a complete
+/// pixel token at the join can supply the input. Keep it live through folding.
+pub fn font_size_template(prefix: &str, suffix: &str) -> Option<Node> {
+    let text = format!("{prefix}0{suffix}");
+    let tree = font_tree(&text, crate::StyleId::FontSize, Some(prefix.len()))?;
+    tree.any(&|n| matches!(n, Node::Env(EnvTerm::InputPx)))
+        .then_some(tree)
+}
+
+fn font_tree(text: &str, id: crate::StyleId, input: Option<usize>) -> Option<Node> {
     if !top_function(text).is_some_and(|name| FUNCTIONS.contains(&name.as_str())) {
         return None;
     }
-    let tree = calculation(text, true, Mode::Font).ok()?;
+    let tree = calculation(text, true, Mode::Font(input)).ok()?;
     tree.font_operands(id)
-        .then(|| super::Comparison::intern(super::simplify::simplify(tree)))
+        .then(|| super::simplify::simplify(tree))
 }
 
 /// Grid's length-percentage calculations use the same grammar and limits,
@@ -176,7 +189,7 @@ pub(super) fn tree(text: &str) -> Option<Node> {
 enum Mode {
     Length,
     Grid,
-    Font,
+    Font(Option<usize>),
     Owner,
     WithoutKeyboard,
 }
@@ -357,7 +370,7 @@ impl Calc {
         {
             return why(p, "grid calculations take only px, rem and %");
         }
-        if self.mode == Mode::Font
+        if matches!(self.mode, Mode::Font(_))
             && matches!(&token, Token::Dimension { unit, .. }
             if unit.eq_ignore_ascii_case("ch") || unit.eq_ignore_ascii_case("lh"))
         {
@@ -403,6 +416,11 @@ impl Calc {
             }
             Token::Dimension { unit, .. } => {
                 self.count(p)?;
+                if self.mode == Mode::Font(Some(start.byte_index()))
+                    && text.eq_ignore_ascii_case("0px")
+                {
+                    return Ok((Node::Env(EnvTerm::InputPx), Ty::Length));
+                }
                 let n = number_of(text);
                 let lower = unit.to_ascii_lowercase();
                 let px_per = match lower.as_str() {

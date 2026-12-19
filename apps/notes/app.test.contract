@@ -10,6 +10,8 @@ test "Saving an edit sends the note ID and the new title":
   type "title" "New title"
   tap "save"
   expect request PATCH "https://notes.example/notes/1" { "id": "1", "title": "New title" }
+  expect fetch "https://notes.example/notes/1" method PATCH times == 1
+  expect fetch "https://notes.example/notes/1" method PATCH has header "Content-Type"
 
 test "Saving a deliberate clear sends an empty title":
   at "/notes/1"
@@ -33,3 +35,4 @@ test "Retrying a failed read preserves the draft and the other error":
   tap "retry-list"
   expect tree missing "retry-list"
   expect text "title" == "Remember this"
+  expect name "title" == "Title"

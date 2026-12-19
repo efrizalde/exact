@@ -107,10 +107,15 @@ fn exercise(root: &Path) {
         .status()
         .unwrap()
         .success());
+    let remote = || LinuxStore::open_service(root, "com.exact.remote");
+    assert!(remote().is_err());
+    assert!(!root.join("com.exact.remote/files").exists());
     let files = Arc::new(Mutex::new(Vec::new()));
     let offline = || LinuxStore::open(root, "com.exact.offline", files.clone()).unwrap();
     offline().write_typed("item", Some("on disk")).unwrap();
     assert_eq!(files.lock().unwrap().len(), 1);
+
+    assert!(LinuxStore::open_service(root, "com.exact.offline").is_err());
 
     let mut keyring = Command::new("gnome-keyring-daemon")
         .args(["--foreground", "--components=secrets", "--unlock", "-C"])
@@ -142,6 +147,15 @@ fn exercise(root: &Path) {
     assert_eq!(files.lock().unwrap().len(), 2);
 
     let journal = Arc::new(Mutex::new(Vec::new()));
+    // A refusal must not pin a fresh account to files after the service starts.
+    let service = remote().unwrap();
+    service.write_typed("item", Some("online")).unwrap();
+    assert_eq!(
+        remote().unwrap().read_typed("item").unwrap().as_deref(),
+        Some("online")
+    );
+    assert!(!root.join("com.exact.remote/files").exists());
+    assert!(LinuxStore::open_service(root, "com.exact.offline").is_err());
     let open = |id| LinuxStore::open(root, id, journal.clone()).unwrap();
     let store = open(APP);
     assert!(journal.lock().unwrap().is_empty());

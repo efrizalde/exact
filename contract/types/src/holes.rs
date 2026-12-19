@@ -99,7 +99,7 @@ pub(crate) enum Expected {
     ListOf,
     /// Any option type (`match ?`).
     OptionOf,
-    /// A declared view event allows a handler to ignore trailing arguments.
+    /// The payload declared by a local view.
     ViewEvent(Vec<String>),
     /// Event handler action for `event` (and optional element `control` tag).
     ActionFor {
@@ -1377,7 +1377,7 @@ fn collect_scope_and_candidates(
             Expected::ViewNode => false,
             Expected::ViewEvent(args) => match (r, ty) {
                 (Ref::Action(_) | Ref::Prop(_), Ty::Action(Some(params))) => {
-                    crate::native_view::check_handler(params, args).is_ok()
+                    crate::native_view::check_handler(params, args, true).is_ok()
                 }
                 (Ref::Action(_) | Ref::Prop(_), Ty::Action(None)) => true,
                 _ => false,

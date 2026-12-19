@@ -274,6 +274,7 @@ pub fn compute_for_node_with_columns(
     let mut t = TextStyle::default();
     if let Some(p) = parent {
         s.writing = p.style.writing;
+        s.text_orientation = p.style.text_orientation;
         t = p.text.clone();
     }
     let mut widths = [3.; 4];
@@ -341,6 +342,9 @@ pub fn compute_for_node_with_columns(
                     keyword!(v,BoxSizing,"border-box"=>BorderBox,"content-box"=>ContentBox)
             }
             "direction" => s.writing.direction = keyword!(v,Direction,"ltr"=>Ltr,"rtl"=>Rtl),
+            "text-orientation" => {
+                s.text_orientation = keyword!(v,TextOrientation,"mixed"=>Mixed,"sideways"=>Sideways)
+            }
             "writing-mode" => {
                 s.writing.mode = keyword!(v,WritingMode,"horizontal-tb"=>HorizontalTb,"vertical-rl"=>VerticalRl,"vertical-lr"=>VerticalLr,"sideways-rl"=>SidewaysRl,"sideways-lr"=>SidewaysLr)
             }

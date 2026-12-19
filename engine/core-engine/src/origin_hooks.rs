@@ -497,14 +497,7 @@ where
         self.mounted_slots(&reader)
             .filter_map(|slot| {
                 let (_, site) = self.view.sites.site(session.core(), slot)?;
-                if site.declaration == exact_core_plan::lists::VIEW {
-                    return None;
-                }
-                let kind = self
-                    .plan
-                    .node(exact_plan::NodesId(site.declaration))
-                    .node_type;
-                if kinds.contains(&kind) {
+                if kinds.contains(&site.node_type) {
                     reader.number(slot)
                 } else {
                     None

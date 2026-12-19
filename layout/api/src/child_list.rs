@@ -459,16 +459,31 @@ impl ChildList {
         start: usize,
         dy: exact_layout_unit::LayoutUnit,
     ) {
+        self.shift_from(
+            arena,
+            start,
+            LayoutPoint {
+                x: exact_layout_unit::LayoutUnit::ZERO,
+                y: dy,
+            },
+        );
+    }
+
+    pub(crate) fn shift_from(&mut self, arena: &FragmentArena, start: usize, delta: LayoutPoint) {
         let len = self.len();
-        if dy == exact_layout_unit::LayoutUnit::ZERO || start >= len {
+        if delta == LayoutPoint::default() || start >= len {
             return;
         }
+        let shift = |p: &mut PlacedChild| {
+            p.offset.x = p.offset.x + delta.x;
+            p.offset.y = p.offset.y + delta.y;
+        };
         self.hold(arena);
         match &mut self.0 {
             Chunks::Empty { .. } => {}
             Chunks::Inline { len: l, buf, .. } => {
                 for p in &mut buf[start..usize::from(*l)] {
-                    p.offset.y = p.offset.y + dy;
+                    shift(p);
                 }
             }
             Chunks::One { chunk, .. } => {
@@ -478,7 +493,7 @@ impl ChildList {
                     arena.disown(core::mem::replace(chunk, copy));
                 }
                 for p in &mut Rc::get_mut(chunk).expect("a list written alone").values[start..] {
-                    p.offset.y = p.offset.y + dy;
+                    shift(p);
                 }
             }
             Chunks::Many { chunks, .. } => {
@@ -496,7 +511,7 @@ impl ChildList {
                         0
                     };
                     for p in &mut Rc::get_mut(chunk).expect("a list written alone").values[lo..] {
-                        p.offset.y = p.offset.y + dy;
+                        shift(p);
                     }
                 }
             }

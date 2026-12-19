@@ -4,6 +4,27 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 
+impl GridBaselines {
+    fn export(&self, rows: &AxisSizing, start: LayoutUnit) -> Baselines {
+        let line = |row, last, fallback| {
+            let first = self.shared[1][0].get(&row);
+            let end = self.shared[1][1].get(&(row + 1));
+            if first.is_none() && end.is_none() {
+                return fallback;
+            }
+            let (origin, size) = rows.area(row..row + 1);
+            let row_start = i64::from(start.raw()) + origin;
+            let first = first.map(|distance| unit(row_start + distance));
+            let end = end.map(|distance| unit(row_start + i64::from(size.raw()) - distance));
+            if last { end.or(first) } else { first.or(end) }.unwrap_or(fallback)
+        };
+        Baselines {
+            first: self.first.map(|((row, _), b)| line(row, false, b)),
+            last: self.last.map(|((end, _), b)| line(end - 1, true, b)),
+        }
+    }
+}
+
 impl GridFrame {
     #[cold]
     #[inline(never)]
@@ -103,47 +124,43 @@ impl GridFrame {
                 !f.out_of_flow.is_empty(),
             )
         });
-        let writing = self.geometry.as_ref().unwrap().writing;
-        let orthogonal = writing.mode.is_vertical() != style.writing.mode.is_vertical();
+        let parent = self.geometry.as_ref().unwrap();
+        let writing = parent.writing;
         let size = logical_size(writing, f_size);
         let row = self.range(item, 1);
         let column = self.range(item, 0).start;
         let mut offset = core::array::from_fn(|axis| geometry.offset(axis, size[axis]));
         for axis in 0..2 {
-            let Some((b, use_end)) = geometry.baseline(writing, axis, size[axis], f_baselines)
+            let Some((b, use_end)) = geometry.baseline(parent, axis, size[axis], f_baselines)
             else {
                 continue;
             };
-            let track = self.range(item, axis);
-            if !use_end {
-                if let Some(&shared) = self.baselines.shared[axis].get(&track.start) {
-                    offset[axis] = geometry.origin[axis] + shared - i64::from(b.raw());
-                }
+            let (side, line) = sharing_edge(self.range(item, axis), use_end);
+            let Some(&distance) = self.baselines.shared[axis][side].get(&line) else {
+                continue;
+            };
+            let shared = if use_end {
+                i64::from(geometry.size[axis].raw()) - distance
             } else {
-                let key = track.end.saturating_sub(1);
-                if let Some(&shared_descent) = self.baselines.shared_last[axis].get(&key) {
-                    offset[axis] = geometry.origin[axis] + i64::from(geometry.size[axis].raw())
-                        - shared_descent
-                        - i64::from(b.raw());
-                }
-            }
+                distance
+            };
+            offset[axis] = geometry.origin[axis] + shared - i64::from(b.raw());
         }
         let first = (row.start, column);
         let last = (row.end, column);
-        let own_baseline = |child: Option<LayoutUnit>| {
-            let b = if orthogonal {
-                size[1]
-            } else {
-                child.unwrap_or(size[1])
-            };
-            unit(offset[1] + i64::from(b.raw()))
-        };
+        let [start, end] = f_baselines
+            .for_export(
+                writing.mode,
+                parent.text_orientation,
+                style.writing.mode,
+                size[1],
+            )
+            .map(|b| unit(offset[1] + i64::from(b.raw())));
         if self.baselines.first.is_none_or(|(key, _)| first < key) {
-            self.baselines.first = Some((first, own_baseline(f_baselines.first)));
+            self.baselines.first = Some((first, start));
         }
         if self.baselines.last.is_none_or(|(key, _)| last >= key) {
-            self.baselines.last =
-                Some((last, own_baseline(f_baselines.last.or(f_baselines.first))));
+            self.baselines.last = Some((last, end));
         }
         let flow = physical_offset(writing, self.logical_size(), size, offset);
         let mut offset = flow;
@@ -182,7 +199,7 @@ impl GridFrame {
     pub(crate) fn publish(&mut self, ctx: &StepContext<'_>) {
         let geometry = self.geometry.as_ref().unwrap();
         let proof = if geometry.definite_block
-            && geometry.basis[1] == Some(self.axes[1].as_ref().unwrap().inner)
+            && geometry.basis[1] == Some(self.axes[1].as_ref().unwrap().fit.inner)
         {
             HeightProof::Definite
         } else if self.measured_block {
@@ -218,10 +235,9 @@ impl GridFrame {
                 size,
                 children: core::mem::take(&mut self.children),
                 out_of_flow: core::mem::take(&mut self.out_of_flow).into_boxed_slice(),
-                baselines: Baselines {
-                    first: self.baselines.first.map(|(_, value)| value),
-                    last: self.baselines.last.map(|(_, value)| value),
-                },
+                baselines: self
+                    .baselines
+                    .export(self.axes[1].as_ref().unwrap(), geometry.start[1]),
                 padding: geometry.padding,
                 border: style.border,
                 overflow: scroll

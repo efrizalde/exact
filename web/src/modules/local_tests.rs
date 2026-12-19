@@ -24,9 +24,17 @@ component App:
   view:
     column:
       left-meter id="first" label="L" changed=accepted height=60
-      right-meter label="R" changed=accepted height=60
+      Meter(prefix="R")
       button "Sample" press=sample
       text last
+component Meter(prefix: string):
+  state latest = ""
+  action accepted(value: string):
+    latest = prefix + value
+  view:
+    column:
+      right-meter label=prefix changed=accepted height=60
+      text latest
 "#,
     )
     .unwrap();
@@ -124,6 +132,9 @@ fn local_views_and_calls_pin_only_the_reached_packages_and_their_dependencies() 
     for out in [&first, &second] {
         assert!(!out.join("exact-pkg/local/unused").exists());
         let html = fs::read_to_string(out.join("index.html")).unwrap();
+        // The provider sends one string to both handlers. The second
+        // handler also reads its child's prefix at the binding site.
+        assert_eq!(html.matches(r#"moduleArgs:["string"]"#).count(), 2);
         assert!(html.contains("sha256-"));
         assert!(!html.contains("media.camera"));
         assert!(html.contains("media.microphone"));

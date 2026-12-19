@@ -1006,6 +1006,7 @@ fn applier_schema_refuses_zero_border_rounded_corner_mutations() -> Result<()> {
     let probe_swift = r#"import UIKit
 
 typealias SceneScrollBase = UIScrollView
+typealias SceneControlBase = UIControl
 
 func isSceneScrollSurface(_ view: UIView) -> Bool { false }
 func hasGestureBridge(_ view: UIView) -> Bool { false }

@@ -93,7 +93,7 @@ function renderLines(lines: Line[]): string {
       const spans = l.tokens
         .map(t => (t.color ? `<span style="color:${esc(t.color)}">${esc(t.text)}</span>` : esc(t.text)))
         .join('');
-      return `<div class="${cls}"${tid}>${spans || '\u200b'}</div>`;
+      return `<div class="${cls}"${tid}>${spans}</div>`;
     })
     .join('');
   return `<div class="ex-cb-lines">${rows}</div>`;

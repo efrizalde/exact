@@ -1475,5 +1475,8 @@ pub fn check_plan_target(
             return Err(vec![refusal]);
         }
     }
+    if let Some(map) = map {
+        map.check_mouse_detail(target)?;
+    }
     module_targets::check_plan_target(plan, target, map, input)
 }

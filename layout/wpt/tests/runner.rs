@@ -193,6 +193,7 @@ pub fn evaluate_scripted(
             }
         }
         *hidden = updated.hidden;
+        laid.unverified_rows = updated.unverified_rows;
         *rtl = updated.rtl;
         let root_node = nodes[0];
         let writing = laid.job.tree().style(root_node).writing;
@@ -385,8 +386,8 @@ pub fn evaluate_scripted(
                         }
                     }
                 }
-                // `support/style-change.js` assigns `.phase` class to each target and runs
-                // `checkLayout("." + phase, false)`, which selects those targets in document order.
+                // A generated ID selects one element. A phase class can select
+                // several elements, which the checker visits in document order.
                 let mut indices: Vec<usize> = targets.iter().map(resolve_target).collect::<Result<
                     Vec<_>,
                     _,

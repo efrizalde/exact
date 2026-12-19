@@ -25,6 +25,7 @@ test "a repeat is refused and keeps its text; the list survives a relaunch"
 | `tap "id"` (`… contextmenu`) | Presses (long-presses) it; `tap "Milk"`: by text or label. A refused or disabled tap fails unless `expect refusal` follows. |
 | `type "id" "text"`, `type "id" key "Enter"` | Sets a value (a `select`'s, a date `"2026-10-10"`, a checkbox `"true"`; add `expect refusal` when it must be refused or dropped); presses a key. |
 | `expect text "id" == "…"` | The displayed text and field values under the target, in order. Only spaces written in the app appear between runs. |
+| `expect name "id" == "…"` | Checks the control's full accessible name in the hostless scene. Supply its test ID and a nonblank name. |
 | `expect tree has "id"` (`missing`) · `expect disabled "id"` (`enabled`) · `expect focused "id"` · `expect state draft == ""` | In the tree or not · its `disabled` · focused · a state, derive or resource. |
 | `clock data` · `clock settle` · `clock +5000` · `reload` | Lands replies · ends transitions · moves virtual time · reloads on the same storage and date: web at its URL, native at a path or scheme `--url`, else its cold launch location. |
 | `expect layout "row" top == layout "header" bottom + 8 within 0.5` | Compares two boxes from the same hostless scene in viewport points. Each measurement can name an edge, size, center or reported text baseline. A numeric right side also works. |

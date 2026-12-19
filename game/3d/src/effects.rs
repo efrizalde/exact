@@ -129,8 +129,20 @@ pub(crate) struct Effects {
     animated_records: Vec<(Option<ViewId>, Owner, u32)>,
     translucency: bool,
     pub(crate) timber: bool,
-    no_dither_discard: bool,
+    pub(crate) dither: Option<&'static Dither>,
 }
+
+pub(crate) struct Dither {
+    #[cfg(not(exact_baked_shaders))]
+    pub text: &'static str,
+    pub entries: [&'static str; 2],
+}
+
+pub(crate) static DITHER: Dither = Dither {
+    #[cfg(not(exact_baked_shaders))]
+    text: crate::text::shader!("dither_depth.wgsl"),
+    entries: ["fx_opaque_depth", "fx_cutout_depth"],
+};
 
 pub(crate) struct Hooks {
     pub register: fn(&mut Effects, &mut Registrar<'_>, &mut Option<PayloadId>, &[u8; 128]),
@@ -195,12 +207,17 @@ fn fx_translucency(
 "#;
 
 impl Effects {
-    pub(crate) fn enable_translucency(&mut self) {
-        self.translucency = true;
+    #[inline(always)]
+    pub(crate) fn new() -> Self {
+        Self {
+            dither: Some(&DITHER),
+            ..Self::default()
+        }
     }
 
-    pub(crate) fn set_dither_discard(&mut self, enabled: bool) {
-        self.no_dither_discard = !enabled;
+    #[inline]
+    pub(crate) fn enable_translucency(&mut self) {
+        self.translucency = true;
     }
 
     pub(crate) fn register(
@@ -223,7 +240,7 @@ impl Effects {
         if self.translucency {
             r.shader_part(15, &[1]);
         }
-        if self.no_dither_discard {
+        if self.dither.is_none() {
             r.shader_part(16, &[1]);
         }
         self.atmo = Some(atmo);
@@ -286,12 +303,10 @@ impl Effects {
                 "var rough = clamp(m[2].x, 0.045, 1.0);",
             )
             .replaced("let alpha = rough * rough;", "");
-        let dither_line = if self.no_dither_discard {
-            String::new()
+        let dither_line = if self.dither.is_some() {
+            "if (fx_dither_discard(in)) { discard; }\n    "
         } else {
-            format!(
-                "if (fx_dither_discard(in.position.xy, in.world, m, {over_expr})) {{ discard; }}\n    "
-            )
+            ""
         };
         let after_normal = format!(
             "{normal_geom}\n    {dither_line}let fx_s = fx_eval_surface(in.world, fx_n_geom, m, base, m[1].rgb, metallic, rough, {over_expr});\n    base = fx_s.base;\n    metallic = fx_s.metallic;\n    rough = clamp(fx_s.roughness, 0.045, 1.0);\n    let alpha = rough * rough;\n    let n = fx_s.normal;"

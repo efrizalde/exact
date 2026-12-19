@@ -180,7 +180,12 @@ component App:
 "#,
     )
     .unwrap();
-    let verdict = exact_session_verify::served(app, Some(2), Some(30), None);
+    let request = exact_session::api::VerifyRequest {
+        depth: Some(2),
+        states: Some(30),
+        ..Default::default()
+    };
+    let verdict = exact_session_verify::served(app, request);
     assert_eq!(
         verdict.findings[0].id, "verify.incomplete",
         "{:?}",

@@ -2,7 +2,7 @@
 import { afterAll, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { analyzeImage, binaryName, decodePng, formatReport, heldRefusal, inspect, parseInspectArgs, verifyLookReport } from '../inspect.mjs';
 import { Refusal } from '../line.mjs';
@@ -232,6 +232,12 @@ test('parseInspectArgs resolves defaults, scripts, explicit shots, and refuses m
   }
 });
 
+function fakeBuild(game, name) {
+  const executable = join(game.dir, name + '.exe');
+  writeFileSync(executable, 'first build');
+  return executable;
+}
+
 test('inspect builds once, captures multiple shots, writes report.json, and refuses missing binary or PNG', async () => {
   const dir = join(root.dir, 'run-game');
   mkdirSync(join(dir, 'src'), { recursive: true });
@@ -242,6 +248,7 @@ test('inspect builds once, captures multiple shots, writes report.json, and refu
   const game = { dir, name: 'demo-game', own: false, manifest: { package: { name: 'demo-game' } } };
   assert.equal(binaryName(game), 'demo-game');
 
+  const built = join(dir, 'demo-game.exe');
   const builds = [], calls = [], printed = [];
   const report = await inspect(
     game,
@@ -249,9 +256,11 @@ test('inspect builds once, captures multiple shots, writes report.json, and refu
     {
       buildBin: async (_g, binName) => {
         builds.push(binName);
-        return '/fake/demo-game';
+        return fakeBuild(game, binName);
       },
       runShot: async (exe, args) => {
+        assert.equal(readFileSync(exe, 'utf8'), 'first build');
+        if (!calls.length) writeFileSync(built, 'concurrent build');
         calls.push([exe, ...args]);
         const outPng = args[args.indexOf('--screenshot') + 1];
         const shift = args.includes('--input') ? 32 : 0;
@@ -264,6 +273,11 @@ test('inspect builds once, captures multiple shots, writes report.json, and refu
 
   assert.deepEqual(builds, ['demo-game'], 'native binary builds exactly once across all shots');
   assert.equal(calls.length, 2);
+  assert.equal(calls[0][0], calls[1][0]);
+  assert.equal(dirname(calls[0][0]), dir);
+  assert.equal(extname(calls[0][0]), '.exe');
+  assert(!existsSync(calls[0][0]));
+  assert.equal(readFileSync(built, 'utf8'), 'concurrent build');
   assert(calls[0].includes('--held') && calls[0].includes('--size') && calls[0].includes('320x180'));
   assert(calls[1].includes('--input') && calls[1].includes(scriptPath));
   assert.equal(report.shots.length, 2);
@@ -283,14 +297,30 @@ test('inspect builds once, captures multiple shots, writes report.json, and refu
   assert.throws(() => binaryName(libOnly), err => err instanceof Refusal && /no native binary/.test(err.message));
 
   // Refuses when a shot succeeds without producing its PNG.
+  let failed;
   await assert.rejects(
-    inspect(game, ['--ticks', '1'], {
-      buildBin: async () => '/fake/demo-game',
-      runShot: async () => ({ hash: null }),
+    inspect(game, ['--ticks', '1,2'], {
+      buildBin: fakeBuild,
+      runShot: async exe => { failed = exe; return { hash: null }; },
       print: () => {},
     }),
     err => err instanceof Refusal && /wrote no PNG/.test(err.message),
   );
+  assert(!existsSync(failed));
+});
+
+test('grouped inspection clears stale shots and refuses a missing build before either input starts', async () => {
+  const dir = join(root.dir, 'vanished');
+  const out = join(dir, 'out');
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(dir, 'move.script'), '1 key Space down\n');
+  writeFileSync(join(out, 'start.png'), 'stale');
+  const args = ['--bin', 'demo', '--grouped', '--input', 'move.script', '--out', out];
+  await assert.rejects(inspect({ dir, own: false }, args, {
+    buildBin: () => join(dir, 'demo'),
+    runShot: () => assert.fail('launched without a private copy'),
+  }), err => err instanceof Refusal && /demo.*ENOENT.*; fix: \S/.test(err.message));
+  assert.deepEqual(readdirSync(out), []);
 });
 
 const workload = { render_passes: 3, draws: 7, direct_indices: 90, direct_vertices: 12, indirect_draws: 2 };
@@ -338,7 +368,7 @@ test('grouped inspection takes one ordered pass per input and compares shots in 
   const calls = [];
   const seams = {
     print: () => {},
-    buildBin: async () => '/fake/series',
+    buildBin: fakeBuild,
     runShot: async (_exe, args) => {
       const value = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : null;
       const earlier = (value('--capture-at') ?? value('--ticks')).split(',').map(Number);
@@ -477,7 +507,7 @@ test('inspect --report fuses real held::json output on the same invocation and r
   const workloads = [workload, { ...workload, draws: 3, direct_vertices: 6, indirect_draws: 0 }];
   const images = [0, 32].map(shift => encodePng(makeRichRgba(16, 12, shift), 16, 12, { stored: true }));
   const result = await inspect(game, ['--shot', 'hero:1', '--shot', 'moved:45', '--report', '--json', '--out', outDir], {
-    buildBin: async () => '/fake/report-game',
+    buildBin: fakeBuild,
     runShot: async (_exe, args) => {
       const i = seenArgs.length;
       seenArgs.push(args);
@@ -742,7 +772,7 @@ test('inspect renders playtest saves without advancing and refuses a different w
     print: () => {},
     buildBin: async (_game, name, _env, target) => {
       assert.deepEqual([target, name], ['--example', 'dusk']);
-      return '/fake/dusk';
+      return fakeBuild(game, name);
     },
     runShot: async (_exe, args) => {
       const value = key => args[args.indexOf(key) + 1];

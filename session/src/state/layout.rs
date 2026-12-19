@@ -1,6 +1,40 @@
 use super::*;
 
 impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
+    pub(super) fn configure_test(&mut self, op: Op) -> Answer {
+        if self.test_work.is_none() {
+            return Answer::Verdict(Verdict::AppRefused);
+        }
+        match op {
+            Op::TestViewport(mut size, edges) => {
+                size.font = self.engine.read_engine().viewport_sample().font;
+                self.resize(Op::TestViewport(size, edges))
+            }
+            Op::TestPreference {
+                ref name,
+                ref value,
+            } => {
+                let verdict = self.engine.test_preference(name, value);
+                self.absorb(None);
+                if verdict == Verdict::Accepted {
+                    self.journal_call(op);
+                }
+                Answer::Verdict(verdict)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn resize(&mut self, op: Op) -> Answer {
+        let (verdict, arrival) = between::resize(&mut self.engine, &op, None);
+        self.absorb(None);
+        if verdict == Verdict::Accepted {
+            let record = Between::Resize(op, arrival);
+            self.between.push((self.journal.len(), record));
+        }
+        Answer::Verdict(verdict)
+    }
+
     pub(super) fn layout(&mut self, measures: &[(String, String)]) -> Result<Vec<f64>, String> {
         let nodes = measures
             .iter()

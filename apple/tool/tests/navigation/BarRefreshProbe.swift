@@ -18,17 +18,33 @@ extension SceneDelegate {
     }
     await checkBarRefreshMoving(host: host, nav: homeNav, check: check, waitUntil: waitUntil)
 
+    // Simulate a fade before UIKit commits the first frame and after didShow.
+    let fade = FadingBarLayer()
+    homeNav.navigationBar.layer.addSublayer(fade)
+    defer { fade.removeFromSuperlayer() }
     let source = homeNav.topViewController
     let page = UIViewController()
     homeNav.pushViewController(page, animated: true)
     homeNav.view.layoutIfNeeded()
     check(host.isPushing(page), "the pushed owner must be able to publish its first layout")
     check(!host.isPushing(source), "an outgoing owner must wait")
+    check(host.barsMoving(), "the bar must still be moving during the push")
+    check(!host.barsMoving(ignoringPushes: true), "push held the next scene for the bar")
+    let other = UINavigationController(rootViewController: UIViewController())
+    host.secondary = other
+    host.addSubview(other.view)
+    other.navigationBar.layer.addSublayer(FadingBarLayer())
+    check(host.barsMoving(ignoringPushes: true), "push released another column's moving bar")
+    other.view.removeFromSuperview()
+    host.secondary = nil
     let shown = await waitUntil(2000) { homeNav.transitionCoordinator == nil }
     check(shown && !host.isPushing(page), "a settled page must wait for ordinary bar changes")
+    check(host.barsMoving(ignoringPushes: true), "a completed push released a later bar change")
     homeNav.popViewController(animated: true)
     homeNav.view.layoutIfNeeded()
     check(!host.isPushing(source), "a pop must still wait for the bar")
+    check(
+      host.barsMoving(ignoringPushes: true), "pop released the next scene before the bar settled")
     _ = await waitUntil(2000) { homeNav.transitionCoordinator == nil }
   }
 
@@ -212,5 +228,13 @@ extension SceneDelegate {
         sheet.selectedDetentIdentifier == .large,
         "descending override opens at .large")
     }
+  }
+}
+
+private final class FadingBarLayer: CALayer {
+  override func presentation() -> Self? {
+    let copy = Self.init()
+    copy.opacity = 0
+    return copy
   }
 }

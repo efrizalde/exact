@@ -71,12 +71,27 @@ impl LayoutJob {
         heap.reserve(self.state.txn.dirty.len());
         // The edited boxes are read from the last: the queue orders them by depth and
         // box, whatever order they enter it in.
+        // Only a turn of distinct source replacements has a saved source for each
+        // dirty node in the same order. A repeated post or another edit takes the full path.
+        let posts =
+            !self.state.txn.other_dirty && self.state.txn.dirty.len() == self.state.txn.undo.len();
         while let Some(node) = self.state.txn.dirty.pop() {
             if self.state.txn.dirty.len() % 32 == 0 {
                 slices.charge().await;
             }
             if !self.tree.contains(node) {
                 continue;
+            }
+            if posts && self.isolates(node, slices).await {
+                let leaves = self.tree.leaves.as_ref().unwrap();
+                let old = leaves.saved(self.state.txn.dirty.len());
+                if let Some(size) = old.text_offer(None).map_err(LayoutRefusal::Leaf)? {
+                    slices.charge().await;
+                    let new = self.tree.measured_leaf(node).unwrap();
+                    if new.text_offer(Some(size[0])).map_err(LayoutRefusal::Leaf)? == Some(size) {
+                        continue;
+                    }
+                }
             }
             // A newly mounted child has no accepted question to revalidate.
             // Its dirty parent will ask for the first answer in source order.

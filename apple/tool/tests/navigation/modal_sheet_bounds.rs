@@ -667,47 +667,41 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         ],
     )?;
 
-    // W1 seeds: disabling refresh/session-view exclusion or endless repeat checks MUST fail bar_refresh.
-    let view_anchor =
-        "isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true";
-    assert_eq!(nav_src.matches(view_anchor).count(), 1, "{view_anchor}");
-    let bars_view_seed_src = nav_src.replacen(view_anchor, "false", 1);
-    let bars_view_path = tmp.path().join("BarsViewSeed.swift");
-    fs::write(&bars_view_path, bars_view_seed_src).unwrap();
-    let bars_view_seed = build_probe_app(
-        tmp.path(),
+    let bar_seed = |name: &str, conditions: &[&str]| {
+        let mut source = nav_src.clone();
+        for &condition in conditions {
+            assert_eq!(source.matches(condition).count(), 1, "{condition}");
+            source = source.replace(condition, "false");
+        }
+        let path = tmp.path().join("BarSeed.swift");
+        fs::write(&path, source).unwrap();
+        build_probe_app(
+            tmp.path(),
+            name,
+            &[
+                &anim_path,
+                &depart_path,
+                &path,
+                &modal_path,
+                &content_path,
+                &harness_path,
+            ],
+        )
+    };
+    let bars_view_seed = bar_seed(
         "bars-view-seed",
-        &[
-            &anim_path,
-            &depart_path,
-            &bars_view_path,
-            &modal_path,
-            &content_path,
-            &harness_path,
-        ],
+        &["isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true"],
     )?;
-
-    let rep_count_anchor = "$0.repeatCount >= .greatestFiniteMagnitude";
-    let rep_dur_anchor = "$0.repeatDuration >= .greatestFiniteMagnitude";
-    assert_eq!(nav_src.matches(rep_count_anchor).count(), 1);
-    assert_eq!(nav_src.matches(rep_dur_anchor).count(), 1);
-    let bars_repeat_seed_src =
-        nav_src
-            .replacen(rep_count_anchor, "false", 1)
-            .replacen(rep_dur_anchor, "false", 1);
-    let bars_repeat_path = tmp.path().join("BarsRepeatSeed.swift");
-    fs::write(&bars_repeat_path, bars_repeat_seed_src).unwrap();
-    let bars_repeat_seed = build_probe_app(
-        tmp.path(),
+    let bars_repeat_seed = bar_seed(
         "bars-repeat-seed",
         &[
-            &anim_path,
-            &depart_path,
-            &bars_repeat_path,
-            &modal_path,
-            &content_path,
-            &harness_path,
+            "$0.repeatCount >= .greatestFiniteMagnitude",
+            "$0.repeatDuration >= .greatestFiniteMagnitude",
         ],
+    )?;
+    let bars_push_seed = bar_seed(
+        "bars-push-seed",
+        &["ignoringPushes && isPushing(nav.topViewController)"],
     )?;
 
     // W1 seeds on configureSheetDetents: dropping declaredInitial lookup or [.large, .medium]
@@ -835,8 +829,23 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         assert!(push.is_empty(), "push failures: {push:?}");
         let missing = run_probe(&mut device, &push_seed, &["--only=push"])?;
         assert!(
-            missing.iter().any(|f| f.contains("missing native push")),
+            missing
+                .iter()
+                .any(|f| f == "missing native push in the detail column"),
+            "the split detail did not detect a disabled push: {missing:?}"
+        );
+        assert!(
+            missing
+                .iter()
+                .any(|f| f == "missing native push between retained and new controllers"),
             "{missing:?}"
+        );
+        let missing = run_probe(&mut device, &pop_seed, &["--only=push"])?;
+        assert!(
+            missing
+                .iter()
+                .any(|f| f == "missing native pop in the detail column"),
+            "the split detail did not detect a disabled pop: {missing:?}"
         );
         // The drag uses a synthetic presenter. Start the real sheet checks with a fresh root.
         let drag = run_probe(&mut device, &control, &["--only=sheet_drag"])?;
@@ -926,16 +935,16 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             "W1 modal animation seed must fail root-retention-during-dismiss check, got: {modal_anim_failures:?}"
         );
 
-        for (label, seed_app) in [
-            ("barsMoving view exclusion", &bars_view_seed),
-            ("barsMoving repeat check", &bars_repeat_seed),
+        let spinner = "a control or standing spinner in the bar blocked publication";
+        for (seed_app, expected) in [
+            (&bars_view_seed, spinner),
+            (&bars_repeat_seed, spinner),
+            (&bars_push_seed, "push held the next scene for the bar"),
         ] {
             let failures = run_probe(&mut device, seed_app, &["--only=bar_refresh"])?;
             assert!(
-                failures.iter().any(|f| {
-                    f.contains("a control or standing spinner in the bar blocked publication")
-                }),
-                "W1 {label} seed must fail bar_refresh check, got: {failures:?}"
+                failures.iter().any(|f| f == expected),
+                "expected {expected:?}, got {failures:?}"
             );
         }
 

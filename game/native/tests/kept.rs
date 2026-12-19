@@ -44,6 +44,37 @@ fn store(path: &Path) -> DirectoryStore {
 }
 
 #[test]
+fn timed_input_refuses_a_store_before_restore_can_change_it() {
+    use exact_game_native::{spawn, Note};
+    use std::sync::mpsc;
+
+    let directory = Directory::new("timed");
+    // Restoring an unreadable save would discard it.
+    store(&directory.0).put("whole-save", b"truncated").unwrap();
+    let input = directory.0.join("input");
+    std::fs::write(&input, "0 key KeyD down").unwrap();
+    let command = Command {
+        seconds: Some(1.0),
+        input: Some(input),
+        ..Command::default()
+    };
+    let (events, rx) = mpsc::channel();
+    let (notes, result) = mpsc::channel();
+    events.send(Event::Close).unwrap();
+    let display = |_| Ok(Box::new(()) as Box<dyn exact_game_native::Display>);
+    let tell = move |note| notes.send(note).unwrap();
+    let world = spawn(options(&directory.0), &command, display, rx, None, tell).unwrap();
+    world.join().unwrap();
+    let saved = store(&directory.0).get("whole-save").unwrap();
+    assert_eq!(saved.as_deref(), Some(b"truncated".as_slice()));
+    let note = result.recv().unwrap();
+    assert!(
+        matches!(&note, Note::Stopped(why) if why.contains("persistent save")),
+        "{note:?}"
+    );
+}
+
+#[test]
 fn a_new_host_opens_the_world_and_settings_with_no_key_held() {
     let directory = Directory::new("survives");
     let command = Command {

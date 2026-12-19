@@ -192,6 +192,10 @@ pub enum Event {
     Submit {
         target: exact_scene::Target,
     },
+    /// An authored Enter on a single-line field with a submit handler.
+    Enter {
+        node: Node,
+    },
     /// An authored context gesture on the current test surface.
     ContextMenu {
         node: Node,
@@ -199,6 +203,12 @@ pub enum Event {
     /// A resting keyboard measurement in an authored test, or release the override.
     KeyboardHeight {
         points: Option<f32>,
+    },
+    /// An authored file selection in the native metadata format. None cancels the picker.
+    #[cfg(not(exact_core_no_std))]
+    Pick {
+        node: Node,
+        wire: Option<String>,
     },
     /// A field action from a terminal presenter, addressed through post_shown.
     Field {
@@ -1054,6 +1064,8 @@ pub struct WindowInsets {
     pub content: Option<SafeAreaInsets>,
     pub screen: Option<SafeAreaInsets>,
     pub frames: Option<WindowFrames>,
+    /// Geometry-only reports retain the last system scheme.
+    pub system_dark: Option<bool>,
 }
 
 /// A native host reports all four insets with the viewport before opening the

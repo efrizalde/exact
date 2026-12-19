@@ -1,5 +1,6 @@
 //! Authorize, deliver and report a reply from its own turn.
 use super::*;
+use crate::test_faults::{Faults, Hit, Release, Table};
 
 impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     pub(super) fn answer_report(
@@ -59,17 +60,28 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
     }
 
-    pub fn enable_test_work(&mut self, watch_failures: bool) {
-        self.pending_failures = watch_failures.then(|| Ok(Vec::new()));
+    pub fn enable_test_work(&mut self, table: &Table) {
+        self.deferred = table.before_data.then(Vec::new);
+        self.pending_failures = table.watch_failures.then(|| Ok(Vec::new()));
         self.test_work = Some(std::mem::take(&mut self.work));
     }
 
-    pub fn take_test_work(&mut self) -> Vec<Seen> {
-        std::mem::take(self.test_work.as_mut().expect("test session"))
-    }
-
-    pub fn release_test_work(&mut self, work: Seen) {
-        self.work.push(work);
+    /// Observe each release once, independently of when its reply lands.
+    pub fn serve_fetches(&mut self, faults: &Faults) -> bool {
+        let mut served = false;
+        for work in std::mem::take(self.test_work.as_mut().expect("test session")) {
+            let mut table = faults.lock();
+            let ticket = work.capability.ticket;
+            if self.test_live(ticket) {
+                served |= table.deliver(Release::Fetch(&work), |reply| {
+                    self.test_delivery(ticket, reply)
+                });
+            } else {
+                table.cancelled(&work);
+            }
+            self.work.push(work);
+        }
+        served
     }
 
     pub fn test_live(&self, ticket: Ticket) -> bool {
@@ -99,17 +111,43 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
     }
 
-    pub fn test_delivery(&mut self, ticket: Ticket, reply: Reply) -> Result<Seen, String> {
-        let work = self.books.held[&ticket].1.clone();
-        let answer = self
-            .handle(Op::Answer {
-                capability: work.capability.clone(),
-                reply,
-            })
-            .map_err(|refusal| refusal.message)?;
-        match answer {
-            Answer::Verdict(verdict) if verdict.delivered() => Ok(work),
-            other => Err(format!("the door refused the test failure: {other:?}")),
+    pub fn release_data(&mut self, until: &Until, faults: &Faults) {
+        match until {
+            Until::TestData => {}
+            Until::TestState { .. } if self.deferred.is_some() && self.holds(until).is_err() => {}
+            _ => return,
+        }
+        for (capability, reply) in self.deferred.take().unwrap_or_default() {
+            let ticket = capability.ticket;
+            if self.books.is_call(&ticket) {
+                self.called(capability.generation, ticket, reply);
+            } else if self.test_live(ticket) {
+                let mut table = faults.lock();
+                match self.inject(capability, reply.clone()) {
+                    Ok(work) => table.hits.push(Hit { work, reply }),
+                    Err(why) => table.errors.push(why),
+                }
+            }
+        }
+    }
+
+    pub fn test_delivery(&mut self, ticket: Ticket, reply: Reply) -> Result<Option<Seen>, String> {
+        let capability = self.books.held[&ticket].1.capability.clone();
+        // Explicit faults apply at release, even when the test holds ordinary replies.
+        if let (Some(pending), Reply::Response { .. }) = (&mut self.deferred, &reply) {
+            pending.push((capability, reply));
+            return Ok(None);
+        }
+        self.inject(capability, reply).map(Some)
+    }
+
+    fn inject(&mut self, capability: CapabilityInfo, reply: Reply) -> Result<Seen, String> {
+        let ticket = capability.ticket;
+        let verdict = self.answer(capability, reply);
+        if verdict.delivered() {
+            Ok(self.books.held[&ticket].1.clone())
+        } else {
+            Err(format!("the door refused the test reply: {verdict:?}"))
         }
     }
 }

@@ -48,6 +48,7 @@ keywords! {
     OverflowWrap { Normal, BreakWord, Anywhere };
     TextWrap { Wrap, Nowrap, Balance };
     TextAlign { Start, End, Left, Right, Center, Justify };
+    TextOrientation { Mixed, Sideways };
     UnicodeBidi { Normal, Embed, Isolate, BidiOverride, IsolateOverride, Plaintext }
 }
 impl Display {
@@ -388,6 +389,7 @@ pub struct FlexOutset {
 pub struct BoxStyle {
     pub display: Display,
     pub writing: Writing,
+    pub text_orientation: TextOrientation,
     pub box_sizing: BoxSizing,
     pub leaf_sizing: crate::LeafSizing,
     pub position: Position,
@@ -396,6 +398,9 @@ pub struct BoxStyle {
     /// inline content, placed in a line (CSS 2.2 §10.3.7). False for every
     /// other box.
     pub hypothetical_inline: bool,
+    /// The first in-flow block of a fieldset, placed over its block-start
+    /// border. The caller supplies a blockified legend with zero block margins.
+    pub rendered_legend: bool,
     pub size: [LengthValue; 2],
     pub min_size: [LengthValue; 2],
     pub max_size: [LengthValue; 2],
@@ -448,10 +453,12 @@ impl Default for BoxStyle {
         Self {
             display: Display::default(),
             writing: Writing::default(),
+            text_orientation: TextOrientation::default(),
             box_sizing: BoxSizing::default(),
             leaf_sizing: Default::default(),
             position: Position::default(),
             hypothetical_inline: false,
+            rendered_legend: false,
             size: [LengthValue::Auto; 2],
             min_size: [LengthValue::Auto; 2],
             max_size: [LengthValue::Auto; 2],
@@ -943,6 +950,7 @@ fn anonymous_style(style: &BoxStyle) -> Box<BoxStyle> {
     Box::new(BoxStyle {
         display: Display::Block,
         writing: style.writing,
+        text_orientation: style.text_orientation,
         ..BoxStyle::default()
     })
 }
@@ -969,6 +977,8 @@ pub struct SimpleTree {
     natural_gen: u64,
     text_identity: core::cell::OnceCell<TextSourceId>,
     pub calc: CalcTable,
+    /// Box-local counts only. A weak key cannot alias a later style at the same address.
+    shared_deps: Vec<(alloc::rc::Weak<BoxStyle>, SubtreeDeps)>,
     /// The text style of a node that sets none.
     plain_text: alloc::rc::Rc<TextStyle>,
 }
@@ -1172,64 +1182,7 @@ impl SimpleTree {
 
 impl SimpleTree {
     pub fn insert(&mut self, parent: Option<NodeKey>, style: BoxStyle) -> NodeKey {
-        if let Some(p) = parent {
-            self.node(p);
-        }
-        let style = computed(style);
-        let deps = style.dependencies(&self.calc);
-        let mut hints = Self::style_hints(&style, &self.calc, &deps);
-        hints.node_flags = Self::compute_node_flags(&style, &self.plain_text, &self.calc, &deps);
-        let refusal = style.admission(&self.plain_text, None);
-        let unsupported_boxes = u32::from(refusal.is_some());
-        let n = TreeNode {
-            unsupported_boxes,
-            refusal: refusal.map(Box::new),
-            refusing_children: Default::default(),
-            keyword_children: KeywordUses::default(),
-            parent,
-            children: vec![],
-            ordinal: Default::default(),
-            anonymous: core::cell::OnceCell::new(),
-            style,
-            text_style: self.plain_text.clone(),
-            text: None,
-            paragraph_limit: None,
-            epoch: self.turn,
-            style_epoch: self.turn,
-            deps,
-            hints,
-            has_leaf: false,
-        };
-        let index = self.free.pop().unwrap_or_else(|| {
-            let i = self.slots.len().try_into().expect("node table exhausted");
-            self.slots.push((0, None));
-            i
-        });
-        let slot = &mut self.slots[index as usize];
-        slot.1 = Some(Box::new(n));
-        let key = NodeKey {
-            index,
-            generation: slot.0,
-        };
-        if let Some(p) = parent {
-            self.append_child(p, key);
-            self.adjust_unsupported(Some(p), 0, unsupported_boxes);
-            self.adjust_keywords(
-                Some(p),
-                KeywordUses::default(),
-                self.node(key).keyword_uses(),
-            );
-            self.adjust(
-                Some(p),
-                SubtreeDeps::default(),
-                deps,
-                SubtreeHints::default(),
-                hints,
-            );
-            self.touch(p);
-        }
-        self.bump_natural_gen();
-        key
+        self.insert_box(parent, computed(style), None)
     }
     pub fn set_style(&mut self, k: NodeKey, style: BoxStyle) {
         let style = computed(style);

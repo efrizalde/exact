@@ -259,8 +259,8 @@ impl Plan {
         let mut scoped_nodes = vec![false; dependents.len() - derives];
         let reply = |m: u32| slots + self.mutation(MutationsId(m)).slot.0 as usize;
         for (i, row) in self.actions.iter().enumerate() {
-            let bytes = self.code(row.body);
-            let mut reader = Reader::new(bytes);
+            let bytes = self.code_at(row.body);
+            let mut reader = Reader::new(&bytes);
             let mut visits = 0;
             while !reader.is_empty() {
                 let pc = reader.position();
@@ -270,10 +270,10 @@ impl Plan {
                 if op != Opcode::Send {
                     continue;
                 }
-                let slot = reply(word(bytes, pc + 1));
+                let slot = reply(word(&bytes, pc + 1));
                 dependents[actions + i].push(slot);
                 // The host's reply is account data whatever the arguments read.
-                let name = self.str(StrId(word(bytes, pc + 5)));
+                let name = self.str(StrId(word(&bytes, pc + 5)));
                 if (crate::is_account_source(name) || credentialed.contains(name))
                     && !core::mem::replace(&mut scoped_nodes[slot - derives], true)
                 {
@@ -288,8 +288,8 @@ impl Plan {
         // it: an item, a binding or a position `depth` frames out is a read of
         // that region's node. Each unit is scanned once.
         let mut edges = |dependent, code, owner: Option<crate::ArmsId>| {
-            let bytes = self.code(code);
-            let mut reader = Reader::new(bytes);
+            let bytes = self.code_at(code);
+            let mut reader = Reader::new(&bytes);
             let mut visits = 0;
             while !reader.is_empty() {
                 let pc = reader.position();
@@ -298,10 +298,10 @@ impl Plan {
                 };
                 let read = match (op, op.operands()) {
                     (Opcode::Refresh | Opcode::MoreResource | Opcode::RetryResource, _) => continue,
-                    (_, [Operand::Idx("resources")]) => word(bytes, pc + 1) as usize,
-                    (_, [Operand::Idx("derives")]) => derives + word(bytes, pc + 1) as usize,
-                    (Opcode::LoadSlot, _) => slots + word(bytes, pc + 1) as usize,
-                    (_, [Operand::Idx("mutations")]) => reply(word(bytes, pc + 1)),
+                    (_, [Operand::Idx("resources")]) => word(&bytes, pc + 1) as usize,
+                    (_, [Operand::Idx("derives")]) => derives + word(&bytes, pc + 1) as usize,
+                    (Opcode::LoadSlot, _) => slots + word(&bytes, pc + 1) as usize,
+                    (_, [Operand::Idx("mutations")]) => reply(word(&bytes, pc + 1)),
                     (Opcode::LoadItem | Opcode::LoadBound | Opcode::LoadIndex, _) => {
                         let mut arm = owner;
                         for _ in 0..u16::from_le_bytes([bytes[pc + 1], bytes[pc + 2]]) {
@@ -443,8 +443,8 @@ impl Plan {
                 if found.is_some() {
                     return;
                 }
-                let bytes = self.code(code);
-                let mut reader = Reader::new(bytes);
+                let bytes = self.code_at(code);
+                let mut reader = Reader::new(&bytes);
                 let mut visits = 0;
                 while !reader.is_empty() {
                     let pc = reader.position();
@@ -452,7 +452,7 @@ impl Plan {
                         break;
                     };
                     if op == Opcode::Send {
-                        let name = self.str(StrId(word(bytes, pc + 5)));
+                        let name = self.str(StrId(word(&bytes, pc + 5)));
                         if crate::is_account_source(name) {
                             found = Some(name);
                             break;

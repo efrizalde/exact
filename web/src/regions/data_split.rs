@@ -14,7 +14,7 @@
 //! fetches again (I1).
 use super::{chunk, cold, Files};
 use crate::{census::Census, plan::Plan, resource};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// The end of an inline activation; its opening is `crate::expr::SCRIPT_START`.
@@ -30,7 +30,7 @@ const SCRIPT_END: &str = "})();</script>";
 /// press gets back the values its fields held when it was pressed, a later one only the edits made
 /// since the press before it, and after the last a field edited since gets what it holds now, each
 /// change delivered as the input it was. Any other field keeps what the presses left in it.
-fn runtime(library: Option<&str>) -> String {
+fn runtime(library: Option<&str>, mouse: bool) -> String {
     format!(
         concat!(
             "{library}const regionLoaded=globalThis.__exactLoaded=new Map(),regionLoads=new Map();",
@@ -55,9 +55,12 @@ fn runtime(library: Option<&str>) -> String {
             "r.removeEventListener('click',door,true);door.held=null;",
             "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();",
             "m.default(regionScript{argument});",
-            "let last;for(const[n,values]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n))n.click();}}",
+            "let last;for(const[n,values{event}]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n){enabled})n.{click};}}",
             "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
         ),
+        event = if mouse { ",e" } else { "" },
+        enabled = if mouse { "&&!n.closest(':disabled')" } else { "" },
+        click = crate::active::events::replay_click(mouse),
         library = library.unwrap_or_default(),
         argument = if library.is_some() { ",regionLibrary" } else { "" },
     )
@@ -96,7 +99,7 @@ pub(crate) fn tab_panel_active_expr(
 /// module, the document's own first. It fetches them all at once. A press on a link navigates
 /// natively; any other press is held for the activation with the values its fields held when
 /// it was pressed, and a failed fetch refuses the presses held until then.
-fn boot(runtime: &str, routes: &[(&str, &str)]) -> String {
+fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     let imports: String = routes
         .iter()
         .map(|(_, path)| format!(",import({})", resource::quote(path)))
@@ -108,12 +111,13 @@ fn boot(runtime: &str, routes: &[(&str, &str)]) -> String {
             "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
             ".catch(e=>{{d.held?.splice(0);console.error(e)}}),",
             "d=e=>{{if(!d.held||e.target.closest('a[href]'))return;",
-            "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values()]);open();}};",
+            "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values(){event}]);open();}};",
             "d.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
             "n=>[n,n.value,n.checked]);",
             "d.held=[];r.addEventListener('click',d,true);open();}}",
             "</script>"
         ),
+        event = if mouse { ",e" } else { "" },
         runtime = resource::quote(runtime),
         names = serde_json::to_string(&names).unwrap(),
         imports = imports,
@@ -243,13 +247,19 @@ pub(crate) fn split(
         .into_iter()
         .filter_map(|(route, (module, agrees))| Some((route, module.filter(|_| agrees)?)))
         .collect();
+    let mut views = BTreeMap::new();
     let library = match super::data_library::share(&modules, &RUNTIME_NAMES)? {
         Some((library, split)) => {
-            modules.extend(split);
+            modules = split;
+            views.extend(modules.keys().map(|&route| (route, String::new())));
             let selectors = &census.route_selectors;
             #[cfg(test)]
             let selectors = &seeded(selectors, &census.publication_work);
-            let library = super::data_arms::split(&library, &mut modules, selectors)?;
+            let mut library = super::data_arms::split(&library, &mut views, selectors)?;
+            views.retain(|_, view| !view.is_empty());
+            if !views.is_empty() {
+                share_start(&mut library, &mut modules)?;
+            }
             #[cfg(test)]
             if census.publication_work.duplicate_data_runtime {
                 modules.values_mut().for_each(|m| m.push_str(&library));
@@ -258,22 +268,21 @@ pub(crate) fn split(
         }
         None => None,
     };
-    let armed: BTreeSet<&str> = modules
-        .iter()
-        .filter(|(_, module)| module.contains(super::data_arms::ARM_EXPORT))
-        .map(|(route, _)| *route)
-        .collect();
     let mut region_files = Files::new();
     let mut templates = BTreeMap::new();
-    for (route, module) in &modules {
+    for (route, module) in &mut modules {
+        if let Some(view) = views.get(route) {
+            module.push_str(view);
+        }
         templates.insert(*route, chunk(&mut region_files, module));
     }
     let manifest = serde_json::to_string(&templates).unwrap();
+    let mouse = plan.takes_mouse_record();
     let runtime = chunk(
         &mut region_files,
         &format!(
             "const regionPaths={manifest};{}",
-            runtime(library.as_deref())
+            runtime(library.as_deref(), mouse)
         ),
     );
     let integrity: BTreeMap<_, _> = region_files
@@ -311,11 +320,11 @@ pub(crate) fn split(
             let Some(path) = templates.get(name) else {
                 continue;
             };
-            if routes.is_empty() || armed.contains(name) {
+            if routes.is_empty() || views.contains_key(name) {
                 routes.push((name, path));
             }
         }
-        let boot = boot(&runtime, &routes);
+        let boot = boot(&runtime, &routes, mouse);
         map.attach(import_map, &file, range.start);
         html.splice(range, map.markup.bytes().chain(boot.bytes()));
         entries.insert(
@@ -349,6 +358,37 @@ pub(crate) fn split(
     Ok(outcome)
 }
 
+/// Different views give otherwise identical modules different hashes. Publish their
+/// common startup once, leaving the call in place so only the opening route runs it.
+fn share_start(library: &mut String, modules: &mut BTreeMap<&str, String>) -> Result<(), String> {
+    let Some(start) = modules.values().next() else {
+        return Ok(());
+    };
+    if !modules.values().all(|module| module == start) {
+        return Ok(());
+    }
+    let activation = super::data_library::read(start)?;
+    if activation
+        .globals
+        .iter()
+        .any(|(name, _)| RUNTIME_NAMES.contains(&name.as_str()))
+    {
+        return Ok(());
+    }
+    let function = start
+        .strip_prefix("export default ")
+        .ok_or("Missing route activation")?;
+    library.insert_str(0, &format!("regionLibrary.start={function};"));
+    for module in modules.values_mut() {
+        *module = concat!(
+            "export default function(regionScript,regionLibrary){",
+            "return regionLibrary.start.call(this,regionScript,regionLibrary)}"
+        )
+        .into();
+    }
+    Ok(())
+}
+
 /// The selectors as a seed leaves them: none when every view stays in the library, or only
 /// each route's first.
 #[cfg(test)]
@@ -356,7 +396,7 @@ fn seeded(
     selectors: &BTreeMap<(String, String), String>,
     work: &crate::census::PublicationWork,
 ) -> BTreeMap<(String, String), String> {
-    let mut seen = BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
     selectors
         .iter()
         .filter(|_| !work.keep_data_views)

@@ -1,0 +1,4 @@
+component App:
+  view:
+    column border-radius="corner.card" background-color="-exact-secondary-grouped-background":
+      text "A"

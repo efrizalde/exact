@@ -467,7 +467,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
         for line in attr_detail(name, &a) {
             println!("  {line}");
         }
-        if let Some(note) = frames::note(name).or_else(|| vocab::screen_lock_note(name)) {
+        if let Some(note) = frames::note(name).or_else(|| vocab::host_note(name)) {
             println!("  {note}");
         }
         if let Some(only) = only_on(name) {
@@ -482,13 +482,8 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
         if name == "markup" {
             println!("  \"markdown\" or \"none\" (the default): a `text` reads its string as Markdown, a `textarea` edits it (LLP 1045)");
         }
-        if matches!(name, "intersect" | "intersect-margin") {
-            println!("  IntersectionObserver: nearest scroller or viewport, threshold 0; mount and enter/leave. Optional final IntersectionObserverEntry: isIntersecting (bool), intersectionRatio (number). intersect-margin is a literal 1–4 px/% rootMargin, default 0px. Browser executors and shared AppKit/UIKit/Linux layout/scroll delivery; native geometry qualification remains open, see LLP 1001 for geometry deviations (LLP 1005).");
-        }
         if matches!(name, "reachstart" | "reachend") {
             println!("  {}", vocab::collection_edge_refusal(name));
-        }
-        if matches!(name, "reachstart" | "reachend") {
             println!("  {REACH_MARGIN}");
         }
         if name == "resize" {
@@ -567,8 +562,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
         );
     }
     if let Some(open) = open {
-        // A hyphenated name such as `outline-width` may be a missing CSS property:
-        // name that possibility before suggesting a module.
+        // An author looking up a CSS property may never have intended a module.
         if open == vocab::MODULE_NOTE {
             println!("{name}: not a built-in tag or attribute, so a built-in tag refuses an attribute of that name; {open}");
         } else {
@@ -898,7 +892,7 @@ fn prop_type(p: PropId) -> String {
         return "a literal list of `atom` names: `atoms=\"citation mention\"`".into();
     }
     if p == PropId::AtomFaces {
-        return "AtomFace[]: AtomFace(source, label, icon, title, color, backgroundColor, direction, ariaLabel), keyed by each atom's whole source text; `color` and `backgroundColor` paint that one atom over its kind's paint: each a colour as a bound `color` takes one, but not in a profile the app declares and with no cascade keyword or substitution function (`var()`, `env()`, `attr()`, `if()`, `inherit()`) outside a role's web form, or empty to keep the kind's; `direction` (`ltr`, `rtl`) pins the pill's own direction, its icon first, or `\"\"` follows its line; `ariaLabel` is the pill's accessible name in place of its label, or `\"\"` for the label".into();
+        return "AtomFace[] keyed by the atom's full source text. Each record takes the named fields `source`, `label`, `icon`, `title`, `color`, `backgroundColor`, `direction` and `ariaLabel`".into();
     }
     if p == PropId::Decorations {
         return "TextDecorations(value, spans): the text the spans were computed for, and TextDecorationSpan(name, start, end) in UTF-16 offsets".into();
@@ -945,7 +939,11 @@ const APPEARANCE: &str = "Explicit none on a header or root tablist keeps the au
 /// Where an attribute is admitted, if not on every tag.
 fn only_on(name: &str) -> Option<&'static str> {
     if name == "atoms" || name == "atomFaces" {
-        return Some("a `text` or `textarea` with `markup=\"markdown\"`: `atoms` lists the `atom` kinds it recognizes, `atomFaces` the app's `AtomFace(source, label, icon, title, color, backgroundColor, direction, ariaLabel)` records by each atom's source, a face's colours over its kind's, its direction over its line's and its `ariaLabel` over its label as the accessible name; web, macOS and iOS draw pills, Linux, Windows and Android the source (LLP 1045.000)");
+        return Some(
+            "a `text` or `textarea` with `markup=\"markdown\"`. No host accepts `atomFaces`. \
+             iOS, macOS and Android accept `atoms` but show the source without pills. \
+             The Windows preview accepts `atoms` only on display text. Linux and the web refuse `atoms`.",
+        );
     }
     if name == "paragraphDirs" {
         return Some("a `textarea` with `markup=\"markdown\"`: one HTML `dir` word per source line (a Markdown paragraph broken over three source lines takes three), in order, which the web, macOS and iOS draw as that line's base direction; a line past the last word takes the last, so one word sets every line. A list is bound to what the app derives from the value: a literal says one word (`lower-paragraph-dirs-literal`). Words stay with their lines through edits until the app's next words, and a line an edit adds takes the word above it. A line without a word takes the field's `direction`; `auto` is the line's first strong letter outside its syntax and atoms. Linux, Windows and Android show the source as a plain field and ignore it (LLP 1045 D11)");
@@ -1090,7 +1088,7 @@ fn attr_json(name: &str, a: &AttrTarget) -> Value {
     if let Some(only) = only_on(name) {
         doc["only"] = only.into();
     }
-    if let Some(note) = frames::note(name).or_else(|| vocab::screen_lock_note(name)) {
+    if let Some(note) = frames::note(name).or_else(|| vocab::host_note(name)) {
         let key = if doc.get("note").is_some() {
             "iframe"
         } else {

@@ -457,10 +457,10 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     assert!(wired.contains("SceneFlag.fieldMultiline"));
     assert!(wired.contains("return SceneTextArea.self"));
     assert!(wired.contains("view.installTextArea(area)"));
-    assert!(wired.contains("func retireTextArea(_ view: SessionView"));
-    assert!(wired.contains("func disposeTextArea(_ view: SessionView"));
     assert!(wired.contains("func applyTextAreaGate(_ view: SessionView"));
     for editor in [&plain, &wired] {
+        assert!(!editor.contains("func retireTextArea("));
+        assert!(!editor.contains("func disposeTextArea("));
         assert!(editor.contains("func applyTextInputHints(_ id: UInt32"));
         assert!(editor.contains("func textInputAlignmentFor(_ id: UInt32"));
         assert!(editor.contains("func applyTextInputDirection(_ id: UInt32"));
@@ -1476,10 +1476,14 @@ fn viewport_scroll_keeps_the_selected_gesture_base() {
         SwiftHooks {
             scroll,
             viewport,
+            button: true,
             scroll_touch: touch,
             ..Default::default()
         }
         .emit(&mut links);
+        for alias in ["SceneControlBase = UIControl", "SceneButtonBase = UIButton"] {
+            assert_eq!(links.contains(alias), !touch, "{alias}");
+        }
         let base = if touch {
             "SceneTapScroll"
         } else {

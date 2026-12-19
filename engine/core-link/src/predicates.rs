@@ -1,5 +1,6 @@
 //! Plan-level capability predicates shared across build tools and `exact-core-link` (`P9`).
 
+use crate::style::paint_values::{active_text, has_style_value, literal_none, TRANSLATIONS};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, Value};
 
@@ -26,7 +27,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == BindingKind::Prop
                 && b.id == PropId::AccessibilityRole as u16
-                && match exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+                && match exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str) {
                     Some(s) => p.str(exact_plan::StrId(s)) == expected,
                     None => true,
                 }
@@ -37,7 +38,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == BindingKind::Style
                 && b.id == StyleId::Appearance as u16
-                && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
+                && exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str)
                     .is_some_and(|s| p.str(exact_plan::StrId(s)) == "none")
         })
     };
@@ -60,7 +61,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
                     let b = p.binding(id);
                     b.kind == BindingKind::Prop
                         && b.id == PropId::ImageSource as u16
-                        && match exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+                        && match exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str) {
                             Some(s) => {
                                 let src = p.str(exact_plan::StrId(s));
                                 src.starts_with("symbol:")
@@ -90,30 +91,6 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
         }
         sym_tabs >= 2 || (has_repeated_tab && sym_tabs >= 1)
     })
-}
-
-fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
-    p.code(b.expr) == [Opcode::None as u8, Opcode::Return as u8]
-}
-
-pub(crate) fn active_text(text: &str) -> bool {
-    let t = text.trim();
-    !t.is_empty()
-        && !t.eq_ignore_ascii_case("none")
-        && !t.eq_ignore_ascii_case("unset")
-        && !t.eq_ignore_ascii_case("initial")
-}
-
-pub(crate) const TRANSLATIONS: &[StyleId] = &[
-    StyleId::Translate,
-    StyleId::TranslatePercent,
-    StyleId::TranslateZ,
-];
-
-pub(crate) fn has_style_value(p: &Plan, b: &BindingsRow, styles: &[StyleId]) -> bool {
-    b.kind == BindingKind::Style
-        && styles.iter().any(|&id| b.id == id as u16)
-        && !literal_none(p, b)
 }
 
 /// Whether `p` declares any active `backgroundMaterial`, `glassGroup`, `glassInteractive`,
@@ -163,7 +140,7 @@ pub fn plan_uses_material(p: &Plan) -> bool {
             _ => false,
         },
         BindingKind::Style => {
-            b.id == StyleId::ControlSize as u16
+            exact_core_plan::button_size_binding(&b)
                 || b.id == StyleId::GlassTint as u16 && word_binding_active(&b, active_text)
         }
     })
@@ -248,6 +225,10 @@ fn all_closed(p: &Plan, b: &BindingsRow, check: &dyn Fn(&BindingsRow, &Value) ->
 
 /// An unresolved border style can draw a pattern after the initial paint.
 pub fn plan_uses_border_patterns(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| border_pattern(p, &b))
+}
+
+pub(super) fn border_pattern(p: &Plan, b: &BindingsRow) -> bool {
     use exact_core::style_ir::StyleValue;
     use exact_core_plan::Declaration;
     use exact_kernel_style::StyleId::*;
@@ -266,20 +247,18 @@ pub fn plan_uses_border_patterns(p: &Plan) -> bool {
             _ => false,
         }
     };
-    p.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && matches!(
-                exact_kernel_style::StyleId::from_bit(b.id.into()),
-                Some(BorderStyleTop | BorderStyleRight | BorderStyleBottom | BorderStyleLeft)
-            )
-            && !all_closed(p, &b, &plain)
-    })
+    b.kind == BindingKind::Style
+        && matches!(
+            StyleId::from_bit(b.id.into()),
+            Some(BorderStyleTop | BorderStyleRight | BorderStyleBottom | BorderStyleLeft)
+        )
+        && !all_closed(p, b, &plain)
 }
 
 /// Whether `p` can emit `Table::ColourRoles` or `ColourScope.accent` at runtime (`P9`, `P13`).
 ///
 /// Delegates declaration parsing to [`crate::style::parse_with_roles`] (`P11`) and enumerates
-/// closed binding outcomes through [`exact_core_plan::binding_closed_values`]. Returns `false`
+/// closed binding outcomes with the same border guards as the product links. Returns `false`
 /// for `apps/hello` and apps using only fixed/literal colours so they carry zero dynamic-colour
 /// host bytes, failing closed (`true`) on open/non-literal colour expressions, metric roles,
 /// sliced or role-bound theme tokens, and drawn border sides without a provably literal colour.
@@ -464,20 +443,19 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                              always_lit: &mut [bool; 4],
                              lit_or_cur: &mut [bool; 4],
                              role_free: &mut [bool; 4]| {
-                // Match `core-plan`'s `fixed_border_colours` proof (`static literal` or
-                // `closed_values` with >= 2 distinct arms) alongside `binding_closed_values` so
-                // `plan_uses_colour_roles == false` implies literal-colour admission succeeds.
-                let admitted_fixed =
-                    exact_core_plan::binding_literal_value(p, &b).is_some_and(|v| {
-                        each_expanded(p, &b, &v, |ev| border_color_value_literal(&b, ev))
-                    }) || exact_core_plan::closed_values(p, &b, |v| {
-                        each_expanded(p, &b, &v, |ev| border_color_value_literal(&b, ev))
-                            .then_some(())
-                    })
-                    .is_some();
-                always_lit[side] = admitted_fixed && all_closed(p, &b, &border_color_value_literal);
-                lit_or_cur[side] = all_closed(p, &b, &border_color_value_literal_or_current);
-                role_free[side] = all_closed(p, &b, &border_color_value_role_free);
+                let all = |allow_identical, check: &dyn Fn(&BindingsRow, &Value) -> bool| {
+                    exact_core_plan::binding_closed_values_with::<{ crate::STYLE_CHOICES }>(
+                        p,
+                        &b,
+                        allow_identical,
+                        |v| each_expanded(p, &b, &v, |ev| check(&b, ev)).then_some(()),
+                    )
+                    .is_some()
+                };
+                always_lit[side] = all(false, &border_color_value_literal);
+                lit_or_cur[side] =
+                    always_lit[side] || all(true, &border_color_value_literal_or_current);
+                role_free[side] = lit_or_cur[side] || all(true, &border_color_value_role_free);
             };
             match sid {
                 StyleId::TextColor => {
@@ -574,7 +552,7 @@ pub fn plan_uses_video(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == exact_plan::BindingKind::Prop
                 && b.id == semantic_tag
-                && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
+                && exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str)
                     .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
         });
         !is_audio
@@ -625,7 +603,7 @@ pub fn plan_uses_hrefs(p: &Plan) -> bool {
 /// The only member of a constant gesture dataset. Conditional values and
 /// additional properties require a host that can rebind the whole program.
 pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&'a str> {
-    let mut ops = exact_plan::bytecode::instructions(p.read_code(p.code(b.expr)).0);
+    let mut ops = exact_plan::bytecode::instructions_of(p.read_code_at(b.expr).0);
     let key = ops.next()?.ok()?;
     let value = ops.next()?.ok()?;
     let build = ops.next()?.ok()?;

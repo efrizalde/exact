@@ -13,11 +13,10 @@
 //! `max-height`. Its wrappers are the unbroken run of flex columns above it that pass
 //! their content's height up: neither a scroll container, and none writes `height`,
 //! `max-height`, `aspect-ratio`, `overflow`, `position` or `navigationKey` (a host
-//! sizes a route), nor caps what it passes with a basis it cannot grow from under a
-//! zero minimum (CSS Flexbox §9.9.3). A box with `min-height=0` still passes its
-//! content's height (a box's min-content height is its content's whatever its minimum),
-//! so a run needs the repair on each. A wrapper that cannot shrink also ends the run:
-//! it keeps its content's height, so the repair above it would free nothing. So does
+//! sizes a route). A wrapper with a zero minimum and a definite flex basis
+//! contributes that basis when its parent sizes to content. A percentage basis
+//! still measures content in an indefinite column (CSS Flexbox §9.2).
+//! A wrapper that cannot shrink keeps its content height and ends the run. So does
 //! one whose `min-height` is computed: whether its content's height passes through it
 //! is unknown, and a wrapper above it would be named for a fix it may block. A wrapper
 //! is named when its parent is a flex column and it writes no `min-height`, and only
@@ -140,12 +139,7 @@ fn walk<'a>(
                     None if keyed => Some(definite),
                     nav => nav,
                 };
-                // A basis it cannot grow from, under a zero minimum, caps
-                // what it passes up (CSS Flexbox §9.9.3); a box that cannot
-                // shrink keeps its content's height whatever its minimum.
-                let caps = min == Some(false)
-                    && !flex.grow.is_some_and(|g| g > 0.0)
-                    && flex.content != Some(true);
+                let caps = min == Some(false) && flex.content != Some(true);
                 let shrinks = flex.shrink.is_some_and(|s| s > 0.0);
                 let (wrappers, run_bounded) =
                     if column && passes_content(&all) && !caps && shrinks && min.is_some() {

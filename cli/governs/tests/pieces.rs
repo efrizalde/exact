@@ -9,7 +9,7 @@ mod pieces {
     use std::process::Command;
 
     use exact_governs::{checks::Workspace, copied};
-    use exact_piece_table::{is_counted, source_lines, SOURCE_REVIEW};
+    use exact_piece_table::{is_counted, source_lines, under, SOURCE_REVIEW};
     use serde::Deserialize;
 
     #[test]
@@ -337,13 +337,6 @@ mod pieces {
         )
     }
 
-    fn covers(prefix: &str, path: &str) -> bool {
-        path == prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|s| s.starts_with('/'))
-    }
-
     impl Tree {
         fn read(root: &Path) -> Self {
             let files = String::from_utf8(git(root, &["ls-files", "-z"]))
@@ -395,7 +388,7 @@ mod pieces {
         fn owner(&self, file: &str) -> Option<&Row> {
             self.rows
                 .iter()
-                .filter(|r| covers(&r.path, file))
+                .filter(|r| under(file, &r.path))
                 .max_by_key(|r| r.path.len())
         }
 
@@ -516,7 +509,7 @@ mod pieces {
                     }
                 }
                 if let Some(p) = &row.interim {
-                    if !covers(&row.path, p)
+                    if !under(p, &row.path)
                         || p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
                         || !self.root.join(p).is_dir()
                         || !self.files.iter().any(|f| f.starts_with(&format!("{p}/")))
@@ -527,7 +520,7 @@ mod pieces {
                 if row
                     .interface
                     .as_deref()
-                    .is_none_or(|p| p.is_empty() || !self.files.iter().any(|f| covers(p, f)))
+                    .is_none_or(|p| p.is_empty() || !self.files.iter().any(|f| under(f, p)))
                 {
                     failures.push(format!("{}: interface must name a tracked file or directory; write interface = <boundary path>", row.path));
                 }

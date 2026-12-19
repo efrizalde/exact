@@ -4,30 +4,16 @@
 // (LLP 1183.009 O6–O17, LLP 1229 D4 Slice 4).
 import { existsSync, mkdirSync, readFileSync, rmdirSync, watch as fsWatch, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
-import { basename, extname, join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { scanPaths } from '../scripts/determinism.mjs';
-import {
-  DEFAULT_BUILD_JOBS,
-  buildCacheKey,
-  compileNativeCandidate,
-  compileSchemaCandidate,
-  compileWasmCandidate,
-  devCacheRoot,
-  generateSchemaSource,
-} from './build-cache.mjs';
+import * as builds from './build-cache.mjs';
 import { Refusal } from './line.mjs';
+import { pageHeaders } from './place.mjs';
 import { captureSnapshot, copyGenerationArtifacts } from './snapshot.mjs';
 
 const IGNORE_WATCH = /(?:^|\/)(?:target|dist|dist-kept|node_modules|\.git|engine)(?:\/|$)|\.DS_Store$/;
 const DEV_USAGE = 'game dev [--window] [--port N] [--once]';
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.json': 'application/json; charset=utf-8',
-};
 
 /** Parses `game dev` CLI arguments; refuses unknown flags with usage. */
 export function parseDevArgs(args = []) {
@@ -709,8 +695,10 @@ export function startWebReloadServer({
   tuneHandler = null,
   keyMap = {},
   defaultArgs,
+  files,
 }) {
   const streams = new Set();
+  let page;
   const gensRoot = join(cacheRoot, 'gen');
   const devRoot = import.meta.dir;
   const webRoot = resolve(import.meta.dir, '../web');
@@ -794,22 +782,17 @@ function bind({ canvas, options, keys, BRIDGE, held, contacts, buttons, listen, 
         });
       }
       if (pathname === '/host.mjs') {
-        return new Response(pageHost, { headers: { 'Content-Type': MIME['.mjs'] } });
+        return new Response(pageHost, { headers: pageHeaders(Bun.file('host.mjs')) });
       }
-      if (modules.has(pathname)) {
-        return new Response(Bun.file(modules.get(pathname)), { headers: { 'Content-Type': MIME['.mjs'] } });
-      }
-      if (pathname.startsWith('/dev/ring/') || pathname.startsWith('/gen/')) {
+      let file = modules.get(pathname);
+      if (pathname.startsWith('/gen/')) {
         if (pathname.includes('..')) return new Response('Forbidden', { status: 403 });
-        const file = pathname.startsWith('/gen/')
-          ? join(gensRoot, pathname.slice('/gen/'.length))
-          : join(webRoot, pathname.slice('/dev/'.length));
-        if (!existsSync(file)) return new Response('Not found', { status: 404 });
-        return new Response(Bun.file(file), {
-          headers: { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' },
-        });
+        file = join(gensRoot, pathname.slice('/gen/'.length));
       }
-      if (pathname === '/favicon.ico') return new Response(null, { status: 204 });
+      if (file) {
+        const body = Bun.file(file);
+        if (await body.exists()) return new Response(body, { headers: pageHeaders(body) });
+      }
       if (pathname === '/' || pathname === '/index.html') {
         const htmlPath = join(game.dir, 'web/index.html');
         const rawHtml = existsSync(htmlPath)
@@ -825,8 +808,18 @@ window.addEventListener('load', async () => {
   }
 }, { once: true });
 </script>`;
-        return new Response(html, { headers: { 'Content-Type': MIME['.html'] } });
+        return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
       }
+      if (page) {
+        let name;
+        try { name = decodeURIComponent(pathname.slice(1)); }
+        catch { return new Response('Bad URL', { status: 400 }); }
+        if (page.has(name)) {
+          const headers = { ...pageHeaders(Bun.file(name)), 'Cache-Control': 'no-store' };
+          return new Response(page.get(name), { headers });
+        }
+      }
+      if (pathname === '/favicon.ico') return new Response(null, { status: 204 });
       return new Response('Not found', { status: 404 });
     },
   });
@@ -834,6 +827,8 @@ window.addEventListener('load', async () => {
   return {
     url: `http://127.0.0.1:${server.port}`,
     port: server.port,
+    pageFiles: new Set(files),
+    setPage(next) { page = next; },
     broadcast,
     stop() {
       for (const c of streams) {
@@ -847,10 +842,7 @@ window.addEventListener('load', async () => {
   };
 }
 
-/**
- * Reads optional `keyMap` (`keys`) and `defaultArgs` (`start({})`) from `<game.dir>/page.mjs`
- * so the web dev shell binds keyboard controls and initial arguments automatically.
- */
+/** The development page uses the game's controls, initial arguments and declared files. */
 export async function loadPageShellOptions(gameDir) {
   const pageFile = join(gameDir, 'page.mjs');
   if (!existsSync(pageFile)) return { keyMap: {}, defaultArgs: undefined };
@@ -859,7 +851,7 @@ export async function loadPageShellOptions(gameDir) {
   const keyMap = desc.keys && typeof desc.keys === 'object' ? desc.keys : {};
   const defaultArgs =
     typeof desc.start === 'function' ? desc.start({}) : desc.defaultArgs;
-  return { keyMap, defaultArgs };
+  return { keyMap, defaultArgs, files: desc.files };
 }
 
 /**
@@ -880,7 +872,7 @@ export function createWebBuildLoop({
   singleBuild = false,
   env = process.env,
 }) {
-  const jobs = Number(env.CARGO_BUILD_JOBS ?? DEFAULT_BUILD_JOBS);
+  const jobs = Number(env.CARGO_BUILD_JOBS ?? builds.DEFAULT_BUILD_JOBS);
   let currentRun = null;
   let pending = false;
   let published = null;
@@ -904,7 +896,10 @@ export function createWebBuildLoop({
       }
     }
     try {
-      const { digest, snapshotMs } = captureSnapshot(game, snapshotDir, { engineCommit, env });
+      const { digest, snapshotMs, page, pageDigest } = captureSnapshot(game, snapshotDir, {
+        engineCommit, env, pageFiles: webServer.pageFiles,
+      });
+      if (page && !published) webServer.setPage(page);
       if (digest === published?.digest) {
         webServer.broadcast('retry');
         if (published.failedEdit) webServer.broadcast('diagnostic', { message: null });
@@ -942,11 +937,13 @@ export function createWebBuildLoop({
       const info = {
         gen: id,
         digest,
+        pageDigest,
         wasmUrl: `/gen/${id}/fixture.wasm`,
         schemaUrl: `/gen/${id}/schema.mjs`,
         snapshotMs,
         ...timings,
       };
+      if (page) webServer.setPage(page);
       webServer.broadcast('generation', info);
       published = { digest, result: { ok: true, ...info } };
       console.log(`game dev: gen ${id} ready (snapshot ${snapshotMs} ms, compile ${timings.compileMs} ms, schema ${timings.schemaMs} ms)`);
@@ -1006,7 +1003,7 @@ function reserve(root, prefix, first) {
 export async function dev(game, args = [], seams = {}) {
   const opts = parseDevArgs(args);
   const env = seams.env ?? process.env;
-  const root = devCacheRoot(game.dir, env);
+  const root = builds.devCacheRoot(game.dir, env);
   const { id, dir } = reserve(root, 'active-', 0);
   const stop = new AbortController();
   const interrupt = () => stop.abort();
@@ -1031,13 +1028,13 @@ async function runDev(game, opts, seams, env, cacheRoot, buildRoot, signal) {
 
   const shared = { game, cacheRoot, snapshotDir: join(buildRoot, 'snapshot'), engineCommit: commit, env };
   const forTarget = (target, compile) => {
-    const key = buildCacheKey({ engineCommit: commit, target });
+    const key = builds.buildCacheKey({ engineCommit: commit, target });
     const targetDir = join(buildRoot, 'target', key);
     return inputs => compile({ ...inputs, targetDir });
   };
 
   if (opts.window) {
-    const compile = forTarget('host', compileNativeCandidate);
+    const compile = forTarget('host', builds.compileNativeCandidate);
     const loop = createLoopController({
       ...shared,
       build: async ({ snapshotDir, genDir }) => {
@@ -1084,9 +1081,9 @@ async function runDev(game, opts, seams, env, cacheRoot, buildRoot, signal) {
     signal,
     webServer,
     singleBuild: opts.once,
-    compileWasm: seams.compileWasm ?? forTarget('wasm32', compileWasmCandidate),
-    compileSchema: seams.compileSchema ?? forTarget('host', compileSchemaCandidate),
-    generateSchema: seams.generateSchema ?? forTarget('host', generateSchemaSource),
+    compileWasm: seams.compileWasm ?? forTarget('wasm32', builds.compileWasmCandidate),
+    compileSchema: seams.compileSchema ?? forTarget('host', builds.compileSchemaCandidate),
+    generateSchema: seams.generateSchema ?? forTarget('host', builds.generateSchemaSource),
   });
 
   let watcher;

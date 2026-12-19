@@ -621,3 +621,90 @@ fn seeded_emergency_wrap_never_selects_part_of_an_emoji() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a signed-in Windows desktop with TSF"]
+fn seeded_distant_arrows_select_and_replace_one_grapheme() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let line = Line::new()?;
+    let prefix = "The quick brown fox jumps over the lazy dog. ".repeat(37_000);
+    let letters = ["W", "\u{200a}", "i", "🦊", "5", "e\u{301}", "Z"];
+    for (units, dpi) in [
+        (524_288, 144),
+        (1_048_576, 192),
+        (1_280_000, 120),
+        (1_650_000, 144),
+    ] {
+        let mut text = prefix[..units].to_owned();
+        let mut stops = vec![units];
+        for letter in letters {
+            text.push_str(letter);
+            stops.push(stops.last().unwrap() + letter.encode_utf16().count());
+        }
+        let end = *stops.last().unwrap();
+        let mut doc = Document::new(FIELD, 1, &text).unwrap();
+        doc.select(end..end).unwrap();
+        let store = Store::new(hwnd, doc);
+        store.enable_history();
+        let binding = Binding::focus(&store)?;
+        let paint = || line.paint(&store, RECTANGLE, dpi);
+        paint()?;
+        let mut x = caret(hwnd)?.x;
+        for right in [false, true] {
+            for i in 1..stops.len() {
+                let at = stops[if right { i } else { stops.len() - 1 - i }];
+                store.navigate(if right { Motion::Right } else { Motion::Left }, false)?;
+                assert_eq!(
+                    store.selection(),
+                    at..at,
+                    "dpi {dpi}, right {right}, step {i}"
+                );
+                paint()?;
+                let next = caret(hwnd)?.x;
+                assert!(if right { next > x } else { next < x });
+                x = next;
+            }
+        }
+        store.navigate(Motion::Left, false)?;
+        store.navigate(Motion::Left, true)?;
+        let accent = end - 3..end - 1;
+        assert_eq!(store.selection(), accent);
+        assert_eq!(store.selected_text()?, "e\u{301}");
+        paint()?;
+        let visible = store.span_rects(accent.clone())?;
+        assert_eq!(visible.len(), 1);
+        store.insert("Q")?;
+        paint()?;
+        assert_eq!(store.selection(), end - 2..end - 2);
+        assert_eq!(query(&binding, (end - 3) as i32)?.2, Some((end - 3) as i32));
+        assert!(store.value()?.ends_with("5QZ"));
+        assert!(store.undo()?);
+        paint()?;
+        assert_eq!(store.selection(), accent);
+        assert_eq!(store.selected_text()?, "e\u{301}");
+        assert_eq!(store.span_rects(accent.clone())?, visible);
+
+        store.insert("a\u{200a}אבג\u{200a}b")?;
+        paint()?;
+        // From the leading edge of א, Right enters the second space.
+        for (from, space) in [(1, 1), (2, 5)] {
+            let at = accent.start + from;
+            store.select_span(at..at)?;
+            store.navigate(Motion::Right, true)?;
+            let left = accent.start + space;
+            assert_eq!(store.selection(), left..left + 1, "dpi {dpi}, from {from}");
+            assert_eq!(store.caret_offset(), left + 1);
+        }
+        // A range client can put the caret on the leading edge of
+        // any letter, even after the last key left a trailing caret.
+        for at in units - 16..units {
+            store.select_span(at..at)?;
+            store.navigate(Motion::Right, true)?;
+            assert_eq!(store.selection(), at..at + 1);
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,24 @@
+component App:
+  state current = "A"
+  state visible = true
+  action choose(value: string):
+    current = value
+  action toggle:
+    visible = !visible
+  view:
+    scroll display="flex" flex-direction="column" width="100%" height="100%" box-sizing="border-box" padding=24 gap=12:
+      if visible:
+        row role="radiogroup" aria-label="Mode":
+          for item in ["A", "B"] key=item:
+            button role="radio" aria-label=item aria-checked=(current == item) press=choose(item) flex-grow=1 flex-basis=0:
+              text (item == "A" && current == "B" ? "Again" : item)
+      row role="radiogroup" aria-label="Custom" appearance="none":
+        for item in ["A", "B"] key=item:
+          button role="radio" aria-checked=(current == item) press=choose(item):
+            text `Custom ${item}`
+      row role="radiogroup" aria-label="Reversed" direction="rtl":
+        for item in ["A", "B"] key=item:
+          button role="radio" aria-checked=(current == item) disabled=(current == "A" && item == "B") press=choose(item) flex-grow=1 flex-basis=0:
+            text `Reverse ${item}` text-align="center"
+      button "Toggle choices" press=toggle
+      text `Mode ${current}`

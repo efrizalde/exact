@@ -21,7 +21,7 @@ pub(crate) fn pads_rows(p: &Plan, parent: NodesId) -> bool {
 fn defaults(
     p: &Plan,
     id: NodesId,
-    column: StyleColumn,
+    host: &crate::Links,
     parent: Option<NodesId>,
 ) -> Vec<(P, Value)> {
     let n = p.node(id);
@@ -32,9 +32,10 @@ fn defaults(
         bindings(p, id).any(|b| b.written && b.kind == BindingKind::Style && b.id == style as u16)
     };
     let mut out = Vec::new();
-    if enabled(p, parent) && fallback_eager(p, parent) && !written(StyleId::FlexShrink) {
+    if enabled(p, parent) && fallback_eager(p, parent, host) && !written(StyleId::FlexShrink) {
         out.push((P::SHRINK, Value::Number(0.0)));
     }
+    let column = host.style_column.unwrap_or(StyleColumn::Web);
     if column == StyleColumn::Terminal
         || !pads_rows(p, parent)
         || n.node_type == NodeType::TextInput as u8
@@ -58,8 +59,8 @@ fn defaults(
     out
 }
 
-pub(crate) fn rules(p: &Plan, id: NodesId, column: StyleColumn, out: &mut Vec<StyleRule>) {
-    for (property, value) in defaults(p, id, column, p.layout_parent(&p.node(id))) {
+pub(crate) fn rules(p: &Plan, id: NodesId, host: &crate::Links, out: &mut Vec<StyleRule>) {
+    for (property, value) in defaults(p, id, host, p.layout_parent(&p.node(id))) {
         let v = match value {
             Value::Number(n) if property == P::SHRINK => StyleValue::Factor((n as f32).to_bits()),
             Value::Number(n) => StyleValue::Length((n * 64.) as i32),
@@ -108,7 +109,7 @@ pub(crate) fn authored(program: &dyn Any) -> &dyn Any {
 /// a region with a cell row links this final application of its implied fields.
 pub(crate) fn select(
     p: &Plan,
-    column: StyleColumn,
+    host: &crate::Links,
     mut links: RegionLinks,
     program: Program,
 ) -> (RegionLinks, Program) {
@@ -119,7 +120,7 @@ pub(crate) fn select(
         .enumerate()
         .filter(|(_, n)| n.arm.is_some())
         .filter_map(|(i, node)| {
-            let values = defaults(p, NodesId(i as u32), column, parent(&node));
+            let values = defaults(p, NodesId(i as u32), host, parent(&node));
             (!values.is_empty()).then_some((i as u32, values))
         })
         .collect::<BTreeMap<_, _>>();

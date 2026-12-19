@@ -40,7 +40,10 @@ pub fn check(
                 for turn in &turns {
                     if matches!(
                         turn.input,
-                        Input::Press { .. } | Input::Type { .. } | Input::Paste { .. }
+                        Input::Press { .. }
+                            | Input::Type { .. }
+                            | Input::Paste { .. }
+                            | Input::Enter { .. }
                     ) && !matches!(turn.handler, Handler::Action { .. })
                     {
                         return Err(format!("{} did not run its input handler", turn.input));

@@ -11,11 +11,6 @@ pub(super) struct Images {
     reported: BTreeMap<SlotId, Source>,
 }
 
-pub(super) fn configured(plan: &Plan) -> Option<Box<Images>> {
-    let offline = std::env::var_os("EXACT_TEST_OFFLINE_IMAGES").is_some_and(|v| v == "1");
-    (offline && plan.handlers.iter().any(|h| h.event == EventKind::Error)).then(Box::default)
-}
-
 fn source(reader: &exact_core_plan::paint::Reader<'_>, row: &TextNode) -> Option<Source> {
     let url = row.properties.string(StringProperty::ImageSource)?;
     let generation = reader
@@ -29,6 +24,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Enable simulated failures for this authored test before it opens the app.
+    pub fn test_offline_images(&mut self) {
+        let Some(dev) = self.inspect.dev.as_mut().filter(|dev| dev.authored) else {
+            return;
+        };
+        let handlers = &self.plan.handlers;
+        if handlers.iter().any(|h| h.event == EventKind::Error) {
+            dev.offline_images.get_or_insert_default();
+        }
+    }
+
     fn pending_images(&mut self) -> Option<Vec<(SlotId, Source)>> {
         let images = self.inspect.dev.as_mut()?.offline_images.as_mut()?;
         let session = self.session.as_ref()?;

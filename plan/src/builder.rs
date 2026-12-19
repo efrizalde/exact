@@ -164,11 +164,12 @@ impl PlanBuilder {
         if let Some(code) = self.bodies.get(&bytes) {
             return *code;
         }
+        let pool = self.plan.code_mut();
         let code = Code {
-            offset: self.plan.code.len() as u32,
+            offset: pool.len() as u32,
             len: bytes.len() as u32,
         };
-        self.plan.code.to_mut().extend_from_slice(&bytes);
+        pool.extend_from_slice(&bytes);
         self.bodies.insert(bytes, code);
         code
     }

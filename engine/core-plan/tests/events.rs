@@ -52,7 +52,7 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
     let payloads = [
         None,
         Some(Value::str("x")),
-        Some(exact_core_plan::mouse_record(5, 7., 9.)),
+        Some(exact_core_plan::mouse_record(5, 7., 9., 1.)),
     ];
     for (seed, payload) in [false, true]
         .into_iter()
@@ -126,7 +126,7 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
                 "old"
             );
             // The same record reaches the action that declares it, after its bound argument.
-            let record = exact_core_plan::mouse_record(5, 7., 9.);
+            let record = exact_core_plan::mouse_record(5, 7., 9., 1.);
             s.dispatch(point, EventKind::Press, Some(record)).unwrap();
             assert_eq!(s.slot(SlotsId(1)), Some(&Value::str("new7")));
             s.dispatch(point, EventKind::Press, None).unwrap();

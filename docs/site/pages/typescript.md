@@ -187,13 +187,15 @@ export const grants = `clock
 crypto.random`;
 ```
 
+Named sources receive no `Storage` object. Native builds and the hostless runner refuse `sqlite.open` in `grants`. For [data kept on the device](data.md), check which hosts support `persist` and `collection`. If your iOS app needs SQLite, keep the connection in an [app-owned module](../../@main/modules/AUTHORING.md) and expose each transaction as one async operation. Each call to a named source starts with fresh module state in ibex.
+
 The web also refuses state outside a function: a top-level `let` or `var`, a top-level statement, and a top-level `const` whose value can change, unless it is wrapped in `Object.freeze`. Write functions that use only their arguments and constants, so they behave the same on every host.
 
 ibex stops a call that runs longer than 2 seconds, gives each runtime 64 MiB of memory and 1 MiB of stack, and refuses `eval` and `Function`.
 
 ## Check your code
 
-`exact check web`, `exact check macos` and `exact check linux` compile `app.ts` and refuse what this page lists. `exact check ios` and `exact check android` do not check `app.ts` yet, so check an app for iOS or Android with `exact check macos` or `exact test` too.
+`exact check web`, `exact check macos` and `exact check linux` compile `app.ts`. For named sources, `exact check ios`, `exact check android` and `exact check --strict` check the form of the `grants` export and flag `sqlite.open` without compiling TypeScript. Run the target build to check the full module.
 
 [Install the TypeScript tools](start.md#typescript-tools) in the cache. Exact looks for `exact/ts-tools/esbuild-0.28.2-tsc-7.0.2` under `$XDG_CACHE_HOME` and then `$HOME/.cache`. If you set `EXACT_TS_TOOLS_DIR`, Exact looks only there for esbuild and TypeScript. Android then needs `bin/exact-ts-build` in the same directory.
 

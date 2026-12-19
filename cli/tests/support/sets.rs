@@ -108,6 +108,10 @@ fn issue(dir: &Path, plan: &Value, expect: Option<&str>, pass: bool, extra: &str
         .collect::<Vec<_>>();
     let env = exact_cli::run(&args, dir);
     assert_eq!(env.verdict == Verdict::Pass, pass, "{env:?}");
+    if pass {
+        assert_eq!(env.result["plan_decoding"], "pending");
+        assert!(env.text.contains("Plan decoding pending"));
+    }
     env.result
 }
 

@@ -86,6 +86,11 @@ where
             let verdict = self.present_authored(verdict, &mut writes);
             (verdict, writes)
         };
+        // Observe every committed interval, even if a later turn undoes it before the host reads.
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        if verdict == Verdict::Accepted {
+            self.refresh_orientation();
+        }
         let effects = self.work_events();
         let index = self.recorded();
         self.log.turns.push(Turn {

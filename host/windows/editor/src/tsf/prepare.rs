@@ -85,7 +85,8 @@ impl Request {
         fn styles(effects: &Effects) -> impl Iterator<Item = &Decoration> {
             effects.iter().flat_map(|list| list.iter().map(|e| &e.0))
         }
-        self.text == other.text && styles(&self.effects).eq(styles(&other.effects))
+        (self.text.is_instance(&other.text) || self.text == other.text)
+            && styles(&self.effects).eq(styles(&other.effects))
     }
 
     fn shape(&self, factory: &IDWriteFactory, stop: Option<&Arc<AtomicBool>>) -> Result<Shape> {

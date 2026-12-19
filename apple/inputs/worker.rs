@@ -123,6 +123,8 @@ enum WorkerSignal {
     #[cfg(exact_button_metrics)]
     Buttons(exact_apple_session::button_metrics::Snapshot),
     Deadline(ArmedDeadline, f64),
+    #[cfg(exact_wall_clock)]
+    WallClock,
     #[cfg(all(exact_host_appkit, exact_native))]
     Shortcut(Target, ShownIdentity, u64),
     #[cfg(exact_canvas_images)]
@@ -262,6 +264,13 @@ impl WorkerCore {
                     #[cfg(exact_button_metrics)]
                     Some(WorkerSignal::Buttons(snapshot)) => {
                         snapshot.install(&mut self.loaded.engine)
+                    }
+                    #[cfg(exact_wall_clock)]
+                    Some(WorkerSignal::WallClock) => {
+                        match self.loaded.engine.refresh_wall_clock() {
+                            Ok(()) => Verdict::Accepted,
+                            Err(_) => Verdict::CommitRefused,
+                        }
                     }
                     Some(WorkerSignal::Deadline(arm, now_ms)) => {
                         self.loaded.engine.post_deadline(arm, now_ms)

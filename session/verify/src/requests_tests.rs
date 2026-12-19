@@ -514,12 +514,12 @@ component App:
                     replay::replay_observed(
                         app,
                         (path, panics),
-                        ("", &journal),
+                        &context,
                         (None, CompileMode::Development),
                         read,
                     )
                 } else {
-                    replay::replay(app, (path, panics), ("", &journal), None, read)
+                    replay::replay(app, (path, panics), &context, None, read)
                 }
             };
             let replayed =

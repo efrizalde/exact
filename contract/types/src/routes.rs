@@ -1,6 +1,7 @@
 //! @ref LLP 1038 D2/D3 — one checked table, four positional shapes, encoded paths.
 
 use super::*;
+use contract_syntax::RouteParamKindAst;
 
 #[path = "routes_guards.rs"]
 mod guards;
@@ -965,6 +966,25 @@ pub(super) fn check_open_window(
     check_route_location(url_arg, scope, shapes)
 }
 
+fn path_kind<'a>(shapes: &'a Shapes, route: &str, param: &str) -> &'a RouteParamKindAst {
+    shapes
+        .route_param_kinds
+        .get(&(route.to_owned(), param.to_owned()))
+        .unwrap_or(&RouteParamKindAst::Text)
+}
+
+fn accepts_route_value(kind: &RouteParamKindAst, ty: &Ty) -> bool {
+    match kind {
+        RouteParamKindAst::Text => ty.is_string() || matches!(ty, Ty::Number | Ty::Id(..)),
+        RouteParamKindAst::SafeUint | RouteParamKindAst::SafeInt => matches!(
+            ty,
+            Ty::Number | Ty::Id(_, contract_syntax::IdCarrier::Number)
+        ),
+        RouteParamKindAst::Bool => *ty == Ty::Bool,
+        RouteParamKindAst::Enum(_) => ty.is_string(),
+    }
+}
+
 /// The `path()` a template location spells, when each interpolation is a
 /// whole segment of one route's pattern and simple enough to write back:
 /// `` `/day/${d.key}` `` is `path("day", d.key)`. A query after it is
@@ -1052,10 +1072,13 @@ fn path_call(
             (true, [Err(e)]) => {
                 let value = written(e)?;
                 let ty = infer(e, scope, shapes).ok()?;
-                args.push(if ty.is_string() || ty == Ty::Number {
+                let kind = path_kind(shapes, &route.name, p.strip_prefix(':')?);
+                args.push(if accepts_route_value(kind, &ty) {
                     value
-                } else {
+                } else if matches!(kind, RouteParamKindAst::Text) {
                     format!("`${{{value}}}`")
+                } else {
+                    return None;
                 });
             }
             (true, [Ok(text)]) => args.push(format!("\"{text}\"")),
@@ -1144,29 +1167,6 @@ pub fn expand_path<'a>(
     if args.len() == 1 {
         return Ok(vec![PathPart::Text(route.pattern.clone())]);
     }
-    let check_route_kind =
-        |declared_kind: &contract_syntax::RouteParamKindAst, arg_ty: &Ty| -> bool {
-            use contract_syntax::RouteParamKindAst;
-            match declared_kind {
-                RouteParamKindAst::Text => {
-                    arg_ty.is_string() || matches!(arg_ty, Ty::Number | Ty::Id(..))
-                }
-                RouteParamKindAst::SafeUint | RouteParamKindAst::SafeInt => matches!(
-                    arg_ty,
-                    Ty::Number | Ty::Id(_, contract_syntax::IdCarrier::Number)
-                ),
-                RouteParamKindAst::Bool => *arg_ty == Ty::Bool,
-                RouteParamKindAst::Enum(_) => arg_ty.is_string() || matches!(arg_ty, Ty::Enum(_)),
-            }
-        };
-    let check_arg = |arg: &Expr, ty: Ty| match ty {
-        Ty::String | Ty::Id(..) | Ty::Number | Ty::Bool | Ty::Enum(_) => Ok(()),
-        _ => err(
-            "type-argument",
-            format!("`path()` expects a string, number, bool, enum, or `Id<T>`, given `{ty}`"),
-            arg.span(),
-        ),
-    };
     let mut values = positional.into_iter();
     let mut parts = Vec::new();
     for (i, segment) in route.pattern.split('/').enumerate() {
@@ -1176,22 +1176,18 @@ pub fn expand_path<'a>(
         if let Some(param_name) = segment.strip_prefix(':') {
             let arg = values.next().expect("arity checked");
             let arg_ty = infer(arg, scope, shapes)?;
-            if let Some(declared_kind) = shapes
-                .route_param_kinds
-                .get(&(route.name.clone(), param_name.to_owned()))
-            {
-                if !check_route_kind(declared_kind, &arg_ty) {
-                    return err(
-                        "type-argument",
-                        format!(
-                            "`path(\"{}\", ...)` parameter `:{param_name}` expects `{declared_kind:?}`, given `{arg_ty}`",
-                            route.name
-                        ),
-                        arg.span(),
-                    );
-                }
+            let kind = path_kind(shapes, &route.name, param_name);
+            if !accepts_route_value(kind, &arg_ty) {
+                let message = match kind {
+                    RouteParamKindAst::Text => format!(
+                        "`path()` expects a string, number, or `Id<T>`, given `{arg_ty}`"
+                    ),
+                    _ => format!(
+                        "`path(\"{name}\", ...)` parameter `:{param_name}` expects `{kind:?}`, given `{arg_ty}`"
+                    ),
+                };
+                return err("type-argument", message, arg.span());
             }
-            check_arg(arg, arg_ty)?;
             parts.push(PathPart::Segment(arg));
         } else if !segment.is_empty() {
             parts.push(PathPart::Text(segment.into()));
@@ -1236,7 +1232,7 @@ pub fn expand_path<'a>(
                         qspan,
                     );
                 };
-                if !check_route_kind(declared_kind, &arg_ty) {
+                if !accepts_route_value(declared_kind, &arg_ty) {
                     return err(
                         "type-argument",
                         format!(
@@ -1247,7 +1243,6 @@ pub fn expand_path<'a>(
                     );
                 }
             }
-            check_arg(qval, arg_ty)?;
             let sep = if idx == 0 { "?" } else { "&" };
             parts.push(PathPart::Text(format!("{sep}{qname}=")));
             parts.push(PathPart::Query(qval));

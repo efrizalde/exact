@@ -731,7 +731,9 @@ fn seeded_document_tracks_title_and_same_route_links() {
         .unwrap();
     host.frame().unwrap();
     let target = host.find("article-repeat").unwrap();
-    assert!(host.take_native_aim().contains(&(target, false)));
+    assert!(host
+        .take_native_aim()
+        .contains(&(target, exact_linux::host::Aimed::Reveal)));
     host.press(host.find("nav-form").unwrap()).unwrap();
     host.frame().unwrap();
     let field = host.find("reply-address").unwrap();

@@ -21,9 +21,8 @@ impl WindowCommit {
 }
 
 #[cfg(not(exact_core_no_std))]
-pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
+pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> EventKind {
     use exact_engine_api::FieldAction::*;
-    use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
         Hover(_) => EventKind::Hover,
@@ -106,11 +105,11 @@ where
             }
             #[cfg(exact_native)]
             Event::Native {
-                kind: exact_scene::NativeEvent::Refresh,
+                kind: exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart,
                 request,
                 value,
                 ..
-            } => self.validate_refresh_input(None, *request, value),
+            } => self.validate_scroll_action(None, *request, value),
             #[cfg(exact_native)]
             Event::Submit { .. } => Some(Verdict::AppRefused),
             _ => None,
@@ -395,6 +394,16 @@ where
             #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
             Event::Field { node, action } => self.dispatch_field(*node, action, writes),
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
+            #[cfg(all(
+                feature = "development",
+                not(any(exact_core_no_std, exact_core_product))
+            ))]
+            Event::Pick { node, wire } => self.authored_pick(*node, wire.as_deref(), writes),
+            #[cfg(all(
+                not(exact_core_no_std),
+                any(not(feature = "development"), exact_core_product)
+            ))]
+            Event::Pick { .. } => Verdict::AppRefused,
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {
                     return Verdict::AppRefused;
@@ -410,6 +419,7 @@ where
             }
             Event::Press { node }
             | Event::Text { node, .. }
+            | Event::Enter { node }
             | Event::Paste { node, .. }
             | Event::ContextMenu { node } => {
                 use exact_plan::EventKind::{Input, Press};
@@ -462,17 +472,16 @@ where
                     };
                     (kind, Some(value))
                 } else {
-                    let context = matches!(event, Event::ContextMenu { .. });
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
                         not(exact_core_product)
                     ))]
-                    let session = match self.authored_press(id, context, writes) {
+                    let session = match self.authored_activation(id, event, writes) {
                         Some(verdict) => return verdict,
                         None => self.session.as_ref().expect("mounted target"),
                     };
-                    if context {
+                    if !matches!(event, Event::Press { .. }) {
                         return Verdict::AppRefused;
                     }
                     if session.handler(id, Press).is_none() {
@@ -567,9 +576,19 @@ where
         value: &mut String,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        use exact_plan::EventKind;
         use exact_scene::NativeEvent;
         let session = self.session.as_ref().expect("mounted target");
+        let receiver = |event| {
+            // Drag exit notifications must still reach a disabled target.
+            let id = match event {
+                EventKind::Dragleave | EventKind::Dragend => {
+                    session.shown_target(&self.view.numbers, target.node, target.generation)?
+                }
+                _ => self.live_native_slot(target, true)?,
+            };
+            session.handler(id, event)?;
+            Some(id)
+        };
         match kind {
             NativeEvent::Navigate => {
                 let Some(id) = self.live_native_slot(target, true) else {
@@ -615,12 +634,7 @@ where
                     _ => EventKind::Drop,
                 };
                 let delivery = |event| {
-                    let id = if event == EventKind::Dragleave {
-                        session.shown_target(&self.view.numbers, target.node, target.generation)?
-                    } else {
-                        self.live_native_slot(target, true)?
-                    };
-                    session.handler(id, event)?;
+                    let id = receiver(event)?;
                     let reader = session.reader();
                     let row = reader.get(id)?;
                     let payload = crate::native::local_drop(&row.properties, value, event)?;
@@ -643,20 +657,14 @@ where
                 if request != 0 || !value.is_empty() {
                     return Verdict::AppRefused;
                 }
-                let (slot, event) = if kind == NativeEvent::DragStart {
-                    (self.live_native_slot(target, true), EventKind::Dragstart)
+                let event = if kind == NativeEvent::DragStart {
+                    EventKind::Dragstart
                 } else {
-                    (
-                        session.shown_target(&self.view.numbers, target.node, target.generation),
-                        EventKind::Dragend,
-                    )
+                    EventKind::Dragend
                 };
-                let Some(id) = slot else {
+                let Some(id) = receiver(event) else {
                     return Verdict::Dropped;
                 };
-                if session.handler(id, event).is_none() {
-                    return Verdict::Dropped;
-                }
                 self.deliver_action(id, event, None, writes)
             }
             NativeEvent::Contextmenu => {
@@ -709,20 +717,24 @@ where
                 self.deliver_action(id, event_kind, payload, writes)
             }
             NativeEvent::FieldSelection => {
-                let Some(id) = self.live_native_slot(target, true) else {
+                let event = EventKind::Selectionchange;
+                let Some(id) = receiver(event) else {
                     return Verdict::Dropped;
                 };
-                let event = EventKind::Selectionchange;
-                if session.handler(id, event).is_none() {
-                    return Verdict::Dropped;
-                }
                 let Some(record) = gesture_commit::field_selection(request, value) else {
                     return Verdict::Dropped;
                 };
                 self.deliver_action(id, event, Some(record), writes)
             }
             NativeEvent::IntrinsicSize => self.dispatch_native_size(target, request, value),
-            NativeEvent::Refresh => self.dispatch_native_refresh(target, request, value, writes),
+            NativeEvent::Refresh | NativeEvent::ScrollDragStart => {
+                let event = if kind == NativeEvent::Refresh {
+                    EventKind::Refresh
+                } else {
+                    EventKind::Scrolldragstart
+                };
+                self.dispatch_scroll_action(target, event, request, value, writes)
+            }
             NativeEvent::ControlInput | NativeEvent::ControlChange => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
@@ -759,12 +771,11 @@ where
                 else {
                     return Verdict::AppRefused;
                 };
-                let Some(id) = self.live_native_slot(target, true) else {
+                let Some(id) = receiver(event_kind) else {
                     return Verdict::Dropped;
                 };
-                if session.handler(id, event_kind).is_none()
-                    || (kind == NativeEvent::HeightRelease
-                        && !gesture_commit::height_release_allowed(session, id))
+                if kind == NativeEvent::HeightRelease
+                    && !gesture_commit::height_release_allowed(session, id)
                 {
                     return Verdict::Dropped;
                 }
@@ -791,12 +802,9 @@ where
                 if !self.view.sites.hover {
                     return Verdict::AppRefused;
                 }
-                let Some(id) = self.live_native_slot(target, true) else {
+                let Some(id) = receiver(EventKind::Hover) else {
                     return Verdict::Dropped;
                 };
-                if session.handler(id, EventKind::Hover).is_none() {
-                    return Verdict::Dropped;
-                }
                 let entered = kind == NativeEvent::HoverEnter;
                 self.deliver_action(id, EventKind::Hover, Some(Value::Bool(entered)), writes)
             }
@@ -867,80 +875,54 @@ where
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let Some(id) = self.live_native_slot(target, kind == exact_scene::NativeEvent::Activate)
-        else {
+        use exact_scene::NativeEvent;
+        let Some(id) = self.live_native_slot(target, kind == NativeEvent::Activate) else {
             return Verdict::Dropped;
         };
-        let (verdict, allowed) = match kind {
-            exact_scene::NativeEvent::Activate => {
-                let mouse = if cfg!(exact_host_appkit) && !value.is_empty() {
-                    let Some(record) = gesture_commit::mouse(value) else {
-                        return Verdict::AppRefused;
-                    };
-                    Some(record)
-                } else {
-                    None
+        let (event, payload) = match kind {
+            NativeEvent::Activate if cfg!(exact_host_appkit) && !value.is_empty() => {
+                let Some(record) = gesture_commit::mouse(value) else {
+                    return Verdict::AppRefused;
                 };
-                let event = exact_plan::EventKind::Press;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
-                    self.deliver_action(id, event, mouse, writes)
-                } else {
-                    Verdict::Accepted
-                };
-                (verdict, false)
+                (EventKind::Press, Some(record))
             }
-            exact_scene::NativeEvent::Close => {
-                let event = exact_plan::EventKind::Close;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
-                    self.deliver_action(id, event, None, writes)
-                } else {
-                    Verdict::Accepted
-                };
-                (verdict, false)
-            }
-            exact_scene::NativeEvent::RequestClose => {
-                let session = self.session.as_mut().expect("displayed document");
-                let event = exact_plan::EventKind::Cancel;
-                let has = session.handler(id, event).is_some();
-                let mut prior_commands = session.drain_commands();
-                #[cfg(not(exact_core_no_std))]
-                let dialog_cmds_before = self.pending_dialog_command_count();
-                let verdict = if has {
-                    self.deliver_action(id, event, None, writes)
-                } else {
-                    Verdict::Accepted
-                };
-                #[cfg(not(exact_core_no_std))]
-                let dialog_cmds_added = self.pending_dialog_command_count() > dialog_cmds_before;
-                #[cfg(exact_core_no_std)]
-                let dialog_cmds_added = false;
-                let session = self.session.as_mut().expect("displayed document");
-                let mut allowed = !dialog_cmds_added;
-                for command in session.drain_commands() {
-                    if command.0 == "haptic" {
-                        prior_commands.push(command);
-                    } else {
-                        allowed = false;
-                    }
-                }
-                if !prior_commands.is_empty() {
-                    session.restore_commands(prior_commands);
-                }
-                (verdict, allowed)
-            }
+            NativeEvent::Activate => (EventKind::Press, None),
+            NativeEvent::Close => (EventKind::Close, None),
+            NativeEvent::RequestClose => (EventKind::Cancel, None),
             _ => return Verdict::Dropped,
+        };
+        let session = self.session.as_mut().expect("displayed document");
+        let has = session.handler(id, event).is_some();
+        // Only a cancel handler can veto the native close with a command.
+        let prior = (kind == NativeEvent::RequestClose).then(|| session.drain_commands());
+        #[cfg(not(exact_core_no_std))]
+        let dialog_cmds_before = prior.as_ref().map(|_| self.pending_dialog_command_count());
+        let verdict = if has {
+            self.deliver_action(id, event, payload, writes)
+        } else {
+            Verdict::Accepted
+        };
+        let allowed = if let Some(mut prior_commands) = prior {
+            #[cfg(not(exact_core_no_std))]
+            let dialog_cmds_added =
+                dialog_cmds_before.is_some_and(|n| self.pending_dialog_command_count() > n);
+            #[cfg(exact_core_no_std)]
+            let dialog_cmds_added = false;
+            let session = self.session.as_mut().expect("displayed document");
+            let mut allowed = !dialog_cmds_added;
+            for command in session.drain_commands() {
+                if command.0 == "haptic" {
+                    prior_commands.push(command);
+                } else {
+                    allowed = false;
+                }
+            }
+            if !prior_commands.is_empty() {
+                session.restore_commands(prior_commands);
+            }
+            allowed
+        } else {
+            false
         };
         if verdict == Verdict::Accepted {
             self.view.native_decision = exact_scene::NativeDecision::new(
@@ -1160,7 +1142,9 @@ where
         view: &mut PublicationState<SELECT>,
         window: &WindowState,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
-        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS } {
+        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS }
+            && !session.hostless_lists()
+        {
             for (_, args) in
                 session.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 7)
             {
@@ -1204,11 +1188,10 @@ where
         if session.commands().is_empty() {
             return;
         }
-        for args in session.drain_named_commands("postMessage") {
-            if let (Some(text), Some(target)) = (
-                args.first().and_then(Value::as_str),
-                args.get(1).and_then(Value::as_str),
-            ) {
+        for (_, args) in
+            session.drain_command_overloads(|name, arity| name == "postMessage" && arity == 2)
+        {
+            if let (Some(text), Some(target)) = (args[0].as_str(), args[1].as_str()) {
                 self.window.surface_messages.push(crate::SurfaceMessage {
                     target: target.to_owned(),
                     text: text.to_owned(),
