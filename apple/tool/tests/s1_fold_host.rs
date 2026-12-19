@@ -1462,27 +1462,23 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         sim.name, sim.runtime, sim.udid
     );
 
-    let res = run_on_sim(&sim, &bin);
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    let stderr = String::from_utf8_lossy(&res.stderr);
+    let check = |path: &Path, markers: &[&str]| {
+        let result = run_on_sim(&sim, path);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            result.status.success() && markers.iter().all(|&s| stdout.contains(s)),
+            "{path:?} expected {markers:?}, got {}:\n{stdout}\n{stderr}",
+            result.status
+        );
+        stdout.into_owned()
+    };
+    let stdout = check(&bin, &["S1_FOLD_HOST_SIM_PASSED"]);
     eprintln!("s1_fold_host stdout:\n{stdout}");
-    assert!(
-        res.status.success() && stdout.contains("S1_FOLD_HOST_SIM_PASSED"),
-        "S1 FoldHost simulator probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        res.status
-    );
-
     let has_ios_27_1 = stdout.contains("IOS_27_1_APIS_EXECUTED=true");
-    let applier_res = run_on_sim(&sim, &applier_bin);
-    let applier_out = String::from_utf8_lossy(&applier_res.stdout);
-    let applier_err = String::from_utf8_lossy(&applier_res.stderr);
-    assert!(
-        applier_res.status.success()
-            && applier_out.contains("DIRECT_ROWS_PASSED")
-            && (!has_ios_27_1 || applier_out.contains("FOLD_APPLIER_PASSED")),
-        "FoldApplierProbe failed:\nstatus={:?}\nstdout:\n{applier_out}\nstderr:\n{applier_err}",
-        applier_res.status
-    );
+    let markers = ["DIRECT_ROWS_PASSED", "FOLD_APPLIER_PASSED"];
+    let required = if has_ios_27_1 { 2 } else { 1 };
+    check(&applier_bin, &markers[..required]);
     let mut failures = 0;
     for (seed, expected, ios_27_1_only) in seeds {
         if ios_27_1_only && !has_ios_27_1 {
