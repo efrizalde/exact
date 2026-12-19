@@ -590,6 +590,7 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 }
 
 mod fields;
+pub use exact_origin_state::time::reads_wall_clock;
 pub use fields::{date_picker, growing_textarea, textarea};
 pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,

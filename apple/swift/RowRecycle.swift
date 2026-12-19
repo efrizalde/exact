@@ -190,27 +190,16 @@ extension SessionView {
       })
   }
 }
-@inline(__always)
 private func resetRecycledLabel<T: UIView>(_: T, _: UIView) {}
-@inline(__always)
 private func resetRecycledVideo<T: UIView>(_: T, _: UIView) {}
-@inline(__always)
 private func resetRecycledNativeView<T: UIView>(_: T, _: UIView) {}
-@inline(__always)
 private func resetRecycledMaterial<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetRecycledBoxShadow<T: UIView>(_: T, _: UInt32) {}
-@inline(__always)
 private func resetRecycledTransform<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetRecycledScrollEdge<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetRecycledRefreshHook<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetRecycledMotion<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetPooledLayerMotion<T: UIView>(_: T, _: CALayer) {}
-@inline(__always)
 private func resetPooledLayerScope<T>(_ layer: T) {}
 
 @inline(__always) private func resetRecycledSelectHook<T: UIView>(_: T, _: UIView) {}

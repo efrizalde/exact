@@ -49,6 +49,17 @@ pub fn needs_dialogs(plan: &Plan) -> bool {
         })
 }
 
+/// Name the command or status field that requires a linked update checker.
+pub fn delivery_check_key(plan: &Plan) -> Option<&'static str> {
+    if any_command(plan, |name, _| name == crate::DELIVERY_CHECK) {
+        return Some(crate::DELIVERY_CHECK_KEY);
+    }
+    plan.resources.iter().find(|row| {
+        plan.str(row.source) == "exactDelivery" && plan.field_index(row.ty, "checkStatus").is_some()
+    })?;
+    Some("resource.exactDelivery")
+}
+
 pub fn root_font_command_required(plan: &Plan) -> bool {
     any_command(plan, |name, _| name == crate::support::ROOT_FONT_COMMAND)
 }

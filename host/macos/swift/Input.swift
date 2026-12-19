@@ -408,7 +408,9 @@ extension NSWindow {
       macInputWindow(host) === self
     else { return false }
     let atRoot = firstResponder === self || firstResponder === root
-    guard let origin = atRoot ? root : firstResponder as? SceneControlView else { return false }
+    guard let origin = atRoot ? root : firstResponder as? NSView,
+      atRoot || origin is SceneControlView || macTabFocusNode(origin) != nil
+    else { return false }
     if atRoot && host.dispatchMacKeyEvent(event) { return true }
     if event.modifierFlags.contains(.shift) {
       selectKeyView(preceding: origin)

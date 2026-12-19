@@ -84,9 +84,9 @@ pub fn appkit_command(name: &str) -> bool {
 mod queries;
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
-    any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
-    haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    root_font_command_required, surface_resource_reads,
+    any_command, app_source_names, app_sources, back_guards_required, delivery_check_key,
+    dialog_commands_required, haptic_commands_required, has_app_sources, list_seek_required,
+    needs_dialogs, never_wakes, root_font_command_required, surface_resource_reads,
 };
 mod regions;
 mod sites;

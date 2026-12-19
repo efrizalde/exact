@@ -2664,11 +2664,17 @@ dismissal against the picker window itself.
     stop at the document edge. Stop scrolling on reentry, release,
     cancellation, focus transfer or capture loss. A [canceled timer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-killtimer)
     can leave a message behind. Give each new timer its own identifier.
+  - [Finish the selection](../host/windows/form/tests/desktop/actions.rs)
+    at the [button release position](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-lbuttonup)
+    even if the last mouse move stopped short. Skip a repeated position
+    so release at an edge cannot add a scroll step. For character and
+    word drags, release capture if an edit or another selection takes
+    over. [Check queued ticks](../host/windows/form/tests/desktop/services.rs)
+    after the button lifts in both single-line and multiline fields.
   - Double-clicking ordinary text selects a word. Keep capture while the
     second button press lasts. Extend by whole words and include the
-    starting word when reversing direction. Release capture if an edit
-    or another selection interrupts the gesture. The private field keeps
-    its single selection unit. [Test both directions](../host/windows/form/tests/desktop/services.rs)
+    starting word when reversing direction. The private field keeps its
+    single selection unit. [Test both directions](../host/windows/form/tests/desktop/services.rs)
     and check that the next single click restores character selection.
   - Publish Contract `maxlength` with the companion revision (LLP 1211
     D3), even when the limit is the only change. Count UTF-16 units after

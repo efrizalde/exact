@@ -81,6 +81,55 @@ extension ExactMacAppDelegate {
         return abs(sheet.bounds.width - host.bounds.width) < 1
       }
     }
+    guard
+      let picker = view("mode")?.subviews.first(where: { $0 is NSSegmentedControl })
+        as? NSSegmentedControl, picker.selectedSegment == 1,
+      window.makeFirstResponder(picker), window.firstResponder === picker
+    else { fatalError("cannot focus inspector picker") }
+    func chooseWithArrow(_ owner: NSWindow, left: Bool) {
+      until("lost inspector picker focus in \(owner === window ? "column" : "sheet")") {
+        owner.firstResponder === picker
+      }
+      let key = left ? "\u{f702}" : "\u{f703}"
+      let arrow = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: owner.windowNumber,
+        context: nil, characters: key, charactersIgnoringModifiers: key,
+        isARepeat: false, keyCode: left ? 123 : 124)!
+      owner.sendEvent(arrow)
+      until("inspector picker did not switch") {
+        host.snapshot?.text(find("selection")!) == (left ? "Map" : "Activities")
+      }
+      for backward in [false, true] {
+        let key = backward ? "\u{19}" : "\t"
+        let event = NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: backward ? [.shift] : [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: owner.windowNumber,
+          context: nil, characters: key, charactersIgnoringModifiers: key,
+          isARepeat: false, keyCode: 48)!
+        owner.sendEvent(event)
+        let actual = host.activeFocusedMacNodeId()
+        precondition(owner.makeFirstResponder(picker))
+        if backward {
+          owner.selectKeyView(preceding: picker)
+        } else {
+          owner.selectKeyView(following: picker)
+        }
+        let expected = host.activeFocusedMacNodeId()
+        guard owner.firstResponder !== picker, let expected, actual == expected else {
+          fatalError(
+            "Picker Tab backward=\(backward), key \(String(describing: actual)), command \(String(describing: expected))"
+          )
+        }
+        precondition(owner.makeFirstResponder(picker))
+      }
+    }
+    resize(390, 430)
+    checkSheet(panel)
+    chooseWithArrow(host.routeSheets.front!, left: true)
+    resize(1024)
+    until("picker did not return", attached)
+    chooseWithArrow(window, left: false)
     guard let draft = (view("draft") as? SceneTextAreaScroll)?.textArea,
       window.makeFirstResponder(draft)
     else { fatalError("cannot focus inspector editor") }

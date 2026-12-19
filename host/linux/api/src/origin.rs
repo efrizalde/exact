@@ -2,6 +2,12 @@
 use super::*;
 use exact_plan::collection::{Admission, CollectionPlan, ORIGIN};
 
+pub fn has_datetime(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Datetime as u16)
+}
+
 pub fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
     validated(bytes, false)
 }

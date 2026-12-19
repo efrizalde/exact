@@ -10,12 +10,12 @@ use crate::plist::{
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
-use exact_core_plan::{AdmissionHost, StyleOptOuts, DELIVERY_CHECK};
+use exact_core_plan::{AdmissionHost, StyleOptOuts};
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
 use exact_plan::{BindingKind, BindingsRow, NodesId, NodesRow, Plan};
-use exact_schema::StyleId;
+use exact_schema::{PropId, StyleId};
 use exact_toolchain_api::{plan_ios_build_mode, HostBuildMode, HostEnvironment, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -573,6 +573,7 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
             .nodes
             .iter()
             .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
+        || exact_core_plan::native_tables::uses_audio(plan)
         || exact_core_link::plan_uses_video(plan)
         || exact_core_link::plan_uses_material(plan)
         || exact_core_link::plan_uses_native_tab_bar(plan)
@@ -597,16 +598,8 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
     })
 }
 
-/// Stamped and resident hosts cannot link the app's signed bootstrap.
 pub fn unlinked_delivery(plan: &Plan) -> Option<(&'static str, &'static str)> {
-    let key = if exact_core_plan::any_command(plan, |name, _| name == DELIVERY_CHECK) {
-        exact_core_plan::DELIVERY_CHECK_KEY
-    } else {
-        plan.resources.iter().find(|r| {
-            plan.str(r.source) == "exactDelivery" && plan.field_index(r.ty, "checkStatus").is_some()
-        })?;
-        "resource.exactDelivery"
-    };
+    let key = exact_core_plan::delivery_check_key(plan)?;
     Some((key, "To use deliveryCheck() or checkStatus on iOS, add a signed delivery.json beside app.contract and build a standalone app."))
 }
 
@@ -616,6 +609,13 @@ pub fn unlinked_list_placement(plan: &Plan) -> Option<(&'static str, &'static st
     exact_core_plan::lists::starts_at_end(plan).then_some((
         "list.window-policy",
         r#"Opening a list with scroll-start="end" requires a per-app UIKit link with list placement. Use scroll-start="start" on this host."#,
+    ))
+}
+
+pub fn unlinked_audio(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::native_tables::uses_audio(plan).then_some((
+        "node.Audio",
+        "Omit audio or build a standalone UIKit app for foreground playback.",
     ))
 }
 
@@ -635,7 +635,7 @@ pub fn unlinked_orientationlock(plan: &Plan) -> Option<(&'static str, &'static s
     ))
 }
 
-fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
+fn uses_any_prop(plan: &Plan, props: &[PropId]) -> bool {
     plan.bindings
         .iter()
         .any(|b| b.kind == BindingKind::Prop && props.iter().any(|&prop| prop as u16 == b.id))
@@ -643,7 +643,6 @@ fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
 
 /// Only a linked UIKit host installs controller preferences (LLP 1105).
 pub fn system_bars(plan: &Plan) -> bool {
-    use exact_schema::PropId;
     uses_any_prop(plan, &[PropId::StatusBarStyle, PropId::SystemBarsHidden])
 }
 
@@ -704,6 +703,7 @@ fn classify_plan(
     }
     for (kind, check) in [
         ("delivery_check_unlinked", unlinked_delivery(plan)),
+        ("audio_unlinked", unlinked_audio(plan)),
         ("list_placement_unlinked", unlinked_list_placement(plan)),
         ("orientationlock_unlinked", unlinked_orientationlock(plan)),
         ("wakelock_unlinked", unlinked_wakelock(plan)),
@@ -720,10 +720,7 @@ fn classify_plan(
         );
     }
     if uses_any_prop(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
-        || uses_any_prop(
-            plan,
-            &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
-        )
+        || uses_any_prop(plan, &[PropId::RespectsSystemMinimumLayoutMargins])
     {
         contract_reason(
             reasons,

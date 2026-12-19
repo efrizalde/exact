@@ -3,7 +3,7 @@
 use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
-use exact_plan::{BindingKind, NodesId, NodesRow, Plan};
+use exact_plan::{NodesId, NodesRow, Plan};
 use exact_schema::{ControlKind, NodeType, PropId};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -198,6 +198,34 @@ pub(crate) fn fresh_entry(
         .map_err(|error| format!("/start_url {error}"))
 }
 
+pub(crate) fn audio(
+    plan: &Plan,
+    manifest: &serde_json::Value,
+    standalone: bool,
+) -> Result<bool, &'static str> {
+    let Some((_, unlinked)) = exact_apple_stamp::classify::unlinked_audio(plan) else {
+        return Ok(false);
+    };
+    if !standalone {
+        return Err(unlinked);
+    }
+    if manifest["host"]["ios"]["backgroundModes"]
+        .as_array()
+        .is_some_and(|modes| modes.iter().any(|mode| mode == "audio"))
+    {
+        return Err(
+            "Remove audio from host.ios.backgroundModes. UIKit audio plays only in the foreground.",
+        );
+    }
+    if plan.nodes.iter().any(|n| {
+        exact_core_plan::native_tables::is_audio(plan, &n)
+            && !exact_core_plan::native_tables::foreground_audio(plan, &n)
+    }) {
+        return Err("Use foreground audio without controls or handlers. Bind src, paused, autoplay, loop, muted, volume or playbackRate.");
+    }
+    Ok(true)
+}
+
 /// Checks whether `plan` is admitted for native iOS without spawning Cargo or Swift.
 pub fn admit_ios_plan(
     plan: &Plan,
@@ -273,6 +301,13 @@ pub fn check_ios_plan(
     if !standalone {
         check(exact_apple_stamp::classify::unlinked_wakelock(plan));
         check(exact_apple_stamp::classify::unlinked_orientationlock(plan));
+    }
+    if let Err(message) = audio(plan, &manifest.json, standalone) {
+        refusals.push(app_error(
+            Some("node.Audio".into()),
+            message.into(),
+            Some(message.into()),
+        ));
     }
     if let Some((node, message)) = crate::build::button_metrics::target_error(plan, &manifest) {
         let binding = plan
@@ -422,6 +457,7 @@ pub fn check_ios_plan(
         || exact_core_link::plan_uses_scroll_edge(plan)
         || exact_core_link::plan_uses_press_feedback(plan)
         || exact_core_link::plan_uses_animations(plan)
+        || exact_core_plan::native_tables::uses_audio(plan)
         || exact_core_link::plan_uses_video(plan)
         || exact_core_link::plan_uses_native_views(plan)
         || exact_core_link::plan_uses_refresh(plan)
