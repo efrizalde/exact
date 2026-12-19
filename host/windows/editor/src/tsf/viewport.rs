@@ -355,28 +355,35 @@ impl<'a> Builder<'a> {
             height,
         }))
     }
-
-    fn prepend(&mut self, rows: &mut VecDeque<Paragraph>, margin: f32) -> Result<()> {
-        while rows[0].number > 0 && rows[0].y > -margin {
-            let number = rows[0].number - 1;
-            let required = rows[0].y > 0. || self.needs_margin(true);
-            let Some(mut row) = self.paragraph(number, required)? else {
-                break;
-            };
-            row.y = rows[0].y - row.height;
-            rows.push_front(row);
-        }
-        if rows[0].y > 0. {
-            let shift = rows[0].y;
-            for p in rows {
-                p.y -= shift;
-            }
-        }
-        Ok(())
-    }
 }
 
 impl Layout {
+    fn shift(&mut self, dy: f32) {
+        for p in &mut self.paragraphs {
+            p.y += dy;
+        }
+    }
+
+    fn prepend(&mut self, builder: &mut Builder<'_>, margin: f32, top: f32) -> Result<()> {
+        let rows = &mut self.paragraphs;
+        while let Some(first) = rows.front().filter(|p| p.number > 0 && p.y > -margin) {
+            // Hidden text can wait only if the preceding lines fill
+            // the space above this row even without wrapping.
+            let covered = top.min(first.number as f32 * self.pitch);
+            let required = first.y > covered || builder.needs_margin(true);
+            let Some(mut row) = builder.paragraph(first.number - 1, required)? else {
+                return Ok(());
+            };
+            row.y = first.y - row.height;
+            rows.push_front(row);
+        }
+        let gap = rows[0].y;
+        if gap > 0. {
+            self.shift(-gap);
+        }
+        Ok(())
+    }
+
     fn width(&self) -> f32 {
         (self.bounds.right - self.bounds.left) as f32
     }
@@ -479,10 +486,9 @@ impl Layout {
                         || bounds.bottom - bounds.top >= l.bounds.bottom - l.bounds.top)
             })
             .and_then(|l| l.paragraphs.iter().find(|p| p.y + p.height > 0.));
-        let number = match pinned {
-            Some(top) => top.number,
-            None => source.char_to_line(source.utf16_cu_to_char(caret)),
-        };
+        let number = pinned
+            .map(|p| p.number)
+            .unwrap_or_else(|| source.char_to_line(source.utf16_cu_to_char(caret)));
         let mut builder = Builder {
             source,
             #[cfg(feature = "markdown")]
@@ -573,7 +579,10 @@ impl Layout {
             pitch,
             target: renderer.target.clone(),
         };
-        if let Err(e) = view.fill(&mut builder) {
+        // A scroll or explicit reveal can pin the first row of the
+        // full field for a later rewrap, even above the page.
+        let pin = scroll != 0 || !turns.is_empty() || matches!(requested, Reveal::Text(..));
+        if let Err(e) = view.fill(&mut builder, pin) {
             // A missing neighbor can shift every row on screen. Only
             // relative keyboard moves can use the rows already shaped.
             if e.code() == TS_E_NOLAYOUT {
@@ -585,11 +594,8 @@ impl Layout {
             // Resolve the new page before replay. A turn clipped at the
             // document edge must not cancel a later turn back into it.
             for turn in turns.steps().chain((scroll != 0).then_some(scroll)) {
-                let shift = distance(turn);
-                for row in &mut view.paragraphs {
-                    row.y -= shift;
-                }
-                view.fill(&mut builder)?;
+                view.shift(-distance(turn));
+                view.fill(&mut builder, true)?;
                 view.paragraphs
                     .retain(|row| row.y + row.height > -pitch && row.y < height + pitch);
             }
@@ -598,10 +604,11 @@ impl Layout {
         Ok(view)
     }
 
-    fn fill(&mut self, builder: &mut Builder<'_>) -> Result<()> {
+    fn fill(&mut self, builder: &mut Builder<'_>, pin: bool) -> Result<()> {
         let height = (self.bounds.bottom - self.bounds.top) as f32;
         let pitch = self.pitch;
-        let rows = &mut self.paragraphs;
+        let (top, shown) = self.visible_y().unwrap_or((0., height));
+        let top = if pin { 0. } else { top };
         // Only a page key that ran out of cached rows needs a second
         // screen of geometry. Ordinary edits can omit a cold neighbor.
         use Navigation::{Immediate, Queued};
@@ -610,34 +617,30 @@ impl Layout {
             Immediate(Motion::PageDown) | Queued(Motion::PageDown) => (pitch, height.max(pitch)),
             _ => (pitch, pitch),
         };
-        builder.prepend(rows, above)?;
+        self.prepend(builder, above, top)?;
+        let rows = &mut self.paragraphs;
         let at_start = rows[0].number == 0 && rows[0].y == 0.;
-        let shown = self.visible.bottom.saturating_sub(self.bounds.top) as f32;
-        while let Some(p) = rows.back() {
+        let gap = loop {
+            let p = rows.back().unwrap();
             let bottom = p.y + p.height;
             let remaining = self.line_count - p.number - 1;
             if remaining == 0 || bottom >= height + below {
-                break;
+                break height - bottom;
             }
             // A page can hide the bottom of the field. Keep measuring
             // if reaching the document end could pull earlier rows
             // back into view. Each remaining paragraph fills at least one row.
             let backfill = !at_start && bottom + pitch * (remaining as f32) < height;
-            let hidden = self.visible != RECT::default() && bottom >= shown;
-            let need = (bottom < height && !hidden) || backfill || builder.needs_margin(false);
+            let need = bottom < shown || backfill || builder.needs_margin(false);
             let Some(mut next) = builder.paragraph(p.number + 1, need)? else {
                 return Ok(());
             };
             next.y = bottom;
             rows.push_back(next);
-        }
-        let end = rows.back().unwrap();
-        let gap = height - end.y - end.height;
-        if builder.key.wrap_width.is_some() && gap > 0. {
-            for p in rows.iter_mut() {
-                p.y += gap;
-            }
-            builder.prepend(rows, above)?;
+        };
+        if self.wrap_width.is_some() && gap > 0. {
+            self.shift(gap);
+            self.prepend(builder, above, top)?;
         }
         Ok(())
     }
@@ -903,13 +906,16 @@ impl Layout {
         }
     }
 
+    fn visible_y(&self) -> Option<(f32, f32)> {
+        let y = |edge: i32| (edge - self.bounds.top) as f32;
+        (self.visible != RECT::default()).then(|| (y(self.visible.top), y(self.visible.bottom)))
+    }
+
     pub(super) fn visible_spans(&self) -> Result<Vec<Range<usize>>> {
         let w = self.width();
-        if self.visible == RECT::default() {
+        let Some((top, bottom)) = self.visible_y() else {
             return Ok(std::iter::once(self.active_end..self.active_end).collect());
-        }
-        let top = (self.visible.top - self.bounds.top) as f32;
-        let bottom = (self.visible.bottom - self.bounds.top) as f32;
+        };
         let mut spans = Vec::new();
         for p in &self.paragraphs {
             if p.y >= bottom || p.y + p.height <= top {
@@ -1076,7 +1082,7 @@ impl Layout {
                     return None;
                 }
                 if a.layout != b.layout {
-                    if pair.is_some() || a.y <= 0. {
+                    if pair.is_some() {
                         return None;
                     }
                     pair = Some((a, b));

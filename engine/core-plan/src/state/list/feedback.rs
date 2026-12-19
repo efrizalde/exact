@@ -850,13 +850,26 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             next.opening_reserve = Some(side as u8);
                         }
                     }
-                } else if old.port == next.port
-                    && step.abs() >= 1.
-                    && old.jump_buffer.is_none()
-                    && next.jump_buffer.is_none()
-                {
+                } else if old.port == next.port && step.abs() >= 1. && next.jump_buffer.is_none() {
                     let reports = self.handler(id, EventKind::Scroll).is_some();
-                    next.appkit_scroll_lead(&index, old, step, reports);
+                    if old.jump_buffer.is_none() {
+                        next.appkit_scroll_lead(&index, old, step, reports);
+                    }
+                    // When even the full forward lead cannot cover two steps,
+                    // reserve one in each direction if both fit. Include one
+                    // row of rounding before giving up the second step.
+                    let distance = step.abs() / height;
+                    if reports
+                        && next.options.estimate <= height * APPKIT_OPENING_RESERVE
+                        && 2. * distance > 3.2 + next.options.estimate / height
+                        && 2. * distance <= 4.2
+                    {
+                        let ahead = usize::from(step > 0.);
+                        let back = 1 - ahead;
+                        let lead = &mut next.lead_mult;
+                        lead[back] = lead[back].max(distance).min(4.2 - distance);
+                        lead[ahead] = lead[ahead].max(distance).min(4.2 - lead[back]);
+                    }
                 }
             }
             if next.opening_extension(&index, height).is_none() {
@@ -871,7 +884,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let publish_row = crate::field::repeated::<SELECT>(
             &self.plan,
             state.columns::<SELECT>(),
-            self.styles.as_ref().and_then(|s| s.paint()),
+            self.styles.as_deref(),
             region.descriptions,
         );
         let program = rows::Program::new(

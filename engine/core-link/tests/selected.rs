@@ -327,6 +327,10 @@ const COLUMNS: [(&str, &str); 5] = [
 
 fn generated_mask(p: &Plan) -> u32 {
     let links = exact_core_link::emit(p).unwrap();
+    property_mask(&links)
+}
+
+fn property_mask(links: &str) -> u32 {
     links
         .lines()
         .find_map(|line| {
@@ -343,6 +347,7 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
         (false, ""),
         (true, " scroll=moved"),
         (true, " scrollend=settled"),
+        (true, " scrolldragstart=settled"),
     ] {
         for (hidden, visibility) in [(false, ""), (true, r#" visibility="hidden""#)] {
             for wrapper in ["", "view height=200\n        "] {
@@ -358,7 +363,17 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
       {wrapper}text "Label"{visibility}
 "#
                 );
-                let mask = generated_mask(&contract::compile(&source).unwrap());
+                let plan = contract::compile(&source).unwrap();
+                let mask = if callback.contains("scrolldragstart") {
+                    assert!(
+                        exact_core_link::emit_uikit(&plan, false, false, false, false).is_err()
+                    );
+                    property_mask(
+                        &exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap(),
+                    )
+                } else {
+                    generated_mask(&plan)
+                };
                 assert_eq!(
                     (mask & SCROLL_ACTIONS != 0, mask & HIDDEN_TEXT != 0),
                     (scroll, hidden),

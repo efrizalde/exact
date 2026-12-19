@@ -4,6 +4,19 @@
 use super::*;
 
 #[test]
+fn search_tab_help_distinguishes_placement_from_focus() {
+    let text = stdout(&vocab(&["search"]));
+    let help = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for detail in [
+        "With no search field, iOS 26.5 sets the tab apart",
+        "iOS 27.0 and 27.2 group it with the other tabs",
+        "`autofocus` only requests focus",
+    ] {
+        assert!(help.contains(detail), "missing {detail}: {text}");
+    }
+}
+
+#[test]
 fn screen_lock_help_reports_the_engine_admission_in_both_formats() {
     // LLP 1172.008.001 D2 and D3 admit wake and orientation separately.
     for (name, samples) in [
@@ -104,6 +117,7 @@ fn compiler_attributes_answer_in_text_json_and_listings() {
     for (name, accepts, rule) in [
         ("class", "class=(cond ? A : B)", "node's own attributes win"),
         ("part", "string literal", "parts"),
+        ("cardInset", "cardInset=8", "inset-grouped"),
         ("-exact-row-look", "platform", "grouped list"),
     ] {
         let text = stdout(&vocab(&[name]));

@@ -19,7 +19,7 @@ fn reply_only_list_maximum_stays_within_its_brotli_ceiling() {
     let publish = |name: &str, source: &str, development| {
         let out = dir.path().join(name);
         fs::write(app.join("app.contract"), source).unwrap();
-        let built = crate::build(&crate::Build {
+        let built = crate::build_unmeasured(&crate::Build {
             app: app.clone(),
             out: out.clone(),
             development,
@@ -33,34 +33,25 @@ fn reply_only_list_maximum_stays_within_its_brotli_ceiling() {
         let before = publish(&format!("{mode}-unbounded"), &unbounded, development);
         let bounded = publish(&format!("{mode}-bounded"), fixture, development);
         let base = super::brotli_bytes(&before).unwrap();
-        let delta = |page: &[u8]| super::brotli_bytes(page).unwrap().saturating_sub(base);
-        let added = delta(&bounded);
+        let size = super::brotli_bytes(&bounded).unwrap();
+        let added = size.saturating_sub(base);
         eprintln!(
-            "{mode}: raw {} -> {}, Brotli {base} -> {} (+{added})",
+            "{mode}: raw {} -> {}, Brotli {base} -> {size} (+{added})",
             before.len(),
             bounded.len(),
-            super::brotli_bytes(&bounded).unwrap(),
         );
         if !development {
-            let check = |page: &[u8]| {
-                let added = delta(page);
-                if added <= limit {
-                    Ok(())
-                } else {
-                    Err(added)
-                }
-            };
-            assert_eq!(
-                check(&bounded),
-                Ok(()),
-                "release Brotli delta exceeds {limit}"
-            );
+            let within_limit = |delta| delta <= limit;
+            assert!(within_limit(added), "release Brotli delta exceeds {limit}");
             let mut seed = bounded;
             seed.extend_from_slice(
                 b"<!-- 377106d75b735c96e821bac7af85ea64d74947c42b406ec210b2aa32d7407c1f -->",
             );
-            let grown =
-                check(&seed).expect_err("seeded publication growth must exceed the ceiling");
+            let grown = super::brotli_bytes(&seed).unwrap().saturating_sub(base);
+            assert!(
+                !within_limit(grown),
+                "seeded growth must exceed the ceiling"
+            );
             eprintln!("seeded release Brotli delta +{grown} exceeds +{limit}");
         }
     }

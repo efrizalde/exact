@@ -434,6 +434,7 @@ pub(super) unsafe fn check_recovery(window: &Window) -> Result<()> {
         assert_eq!(GetFocus(), message.hwnd);
         assert_eq!(store.value()?, format!("Hi {start}"));
     }
+    restore_fields(window, &selected, pixels)?;
     assert!(store.undo()?);
     assert_eq!(store.value()?, start);
     Ok(())

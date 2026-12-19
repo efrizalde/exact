@@ -182,7 +182,7 @@ pub const DYNAMIC: Links = Links {
     )),
     theme: Some(development::dynamic_theme(exact_core_plan::THEME)),
     columns: Some(&exact_core_plan::TAB_COLUMNS),
-    native: Some(const { &NativeTables::select::<{ u8::MAX }>().with_selection(true, true) }),
+    native: Some(&NativeTables::DYNAMIC),
 };
 
 /// Dynamic links rejecting platform colour roles for literal-colour product admission
@@ -492,6 +492,9 @@ fn emit_for_with_sites(
     let session = exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, module_development)?;
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
+    let sheet_headers =
+        host == AdmissionHost::UIKit && exact_core_plan::native_tables::needs_sheet_headers(p);
+    let flex = flex || sheet_headers;
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
     let (layout, layout_mask) = if terminal_surface {
         ("Some(exact_core_layout::driver_terminal)", 0)
@@ -686,13 +689,16 @@ fn emit_for_with_sites(
     let selection = has("style.user_select");
     let paragraphs = selection && exact_core_plan::uses_selectable_paragraph(p);
     let groups = selection && exact_core_plan::uses_selection_group(p);
-    let native = if native_mask == 0 && !paragraphs && !groups {
+    let native = if native_mask == 0 && !paragraphs && !groups && !sheet_headers {
         "None".to_owned()
     } else {
         let mut tables =
             format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
         if paragraphs || groups {
             write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
+        }
+        if sheet_headers {
+            tables.push_str(".with_sheet_headers()");
         }
         format!("Some(const {{ &{tables} }})")
     };
@@ -708,7 +714,7 @@ fn emit_for_with_sites(
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
     use exact_core_plan as plan;
-    use exact_plan::EventKind::{Scroll, Scrollend};
+    use exact_plan::EventKind::{Scroll, Scrolldragstart, Scrollend};
     let mut property_mask = layout_mask
         | (choices & DISPLAY_CHOICES)
         | providers
@@ -728,7 +734,7 @@ fn emit_for_with_sites(
         plan::SCROLL_ACTIONS,
         p.handlers
             .iter()
-            .any(|h| matches!(h.event, Scroll | Scrollend)),
+            .any(|h| matches!(h.event, Scroll | Scrollend | Scrolldragstart)),
     );
     select(plan::DELIVERED, delivers);
     select(plan::PAINT_ORDER, plan::needs_paint_order(used));

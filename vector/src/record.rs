@@ -7,7 +7,7 @@
 use serde::Serialize;
 
 /// One `svg` element's drawing.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Record {
     /// `viewBox` as min-x, min-y, width, height; `None` draws user units as points.
     pub view_box: Option<[f32; 4]>,
@@ -15,8 +15,8 @@ pub struct Record {
     pub align: Align,
     /// `preserveAspectRatio`'s `slice` (otherwise `meet`).
     pub slice: bool,
-    /// The accessible name. `Some` is an image with that label; `None` is
-    /// decorative and hidden from assistive technology.
+    /// The literal accessible name, if present. Android and UIKit read bound names
+    /// from the scene so instances can share a drawing.
     pub label: Option<String>,
     /// Groups and shapes in document order.
     pub nodes: Vec<Node>,
@@ -30,6 +30,12 @@ pub enum Align {
     None,
     /// x then y, each 0 (min), 1 (mid) or 2 (max).
     Fit(u8, u8),
+}
+
+impl Default for Align {
+    fn default() -> Self {
+        Self::Fit(1, 1)
+    }
 }
 
 /// A group or a shape.

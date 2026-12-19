@@ -20,6 +20,8 @@ paths = [
     "apple/tool/src/build/delivery.rs",
     "apple/tool/tests/native_views/fixture.rs",
     "apple/tool/src/selection.rs",
+    "apple/kinds.rs",
+    "engine/core-link/src/reader.rs",
     "apple/scene/SceneReads.swift",
     "scene/build.rs",
     "scene/tables/scene.json",

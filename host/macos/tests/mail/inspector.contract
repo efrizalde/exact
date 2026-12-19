@@ -35,6 +35,8 @@ component App:
     nav = back(nav)
   action extend:
     lines = max(20, lines + 1)
+  action showMap:
+    selection = "Map"
   action change:
     selection = "Activities"
   view:
@@ -72,5 +74,11 @@ component App:
                     textarea(bind=draft, aria-label="Notes", testId="draft", width=124, height=34)
                   if i == 1:
                     input(bind=title, aria-label="Title", testId="title", width=124, height=30)
-                  if i > 1:
+                  if i == 2:
+                    row role="radiogroup" aria-label="View Mode" width=200 testId="mode":
+                      button role="radio" aria-checked=(selection == "Map") press=showMap flex=2 height=32:
+                        text "Map"
+                      button role="radio" aria-checked=(selection == "Activities") press=change flex=3 height=32:
+                        text "Activities"
+                  if i > 2:
                     text `Line ${i}`

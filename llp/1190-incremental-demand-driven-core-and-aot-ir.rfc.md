@@ -246,6 +246,13 @@ levels suffice for a 32-bit count. Iteration allocates nothing, including
 across split blocks and rows with no rendered width. A reconciliation
 reuses one buffer of child slots across the sibling groups it visits.
 
+Each directory entry owns the evaluated field vector. Overwriting a
+shared entry leaves its old vector in place for earlier readers
+(`each_field_run_needs_only_its_directory_entry`). When staging rendered
+fields, retain each prepared entry. A disjoint prefix can enter with
+its branch intact. Replace a held
+field only on a full slot and generation match (`staged_fields_keep_the_rendered_entries`).
+
 A placement takes only the receipt fields from each edit before
 applying the keyed receipt. Record each new slot at insertion. A later
 edit can put another row at the same index. Publish bindings and children
@@ -443,6 +450,13 @@ First touch appends a slot to a turn-local list for its column. Settlement compa
 
 A format-6 mounted node keeps its authored role, test identifier, semantic tag, navigation key, back action, bar mode, named scroll target, element identifier, accessibility label, heading level and input value with its committed text. A bound property subscribes to the cells read by its expression. The node delta carries the settled properties with the node. A property-bearing edit sets the high bit of the node tag and appends a 16-bit little-endian field mask and the present fields in mask order after layout and before the splice. Role and level are unsigned 32-bit integers. Strings are length-prefixed UTF-8. The role also retains its authored token list for host selection and exact heading semantics. A subsequent edit replaces the property set on that node.
 
+Settle consecutive property writes for the same slot and generation
+in one private record. Equal style choices need no copy
+(`a_run_of_unchanged_choices_needs_no_copy`). Apply each write in order, including clears and
+column refusals. Publish only the final fields. A text or lifecycle
+write, another node or a yield boundary ends the run
+(`adjacent_properties_keep_one_record_per_node`).
+
 A node with only optional sections stores their list in its pooled record.
 Ordinary properties need a separate allocation only from the first role,
 heading or string. Clearing the last such field restores the same record
@@ -471,6 +485,10 @@ The mounted region omits the three function pointers used to check the shape, lo
 
 The test `conditional_description_margins_match_static_layout_after_remount` checks both directions after hiding and restoring a list. The test `descriptions_between_conditions_keep_their_margins` compares the generated and dynamic scenes for a fixed list between two conditions.
 
+When a UIKit sheet starts with a direct `header` containing only a text heading, centre the heading to keep it clear of the rounded corners. A style on the header or heading leaves the layout to the author. Otherwise reserve 20 points on each side and at least 12 above and below. The header is at least 56 points high. The body follows the measured header when the title wraps. Only UIKit products with such a header select the implied flex row.
+
+When an open dialog changes size, ask UIKit to resolve its fit-content detent again. Keep the existing detents so a resize preserves the selected height. Reapply them when UIKit creates a new presentation controller on reopening. Mark the sheet as modal on every presentation so assistive technology skips controls behind it. The `plain_dialog_header` tests check the links, remounting and scene frames at widths of 280, 320 and 390 points. The UIKit `retain_content` case in `DialogRacesHarness.swift` reopens a sheet, grows it by 80 points and restores its original height.
+
 A role takes the first token the selected scene names. An unknown initial role literal or literal initializing a directly bound slot is refused as `value.prop.accessibilityRole`. A later unknown value commits and refuses publication with the authored spelling. The optional native field, viewport and alert tables admit finite keyword domains through the same decoders that publish their rows. An unproved or invalid keyword is refused by its `value.prop` key before mounting. Native alert roles publish their title, text and buttons, skipping nested alerts when assigning dialog parts. Close invocations resolve by target identifier separately from part ownership. The publisher selects the dialog walk for an open role domain or a closed alternative that can resolve to alertdialog. An edit between two tab-related roles projects one of 19 sites; selecting the dialog walk would project all 19. In native navigation an unknown initial bar mode has the admission key `value.prop.navigationBar`. A later invalid mode commits, the native scene refuses the revision, and the next valid edit publishes from the last accepted scene. The default catalogue retains bar values. Button paint order reads its carried style and disabled state with the kernel’s stacking policy. A text input takes its text payload even if its type word names a non-text control on a control node. A dialog is outside ordinary paint order. A fixed cell carries the kernel’s 1px default padding, a description list its 1em block margins, and a description its 40px inline-start margin in a fixed direction. The descriptor puts implied rules below authored styles. A table grid and a row in its shared tracks, a native dialog, and a cell or list default that a region, changing tag or direction cannot fix have a value key ending in the tag. An open tag domain has the property’s value key. A password type has the key `value.prop.type` because the uncaptured event path on the current engine exposes the input in the turn record. A computed control type and a native field without a known keyboard word have the same key.
 
 The comparison also transplants the 88 sets of literal properties found together on real nodes. Of 528 cases, 481 agree and 47 have admission refusals. A pre-existing layout difference cannot excuse a lost column. On a right-to-left root narrower than its viewport, a link that drops the child’s busy state fails beside the difference in the root’s origin. Eight seeded links are refused by the comparison (a boolean that holds the other value, a string and a number that keep their first value, a number shown another way, an integer that takes a fraction, a node whose state is not presented, a node that never holds `disabled` and one that never holds `focusable`), five by the store's own laws (`cargo test -p exact-core --test columns`), and a column that keeps its first value by the generated turns' fresh-session oracle, which compares every shown node's columns (`fuzz_tests::carried`, on a plan whose rows and parent carry bound columns).
@@ -492,6 +510,27 @@ A created or updated record shares the current row with the reader. An unpublish
 **Splice composition.** `coalesce_splices(pending_against_acked, next_turn_edits)` is a pure function. Its first argument names the acknowledged epoch and order roots, the immutable prefix already sent if any, and the projected head after pending edits. Its second names the expected head and gives edits in execution order. A mismatched epoch, head, parent or required anchor, or an output head not past the input head, returns `Err(StaleBase)`, so a list is never taken twice (`1190/splice-replay`). No operand changes. Admission of a source receipt alone does not establish a scene base.
 
 For each touched parent keep a counted sequence of spans referencing the acknowledged order, with inserted spans referencing new slot handles. The tree shares untouched base ranges. Split spans at touched boundaries, trim deletions, insert new spans and join adjacent compatible ranges. Resolve each edit against the **current projected sequence**, including all length changes from earlier edits. A move edit supplies its destination index **after** removal of the moved span (including handles in the unsent suffix), cutting the identified live span and reinserting it at that post-removal destination. Touching an already edited range retains the identity of its surviving and inserted portions. Overlapping deletes remove their still-live intersections once when composed from valid successive heads. A request to delete a required handle missing from its stated head is stale.
+
+Stage a parent's first child edit in the turn's reusable batch buffer.
+A second edit reserves room for both before moving the first. Both
+representations expose one slice to the composer and reset to the
+same edit count on rollback (`a_lone_child_edit_stays_in_the_turn_buffer`).
+
+After checking the base, parent, head and anchors, a single replacement
+of the whole current order keeps no earlier child spans or move origins.
+Keep the acknowledged length for the removal count. A whole base or
+insertion needs only its origin tag until a partial edit or move needs
+separate spans. This keeps the initial order, a clear and up to two
+new handles inline. Longer replacements allocate the handle slice
+and its leaf. The tag shares the space for a move's second tree, keeping
+the pending order at 96 bytes on a 64-bit build
+(`replacing_all_children_builds_only_the_retained_spans`).
+
+The synchronous turn validates every splice and stages each new order
+before preparing node records. If a record differs, the head must
+advance, so the turn can skip the second composition that compares
+orders for a quiet head
+(`exchanging_a_row_compares_the_nodes_without_replaying_the_order`).
 
 The normalized result encodes replacements of affected base ranges as sequential D2 splices where each encoded `index` is already in the coordinate system resulting **after** all earlier splices in the same batch; the consumer applies them sequentially in batch order without adding a second running offset. A moved base range has a removal and an insertion. A create followed by a delete wholly within the unsent suffix cancels its child insertion, node creation and field records. A create in the frozen in-flight prefix needs a subsequent removal. No edit can rewrite bytes already sent. Keep a suffix indexed against that frozen prefix's resulting head as well as the complete projection from the acknowledged base. Acknowledging the prefix installs that suffix by root exchange. This avoids rebasing by walking children. Composition costs O(log N) per split, join or indexed edit, plus intersected edit spans and actual output handles. A single edit neither rediffs the parent nor replays all pending edits.
 
@@ -521,7 +560,7 @@ label keeps its unwrapped measurement and, when requested, the minimum
 width. A partial answer rules out reuse as a single fixed-width offer.
 Reservations, styled runs and custom measurers take the full query.
 
-The layout driver table in `exact-core-layout` defines each pair of measured and inline constructors and the names the link generator emits. A plan selects its flex mode (none, rows or full), grid and button support at build time. The product links only the selected constructor.
+The layout driver table in `exact-core-layout` defines each pair of measured and inline constructors and the names the link generator emits. A plan selects its flex mode (none, rows or full), grid and button support at build time. The product links only the selected constructor. The measured button driver keeps one finished inner flex solver for reuse across buttons. The solver clears its references and resets for the new question. The button frame and its content validation remain specific to each question.
 
 A generated Tier-1 product with one unstyled literal text root can settle its frame without a block solver. The root fills the viewport width at the origin. The driver copies text in bounded steps and asks the same leaf measurer as block layout, with the same one-unit fitting allowance. It measures again when the width or font changes or the host invalidates text metrics. A refused turn restores the previous offer, font and published frame together. The generator and admission both check `plain_text_root` so a replacement plan cannot acquire children, style or state under these links. Terminal and Tier-2 products keep their own drivers. Measurement and publication reach the Markdown parser only in products with the column that carries markup.
 
@@ -707,7 +746,7 @@ The generator copies only executable flags from the property mask. Literal-colou
 
 Two declarations are a web page's alone, `content-visibility` and `contain-intrinsic-height`: a browser skips the layout of a subtree out of view and remembers its height, and no host that mounts the node reads either. The admission table holds each as a row with no unit, as it holds a declared source's `keep`. The core admits a literal of either, parses nothing, publishes nothing and asks no style link of its product, so the spelling is the compiler's to check and a plan's scene is its scene without the declaration. A row with no unit is selected by the plan: the product generator gives a product the row's bit only where its plan declares the row (`exact_core_plan::unread_rows`), in the mask of its links and in each link that walks a node's style bindings, the region's shape and the paint walk, and the dynamic loader, a session that can load any plan, holds every row. The region links by their public names (`REGIONS`, `KEYED_REGIONS`, `TAB_REGIONS`) shape an arm with every row, so a session given one of them beside the dynamic loader's links boots what that loader admits; the generator names the selecting forms (`regions_with` and its kin) for every product, with no row for a plan that declares none. A product whose plan declares neither holds no key, table row or function of either. The row is a function that knows its key, which the link map refuses in a product whose plan does not declare the row and requires in the one that does, where it is 51 B, and the two walks over a node's style bindings, where work for such a row would be inlined under no name of its own, are held to their readings in the products that declare neither row (`engine/core-link/tests/link_map.rs`); the admission and translation of such a row are compiled only into an entry whose selection holds its bit; and the paint walk and the region's shape ask the table whether a row is read before either makes a key or a literal of it, so no parser is asked about one and an arm allocates nothing for one. A plan that declares a row its product did not select is not that product's plan, since a product's links are made from its plan, and admission refuses it by the row's key before anything is mounted (`engine/core-link/tests/unread.rs`). A choice of literals stays `style-binding.computed`: the current engine evaluates the choice whenever it may change, and a row the core never evaluates has no turn to refuse when that evaluation traps. `engine/core/tests/turn_equivalence/unread.rs` declares each spelling on a static box, a conditional box and keyed rows, and reads the core's scene equal to the bare page's after every press and its turns beside the current engine's equal to the bare page's. The matrix draws `content-visibility` with every other admitted row, and the 18 of its cases that differ are a scroll view in a row, which the work list names for every row drawn there; `contain-intrinsic-height` has no form the matrix writes. Declared twice on a node, such a row has no value in the core for the overlap check to compare, which requires instead that it has no typed read. Seeded, a row removed is refused and a row lowered to a published field is refused, for each declaration, as are a paint walk that does not ask the table, a table that ignores what its links select, and the state product linked with rows its plan does not declare (`engine/core-plan/tests/seeds/`, `engine/core-link/examples/seed_state_unread.rs`); and, run by hand because the witness of one is a release link and of the other a unit test, a fixed paint unit built with every row and a lookup that skips a row of the table (`engine/core-plan/tests/seeds/by-hand/`).
 
-The `plain_text_none` rows admit `outline-style="none"` on passive labels and `user-select="none"` on passive labels and views. A passive node has no handlers, `tabindex`, `href`, `focusable` or `autofocus`. A selection exclusion requires the literal keyword `none`, with no theme entry shadowing it and no competing `user-select="text"` on the node. The Apple builder uses the same rule. Host controls cannot override a selection refusal or replace a missing style row or native table. A native table counts as linked only when the product selects it and installs its reader. A UIKit selection group requires the presentation reader.
+The `plain_text_none` rows admit literal `outline="none"`, `outline-style="none"` and `user-select="none"` on passive labels and views. A theme token named `none` rules out these shortcuts. A passive node has no handlers, `tabindex`, `href`, `focusable` or `autofocus`. A selection exclusion also requires that the node has no competing `user-select="text"` declaration. The Apple builder uses the same rule. Host controls cannot override a selection refusal or replace a missing style row or native table. A native table counts as linked only when the product selects it and installs its reader. A UIKit selection group requires the presentation reader.
 
 The native tables record support for selectable paragraphs and groups separately. Both use the predicates that select Apple sources. Neither selects an executable style unit. A transition can select the same presentation reader as a group without supplying its interaction. A decoded plan that needs either absent presenter fails admission before mounting.
 
@@ -718,6 +757,10 @@ When a plan uses a group, each mounted exclusion carries its authored boundary. 
 UIKit combines inline runs into one label. Admission refuses `user-select="none"` on a run when its paragraph can inherit selection from a group. The check follows each slot through its outlet and stops at explicit exclusions, controls, press handlers and independent scrollers. A property that can change after mounting cannot prove a permanent boundary. Exclude the whole paragraph or an enclosing passive box to keep its contents out of the selection.
 
 UIKit draws no focus outline on single-line or multiline text fields. The `OutlineStyle` row admits literal `none` on `TextInput` without changing the scene. Both `input` and `textarea` use this node. The per-app builder and the stamper use the same rule.
+
+A passive box has no focus ring. Suppressing its outline leaves its children unchanged. Each conditional or keyed region that declares an outline requires the outline row. The core and both Apple preflights check the theme once per plan and focus eligibility once per node for these declarations. The engine test `a_passive_outline_keeps_the_scene_and_descendant_presses_across_remounts` compares the published tables and child presses with a bare box. With `--cfg exact_native --cfg exact_host_appkit` it also checks the flag on each mounted site.
+
+The Contract and web test runners install `NativeTables::STYLE_SNAPSHOT` with `CONTROLS` to inspect computed outlines through `DevStyleSnapshot`. Only portable dynamic admission accepts this reader. It selects no executable unit and cannot supply a missing outline row. Scene-only readers still require a presenter.
 
 AppKit also admits literal `outline="none"` and `outline-style="none"` on controls. Its native publisher reads that declaration from each mounted site and sets `suppressFocusRing` (LLP 1252 D3). The ordinary style walk skips the row. Computed and solid outlines still require a presenter.
 
@@ -1332,9 +1375,16 @@ AppKit admits `pointerdown`, `pointermove` and `pointerup` on the native input p
 
 Measure the old AppKit list window and restore the anchor before choosing its next bounds. Use the same bounds for mounting and feedback. For a step up to one viewport, use at most one viewport of any buffer clipped by the document edge to keep rows already mounted at the opposite edge.
 
+For a dense AppKit list reporting each movement, reserve one fast step in each direction when twice the step exceeds the maximum forward lead plus one estimated row and fits the spare budget (LLP 1270.033). A larger following movement can still cross the leading edge.
+
 A clip can enter the padding while still showing rows. Compute the available lead from the same row bounds used for mounting. A port in leading padding starts at row zero. A port in trailing padding ends at the last row. Keep the physical scroll position for the host. In a 728-point viewport with 36-point rows and four and eight points of padding, `mac_padded_list_keeps_loaded_rows_for_a_turn_at_either_edge` checks that four 300-point steps back from either edge stay covered without mounting another row at the turn.
 
 A scroll can leave the same rows and spacers in place. When the port and body font match, compare the ordered row indices and the positions and sizes of all spacers. Keep the keyed instances if the window matches and measurement subscriptions neither reset nor change membership. Otherwise place the window just computed. If a local edit drops the last read of a cell, retire that subscription even when the rows match. A later write to the cell visits no list.
+
+Build the fields of a list wrapper in one allocation for a short key.
+A row fills ten positions and a spacer fills four
+(`wrapper_fields_fill_one_buffer`). A retained row whose position or
+set size changes needs these fields alone. Keep its existing mount key.
 
 Share mounted rows and slot generations with the staged list until placement changes them. An offscreen append that only resizes a spacer keeps the generation map. When the list grows into view, each new row gets a generation and each retained row keeps its own.
 

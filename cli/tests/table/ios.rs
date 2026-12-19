@@ -1,6 +1,54 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn intersect_refusal_points_to_an_admitted_list_edge() {
+    let source = r#"component App:
+  state count = 10
+  action loadMore:
+    count = min(count + 10, 50)
+  view:
+    list virtualized=true height=200 estimated-item-height=44:
+      for i in range(min(count, 50)) key=i:
+        text `Row ${i}` height=44 intersect=loadMore
+"#;
+    let (web, _) = run(
+        "exact check web",
+        &[
+            (
+                "app.json",
+                br#"{"app":{"id":"com.example.feed","name":"Feed"}}"#,
+            ),
+            ("app.contract", source.as_bytes()),
+        ],
+    );
+    assert_eq!(web.exit_code, 0, "{:?}", web.findings);
+    let (ios, _) = run("exact check ios", &[("app.contract", source.as_bytes())]);
+    let key = "handlers.event.intersect";
+    assert_eq!(ios.exit_code, 1);
+    assert_eq!(finding_sites(&ios, key), [("app.contract", 8)]);
+    let error = finding(&ios, key).unwrap();
+    let hint = error.expected.as_deref().expect("intersect repair");
+    for term in ["`reachend=`", "`list virtualized=true`", "`scroll=`"] {
+        assert!(hint.contains(term), "{error:?}");
+    }
+    let fixed = source
+        .replace(" intersect=loadMore", "")
+        .replace("list virtualized", "list reachend=loadMore virtualized");
+    let offsets = r#"component App:
+  state top = 0
+  action moved(x: number, y: number):
+    top = y
+  view:
+    scroll height=200 scroll=moved:
+      text `Offset ${top}` height=600
+"#;
+    for repair in [fixed.as_str(), offsets] {
+        let (ios, _) = run("exact check ios", &[("app.contract", repair.as_bytes())]);
+        assert_eq!(ios.exit_code, 0, "{:?}", ios.findings);
+    }
+}
+
+#[test]
 fn module_refusal_names_only_unlinked_calls_and_explains_the_repair() {
     let entry = br#"use PhotoAsset, pickMedia as attach from "@exact/photos"
 use scheduleLocal from "@exact/notifications"
@@ -147,4 +195,34 @@ fn distinguishes_computed_touch_action_from_other_computed_styles() {
     let (single, _) = run("exact check ios", &[("app.contract", source.as_bytes())]);
     assert_eq!(single.result["errors"], 1);
     assert!(finding(&single, key).is_some());
+}
+
+#[test]
+fn stateless_fetch_grant_is_one_warning_for_checks_and_mobile_builds() {
+    let contract = b"component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n";
+    let entry = br#"export function probe() { return typeof fetch; }
+export const grants = "net.fetch https://api.example.test";"#;
+    let files: super::Files = &[("app.contract", contract), ("app.ts", entry)];
+    for cmd in [
+        "exact check",
+        "exact check ios",
+        "exact check android",
+        "exact build ios --plan",
+        "exact build android --plan",
+    ] {
+        let (out, _) = run(cmd, files);
+        assert_eq!(out.exit_code, 0, "{cmd}: {:?}", out.findings);
+        assert_eq!(out.findings.len(), 1, "{cmd}: {:?}", out.findings);
+        assert_eq!(out.findings[0].id, "check.warning");
+        assert_eq!(
+            finding_sites(&out, "[grant-stateless-fetch]"),
+            [("app.ts", 2)]
+        );
+    }
+    let (strict, _) = run("exact build ios --plan --strict", files);
+    assert_eq!(strict.exit_code, 1);
+    assert_eq!(strict.findings[0].id, "check.warning");
+    let plain = b"component App:\n  view:\n    text \"Ready\"\n";
+    let (out, _) = run("exact check ios", &[("app.contract", plain), files[1]]);
+    assert!(out.findings.is_empty(), "{:?}", out.findings);
 }

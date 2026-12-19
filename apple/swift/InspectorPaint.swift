@@ -24,6 +24,7 @@ import UIKit
   // The controller can change without a paint delta. Reuse the current scene's
   // colors and paint only the surfaces whose ownership has changed.
   host.modals.inspectorFills = (entry == nil ? nil : owner, route, scroll)
+  refreshInspectorCards(host, row?.scroll ?? 0, force: false)
   if old.route != route {
     if old.route != 0 { host.style(old.route) }
     if route != 0 { host.style(route) }
@@ -53,3 +54,5 @@ import UIKit
   }
   if content.backgroundColor != color { content.backgroundColor = color }
 }
+
+@inline(__always) private func refreshInspectorCards<T: UIView>(_: T, _: UInt32, force: Bool) {}

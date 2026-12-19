@@ -11,6 +11,7 @@ struct ExactSceneChrome {
   var implicit_backgrounds: UInt32 = 3
 }
 struct ExactScenePaint {
+  var top_left_x: Float = 26
   var background_light: UInt32 = 1
   var background_dark: UInt32 = 2
 }
@@ -222,6 +223,38 @@ final class SessionView: UIView {
       precondition(home.view.backgroundColor == .red && home.view.isOpaque)
       precondition(host.backgrounds == [1: 1, 9: 1, 10: 1])
       precondition(!host.views[5]!.isHidden && fill.sublayers?.count == 1)
+
+      // A single-row card has no separator layer. The view still needs a live system color.
+      scene.rows = [2]
+      host.layers[1] = nil
+      refreshInspectorCards(host, 9)
+      precondition(card.subviews.first?.backgroundColor == .secondarySystemGroupedBackground)
+      let cardPlate = card.subviews.first!
+      precondition(!cardPlate.isUserInteractionEnabled && cardPlate.layer.cornerRadius == 26)
+      precondition(host.backgrounds[1] == 0 && host.views[2]?.backgroundColor == nil)
+      card.bounds.size.height += 20
+      precondition(cardPlate.frame == card.bounds)
+      resetInspectorCard(host, 1, card)
+      precondition(card.subviews.isEmpty)
+      host.style(1)
+      precondition(card.subviews.first?.backgroundColor == .secondarySystemGroupedBackground)
+      precondition(card.subviews.first === cardPlate && card.subviews.count == 1)
+      let attachedReads = scene.reads
+      refreshInspectorCards(host, 9)
+      painter.apply(host, scene, [9], [10])
+      precondition(scene.reads == attachedReads)
+      scene.marks.removeAll()
+      painter.apply(host, scene, [2], [9])
+      precondition(card.subviews.isEmpty && host.backgrounds[1] == 1)
+      scene.marks = [2: 1]
+      painter.apply(host, scene, [2], [9])
+      precondition(card.subviews.first?.backgroundColor == .secondarySystemGroupedBackground)
+      refreshInspectorCards(host, 12)
+      precondition(card.subviews.isEmpty && host.backgrounds[1] == 1)
+      refreshInspectorCards(host, 9)
+      precondition(card.subviews.first?.backgroundColor == .secondarySystemGroupedBackground)
+      refreshInspectorCards(host, 0)
+      precondition(card.subviews.isEmpty && host.backgrounds[1] == 1)
     }
     print("grouped rows passed")
   }

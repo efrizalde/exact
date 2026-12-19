@@ -1371,4 +1371,10 @@ fn only_the_complete_bundle_can_outlive_a_constructor() {
     assert!(core::ptr::eq(bytes, BUNDLE));
     assert!(bundled_plan(&BUNDLE[..BUNDLE.len() - 1]).is_none());
     assert!(bundled_plan(&BUNDLE.to_vec()).is_none());
+    assert!(core::ptr::eq(&*BootBytes::from(BUNDLE), BUNDLE));
+    for input in [&BUNDLE[..BUNDLE.len() - 1], &BUNDLE.to_vec()] {
+        let plan = BootBytes::from(input);
+        assert_eq!(&*plan, input);
+        assert_ne!(plan.as_ptr(), input.as_ptr());
+    }
 }

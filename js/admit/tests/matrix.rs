@@ -23,6 +23,25 @@ fn seeded_native_intl_distinguishes_type_names_and_runtime_values() {
 }
 
 #[test]
+fn only_cooked_fetch_grant_lines_reach_the_app_check() {
+    let source = r#"
+        const example = "net.fetch https:";
+        export const grants = `clock
+            # net.fetch https:
+            secret.keep net.fetch
+            net.fetchExtra https:
+            net\u002efetch https://api.example.test
+            net.fetch http:`;
+    "#;
+    let export = check_app_grants(source).unwrap().unwrap();
+    assert_eq!(
+        export.fetch,
+        ["net.fetch https://api.example.test", "net.fetch http:"]
+    );
+    assert!(source[export.range].starts_with("export const grants"));
+}
+
+#[test]
 fn seeded_sqlite_open_is_refused_only_as_a_grant() {
     let parse = |text: &str| entry_source("app.ts".as_ref(), text, Default::default());
     let control = r#"

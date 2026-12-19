@@ -809,6 +809,9 @@ struct TextAreaProbeMain {
     let formats = (actions?.last as? UIMenu)?.children.compactMap { $0 as? UIAction } ?? []
     check(formats.first { $0.title == "Bold" }?.state == .on, "active format was lost")
     check(!formats.contains { $0.title == "Inline Code" }, "unavailable command was offered")
+    sourceEditor.delegate = nil
+    check(menu() == nil, "detached source editor permitted a command")
+    sourceEditor.delegate = host
     s.inertIds.insert(4)
     check(menu() == nil, "inert source editor permitted a command")
     s.inertIds.remove(4)

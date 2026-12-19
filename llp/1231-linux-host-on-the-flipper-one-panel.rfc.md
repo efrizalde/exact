@@ -96,6 +96,17 @@ These are the system interface's own rules, from its guide to writing an app (`d
     then costs bounded work per visible row and the products fit.
   - For opaque fills with four equal corners under a rectangular clip, fit the radii once. Each row has equal insets on both sides. Write the intersection of that span and the visible rectangle. The filled pixels must match those selected by inversion, including a clipped or oversized corner.
   - A presenter can collect opaque fills with equal circular corners under rectangular clips. Keep the fitted radius, unclipped box and visible edges in paint order. Cap the list at 65,536 and the longest box edge at 16,384 pixels so doubled distances fit the shader's integer arithmetic. At the first unsupported draw or exceeded bound, replay the prefix into the frame and finish there in the same walk. Input and scroll records are collected on either path.
+  - A CPU presenter can select the dark values of authored colours and neutral
+    roles. Check a covering panel's opacity in its active colour scheme.
+    A translucent panel keeps the pixels and input targets beneath it
+    (`seeded_dark_panel_keeps_ink_and_targets_visible_over_the_backdrop`).
+    For a compositor backdrop, the presenter names a box in the current revision.
+    Clear only the visible pixels of that box in paint order. Its children
+    and later siblings blend over transparent black. Store premultiplied
+    channels and preserve coverage through focus inversion and scaling.
+    The ordinary display stays opaque. Compare a single walk against black
+    and white grounds to within one level per channel, for both schemes
+    (`seeded_backdrop_matches_two_opaque_mattes_for_text_and_translucent_layers`).
   - A window can pair its own measurer with a [native label painter](../host/linux/src/paint.rs).
     Hand it the inherited clip and ink at the label's place in paint order.
     A button title follows the border and precedes focus inversion. The
@@ -106,6 +117,11 @@ These are the system interface's own rules, from its guide to writing an app (`d
     each input pixel to the last edge that rounded to it or earlier.
     Check every cell on both axes (`seeded_physical_clicks_hit_the_painted_cell`).
     The panel uses one physical pixel per layout unit.
+    A CPU presenter can draw an inactive field through its label painter.
+    Match its default fill and ink to the canvas. A bare field keeps the
+    author's box when the presenter takes the label. Preserve the inset,
+    clip, placeholder colour, typed spaces and password mask. Keep a focused
+    field and its caret with the same editor.
   - A native painter can record each label at the number of fills that
     precede it. Keep the fills and labels together through expose. The
     Windows preview accepts up to 4,096 visible opaque labels with
@@ -146,6 +162,7 @@ These are the system interface's own rules, from its guide to writing an app (`d
 - **D5. Text.** One strike of one bitmap font, the public-domain font the panel's interface sets a selected row in, drawn at 16 CSS pixels with an 18 pixel line. Another font size is shown at the nearest whole multiple. The font is a BDF file compiled to a table at build (P18). One line breaker answers layout's measurement and breaks the painter's lines, so a measured line is the painted line.
   - Feed each line to measurement and painting with the same trimmed width. Carry each glyph advance once, including trailing spaces before the next word. When a word breaks the line, discard the separator and carry the word's own advance. Compare the text and width against measuring each candidate in full across all five whitespace modes and exact fits (`seeded_line_advance_keeps_spaces_and_exact_breaks`).
 - **D6. The surface.** The frame goes to the compositor as shared memory (`wl_shm`, `xdg-shell`), two buffers in one pool. Each little-endian XRGB word already has the byte order the buffer needs. The write borrows the frame on little-endian hosts and converts the words on big-endian hosts. Only a released or unused buffer takes a write. The host draws when the compositor asks for a frame and not before, so an app whose output is slowed or hidden draws at that pace. A key is its Linux key code, whatever the keymap prints on it, since a keypad's table names those codes. A seat's devices come and go, and the host holds one object for each while the seat has it, so no key or press is heard twice. The binary links no C library but the system's.
+  - Pair each Wayland proxy with the event type from its protocol module. The queue delivers events directly to the owning surface. Each handler keeps the user data type supplied when the proxy was created.
 - **D7. The first app.** `apps/panel-monitor` is the panel's System Monitor: a menu and four pages, readings from `/proc` and `/sys` through one Rust function, a timer that reads them each second, two graphs of the last two minutes that the app draws as pictures (D9), and the soft keys' labels as buttons. Its plan is compiled at build, so the binary holds no Contract compiler. It also holds what the Flipper One gives an app beyond the display (`apps/panel-monitor/src/flipper.rs`): the panel's size, its keypad's table (D4), and the system interface's keyboard and background (D8), which it gives the host before showing the session.
 - **D8. What arrives from outside a turn.**
   - An app function answers a call at once, or keeps the answer and gives it later from any thread. A function that waits for a device, a child process or the network does not hold the display: it draws and takes keys meanwhile. An answer dropped without being given fails its call (`1231/late-answer`).

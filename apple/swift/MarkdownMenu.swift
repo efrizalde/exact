@@ -33,12 +33,12 @@ extension SessionView {
     _ textView: UITextView, editMenuForTextIn range: NSRange,
     suggestedActions: [UIMenuElement]
   ) -> UIMenu? {
-    guard let area = textView as? SceneTextArea else { return nil }
-    let id = UInt32(clamping: area.tag)
-    guard let generation = snapshot?.node(id)?.generation else { return nil }
+    guard let area = textView as? SceneTextArea, let id = UInt32(exactly: area.tag),
+      let generation = snapshot?.node(id)?.generation
+    else { return nil }
     return markdownSelectionMenu(area, range: range, suggested: suggestedActions) {
       [weak self, weak area] in
-      guard let self, let area, self.views[id] === area,
+      guard let self, let area, area.textInputHost === self, area.tag == Int(id),
         self.snapshot?.node(id)?.generation == generation,
         let hints: ExactSceneFieldHints = self.snapshot?.row(id, .fieldhints),
         hints.markdown != 0

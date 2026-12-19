@@ -10,6 +10,23 @@ fn vector_fixture_compiles() {
     let plan = contract::compile_path(&root().join("apps/apple-vectors/app.contract")).unwrap();
     assert!(exact_apple_tool::selection::native(&plan, "Svg"));
 }
+
+fn labelled_icons() -> String {
+    let fixture = include_str!("../../../apps/apple-vectors/app.contract");
+    let source = fixture.replace(
+        r#"aria-label="Next""#,
+        r#"aria-label=(pressed ? "Continue" : "Next")"#,
+    );
+    assert_ne!(fixture, source);
+    source
+}
+
+#[test]
+fn uikit_admits_a_bound_svg_label() {
+    let plan = contract::compile(&labelled_icons()).unwrap();
+    exact_apple_tool::admit_ios_plan(&plan, &root().join("apps/apple-vectors"), false).unwrap();
+}
+
 #[test]
 #[ignore = "builds the real iOS fixture with its selected archives"]
 fn vector_fixture_builds_without_apple_findings() -> Result<()> {
@@ -122,35 +139,28 @@ fn vectors_match_native_views_and_refuse_mutations() -> Result<()> {
 #[test]
 #[ignore = "opens the real CLI session, observes a named native image and presses its icon-only button"]
 fn resident_show_and_icon_button_press() -> Result<()> {
-    let _ = tools::tool(&root(), "exact", &["-p", "exact-cli", "--bins"]);
     use std::{fs, path::Path, process::Command};
-    fn exact(app: &Path, words: &[&str]) -> serde_json::Value {
-        let result = Command::new(tools::tool(
-            &root(),
-            "exact",
-            &["-p", "exact-cli", "--bins"],
-        ))
-        .args(words)
-        .arg("--json")
-        .current_dir(app)
-        .output()
-        .unwrap();
+    let cli = tools::tool(&root(), "exact", &["-p", "exact-cli", "--bins"]);
+    let exact = |app: &Path, words: &[&str]| {
+        let result = Command::new(&cli)
+            .args(words)
+            .arg("--json")
+            .current_dir(app)
+            .output()
+            .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert!(result.status.success(), "{words:?}: {value}");
         value
-    }
-    struct Closing(std::path::PathBuf);
-    impl Drop for Closing {
+    };
+    let open = |app: &Path| {
+        exact(app, &["open", "/"]);
+        exact(app, &["open", "ios", "/"]);
+    };
+    struct Closing<'a>(&'a Path, &'a Path);
+    impl Drop for Closing<'_> {
         fn drop(&mut self) {
             for args in [vec!["close", "ios", "--json"], vec!["close", "--json"]] {
-                let _ = Command::new(tools::tool(
-                    &root(),
-                    "exact",
-                    &["-p", "exact-cli", "--bins"],
-                ))
-                .args(args)
-                .current_dir(&self.0)
-                .output();
+                let _ = Command::new(self.0).args(args).current_dir(self.1).output();
             }
         }
     }
@@ -159,24 +169,29 @@ fn resident_show_and_icon_button_press() -> Result<()> {
         std::process::id()
     ));
     fs::create_dir_all(&app).unwrap();
-    for name in ["app.contract", "app.json"] {
-        fs::copy(root().join("apps/apple-vectors").join(name), app.join(name)).unwrap();
-    }
-    let _close = Closing(app.clone());
-    exact(&app, &["open", "/"]);
-    exact(&app, &["open", "ios", "/"]);
+    fs::copy(
+        root().join("apps/apple-vectors/app.json"),
+        app.join("app.json"),
+    )
+    .unwrap();
+    fs::write(app.join("app.contract"), labelled_icons()).unwrap();
+    let _close = Closing(&cli, &app);
+    open(&app);
+    let label = || exact(&app, &["show", "ios", "filled"])["result"]["texts"].clone();
+    assert_eq!(label(), serde_json::json!(["Next"]));
     let shown = exact(&app, &["show", "ios", "search"]);
-    assert!(shown.to_string().contains("Search"), "{shown}");
+    assert_eq!(shown["result"]["texts"], serde_json::json!(["Search"]));
     let pressed = exact(&app, &["press", "ios", "icon-button"]);
     let status = exact(&app, &["show", "ios", "status"]);
-    assert!(status.to_string().contains("Pressed"), "{status}");
+    assert_eq!(status["result"]["texts"], serde_json::json!(["Pressed"]));
+    assert_eq!(label(), serde_json::json!(["Continue"]));
     let value = serde_json::json!({"namedIcon":shown,"press":pressed,"status":status});
     fs::write(
         root().join("target/native-vector-session.json"),
         serde_json::to_vec_pretty(&value).unwrap(),
     )
     .unwrap();
-    eprintln!("native session: Search is shown; icon-only button press presents Pressed");
+    eprintln!("Pressing the icon changed Next to Continue and showed Pressed.");
     exact(&app, &["close", "ios"]);
     exact(&app, &["close"]);
     let app = root().join(format!(
@@ -191,14 +206,13 @@ fn resident_show_and_icon_button_press() -> Result<()> {
         )
         .unwrap();
     }
-    let _close = Closing(app.clone());
-    exact(&app, &["open", "/"]);
-    exact(&app, &["open", "ios", "/"]);
+    let _close = Closing(&cli, &app);
+    open(&app);
     for name in ["cart", "search"] {
         let shown = exact(&app, &["show", "ios", name]);
-        assert!(shown.to_string().contains(name), "{shown}");
+        assert_eq!(shown["result"]["texts"], serde_json::json!([name]));
     }
-    eprintln!("native literal session: cart and search present their named images");
+    eprintln!("The cart and search images showed their literal names.");
     exact(&app, &["close", "ios"]);
     exact(&app, &["close"]);
     Ok(())

@@ -114,12 +114,24 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-18)
 
+- **Live decimal numbers on the web** (LLP 1172.011 E1 and E10). Granted
+  on 2026-12-18 under the owner's delegation for the backlog run, pending
+  the owner's ratification. A changing value may use `formatNumber(n, "decimal")`
+  in the default `en-US` locale. Explicit fraction digits, other styles and
+  other format locales remain deferred for live calls.
+
 - **Request counts and header presence in authored tests** (LLP 1172.025.000 §1.1). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
   owner's ratification. A hostless test may count HTTP requests by URL
   prefix and optional method from its first launch and check for a header
   name on the last match. The waiver covers only these assertions in the
   test syntax and driver. Header values remain inaccessible.
+
+- **Fixed card insets in inset-grouped lists** (LLP 1245.000 S3 and LLP 1263.004 D6),
+  granted 2026-12-18 under the owner's delegation, pending ratification.
+  The two-column meal editor in the interactions guide uses a literal
+  `cardInset` to keep rounded cards within the panel’s own margins. Automatic
+  insets remain the default.
 
 - **Accessible names in hostless tests** (LLP 1172.025.000 §1.3). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the

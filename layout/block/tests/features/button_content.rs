@@ -5,6 +5,11 @@ use exact_layout_block::configure_button_content;
 
 #[test]
 fn button_contents_and_host_measured_sizing_have_distinct_offers() {
+    let bytes = std::mem::size_of::<exact_layout_block::ButtonFrame>();
+    assert!(
+        bytes <= 4 * std::mem::size_of::<usize>(),
+        "button frame held {bytes} bytes"
+    );
     for sizing in [
         LeafSizing::Block { em: [10, 1] },
         LeafSizing::Replaced {

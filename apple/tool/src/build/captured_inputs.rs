@@ -48,6 +48,7 @@ impl CapturedInputs {
                             | EventKind::Key
                             | EventKind::Keycapture
                             | EventKind::Hover
+                            | EventKind::Scrolldragstart
                             | EventKind::Load
                             | EventKind::Error
                             | EventKind::Message
@@ -412,7 +413,7 @@ pub(super) fn add_event_sources(
     if observe {
         sources.push(crate::root().join("apple/swift/FieldEvents.swift"));
     }
-    if observe || other_native {
+    if observe || other_native || crate::selection::scroll_drag_start(plan) {
         sources.push(crate::root().join("apple/swift/NativeInput.swift"));
     }
 }
