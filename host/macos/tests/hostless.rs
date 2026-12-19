@@ -351,6 +351,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (_, links_hello) = emit_links(&sel_rel);
     assert!(links_hello.contains("exact_session_create("));
     assert!(!links_hello.contains("exact_session_create_styled("));
+    assert!(!include_str!("../swift/Snapshot.swift").contains("exact_snapshot_side_text("));
 
     // Interactive plan with scroll selects strictly ONE archive (`inputs`) and captured ABI.
     let interactive = contract::compile(
@@ -389,9 +390,11 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (hdr_t2, links_t2) = emit_links(&sel_t2);
     assert!(hdr_t2.contains("exact_session_font_ref"));
     assert!(links_t2.contains("MacGlyphTextView(frame: .zero)"));
+    assert!(links_t2.contains("exact_snapshot_side_text("));
 
     // P9 link omission: `apps/hello` must emit zero optional host subsystem references.
     for forbidden in [
+        "exact_snapshot_side_text(",
         "SceneScrollView(",
         "ExactSceneScrollPosition",
         "NSWorkspace.shared.open(",
