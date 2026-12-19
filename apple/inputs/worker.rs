@@ -229,17 +229,16 @@ impl WorkerCore {
         }
     }
 
+    fn take_fixtures(pending: &Mutex<Option<Vec<u8>>>) -> Option<Faults> {
+        let bytes = pending.lock().unwrap().take()?;
+        let rows = parse_fixture_rows(core::str::from_utf8(&bytes).ok()?).ok()?;
+        Faults::new(rows).ok()
+    }
+
     fn apply_pending_fixtures(&mut self) {
-        let maybe_bytes = self.fixtures_rx.lock().unwrap().take();
-        let Some(bytes) = maybe_bytes else { return };
-        if let Ok(text) = core::str::from_utf8(&bytes) {
-            if let Ok(rows) = parse_fixture_rows(text) {
-                if let Ok(faults) = Faults::new(rows) {
-                    self.loaded.faults = faults;
-                    let now = self.loaded.now();
-                    self.loaded.settle(now);
-                }
-            }
+        if let Some(faults) = Self::take_fixtures(&self.fixtures_rx) {
+            self.loaded.faults = faults;
+            self.loaded.settle(self.loaded.now());
         }
     }
 
@@ -621,19 +620,11 @@ impl WorkerSession {
                         panic!("worker core construction failed");
                     }
                 };
+                let faults = WorkerCore::take_fixtures(&fixtures_construct).unwrap_or_default();
                 let mut loaded: SessionLoader<CoreEngine> =
-                    Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
+                    Loaded::with_turn_count(engine, faults, BODY_CEILING, |e| {
                         e.next_turn_index() as usize
                     });
-                if let Some(bytes) = fixtures_construct.lock().unwrap().take() {
-                    if let Ok(text) = core::str::from_utf8(&bytes) {
-                        if let Ok(rows) = parse_fixture_rows(text) {
-                            if let Ok(faults) = Faults::new(rows) {
-                                loaded.faults = faults;
-                            }
-                        }
-                    }
-                }
                 if open_at_creation {
                     let _ = loaded.open("/");
                     loaded.settle(0);
