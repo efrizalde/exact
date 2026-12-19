@@ -341,6 +341,22 @@ pub fn metadata(name: &str) -> bool {
     default_display(name) == Some(Display::None)
 }
 
+fn desktop_viewport(content: &str) -> bool {
+    let mut width = false;
+    let mut scale = false;
+    for part in content.split(',') {
+        let Some((key, value)) = part.split_once('=') else {
+            return false;
+        };
+        match (key.trim_ascii(), value.trim_ascii()) {
+            ("width", "device-width") if !width => width = true,
+            ("initial-scale", "1") if !scale => scale = true,
+            _ => return false,
+        }
+    }
+    width && scale
+}
+
 fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), String> {
     let name = element.value().name();
     let ns = &*element.value().name.ns;
@@ -400,6 +416,11 @@ fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), Strin
             | ("link", "rel" | "href" | "media" | "type")
             | ("meta", "content" | "assert") => (),
             ("meta", "name") if matches!(value, "assert" | "flags" | "description" | "author") => {
+                ()
+            }
+            ("meta", "name")
+                if value == "viewport" && element.attr("content").is_some_and(desktop_viewport) =>
+            {
                 ()
             }
             ("meta", "charset" | "http-equiv") => (),

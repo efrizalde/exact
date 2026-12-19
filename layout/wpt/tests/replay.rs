@@ -186,6 +186,20 @@ mod seeds {
         vec![
             same("control", control.clone(), "pass"),
             Seed {
+                edit: Some(("margin-left:auto;", "margin-left:0px;")),
+                ..same(
+                    "margin-beside-float",
+                    simple(
+                        "",
+                        r#"<div style="display:flow-root;width:90px">
+                            <div style="float:left;width:20px;height:30px"></div>
+                            <div id="t" style="display:flow-root;width:70px;height:10px;margin-left:auto"
+                                data-expected-margin-left="20"></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
                 edit: Some(("justify-self:stretch;", "justify-self:normal;")),
                 ..same(
                     "positioned-table-fit",

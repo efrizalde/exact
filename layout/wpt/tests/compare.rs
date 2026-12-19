@@ -1,3 +1,5 @@
+mod margins;
+
 use crate::{
     document::{js_space, Document, DomNode},
     model::{display_name, Case, LaidOut},
@@ -405,9 +407,12 @@ impl Checks {
                 {
                     return Err("inline CSSOM geometry".into());
                 }
-                if matches!(metric, Metric::Margin(side) if !serializable_edge(style.margin[side]))
-                {
-                    return Err("margin serialization".into());
+                if let Metric::Margin(side) = metric {
+                    let margin = style.margin[side];
+                    let automatic = margin == LengthValue::Auto && !hidden[index];
+                    if !automatic && !serializable_edge(margin) {
+                        return Err("margin serialization".into());
+                    }
                 }
                 if matches!(metric, Metric::Padding(side) if !serializable_edge(style.padding[side]))
                 {
@@ -519,14 +524,16 @@ impl Checks {
 struct BoxGeometry {
     fragment: Rc<Fragment>,
     origin: [f64; 2],
+    parent: Option<NodeKey>,
+    offset_in_parent: [LayoutUnit; 2],
     inside_scrollport: bool,
     sticky: LayoutPoint,
 }
 
 fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
     let mut frames = HashMap::new();
-    let mut stack = vec![(laid.root, [0., 0.], false)];
-    while let Some((id, origin, inside_scrollport)) = stack.pop() {
+    let mut stack = vec![(laid.root, [0., 0.], None, [LayoutUnit::ZERO; 2], false)];
+    while let Some((id, origin, parent, offset_in_parent, inside_scrollport)) = stack.pop() {
         let fragment = laid.job.arena().get(id);
         stack.extend(fragment.children.iter().map(|child| {
             (
@@ -535,6 +542,8 @@ fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
                     origin[0] + child.offset.x.to_f64(),
                     origin[1] + child.offset.y.to_f64(),
                 ],
+                Some(fragment.node),
+                [child.offset.x, child.offset.y],
                 inside_scrollport || fragment.scroll.is_some(),
             )
         }));
@@ -543,6 +552,8 @@ fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
             BoxGeometry {
                 fragment,
                 origin,
+                parent,
+                offset_in_parent,
                 inside_scrollport,
                 sticky: LayoutPoint::default(),
             },
@@ -726,6 +737,12 @@ fn observe(
     if let Metric::Margin(side) = metric {
         if let LengthValue::Px(value) = style.margin[side] {
             return Ok(Actual::Text(px_string(value)));
+        }
+        if style.margin[side] == LengthValue::Auto {
+            let parent = doc.elements[index].parent.ok_or("margin serialization")?;
+            return margins::automatic(laid, frames, nodes[index], nodes[parent], side)
+                .map(Actual::Text)
+                .ok_or("margin serialization");
         }
         // A grid area is the item's containing block. Its inline size
         // survives in the published fragment's space, even for a zero-width item.

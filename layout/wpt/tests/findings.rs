@@ -11,6 +11,7 @@ use crate::{
 mod alignment;
 pub(crate) mod auto_placement;
 mod baselines;
+mod margins;
 mod sizing;
 mod stretch;
 mod tables;

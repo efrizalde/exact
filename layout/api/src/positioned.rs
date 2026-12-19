@@ -44,6 +44,25 @@ pub fn abspos_self_alignment(style: &BoxStyle, axis: usize) -> GridAlignment {
     }
 }
 
+/// Low edge and extent between insets. Crossed insets preserve the
+/// containing block's start edge. In logical order the start is always low.
+pub fn inset_modified_axis(bound: U, lo: U, hi: U, reverse: bool) -> (U, U) {
+    let lo = if reverse { lo.min(bound - hi) } else { lo };
+    (lo, (bound - lo - hi).max(Z))
+}
+
+/// Return one of a pair of automatic margins. Pass `true` when measuring
+/// from the child's logical end. That end takes any remaining layout unit,
+/// including a negative one.
+pub fn abspos_margin_share(space: U, child_end: bool) -> U {
+    let start = U::from_raw(space.raw() / 2);
+    if child_end {
+        space - start
+    } else {
+        start
+    }
+}
+
 pub struct PositionedMargins {
     pub placement: [Option<U>; 4],
     pub sizing: [U; 4],
@@ -68,6 +87,26 @@ impl BoxStyle {
                         )
                     )
             })
+    }
+
+    /// Resolve insets against the cleared padding box. Subtract clearance
+    /// (top, right, bottom, left) only where the inset already includes it.
+    pub fn positioned_insets(
+        &self,
+        rect: LayoutRect,
+        clearance: [U; 4],
+        calc: &CalcTable,
+    ) -> Result<[Option<U>; 4], UnitDiagnostic> {
+        let basis = [rect.height, rect.width, rect.height, rect.width].map(Some);
+        let mut insets = resolve_lengths(self.inset, basis, calc)?;
+        if self.inset_credit != 0 {
+            for (side, amount) in clearance.into_iter().enumerate() {
+                if self.inset_credit & (1 << side) != 0 && amount > Z {
+                    insets[side] = insets[side].map(|v| (v - amount).max(Z));
+                }
+            }
+        }
+        Ok(insets)
     }
 
     /// Placement uses the containing block's inline size. An orthogonal

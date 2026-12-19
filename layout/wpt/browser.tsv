@@ -3,6 +3,8 @@ css/CSS2/floats/zero-space-between-floats-001.html	pass	1	1
 css/CSS2/floats/zero-space-between-floats-002.html	pass	1	1
 css/CSS2/floats/zero-space-between-floats-003.html	pass	1	1
 css/CSS2/floats/zero-space-between-floats-004.html	pass	1	1
+css/CSS2/normal-flow/auto-margins-used-values-with-floats.tentative.html	pass	6	1
+css/CSS2/normal-flow/auto-margins-used-values.html	pass	6	1
 css/CSS2/normal-flow/containing-block-percent-margin-bottom.html	pass	1	1
 css/CSS2/normal-flow/containing-block-percent-margin-left.html	pass	1	1
 css/CSS2/normal-flow/containing-block-percent-margin-right.html	pass	1	1
@@ -495,6 +497,7 @@ css/css-grid/placement/grid-negative-line-placement-001.html	pass	7	1
 css/css-grid/placement/grid-placement-invalid-double-span-001.html	pass	4	1
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html	pass	4	1
 css/css-grid/placement/grid-placement-unknown-named-area-001.html	pass	4	1
+css/css-position/position-absolute-margin-auto-001.html	pass	1	1
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html	pass	4	1
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html	pass	2	1
 css/css-sizing/aspect-ratio/replaced-element-042.html	pass	4	1

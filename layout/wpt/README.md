@@ -145,8 +145,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   percentages, em, rem and the font-relative units below in their listed
   contexts. Additive `calc()` uses those units in length-valued box and
   grid properties, with whitespace around the operators. Terms cancel in
-  double precision before the result narrows. Calculations
-  requiring a nonnegative range clamp or a zero percentage basis are refused.
+  double precision before the result narrows. An absolutely positioned
+  box has a definite percentage basis for width and height. Keep signed
+  terms in a calculation with a nonzero percentage so box sizing can
+  clamp the result after resolution. Refuse other calculations that need
+  a nonnegative range clamp, and refuse a zero percentage sum.
+  [CSS Values 4 §10.12](https://drafts.csswg.org/css-values-4/#calc-range)
   For static width, height and logical size declarations, including their
   minimum and maximum bounds, the converter follows pinned Chrome. It drops
   `-moz-available` before the cascade and maps `-webkit-fill-available` to
@@ -724,6 +728,29 @@ sides use that basis, including on an orthogonal item. Compare the
 resulting string exactly after removing `px`.
 [CSS Grid 2 §6.4](https://www.w3.org/TR/css-grid-2/#item-margins) ·
 [CSSOM §9](https://drafts.csswg.org/cssom/#resolved-values)
+
+For `auto` margins, require a non-replaced block or flow root directly
+inside another such box. The DOM, layout tree and published fragment
+must agree on the parent.
+Keep automatic margins in layout units until the CSSOM read. The pinned
+browser converts the result to single-precision pixels before formatting
+six significant digits. For example, 524288.515625 px rounds to 524288.5 px
+and prints as `524288`. Compare the strings exactly and refuse exponential
+notation.
+
+- In horizontal block flow, measure a static, non-floating box from its
+  parent’s content edges. A float narrows the space for placement and
+  counts in the distance back to that edge. Automatic block-axis margins
+  are zero. [CSS 2 §10.3.3](https://www.w3.org/TR/CSS22/visudet.html#blockwidth)
+- For an absolutely positioned box, require a positioned parent. Measure
+  from its padding edges after applying the insets. If the insets cross,
+  keep the parent’s start inset and leave zero space between the insets.
+  An automatic inset makes automatic margins on that axis zero.
+  [CSS Position 3 §4.2](https://drafts.csswg.org/css-position/#abspos-margins)
+
+Keep a viewport meta element only with `width=device-width` and
+`initial-scale=1`, once each, in either order. Both documents must still
+pass the viewport checks at every call.
 
 The layout viewport is 800 by 600 CSS px. Root overflow, or body overflow
 when the root is visible on both axes, propagates to the viewport. The

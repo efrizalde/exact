@@ -716,6 +716,13 @@ fn compute(
                 "flex-grow" | "flex-shrink" | "order" | "aspect-ratio" => value.clone(),
                 "top" | "right" | "bottom" | "left" => units.translate_length(value, true)?,
                 _ if name.starts_with("margin-") => units.translate_length(value, true)?,
+                // An absolutely positioned box has a definite percentage
+                // basis. Box sizing clamps the resolved result.
+                "width" | "height"
+                    if get("position") == Some("absolute") && value.contains('%') =>
+                {
+                    units.translate_length(value, true)?
+                }
                 _ => units.translate(value)?,
             };
             let canonical_name = match name

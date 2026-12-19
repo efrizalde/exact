@@ -51,6 +51,126 @@ fn crossed_insets_leave_room_for_negative_margins_at_both_budgets() {
 }
 
 #[test]
+fn positioned_auto_margins_split_from_the_childs_logical_start() {
+    use LengthValue::{Auto, Px};
+    let unit = LayoutUnit::from_raw(1);
+    let ltr = Writing::default();
+    let rtl = Writing {
+        direction: Direction::Rtl,
+        ..ltr
+    };
+    let vertical = Writing {
+        mode: WritingMode::VerticalRl,
+        ..ltr
+    };
+    let reversed = Writing {
+        direction: Direction::Rtl,
+        ..vertical
+    };
+    let split = px(0) - unit;
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        for (container, overflow) in [
+            (ltr, [px(10), split]),
+            (rtl, [px(-10) - unit, split]),
+            (vertical, [split, px(10)]),
+            (reversed, [split, px(-10) - unit]),
+        ] {
+            for budget in [1, u32::MAX] {
+                let mut offer = space(100);
+                offer.writing = container;
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(
+                    None,
+                    BoxStyle {
+                        display,
+                        writing: offer.writing,
+                        position: Position::Relative,
+                        ..sized(100., 100.)
+                    },
+                );
+                let cases = [
+                    (ltr, 40., [px(30) - unit; 2]),
+                    (rtl, 40., [px(30), px(30) - unit]),
+                    (reversed, 40., [px(30); 2]),
+                    (reversed, 100., overflow),
+                ];
+                for (writing, size, _) in cases {
+                    let side = size + 1. / LayoutUnit::SCALE as f32;
+                    tree.insert(
+                        Some(root),
+                        BoxStyle {
+                            writing,
+                            position: Position::Absolute,
+                            inset: [Px(10.); 4],
+                            margin: [Auto; 4],
+                            ..sized(side, side)
+                        },
+                    );
+                }
+                let mut job = session(tree);
+                job.start(root, offer, display.child_solver()).unwrap();
+                let id = finish(&mut job, budget).root;
+                let parent = job.arena().get(id);
+                for (i, (writing, size, expected)) in cases.into_iter().enumerate() {
+                    let at = parent.children.get(i).unwrap().offset;
+                    assert_eq!(
+                        [at.x, at.y],
+                        expected,
+                        "{display:?} {container:?} {writing:?} {size} budget {budget}",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn positioned_margins_credit_clearance_only_at_padding_edges() {
+    use LengthValue::{Auto, Px};
+    for (display, direction, expected_x) in [
+        (Display::Block, Direction::Ltr, 50),
+        (Display::Flex, Direction::Ltr, 50),
+        (Display::Grid, Direction::Ltr, 80),
+        (Display::Grid, Direction::Rtl, 20),
+    ] {
+        let mut tree = SimpleTree::default();
+        let mut offer = space(120);
+        offer.writing.direction = direction;
+        let mut parent = BoxStyle {
+            display,
+            writing: offer.writing,
+            position: Position::Relative,
+            absolute_clearance: physical_sides([px(8), px(6), px(12), px(14)]),
+            ..sized(120., 120.)
+        };
+        let mut child = BoxStyle {
+            position: Position::Absolute,
+            inset: [Px(4.), Px(20.), Px(20.), Px(20.)],
+            inset_credit: 0b1011,
+            margin: [Auto; 4],
+            ..sized(20., 20.)
+        };
+        if display == Display::Grid {
+            parent.grid.columns = vec![GridTrackSize::Length(Px(60.)); 2];
+            child.grid_item.placement[0][0] = GridLine::Line(2);
+        }
+        let root = tree.insert(None, parent);
+        tree.insert(Some(root), child);
+        let mut job = session(tree);
+        job.start(root, offer, display.child_solver()).unwrap();
+        let id = finish(&mut job, 1).root;
+        let at = job.arena().get(id).children.get(0).unwrap().offset;
+        // The top credit stops at zero. The bottom inset still starts
+        // inside the clearance, so the box is centered between 8 and 88.
+        assert_eq!(
+            [at.x, at.y],
+            [px(expected_x), px(38)],
+            "{display:?} {direction:?}",
+        );
+    }
+}
+
+#[test]
 fn positioned_stretch_fits_the_space_left_by_insets() {
     use LengthValue::{Auto, Keyword, Percent, Px};
     let stretch = Keyword(SizeKeyword::Stretch);
