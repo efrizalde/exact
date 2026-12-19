@@ -56,10 +56,20 @@ pub(crate) struct Document {
 }
 
 impl Document {
-    pub(crate) fn remap_ranges(&mut self, map: &impl Fn(usize) -> usize) {
+    pub(crate) fn remap_ranges(
+        &mut self,
+        map: impl Fn(usize) -> usize,
+        mut resolve: impl FnMut(&str) -> String,
+    ) {
         self.view = map(self.view.start)..map(self.view.end);
         for edit in &mut self.edits {
             edit.range = map(edit.range.start)..map(edit.range.end);
+            // Preserve the independent edit check across CSS expansion.
+            for text in std::iter::once(&mut edit.source).chain(&mut edit.body) {
+                if text.contains(crate::css_sheet::Sheet::MARK) {
+                    *text = resolve(text);
+                }
+            }
         }
     }
 }

@@ -373,13 +373,9 @@ extension SessionView {
     clearAttributedWithoutKernScan(label)
   }
 }
-@inline(__always) private func inlineParagraph<T: UIView>(
-  _: T, _: UInt32, _: UILabel?, _: CGFloat?, _: NSWritingDirection, _: Bool, _: UInt32
-)
-  -> NSAttributedString?
-{
-  nil
-}
+private func inlineParagraph(
+  _: some UIView, _: UInt32, _: UILabel?, _: CGFloat?, _: NSWritingDirection, _: Bool, _: UInt32
+) -> NSAttributedString? { nil }
 func paragraphSettings(_ clamp: UInt32, _ overflow: UInt32, _ whitespace: UInt32) -> (
   Int, NSLineBreakMode
 ) {

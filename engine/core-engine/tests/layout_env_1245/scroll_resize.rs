@@ -630,9 +630,7 @@ fn scroll_drag_start_delivers_only_to_the_live_listener() {
       text `Grabs ${count}` testId="status"
 "#,
     );
-    let mut ios = host(sample_at(402., 874.).viewport());
-    ios.column = exact_core_plan::StyleColumn::Ios;
-    let mut engine = CoreEngine::new(plan, 1, ios).unwrap();
+    let mut engine = grouped::uikit(&plan, host(sample_at(402., 874.).viewport()));
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);

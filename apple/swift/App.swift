@@ -216,8 +216,8 @@ func openKeyboardMinY(in host: UIView) -> CGFloat? {
   dockedKeyboardFrame(in: host)?.minY
 }
 
-@MainActor @inline(__always) private func observeWallClock<T: UIViewController>(_: T) {}
-@MainActor @inline(__always) private func refreshWallClock<T: UIViewController>(_: T) {}
+@MainActor private func observeWallClock(_: some UIViewController) {}
+@MainActor private func refreshWallClock(_: some UIViewController) {}
 
 @MainActor private func makeWindowScreen<T: UIScene>(_: T) -> ScreenController {
   ScreenController()
@@ -630,48 +630,35 @@ class ScreenController: LaunchScreen {
 
 @inline(__always)
 private func appSceneDelegate<T: UIResponder>(_ ordinary: T.Type) -> AnyClass { ordinary }
-@inline(__always)
-private func ensureSharedExactApp<T: UIResponder>(
-  _: T, _ slot: inout UnsafeMutableRawPointer?
-) -> UnsafeMutableRawPointer? { nil }
-@inline(__always)
-private func destroySharedExactApp<T: UIResponder>(_: T, _ slot: inout UnsafeMutableRawPointer?) {}
-@inline(__always)
-private func floatingSearchEditor<T: UIViewController>(_: T) -> UIView? { nil }
-@inline(__always)
-private func appendTabBarAccessibility<T: UIView>(_: T, _ base: [Any]) -> [Any] { base }
-@MainActor @inline(__always)
+private func ensureSharedExactApp(_: some UIResponder, _ slot: inout UnsafeMutableRawPointer?)
+  -> UnsafeMutableRawPointer?
+{ nil }
+private func destroySharedExactApp(_: some UIResponder, _ slot: inout UnsafeMutableRawPointer?) {}
+private func floatingSearchEditor(_: some UIViewController) -> UIView? { nil }
+private func appendTabBarAccessibility(_: some UIView, _ base: [Any]) -> [Any] { base }
+@MainActor
 private func rowAccessElement<T: UIView, N>(_: T, _: N, _ parent: UIView) -> UIAccessibilityElement
 {
   UIAccessibilityElement(accessibilityContainer: parent)
 }
-@inline(__always)
-private func sceneContentDidLayoutHook<T: UIView>(_: T, _: UIView) {}
-@inline(__always) private func keepsViewportHeight<T: UIView>(_: T) -> Bool { false }
-@inline(__always)
+private func sceneContentDidLayoutHook(_: some UIView, _: UIView) {}
+private func keepsViewportHeight(_: some UIView) -> Bool { false }
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}
-@inline(__always) private func flushWindowOwner<T: UIView>(_: T) {}
-@inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
-@inline(__always)
+private func flushWindowOwner(_: some UIView) {}
+private func usesOwnerViewport(_: some UIView) -> Bool { false }
 private func prepareKeyboardHost<S: UIViewController>(_: S) {}
-@inline(__always)
 private func recordKeyboardLayout<S: UIViewController>(_: S, _: CGRect, _: CGFloat?) {}
-@inline(__always)
 private func observedKeyboardOverlap<V: UIView>(_: V) -> CGRect? { nil }
 
-@inline(__always) private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-@inline(__always) private func hasButtonCaptions<T>(_: T) -> Bool { false }
-@inline(__always) private func spokenByParagraph<T: UIView>(_: T, _: UInt32, _: Bool) -> Bool {
-  false
-}
+private func hasButtonCaptions<T>(_: T) -> Bool { false }
+private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
+private func spokenByParagraph(_: some UIView, _: UInt32, _: Bool) -> Bool { false }
 
 @inline(__always) private func sceneLocation<T: UIViewController>(
   _ controller: T, _ raw: String, _ entries: @autoclosure () -> Int
 ) -> String? { raw }
-@inline(__always) private func isSystemPicker<T: UIView>(_: T, _: UIView) -> Bool { false }
-@inline(__always) private func supportsWindowRestoration<T: UIViewController>(_: T) -> Bool {
-  false
-}
+private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
+private func supportsWindowRestoration(_: some UIViewController) -> Bool { false }
 
 @inline(__always) private func freshWindowLocation<T: UIViewController>(_: T) -> String {
   "exact3:///"

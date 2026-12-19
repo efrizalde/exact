@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { tool } from '../../tools/browser/paths.mjs';
-import { editActivation, exactlyOne, excludedVisits, guardedVisitInputs, resourceValue, syntax } from './support/reply-script.mjs';
+import { editActivation, exactlyOne, excludedVisits, guardedVisitInputs, pinModules, resourceValue, syntax } from './support/reply-script.mjs';
 
 const sizes = [8, 64, 512];
 const engine = process.env.EXACT_REPLY_BROWSER ?? 'chromium';
@@ -62,31 +62,34 @@ function refusePreparedReply(html, loseCache) {
   return editActivation(html, (nodes, root) => {
     const body = name => exactlyOne(nodes.filter(node => node.type === 'FunctionDeclaration'
       && node.id?.name === name), name).body;
-    const prepared = exactlyOne([...syntax(body('turn'))].filter(node => node.type === 'ExpressionStatement'
+    const split = root.id?.name === 'regionLibrary';
+    const owner = split ? '$c.' : '';
+    const scope = split ? root.body.start + 1 : root.end;
+    const prepared = exactlyOne([...syntax(body(split ? 'regionTurn' : 'turn'))].filter(node => node.type === 'ExpressionStatement'
       && node.expression.left?.name === 'prepared' && node.expression.right?.callee?.name === 'view'), 'prepared reply view');
     const undo = exactlyOne(body('cacheRefuse').body.filter(node => node.type === 'IfStatement'), 'cache journal rollback');
     const restore = body('putBack');
     return [
-      [root.end,root.end,`
+      [scope,scope,`
         let replyBefore, replyRejected, replyRestored;
-        r.armReplyRefusal=()=>replyBefore={
-          bindings:new Map(bindingCache),locals:JSON.stringify([...routeLocals]),
-          owners:routeLocals.size,scope:acceptedScope,value:resources[1].value,
+        document.body.armReplyRefusal=()=>replyBefore={
+          bindings:new Map(${owner}bindingCache),locals:JSON.stringify([...${owner}routeLocals]),
+          owners:${owner}routeLocals.size,scope:${owner}acceptedScope,value:${owner}resources[1].value,
         };
-        r.readReplyRefusal=()=>({prepared:replyRejected,restored:replyRestored,error:turn.error?.message,verdict});
+        document.body.readReplyRefusal=()=>({prepared:replyRejected,restored:replyRestored,error:turn.error?.message,verdict});
       `],
       [prepared.end,prepared.end,`
-        if(replyBefore&&!replyRejected&&resources[1].value[0][0]==='First'){
-          replyRejected={writes:cacheUndo.length,owners:routeLocals.size-replyBefore.owners};
+        if(replyBefore&&!replyRejected&&${owner}resources[1].value[0][0]==='First'){
+          replyRejected={writes:cacheUndo.length,owners:${owner}routeLocals.size-replyBefore.owners};
           throw Error('Refuse prepared resource reply');
         }
       `],
       [restore.end-1,restore.end-1,`
         if(replyRejected&&!replyRestored)replyRestored={
-          bindings:bindingCache.size===replyBefore.bindings.size&&
-            [...replyBefore.bindings].every(([key,value])=>bindingCache.get(key)===value),
-          locals:JSON.stringify([...routeLocals])===replyBefore.locals,
-          scope:acceptedScope===replyBefore.scope,value:resources[1].value===replyBefore.value,
+          bindings:${owner}bindingCache.size===replyBefore.bindings.size&&
+            [...replyBefore.bindings].every(([key,value])=>${owner}bindingCache.get(key)===value),
+          locals:JSON.stringify([...${owner}routeLocals])===replyBefore.locals,
+          scope:${owner}acceptedScope===replyBefore.scope,value:${owner}resources[1].value===replyBefore.value,
         };
       `],
       ...(loseCache ? [[undo.start,undo.start,'if(!replyRejected||replyRestored)']] : []),
@@ -103,7 +106,7 @@ function publish({shared, mode, origin, wide, noTabs, stale, refusal}) {
   if (wide) {
     // An opaque guard has the same outcome but keeps the full input set.
     src = once(src, /visit\.name\.startsWith\("homeDetail"\)/, match =>
-      match + ' and visit.name.endsWith("")');
+      match + ' && visit.name.endsWith("")');
   }
   if (shared || refusal) {
     src = once(src, /^    main [^\n]+$/m, match =>
@@ -111,16 +114,16 @@ function publish({shared, mode, origin, wide, noTabs, stale, refusal}) {
       (shared ? '\n      text (pending(answer) ? "Waiting" : "Ready") testId="status"' : ''));
   }
   if (shared) {
-    src = once(src, /^              if visit\.name\.startsWith\("homeDetail"\)\n[\s\S]*?(?=\ncomponent ListRow)/m, () => '');
+    src = once(src, /^              if visit\.name\.startsWith\("homeDetail"\):\n[\s\S]*?(?=\ncomponent ListRow)/m, () => '');
   } else {
-    src = once(src, /^              if visit\.name\.startsWith\("home"\)\n[\s\S]*?(?=              if visit\.name == "home")/m, () => '');
+    src = once(src, /^              if visit\.name\.startsWith\("home"\):\n[\s\S]*?(?=              if visit\.name == "home")/m, () => '');
   }
   if (noTabs) {
-    src = once(src, /  tab home "\/"\n    homeDetail "\/detail"\n  tab other "\/other"\n/,
-      () => '  home "/"\n    homeDetail "/detail"\n');
-    src = once(src, /  action pick\(tab: string\)\n    nav = select\(nav, tab\)\n/, () => '');
-    src = once(src, /      row role="tablist"[\s\S]*?for visit in tab\.stack key=visit\.id\n([\s\S]*?)(?=\ncomponent ListRow)/,
-      (_, body) => '      for visit in stack(nav) key=visit.id\n' +
+    src = once(src, /  tab home "\/":\n    homeDetail "\/detail"\n  tab other "\/other"\n/,
+      () => '  home "/":\n    homeDetail "/detail"\n');
+    src = once(src, /  action pick\(tab: string\):\n    nav = select\(nav, tab\)\n/, () => '');
+    src = once(src, /      row role="tablist"[\s\S]*?for visit in tab\.stack key=visit\.id:\n([\s\S]*?)(?=\ncomponent ListRow)/,
+      (_, body) => '      for visit in stack(nav) key=visit.id:\n' +
         body.split('\n').map(line => line.slice(4)).join('\n'));
   }
   if (refusal) src = once(src, /text label testId="answer"/, () => 'ListRow(id=1000)');
@@ -128,11 +131,18 @@ function publish({shared, mode, origin, wide, noTabs, stale, refusal}) {
   const run = Bun.spawnSync([exact, '--static-web', 'build', app, '--out', out, '--json', ...(mode === 'development' ? ['--dev'] : [])]);
   if (run.exitCode) throw Error(run.stdout.toString() + run.stderr.toString());
   const routes = JSON.parse(readFileSync(resolve(out, 'routes.json'), 'utf8'));
-  let home = readFileSync(resolve(out, 'index.html'), 'utf8');
-  if (stale) home = maskPrefixMatch(home);
-  if (refusal) home = refusePreparedReply(home, refusal === 'lose-cache');
-  if (mode === 'development') home = instrument(home);
-  return {home, detail: readFileSync(resolve(out, routes.find(row => row.pattern === '/detail').document), 'utf8')};
+  const home = readFileSync(resolve(out, 'index.html'), 'utf8');
+  const detail = readFileSync(resolve(out, routes.find(row => row.pattern === '/detail').document), 'utf8');
+  const modules = new Map();
+  function edit(source) {
+    if (stale) source = maskPrefixMatch(source);
+    if (refusal) source = refusePreparedReply(source, refusal === 'lose-cache');
+    return mode === 'development' ? instrument(source) : source;
+  }
+  const pin = html => pinModules(html, out, modules, source =>
+    source.includes('function regionLibrary(') ? edit(source) : source);
+  const entry = pin(home);
+  return {home: modules.size ? entry : edit(home), detail: pin(detail), modules};
 }
 
 beforeAll(async () => {
@@ -151,7 +161,9 @@ async function deliver({size, mode, shared = false, wide = false, noTabs = false
   let publication;
   const detailRequested = Promise.withResolvers(), detailReply = Promise.withResolvers();
   const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
-    switch (new URL(request.url).pathname) {
+    const path = new URL(request.url).pathname;
+    if (publication.modules.has(path)) return new Response(publication.modules.get(path), {headers: {'content-type':'text/javascript'}});
+    switch (path) {
       case '/answers/catalogue': return Response.json({rows: Array.from({length: size}, (_, i) => i)});
       case '/answers/detail':
         detailRequested.resolve();

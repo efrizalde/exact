@@ -601,8 +601,8 @@ fn video_controls_link_only_when_reachable() {
 fn package_views_select_shown_input_before_a_view_mounts() {
     use super::super::captured_inputs::CapturedInputs;
     let plan = contract::compile("component App:\n  view:\n    text \"Ready\"\n").unwrap();
-    let mut hosts = super::OptInHosts::default();
-    let inputs = |hosts: &super::OptInHosts| {
+    let mut hosts = SwiftHooks::default();
+    let inputs = |hosts: &SwiftHooks| {
         CapturedInputs::for_plan(&plan, false, false, false, hosts.needs_shown_input(false))
     };
     assert!(inputs(&hosts).is_none());
