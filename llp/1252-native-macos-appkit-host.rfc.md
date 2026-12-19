@@ -2265,8 +2265,8 @@ backing scale and bitmap color space. Labels with box paint draw separately
 because padding affects glyph placement. Strings over 64 UTF-8 bytes
 bypass storage. Charge each image its actual row stride times its height,
 including padding. Each scroll view retains at most 128 images. Images
-up to 64 KiB share a 2 MiB allowance. Recycling the scroll view releases
-the cache.
+up to 64 KiB share a 2 MiB allowance. Hiding or recycling the scroll
+view releases the cache.
 
 A mounted list can extend well beyond the clip. During a live scroll,
 cache prepared labels on the same terms as visible ones so a reversal
@@ -2288,10 +2288,10 @@ requires the full key. This lets a list reuse previews across mailbox
 switches without keeping images for each message scrolled past once.
 Cap all cached pixels together at 5 MiB. Larger images bypass storage.
 
-Draw scroll-view labels without box paint or ellipsis in the window's
-RGB color space when it supports output in the standard range. This
-lets Core Text convert the ink before drawing and saves a conversion of
-the whole image during the layer commit. Use device RGB elsewhere.
+Draw both text tiers in the window’s RGB color space when it supports
+standard-range output. This lets Core Text convert the ink before
+drawing and saves a conversion of the whole image during the layer
+commit. Fall back to device RGB for other profiles.
 Reconsider the profile when the backing changes, even at the same scale.
 The mail test switches between sRGB and Display P3 at a fixed scale. It
 checks the image profile, the premultiplied ink and reuse after recycling.
@@ -2643,12 +2643,23 @@ list font exercises check the widths on original and recycled rows,
 change the spelling in place and return to the original. The worker
 must reuse its original bitmap only on that return.
 
-For a plain, single-line ASCII label in a worker scroll view, Core Text
-still lays out the line at its full width. If the line starts at the
-left edge, its bitmap can end two device pixels past the rightmost
-glyph. The layer keeps its original position and bounds. Decorated,
-truncated and box-painted text use the full bitmap. Offscreen comparisons
-on the M5 Ultra and M5 MacBook Air restored transparent padding before
+Lay out text at the full width in both direct and worker sessions.
+For a plain ASCII label whose visible lines all start at the left edge,
+end the bitmap two device pixels past the rightmost ink across those
+lines. Keep full width for inline runs, decorations, box paint and
+actual truncation. A Tier 2 label uses the glyph bounds of each font
+at the rightmost glyph origin in its run, with the same two-pixel
+margin. A glyph can extend beyond its advance. Keep full width for
+decorations and selection. The layer retains its position and bounds.
+
+Hiding a view or reducing its size to zero discards its text bitmap
+or vector contents and shape layers. Keep the label, glyph positions,
+selection and vector inputs so the next visible draw restores the
+same pixels. The AppKit idle layer check compares full-width and cropped
+drawing at 1× and 2× in light and dark appearances, in sRGB and Display P3.
+
+Offscreen comparisons of single-line worker labels on the M5 Ultra
+and M5 MacBook Air restored transparent padding before
 comparing pixels. All 4,758 label samples per machine matched across
 light and dark appearances. The combined pixel area fell by about 58%
 on each machine. This counts repeated uses of the same image.

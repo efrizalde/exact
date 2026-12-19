@@ -109,27 +109,27 @@ final class MacBoxShadowHost {
       for (idx, spec) in outerSpecs.reversed().enumerated() {
         let carrier = entry.outer[idx]
         if carrier.alphaValue != view.alphaValue { carrier.alphaValue = view.alphaValue }
-        let (spread, blur, ox, oy) = (
-          CGFloat(spec.spread), CGFloat(max(0, spec.blur)), CGFloat(spec.offsetX),
-          CGFloat(spec.offsetY)
-        )
+        let spread = CGFloat(spec.spread)
+        let blur = CGFloat(max(0, spec.blur))
+        let ox = CGFloat(spec.offsetX)
+        let oy = CGFloat(spec.offsetY)
         let pad = ceil(blur * 2.0 + max(0, spread) + max(abs(ox), abs(oy)) + 4.0)
         carrier.frame = frame.insetBy(dx: -pad, dy: -pad)
         let shadowRect = CGRect(x: pad, y: pad, width: frame.width, height: frame.height)
           .insetBy(dx: -spread, dy: -spread)
-        let corner = maxCornerRadius(paint, for: shadowRect.size, spread: spread)
-        let rgba = macPackedRGBA(isDark ? spec.darkRgba : spec.lightRgba)
-        carrier.shadowColor = CGColor(srgbRed: rgba.r, green: rgba.g, blue: rgba.b, alpha: 1.0)
-        carrier.shadowOpacity = rgba.a
+        (carrier.shadowColor, carrier.shadowOpacity) = shadowInk(
+          isDark ? spec.darkRgba : spec.lightRgba)
         carrier.shadowOffset = CGSize(width: ox, height: oy)
         carrier.shadowRadius = blur * 0.5
         carrier.shadowRect = shadowRect
-        carrier.shadowCorner = corner
+        carrier.shadowCorner = maxCornerRadius(paint, for: shadowRect.size, spread: spread)
         if let layer = carrier.layer {
-          (layer.actions, layer.zPosition, layer.backgroundColor) = (
-            macNoAnimActions, targetLayer.zPosition, nil
-          )
-          (layer.masksToBounds, layer.shadowOpacity, layer.shadowPath) = (false, 0, nil)
+          layer.actions = macNoAnimActions
+          layer.zPosition = targetLayer.zPosition
+          layer.backgroundColor = nil
+          layer.masksToBounds = false
+          layer.shadowOpacity = 0
+          layer.shadowPath = nil
         }
         carrier.needsDisplay = true
         if carrier.superview !== parentView {
@@ -161,12 +161,11 @@ final class MacBoxShadowHost {
         shape.masksToBounds = true
         shape.cornerRadius = baseCorner
         shape.cornerCurve = .continuous
-        let rgba = macPackedRGBA(isDark ? spec.darkRgba : spec.lightRgba)
-        let opaqueColor = CGColor(srgbRed: rgba.r, green: rgba.g, blue: rgba.b, alpha: 1.0)
+        let (opaqueColor, opacity) = shadowInk(isDark ? spec.darkRgba : spec.lightRgba)
         shape.fillRule = .evenOdd
         shape.fillColor = opaqueColor
         shape.shadowColor = opaqueColor
-        shape.shadowOpacity = Float(rgba.a)
+        shape.shadowOpacity = Float(opacity)
         shape.shadowOffset = CGSize(
           width: CGFloat(spec.offsetX), height: -CGFloat(spec.offsetY))
         shape.shadowRadius = CGFloat(max(0, spec.blur)) * 0.5
@@ -219,9 +218,7 @@ private let macNoAnimActions: [String: CAAction] = [
   "zPosition": NSNull(),
 ]
 
-private func macPackedRGBA(_ packed: UInt32) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
-  (
-    CGFloat((packed >> 24) & 0xff) / 255.0, CGFloat((packed >> 16) & 0xff) / 255.0,
-    CGFloat((packed >> 8) & 0xff) / 255.0, CGFloat(packed & 0xff) / 255.0
-  )
+// The caster stays opaque so the shadow applies the authored alpha only once.
+private func shadowInk(_ rgba: UInt32) -> (CGColor, CGFloat) {
+  (packedCGColor(rgba | 255), CGFloat(rgba & 255) / 255)
 }

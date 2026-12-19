@@ -852,7 +852,9 @@ MainActor.assumeIsolated {
     move(30, 40, id: 8)
     commands.apply(host, 7, 54)
     commands.apply(host, Float(40).bitPattern, 56)
+    scroll.rowImages = MacRowImages()
     scroll.isHidden = true
+    precondition(scroll.rowImages == nil, "hidden list kept row images")
     move(40, 40)
     scroll.isHidden = false
     precondition(clip.bounds.origin == rest, "an invalid command moved the document")

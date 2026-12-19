@@ -83,7 +83,7 @@ final class SessionView: NSView {
   private var viewport = AppViewport()
   private enum ViewportLayout { case ready, applying, pending }
   private var viewportLayout = ViewportLayout.ready
-  private var planData: Data
+  private let planData: Data
   private let startURL: String
 
   init(
@@ -281,7 +281,6 @@ final class SessionView: NSView {
     session = raw
     updateWindowTextScale()
     guard startMacCalls(self, planData) else { return }
-    planData = Data()
     applyAppFixturesIfRequested(raw)
     guard installAppInputs(raw) else { return presentRefusal(sessionError()) }
     viewport.start(self, raw)
@@ -774,9 +773,7 @@ final class SessionView: NSView {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if v.wantsUpdateLayer && v.layer != nil
-        && (v is SceneTextView || v is SceneBoxView || isMacGlyphTextView(v))
-      {
+      if v.wantsUpdateLayer && v.layer != nil && (v is SceneTextLayerView || v is SceneBoxView) {
         v.updateLayer()
       }
       materials.prepare(v)

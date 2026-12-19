@@ -170,7 +170,7 @@ final class Snapshot { func node(_ id: UInt32) -> ExactSceneNode? { nil } }
 final class SessionView: NSView {
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: NSView] = [:]
-  let font = NSFont.systemFont(ofSize: 13)
+  var font = NSFont.systemFont(ofSize: 13)
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(font).toOpaque() }
   override var isFlipped: Bool { true }
   func flushPendingFocusOut() {}
@@ -219,7 +219,7 @@ private func makeWire(_ text: String, font: CTFont) -> String {
   for v: Float in [0, 0, asc, totalW, 22] { put(v) }
   put(UInt32(1))
   put(UInt32(0))
-  put(Float(13))
+  put(Float(CTFontGetSize(font)))
   put(UInt32(glyphs.count))
   var x: Float = 0
   for i in 0..<glyphs.count {
@@ -235,50 +235,38 @@ private func makeWire(_ text: String, font: CTFont) -> String {
   return data.base64EncodedString()
 }
 
-private func renderLayerRGBA(_ view: NSView, scale: CGFloat, space: CGColorSpace) -> Data {
-  let w = Int(ceil(view.bounds.width * scale))
-  let h = Int(ceil(view.bounds.height * scale))
-  let ctx = CGContext(
+private func fullBitmap(_ bounds: CGRect, scale: CGFloat, space: CGColorSpace) -> CGContext {
+  let w = Int(ceil(bounds.width * scale))
+  let h = Int(ceil(bounds.height * scale))
+  return CGContext(
     data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
     bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
       | CGBitmapInfo.byteOrder32Little.rawValue
   )!
-  ctx.translateBy(x: 0, y: CGFloat(h))
-  ctx.scaleBy(x: scale, y: -scale)
-  view.layer!.render(in: ctx)
-  return Data(bytes: ctx.data!, count: w * h * 4)
 }
 
-private func renderGlyphDirectRGBA(_ view: MacGlyphTextView, scale: CGFloat, space: CGColorSpace)
+private func pixels(_ view: NSView, scale: CGFloat, space: CGColorSpace, direct: Bool = false)
   -> Data
 {
-  let w = Int(ceil(view.bounds.width * scale))
-  let h = Int(ceil(view.bounds.height * scale))
-  let ctx = CGContext(
-    data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
-    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-      | CGBitmapInfo.byteOrder32Little.rawValue
-  )!
-  ctx.translateBy(x: 0, y: CGFloat(h))
+  let ctx = fullBitmap(view.bounds, scale: scale, space: space)
+  ctx.translateBy(x: 0, y: CGFloat(ctx.height))
   ctx.scaleBy(x: scale, y: -scale)
-  NSGraphicsContext.saveGraphicsState()
-  NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-  view.draw(view.bounds)
-  NSGraphicsContext.restoreGraphicsState()
-  return Data(bytes: ctx.data!, count: w * h * 4)
+  if direct {
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+    view.effectiveAppearance.performAsCurrentDrawingAppearance { view.draw(view.bounds) }
+    NSGraphicsContext.restoreGraphicsState()
+  } else {
+    view.layer!.render(in: ctx)
+  }
+  return Data(bytes: ctx.data!, count: ctx.bytesPerRow * ctx.height)
 }
 
 private func renderUncroppedTextRGBA(
   _ text: String, font: NSFont, ink: UInt32, lineHeight: CGFloat, bounds: CGRect, scale: CGFloat,
-  space: CGColorSpace
+  space: CGColorSpace, expectedLines: Int
 ) -> Data {
-  let w = Int(ceil(bounds.width * scale))
-  let h = Int(ceil(bounds.height * scale))
-  let ctx = CGContext(
-    data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
-    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-      | CGBitmapInfo.byteOrder32Little.rawValue
-  )!
+  let ctx = fullBitmap(bounds, scale: scale, space: space)
   ctx.scaleBy(x: scale, y: scale)
   ctx.textMatrix = .identity
   let style = NSMutableParagraphStyle()
@@ -289,9 +277,10 @@ private func renderUncroppedTextRGBA(
     attributes: [.font: font, .foregroundColor: packedCGColor(ink), .paragraphStyle: style])
   let (frame, _) = macTextFrame(attr, width: max(1, bounds.width), clamp: 2)
   let lines = CTFrameGetLines(frame) as! [CTLine]
+  precondition(lines.count == expectedLines, "unexpected number of reference lines")
   var origins = [CGPoint](repeating: .zero, count: lines.count)
   CTFrameGetLineOrigins(frame, CFRange(location: 0, length: lines.count), &origins)
-  for i in 0..<min(2, lines.count) {
+  for i in lines.indices {
     var asc: CGFloat = 0
     var desc: CGFloat = 0
     var lead: CGFloat = 0
@@ -300,7 +289,7 @@ private func renderUncroppedTextRGBA(
     ctx.textPosition = CGPoint(x: origins[i].x, y: bounds.height - yFromTop)
     CTLineDraw(lines[i], ctx)
   }
-  return Data(bytes: ctx.data!, count: w * h * 4)
+  return Data(bytes: ctx.data!, count: ctx.bytesPerRow * ctx.height)
 }
 
 @MainActor
@@ -334,9 +323,10 @@ private func checkIdleLayerParity() {
     whitespace: 0)
   panel.addSubview(unicodeLabel)
 
-  let wrappedLabel = SceneTextView(frame: NSRect(x: 0, y: 156, width: 320, height: 40))
+  let wrapped = "Incoming Correspondence"
+  let wrappedLabel = SceneTextView(frame: NSRect(x: 0, y: 156, width: 140, height: 40))
   wrappedLabel.configure(
-    text: "Wrapped line one fits neatly inside width", font: font, lightInk: 0x1122_33ff,
+    text: wrapped, font: font, lightInk: 0x1122_33ff,
     darkInk: 0xeeff_ddff, hasInk: true, alignment: .natural, decoration: 0, spacing: 0,
     lineHeight: 20, clamp: 2, ellipsis: true, whitespace: 0)
   panel.addSubview(wrappedLabel)
@@ -356,7 +346,6 @@ private func checkIdleLayerParity() {
   ) { _, _ in nil }
   panel.addSubview(icon)
 
-  // Paintless rounded box must not create an empty fillLayer sublayer.
   let paintlessBox = SceneBoxView(nodeId: 3, frame: NSRect(x: 0, y: 120, width: 120, height: 32))
   var emptyRounded = ExactScenePaint()
   emptyRounded.top_left_x = 8
@@ -373,6 +362,24 @@ private func checkIdleLayerParity() {
   precondition(
     paintlessBox.layer?.sublayers?.isEmpty != false,
     "paintless rounded box allocated an empty fillLayer")
+
+  // The last glyph can extend past its advance even when no text follows it.
+  var slant = CGAffineTransform(a: 1, b: 0, c: 1.3, d: 1, tx: 0, ty: 0)
+  host.font = CTFontCreateCopyWithAttributes(font, 48, &slant, nil)
+  let overhang = MacGlyphTextView(frame: NSMakeRect(0, 0, 240, 100))
+  panel.addSubview(overhang)
+  overhang.apply(
+    wire: makeWire("K", font: host.font), lightInk: 0, darkInk: 0, hasInk: false, host: host)
+  let srgb = NSColorSpace.sRGB.cgColorSpace!
+  for scale: CGFloat in [1, 2] {
+    window.scale = scale
+    overhang.updateLayer()
+    let full = pixels(overhang, scale: scale, space: srgb, direct: true)
+    precondition(full.contains { $0 != 0 })
+    precondition(pixels(overhang, scale: scale, space: srgb) == full, "clipped overhang")
+  }
+  overhang.removeFromSuperview()
+  host.font = font
 
   for profile: NSColorSpace in [.sRGB, .displayP3] {
     window.colorSpace = profile
@@ -400,35 +407,35 @@ private func checkIdleLayerParity() {
         precondition(glyphImg.colorSpace == space, "MacGlyphTextView missed window colorSpace")
         precondition(labelImg.width < fullW / 2, "short ASCII SceneTextView was not width-cropped")
         precondition(unicodeImg.width == fullW, "non-ASCII SceneTextView must preserve full width")
-        precondition(wrappedImg.width < Int(ceil(320 * scale)), "wrapped ASCII was not cropped")
+        precondition(
+          wrappedImg.width < Int(ceil(wrappedLabel.bounds.width * scale)),
+          "wrapped ASCII was not cropped")
         precondition(glyphImg.width < fullW / 2, "short MacGlyphTextView was not width-cropped")
 
-        // Pixel-for-pixel RGBA parity: cropped SceneTextView vs uncropped CoreText reference.
         let inkHex: UInt32 = name == .darkAqua ? 0xeeff_ddff : 0x1122_33ff
-        let labelLayerRGBA = renderLayerRGBA(label, scale: scale, space: space)
+        let labelLayerRGBA = pixels(label, scale: scale, space: space)
         let labelRefRGBA = renderUncroppedTextRGBA(
           "Inbox #42", font: font, ink: inkHex, lineHeight: 24, bounds: label.bounds, scale: scale,
-          space: space)
+          space: space, expectedLines: 1)
         precondition(labelLayerRGBA.contains { $0 != 0 }, "empty SceneTextView render")
         precondition(labelLayerRGBA == labelRefRGBA, "cropped SceneTextView RGBA mismatch")
 
-        let wrappedLayerRGBA = renderLayerRGBA(wrappedLabel, scale: scale, space: space)
+        let wrappedLayerRGBA = pixels(wrappedLabel, scale: scale, space: space)
         let wrappedRefRGBA = renderUncroppedTextRGBA(
-          "Wrapped line one fits neatly inside width", font: font, ink: inkHex, lineHeight: 20,
-          bounds: wrappedLabel.bounds, scale: scale, space: space)
+          wrapped, font: font, ink: inkHex, lineHeight: 20,
+          bounds: wrappedLabel.bounds, scale: scale, space: space, expectedLines: 2)
         precondition(wrappedLayerRGBA == wrappedRefRGBA, "wrapped SceneTextView RGBA mismatch")
 
-        // Pixel-for-pixel RGBA parity: MacGlyphTextView updateLayer() vs direct draw(_:).
-        let layerPixels = renderLayerRGBA(glyph, scale: scale, space: space)
-        let directPixels = renderGlyphDirectRGBA(glyph, scale: scale, space: space)
+        let layerPixels = pixels(glyph, scale: scale, space: space)
+        let directPixels = pixels(glyph, scale: scale, space: space, direct: true)
         precondition(layerPixels.contains { $0 != 0 }, "empty MacGlyphTextView render")
         precondition(layerPixels == directPixels, "MacGlyphTextView layer/draw RGBA mismatch")
 
-        // Pixel-for-pixel RGBA parity with active selection highlight.
         glyph.selectAll(nil)
         glyph.updateLayer()
-        let selLayer = renderLayerRGBA(glyph, scale: scale, space: space)
-        let selDirect = renderGlyphDirectRGBA(glyph, scale: scale, space: space)
+        precondition(glyph.bitmap?.image.width == fullW)
+        let selLayer = pixels(glyph, scale: scale, space: space)
+        let selDirect = pixels(glyph, scale: scale, space: space, direct: true)
         precondition(selLayer != layerPixels, "selection highlight missing")
         precondition(selLayer == selDirect, "selected MacGlyphTextView layer/draw RGBA mismatch")
         glyph.resetForRecycle(keeping: wire)
@@ -437,7 +444,6 @@ private func checkIdleLayerParity() {
     }
   }
 
-  // Hidden -> shown transition: release all retained bitmaps/layers while hidden, restore identically on reveal.
   window.colorSpace = .sRGB
   window.scale = 2
   host.appearance = NSAppearance(named: .aqua)
@@ -446,29 +452,31 @@ private func checkIdleLayerParity() {
   glyph.updateLayer()
   icon.repaint()
 
-  let srgb = NSColorSpace.sRGB.cgColorSpace!
-  let labelBefore = renderLayerRGBA(label, scale: 2, space: srgb)
-  let glyphBefore = renderLayerRGBA(glyph, scale: 2, space: srgb)
-  let iconBefore = renderLayerRGBA(icon, scale: 2, space: srgb)
+  let labelBefore = pixels(label, scale: 2, space: srgb)
+  let glyphBefore = pixels(glyph, scale: 2, space: srgb)
+  let iconBefore = pixels(icon, scale: 2, space: srgb)
   precondition(labelBefore.contains { $0 != 0 } && glyphBefore.contains { $0 != 0 })
   precondition(iconBefore.contains { $0 != 0 })
   precondition(panel.canBecomeKeyView && window.makeFirstResponder(panel))
 
   panel.isHidden = true
-  precondition(label.layer?.contents == nil && label.cachedImage == nil, "hidden label kept bitmap")
-  precondition(glyph.layer?.contents == nil && glyph.cachedImage == nil, "hidden glyph kept bitmap")
+  precondition(label.layer?.contents == nil && glyph.layer?.contents == nil)
+  // Snapshot capture can request layer updates under a hidden panel.
+  label.updateLayer()
+  glyph.updateLayer()
+  icon.repaint()
+  precondition(label.layer?.contents == nil && label.bitmap == nil, "hidden label kept bitmap")
+  precondition(glyph.layer?.contents == nil && glyph.bitmap == nil, "hidden glyph kept bitmap")
   precondition(
     icon.layer?.sublayers?.first?.contents == nil
       && icon.layer?.sublayers?.first?.sublayers?.isEmpty != false,
     "hidden vector kept backing")
   precondition(!panel.canBecomeKeyView, "hidden box remained focusable")
-  // Accessibility values remain intact while hidden.
   precondition(
     label.accessibilityLabel() == "Inbox #42" && label.accessibilityRole() == .staticText)
   precondition(glyph.accessibilityLabel() == "Tier-2 shaped label" && !glyph.decodedLines.isEmpty)
   precondition(!label.acceptsFirstResponder && !glyph.acceptsFirstResponder)
 
-  // New views mounted inside an already-hidden panel allocate zero bitmaps.
   let lateLabel = SceneTextView(frame: NSRect(x: 0, y: 160, width: 300, height: 22))
   lateLabel.configure(
     text: "Born hidden", font: font, lightInk: 0x1111_11ff, darkInk: 0xeeee_eeff, hasInk: true,
@@ -478,24 +486,38 @@ private func checkIdleLayerParity() {
   lateLabel.updateLayer()
   precondition(lateLabel.layer?.contents == nil, "view inside hidden panel allocated bitmap")
 
-  // Reveal panel: bitmaps regenerate pixel-for-pixel identically and focus works again.
   panel.isHidden = false
   precondition(label.layer!.needsDisplay() && glyph.layer!.needsDisplay())
   precondition(lateLabel.layer!.needsDisplay())
   label.updateLayer()
   glyph.updateLayer()
   lateLabel.updateLayer()
-  precondition(renderLayerRGBA(label, scale: 2, space: srgb) == labelBefore, "label hide/show diff")
-  precondition(renderLayerRGBA(glyph, scale: 2, space: srgb) == glyphBefore, "glyph hide/show diff")
-  precondition(renderLayerRGBA(icon, scale: 2, space: srgb) == iconBefore, "vector hide/show diff")
+  precondition(pixels(label, scale: 2, space: srgb) == labelBefore, "label hide/show diff")
+  precondition(pixels(glyph, scale: 2, space: srgb) == glyphBefore, "glyph hide/show diff")
+  precondition(pixels(icon, scale: 2, space: srgb) == iconBefore, "vector hide/show diff")
   precondition(lateLabel.layer?.contents != nil, "late hidden label failed to draw on unhide")
   precondition(panel.canBecomeKeyView && window.makeFirstResponder(panel))
 
-  // Zero-size collapse releases glyph bitmap immediately.
-  glyph.setFrameSize(.zero)
-  glyph.layout()
-  precondition(
-    glyph.layer?.contents == nil && glyph.cachedImage == nil, "zero-size glyph kept bitmap")
+  // A zero-sized view can miss the display pass entirely.
+  for view: NSView in [label, glyph, icon] {
+    let size = view.frame.size
+    view.setFrameSize(.zero)
+    view.layout()
+    if let text = view as? SceneTextLayerView {
+      precondition(
+        text.layer?.contents == nil && text.bitmap == nil, "collapsed text kept bitmap")
+    } else {
+      precondition(
+        icon.layer?.sublayers?.first?.sublayers?.isEmpty != false, "collapsed vector kept shapes")
+    }
+    view.setFrameSize(size)
+    view.layout()
+    view.displayIfNeeded()
+  }
+  CATransaction.flush()
+  precondition(pixels(label, scale: 2, space: srgb) == labelBefore)
+  precondition(pixels(glyph, scale: 2, space: srgb) == glyphBefore)
+  precondition(pixels(icon, scale: 2, space: srgb) == iconBefore)
 }
 
 MainActor.assumeIsolated {

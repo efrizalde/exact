@@ -89,15 +89,12 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     nodeId = newId
     incarnation &+= 1
     store = nil
-    drawing = nil
-    rootLayer.contents = nil
+    display(nil)
     axHidden = false
     label = ""
     setAccessibilityLabel(nil)
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
     if appearance != nil { appearance = nil }
-    rootLayer.sublayers = nil
-    shapeLayers.removeAll(keepingCapacity: true)
     rowColors.removeAll(keepingCapacity: true)
   }
 
@@ -109,9 +106,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     if self.store !== store || self.site != id {
       self.store = store
       self.site = id
-      drawing = nil
-      rootLayer.sublayers = nil
-      shapeLayers.removeAll(keepingCapacity: true)
+      display(nil)
       setAccessibilityRole(.image)
     }
     current = hasCurrent ? (currentLight, currentDark) : nil
@@ -151,7 +146,11 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   }
 
   func repaint() {
-    guard let store, !isHiddenOrHasHiddenAncestor, !bounds.isEmpty else { return }
+    guard let store, !isHiddenOrHasHiddenAncestor else { return }
+    guard !bounds.isEmpty else {
+      if drawing != nil { display(nil) }
+      return
+    }
     let appearance = macViewAppearance(self)
     let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     let scale = window?.backingScaleFactor ?? rootLayer.contentsScale
@@ -210,16 +209,16 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     display(image)
   }
 
-  private func display(_ image: CGImage?, keepingCapacity: Bool = true) {
+  private func display(_ image: CGImage?) {
+    if image == nil { drawing = nil }
     rootLayer.contents = image
     rootLayer.sublayers = nil
-    shapeLayers.removeAll(keepingCapacity: keepingCapacity)
+    shapeLayers.removeAll(keepingCapacity: image != nil)
   }
 
   override func viewDidHide() {
     super.viewDidHide()
-    drawing = nil
-    display(nil, keepingCapacity: false)
+    display(nil)
   }
 
   override func viewDidUnhide() {

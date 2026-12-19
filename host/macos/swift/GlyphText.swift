@@ -43,7 +43,7 @@ final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
     if wire != wireString {
       wireString = ""
       document = .empty
-      clearBitmap(resetMetrics: true)
+      clearBitmap()
       needsDisplay = true
     }
     axHidden = false
@@ -106,11 +106,7 @@ final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
 
   override func layout() {
     super.layout()
-    if bounds.width <= 0.5 || bounds.height <= 0.5 {
-      clearBitmap()
-    } else if cachedImage == nil || cachedSize != bounds.size {
-      needsDisplay = true
-    }
+    layoutBitmap()
   }
 
   private func renderGlyphs(in ctx: CGContext, drawing: NSAppearance) {
@@ -119,7 +115,9 @@ final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
       let rects = document.selectionRects(for: sel)
       if !rects.isEmpty {
         ctx.saveGState()
-        ctx.setFillColor(NSColor.selectedTextBackgroundColor.cgColor)
+        drawing.performAsCurrentDrawingAppearance {
+          ctx.setFillColor(NSColor.selectedTextBackgroundColor.cgColor)
+        }
         for r in rects { ctx.fill(r) }
         ctx.restoreGState()
       }
@@ -132,31 +130,36 @@ final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
       ink: { $0 == 0 ? inkCG : packedNSColor($0).cgColor })
   }
 
+  private func glyphEdge(_ session: UnsafeMutableRawPointer) -> CGFloat {
+    let full = bounds.width
+    guard selectedRange == nil else { return full }
+    var right: CGFloat = 0
+    for line in decodedLines {
+      if line.originX + line.used >= bounds.width { return full }
+      for run in line.runs where !run.glyphs.isEmpty {
+        guard run.decorations == 0,
+          let ref = macTier2FontRef(session, run.faceIndex, run.sizeBits)
+        else { return full }
+        // A glyph can overhang its advance. Bound the ink at the rightmost origin in each run.
+        let face = Unmanaged<CTFont>.fromOpaque(ref).takeUnretainedValue()
+        let ink = CTFontGetBoundingRectsForGlyphs(
+          face, .horizontal, run.glyphs, nil, run.glyphs.count)
+        let origin = run.positions.reduce(CGFloat.zero) { max($0, $1.x) }
+        right = max(right, origin + ink.maxX)
+      }
+    }
+    return right
+  }
+
   override func updateLayer() {
     guard layer != nil else { return }
-    guard !isHiddenOrHasHiddenAncestor, !decodedLines.isEmpty, host?.session != nil,
+    guard !isHiddenOrHasHiddenAncestor, !decodedLines.isEmpty, let session = host?.session,
       bounds.width > 0.5, bounds.height > 0.5
     else { return clearBitmap() }
     let drawing = macViewAppearance(self)
     guard let (scale, space) = redrawTarget(drawing) else { return }
-    var pw = max(1, Int(ceil(bounds.width * scale)))
-    let ph = max(1, Int(ceil(bounds.height * scale)))
-    if selectedRange == nil {
-      var right: CGFloat = 0
-      for line in decodedLines {
-        var pad: CGFloat = 4
-        for run in line.runs {
-          pad = max(pad, CGFloat(Float(bitPattern: run.sizeBits)) * 0.5 + 4)
-          for (p, adv) in zip(run.positions, run.advances) {
-            right = max(right, p.x + max(0, adv) + pad)
-          }
-        }
-        right = max(right, line.originX + line.used + pad)
-      }
-      if right > 0 && right < bounds.width { pw = max(1, min(pw, Int(ceil(right * scale)) + 2)) }
-    }
-    guard let ctx = macTextBitmap(width: pw, height: ph, space: space) else { return clearBitmap() }
-    ctx.translateBy(x: 0, y: CGFloat(ph))
+    guard let ctx = textBitmap(glyphEdge(session), scale, space) else { return clearBitmap() }
+    ctx.translateBy(x: 0, y: CGFloat(ctx.height))
     ctx.scaleBy(x: scale, y: -scale)
     renderGlyphs(in: ctx, drawing: drawing)
     guard let img = ctx.makeImage() else { return clearBitmap() }

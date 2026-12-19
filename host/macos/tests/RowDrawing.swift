@@ -117,6 +117,10 @@ private func checkDrawing() {
       for v in [a, b, live] { configure(v, 0x9988_77ff) }
       let shared = image(a)
       precondition(shared === image(b) && shared.width == Int(24 * scale))
+      a.isHidden = true
+      precondition(a.layer!.sublayers!.first!.contents == nil)
+      a.isHidden = false
+      precondition(image(a) === shared, "revealed icon missed the shared image")
       let original = pixels(live, scale: scale)
       precondition(original == pixels(b, scale: scale))
       configure(b, 0xabcd_efff)
