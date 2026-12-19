@@ -197,7 +197,7 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
                 "scroll {rev} {} {} {:?}",
                 id.node,
                 id.generation,
-                edges.map(|e| e.left)
+                edges.map(|e| (e.adjusted.left, e.frame.y, e.content.height))
             )),
             WindowEvent::Owner(id, report) => probe.record(format!(
                 "owner {} {} {:?}",
@@ -1318,9 +1318,13 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
         .update_scroll_geometry(
             10,
             id,
-            Some(SafeAreaInsets {
-                left: -2.5,
-                ..Default::default()
+            Some(ScrollMeasurement {
+                adjusted: SafeAreaInsets {
+                    left: -2.5,
+                    ..Default::default()
+                },
+                frame: SegmentRect::new(1., -4.5, 100., 200.),
+                content: SegmentRect::new(0., 0., 100., 432.25),
             }),
         )
         .unwrap();
@@ -1339,7 +1343,7 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
             "column 9 4 22 19 8",
             "inspector 12 9 4 false",
             "sheet 9 4 22 19",
-            "scroll 10 9 4 Some(-2.5)",
+            "scroll 10 9 4 Some((-2.5, -4.5, 432.25))",
             "scroll 11 9 4 None",
             "owner 9 4 None"
         ]

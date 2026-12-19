@@ -9,6 +9,8 @@ extension Snapshot {
   func childCount(_ id: UInt32) -> Int { children(id).count }
 }
 
+protocol MacAccessibilityLeaf: AnyObject { var axHidden: Bool { get set } }
+
 class RecordingScrollView: NSScrollView {
   var insetWrites = 0
   override var contentInsets: NSEdgeInsets { didSet { insetWrites += 1 } }
@@ -1336,4 +1338,39 @@ MainActor.assumeIsolated {
       precondition(!page.isLiveScrolling && host.ends == [Double(offset)])
     }
   }
+}
+
+// The wheel double records delivery. Move the clip just as AppKit would during each event.
+MainActor.assumeIsolated {
+  let owner = SessionView()
+  let list = SceneScrollView(nodeId: 9, frame: NSMakeRect(0, 0, 240, 120))
+  list.updateExtent(CGSize(width: 240, height: 1200))
+  list.host = owner
+  owner.views[9] = list
+  let wheel = NSEvent(
+    cgEvent: CGEvent(
+      scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1,
+      wheel2: 0, wheel3: 0)!)!
+  let reports = owner.scrollReports
+  for i in 1...8 {
+    list.scrollWheel(with: wheel)
+    precondition(list.isLiveScrolling, "discrete wheel bypassed live scrolling")
+    list.contentView.scrollToPosition(CGPoint(x: 0, y: 10 * i))
+    owner.flushMacScrollReports()
+  }
+  precondition(reports.quietHitCount == 8 && reports.postedCount == 0 && owner.ends.isEmpty)
+  let deadline = Date(timeIntervalSinceNow: 5)
+  while list.isLiveScrolling && Date() < deadline {
+    RunLoop.main.run(mode: .default, before: deadline)
+  }
+  precondition(!list.isLiveScrolling && owner.ends == [80] && reports.postedCount == 1)
+  list.scrollWheel(with: wheel)
+  list.contentView.scrollToPosition(CGPoint(x: 0, y: 90))
+  NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+  list.contentView.scrollToPosition(CGPoint(x: 0, y: 100))
+  NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+  precondition(!list.isLiveScrolling && owner.ends == [80, 100])
+  list.scrollWheel(with: wheel)
+  list.resetForRecycle(oldId: 9, newId: 10, host: owner)
+  precondition(!list.isLiveScrolling)
 }

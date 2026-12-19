@@ -686,9 +686,7 @@ func macWhitespaceWraps(_ raw: UInt32) -> Bool {
     registry.windowName(host.sessionId) == "settings" {
     for entry in snapshot.entries.reversed()
       where entry.node != 0 && host.routeRoots.toolbarRoutes.contains(entry.node) {
-      let heading = stringBytes {
-        exact_snapshot_side_text(snapshot.raw, SceneTable.chrome.rawValue, UInt64(entry.node), $0)
-      }
+      let heading = snapshot.sideText(entry.node, .chrome)
       if !heading.isEmpty { return heading }
     }
   }
@@ -793,9 +791,7 @@ fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
 }
 func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? {
   guard let row: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return nil }
-  let placeholder = stringBytes {
-    exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), $0)
-  }
+  let placeholder = snapshot.sideText(id, .fieldhints)
   return MacFieldHints(
     placeholder: placeholder, coloured: row.coloured, light: row.light, dark: row.dark,
     secure: row.secure, multiple: row.multiple, correctionOff: row.correction_off, spellingOff: row.spelling_off,
@@ -942,11 +938,6 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
             r#"func hasGlyphLinesRow(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   exact_snapshot_row(snapshot.raw, SceneTable.glyphlines.rawValue, UInt64(id)) != nil
 }
-func readGlyphLinesWire(_ snapshot: Snapshot, _ id: UInt32) -> String {
-  stringBytes {
-    exact_snapshot_side_text(snapshot.raw, SceneTable.glyphlines.rawValue, UInt64(id), $0)
-  }
-}
 func addGlyphTextTouched(_ set: inout Set<UInt32>, _ revision: Revision) {
   for row in revision.glyph_lines { set.insert(row.node) }
 }
@@ -979,13 +970,13 @@ func configureMacGlyphTextView(_ view: NSView, _ id: UInt32, _ snapshot: Snapsho
   }
   glyphView.axHidden = snapshot.isAccessibilityHidden(id)
   glyphView.apply(
-    wire: readGlyphLinesWire(snapshot, id),
+    wire: snapshot.sideText(id, .glyphlines),
     lightInk: ink?.0 ?? 0, darkInk: ink?.1 ?? 0, hasInk: ink != nil, host: host)
   glyphView.syncMacIdentifier(testId ?? "")
   return true
 }
 func resetRecycledMacGlyphText(_ view: NSView, _ snapshot: Snapshot?, _ id: UInt32) {
-  (view as? MacGlyphTextView)?.resetForRecycle(keeping: snapshot.map { readGlyphLinesWire($0, id) })
+  (view as? MacGlyphTextView)?.resetForRecycle(keeping: snapshot?.sideText(id, .glyphlines))
 }
 "#,
         );
@@ -1082,16 +1073,11 @@ func macClippedRowImage(_ view: NSView) -> Bool {{
   guard let image = view as? SceneImageView else {{ return false }}
   return image.imageEdges == 0 && image.layer?.masksToBounds == true
 }}
-private func macImagePath(_ snapshot: Snapshot, _ id: UInt32) -> String {{
-  stringBytes {{
-    exact_snapshot_side_text(snapshot.raw, SceneTable.imagesource.rawValue, UInt64(id), $0)
-  }}
-}}
 func resetRecycledMacImage(_ view: NSView, newId: UInt32, in snapshot: Snapshot?) {{
   func bundledSource() -> String? {{
     guard let snapshot, let row: ExactSceneImageSource = snapshot.row(newId, .imagesource),
       row.kind == 1 else {{ return nil }}
-    return macImagePath(snapshot, newId)
+    return snapshot.sideText(newId, .imagesource)
   }}
   (view as? SceneImageView)?.resetForRecycle(newId: newId, bundledSource: bundledSource())
 }}
@@ -1110,7 +1096,7 @@ func postMacImageSizes(
 ) -> Bool {{
   guard let imgView = view as? SceneImageView else {{ return false }}
   let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
-  let source = row == nil ? "" : macImagePath(snapshot, id)
+  let source = row == nil ? "" : snapshot.sideText(id, .imagesource)
   let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
   // New rows request images before attachment. Use the same display as recycled rows.
   let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)

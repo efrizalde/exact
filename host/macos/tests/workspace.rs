@@ -146,6 +146,7 @@ fn seeded_workspace_native_rules() {
 fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     use std::{fs, process::Command};
     let text = include_str!("../swift/Text.swift");
+    let zoom = include_str!("../swift/PageZoom.swift");
     let ap_start = text.find("func macViewAppearance(").unwrap();
     let appearance = &text[ap_start..];
     let links = include_str!("../src/links_optional.rs");
@@ -169,13 +170,14 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     fs::write(
         &source,
         [
-            include_str!("../swift/ActualSize.swift"),
+            &zoom[zoom.find("@MainActor func macRasterScale(").unwrap()..],
             include_str!("../swift/IdentifiedView.swift"),
             include_str!("../swift/Borders.swift"),
             include_str!("../swift/Controls.swift"),
             include_str!("../swift/WorkspaceRules.swift"),
             include_str!("../swift/Scroll.swift"),
             include_str!("../swift/StripReader.swift"),
+            include_str!("../swift/DeferredDisplays.swift"),
             include_str!("../swift/NoInspectorReader.swift"),
             include_str!("../swift/SectionHeaders.swift"),
             include_str!("../swift/GroupedLines.swift"),

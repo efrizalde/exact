@@ -1004,6 +1004,95 @@ for (const seed of [
     run_bun(script);
 }
 
+/// A press that sends an account POST fences before its turn ends. When the turn is refused
+/// the POST never leaves, so the tab fences again as for a new login and reads the session,
+/// or reports an error. A POST that left stays outstanding. The check runs the request
+/// runtime of a published page, and each seed removes one part of the recovery.
+#[test]
+fn p2_auth_refused_account_press_reads_the_session_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/auth-cookie");
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::copy(fixture.join("app.json"), app.join("app.json")).unwrap();
+    let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+    let action = "  action signIn:\n";
+    let button = "      button \"Ping\" press=pingNow testId=\"ping\"\n";
+    assert!(source.contains(action) && source.contains(button));
+    let source = source
+        .replace(
+            action,
+            &format!("  state draft = \"\"\n  action keep:\n    draft = \"kept\"\n{action}"),
+        )
+        .replace(
+            button,
+            &format!("{button}      button draft press=keep testId=\"draft\"\n"),
+        );
+    write(&app, "app.contract", &source);
+    let request = Build {
+        app,
+        out: temp.path().join("site"),
+        development: false,
+        fragment: None,
+    };
+    let result = build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let page = fs::read_to_string(request.out.join("index.html")).unwrap();
+    let runtime = &page[page.find("let s0=").unwrap()..page.find("function patch(").unwrap()];
+    let script = r#"
+// Presses sign-out on a signed-in page with a draft while the next `refusals` turns cannot
+// commit, and reports the press's verdict and what the page holds once it settles.
+const pressed = async (refusals, seed = []) => {
+  const requests = [], notices = [];
+  let refuse = 0;
+  if (seed.length && RUNTIME.split(seed[0]).length !== 2) throw new Error("the seed's anchor: " + seed[0]);
+  const node = id => "view()[0].children.find(node=>node.attrs['data-testid']==='" + id + "')";
+  const page = new Function("r", "location", "addEventListener", "BroadcastChannel", "navigator", "fetch", "setTimeout", "patch", "console",
+    RUNTIME.replace(seed[0] ?? "/*no seed*/", seed[1]) + `;return {
+      press(id){${node("'+id+'")}.press({stopPropagation(){}});},
+      seen(user,login){accountCommit(turn(()=>accountSeen(user,login)));},
+      state:()=>[verdict,accountHold,accountTell,resources[accountRows[0]].value[0],${node("draft")}.children[0].text]};`)(
+    {}, new URL("http://127.0.0.1:8787/"), () => {},
+    class { postMessage(message) { notices.push(message); } },
+    { locks: { request: async (name, options, run) => (run || options)() } },
+    (url, options) => {
+      requests.push(options.method + " " + new URL(url, "http://127.0.0.1:8787/").pathname);
+      return new Promise(() => {});
+    },
+    () => 0,
+    () => { if (refuse-- > 0) throw Error("refused"); },
+    { error() {} },
+  );
+  page.seen({ state: "signed-in", subject: "one", error: "" }, "a".repeat(24));
+  page.press("draft");
+  if (page.state().join() !== "Accepted,false,false,signed-in,kept") throw new Error("setup: " + page.state());
+  requests.length = notices.length = 0;
+  refuse = refusals;
+  page.press("sign-out");
+  const verdict = page.state()[0];
+  await null;
+  await null;
+  return [verdict, ...page.state().slice(1), requests.join("+"), notices.length].join();
+};
+const settled = async seed => [await pressed(0, seed), await pressed(1, seed), await pressed(2, seed), await pressed(Infinity, seed)].join(";");
+// Each account reader asks for the session.
+const asked = "GET /auth/session+GET /auth/session";
+const expected = [
+  "Accepted,true,true,signed-out,,POST /auth/sign-out,1",
+  "CommitRefused,true,false,signed-out,," + asked + ",0",
+  "CommitRefused,true,false,error,," + asked + ",0",
+  "CommitRefused,true,false,error,,,0",
+].join(";");
+if (await settled() !== expected) throw new Error("account press: " + await settled());
+const recovery = "if(mutations.some(m=>m.active.some(e=>e.request===request)))return;";
+const reset = "accountHold=accountTell=false;";
+for (const seed of [[recovery, "return;"], [recovery, ""], [reset, "accountTell=false;"], [reset, "accountHold=false;"]]) {
+  if (await settled(seed) === expected) throw new Error("seed not refused: " + seed);
+}
+"#;
+    run_bun(&script.replace("RUNTIME", &format!("{runtime:?}")));
+}
+
 #[test]
 fn p2_route_window_and_route_session_close_bc_prune_windows_and_stream_blocks_template_breakout() {
     // 1. sdui/stream.rs rejects </template> breakout in any casing.

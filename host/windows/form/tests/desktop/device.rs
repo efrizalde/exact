@@ -1034,6 +1034,16 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     compare_selections(hwnd, &line, &full)?;
     let mixed = "👍👍🏾👍🏻❤️🎶🤝 אבג e\u{301}\u{323} 👩🏾‍🔬 불🔥떡🍡 ".repeat(15);
     compare_scroll(hwnd, &line, &full, AREA, &mixed)?;
+    // A three-row turn can expose ink from both neighbouring rows.
+    let area = RECT {
+        right: 399,
+        bottom: 123,
+        ..AREA
+    };
+    let notes: String = (1..=24)
+        .map(|n| format!("{n} 불🔥떡🍡호랑이🐯콩🌱 👩🏾‍🔬 e\u{301} "))
+        .collect();
+    compare_scroll(hwnd, &line, &full, area, &notes)?;
     let end = [
         "a",
         "a\u{301}\u{302}\u{303}\u{304}",
@@ -1220,7 +1230,7 @@ fn compare_scroll(hwnd: HWND, line: &Line, full: &Line, area: RECT, text: &str) 
         let start = store.visible_spans()?;
         compare(1)?;
         assert_ne!(store.visible_spans()?, start);
-        for turn in [1, -1, -1] {
+        for turn in [1, -1, -1, 3, -3] {
             compare(turn)?;
         }
         assert_eq!(store.visible_spans()?, start);

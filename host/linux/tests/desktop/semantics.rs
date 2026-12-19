@@ -602,7 +602,8 @@ fn seeded_desktop_roles_republish_a_retained_label() {
     let mut native = mount(item);
     let label = gtk4::AccessibleProperty::Label;
     let has_label = |w: &Widget| gtk4::test_accessible_has_property(w, label);
-    for title in ["Express", "Décembre 🚆", "عودة"] {
+    item.title.clear();
+    for title in ["Express", "", "Décembre 🚆", "", "عودة"] {
         native.widget.reset_property(label);
         assert!(!has_label(&native.widget));
         item.name = title.to_owned();

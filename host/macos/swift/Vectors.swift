@@ -57,14 +57,12 @@ final class MacVectorStore {
   }
 }
 
-final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
+final class SceneVectorView: SceneLayerNode, MacAccessibilityLeaf {
   private static let noActions: NSDictionary = [
     "transform": NSNull(), "sublayerTransform": NSNull(),
     "fillColor": NSNull(), "strokeColor": NSNull(), "path": NSNull(), "lineWidth": NSNull(),
   ]
 
-  var nodeId: UInt32
-  var incarnation: UInt64 = 1
   private var store: MacVectorStore?
   private var drawing: VectorDrawing?
   private var rootLayer: CALayer?
@@ -78,21 +76,6 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   private var label = ""
   var axHidden: Bool = false
 
-  init(nodeId: UInt32, frame: NSRect = .zero) {
-    self.nodeId = nodeId
-    super.init(frame: frame)
-    translatesAutoresizingMaskIntoConstraints = false
-    wantsLayer = true
-    layerContentsRedrawPolicy = .onSetNeedsDisplay
-  }
-
-  required init?(coder: NSCoder) {
-    preconditionFailure("create SceneVectorView programmatically")
-  }
-
-  override var isFlipped: Bool { true }
-  override var isOpaque: Bool { false }
-  override var wantsUpdateLayer: Bool { true }
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
   private func clearLayers() {
@@ -278,10 +261,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     guard rec.boundShapes.isEmpty, key.system == nil, key.rows.count <= 8,
       let w = Int(exactly: key.size.width * scale), let h = Int(exactly: key.size.height * scale),
       (1...64).contains(w), (1...64).contains(h),
-      let ctx = CGContext(
-        data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-        space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      let ctx = macBitmapContext(w, h)
     else { return }
     ctx.translateBy(x: 0, y: CGFloat(h))
     ctx.scaleBy(x: scale, y: -scale)
