@@ -1,11 +1,20 @@
 //! Captured Return and shown inputs address the published field and its live mount.
 use super::*;
 #[cfg(exact_native)]
-use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Operand, Value};
+use exact_plan::{BindingKind, NodesId};
+use exact_plan::{EventKind, Value};
 #[cfg(exact_native)]
 use exact_scene::{flag, Text};
 #[cfg(exact_native)]
 use exact_schema::{NodeType, PropId};
+
+pub(super) fn focus_events(entering: bool) -> (EventKind, EventKind) {
+    if entering {
+        (EventKind::Focus, EventKind::Focusin)
+    } else {
+        (EventKind::Blur, EventKind::Focusout)
+    }
+}
 
 /// Classification of a shown press target against live session state for external `href` dispatch.
 #[cfg(exact_native)]
@@ -86,64 +95,15 @@ impl Receiver {
 }
 
 #[cfg(exact_native)]
-fn is_literal(plan: &Plan, code: &[u8]) -> bool {
-    let mut bodies = vec![code];
-    let mut seen = std::collections::BTreeSet::new();
-    while let Some(mut body) = bodies.pop() {
-        while !body.is_empty() {
-            let Some((&tag, rest)) = body.split_first() else {
-                return false;
-            };
-            let Some(op) = Opcode::from_wire(tag) else {
-                return false;
-            };
-            body = rest;
-            let mut arg0 = 0u32;
-            for (index, operand) in op.operands().iter().enumerate() {
-                let width = match operand {
-                    Operand::U8 | Operand::Enum(_) => 1,
-                    Operand::U16 => 2,
-                    Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-                    Operand::F64 => 8,
-                };
-                if body.len() < width {
-                    return false;
-                }
-                if index == 0 && width == 4 {
-                    arg0 = u32::from_le_bytes(body[..4].try_into().unwrap());
-                }
-                body = &body[width..];
-            }
-            match op {
-                Opcode::Number
-                | Opcode::Bool
-                | Opcode::Str
-                | Opcode::None
-                | Opcode::Unit
-                | Opcode::Some
-                | Opcode::Return => {}
-                Opcode::LoadDerive => {
-                    let Some(row) = plan.unsettled_body(arg0) else {
-                        return false;
-                    };
-                    if seen.insert(arg0) {
-                        bodies.push(plan.code(row.body));
-                    }
-                }
-                _ => return false,
-            }
-        }
-    }
-    true
-}
-
-#[cfg(exact_native)]
 pub(super) fn text_record<const SELECT: u32>(
     sites: &publication::Sites<SELECT>,
     site: exact_core_plan::Site,
     mut text: Text,
 ) -> Text {
-    if site.node_type == NodeType::Text as u8 && site.declaration != exact_core_plan::lists::VIEW {
+    if sites.selectable_paragraphs
+        && site.node_type == NodeType::Text as u8
+        && site.declaration != exact_core_plan::lists::VIEW
+    {
         text.selectable =
             exact_core_plan::selectable_text::<SELECT>(&sites.plan, NodesId(site.declaration))
                 as u32;
@@ -231,7 +191,7 @@ pub(super) fn field_flags(
         .map(|id| plan.binding(id))
         .find(|b| b.kind == BindingKind::Prop && b.id == PropId::Value as u16)
     {
-        flags |= if is_literal(plan, plan.code(b.expr)) {
+        flags |= if exact_plan::is_literal(plan, &plan.code_at(b.expr)) {
             flag::FIELDLITERAL
         } else {
             flag::FIELDCOMPUTED
@@ -353,19 +313,44 @@ where
         Some(id)
     }
 
-    #[cfg(exact_native)]
+    // A native responder can report an unobserved transition. A shown
+    // field action must reach a listener to count as an accepted edit.
     pub(super) fn dispatch_focus(
         &mut self,
         id: exact_core::SlotId,
         entering: bool,
         writes: &mut Vec<Write>,
+        mut verdict: Verdict,
     ) -> Verdict {
-        use exact_core::scene_delta::StringProperty;
-        let (direct, bubble) = if entering {
-            (EventKind::Focus, EventKind::Focusin)
-        } else {
-            (EventKind::Blur, EventKind::Focusout)
+        let route = match self.focus_route(id, entering) {
+            Ok(route) => route,
+            Err(verdict) => return verdict,
         };
+        for (slot, kind, payload) in route {
+            if !self.focus_listener_live(slot) {
+                continue;
+            }
+            verdict = self.deliver_action(slot, kind, payload, writes);
+            if verdict != Verdict::Accepted {
+                return verdict;
+            }
+        }
+        verdict
+    }
+
+    pub(super) fn focus_listener_live(&self, slot: exact_core::SlotId) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.reader().get(slot).is_some())
+    }
+
+    pub(super) fn focus_route(
+        &self,
+        id: exact_core::SlotId,
+        entering: bool,
+    ) -> Result<impl Iterator<Item = (exact_core::SlotId, EventKind, Option<Value>)>, Verdict> {
+        use exact_core::scene_delta::StringProperty;
+        let (direct, bubble) = focus_events(entering);
         let session = self.session.as_ref().expect("mounted focus target");
         let mut route = Vec::new();
         // Capture the original path and id before a direct handler can edit the tree.
@@ -383,35 +368,21 @@ where
         let mut record = None;
         if route.iter().any(|(_, wants)| *wants) {
             let Some(row) = session.reader().get(id) else {
-                return Verdict::Dropped;
+                return Err(Verdict::Dropped);
             };
             let Ok(name) = row.properties.owned(StringProperty::Id) else {
-                return Verdict::AppRefused;
+                return Err(Verdict::AppRefused);
             };
             let target = Value::str(name.as_deref().unwrap_or(""));
             record = Some(Value::record(vec![target, Value::Option(None)]));
         }
-        if session.handler(id, direct).is_some() {
-            let verdict = self.deliver_action(id, direct, None, writes);
-            if verdict != Verdict::Accepted {
-                return verdict;
-            }
-        }
-        for (slot, wants) in route {
-            let live = self
-                .session
-                .as_ref()
-                .is_some_and(|s| s.reader().get(slot).is_some());
-            if !live {
-                continue;
-            }
-            let payload = if wants { record.clone() } else { None };
-            let verdict = self.deliver_action(slot, bubble, payload, writes);
-            if verdict != Verdict::Accepted {
-                return verdict;
-            }
-        }
-        Verdict::Accepted
+        let first = session.handler(id, direct).map(|_| (id, direct, None));
+        Ok(first
+            .into_iter()
+            .chain(route.into_iter().map(move |(slot, wants)| {
+                let payload = if wants { record.clone() } else { None };
+                (slot, bubble, payload)
+            })))
     }
 
     // A single shown event keeps password masking and worker completion tied to
@@ -521,7 +492,7 @@ where
     }
 
     #[cfg(exact_native)]
-    pub(super) fn validate_refresh_input(
+    pub(super) fn validate_scroll_action(
         &self,
         target: Option<Target>,
         request: u64,
@@ -540,14 +511,15 @@ where
     }
 
     #[cfg(exact_native)]
-    pub(super) fn dispatch_native_refresh(
+    pub(super) fn dispatch_scroll_action(
         &mut self,
         target: Target,
+        event: EventKind,
         request: u64,
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        if let Some(verdict) = self.validate_refresh_input(Some(target), request, value) {
+        if let Some(verdict) = self.validate_scroll_action(Some(target), request, value) {
             return verdict;
         }
         let Some(id) = self.live_native_slot(target, true) else {
@@ -558,12 +530,12 @@ where
                 .sites
                 .site(s.core(), id)
                 .is_some_and(|(k, _)| k == Kind::Scroll)
-                && s.handler(id, exact_plan::EventKind::Refresh).is_some()
+                && s.handler(id, event).is_some()
         });
         if !accepts {
             return Verdict::Dropped;
         }
-        self.deliver_action(id, exact_plan::EventKind::Refresh, None, writes)
+        self.deliver_action(id, event, None, writes)
     }
 
     /// Dispatch an input already checked against a companion scene publisher.
@@ -615,9 +587,12 @@ where
                 {
                     return Verdict::AppRefused;
                 }
-                if *kind == exact_scene::NativeEvent::Refresh {
+                if matches!(
+                    kind,
+                    exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart
+                ) {
                     if let Some(verdict) =
-                        self.validate_refresh_input(Some(target), *request, value)
+                        self.validate_scroll_action(Some(target), *request, value)
                     {
                         return verdict;
                     }
@@ -670,11 +645,11 @@ where
             }
             #[cfg(exact_native)]
             Event::Native {
-                kind: exact_scene::NativeEvent::Refresh,
+                kind: exact_scene::NativeEvent::Refresh | exact_scene::NativeEvent::ScrollDragStart,
                 request,
                 ref value,
                 ..
-            } if self.validate_refresh_input(None, request, value).is_some() => {
+            } if self.validate_scroll_action(None, request, value).is_some() => {
                 return Verdict::AppRefused;
             }
             Event::Observed { record, .. } => {
@@ -722,14 +697,13 @@ where
             }
             if let Event::Native {
                 target,
-                kind: exact_scene::NativeEvent::Refresh,
+                kind:
+                    kind @ (exact_scene::NativeEvent::Refresh
+                    | exact_scene::NativeEvent::ScrollDragStart),
                 ..
             } = &event
             {
-                if self
-                    .navigable(*target, exact_scene::NativeEvent::Refresh)
-                    .is_none()
-                {
+                if self.navigable(*target, *kind).is_none() {
                     return Err(Verdict::Dropped);
                 }
             }
@@ -777,50 +751,7 @@ where
                 {
                     return Err(Verdict::AppRefused);
                 }
-                let allowed = matches!(
-                    kind,
-                    exact_scene::NativeEvent::Navigate
-                        | exact_scene::NativeEvent::Activate
-                        | exact_scene::NativeEvent::Close
-                        | exact_scene::NativeEvent::RequestClose
-                        | exact_scene::NativeEvent::FieldSelection
-                        | exact_scene::NativeEvent::Focus
-                        | exact_scene::NativeEvent::Blur
-                        | exact_scene::NativeEvent::Key
-                        | exact_scene::NativeEvent::HoverEnter
-                        | exact_scene::NativeEvent::HoverLeave
-                        | exact_scene::NativeEvent::SwipeRight
-                        | exact_scene::NativeEvent::SwipeLeft
-                        | exact_scene::NativeEvent::PointerDown
-                        | exact_scene::NativeEvent::PointerMove
-                        | exact_scene::NativeEvent::PointerUp
-                        | exact_scene::NativeEvent::DetentRelease
-                        | exact_scene::NativeEvent::HeightRelease
-                        | exact_scene::NativeEvent::TransformRelease
-                        | exact_scene::NativeEvent::TransformGeometry
-                        | exact_scene::NativeEvent::DoubleTap
-                        | exact_scene::NativeEvent::LongPress
-                        | exact_scene::NativeEvent::Pan
-                        | exact_scene::NativeEvent::PanCancel
-                        | exact_scene::NativeEvent::PanRelease
-                        | exact_scene::NativeEvent::ReorderDrop
-                        | exact_scene::NativeEvent::Contextmenu
-                        | exact_scene::NativeEvent::DragStart
-                        | exact_scene::NativeEvent::DragEnd
-                        | exact_scene::NativeEvent::LocalDrop
-                        | exact_scene::NativeEvent::LocalDropPreviewed
-                        | exact_scene::NativeEvent::LocalEnter
-                        | exact_scene::NativeEvent::LocalOver
-                        | exact_scene::NativeEvent::LocalLeave
-                        | exact_scene::NativeEvent::ControlInput
-                        | exact_scene::NativeEvent::ControlChange
-                        | exact_scene::NativeEvent::Load
-                        | exact_scene::NativeEvent::ImageError
-                        | exact_scene::NativeEvent::Message
-                        | exact_scene::NativeEvent::Submit
-                        | exact_scene::NativeEvent::Refresh
-                ) || field_event(kind);
-                if revision != target.revision || generation != target.generation || !allowed {
+                if revision != target.revision || generation != target.generation {
                     return Err(Verdict::Dropped);
                 }
                 if self.navigable(target, kind).is_some() {
@@ -949,16 +880,5 @@ where
     }
 }
 
-#[cfg(exact_native)]
-fn field_event(_kind: exact_scene::NativeEvent) -> bool {
-    #[cfg(exact_canvas_field_events)]
-    return matches!(
-        _kind,
-        exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur
-    );
-    #[cfg(not(exact_canvas_field_events))]
-    false
-}
-
-#[cfg(all(test, exact_native))]
+#[cfg(all(test, any(exact_native, not(exact_core_product))))]
 mod focus_tests;

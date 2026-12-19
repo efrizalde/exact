@@ -2,7 +2,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use exact_core::keyed::tree::{FieldEntry, FieldRun};
 use exact_core_eval::{run, Scope, Step, Trap};
@@ -70,24 +70,23 @@ pub(super) fn validate_bodies(
     lower: Lower,
 ) -> Result<(), String> {
     let mut checked_strings: Vec<u64> = Vec::new();
-    let mut seen_bodies: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut seen_bodies = exact_plan::code_pool::CodeInterner::new(p);
     let mut validate = |code: Code| -> Result<(), String> {
-        let bytes = p.code(code);
-        if let Some((Opcode::Str, id)) = literal(bytes) {
-            let index = id as usize;
-            if index < p.strings.len() {
-                if mark_bit(&mut checked_strings, p.strings.len(), index)
-                    && lower(bytes)?.len() != 2
-                {
-                    return Err("regions.arm-bindings".into());
+        if code.len == 6 {
+            let bytes = p.code_at(code);
+            if let Some((Opcode::Str, id)) = literal(&bytes) {
+                let index = id as usize;
+                if index < p.strings.len() {
+                    if mark_bit(&mut checked_strings, p.strings.len(), index)
+                        && lower(&bytes)?.len() != 2
+                    {
+                        return Err("regions.arm-bindings".into());
+                    }
+                    return Ok(());
                 }
-                return Ok(());
             }
         }
-        if seen_bodies.insert(bytes) {
-            lower(bytes)?;
-        }
-        Ok(())
+        seen_bodies.get_or_try_insert(code, |bytes| lower(bytes).map(drop))
     };
     check_bindings(
         p,
@@ -142,7 +141,7 @@ pub(super) fn literal(bytes: &[u8]) -> Option<(Opcode, u64)> {
 #[inline]
 pub(crate) fn eval_literal(p: &Plan, code: Code) -> Result<Value, Trap> {
     let bad = Trap::Malformed { pc: 0 };
-    match literal(p.code(code)) {
+    match literal(&p.code_at(code)) {
         Some((Opcode::Str, id)) => Ok(Value::str(p.strings.get(id as usize).ok_or(bad)?)),
         Some((Opcode::Number, bits)) => Ok(Value::Number(f64::from_bits(bits))),
         Some((Opcode::Bool, v)) => Ok(Value::Bool(v != 0)),
@@ -196,8 +195,8 @@ impl StepArena {
     }
 
     pub(super) fn intern(&mut self, p: &Plan, code: Code) -> Result<u32, Trap> {
-        let bytes = p.code(code);
-        if literal(bytes).is_some() {
+        let bytes = p.code_at(code);
+        if literal(&bytes).is_some() {
             return Ok(LITERAL_BODY);
         }
         let key = (code.offset, code.len);
@@ -208,13 +207,13 @@ impl StepArena {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         });
         if let Some(&id) = self.by_hash.get(&hash) {
-            if p.code(self.bodies[id as usize].0) == bytes {
+            if p.code_at(self.bodies[id as usize].0) == bytes {
                 self.by_span.insert(key, id);
                 return Ok(id);
             }
         }
         let steps: Rc<[Step]> =
-            Rc::from((self.lower)(bytes).map_err(|_| Trap::Malformed { pc: 0 })?);
+            Rc::from((self.lower)(&bytes).map_err(|_| Trap::Malformed { pc: 0 })?);
         let id = self.bodies.len() as u32;
         self.bodies.push((code, steps));
         self.by_span.insert(key, id);
@@ -240,12 +239,6 @@ impl StepArena {
 }
 
 impl super::Forest {
-    /// A window policy uses the same body selection as its rows.
-    pub fn lower_body(&self, wire: &[u8]) -> Result<Vec<Step>, String> {
-        let lower = self.bodies.borrow().lower;
-        lower(wire)
-    }
-
     pub(super) fn arm_slots(&self, arm: u32) -> &[(u32, SlotsId)] {
         let start = self.initializers.partition_point(|&(a, _)| a < arm);
         let end = self.initializers.partition_point(|&(a, _)| a <= arm);
@@ -298,7 +291,7 @@ impl super::Forest {
         let mut regions = self.regions.borrow_mut();
         let mut bodies = self.bodies.borrow_mut();
         let entry = regions.get_or_try_insert(region, || {
-            let held = match *p.code(r.subject) {
+            let held = match *p.code_at(r.subject) {
                 [load, a, b, c, d, end] if end == Opcode::Return as u8 => {
                     let id = u32::from_le_bytes([a, b, c, d]);
                     load == Opcode::LoadSlot as u8

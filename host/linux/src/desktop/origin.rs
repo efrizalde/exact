@@ -20,9 +20,31 @@ use std::time::{Duration, Instant};
 pub(super) mod links;
 pub(super) mod startup;
 
+impl Options {
+    pub(super) fn collection(_commands: bool, _plan: &exact_plan::Plan, dev: bool) -> Self {
+        Self {
+            dev,
+            collection: Some(opening::Collection::Device),
+            drain_on_close: true,
+            #[cfg(feature = "commands")]
+            commands: _commands.then(|| commands::Policy::read(_plan)),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    run_presenter(provider, commands)
+}
+
+#[cfg(feature = "script")]
+pub fn run_script_product() -> Result<(), String> {
+    run_presenter(api::Provider::OriginScript, true)
+}
+
+fn run_presenter(provider: api::Provider, commands: bool) -> Result<(), String> {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(|bytes| decode(bytes, provider))?;
@@ -42,7 +64,11 @@ pub(super) fn decode(
     bytes: &[u8],
     provider: api::Provider,
 ) -> Result<(api::App, exact_plan::collection::CollectionPlan), String> {
-    let (app, plan) = api::origin::decode(bytes)?;
+    let (app, plan) = match provider {
+        #[cfg(feature = "script")]
+        api::Provider::OriginScript => api::origin::decode_script(bytes)?,
+        _ => api::origin::decode(bytes)?,
+    };
     if app.provider(plan.plan()) != provider {
         return Err("wrong Linux collection presenter".into());
     }
@@ -140,11 +166,22 @@ pub(super) fn run(
     let Some(mut session) = startup.connect(&app, envelope, path, font, dev)? else {
         return Ok(());
     };
+    #[cfg(feature = "script")]
+    let calls = match app.payload {
+        Some(api::Payload::DeviceScript(_, module)) => Some(script::CollectionCalls::open(
+            session.engine.0.engine().plan(),
+            module,
+            channels.input.clone(),
+        )?),
+        _ => None,
+    };
     let size = startup.size;
     let zero = Instant::now();
     open(&mut session.engine.0, zero, channels.entry.url())?;
     session.engine.0.resize(viewport(size));
     let mut host = Device {
+        #[cfg(feature = "script")]
+        calls,
         session,
         input: channels.input.clone(),
         size,
@@ -180,6 +217,8 @@ pub(super) struct Display {
     modal_serial: u64,
     #[cfg(feature = "commands")]
     launches: links::Launches,
+    #[cfg(feature = "commands")]
+    pub(super) aim: Vec<(u32, crate::host::Aimed)>,
     focus_serial: u64,
     editor: Option<Edit>,
     scene: Snapshot,
@@ -196,6 +235,8 @@ pub(super) struct Display {
 }
 
 struct Device {
+    #[cfg(feature = "script")]
+    calls: Option<script::CollectionCalls<exact_engine_origin::Capability>>,
     session: Started<Local>,
     input: Sender<Action>,
     size: (u32, u32),
@@ -210,6 +251,11 @@ impl Backend for Device {
     fn provider(&self) -> &impl Http {
         &()
     }
+    #[cfg(feature = "commands")]
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
+        std::mem::take(&mut self.view.aim)
+    }
+
     fn stale(&self) -> bool {
         self.view.dirty
     }
@@ -226,9 +272,20 @@ impl Backend for Device {
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            calls.drain(|capability, reply| {
+                self.session.engine.0.deliver(&capability, reply);
+            });
+        }
         self.session.pump();
         while self.session.engine.0.run() != Verdict::Idle {}
         self.session.post_released();
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            use exact_engine_api::Calls;
+            calls.dispatch(self.session.engine.0.take_calls());
+        }
         self.view.update(&mut self.session.engine.0)
     }
 
@@ -263,6 +320,8 @@ impl Backend for Device {
         events: &Receiver<Action>,
         #[cfg(feature = "commands")] _: &super::windows::Ticket,
     ) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        drop(self.calls);
         let notify = self.input;
         let closing = self.session.begin_close(move || {
             let _ = notify.send(Action::Wake);
@@ -408,6 +467,13 @@ impl Display {
                 let open = engine.engine().open_modals();
                 if self.companion.open_modals != open {
                     self.companion.open_modals = open;
+                    self.dirty = true;
+                }
+            }
+            #[cfg(feature = "commands")]
+            for (id, edit) in engine.take_editor_commands() {
+                if let Some(node) = crate::host::editor_node(&self.companion, &id) {
+                    self.aim.push((node, crate::host::Aimed::Edit(edit)));
                     self.dirty = true;
                 }
             }
@@ -573,6 +639,16 @@ impl Display {
             }
             #[cfg(feature = "commands")]
             Action::Link(t, request) => return self.follow(engine, t, request),
+            #[cfg(feature = "commands")]
+            Action::Hover(t, entered)
+                if self
+                    .companion
+                    .nodes
+                    .get(&t.node)
+                    .is_some_and(|m| m.has_hover && !m.pointer_ignored) =>
+            {
+                return self.field(engine, t, FieldAction::Hover(entered));
+            }
             Action::Press(t) => {
                 #[cfg(feature = "commands")]
                 if let Some(meta) = self

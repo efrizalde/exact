@@ -4,6 +4,7 @@
 
 use crate::exact_runner::Kernel;
 use crate::exact_runner::{DataError, DataSource, Event, Runner};
+use crate::style_snapshot::{project, style};
 use exact_kernel_style::{BorderStyle, Color, ColorValue, StyleId, StyleMask, StyleProps};
 use exact_plan::Value;
 
@@ -473,12 +474,12 @@ fn an_empty_colour_declares_nothing() {
 /// with a journal line, never split.
 #[test]
 fn a_bound_zero_is_a_length_and_a_bound_list_is_refused_by_every_row() {
-    let r = boot(
+    let r = project(
         "component A\n  state z = \"0\"\n  state p = \"10px -5px\"\n  state round = \"10px / 20px\"\n  view\n    column\n      box testId=\"w\" border-style=\"solid\" border-width=2 border-left-width=z\n      box testId=\"p\" padding=p\n      box testId=\"r\" border-radius=round\n",
     );
-    let w = style_of(&r, "w");
+    let w = style(&r, "w");
     assert_eq!(w.border_widths(), [2.0, 2.0, 2.0, 0.0]);
-    let p = style_of(&r, "p");
+    let p = style(&r, "p");
     for row in [
         StyleId::PaddingTop,
         StyleId::PaddingRight,
@@ -487,7 +488,7 @@ fn a_bound_zero_is_a_length_and_a_bound_list_is_refused_by_every_row() {
     ] {
         assert!(!p.mask.has(row), "{row:?} is unset with the rest");
     }
-    let radius = style_of(&r, "r");
+    let radius = style(&r, "r");
     for row in exact_kernel_style::style::sides::FAMILIES[8] {
         assert!(!radius.mask.has(row), "{row:?} is unset with the rest");
     }
@@ -529,18 +530,16 @@ fn an_empty_font_family_keeps_its_written_bit() {
 /// `/` is the elliptical refusal, whatever its count.
 #[test]
 fn a_longhand_list_is_not_split_and_keywords_ignore_case() {
-    let r = boot(
+    let r = project(
         "component A\n  state c = \"10px 20px\"\n  view\n    column\n      box testId=\"corner\" border-top-left-radius=c\n      box testId=\"auto\" margin=\"0 Auto\" width=10 height=10\n",
     );
-    assert!(!style_of(&r, "corner")
-        .mask
-        .has(StyleId::BorderRadiusTopLeft));
+    assert!(!style(&r, "corner").mask.has(StyleId::BorderRadiusTopLeft));
     let journal: Vec<_> = r.journal().collect();
     assert!(
         journal.iter().any(|l| l.contains("10px 20px")),
         "{journal:?}"
     );
-    let auto = style_of(&r, "auto");
+    let auto = style(&r, "auto");
     assert_eq!(auto.margin_left, exact_kernel_style::Dimension::Auto);
     assert_eq!(auto.margin_right, exact_kernel_style::Dimension::Auto);
     assert_eq!(auto.margin_top, exact_kernel_style::Dimension::Points(0.0));
@@ -592,10 +591,10 @@ fn two_value_shorthands_split_into_their_rows() {
         "(on ? \"8px 16px\" : \"4px\")",
         "`${g}px ${g * 2}px`",
     ] {
-        let r = boot(&format!(
+        let r = project(&format!(
             "component A\n  state on = true\n  state g = 8\n  state o = \"auto\"\n  view\n    column\n      box testId=\"x\" width=10 height=10 gap={value} overflow=(on ? \"hidden auto\" : \"visible\") overscroll-behavior=\"contain none\"\n"
         ));
-        let s = style_of(&r, "x");
+        let s = style(&r, "x");
         assert_eq!((s.row_gap, s.column_gap), (8.0, 16.0), "{value}");
         assert_eq!(
             format!("{:?} {:?}", s.overflow_x, s.overflow_y),

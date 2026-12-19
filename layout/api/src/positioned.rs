@@ -204,6 +204,9 @@ impl PositionedFit {
         let space = self.space;
         if let Some(inline) = &self.inline {
             return QuestionKind::Intrinsic(IntrinsicInput {
+                // Positioned intrinsic sizing uses the child's inline
+                // axis. The final fit enforces the actual padding floor.
+                orthogonal_flow: false,
                 definite_block: inline.block,
                 ignore_preferred_inline_size: inline.bounds.is_some(),
                 ignore_inline_bounds: inline.bounds.is_some() || space.stretch_fit[0].is_some(),
@@ -259,9 +262,17 @@ impl ConstraintSpace {
     pub fn size_positioned(
         mut self,
         style: &BoxStyle,
-        axes: [PositionedAxis; 2],
+        mut axes: [PositionedAxis; 2],
         calc: &CalcTable,
     ) -> Result<PositionedFit, UnitDiagnostic> {
+        // Between opposing insets only explicit stretch fills a table's axis.
+        if style.display == Display::Table {
+            for axis in &mut axes {
+                if axis.auto == AutoSize::Normal {
+                    axis.auto = AutoSize::FitContent;
+                }
+            }
+        }
         let replaced = style.leaf_sizing.is_replaced();
         let ratio = AspectRatio::preferred(style.aspect_ratio)?.filter(|_| !replaced);
         let mut bounds = None;

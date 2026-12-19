@@ -37,7 +37,7 @@ pub fn plain_text_root(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == exact_plan::BindingKind::Prop
                 && b.id == PropId::Text as u16
-                && direct(p.code(b.expr), Opcode::Str).is_some()
+                && direct(&p.code_at(b.expr), Opcode::Str).is_some()
         })
 }
 

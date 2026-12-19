@@ -12,6 +12,17 @@ fn conditional() -> (PlanBuilder, [ArmsId; 2]) {
 }
 
 #[test]
+fn a_region_requires_a_layout_container() {
+    let (builder, _) = conditional();
+    let plan = builder.finish().unwrap();
+    let admit = |kind| Template::check(&plan, Vec::new(), |_| kind, |_| Ok(None));
+    assert_eq!(admit(Some(LayoutKind::Dialog)), Ok(()));
+    for kind in [None, Some(LayoutKind::Text), Some(LayoutKind::Metadata)] {
+        assert_eq!(admit(kind), Err("regions.container"), "{kind:?}");
+    }
+}
+
+#[test]
 fn a_compiled_field_holds_three_words() {
     assert_eq!(core::mem::size_of::<FieldEntry<BindingsId>>(), 12);
 }

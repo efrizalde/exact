@@ -1,15 +1,17 @@
 //! LLP 1161.002: a resource that asks nothing while its `when` is false, and
 //! what `current(x)` says of it (LLP 1161.001 D1).
 
+use crate::exact_runner::Kernel;
 use crate::exact_runner::{
     Answer, DataError, DataSource, Outcome, Request, Response, Runner, Store, Value,
 };
-use crate::exact_runner::Kernel;
+use exact_engine_api::{Cause, Engine, Verdict};
 
 /// `search(q)` answers later, one request per query.
 #[derive(Default)]
 struct Search {
     asks: usize,
+    parsed: usize,
 }
 
 impl DataSource for Search {
@@ -30,6 +32,7 @@ impl DataSource for Search {
         args: &[Value],
         _: Outcome,
     ) -> Result<Answer, DataError> {
+        self.parsed += 1;
         Ok(Answer::Now(Value::str(&format!(
             "for {}",
             args[0].as_str().unwrap_or("")
@@ -121,7 +124,8 @@ fn closing_lets_go_of_the_request_and_keeps_the_value() {
         "the value stays"
     );
     // The reply of the request let go changes nothing.
-    let _ = r.fulfill(out[0].ticket, ok());
+    assert_eq!(r.fulfill(out[0].ticket, ok()).unwrap(), None);
+    assert_eq!(r.data_ref().parsed, 1);
     assert_eq!(r.resource("results"), Some(&Value::str("for a")));
 }
 
@@ -217,7 +221,7 @@ impl DataSource for Profile {
 /// A store reader asleep behind a closed gate asks nothing, so a store write,
 /// the app's own or a peer's, settles without it and is not remembered:
 /// waking asks as with no write before, reads the store as it is then, and an
-/// answer outside its shape refuses the action that opens the gate.
+/// answer outside its shape is refused on delivery (LLP 1172.005 E20).
 #[test]
 fn a_store_write_settles_while_a_store_reader_sleeps() {
     let src = "component App
@@ -250,5 +254,16 @@ fn a_store_write_settles_while_a_store_reader_sleeps() {
     assert_eq!(r.resource("me"), Some(&Value::str("pal")));
     r.act("hide", vec![]).unwrap();
     r.store_changed(peer("bad")).unwrap();
-    assert!(r.act("show", vec![]).is_err());
+    let start = r.engine.next_turn_index();
+    r.act("show", vec![]).unwrap();
+    assert_eq!(r.slot("open"), Some(&Value::Bool(true)));
+    let reply = r
+        .engine
+        .turns(start)
+        .into_iter()
+        .find(|t| matches!(t.cause, Cause::Deliver(_)))
+        .unwrap();
+    assert_eq!(reply.verdict, Verdict::ReplyRefused);
+    assert!(reply.writes.is_empty());
+    assert_eq!(r.resource("me"), Some(&Value::str("pal")));
 }

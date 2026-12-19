@@ -487,3 +487,74 @@ fn clip_rule_on_a_drawn_path_preserves_its_fill_rule() {
     let invalid = "component App:\n  view:\n    svg width=24 height=24 clip-rule=\"invalid\"\n";
     assert_eq!(contract::compile(invalid).unwrap_err().id, "lower-attr-value");
 }
+
+#[test]
+fn paged_code_lowering_and_bound_path_check_do_not_materialize_pool() {
+    let source = r#"component App:
+  state d = "M0 0L10 10"
+  state show = true
+  action toggle:
+    show = false
+  view:
+    column:
+      button "Toggle" press=toggle
+      svg width=24 height=24 viewBox="0 0 24 24":
+        path d="M0 0L8 8"
+        path d=d
+      svg width=24 height=24 viewBox="0 0 24 24":
+        if show:
+          Dot()
+
+component Dot:
+  state ink = "red"
+  view:
+    path d="M0 0L4 4" fill=ink
+"#;
+    let mut plan = contract::compile(source).unwrap();
+    let template = plan.actions[0].clone();
+    let mut code = plan.code.to_vec();
+    let mut body = Vec::with_capacity(2048);
+    body.push(exact_plan::Opcode::Number as u8);
+    body.extend_from_slice(&0.0f64.to_le_bytes());
+    while body.len() + 16 < 2000 {
+        body.push(exact_plan::Opcode::Number as u8);
+        body.extend_from_slice(&0.0f64.to_le_bytes());
+        body.push(exact_plan::Opcode::Add as u8);
+    }
+    body.push(exact_plan::Opcode::Return as u8);
+    for _ in 0..48 {
+        let offset = code.len() as u32;
+        code.extend_from_slice(&body);
+        let mut row = template.clone();
+        row.body = exact_plan::Code { offset, len: body.len() as u32 };
+        plan.actions.push(row);
+    }
+    plan.code = code.into();
+    plan.validate().unwrap();
+    let raw = plan.encode();
+
+    let paged = exact_plan::Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&raw).unwrap();
+    assert!(paged.is_code_paged());
+    assert!(!paged.is_code_materialized());
+
+    let expected = lower_plan(&plan, None);
+    let actual = lower_plan(&paged, None);
+    assert_eq!(actual.0.len(), expected.0.len());
+    assert_eq!(actual.1, expected.1);
+    assert!(
+        actual.1.iter().any(|r| r.what.contains("not a constant")),
+        "expected refused conditional SVG to exercise operand(): {:?}",
+        actual.1
+    );
+    let mut saw_bound = false;
+    for site in 0..paged.nodes.len() as u32 {
+        let bound = exact_vector::lower::has_bound_path(&paged, site);
+        assert_eq!(bound, exact_vector::lower::has_bound_path(&plan, site));
+        saw_bound |= bound;
+    }
+    assert!(saw_bound, "expected at least one bound path site");
+    assert!(
+        !paged.is_code_materialized(),
+        "vector lowering and bound-path inspection must not materialize a paged bytecode pool"
+    );
+}

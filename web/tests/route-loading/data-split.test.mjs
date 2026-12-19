@@ -202,6 +202,28 @@ async function savedBetween(browser, seed) {
   return reading;
 }
 
+async function clickCounts(browser, seed) {
+  await withPublicationHost(sites.read.out, async origin => {
+    const {page, errors} = await openPage(browser);
+    await seed?.(page);
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/regions/**', async route => { await held; await route.fallback(); });
+    await page.goto(origin, {waitUntil: 'domcontentloaded'});
+    const button = page.getByTestId('clear');
+    await button.dblclick();
+    await button.press('Space');
+    release();
+    await page.waitForFunction(() => document.querySelector('[data-testid=clicks]').textContent.length === 3);
+    await button.click();
+    await button.press('Space');
+    assert.deepEqual(errors, []);
+    const counts = await page.getByTestId('clicks').textContent();
+    assert.equal(counts, seed ? '00010' : '12010');
+    await page.close();
+  });
+}
+
 // On a held home, types `A` into the draft, presses Clear, then, when `next`, presses the
 // destination field with no edit between, and releases the modules: what the draft holds after
 // activation.
@@ -394,6 +416,10 @@ for (const engine of Object.keys(engines)) {
       assert.deepEqual(errors, []);
       await page.close();
     });
+  }, 120000);
+
+  test(`${engine} held and live presses preserve click counts`, async () => {
+    await clickCounts(await suiteBrowser(engine, engines[engine]));
   }, 120000);
 
   test(`${engine} text typed while the modules load is kept`, async () => {
@@ -646,6 +672,10 @@ test('the typing check refuses a boot that refuses typed text', async () => {
 test('the typing check refuses an activation that cannot adopt the typed field', async () => {
   lostTyped(await typedEarly(await suiteBrowser('chromium', engines.chromium), page => seedRuntime(page, sites.notes, text =>
     replaceOnce(text, 'r.exactLaunchScript?.remove();', 'self.regionSeeded=1;'))));
+}, 120000);
+test('click counts expose a replay that synthesizes a plain click', async () => {
+  await clickCounts(await suiteBrowser('chromium', engines.chromium), page => seedRuntime(page, sites.read, text =>
+    replaceOnce(text, "n.dispatchEvent(new MouseEvent('click',e))", "n.click()")));
 }, 120000);
 test('the order check refuses a runtime that delivers held presses after every edit', async () => {
   const reading = await savedBetween(await suiteBrowser('chromium', engines.chromium), page => seedRuntime(page, sites.notes, text =>

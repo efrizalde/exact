@@ -4,6 +4,8 @@ mod fold_cases;
 mod reference;
 use exact_core_engine::{CoreEngine, HostInputs};
 use exact_engine_api::{Engine, Measurement, Metrics, StyledPlatform, Viewport};
+use exact_kernel_style::style::metrics::{self, Column};
+
 struct Text;
 impl StyledPlatform for Text {
     fn measure(&self, r: &Measurement<'_>) -> Metrics {
@@ -11,10 +13,65 @@ impl StyledPlatform for Text {
         Metrics { width: 40., height: size, baseline: size }
     }
 }
+
+fn host(column: Column) -> HostInputs {
+    HostInputs { viewport: Viewport { width: 390., height: 844., font: 17. }, platform: Box::new(Text), column }
+}
+
+#[test]
+fn a_state_change_selects_the_drawing_with_its_siblings_in_paint_order() {
+    use exact_engine_api::{Answered, Event, Question, Verdict};
+    use exact_vector::record::Geometry;
+
+    let plan = contract::compile(
+        r##"component App:
+  state shown = true
+  action toggle():
+    shown = !shown
+  view:
+    column:
+      svg width=30 height=30 viewBox="0 0 30 30":
+        circle cx=15 cy=15 r=12 fill="#ffffff"
+        if shown:
+          circle cx=15 cy=15 r=10 fill="#ff0000"
+        circle cx=15 cy=15 r=2
+      button "Toggle" press=toggle testId="toggle"
+"##,
+    )
+    .unwrap();
+    let (drawings, refusals) = exact_vector::lower::lower_plan(&plan, None);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!(drawings.len(), 2);
+    let mut engine = CoreEngine::new(plan, 1, host(Column::Ios)).unwrap();
+    engine.open("/").unwrap();
+    let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find { test_id: "toggle".into() }) else {
+        panic!("missing button");
+    };
+    let shown = &[12., 10., 2.][..];
+    for (step, expected) in [shown, &[12., 2.], shown].into_iter().enumerate() {
+        if step > 0 {
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+        let (_, rows) = engine.image_and_vector_rows().unwrap();
+        assert_eq!(rows.len(), 1 + expected.len(), "one SVG and its visible shapes");
+        let drawing = drawings.iter().find(|d| d.site == rows[0].site).expect("mounted SVG has a drawing");
+        let radii: Vec<_> = drawing
+            .record
+            .nodes
+            .iter()
+            .map(|node| match node.shape.as_ref().unwrap().geometry {
+                Geometry::Ellipse { rx, .. } => rx,
+                _ => panic!("expected a circle"),
+            })
+            .collect();
+        assert_eq!(radii, expected);
+    }
+}
+
 fn source(condition: &str, functions: &str, runtime: bool) -> String {
-    // Keep the runtime oracle's condition inside the drawing. An empty group
-    // adds no path and prevents lifting a sole conditional into a root region.
-    let sibling = if runtime { "      g\n" } else { "" };
+    // Two independent conditions keep the reference in the engine. The group adds no path.
+    let sibling = if runtime { "      if argument\n        g\n" } else { "" };
     format!(
         "{functions}\ncomponent App\n  state argument = true\n  view\n    svg width=24 height=24 viewBox=\"0 0 24 24\"\n{sibling}      if {}\n        circle r=1\n      else\n        circle r=2\n",
         if runtime { format!("argument && ({condition})") } else { condition.to_string() }
@@ -22,15 +79,7 @@ fn source(condition: &str, functions: &str, runtime: bool) -> String {
 }
 fn runtime(condition: &str, functions: &str) -> Result<(), String> {
     let plan = contract::compile(&source(condition, functions, true)).map_err(|e| e.to_string())?;
-    let mut engine = CoreEngine::new(
-        plan,
-        1,
-        HostInputs {
-            viewport: Viewport { width: 390., height: 844., font: 17. },
-            platform: Box::new(Text),
-            column: exact_kernel_style::style::metrics::column(),
-        },
-    )?;
+    let mut engine = CoreEngine::new(plan, 1, host(metrics::column()))?;
     engine.open("/").map(|_| ()).map_err(|e| {
         let verdict = engine.turns(0).last().map(|t| t.verdict);
         format!("{e:?} {verdict:?}")

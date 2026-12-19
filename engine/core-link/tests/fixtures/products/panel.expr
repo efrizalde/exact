@@ -1,4 +1,5 @@
 {
+    const PAGED_CODE: bool = false;
     fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {
         match wire {
         [2, 19, 0, 0, 0, 40] => Some(&[
@@ -86,10 +87,11 @@ exact_core_plan::Links {
     product: Some(&exact_core_plan::Product { flex: true, grid: false, buttons: false, bound_edges: &[] }),
     clipboard: None,
     property_mask: 57472,
+    decoder: exact_core_plan::Decoder::new(57472, PAGED_CODE),
     style_column: None,
     run: Some(exact_core_eval::run),
     layout: Some(exact_core_layout::driver_flex_without_inline),
-    routes: Some(exact_core_plan::ROUTES),
+    routes: Some(exact_core_plan::RouteLinks::selected::<false>()),
     regions: Some(exact_core_plan::keyed_regions_with::<32768>()),
     clips: None,
     styles: Some(&exact_core_plan::StyleUnit { block: None, display_scope: Some(exact_core_plan::display_in_scope::<false>), borders: None, line_height: None, named: None, parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {

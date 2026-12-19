@@ -395,6 +395,16 @@ try {
     gen: 3, wasmUrl: '/gen/3/fixture.wasm', schemaUrl: '/gen/3/schema.mjs',
   });
   const retry = await context.newPage();
+  const pageFiles = label => new Map([
+    ['web/app.mjs', "import './extra.js';"],
+    ['web/extra.js', `document.title = '${label}';`],
+  ]);
+  server.setPage(pageFiles('First'));
+  await retry.route(server.url + '/', async route => {
+    const response = await route.fetch();
+    const body = await response.text() + '<script type="module" src="./web/app.mjs"></script>';
+    await route.fulfill({ response, body });
+  });
   await retry.goto(server.url + '/');
   await retry.waitForFunction(() => window.__exactReload?.events.length);
   assert.match(await retry.locator('#status').textContent(), /abandoned/);
@@ -413,7 +423,7 @@ try {
   await retry.mouse.move(start.x + 60, start.y + 30);
   assert.deepEqual(await retry.evaluate(() => window.inputs), []);
   server.broadcast('generation', {
-    gen: 2, wasmUrl: '/gen/2/fixture.wasm', schemaUrl: '/gen/2/schema.mjs',
+    gen: 2, pageDigest: 'first', wasmUrl: '/gen/2/fixture.wasm', schemaUrl: '/gen/2/schema.mjs',
   });
   await retry.waitForFunction(() => window.__exactReload?.activeGen() === 2);
   assert.match(await retry.locator('#status').textContent(), /Focus the canvas/);
@@ -422,6 +432,20 @@ try {
   assert.deepEqual(await retry.evaluate(() => window.inputs.map(input =>
     input.name === 'Pointer' ? input[0].phase.name : [input.name, input[0]])),
     [['Pressed', 'right'], 'Down', 'Up', ['Released', 'right']]);
+
+  // A worker swap alone leaves the nested import cached in the old document.
+  assert.equal(await retry.title(), 'First');
+  await retry.evaluate(() => history.replaceState({ level: 7 }, ''));
+  const before = await retry.evaluate(() => window.__exactReload.status());
+  server.setPage(pageFiles('Second'));
+  server.broadcast('generation', {
+    gen: 7, digest: 'edit', pageDigest: 'second', wasmUrl: '/gen/2/fixture.wasm', schemaUrl: '/gen/2/schema.mjs',
+  });
+  await retry.waitForFunction(() => document.title === 'Second' && window.__exactReload?.activeGen() === 7);
+  const resumed = await retry.evaluate(() => window.__exactReload.events.at(-1));
+  assert.equal(resumed.outcome, 'continued');
+  assert.ok(resumed.tick >= before.tick);
+  assert.deepEqual(await retry.evaluate(() => history.state), { level: 7 });
   await retry.close();
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(consoleErrors, []);

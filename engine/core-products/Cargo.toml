@@ -6,12 +6,16 @@ license.workspace = true
 publish = false
 description = "Compiled Core product fixtures, link-selection tests, and link-map examples."
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }
+
 [dev-dependencies]
 exact-core = { path = "../core" }
 exact-core-engine = { path = "../core-engine" }
 exact-core-eval = { path = "../core-eval" }
 exact-core-fetch = { path = "../core-fetch" }
 exact-core-layout = { path = "../core-layout" }
+exact-core-link = { path = "../core-link" }
 exact-core-plan = { path = "../core-plan" }
 exact-core-regions = { path = "../core-regions" }
 exact-engine-api = { path = "../api" }

@@ -71,6 +71,101 @@ fn seeded_account_packages_bind_the_declared_login() {
 }
 
 #[test]
+fn seeded_https_account_accepts_only_literal_origins() {
+    use package::Transport;
+    for value in [
+        "https://notes.example",
+        "https://notes.example:9443",
+        "https://[::1]",
+    ] {
+        assert_eq!(Transport::for_issuer(value).unwrap(), Transport::Https);
+    }
+    assert_eq!(
+        Transport::for_issuer("http://127.0.0.1:8787").unwrap(),
+        Transport::Loopback
+    );
+    for value in [
+        "http://notes.example",
+        "http://localhost:8787",
+        "http://127.0.0.1",
+        "http://127.0.0.1:080",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:8787/",
+        "https://user@notes.example",
+        "https://notes.example/path",
+        "https://notes.example/",
+        "https://notes.example:443",
+        "https://notes.example:0",
+        "https://notes.example:65536",
+        "https://notes.example?x",
+        "https://notes.example#x",
+        "https://Notes.example",
+        "https://notes.example\\other",
+        "https://127.1",
+    ] {
+        assert!(Transport::for_issuer(value).is_err(), "{value}");
+    }
+}
+
+#[test]
+fn seeded_https_account_binds_one_origin_for_the_login_and_profile() {
+    let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    std::fs::copy(notes.join("app.json"), root.join("app.json")).unwrap();
+    let contract = std::fs::read_to_string(notes.join("app.contract")).unwrap();
+    let compile = |issuer: &str| {
+        let file = root.join("app.contract");
+        std::fs::write(&file, contract.replace("http://127.0.0.1:8787", issuer)).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let auth = |issuer: &str| {
+        let mut config = login(root);
+        config.issuer = issuer.into();
+        config.authorization_endpoint = format!("{issuer}/oauth/authorize");
+        config.token_endpoint = format!("{issuer}/oauth/token");
+        config
+    };
+    let issuer = "https://notes.example:8443";
+    let bytes = compile(issuer);
+    let describe = |config| package::describe(root, bytes.clone(), config, false);
+    let (app, plan) = describe(auth(issuer)).unwrap();
+    let packed = encode(&app, &plan).unwrap();
+    let installed = package::decode(&packed).unwrap();
+    let record = package::get(&installed).unwrap();
+    assert_eq!(record.auth, auth(issuer));
+    let local = login(root);
+    let (fixture, _) = package::describe(root, compile(&local.issuer), local, false).unwrap();
+    assert_ne!(
+        record.namespace(&app.id, true, root).unwrap(),
+        package::get(&fixture)
+            .unwrap()
+            .namespace(&app.id, true, root)
+            .unwrap()
+    );
+    let reject = |config: package::AuthConfig| {
+        assert!(describe(config.clone()).is_err());
+        let mut changed = installed.clone();
+        let Some(Payload::Account(a)) = &mut changed.payload else {
+            unreachable!()
+        };
+        a.auth = config;
+        assert!(package::decode(&encode(&changed, &plan).unwrap()).is_err());
+    };
+    let other = auth("https://other.example");
+    let mut altered = auth(issuer);
+    altered.authorization_endpoint = other.authorization_endpoint.clone();
+    reject(altered);
+    let mut altered = auth(issuer);
+    altered.token_endpoint = "http://127.0.0.1:8787/oauth/token".into();
+    reject(altered);
+    reject(other);
+    reject(auth("https://notes.example"));
+}
+
+#[test]
 fn seeded_collection_field_handlers_require_a_matching_presenter() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
     let project = tempfile::tempdir().unwrap();
@@ -100,6 +195,14 @@ fn seeded_collection_field_handlers_require_a_matching_presenter() {
         origin::decode(&bytes).unwrap();
         let unmarked = encode(&app, &plain).unwrap();
         assert!(origin::decode(&unmarked).is_err());
+    }
+    for event in ["focusin", "focusout"] {
+        let listener = format!("column gap=8 {event}=done:");
+        let (app, plan) =
+            origin::describe(dir, compile("column gap=8:", &listener), false).unwrap();
+        assert!(origin::field_actions(&plan));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+        assert!(origin::decode(&encode(&app, &plain).unwrap()).is_err());
     }
     let misplaced = compile("column gap=8:", "column gap=8 focus=done:");
     assert!(origin::describe(dir, misplaced, true).is_err());
@@ -296,4 +399,120 @@ fn seeded_collection_markdown_picks_an_editor_before_the_first_visit() {
         let error = read(&encode(&app, &plan).unwrap()).err().unwrap();
         assert!(error.contains("multiline"), "{error}");
     }
+}
+
+#[test]
+fn seeded_device_script_checks_the_envelope_and_exports_on_each_load() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(fixture.join("app.json"), dir.join("app.json")).unwrap();
+    let file = dir.join("app.contract");
+    let source = std::fs::read_to_string(fixture.join("app.contract")).unwrap();
+    let compile = |source: &str| {
+        std::fs::write(&file, source).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let bytes = compile(
+        &source
+            .replace(
+                "  resource wall",
+                "  resource summary = heading(draft) as shape string else empty()\n  resource wall",
+            )
+            .replace("    column gap=8:", "    column gap=8:\n      text summary"),
+    );
+    let module = |name| {
+        exact_js_ibex_compile::compile_module(
+            "app.ts",
+            &format!("export function {name}(s: string): string {{ return s; }}"),
+        )
+        .unwrap()
+        .bytes
+    };
+    assert!(origin::describe(dir, bytes.clone(), false).is_err());
+    let describe = |bytes, name| origin::describe_script(dir, bytes, false, module(name));
+    assert!(describe(compile(&source), "heading").is_err());
+    assert!(describe(bytes.clone(), "other").is_err());
+    let (mut app, plan) = describe(bytes.clone(), "heading").unwrap();
+    let package = encode(&app, &plan).unwrap();
+    let (loaded, envelope) = origin::decode_script(&package).unwrap();
+    assert_eq!(encode(&loaded, envelope.plan()).unwrap(), package);
+    assert!(origin::decode(&package).is_err());
+    assert!(package::decode(&package).is_err());
+    assert!(exact_linux_api::script::decode(&package).is_err());
+
+    // A fresh digest cannot make the wrong export or collection usable.
+    for payload in [
+        Payload::DeviceScript(bytes.clone(), module("other")),
+        Payload::DeviceScript(bytes.clone(), Vec::new()),
+        Payload::DeviceScript(compile(&source), module("heading")),
+        Payload::Device(bytes),
+    ] {
+        app.payload = Some(payload);
+        assert!(origin::decode_script(&encode(&app, &plan).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn seeded_account_script_binds_its_worker_without_changing_the_login_namespace() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let file = dir.join("app.contract");
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let compile = |source: &str| {
+        std::fs::write(&file, source).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let plain = compile(&source);
+    let bytes = compile(&source.replace(
+        "  action typeDraft",
+        "  resource preview = heading(draft) as shape string else empty()\n  action typeDraft",
+    ).replace("          input value=draft", "          text preview\n          input value=draft"));
+    let code = |name| {
+        exact_js_ibex_compile::compile_module(
+            "app.ts",
+            &format!("export function {name}(s: string): string {{ return s; }}"),
+        )
+        .unwrap()
+        .bytes
+    };
+    let prepare = |bytes, module| package::prepare(dir, bytes, login(dir), false, module);
+    assert!(prepare(bytes.clone(), None).is_err());
+    assert!(prepare(plain.clone(), Some(code("heading"))).is_err());
+    assert!(prepare(bytes.clone(), Some(code("whoAmI"))).is_err());
+    let (old, _) = prepare(plain.clone(), None).unwrap();
+    let (app, plan) = prepare(bytes, Some(code("heading"))).unwrap();
+    let bundle = encode(&app, &plan).unwrap();
+    let (installed, loaded) = package::decode_with_plan(&bundle).unwrap();
+    assert_eq!(installed.provider(&loaded), Provider::AccountScript);
+    assert_eq!(bundle, encode(&installed, &loaded).unwrap());
+    assert!(origin::decode_script(&bundle).is_err());
+    assert!(exact_linux_api::script::decode(&bundle).is_err());
+    for system in [true, false] {
+        let namespace = |app: &exact_linux_api::App| {
+            package::get(app)
+                .unwrap()
+                .namespace(&app.id, system, dir)
+                .unwrap()
+        };
+        assert_eq!(namespace(&old), namespace(&installed));
+    }
+    let rejected = |edit: &dyn Fn(&mut package::Account)| {
+        let mut changed = installed.clone();
+        let Some(Payload::Account(account)) = &mut changed.payload else {
+            unreachable!()
+        };
+        edit(account);
+        assert!(package::decode(&encode(&changed, &loaded).unwrap()).is_err());
+    };
+    rejected(&|a| a.module = None);
+    rejected(&|a| a.module = Some(code("other")));
+    rejected(&|a| a.envelope = plain.clone());
+    rejected(&|a| a.auth.access_secret = "auth.other".into());
 }

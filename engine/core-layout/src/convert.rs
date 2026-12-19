@@ -34,16 +34,9 @@ impl CoreLayoutDriver {
                 fraction: 0.,
                 percent: AuthoredPercentage::from_basis_points(c.basis_points),
             })),
-            StyleValue::Math(id) => self.resolve_math(id, signed, initial, None)?.0,
-            StyleValue::MathPx(id, bits) => {
-                self.resolve_before_extension(
-                    (u32::from(id), f64::from_le_bytes(bits)),
-                    signed,
-                    initial,
-                    None,
-                    [0; 4],
-                )?
-                .0
+            _ if let Some(input) = value.math_input() => {
+                self.resolve_before_extension(input, signed, initial, None, [0; 4])?
+                    .0
             }
             _ => return Err(CoreFault::MalformedStyle),
         })

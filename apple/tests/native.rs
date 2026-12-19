@@ -144,3 +144,53 @@ fn a_switch_presents_on_uikit_and_a_toggle_reaches_its_change_handler() {
     held.apply(&next).unwrap();
     assert!(checked(&held));
 }
+
+// The UIKit boundary reports the fitted frame in points before the session opens.
+#[cfg(exact_switch_control)]
+#[no_mangle]
+extern "C" fn exact_uikit_switch_metrics(out: &mut Metrics) {
+    out.width = 51.;
+    out.height = 31.;
+}
+
+#[test]
+fn switch_first_layout_reserves_the_fitted_frame_before_flex_distribution() {
+    let plan = contract::compile(
+        r#"component Sample:
+  view:
+    column padding=24 gap=16:
+      row padding="20px 16px" gap=12 align-items="flex-start":
+        column flex=1:
+          text "16px inset"
+        input type="checkbox" switch aria-label="Switch"
+      row padding="20px 16px" gap=12 align-items="flex-start":
+        column flex=1:
+          text "16px inset, explicit width"
+        input type="checkbox" switch width=63 aria-label="Control"
+"#,
+    )
+    .unwrap();
+    let mut session =
+        Session::boot::<true>(&plan.encode(), 1, 390., 844., 17., Box::new(Measure)).unwrap();
+    let first = session.engine().unwrap().take_revision().unwrap().unwrap();
+    first.presentable(exact_scene::Host::Uikit).unwrap();
+    let mut scene = exact_scene::Snapshot::default();
+    scene.apply(&first).unwrap();
+    let (width, height) = if cfg!(exact_switch_control) {
+        (51., 31.)
+    } else {
+        (38., 22.)
+    };
+    let rows = &scene.item(scene.roots()[0]).unwrap().children;
+    assert_eq!(rows.len(), 2);
+    for (&id, expected) in rows.iter().zip([width, 63.]) {
+        let row = scene.item(id).unwrap();
+        let label = scene.item(row.children[0]).unwrap().node;
+        let control = scene.item(row.children[1]).unwrap().node;
+        assert_eq!(control.kind, exact_scene::Kind::Switch as u32);
+        assert_eq!((control.width, control.height), (expected, height));
+        assert_eq!(row.node.width - control.x - control.width, 16.);
+        assert_eq!(control.x - label.x - label.width, 12.);
+        assert_eq!((control.y, row.node.height), (20., height + 40.));
+    }
+}

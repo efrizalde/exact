@@ -12,7 +12,7 @@
 // statement for it stays emulated.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cdpBrowser } from '../../../../tools/browser/launch.mjs';
+import { cdpBrowser, closeSharedCdpBrowsers, retainCleanupError } from '../../../../tools/browser/launch.mjs';
 
 const file = join(import.meta.dirname, 'platform.json');
 const page = (body) => `<!doctype html><meta charset="utf-8"><body>${body}<script>
@@ -171,11 +171,25 @@ if (import.meta.main) {
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (r) => new Response(new URL(r.url).pathname === '/other' ? '<!doctype html><title>other</title>' : server.html, { headers: { 'content-type': 'text/html' } }) });
   const opened = new Map();
   const browsers = async (needs = []) => { const k = needs.join(); if (!opened.has(k)) opened.set(k, await cdpBrowser({ needs })); return opened.get(k); };
-  const { product } = await (await browsers()).cdp.send('Browser.getVersion');
-  const out = { engine: product.replace(/\/(\d+)\..*/, ' $1'), input: 'trusted, through the DevTools protocol, headless', observed: [], unobserved };
+  let out, bodyError;
   try {
+    const { product } = await (await browsers()).cdp.send('Browser.getVersion');
+    out = { engine: product.replace(/\/(\d+)\..*/, ' $1'), input: 'trusted, through the DevTools protocol, headless', observed: [], unobserved };
     for (const o of observations) out.observed.push({ id: o.id, says: o.says, world: o.world, events: o.events, ...(await observe(browsers, server, o)) });
-  } finally { for (const b of opened.values()) await b.close(); server.stop(true); }
+  } catch (error) {
+    bodyError = error;
+    throw error;
+  } finally {
+    try {
+      for (const b of opened.values()) await b.close();
+      await closeSharedCdpBrowsers();
+    } catch (cleanupError) {
+      if (bodyError) retainCleanupError(bodyError, cleanupError);
+      else throw cleanupError;
+    } finally {
+      server.stop(true);
+    }
+  }
   const text = JSON.stringify(out, null, 1) + '\n';
   if (process.argv.includes('--write')) { writeFileSync(file, text); console.info(`recorded ${out.observed.length} observations`); process.exit(0); }
   const before = recorded();

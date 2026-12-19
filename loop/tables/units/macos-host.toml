@@ -7,7 +7,9 @@ gate = true
 package = "exact-macos"
 paths = [
     "host/macos",
+    "apple/wakelock/WakeCombiner.swift",
     "apple/clipboard/ClipboardCommands.swift",
+    "apple/selection/TextReplacement.swift",
     "apple/gradient/NativeGradient.swift",
     "apple/selection/ParagraphLinks.swift",
     "apple/transform/TransitionTiming.swift",
@@ -19,6 +21,7 @@ paths = [
     "apple/tool/src/build/delivery.rs",
     "apple/tool/tests/native_views/fixture.rs",
     "apple/tool/src/selection.rs",
+    "apple/scene/SceneReads.swift",
     "scene/build.rs",
     "scene/tables/scene.json",
     "apple/include",
@@ -31,6 +34,7 @@ paths = [
     "apple/scene/PickerValue.swift",
     "apple/selection/GlyphLayout.swift",
     "apple/vectors/swift/VectorRecord.swift",
+    "apple/swift/ScrollPositionAxes.swift",
     "apple/swift/ShareRequest.swift",
     "apple/swift/SnapAreas.swift",
     "apple/swift/Clock.c",

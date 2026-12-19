@@ -10,7 +10,7 @@ pub(super) mod window_hooks;
 pub(super) use window_hooks::{attach_development_sources, attach_navigation_hosts, owner_policy};
 
 /// Delivery hooks for an app with `delivery.json`. They outrank the session view's private
-/// generic fallbacks: a launch the host refuses runs the embedded plan (LLP 1172.014 E5).
+/// generic fallbacks so the host can recover a refused launch (LLP 1172.014 E4).
 const DELIVERY_HOOKS: &str = "\
 func prepareScreenDeliveryPlan(_ screen: ScreenController) -> Data? {
   if DeliveryHost.attached(to: screen) == nil { DeliveryHost.attach(DeliveryHost.launchBundled(), to: screen) }
@@ -133,28 +133,18 @@ pub fn scene_catalogue(
     typography: bool,
     images: bool,
 ) -> String {
-    let base = if vectors && scene_admission {
-        "rust-vectors-admission"
-    } else if vectors && native_hints {
-        "rust-vectors-native"
-    } else if vectors && typography {
-        "rust-vectors-typography"
-    } else if vectors {
-        "rust-vectors"
-    } else if scene_admission {
-        "rust-admission"
+    let base = if vectors { "rust-vectors" } else { "rust" };
+    let style = if scene_admission {
+        "-admission"
     } else if native_hints {
-        "rust-native"
+        "-native"
     } else if typography {
-        "rust-typography"
+        "-typography"
     } else {
-        "rust"
+        ""
     };
-    if vectors && images {
-        format!("{base}-images")
-    } else {
-        base.into()
-    }
+    let images = if vectors && images { "-images" } else { "" };
+    format!("{base}{style}{images}")
 }
 
 /// The delivery hooks of an app with `delivery.json` (LLP 1172.014): the session view's, and
@@ -182,6 +172,7 @@ pub(super) struct SwiftHooks {
     pub typography: bool,
     pub inline_controls: bool,
     pub button: bool,
+    pub radio_segments: bool,
     pub field: bool,
     pub header_search: bool,
     pub padded_fields: bool,
@@ -233,6 +224,7 @@ pub(super) struct SwiftHooks {
     pub scroll_touch: bool,
     pub pinned_headers: bool,
     pub grouped_rows: bool,
+    pub delete_rows: bool,
     pub chrome_badges: bool,
     pub chrome_readouts: bool,
     pub viewport: bool,
@@ -360,16 +352,37 @@ pub(super) fn launch_hooks(
 }
 
 impl SwiftHooks {
+    fn acceptance_suites(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        [
+            (self.tabs_acceptance, "tabs", "TabChecks"),
+            (self.navigation_acceptance, "navigation", "NavigationChecks"),
+            (self.appearance_acceptance, "appearance", "AppearanceChecks"),
+            (self.alerts_acceptance, "alerts", "AlertChecks"),
+            (self.fields_acceptance, "fields", "FieldChecks"),
+            (self.image_acceptance, "image", "ImageProductChecks"),
+            (self.list_acceptance, "list", "ListChecks"),
+            (
+                self.image_accessibility_acceptance,
+                "image-accessibility",
+                "MixedChecks",
+            ),
+            (
+                self.accessibility_acceptance,
+                "accessibility",
+                "AccessibilityChecks",
+            ),
+            (
+                self.window_split_acceptance,
+                "window-split",
+                "WindowSplitChecks",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, suite, class)| enabled.then_some((suite, class)))
+    }
+
     pub(super) fn has_acceptance(&self) -> bool {
-        self.tabs_acceptance
-            || self.navigation_acceptance
-            || self.appearance_acceptance
-            || self.alerts_acceptance
-            || self.fields_acceptance
-            || self.image_acceptance
-            || self.list_acceptance
-            || self.image_accessibility_acceptance
-            || self.accessibility_acceptance
+        self.acceptance_suites().next().is_some()
             || self.vector_acceptance
             || self.scene_admission_acceptance
             || self.canvas_acceptance
@@ -378,51 +391,38 @@ impl SwiftHooks {
             || self.dialog_access_fixture
             || self.nav_pop_acceptance
             || self.native_callback_acceptance
-            || self.window_split_acceptance
     }
 
     pub(super) fn emit(&self, out: &mut String) {
-        self.emit_scroll_positions(out);
-        let base = if self.scroll_touch {
+        self.emit_scroll_links(out);
+        let universal = self.resident || self.development;
+        let mut scroll = if self.scroll_touch {
             "SceneTapScroll"
         } else {
             "UIScrollView"
         };
-        let base = if self.scroll && self.viewport {
-            let _ = writeln!(out, "typealias ViewportScrollBase = {base}");
-            "ViewportScroll"
-        } else {
-            base
-        };
-        let base = if self.scroll
-            && !self.canvas
-            && (self.owner.scroll_geometry || self.resident || self.development)
-        {
-            let _ = writeln!(out, "typealias GeometryScrollBase = {base}");
+        if self.scroll && self.viewport {
+            let _ = writeln!(out, "typealias ViewportScrollBase = {scroll}");
+            scroll = "ViewportScroll";
+        }
+        if self.scroll && !self.canvas && (self.owner.scroll_geometry || universal) {
+            let _ = writeln!(out, "typealias GeometryScrollBase = {scroll}");
             out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
-            "GeometryScroll"
-        } else {
-            base
-        };
-        let _ = writeln!(out, "typealias ReportingScrollBase = {base}");
-        let scroll = if self.row_recycle
-            && (self.owner.scroll_completion || self.development || self.resident)
-        {
-            "CompletionScroll"
+            scroll = "GeometryScroll";
+        }
+        let _ = writeln!(out, "typealias ReportingScrollBase = {scroll}");
+        if self.row_recycle && (self.owner.scroll_completion || universal) {
+            scroll = "CompletionScroll";
         } else if self.row_recycle && self.owner.scroll_changes {
-            "ReportingScroll"
-        } else {
-            base
-        };
+            scroll = "ReportingScroll";
+        }
         let _ = writeln!(
             out,
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",
             if self.appearance {
                 "SceneControl"
-            } else if self.scroll_touch {
-                "PlainSceneTapControl"
             } else {
-                "UIControl"
+                "SceneControlBase"
             },
             if self.appearance { "SceneScroll" } else { scroll },
             if self.appearance {
@@ -439,20 +439,10 @@ impl SwiftHooks {
             }
         );
         self.emit_scroll_base(out, scroll);
-        if self.scroll_touch {
-            if self.appearance {
-                out.push_str("extension SceneControl: SceneTapTarget {}\n");
-            } else {
-                out.push_str("final class PlainSceneTapControl: UIControl, SceneTapTarget {}\n");
-            }
+        if !self.scroll_touch {
+            out.push_str("typealias SceneControlBase = UIControl\n");
             if self.button {
-                out.push_str("extension SceneButton: SceneTapTarget {}\n");
-            }
-            if self.hrefs {
-                out.push_str("extension LinkTextControl: SceneTapTarget {}\n");
-            }
-            if self.inline_controls {
-                out.push_str("extension InlineControl: SceneTapTarget {}\n");
+                out.push_str("typealias SceneButtonBase = UIButton\n");
             }
         }
         if !self.row_recycle {
@@ -769,47 +759,14 @@ impl SwiftHooks {
     }
 
     fn emit_acceptance_hooks(&self, out: &mut String) {
-        let suites = [
-            (self.tabs_acceptance, "--tabs-suite", "TabChecks"),
-            (
-                self.navigation_acceptance,
-                "--navigation-suite",
-                "NavigationChecks",
-            ),
-            (
-                self.appearance_acceptance,
-                "--appearance-suite",
-                "AppearanceChecks",
-            ),
-            (self.alerts_acceptance, "--alerts-suite", "AlertChecks"),
-            (self.fields_acceptance, "--fields-suite", "FieldChecks"),
-            (self.image_acceptance, "--image-suite", "ImageProductChecks"),
-            (self.list_acceptance, "--list-suite", "ListChecks"),
-            (
-                self.image_accessibility_acceptance,
-                "--image-accessibility-suite",
-                "MixedChecks",
-            ),
-            (
-                self.accessibility_acceptance,
-                "--accessibility-suite",
-                "AccessibilityChecks",
-            ),
-            (
-                self.window_split_acceptance,
-                "--window-split-suite",
-                "WindowSplitChecks",
-            ),
-        ];
-        if suites.iter().any(|(enabled, _, _)| *enabled) {
+        let mut suites = self.acceptance_suites().peekable();
+        if suites.peek().is_some() {
             out.push_str("  func attachAcceptanceSuites() {\n");
-            for (enabled, flag, class) in suites {
-                if enabled {
-                    let _ = writeln!(
-                        out,
-                        "    if acceptanceSuite({class}.self) == nil && CommandLine.arguments.contains(\"{flag}\") {{ acceptanceSuites.append({class}(self)) }}"
-                    );
-                }
+            for (suite, class) in suites {
+                let _ = writeln!(
+                    out,
+                    "    if acceptanceSuite({class}.self) == nil && CommandLine.arguments.contains(\"--{suite}-suite\") {{ acceptanceSuites.append({class}(self)) }}"
+                );
             }
             out.push_str("  }\n");
         } else {
@@ -1021,9 +978,7 @@ impl SwiftHooks {
         }
         if self.field && self.textarea {
             out.push_str(
-                "@MainActor @inline(__always) func retireTextArea(_ view: SessionView, _ id: UInt32, _ child: UIView) { if let area = child as? SceneTextArea { view.retireTextInput(id, area) } }\n\
-                 @MainActor @inline(__always) func disposeTextArea(_ view: SessionView, _ id: UInt32, _ child: UIView) { if let area = child as? SceneTextArea { area.textInputRetireDelegate(); view.retireTextInput(id, area) } }\n\
-                 @MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n",
+                "@MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n",
             );
         }
         window_hooks::emit_initial_detent_hook(out, self.window_host, &self.route_detents);
@@ -1146,6 +1101,13 @@ impl SwiftHooks {
             );
         }
         // Without delivery the session view's private generic fallbacks compile to nothing.
+        if self.delivery == DeliveryHooks::View
+            && !self.canvas
+            && !self.resident
+            && !self.worker_engine
+        {
+            out.push_str(include_str!("../../../delivery/swift/SessionCheck.swift"));
+        }
         let shared_delivery =
             self.window_host && self.in_app_abi && self.delivery == DeliveryHooks::View;
         if self.delivery != DeliveryHooks::None && !shared_delivery {

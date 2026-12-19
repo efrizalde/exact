@@ -16,8 +16,8 @@ mod text;
 mod wire;
 
 pub(crate) use owner::substitutes;
-pub use parse::nonnegative_row;
 pub(crate) use parse::{font_length, grid, is_env, names_math, refusal, signed};
+pub use parse::{font_size_template, nonnegative_row};
 #[doc(hidden)]
 pub use parse::{parse, Refused};
 
@@ -146,6 +146,8 @@ pub enum EnvTerm {
     WindowInset(bool, Edge, Option<u32>),
     /// Transient owner operand. Only Core knows the reading box's keyboard overlap.
     KeyboardBottom,
+    /// The pixel term supplied by a binding in a generated calculation.
+    InputPx,
 }
 
 impl EnvTerm {
@@ -163,7 +165,7 @@ impl EnvTerm {
             },
             EnvTerm::Local(edge) => Some(f64::from(env.local_inset(edge))),
             EnvTerm::WindowInset(_, _, fallback) => fallback.map(f32::from_bits).map(f64::from),
-            EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) => None,
+            EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) | EnvTerm::InputPx => None,
         }
     }
 }
@@ -245,7 +247,8 @@ impl Node {
 
     fn font_operands(&self, id: StyleId) -> bool {
         !self.any(&|n| {
-            matches!(n, Node::Env(_) | Node::Value(_, Unit::Container(_)))
+            matches!(n, Node::Env(term) if *term != EnvTerm::InputPx)
+                || matches!(n, Node::Value(_, Unit::Container(_)))
                 || (id == StyleId::LineHeight && matches!(n, Node::Value(_, Unit::Percent)))
         })
     }
@@ -389,7 +392,8 @@ fn env_dimension(term: EnvTerm, plus: f32) -> Option<Dimension> {
         | EnvTerm::Local(_)
         | EnvTerm::WindowInset(..)
         | EnvTerm::LocalRegion(..)
-        | EnvTerm::KeyboardBottom => return None,
+        | EnvTerm::KeyboardBottom
+        | EnvTerm::InputPx => return None,
     })
 }
 
@@ -720,6 +724,25 @@ impl std::fmt::Debug for Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_font_template_marks_only_the_complete_interpolated_pixel_token() {
+        assert_eq!(
+            font_size_template("max(0px, ", "px)"),
+            Some(Node::Max(vec![
+                Node::Value(0., Unit::Px),
+                Node::Env(EnvTerm::InputPx)
+            ]))
+        );
+        for (prefix, suffix) in [
+            ("calc(1", "px)"),
+            ("min(0px, ", "rem)"),
+            ("calc(0px /* ", "px */)"),
+            ("max(env(safe-area-inset-top), ", "px)"),
+        ] {
+            assert_eq!(font_size_template(prefix, suffix), None);
+        }
+    }
 
     #[test]
     fn detached_calculations_own_entries_and_release_their_index_keys() {

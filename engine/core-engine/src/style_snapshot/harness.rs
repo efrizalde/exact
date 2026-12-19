@@ -1,8 +1,8 @@
 //! Dispatch, navigation, and explicit-landing hooks on [`CoreEngine`] for SSR and test harnesses
 //! (compiled only under the opt-in `ssr` feature; 0 B in native/mobile products).
-use crate::{journal, refusal, routing, Capability, CoreEngine, DataPath};
-use exact_core_plan::Session;
-use exact_engine_api::{Cause, Event, Node, Reply, Verdict};
+use crate::{input::WindowCommit, Capability, CoreEngine, DataPath};
+use exact_core_plan::{Session, WorkTarget};
+use exact_engine_api::{Call, Cause, Event, Node, Reply, Verdict};
 use exact_plan::Value;
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -18,26 +18,16 @@ where
         kind: exact_plan::EventKind,
         payload: Option<Value>,
     ) -> Result<(), String> {
-        let slot = {
-            let session = self.session.as_ref().ok_or("session ended")?;
-            self.view
-                .numbers
-                .resolve(&session.reader(), node)
-                .ok_or_else(|| format!("unknown node {node}"))?
-        };
-        let mut writes = Vec::new();
-        let verdict = self.deliver_action(slot, kind, payload, &mut writes);
-        if verdict == Verdict::Accepted {
-            Ok(())
-        } else {
-            let detail = self
-                .log
-                .refused
-                .last()
-                .map(|(_, r)| format!("{r:?}"))
-                .unwrap_or_else(|| format!("{verdict:?}"));
-            Err(detail)
-        }
+        let slot = self.node_slot(node)?;
+        self.dispatch_slot(slot, kind, payload)
+    }
+
+    fn node_slot(&self, node: Node) -> Result<exact_core::SlotId, String> {
+        let session = self.session.as_ref().ok_or("session ended")?;
+        self.view
+            .numbers
+            .resolve(&session.reader(), node)
+            .ok_or_else(|| format!("unknown node {node}"))
     }
 
     /// Dispatch an authored event directly to a mounted node resolved by `testId`.
@@ -47,14 +37,20 @@ where
         kind: exact_plan::EventKind,
         payload: Option<Value>,
     ) -> Result<(), String> {
-        let slot = {
-            let session = self.session.as_ref().ok_or("session ended")?;
-            session
-                .target(test_id)
-                .ok_or_else(|| format!("unknown testId `{test_id}`"))?
-        };
-        let mut writes = Vec::new();
-        let verdict = self.deliver_action(slot, kind, payload, &mut writes);
+        let session = self.session.as_ref().ok_or("session ended")?;
+        let slot = session
+            .target(test_id)
+            .ok_or_else(|| format!("unknown testId `{test_id}`"))?;
+        self.dispatch_slot(slot, kind, payload)
+    }
+
+    fn dispatch_slot(
+        &mut self,
+        slot: exact_core::SlotId,
+        kind: exact_plan::EventKind,
+        payload: Option<Value>,
+    ) -> Result<(), String> {
+        let verdict = self.deliver_action(slot, kind, payload, &mut Vec::new());
         if verdict == Verdict::Accepted {
             Ok(())
         } else {
@@ -75,34 +71,20 @@ where
         kind: exact_plan::EventKind,
         args: &[Value],
     ) -> Result<(), String> {
-        let slot = {
-            let session = self.session.as_ref().ok_or("session ended")?;
-            self.view
-                .numbers
-                .resolve(&session.reader(), node)
-                .ok_or_else(|| format!("unknown node {node}"))?
-        };
+        let slot = self.node_slot(node)?;
         let sample = self.sample_turn_clock();
         let session = self.session.as_mut().ok_or("session ended")?;
         let changed = session
             .dispatch_at_args(slot, kind, args, sample)
             .map_err(|e| format!("{e:?}"))?;
-        let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
-        if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
-        }
-        let (did_reset, opened) =
-            Self::collect_window_commit(session, &mut self.view, &self.window);
-        self.view.status.changed(routed);
-        self.apply_window_commit(routed, did_reset, opened);
+        let windows = self.project_changes(&changed, false);
+        self.apply_changes(windows);
         Ok(())
+    }
+
+    /// Journal entries kept by the session across style snapshots.
+    pub fn session_journal(&self) -> &[String] {
+        self.session.as_ref().map_or(&[], Session::journal)
     }
 
     /// Drain pending host commands emitted by committed actions.
@@ -116,24 +98,40 @@ where
     pub fn host_navigate_go(&mut self, location: &str) -> Verdict {
         let mut writes = Vec::new();
         let verdict = self.go(location, &mut writes);
-        self.record(Cause::Open(self.url.clone()), verdict, writes);
-        verdict
+        self.record(Cause::Open(self.url.clone()), verdict, writes)
     }
 
     /// Apply a host-initiated back step on the current router stack.
     pub fn host_navigate_back(&mut self) -> Verdict {
         let mut writes = Vec::new();
         let verdict = self.back(&mut writes);
-        self.record(Cause::Event(Event::Back), verdict, writes);
-        verdict
+        self.record(Cause::Event(Event::Back), verdict, writes)
     }
 
-    /// Set the committed router directly (used by reload/carry test harnesses).
+    /// Seed a fresh session with the visits retained across a development reload.
+    pub fn open_carrying_router(
+        &mut self,
+        url: &str,
+        router: exact_route::Router,
+    ) -> Result<String, exact_engine_api::Refusal> {
+        if self.session.is_some() {
+            return Err(exact_engine_api::Refusal {
+                reason: exact_location::Reason::Table,
+                detail: "session is already open".into(),
+                fix: "reload into a fresh session",
+            });
+        }
+        self.admitted.reload_router = Some(Box::new(router));
+        let opened = self.open_with_seed(url, None);
+        self.admitted.reload_router = None;
+        opened
+    }
+
+    /// Commit the host's next router through the session's route checks.
     pub fn set_committed_router(&mut self, router: exact_route::Router) -> Verdict {
         let mut writes = Vec::new();
         let verdict = self.set_router_value(router, &mut writes);
-        self.record(Cause::Open(self.url.clone()), verdict, writes);
-        verdict
+        self.record(Cause::Open(self.url.clone()), verdict, writes)
     }
 
     /// Return the committed router struct when the plan declares a router.
@@ -163,9 +161,7 @@ where
     /// stall a refused queue head until a standing commit changes state.
     pub fn land_due_now(&mut self) -> (Verdict, Option<usize>) {
         let now = self.now_ms();
-        let mut any_routed = false;
-        let mut any_reset = false;
-        let mut due_opened = Vec::new();
+        let mut windows = WindowCommit::default();
         let mut result = Verdict::Accepted;
         let mut stalled_queue = None;
         while let Some((at, due)) = self.session.as_ref().and_then(Session::due) {
@@ -177,75 +173,17 @@ where
             {
                 break;
             }
-            let session = self.session.as_mut().unwrap();
-            let index = self.log.forgotten + self.log.turns.len() as u64;
-            match session.run_due_at(false, now) {
-                Ok(slots) => {
-                    let routed = ROUTES && self.plan.router.is_some_and(|s| slots.contains(&s));
-                    if routed {
-                        any_routed = true;
-                        routing::reproject::<DATA, ROUTES, SELECT>(
-                            &self.plan,
-                            session,
-                            self.window.split_geometry(),
-                            &mut self.url,
-                            &mut self.view.entries,
-                            &self.view.covered,
-                        );
-                    }
-                    let (did_reset, opened) =
-                        Self::collect_window_commit(session, &mut self.view, &self.window);
-                    any_reset |= did_reset;
-                    due_opened.extend(opened);
-                    self.view.status.changed(routed);
-                    let writes = slots
-                        .into_iter()
-                        .map(|id| {
-                            journal::write(
-                                &self.plan,
-                                id,
-                                session.slot(id).expect("committed slot"),
-                            )
-                        })
-                        .collect();
-                    journal::record_with_arrival(
-                        &mut self.log.turns,
-                        index,
-                        &self.url,
-                        Cause::Event(Event::Clock { by_ms: Some(0.) }),
-                        Verdict::Accepted,
-                        writes,
-                        session.take_work_events(),
-                        None,
-                    );
+            let (verdict, writes) = self.run_firing(due, false, now, &mut windows);
+            let cause = Cause::Event(Event::Clock { by_ms: Some(0.) });
+            result = self.record_turn(cause, verdict, writes, None);
+            if result != Verdict::Accepted {
+                if let exact_core_plan::Due::Queue(i) = due {
+                    stalled_queue = Some(i);
                 }
-                Err(error) => {
-                    let action = match due {
-                        exact_core_plan::Due::Then(i) => self.plan.mutations[i].then,
-                        exact_core_plan::Due::Queue(i) => {
-                            stalled_queue = Some(i);
-                            None
-                        }
-                        _ => None,
-                    };
-                    let (reason, verdict) = refusal::Reason::delivery(action, error);
-                    self.log.refused.push((index, reason));
-                    journal::record_with_arrival(
-                        &mut self.log.turns,
-                        index,
-                        &self.url,
-                        Cause::Event(Event::Clock { by_ms: Some(0.) }),
-                        verdict,
-                        Vec::new(),
-                        session.take_work_events(),
-                        None,
-                    );
-                    result = verdict;
-                    break;
-                }
+                break;
             }
         }
-        self.apply_window_commit(any_routed, any_reset, due_opened);
+        self.apply_changes(windows);
         (result, stalled_queue)
     }
 
@@ -255,8 +193,40 @@ where
         self.deliver_reply_unlanded(capability, reply)
     }
 
+    pub fn visit_baked(&mut self, adopt: impl FnMut(&str, &[Value], &Value)) {
+        if let Some(session) = &mut self.session {
+            session.visit_baked(adopt);
+        }
+    }
+
     /// Return the canonical asked arguments held for root resource `name`, if any.
     pub fn resource_args_by_name(&self, name: &str) -> Option<&[Value]> {
         self.session.as_ref()?.resource_asked_by_name(name)
+    }
+}
+
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<true, EDITS, ROUTES, SELECT>
+{
+    /// Publish optimistic values through the same graph as the answers they cover.
+    pub fn overlay_resources(&mut self, values: Vec<(usize, Value)>) -> Result<(), String> {
+        let session = self.session.as_mut().ok_or("session ended")?;
+        let changed = session
+            .overlay_resources(values)
+            .map_err(|e| format!("{e:?}"))?;
+        let windows = self.project_changes(&changed, false);
+        self.apply_changes(windows);
+        Ok(())
+    }
+
+    /// An app source can decide which HTTP request to send only after the call is released.
+    pub fn take_source_calls(&mut self) -> Vec<(Call<Capability>, bool, Option<WorkTarget>)> {
+        self.map_calls(|engine, call, forced| {
+            let target = engine
+                .session
+                .as_ref()
+                .and_then(|s| s.work_target(call.capability.record));
+            (call, forced, target)
+        })
     }
 }

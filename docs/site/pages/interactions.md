@@ -232,6 +232,39 @@ Declare the gesture on the element that handles it. For a left swipe, use `gestu
 
 See [Motion and gestures](motion.md#gestures) for the gesture clauses, their defaults and examples of drag handles.
 
+### Track one hold
+
+On the web, Exact sends `pointerdown`, `pointermove` and `pointerup` only for the primary pointer. With two fingers down, lifting the first ends the hold. The second finger doesn't take over. Contract's `PointerEvent` has no `isPrimary` field, and both touches can report `button == 0`.
+
+Bind all three handlers on the same control for pointer capture on the web. The control keeps receiving moves and the release even if the pointer leaves its bounds. Save `e.pointerId` on `pointerdown` and handle only the moves and release that match it.
+
+Use `pointerup` to clear the hold and `press` to activate the button. A tap sends `pointerup` followed by `press`. If the browser interrupts a captured touch, the button gets `pointerup` without `press`. In both cases, `e.buttons` is zero on `pointerup`.
+
+On macOS, the same pattern works with the mouse. If the window loses focus during a hold, the button gets one `pointerup` and no `press`.
+
+```contract
+component Talk:
+  state held: number? = none
+  state status = "Ready"
+  action start(e: PointerEvent):
+    if held == none:
+      held = some(e.pointerId)
+      status = "Holding"
+  action move(e: PointerEvent):
+    if held == some(e.pointerId):
+      status = `Holding at x = ${e.offsetX}`
+  action finish(e: PointerEvent):
+    if held == some(e.pointerId):
+      held = none
+      status = "Ready"
+  action openChat:
+    status = "Chat open"
+  view:
+    column:
+      button "Talk" pointerdown=start pointermove=move pointerup=finish press=openChat
+      text status
+```
+
 ## Haptics
 
 The `haptic(kind)` action plays a haptic on iOS. `kind` is `"selection"`, `"success"`, `"warning"`, `"error"` or an impact such as `"impact-light"`. The web refuses it, and the other hosts accept it and play nothing.

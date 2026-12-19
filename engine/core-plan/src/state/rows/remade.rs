@@ -207,6 +207,7 @@ impl Rows {
                 identity: id.clone(),
                 key: keyed.key,
                 item: keyed.item,
+                first_else: r.first_else,
                 reads: r.reads,
                 key_bytes: keyed.bytes,
                 own: keyed.own,

@@ -35,8 +35,9 @@ const LINKS: exact_core_plan::Links =
 ))]
 const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN);
 #[cfg(any(not(exact_core_product), exact_apple_world))]
-pub(super) const LINKS: exact_core_plan::Links =
-    exact_core_link::dynamic_images(COLUMN).with_wakelock(cfg!(any(exact_wakelock, test)));
+pub(super) const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN)
+    .with_wakelock(cfg!(any(exact_wakelock, test)))
+    .with_orientationlock(cfg!(test));
 
 /// The session's engine: the core, with what this plan's links select and nothing else.
 #[cfg(all(exact_core_product, not(exact_apple_world)))]
@@ -73,6 +74,9 @@ fn product(
         host.column = Column::Ios;
     }
     let plan = plan.into_input();
+    #[cfg(exact_switch_control)]
+    let switches = cfg!(all(exact_core_product, not(exact_core_dynamic)))
+        || exact_core_plan::needs_switch(plan.plan());
     #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
     let settings = !cfg!(exact_core_dynamic) || plan.plan().root_settings_required();
     #[cfg(any(
@@ -82,6 +86,16 @@ fn product(
     let shared = plan.plan().clone();
     let mut engine = Interim::product(plan, id, host, links)?;
     prepare_apple(&mut engine);
+    #[cfg(exact_switch_control)]
+    if switches {
+        unsafe extern "C" {
+            fn exact_uikit_switch_metrics(out: &mut Metrics);
+        }
+        let mut frame = Metrics::default();
+        // Switch products construct sessions on the main actor. Only the size enters layout.
+        unsafe { exact_uikit_switch_metrics(&mut frame) };
+        engine.set_switch_size(frame.width, frame.height)?;
+    }
     #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
     if settings {
         crate::settings::install(&mut engine);
@@ -136,7 +150,7 @@ pub(super) fn decode<const TABLES: u128>(
     use exact_core_plan::PlanInput;
     match crate::bundled_plan(bytes) {
         Some(bundle) => PlanInput::decode_mapped::<TABLES>(bundle),
-        None => PlanInput::decode::<TABLES>(bytes),
+        None => PlanInput::decode_product::<TABLES, { LINKS.paged_code() }>(bytes),
     }
     .map_err(|e| e.to_string())
 }
@@ -269,4 +283,19 @@ fn prepare_apple(engine: &mut Interim) {
     if PAGE_LINKED {
         engine.set_window_focus(false);
     }
+}
+
+/// # Safety
+/// The caller exclusively owns this live standalone session for the turn.
+#[cfg(all(any(exact_wall_clock, all(test, unix)), not(exact_apple_canvas)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c_void) -> bool {
+    let session = &mut *raw.cast::<crate::Session>();
+    let settle = session.settler();
+    let result = session.engine().and_then(|loaded| {
+        loaded.engine.refresh_wall_clock()?;
+        settle(loaded);
+        Ok(())
+    });
+    session.record(result)
 }

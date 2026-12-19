@@ -332,6 +332,64 @@ fn a_step_held_by_both_products_is_refused_in_each() {
 }
 
 #[cfg(target_os = "macos")]
+const PRODUCTS: [(&str, &str, Option<&str>); 8] = [
+    ("exact-core-cost", "hello_core", Some("launch_core")),
+    ("exact-core-link", "product_flex", None),
+    ("exact-core-link", "product_scroll", None),
+    ("exact-core-cost", "rows_core", None),
+    ("exact-core-link", "product_state", None),
+    ("exact-core-link", "product_calls", None),
+    ("exact-core-cost", "notes_core", None),
+    ("exact-core-products", "adapter_hello", None),
+];
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "builds release products on arm64 macOS"]
+fn routes_and_window_rendering_follow_the_plan() {
+    let dir = workspace().join("target/core-cost");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = Vec::new();
+    let list = ("exact-core-products", "adapter_list", None);
+    for (package, example, _) in PRODUCTS.into_iter().chain([list]) {
+        let (map, exe) = linked(package, example, &dir);
+        let map = std::fs::read(map).unwrap();
+        let map = String::from_utf8_lossy(&map);
+        let bytes = exe.metadata().unwrap().len();
+        // The linker can fold constant Sole callbacks into identical keyed-row
+        // methods. Count the two render methods, which only windows use.
+        let code = families_by(&map, |_, symbol| {
+            if symbol.contains("15exact_core_plan5state4list") {
+                if symbol.contains("4List6render") {
+                    return Some("List::render".into());
+                }
+                if symbol.contains("5Sites") && symbol.contains("4Sole6render") {
+                    return Some("Sites::render".into());
+                }
+            }
+            crate_of(symbol)
+        });
+        println!("{example}: {bytes} B");
+        for family in ROUTE_CODE
+            .into_iter()
+            .chain(["List::render", "Sites::render"])
+        {
+            let selected = if ROUTE_CODE.contains(&family) {
+                example == "notes_core"
+            } else {
+                example == "adapter_list"
+            };
+            let held = code.get(family).copied().unwrap_or_default();
+            println!("  {family}: {held} B");
+            if (held > 0) != selected {
+                failures.push(format!("{example}: {family} {held} B, selected {selected}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "builds and runs release products on arm64 macOS"]
 fn hello_and_text_free_products_on_both_engines() {
@@ -351,16 +409,7 @@ fn hello_and_text_free_products_on_both_engines() {
             "--examples",
         ]));
     let mut product_bytes = BTreeMap::new();
-    for (package, example, launcher) in [
-        ("exact-core-cost", "hello_core", Some("launch_core")),
-        ("exact-core-link", "product_flex", None),
-        ("exact-core-link", "product_scroll", None),
-        ("exact-core-cost", "rows_core", None),
-        ("exact-core-link", "product_state", None),
-        ("exact-core-link", "product_calls", None),
-        ("exact-core-cost", "notes_core", None),
-        ("exact-core-products", "adapter_hello", None),
-    ] {
+    for (package, example, launcher) in PRODUCTS {
         let (map, exe) = linked(package, example, &dir);
         let map = std::fs::read(map).unwrap();
         // A map can hold symbol names that are not UTF-8; their bytes still count.

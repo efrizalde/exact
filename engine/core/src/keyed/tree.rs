@@ -270,6 +270,111 @@ fn take_fields<V>(node: &mut Node<V>, text: fn(&V) -> &str) -> Vec<Scalar> {
         [Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)],
     )
 }
+// Validate shape and identity for the entire batch before calling the text
+// projection. Mixed receipts still have to follow intermediate live sets.
+fn apply_labels<V>(
+    turn: &mut Turn<'_>,
+    parent: SlotId,
+    edits: &mut [Placed<V>],
+    text: fn(&V) -> &str,
+) -> Result<bool, CoreFault> {
+    let Some(current) = turn.collection(parent) else {
+        return Ok(false);
+    };
+    if current.binding.declared_kind.is_none()
+        || !edits.iter().all(|edit| {
+            let Placed::Update { id, node } = edit else {
+                return false;
+            };
+            let Some(KeyedRow {
+                fields: RowFields::Declared(row),
+                ..
+            }) = current.row(*id)
+            else {
+                return false;
+            };
+            node.row.text.is_some()
+                && turn.session.arena.contains(*id)
+                && node.row.test_id.is_none()
+                && row.has_text()
+                && !row.has_test_id()
+                && row.test_id.is_none()
+                && node.declaration == row.declaration
+                && node.kind as u32 == row.kind
+                && matches!(&row.key,Scalar::Utf8(key) if *key==node.row.key)
+        })
+    {
+        return Ok(false);
+    }
+    // Compare against the original receipt, including repeated IDs. A change
+    // can become redundant after an earlier update to the same slot.
+    let mut changes = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let Placed::Update { id, node } = edit else {
+            unreachable!()
+        };
+        let value = text(node.row.text.as_ref().unwrap());
+        if !current
+            .row(*id)
+            .unwrap()
+            .with_text_field(1, |s| s == value)?
+        {
+            changes.push((*id, core::mem::take(&mut node.row.key), value));
+        }
+    }
+    if changes.is_empty() {
+        return Ok(true);
+    }
+    let base = current.base();
+    turn.stage(|s| {
+        if !s.arena.contains(parent)
+            || s.collection(parent).map(KeyedCollection::base) != Some(base)
+        {
+            return Err(CoreFault::StaleBase);
+        }
+        if changes.iter().any(|(_, _, v)| v.len() > u32::MAX as usize) {
+            return Err(CoreFault::TypeMismatch);
+        }
+        s.begin_keyed(base)
+    })?;
+    for (id, key, value) in changes {
+        let c = turn.session.keyed.get(parent).unwrap();
+        let RowFields::Declared(row) = &c.row(id).unwrap().fields else {
+            unreachable!()
+        };
+        if row.text_eq(value) {
+            continue;
+        }
+        let (declaration, kind) = (row.declaration, row.kind);
+        turn.set_text(id, value)?;
+        let text = if value.is_empty() {
+            None
+        } else {
+            Some(
+                turn.session
+                    .current_text(id)
+                    .expect("set_text stages the value for a live slot")
+                    .clone(),
+            )
+        };
+        let fields = RowFields::Declared(Rc::new(DeclaredRow {
+            key: Scalar::Utf8(key),
+            text,
+            test_id: None,
+            declaration,
+            kind,
+            flags: ROW_HAS_TEXT,
+            expanded: Default::default(),
+        }));
+        let c = turn.session.keyed.edit(parent);
+        c.rows.get_mut(id.bits()).unwrap().fields = fields;
+        #[cfg(debug_assertions)]
+        {
+            c.visits += 1;
+        }
+    }
+    Ok(true)
+}
 type Fields<V> = Vec<(Field, Option<V>)>;
 /// Whether a field's value as a row's cache holds it is the value rendered again, as the
 /// retained bytes compare: a number that is not one is the same number where its bits are.
@@ -314,51 +419,42 @@ pub fn place_with<V: Clone>(
 ) -> Result<Vec<SlotId>, CoreFault> {
     turn.table_work()
         .count(|c| c.rows_reconciled += edits.len() as u64);
-    let mut keyed = Vec::with_capacity(edits.len());
-    let mut inserted = Vec::new();
-    // Take only receipt fields. Keep the bindings and children in the
-    // edits until the receipt has placed every row.
-    for edit in &mut edits {
-        match edit {
-            Placed::Delete(id) => keyed.push(KeyedEdit::Delete(*id)),
-            Placed::Move { id, to } => keyed.push(KeyedEdit::Move {
-                id: *id,
-                dest_after_removal: *to,
-            }),
-            Placed::Insert { at, node } => {
-                keyed.push(KeyedEdit::Insert {
-                    at: *at,
-                    fields: take_fields(node, text),
-                });
-                inserted.push(*at);
-            }
-            Placed::Update { id, node } => {
-                let fields = take_fields(node, text);
-                let unchanged = turn
-                    .collection(parent)
-                    .and_then(|c| c.row(*id))
-                    .is_some_and(|r| r.equals_fields(fields.as_slice()));
-                if !unchanged {
-                    keyed.push(KeyedEdit::Update { id: *id, fields });
+    let mut slots = Vec::new();
+    if !apply_labels(turn, parent, &mut edits, text)? {
+        let mut keyed = Vec::with_capacity(edits.len());
+        // Take only receipt fields. Keep the bindings and children in the
+        // edits until the receipt has placed every row.
+        for edit in &mut edits {
+            match edit {
+                Placed::Delete(id) => keyed.push(KeyedEdit::Delete(*id)),
+                Placed::Move { id, to } => keyed.push(KeyedEdit::Move {
+                    id: *id,
+                    dest_after_removal: *to,
+                }),
+                Placed::Insert { at, node } => {
+                    keyed.push(KeyedEdit::Insert {
+                        at: *at,
+                        fields: take_fields(node, text),
+                    });
+                }
+                Placed::Update { id, node } => {
+                    let fields = take_fields(node, text);
+                    let unchanged = turn
+                        .collection(parent)
+                        .and_then(|c| c.row(*id))
+                        .is_some_and(|r| r.equals_fields(fields.as_slice()));
+                    if !unchanged {
+                        keyed.push(KeyedEdit::Update { id: *id, fields });
+                    }
                 }
             }
         }
-    }
-    if !keyed.is_empty() {
-        let base = turn
-            .collection(parent)
-            .ok_or(CoreFault::InvalidPlan)?
-            .base();
-        turn.apply_keyed(KeyedReceipt { base, edits: keyed })?;
-    }
-    let mut slots = Vec::with_capacity(inserted.len());
-    if !inserted.is_empty() {
-        let order = turn
-            .collection(parent)
-            .ok_or(CoreFault::InvalidPlan)?
-            .order();
-        for at in inserted {
-            slots.push(order.select_logical(at)?);
+        if !keyed.is_empty() {
+            let base = turn
+                .collection(parent)
+                .ok_or(CoreFault::InvalidPlan)?
+                .base();
+            turn.apply_batch(base, &mut keyed, Some(&mut slots))?;
         }
     }
     let mut fresh = slots.iter();
@@ -441,7 +537,7 @@ fn publish_from<V: Clone>(
             Ok(())
         };
         if run.len() > 1 {
-            turn.with_style_run(id, peer, apply)?;
+            turn.with_style_run(id, peer, run.len(), apply)?;
         } else {
             apply(turn)?;
             if style(run[0].0) {
@@ -470,7 +566,7 @@ pub fn reconcile<V: Clone>(
 }
 
 pub fn reconcile_siblings<V: Clone>(
-    siblings: Option<&Siblings>,
+    siblings: Option<&Siblings<V>>,
     turn: &mut Turn<'_>,
     parent: SlotId,
     nodes: Vec<Node<V>>,
@@ -496,7 +592,7 @@ pub fn reconcile_siblings<V: Clone>(
 /// Reconcile the enclosing forest, leaving the children of independently
 /// managed occurrences to their owner. The owner sees the placed slot.
 pub fn reconcile_with<V: Clone>(
-    siblings: Option<&Siblings>,
+    siblings: Option<&Siblings<V>>,
     turn: &mut Turn<'_>,
     parent: SlotId,
     nodes: Vec<Node<V>>,
@@ -539,7 +635,7 @@ fn matches_row<V>(held: &KeyedRow, node: &Node<V>, text: fn(&V) -> &str) -> Opti
 /// as the region's rows.
 fn descend<V: Clone>(
     turn: &mut Turn<'_>,
-    mut pending: Vec<(SlotId, Vec<Node<V>>, &[siblings::Part])>,
+    mut pending: Vec<(SlotId, Vec<Node<V>>, &[siblings::Part<V>])>,
     region: Option<SlotId>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
@@ -551,6 +647,7 @@ fn descend<V: Clone>(
     // One recent slot per bucket for this walk only. A collision costs a miss.
     let mut peers = [None; 32];
     let mut ids = Vec::new();
+    let mut inserts = Vec::new();
     let mut replaced = siblings::Replaced::default();
     let partial = pending
         .first()
@@ -573,21 +670,33 @@ fn descend<V: Clone>(
         } else {
             let compare = |held: &KeyedRow, node: &Node<V>, _| matches_row(held, node, text);
             let take = |node: &mut Node<V>| take_fields(node, text);
-            if fresh || !turn.update_matching(parent, &mut nodes, compare, take)? {
-                let rows = nodes.iter_mut().map(take).collect();
-                turn.replace_order(parent, rows)?;
-            }
             ids.clear();
-            ids.extend(
-                turn.collection(parent)
+            if fresh {
+                let base = turn
+                    .collection(parent)
                     .ok_or(CoreFault::InvalidPlan)?
-                    .iter(),
-            );
+                    .base();
+                turn.populate(
+                    base,
+                    nodes.iter_mut().map(take),
+                    &mut inserts,
+                    Some(&mut ids),
+                )?;
+            } else {
+                if !turn.update_matching(parent, &mut nodes, compare, take)? {
+                    let rows = nodes.iter_mut().map(take).collect();
+                    turn.replace_order(parent, rows)?;
+                }
+                ids.extend(
+                    turn.collection(parent)
+                        .ok_or(CoreFault::InvalidPlan)?
+                        .iter(),
+                );
+            }
         }
-        let mut below = parts
-            .iter()
+        let mut below = siblings::spans(parts)
             .filter(|part| !part.reuse)
-            .flat_map(|part| core::iter::repeat_n(&*part.children, part.rows));
+            .flat_map(|part| core::iter::repeat_n(part.below(), part.rows));
         for (&id, node) in ids.iter().zip(nodes) {
             let nested = below.next().unwrap_or_default();
             let Node {

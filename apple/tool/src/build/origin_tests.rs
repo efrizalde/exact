@@ -124,6 +124,8 @@ fn notebook_admits_its_origin_envelope_for_apple_selection() {
     )
     .unwrap();
     let decoded = CollectionPlan::decode(&selected.envelope, Admission::Open).unwrap();
+    assert!(selected.check_view(false, true).is_err());
+    selected.check_view(true, true).unwrap();
     assert_eq!(decoded.declaration().name, "notes");
     assert_eq!(
         decoded.plan().app_id,
@@ -484,7 +486,20 @@ fn the_apple_origin_selection_is_the_one_the_native_hosts_emit() -> Result<()> {
     let mut compared = 0;
     for (name, order, declared) in orders {
         let (_app, compiled) = ordered(name, order);
-        let apple = OriginCollection::for_envelope(&compiled.envelope).unwrap();
+        let selected = crate::selection::OriginArchive::for_envelope(&compiled.envelope)?;
+        let apple = selected.collection;
+        assert!(!selected.paged_code);
+        assert!(selected.with_updates(true).paged_code);
+        let mut large = compiled.plan.plan().clone();
+        large
+            .code_mut()
+            .resize(64 * 1024, exact_plan::Opcode::Return as u8);
+        let envelope =
+            CollectionPlan::encode(&large, std::slice::from_ref(compiled.plan.declaration()))
+                .unwrap();
+        let large = crate::selection::OriginArchive::for_envelope(&envelope)?;
+        assert_eq!(large.collection, apple);
+        assert!(large.with_updates(false).paged_code);
         let emitted = exact_core_link::emit_collection(&compiled.plan);
         let expected = match apple {
             OriginCollection::Flat => "exact_engine_origin::CollectionLinks::FLAT",
@@ -501,7 +516,7 @@ fn the_apple_origin_selection_is_the_one_the_native_hosts_emit() -> Result<()> {
     let notebook = root().join("apps/notes/fixtures/local/app.contract");
     let compiled = contract::compile_path_collection_mapped(&notebook).unwrap();
     assert_eq!(
-        OriginCollection::for_envelope(&compiled.envelope)?,
+        crate::selection::OriginArchive::for_envelope(&compiled.envelope)?.collection,
         OriginCollection::Notebook,
     );
     assert_eq!(
@@ -549,7 +564,9 @@ fn a_selection_that_disagrees_with_the_plan_is_refused_by_name_before_linking() 
     ] {
         assert_eq!(selected.check(opened(plan)).unwrap(), selected);
         assert_eq!(
-            OriginCollection::for_envelope(&plan.envelope).unwrap(),
+            crate::selection::OriginArchive::for_envelope(&plan.envelope)
+                .unwrap()
+                .collection,
             selected
         );
     }

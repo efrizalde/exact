@@ -183,6 +183,64 @@ fn mac_bottom_padding_does_not_evict_a_loaded_return_row() {
 }
 
 #[test]
+fn equal_row_measurements_share_reads_but_retire_independently() {
+    let mut held = MeasuredReads::default();
+    let first = BTreeSet::from([1, 2]);
+    held.record(0, &first);
+    held.record(1, &first);
+    held.record(2, &BTreeSet::from([2, 3]));
+    let row = |i| held.rows.get(i).unwrap();
+    assert!(Rc::ptr_eq(row(0), row(1)));
+    assert_ne!(row(1), row(2));
+    held.forget(0);
+    assert_eq!(held.cells.get(1), Some(&1));
+    held.forget(1);
+    assert_eq!(held.cells.get(1), None);
+    assert_eq!(held.cells.get(2), Some(&1));
+    assert_eq!(held.cells.get(3), Some(&1));
+}
+
+#[test]
+fn a_row_read_only_by_its_style_holds_one_set_of_readers() {
+    let src = r#"component App:
+  state selected = -1
+  action select(i: number):
+    selected = i
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="window":
+      for i in range(200) key=i:
+        view height=24 background-color=(i == selected ? "red" : "blue")
+"#;
+    let p = contract::compile(src).unwrap();
+    let mut s = crate::boot(&p, 1, Constraints::new(120 * 64, 96 * 64)).unwrap();
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    let list = s.list(id).unwrap();
+    let mut count = 0;
+    for m in list.mounted.iter() {
+        if let Child::Row(i) = m.child {
+            let (cell, style) = m.facts.style.as_ref().unwrap();
+            assert!(m.facts.reads.is_empty());
+            assert!(list.body_reads.contains(cell));
+            assert_eq!(
+                **list.measured_reads.rows.get(i as u64).unwrap(),
+                style.reads
+            );
+            count += 1;
+        }
+    }
+    assert!(count > 1);
+    let before = s.core().table_work().read().rows_rendered;
+    for i in [1, 2] {
+        s.action(ActionsId(0), &[Value::Number(i as f64)]).unwrap();
+        settle(&mut s, id, 0.);
+    }
+    if cfg!(debug_assertions) {
+        assert_eq!(s.core().table_work().read().rows_rendered - before, 3);
+    }
+}
+
+#[test]
 fn changing_the_active_row_only_renders_the_two_changed_backgrounds() {
     let src = r#"component App:
   state items: number[] = []

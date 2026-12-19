@@ -4,6 +4,8 @@ use std::{collections::BTreeSet, path::Path};
 
 #[path = "admission_tests.rs"]
 mod admission_tests;
+#[path = "code_pool_tests.rs"]
+mod code_pool_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
@@ -25,6 +27,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
+    decoder: Decoder::new(u32::MAX, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -655,7 +658,7 @@ component App:
 }
 
 #[test]
-fn desktop_and_apple_hosts_admit_error_only_on_images() {
+fn image_errors_require_a_provider_and_an_image_target() {
     let source = r#"component App:
   state result = ""
   action failed(message: string):
@@ -666,27 +669,35 @@ fn desktop_and_apple_hosts_admit_error_only_on_images() {
       text result
 "#;
     let image = contract::compile(source).unwrap();
-    let inspect = |host, plan: &Plan| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap();
+    let mut images = DYNAMIC;
+    images.property_mask |= IMAGES;
+    let mut driver = images;
+    driver.property_mask |= IMAGE_ERRORS;
     let iframe = contract::compile(&source.replace("image \"", "iframe src=\"")).unwrap();
-    for host in [
-        AdmissionHost::UIKit,
-        AdmissionHost::AppKit,
-        AdmissionHost::Gtk,
+    for (host, links) in [
+        (AdmissionHost::UIKit, DYNAMIC),
+        (AdmissionHost::AppKit, DYNAMIC),
+        (AdmissionHost::Gtk, DYNAMIC),
+        (AdmissionHost::Portable, driver),
     ] {
-        let accepted = inspect(host, &image);
+        let inspect = |plan: &Plan| links.admit_on(host, plan, |_, _| {}).unwrap();
+        let accepted = inspect(&image);
         assert_eq!(accepted.used.get("handlers.event.error"), Some(&1));
         assert!(!accepted.missing.contains_key("handlers.event.error"));
         assert!(!accepted.missing.contains_key("handlers.error-target"));
         assert_eq!(
-            inspect(host, &iframe).missing.get("handlers.error-target"),
+            inspect(&iframe).missing.get("handlers.error-target"),
             Some(&1)
         );
     }
-    for host in [AdmissionHost::Portable, AdmissionHost::AndroidCanvas] {
-        assert_eq!(
-            inspect(host, &image).missing.get("handlers.event.error"),
-            Some(&1)
-        );
+    for (host, links) in [
+        (AdmissionHost::Portable, DYNAMIC),
+        (AdmissionHost::Portable, images),
+        (AdmissionHost::AndroidCanvas, DYNAMIC),
+        (AdmissionHost::AndroidCanvas, driver),
+    ] {
+        let refused = links.admit_on(host, &image, |_, _| {}).unwrap();
+        assert_eq!(refused.missing.get("handlers.event.error"), Some(&1));
     }
 }
 
@@ -1050,28 +1061,8 @@ fn catalog_roles_match_scene_role_ordinals() {
             .map(|(_, i)| *i),
         Some(exact_scene::Role::Tabpanel as u32)
     );
-    #[cfg(any(exact_canvas_images, exact_vectors))]
-    {
-        assert_eq!(
-            catalog::ROLES
-                .iter()
-                .find(|(n, _)| *n == "image")
-                .map(|(_, i)| *i),
-            Some(exact_scene::Role::Image as u32)
-        );
-        assert_eq!(
-            catalog::ROLES
-                .iter()
-                .find(|(n, _)| *n == "img")
-                .map(|(_, i)| *i),
-            Some(exact_scene::Role::Image as u32)
-        );
-    }
-    #[cfg(not(any(exact_canvas_images, exact_vectors)))]
-    {
-        assert!(catalog::ROLES
-            .iter()
-            .all(|(n, _)| *n != "image" && *n != "img"));
+    for token in ["image", "img"] {
+        assert!(catalog::ROLES.contains(&(token, exact_scene::Role::Image as u32)));
     }
 }
 
@@ -1110,12 +1101,7 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
     )
     .unwrap();
     assert!(wakelock_required(&plan));
-    for (name, host) in [
-        ("UIKit", AdmissionHost::UIKit),
-        ("hostless", AdmissionHost::Portable),
-        ("AppKit", AdmissionHost::AppKit),
-        ("Android", AdmissionHost::AndroidCanvas),
-    ] {
+    for (name, host) in SCREEN_HOSTS {
         for linked in [false, true] {
             let links = DYNAMIC.with_wakelock(linked);
             let missing = links
@@ -1123,17 +1109,28 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
                 .unwrap()
                 .missing
                 .contains_key("prop.wakelock");
-            let admitted = linked && host != AdmissionHost::AppKit;
+            let admitted = linked && support::WAKE_ROWS && host != AdmissionHost::Gtk;
             assert_eq!(missing, !admitted, "{name} linked={linked}");
         }
     }
-    // The column holds the request's string; no other carried property changes its kind.
-    let column = crate::vocab::PropId::Wakelock as u16;
+    check_screen_column(crate::vocab::PropId::Wakelock, support::WAKE_ROWS);
+}
+
+const SCREEN_HOSTS: [(&str, AdmissionHost); 5] = [
+    ("UIKit", AdmissionHost::UIKit),
+    ("hostless", AdmissionHost::Portable),
+    ("AppKit", AdmissionHost::AppKit),
+    ("Android", AdmissionHost::AndroidCanvas),
+    ("GTK", AdmissionHost::Gtk),
+];
+
+fn check_screen_column(prop: crate::vocab::PropId, available: bool) {
+    let column = prop as u16;
     assert!(support::carried(column).is_none());
-    assert!(matches!(
+    assert_eq!(
         support::held_kind(column),
-        Some(exact_core::scene_delta::columns::Kind::Str)
-    ));
+        available.then_some(exact_core::scene_delta::columns::Kind::Str)
+    );
 }
 
 #[test]
@@ -1194,7 +1191,7 @@ fn bundled_actions_borrow_the_validated_pool_through_dispatch() {
         .strings
         .iter()
         .all(|s| bytes.as_ptr_range().contains(&s.as_ptr())));
-    assert!(!decoded.nodes.is_lent() && !decoded.bindings.is_lent());
+    assert!(decoded.nodes.is_lent() && !decoded.bindings.is_lent());
     assert_eq!(decoded.encode(), bytes);
     plan.each_code(&mut |range| {
         assert_eq!(decoded.code(range), plan.code(range));
@@ -1324,11 +1321,12 @@ fn display_sources_follow_a_single_fill_but_refuse_ambiguous_callers() {
     let mut p = framed_calls();
     let fill = p.component_use_frames[0].slot_arm;
     let arm = p.component_uses[0].arm.unwrap();
-    let source = |p: &Plan, arm| display_scope::guard_source(p, arm, 0, Opcode::LoadItem).cloned();
+    let source =
+        |p: &Plan, arm| display_scope::guard_source::<true>(p, arm, 0, Opcode::LoadItem).cloned();
     let expected = Some(p.region(p.arm(arm).region).clone());
     assert_eq!(source(&p, Some(arm)), expected);
     assert_eq!(source(&p, fill), expected);
-    assert!(display_scope::guard_source(&p, fill, 1, Opcode::LoadItem).is_none());
+    assert!(display_scope::guard_source::<true>(&p, fill, 1, Opcode::LoadItem).is_none());
     p.component_use_frames[1].slot_arm = fill;
     p.validate().unwrap();
     assert_eq!(source(&p, fill), None);

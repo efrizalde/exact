@@ -59,13 +59,12 @@ use ibex_heap::{CellHeader, CellKind, PromiseCell};
 use ibex_seam::direct::{BufferOwnership, DetachedBufferScope};
 use ibex_value::Value as JsValue;
 use ibex_vm::cap_table::CapSlot;
-use ibex_vm::host::HostClock;
 use ibex_vm::modules_rt::RuntimeProfile;
 use ibex_vm::object::get_prop_result;
 use ibex_vm::promise::{PROMISE_FULFILLED, PROMISE_PENDING, PROMISE_REJECTED};
 use ibex_vm::realm_template::RealmTemplate;
 use ibex_vm::{Vm, VmConfig, VmError};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -264,13 +263,13 @@ impl IbexEngine {
         }));
     }
 
-    /// Pin a deterministic Unix-epoch host clock (`Date.now()` / `new Date()`) across calls.
+    /// Pin the Unix epoch milliseconds and use UTC for local dates across calls.
     pub fn with_fixed_now_ms(mut self, epoch_ms: i64) -> Self {
-        self.fixed_now_ms = Some(epoch_ms);
+        self.set_fixed_now_ms(Some(epoch_ms));
         self
     }
 
-    /// Update or clear the deterministic Unix-epoch host clock (`None` restores system UTC).
+    /// Update the fixed clock. Passing `None` restores the system clock and zone.
     pub fn set_fixed_now_ms(&mut self, epoch_ms: Option<i64>) {
         if self.fixed_now_ms != epoch_ms {
             self.fixed_now_ms = epoch_ms;
@@ -494,15 +493,13 @@ impl IbexEngine {
             grants.crypto_random,
             init_cap_calls.clone(),
         ));
-        let init_clock_reads = Rc::new(Cell::new(0));
         clock::bind(
             &mut init_vm,
             grants.clock,
             self.fixed_now_ms,
-            init_clock_reads.clone(),
+            init_cap_calls.clone(),
         );
-        let read_host =
-            || init_clock_reads.get() != 0 || init_cap_calls.load(Ordering::Relaxed) != 0;
+        let read_host = || init_cap_calls.load(Ordering::Relaxed) != 0;
         #[allow(unused_mut)]
         let mut prelude_slots = install_prelude_globals(
             &mut init_vm,
@@ -562,7 +559,7 @@ impl IbexEngine {
                 }
                 init_vm.set_deadline(None);
                 init_vm.host_env_mut().rng = None;
-                init_vm.host_env_mut().clock = HostClock::Fixed(0);
+                clock::bind(&mut init_vm, false, None, init_cap_calls);
                 // Only a turn-host engine copies its slots to add the turn host's.
                 let captured = match turn_slot {
                     Some(slot) => {
@@ -1039,7 +1036,7 @@ impl IbexEngine {
         Ok(CallOutcome {
             value_bytes,
             entropy_draws: st.entropy_draws(),
-            clock_reads: st.clock_reads.get(),
+            clock_reads: st.clock_reads.load(Ordering::Relaxed),
             console_lines: st.console_lines.clone(),
             engine_crossings: 1,
         })

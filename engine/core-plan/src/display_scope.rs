@@ -140,7 +140,7 @@ fn payload_region<'p, const COMPONENTS: bool>(
 }
 
 /// A scalar comparison needs one subject whose item or payload has a known type.
-pub(super) fn guard_source(
+pub(super) fn guard_source<const COMPONENTS: bool>(
     p: &Plan,
     arm: Option<ArmsId>,
     depth: u64,
@@ -151,13 +151,16 @@ pub(super) fn guard_source(
     for level in 0..=depth.min(exact_plan::MAX_SITE_DEPTH as u64) {
         let id = current?;
         let region = p.region(p.arm(id).region);
-        if region.arm.is_none() && region.parent.is_none() {
+        if COMPONENTS && region.arm.is_none() && region.parent.is_none() {
             break;
         }
         if level == depth {
             return payload_region::<false>(p, id, op, None);
         }
         current = region.arm;
+    }
+    if !COMPONENTS {
+        return None;
     }
     let mut fills = FillCallers::default();
     for (caller, fill) in exact_core_regions::template::component_fills(p) {
@@ -288,7 +291,7 @@ fn input_order(p: &Plan, inputs: &[Vec<Argument>]) -> Vec<usize> {
     let slot_base = p.derives.len();
     let mut order = DependencyOrder::new(slot_base + p.slots.len());
     let rank = |order: &mut DependencyOrder, i, expr| {
-        crate::code::Scan::default().walk(p.code(expr), |step| {
+        crate::code::Scan::default().walk(&p.code_at(expr), |step| {
             let source = step.operand as usize;
             match step.op {
                 Opcode::LoadDerive => order.reads(i, source),
@@ -361,9 +364,9 @@ impl DisplayScope<'_> {
     ) -> Readiness {
         let p = self.plan;
         let mut ready = Readiness::default();
-        let code = p.code(expr);
+        let code = p.code_at(expr);
         let mut check_flow = false;
-        crate::code::Scan::default().walk(code, |step| {
+        crate::code::Scan::default().walk(&code, |step| {
             let index = step.operand as usize;
             let owner = match step.op {
                 Opcode::LoadSlot => {
@@ -428,7 +431,7 @@ impl DisplayScope<'_> {
                 }
             }
         });
-        ready.unavailable |= check_flow && !crate::code::valid_guard_flow(code);
+        ready.unavailable |= check_flow && !crate::code::valid_guard_flow(&code);
         ready
     }
 
@@ -502,7 +505,7 @@ impl DisplayScope<'_> {
             // derives evaluate before late slot initialization.
             if row.unsettled
                 || input == Readiness::default()
-                || crate::direct(p.code(row.body), Opcode::LoadSlot).is_some()
+                || crate::direct(&p.code_at(row.body), Opcode::LoadSlot).is_some()
             {
                 input.caller_only |=
                     COMPONENTS && row.owner.is_some_and(|id| inputs.calls(id).unframed);

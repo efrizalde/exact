@@ -233,9 +233,9 @@ component Reader:
             aria-label="Find"
             flex=1
             testId="find-input"
-          button press=nextHit aria-keyshortcuts="n" padding="0 1ch" testId="find-next":
+          button press=nextHit aria-keyshortcuts="n" appearance="none" padding="0 1ch" testId="find-next":
             text "Next"
-          button press=clearFind aria-keyshortcuts="Escape" padding="0 1ch" testId="find-close":
+          button press=clearFind aria-keyshortcuts="Escape" appearance="none" padding="0 1ch" testId="find-close":
             text "Clear"
 
       // Status / key shortcut bar (wraps cleanly on narrow terminals so `[q]Quit` never clips)

@@ -50,7 +50,7 @@ impl Snapshot {
 }
 
 /// Stage only the entry module, its transitively reachable modules and assets,
-/// and the `package.json` metadata needed to resolve them (LLP 1184).
+/// and the `package.json` metadata needed to resolve them (LLP 1172.005 E17).
 pub fn copy(req: &BuildRequest<'_>) -> Result<Snapshot, BuildError> {
     stage(req.app_dir, req.entry_file, req.dep_root, None, None)
 }

@@ -724,10 +724,18 @@ pub(super) fn transform_row(
     if let Some(paint) = paint {
         // Keep the same policy and keys. The next change starts at the model
         // value reached during direct manipulation, including a reversal.
+        if let Some(list) = paint.transition {
+            list.apply(&mut policy);
+        }
         if paint.skip_transition[0] {
-            policy.timing = Default::default();
-            policy.background = Default::default();
-            policy.rotate = Default::default();
+            // Distinguish none from a zero-duration linear transition.
+            let disabled = exact_scene::TransitionTiming {
+                curve: u32::MAX,
+                ..Default::default()
+            };
+            policy.timing = [disabled; 4];
+            policy.background = disabled;
+            policy.rotate = disabled;
         }
         if let Some(duration) = paint.layout_duration {
             policy.layout.duration = duration;
@@ -870,14 +878,7 @@ pub(super) fn keyframe_anim_row(
     let Some(paint) = paint else {
         return Ok(None);
     };
-    let enter = paint
-        .owned_enter_anims
-        .as_ref()
-        .map_or(paint.enter_anims, |l| l.entries());
-    let exit = paint
-        .owned_exit_anims
-        .as_ref()
-        .map_or(paint.exit_anims, |l| l.entries());
+    let [enter, exit] = &paint.animations;
     if enter.is_empty() && exit.is_empty() {
         return Ok(None);
     }
@@ -925,15 +926,8 @@ pub(super) fn keyframe_anim_row(
     };
     let enter_wire = map_entries(enter);
     let exit_wire = map_entries(exit);
-    let flags = (if !enter_wire.is_empty() {
-        anim_flag::HAS_ENTER
-    } else {
-        0
-    }) | (if !exit_wire.is_empty() {
-        anim_flag::HAS_EXIT
-    } else {
-        0
-    });
+    let flags = u32::from(!enter_wire.is_empty()) * anim_flag::HAS_ENTER
+        | u32::from(!exit_wire.is_empty()) * anim_flag::HAS_EXIT;
     let wire = encode_base64_wire(&enter_wire, &exit_wire)
         .map_err(|e| format!("node {node} keyframe animation wire encoding failed: {e}"))?;
     Ok(Some((exact_scene::KeyframeAnim::new(node, flags), wire)))
@@ -1106,7 +1100,7 @@ pub(super) fn pointer_target(
             if b.kind != BindingKind::Style || b.id != exact_schema::StyleId::Cursor as u16 {
                 return None;
             }
-            exact_core_plan::direct(plan.code(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
+            exact_core_plan::direct(&plan.code_at(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
         })
         .unwrap_or("");
     if down | motion | up != 0 || !cursor.is_empty() {

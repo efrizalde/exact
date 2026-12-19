@@ -593,15 +593,23 @@ fn font_resets_write_both_inherited_variants() {
 
 fn tone_value(ty: &str, expr: &str) -> Vec<LowerError> {
     let source = format!("component App\n  state muted = true\n  state raw = \"soft\"\n  view\n    audio-panel tone={expr}\n");
-    let file = contract_syntax::parse(&source).unwrap();
+    package_view(
+        &source,
+        contract_lower::DeclaredView {
+            extension: "audio".into(),
+            props: [("tone".into(), ty.into())].into(),
+            ..Default::default()
+        },
+    )
+    .err()
+    .unwrap_or_default()
+}
+
+fn package_view(source: &str, view: contract_lower::DeclaredView) -> Result<Plan, Vec<LowerError>> {
+    let file = contract_syntax::parse(source).unwrap();
     let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
     let analysis = contract_analyze::check(&checked).unwrap();
     let mut options = contract_lower::LowerOptions::default();
-    let view = contract_lower::DeclaredView {
-        extension: "audio".into(),
-        props: [("tone".into(), ty.into())].into(),
-        ..Default::default()
-    };
     options.declared_views.insert("audio-panel".into(), view);
     contract_lower::lower_all_with_options(
         &checked,
@@ -614,8 +622,58 @@ fn tone_value(ty: &str, expr: &str) -> Vec<LowerError> {
         options,
         None,
     )
-    .err()
-    .unwrap_or_default()
+    .map(|(plan, _)| plan)
+}
+
+#[test]
+fn typed_view_events_check_the_payload_after_child_captures() {
+    let source = r#"type Sample = { x: number }
+component App:
+  view:
+    Child(offset=3)
+component Child(offset: number):
+  state x = 0
+  action down(e: Sample):
+    x = offset + e.x
+  view:
+    audio-panel(down=down)
+"#;
+    let check = |source: &str, extension: &str| {
+        package_view(
+            source,
+            contract_lower::DeclaredView {
+                extension: extension.into(),
+                events: std::sync::Arc::new([("down".into(), vec!["Sample".into()])].into()),
+                ..Default::default()
+            },
+        )
+    };
+    for (src, captures) in [(source.replace("offset + ", ""), 0), (source.into(), 1)] {
+        let plan = check(&src, "local/audio").unwrap();
+        let h = &plan.handlers[0];
+        let (event, bound) = plan.view_event(h).unwrap();
+        assert_eq!(event, "down");
+        assert_eq!(bound.len, captures);
+        assert_eq!(plan.action(h.action).params.len, captures + 1);
+    }
+    let ignores_payload = source
+        .replace("down(e: Sample)", "down")
+        .replace(" + e.x", "");
+    check(&ignores_payload, "audio").unwrap();
+    for (src, id) in [
+        (
+            source.replace("e: Sample", "e: number").replace("e.x", "e"),
+            "lower-handler-type",
+        ),
+        (ignores_payload, "lower-handler-arity"),
+        (
+            source.replace("e: Sample", "e: Sample, extra: number"),
+            "lower-handler-arity",
+        ),
+    ] {
+        let errors = check(&src, "local/audio").unwrap_err();
+        assert_eq!(errors[0].id, id, "{errors:?}");
+    }
 }
 
 #[test]

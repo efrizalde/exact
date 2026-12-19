@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { join, resolve } from 'node:path';
 import { sections } from '../constants/navigation.ts';
 import {
@@ -21,6 +22,18 @@ function resolveNavFile(source: string): string {
   return source.startsWith('@main/') ? join(REPO, source.slice(6)) : join(DOCS, source);
 }
 
+test('the hygiene gate only needs local files and Bun built-ins', async () => {
+  const { metafile } = await Bun.build({
+    entrypoints: [import.meta.path],
+    target: 'bun',
+    packages: 'external',
+    metafile: true,
+  });
+  const imports = Object.values(metafile.inputs).flatMap(input => input.imports);
+  const packages = imports.filter(entry => entry.external && !isBuiltin(entry.path));
+  expect(packages.map(entry => entry.path)).toEqual([]);
+});
+
 describe('public-hygiene helpers', () => {
   test('strips and detects the published banner without touching the heading', () => {
     const withBanner = `${PUBLISHED_BANNER}\n\n# Guide title\n\nBody text.\n`;
@@ -30,6 +43,7 @@ describe('public-hygiene helpers', () => {
     const withCrlf = `${PUBLISHED_BANNER}\r\n\r\n# Guide title\r\n`;
     expect(hasPublishedBanner(withCrlf)).toBe(true);
     expect(stripPublishedBanner(withCrlf)).toBe('# Guide title\r\n');
+    expect(stripPublishedBanner(`${PUBLISHED_BANNER}\n${withCrlf}`)).toBe('# Guide title\r\n');
 
     const plain = '# Guide title\n\nBody text.\n';
     expect(hasPublishedBanner(plain)).toBe(false);
@@ -98,6 +112,24 @@ describe('public-hygiene helpers', () => {
   test('still checks unchecked checklists on governance reference pages while skipping governs LLP docs', () => {
     const generated = '# CLI\n\nMentions LLP 1172.025 and owners.toml.\n\n- [ ] Stray task\n';
     expect(findHygieneProblems(generated, '@main/cli/REFERENCE.md').map(p => p.kind)).toEqual(['todo-checkbox']);
+  });
+
+  test('the compiler reference allows design citations in reports and checks the surrounding guide', () => {
+    const page = [
+      'See LLP 1024.',
+      '```text',
+      '3:57 [lower-native-attr] message (LLP 1024 D1)',
+      '```',
+      'Run EXACT_BLESS.',
+      '```contract',
+      '// LLP 1024',
+      '```',
+    ].join('\n');
+    expect(findHygieneProblems(page, '@main/contract/reference/DIAGNOSTICS.md').map(p => [p.kind, p.line])).toEqual([
+      ['llp-citation', 1],
+      ['internal-harness', 5],
+      ['llp-citation', 7],
+    ]);
   });
 });
 

@@ -269,7 +269,14 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let source = include_str!("../swift/Field.swift");
     let start = source.find("class SceneTextAreaView:").unwrap();
     let end = source.find("final class SceneTextAreaScroll:").unwrap();
-    run_swift(&[&source[start..end], include_str!("Replacement.swift")]);
+    run_swift(&[
+        &source[start..end],
+        include_str!("../../../apple/selection/TextReplacement.swift"),
+        include_str!("../swift/ReplaceText.swift"),
+        include_str!("Replacement.swift"),
+        include_str!("../swift/MarkdownImages.swift"),
+        include_str!("ImageReplacement.swift"),
+    ]);
 }
 
 #[test]
@@ -1165,28 +1172,31 @@ mod package;
 
 #[test]
 fn appkit_reports_title_and_toolbar_bands_at_fixed_size() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    fs::write(
-        &source,
-        concat!(
-            include_str!("../swift/ViewInsets.swift"),
-            include_str!("../swift/Viewport.swift"),
-            "\n",
-            include_str!("Viewport.swift")
-        ),
-    )
-    .unwrap();
-    let output = Command::new("xcrun")
-        .arg("swift")
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    check_viewport(&[
+        include_str!("../swift/ViewInsets.swift"),
+        include_str!("Viewport.swift"),
+    ]);
+}
+
+#[test]
+fn appkit_reports_the_system_scheme_under_window_overrides() {
+    check_viewport(&[
+        include_str!("../swift/WindowInsets.swift"),
+        include_str!("../swift/SystemScheme.swift"),
+        include_str!("SystemScheme.swift"),
+    ]);
+}
+
+fn check_viewport(parts: &[&str]) {
+    let shared = concat!(
+        include_str!("../swift/Viewport.swift"),
+        include_str!("ViewportSession.swift")
     );
+    assert!(Command::new("xcrun")
+        .args(["swift", "-e", &format!("{shared}\n{}", parts.join("\n"))])
+        .status()
+        .unwrap()
+        .success());
 }
 
 #[test]

@@ -176,10 +176,24 @@ pub type Radii = [(i32, i32); 4];
 /// Corners with no radius.
 pub const SQUARE: Radii = [(0, 0); 4];
 
+// Solve the ellipse at the row centre in doubled coordinates. The
+// horizontal reach includes one pixel per odd half-pixel distance.
+#[cold]
+fn large_cut(rx: i32, ry: i32, row: i32) -> i32 {
+    let (x, y, h) = (rx as u128, ry as u128, 2 * row as u128 + 1);
+    let reach = (h * (4 * y - h) * x * x).isqrt() / y;
+    rx - reach.div_ceil(2) as i32
+}
+
 /// How many pixels a corner of radii `(rx, ry)` cuts from the row `row` rows from its edge.
 fn cut((rx, ry): (i32, i32), row: i32) -> i32 {
-    if row >= ry || rx <= 0 {
-        return 0;
+    if !(0..ry).contains(&row) || rx <= 0 {
+        return if row < 0 { rx } else { 0 };
+    }
+    // A short scan is cheaper on ordinary corners. Bound both its length
+    // and the products squared below, even for a nearly hidden ellipse.
+    if rx > 128 || ry > 65_535 {
+        return large_cut(rx, ry, row);
     }
     // Centres are at half pixels: compare in doubled units, on the ellipse's own scale.
     let (rx, ry) = (i64::from(rx), i64::from(ry));

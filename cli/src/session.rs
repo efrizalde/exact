@@ -33,8 +33,11 @@ pub fn main() {
                 Ok(Box::new(exact_session_ios::Ios::launch_at(app, dir)?))
             }),
         );
-    let verifier: exact_session::Verifier = std::sync::Arc::new(exact_session_verify::served);
-    let carrier = exact_session::built_carrier();
+    let verifier = exact_session_verify::with_builder(exact_cli::APP_BUILDER);
+    let carrier = exact_session::AppCarriers::with_builder(
+        exact_session::built_carrier(),
+        exact_cli::APP_BUILDER,
+    );
     let started = exact_session::start_app_verifying(dir, &app, hosts, carrier, Some(verifier));
     let (line, handle) = match started {
         Ok(exact_session::Started::New(handle)) => ("ready".to_string(), Some(handle)),

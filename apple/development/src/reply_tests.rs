@@ -801,8 +801,16 @@ fn plan_flags_derive_runtime_bits_without_info_plist() {
         ),
     )
     .unwrap();
-    let rich_bytes = Compiled::new(&rich).unwrap().plan().encode();
+    let mut plan = Compiled::new(&rich).unwrap().plan().clone();
+    plan.code_mut().resize(64 * 1024, 0);
+    let rich_bytes = plan.encode();
     let flags = unsafe { exact_session_plan_flags(rich_bytes.as_ptr(), rich_bytes.len()) };
+    let paged =
+        exact_plan::Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&rich_bytes)
+            .unwrap();
+    assert!(paged.is_code_paged());
+    assert_eq!(plan_flags(&paged), flags);
+    assert!(!paged.is_code_materialized());
     assert_ne!(flags & PLAN_FLAG_TEST_IDENTIFIERS, 0);
     assert_ne!(flags & PLAN_FLAG_AUTHORED_INERT, 0);
     assert_ne!(flags & PLAN_FLAG_NATIVE_DIALOG_INVOKERS, 0);

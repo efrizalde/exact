@@ -2,12 +2,13 @@ use exact_apple_delivery::{
     activate_with_clock, apply_update_with_clock, exact_delivery_abandon, exact_delivery_activate,
     exact_delivery_apply_update, exact_delivery_close, exact_delivery_crash_marker_mark,
     exact_delivery_crash_marker_release, exact_delivery_crash_marker_retain, exact_delivery_error,
-    exact_delivery_has_boot_attempt, exact_delivery_mark_abnormal_exit,
+    exact_delivery_has_boot_attempt, exact_delivery_is_staged, exact_delivery_mark_abnormal_exit,
     exact_delivery_mark_clean_exit, exact_delivery_mark_first_pixel, exact_delivery_mark_healthy,
     exact_delivery_open, exact_delivery_open_asset, exact_delivery_open_bootstrap,
-    exact_delivery_open_with_prior, exact_delivery_report_unhealthy, exact_delivery_resume,
-    exact_delivery_stage_blob_file, exact_delivery_stage_metadata, exact_delivery_status,
-    exact_delivery_suspend, BootstrapTrust, HostConfig, SignedUpdateBundle, SignedUpdateMetadata,
+    exact_delivery_open_with_prior, exact_delivery_reject_launch, exact_delivery_report_unhealthy,
+    exact_delivery_resume, exact_delivery_stage_blob_file, exact_delivery_stage_metadata,
+    exact_delivery_status, exact_delivery_suspend, BootstrapTrust, HostConfig, SignedUpdateBundle,
+    SignedUpdateMetadata,
 };
 use exact_delivery::{encode_hex, BinaryEnvelope, Blob, BundleManifest, DeliveryBootstrap, Schema};
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -148,15 +149,33 @@ fn build_signed_bundle(
     issued_at: u64,
     plan_bytes: &[u8],
 ) -> SignedUpdateBundle {
-    let digest = sha256(plan_bytes);
+    build_release(keys, sequence, issued_at, plan_bytes, None)
+}
+
+fn build_release(
+    keys: &Keys,
+    sequence: u64,
+    issued_at: u64,
+    plan_bytes: &[u8],
+    bytecode: Option<&[u8]>,
+) -> SignedUpdateBundle {
     let mut assets = BTreeMap::new();
-    assets.insert(
-        "app.plan".to_string(),
-        Blob {
-            sha256: digest,
-            bytes: plan_bytes.len() as u64,
-        },
-    );
+    let mut blobs = BTreeMap::new();
+    let mut add = |name: &str, bytes: &[u8]| {
+        let sha256 = sha256(bytes);
+        assets.insert(
+            name.to_owned(),
+            Blob {
+                sha256,
+                bytes: bytes.len() as u64,
+            },
+        );
+        blobs.insert(encode_hex(sha256), bytes.to_vec());
+    };
+    add("app.plan", plan_bytes);
+    if let Some(bytes) = bytecode {
+        add("app.ibc", bytes);
+    }
     let manifest = BundleManifest {
         target: TARGET.to_string(),
         runtime_abi: 1,
@@ -190,8 +209,6 @@ fn build_signed_bundle(
     );
     let targets = sign_envelope(&targets_body, &keys.targets);
     let timestamp = build_timestamp(keys, sequence, issued_at, &targets);
-    let mut blobs = BTreeMap::new();
-    blobs.insert(encode_hex(digest), plan_bytes.to_vec());
     SignedUpdateBundle {
         root_chain: Vec::new(),
         timestamp: Some(timestamp),
@@ -392,6 +409,7 @@ fn apple_c_abi_handles_null_and_empty_inputs_without_ub() {
         assert!(!exact_delivery_suspend(std::ptr::null_mut()));
         assert!(!exact_delivery_resume(std::ptr::null_mut()));
         assert!(!exact_delivery_abandon(std::ptr::null_mut()));
+        assert!(!exact_delivery_reject_launch(std::ptr::null_mut()));
         assert!(!exact_delivery_report_unhealthy(
             std::ptr::null_mut(),
             std::ptr::null(),
@@ -840,7 +858,9 @@ fn apple_delivery_c_abi_lifecycle_crash_marker_rollback_and_seeded_refusals() {
         let h = exact_delivery_open(cfg.as_ptr(), cfg.len());
         let (mut p, mut n) = (std::ptr::null(), 0);
         assert!(exact_delivery_mark_first_pixel(h, 1_000));
+        assert!(exact_delivery_is_staged(h));
         assert!(exact_delivery_has_boot_attempt(h));
+        assert!(!exact_delivery_reject_launch(h));
         let why = b"render-fault";
         assert!(exact_delivery_report_unhealthy(
             h,
@@ -1059,10 +1079,23 @@ fn swift_delivery_host_streams_bounded_update_refuses_redirects_and_rolls_back()
     let header = manifest.join("include/exact_delivery.h");
     let harness = dir.join("Harness.swift");
     let signed_v4 = build_signed_bundle(&keys, 4, base_now + 110, b"swift-v4");
-    let updates = [signed_v3, signed_v4].map(|update| serde_json::to_vec(&update).unwrap());
+    let updates = [
+        signed_v3,
+        signed_v4,
+        build_signed_bundle(&keys, 5, base_now + 110, b"unlinked"),
+        build_release(&keys, 6, base_now + 110, b"linked", Some(b"good")),
+        build_release(&keys, 7, base_now + 110, b"unlinked", Some(b"new")),
+    ]
+    .map(|update| {
+        format!(
+            "Data(#\"{}\"#.utf8)",
+            serde_json::to_string(&update).unwrap()
+        )
+    });
     fs::write(
         &harness,
-        SWIFT_HARNESS.replace("SIGNED_UPDATES", &format!("{updates:?}")),
+        SWIFT_HARNESS.replace("SIGNED_UPDATES", &format!("[{}]", updates.join(", ")))
+            + include_str!("../swift/SessionCheck.swift"),
     )
     .unwrap();
 
@@ -1223,6 +1256,18 @@ fn seeded_swift_host_mutations_are_refused() {
 /// host's own queue, and two crash marks (one through a handle retained past close) rolling back.
 const SWIFT_HARNESS: &str = r#"import Foundation
 
+// A refused constructor returns a session carrying the diagnostic.
+func createAppSession(_ bytes: UnsafePointer<UInt8>?, _ count: Int, _ id: UInt64,
+  _ width: Float, _ height: Float, _ font: Float, _ open: Bool) -> Data? {
+  precondition(!open)
+  return Data(bytes: bytes!, count: count)
+}
+func exact_session_error(_ plan: Data, _ count: Int) -> String {
+  plan == Data("unlinked".utf8) ? "evaluator.body-unlinked" : ""
+}
+func stringBytes(_ read: (Int) -> String) -> String { read(0) }
+func exact_session_free(_ session: Data) {}
+
 final class Box: @unchecked Sendable {
   var sequence: UInt64 = 0
   var host: DeliveryHost?
@@ -1351,10 +1396,10 @@ public func exactSwiftVerifyDelivery(
     finalAsset.count <= outCap
   else { return -5 }
   recovered.close()
-  let updates: [[UInt8]] = SIGNED_UPDATES
+  let updates: [Data] = SIGNED_UPDATES
   for (reason, update) in zip(["rollback", "failed reopen"], updates) {
     guard let host = try? DeliveryHost(configJSON: cfg),
-      (try? host.applyUpdate(bundleJSON: Data(update), nowUnixSeconds: nowSec + 10)) != nil
+      (try? host.applyUpdate(bundleJSON: update, nowUnixSeconds: nowSec + 10)) != nil
     else { return -54 }
     host.close()
     guard let release = try? DeliveryHost(configJSON: cfg) else { return -55 }
@@ -1369,6 +1414,34 @@ public func exactSwiftVerifyDelivery(
       guard let result, !result.isEmpty, demotions == [result] else { return -57 }
     } else {
       guard result == nil, demotions == [Data()] else { return -56 }
+    }
+  }
+  // A constructor refusal must switch both files before either reaches a window.
+  for (index, update) in updates.dropFirst(2).enumerated() {
+    guard let host = try? DeliveryHost(configJSON: cfg),
+      (try? host.applyUpdate(bundleJSON: update, nowUnixSeconds: nowSec + 10)) != nil
+    else { return -58 }
+    host.close()
+    let owner = NSObject()
+    guard let candidate = try? DeliveryHost(configJSON: cfg) else { return -59 }
+    DeliveryHost.attach(candidate, to: owner)
+    defer { DeliveryHost.detach(from: owner) }
+    if index == 0 {
+      guard DeliveryHost.loadPlan(attachedTo: owner, name: "app.plan") == finalAsset,
+        DeliveryHost.attached(to: owner) === candidate
+      else { return -63 }
+      continue
+    }
+    guard let pair = DeliveryHost.loadPlanAndAsset(
+      attachedTo: owner, planName: "app.plan", assetName: "app.ibc"),
+      pair.plan == Data("linked".utf8), pair.asset == Data("good".utf8)
+    else { return -60 }
+    if index == 1 {
+      guard (try? candidate.markFirstPixel(nowMs: 1)) != nil,
+        (try? candidate.markHealthy(nowMs: 30001)) != nil else { return -61 }
+    } else {
+      guard (try? candidate.applyUpdate(bundleJSON: update, nowUnixSeconds: nowSec + 10)) == nil
+      else { return -62 }
     }
   }
   finalAsset.copyBytes(to: outPtr, count: finalAsset.count)

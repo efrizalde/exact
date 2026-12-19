@@ -88,7 +88,7 @@ class ExactMediaSession(
                 .coerceIn(0L, MAX_RECORDING_DURATION_MS.toLong())
             // `OutputFormat.MPEG_4` writes one `moov` box when the recording stops, not
             // fragments, so a recording cut short is unplayable.
-            return RecordingOutput(durationMs = elapsed, fragmentedMp4 = false)
+            return RecordingOutput(path = null, durationMs = elapsed, fragmentedMp4 = false)
         }
     }
 

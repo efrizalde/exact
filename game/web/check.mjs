@@ -1,14 +1,14 @@
 import { assertBunVersion } from './bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, extname, join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { lifecycle } from './tests/lifecycle.mjs';
 import { fix2Checks } from './tests/fix2.mjs';
 import { roundChecks } from './tests/round.mjs';
 import { acceptance, builtAborts, durableStore, seeds, tableFaults } from './tests/browser.mjs';
 import { assertDeliveryReportComplete, assertMessagesRun, ownedCases, RUN_BY_A_GAME } from './tests/messages.mjs';
 import { Steps, deadlineSeeds } from './tests/steps.mjs';
-import { serve, servedFile } from './build.mjs';
+import { pageHeaders, serve, servedFile } from './build.mjs';
 import { heardChecks } from './tests/heard.mjs';
 import { cases as banks } from './tests/banks.mjs';
 import { authoredShaders, startChecks, startServed } from './tests/start.mjs';
@@ -37,7 +37,7 @@ const outcome = await owner.run(async () => {
     if (!file) return;
     const body = Bun.file(file);
     if (!await body.exists()) return;
-    return new Response(body, { headers: { 'Content-Type': ({ '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' })[extname(file)] ?? 'application/octet-stream' } });
+    return new Response(body, { headers: pageHeaders(body) });
   };
   server = await ownedServer(owner, () => serve(0, delivery, async path => {
     requested.push(path);

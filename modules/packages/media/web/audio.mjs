@@ -131,7 +131,9 @@ export function createAudioMediaSession(context = {}) {
       if (!mediaDevices || typeof mediaDevices.getUserMedia !== "function") {
         throw makeError("Unavailable", "navigator.mediaDevices.getUserMedia is unavailable");
       }
-      // Acquire recording lock synchronously BEFORE awaiting getUserMedia (prevents TOCTOU race).
+      if (typeof MediaRecorderCtor !== "function") {
+        throw makeError("Unavailable", "MediaRecorder is unavailable");
+      }
       recording = true;
       starting = true;
       const token = ++startToken;
@@ -154,27 +156,27 @@ export function createAudioMediaSession(context = {}) {
         activeStreams.add(stream);
         startedAtMs = nowFn();
 
-        if (typeof MediaRecorderCtor === "function") {
-          const recorder = new MediaRecorderCtor(stream);
-          let finish;
-          const promise = new Promise((resolve) => {
-            finish = () => resolve();
-          });
-          const capture = { recorder, bytes: 0, chunks: [], promise, finish };
-          recorder.onstop = recorder.onerror = finish;
-          recorder.ondataavailable = (ev) => {
-            const size = Number(ev?.data?.size ?? 0);
-            capture.bytes += size;
-            if (ev?.data && typeof ev.data.slice === "function") capture.chunks.push(ev.data);
-            if (capture.bytes > maxBytes) {
-              safeStopRecorder(recorder);
-            }
-          };
-          if (typeof recorder.start === "function") {
-            recorder.start();
+        const recorder = new MediaRecorderCtor(stream);
+        let finish;
+        const promise = new Promise((resolve) => {
+          finish = () => resolve();
+        });
+        const capture = { recorder, bytes: 0, chunks: [], promise, finish };
+        recorder.onstop = finish;
+        recorder.onerror = () => {
+          capture.failed = true;
+          finish();
+        };
+        recorder.ondataavailable = (ev) => {
+          const size = Number(ev?.data?.size ?? 0);
+          capture.bytes += size;
+          if (ev?.data && typeof ev.data.slice === "function") capture.chunks.push(ev.data);
+          if (capture.bytes > maxBytes) {
+            safeStopRecorder(recorder);
           }
-          active = capture;
-        }
+        };
+        recorder.start();
+        active = capture;
       } catch (err) {
         if (token === startToken) {
           recording = false;
@@ -204,12 +206,10 @@ export function createAudioMediaSession(context = {}) {
       }
       const stopped = active;
       active = null;
-      const rec = stopped?.recorder;
+      const rec = stopped.recorder;
       try {
-        const wasInactive = !rec || rec.state === "inactive";
-        if (!safeStopRecorder(rec) && !wasInactive) {
-          // `recorder.stop()` threw synchronously: settle so awaiting `stopped` cannot hang.
-          stopped?.finish();
+        if (rec.state !== "inactive" && !safeStopRecorder(rec)) {
+          throw makeError("RecordingFailed", "recorder could not finalize audio");
         }
       } finally {
         stopAllStreams();
@@ -224,27 +224,27 @@ export function createAudioMediaSession(context = {}) {
       }
       // The recorder delivers its last chunk before its `stop` event; check the final byte
       // total and read the framing from the bytes it wrote, whatever type it names.
-      let fragmentedMp4 = false;
-      if (stopped) {
-        ensureAlive();
-        pendingStops.add(stopped.finish);
-        await stopped.promise;
-        pendingStops.delete(stopped.finish);
-        ensureAlive();
-      }
-      const recordedBytes = stopped?.bytes ?? 0;
+      ensureAlive();
+      pendingStops.add(stopped.finish);
+      await stopped.promise;
+      pendingStops.delete(stopped.finish);
+      ensureAlive();
+      const recordedBytes = stopped.bytes;
       if (recordedBytes > maxBytes) {
         throw makeError(
           "PayloadTooLarge",
           `recording size ${recordedBytes} exceeded ${maxBytes} byte cap`
         );
       }
-      if (stopped) {
-        const { chunks } = stopped;
-        fragmentedMp4 = await hasMovieFragment(new BlobCtor(chunks));
-        ensureAlive();
+      const blob = new BlobCtor(stopped.chunks);
+      if (stopped.failed || !blob.size) {
+        throw makeError("RecordingFailed", "recorder produced no complete audio");
       }
-      return { durationMs: elapsed, fragmentedMp4 };
+      const fragmentedMp4 = await hasMovieFragment(blob);
+      ensureAlive();
+      const output = { durationMs: elapsed, fragmentedMp4 };
+      if (context.temporaryFile) output.path = context.temporaryFile(blob);
+      return output;
     },
 
     destroy() {

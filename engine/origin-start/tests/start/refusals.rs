@@ -11,8 +11,8 @@ use exact_partition_writer::Refused;
 use exact_plan::collection::CollectionPlan;
 use exact_store_api::Refusal;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 /// Each store refusal, and whether a start it refuses may succeed later.
 fn stores() -> Vec<(Refusal, Retry)> {
@@ -241,33 +241,51 @@ fn each_refusal_says_what_to_show_and_whether_a_retry_may_succeed() {
     assert_eq!(cases.len(), 11 + 13 + 2 * 22 + 3);
 }
 
-/// An engine whose build takes longer than the start's bound.
-fn slow(launched: Launched, plan: SelectedCollection) -> Result<Engine, String> {
-    std::thread::sleep(Duration::from_millis(1_600));
-    open(launched, plan)
-}
-
 #[test]
 fn a_slow_engine_build_does_not_spend_the_stores_bound() {
     let (_dir, path) = directory();
     let signal = Arc::new(Signal::default());
-    let started = exact_origin_start::start(
+    // Hold the collection's first commit so the launch pump cannot also take the opening reply.
+    let gate = Arc::new(Gate::default());
+    let plan = Plan::default();
+    *plan.hold_commit.lock().unwrap() = Some(gate.clone());
+    let (record, built) = mpsc::channel();
+    let silent = Duration::from_millis(1_500);
+    let starting = exact_origin_start::start(
         CollectionLinks::FLAT,
         envelope(),
         path,
-        factory(&Log::default(), Plan::default()),
+        factory(&Log::default(), plan),
         exact_engine_origin::descriptor,
-        // A bound wide enough for a store on a busy disk; the build above is longer still.
-        Duration::from_millis(1_500),
+        silent,
         waker(&signal),
-        slow,
-    );
-    let progress = drive(started.unwrap(), &signal).0;
-    let refused = match progress {
-        Progress::Refused(why) => Some(why.why),
-        _ => None,
+        move |launched, selection| {
+            let engine = open(launched, selection)?;
+            record.send(Instant::now()).unwrap();
+            Ok(engine)
+        },
+    )
+    .unwrap();
+
+    let seen = signal.after(0, Instant::now() + STALL);
+    assert!(seen > 0, "missing launch report");
+    let progress = starting.pump();
+    let returned = Instant::now();
+    gate.release();
+    let Progress::Waiting(opening) = progress else {
+        panic!("the start must wait for the opening reply");
     };
-    assert_eq!(refused, None, "the store answered within its bound");
+    let built = built.try_recv().unwrap();
+    let began = opening.deadline() - silent;
+    assert!(
+        (built..=returned).contains(&began),
+        "store wait began at {began:?}, engine built at {built:?}, pump returned at {returned:?}"
+    );
+    assert!(
+        signal.after(seen, Instant::now() + STALL) > seen,
+        "missing opening reply"
+    );
+    assert!(matches!(opening.joining().pump(), Progress::Ready(_)));
 }
 
 #[test]

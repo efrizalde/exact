@@ -314,13 +314,11 @@ impl CoreLayoutDriver {
                 continue;
             };
             let key = meta.key.ok_or(CoreFault::StaleSlot)?;
-            let (leaf, first_line) =
-                self.make_leaf(id, meta.kind, &meta.style, &text, meta.markdown);
+            let leaf = self.make_leaf(id, meta.kind, &meta.style, &text, meta.markdown);
             self.save_meta(id);
             self.job.txn_set_leaf(key, Some(leaf));
             let meta = self.nodes.find_mut(&slot_key(id)).unwrap();
             meta.text = text;
-            meta.first_line = Some(first_line);
         }
         Ok(())
     }

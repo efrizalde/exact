@@ -11,8 +11,9 @@ import { site } from '../constants/site.ts';
 import { archivedVersions, CURRENT_DOCS_VERSION, LATEST_LABEL, LATEST_VERSION, slugFromPath, versionOfPath, versionPrefix } from '../constants/versions.ts';
 import { decode, descriptionOf, plain, repeatedDescriptionProblems, sectionDescriptionProblems } from './descriptions.ts';
 import { repoLinkResolves, repoLinkUrl, resolveAnchor, routeName, routeNamer, slugger, splitDocHeadings, type AnchorTarget, type DocSection } from './headings.ts';
-import { markdownHeadings, pageMarkdown, stripPublishedBanner } from './markdown-headings.ts';
+import { markdownHeadings, pageMarkdown } from './markdown-headings.ts';
 import { siteOverview } from './page-lists.ts';
+import { stripPublishedBanner } from './public-hygiene.ts';
 import { renderBlocksHtml, type Block } from './render-blocks.ts';
 import { promptOf } from './prompts.ts';
 import { defaultVersionLabel, imageSource, localImagePath, repoPath, versionIdProblems } from './snapshot-version.ts';
@@ -330,7 +331,12 @@ for (const declared of versionInputs) {
   }
 
   const bySource = new Map<string, Doc>();
-  for (const d of docs) if (!bySource.has(d.nav.source)) bySource.set(d.nav.source, d);
+  const byRepoPath = new Map<string, Doc>();
+  for (const d of docs) {
+    if (!bySource.has(d.nav.source)) bySource.set(d.nav.source, d);
+    const rel = repoPath(input.sourcePrefix + d.nav.source);
+    if (!byRepoPath.has(rel)) byRepoPath.set(rel, d);
+  }
 
   const target = (href: string, from: string, record = true): string => {
     if (/^[a-z]+:/i.test(href)) {
@@ -341,7 +347,7 @@ for (const declared of versionInputs) {
     const path = hash < 0 ? href : href.slice(0, hash);
     const anchor = hash < 0 ? '' : href.slice(hash + 1);
     const source = path ? posix.join(posix.dirname(from), path) : from;
-    const doc = bySource.get(source);
+    const doc = bySource.get(source) ?? (!input.archived && source.startsWith('@main/') ? byRepoPath.get(repoPath(source)) : undefined);
     if (!doc) {
       const rel = repoPath(source);
       if (input.archived) return `${repoUrl}/${rel}${anchor ? `#${anchor}` : ''}`;

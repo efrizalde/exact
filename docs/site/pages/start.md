@@ -153,7 +153,7 @@ exact test
 exact verify
 ```
 
-- `exact check` reports syntax and type errors in `app.contract` and its imports, each with an ID that `exact explain` describes. Pass a platform name, as in `exact check android`, to catch [unsupported features](platforms/index.md#check-a-platform-without-its-tools).
+- `exact check` reports syntax and type errors in `app.contract` and its imports. Look up an error's ID, such as `type-unknown-name`, in the [compiler diagnostic reference](../../@main/contract/reference/DIAGNOSTICS.md). Pass a platform name, as in `exact check android`, to catch [unsupported features](platforms/index.md#check-a-platform-without-its-tools).
 - `exact fmt` formats `app.contract`. Pass a file name to format another file, or `--check` to report without writing.
 - `exact test` runs each test in `app.test.contract` in a fresh session and prints `1 tests, 0 failed`.
 - `exact verify` explores the app's states and checks for runtime errors, unreachable routes, controls without names, URLs that do not reopen the same state and requests answered out of order.

@@ -41,6 +41,19 @@ fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
             single,
             "{extra}"
         );
+        if single {
+            assert!(!page.contains("node.scrollLeft=0;node.scrollTop=0;"));
+        }
+        // A recorded visible owner receives its saved pair without first
+        // scrolling to the origin. Missing records still reset the sole owner.
+        for step in [
+            "nodes:routeScrollers().map(n=>",
+            "let [owner]=routeScrollers();",
+            "if(routeShown(node)){if(owner===node)owner=null;node.scrollLeft=x;",
+            "if(owner)owner.scrollTop=owner.scrollLeft=0;",
+        ] {
+            assert_eq!(page.contains(step), single, "{extra}: {step}");
+        }
         assert_eq!(
             page.contains("r.querySelector(routeScrollQuery)"),
             single,

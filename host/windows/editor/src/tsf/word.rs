@@ -2,11 +2,11 @@
 //! before its UTF-16 buffer can move or be dropped.
 use super::{position, Document, Store};
 use std::{ffi::c_void, ops::Range, rc::Rc};
-use windows::Data::Text::WordsSegmenter;
 use windows::Win32::{Foundation::E_FAIL, UI::TextServices::TS_E_SYNCHRONOUS};
 use windows_core::{link, Result};
 
 mod japanese;
+use japanese::Rules;
 
 const UBRK_WORD: i32 = 1;
 const RADIUS: usize = 2048;
@@ -49,20 +49,20 @@ impl Document {
     }
 
     // From a line start, take only whole lines on the requested side.
-    // Stop before any line that needs the Japanese dictionary.
-    fn word_block(&self, point: usize, forward: bool) -> Option<(usize, Vec<u16>)> {
+    fn word_block(
+        &self,
+        point: usize,
+        forward: bool,
+        rules: Option<&Rules>,
+        count: usize,
+    ) -> Option<(usize, Vec<u16>)> {
         let ch = self.text.utf16_cu_to_char(point);
         if ch > 0 && self.text.char(ch - 1) != '\n' {
             return None;
         }
-        let mut chars = self.text.chars_at(ch);
-        if !forward {
-            chars.reverse();
-        }
-        let n = chars
-            .take(4096)
-            .take_while(|&c| !u16::try_from(c).is_ok_and(|u| japanese::kana(&u)))
-            .count();
+        let chars = self.text.chars_at(ch);
+        let outward = if forward { chars } else { chars.reversed() };
+        let n = japanese::prefix(outward, rules, count);
         let range = if forward {
             ch..self.text.line_to_char(self.text.char_to_line(ch + n))
         } else if n == ch {
@@ -123,11 +123,7 @@ impl Document {
                     .next()
                     .unwrap()
                     .map_err(|_| E_FAIL)?;
-                let run = if c.is_alphanumeric() {
-                    None
-                } else {
-                    Some(c.is_ascii_punctuation())
-                };
+                let run = (!c.is_alphanumeric()).then(|| c.is_ascii_punctuation());
                 // A hard break and the following line start are both stops,
                 // even before indentation. CRLF is one grapheme.
                 let edge = i == 0
@@ -179,7 +175,7 @@ impl Store {
         point: usize,
         count: usize,
         forward: bool,
-        dictionary: &mut Option<WordsSegmenter>,
+        dictionary: &mut Option<Rules>,
     ) -> Result<Rc<[usize]>> {
         let doc = self.document.borrow();
         let revision = doc.revision();
@@ -190,11 +186,12 @@ impl Store {
             .filter(|w| w.revision == revision && w.valid.contains(&point))
             .map(|w| w.stops.clone());
         // At the start of a cached line all its stops lie to the right.
-        if count > LOCAL_STEPS
+        let neutral = matches!(dictionary, Some(Rules::Neutral));
+        if (count > LOCAL_STEPS || neutral)
             && doc.text.len_lines() > 1
             && cached.as_ref().is_none_or(|s| !forward && s[0] == point)
         {
-            if let Some((base, text)) = doc.word_block(point, forward) {
+            if let Some((base, text)) = doc.word_block(point, forward, dictionary.as_ref(), count) {
                 return Ok(doc.icu(base, &text, point, false)?.into());
             }
         }
@@ -210,18 +207,12 @@ impl Store {
         if local && stops[0] != base && stops[0] >= point {
             stops = doc.icu(base, &text, point, false)?;
         }
-        if kana {
+        if kana && !neutral {
             drop(doc);
-            let result = japanese::checked(
-                || self.word_state(),
-                || {
-                    japanese::lookup(
-                        dictionary,
-                        || japanese::segmenter("ja-JP"),
-                        |tokenizer| japanese::spans(tokenizer, &text),
-                    )
-                },
-            )?;
+            let open = || japanese::segmenter("ja-JP");
+            let read = |rules: &Rules| japanese::spans(rules, &text);
+            let lookup = || japanese::lookup(dictionary, open, read);
+            let result = japanese::checked(|| self.word_state(), lookup)?;
             let Ok(spans) = result else {
                 return Ok(stops.into());
             };
@@ -270,38 +261,32 @@ impl Store {
         let edge = if forward { limit } else { 0 };
         while remaining > 0 && point != edge {
             let stops = self.stops(point, remaining, forward, &mut dictionary)?;
-            let (start, available) = if forward {
-                let first = stops.partition_point(|&x| x <= point);
-                let mut end = stops.len();
-                if expand && stops[end - 1] == limit {
-                    end -= 1;
-                    if first >= end {
-                        break;
-                    }
-                }
-                (first, end - first)
+            let mut targets = if forward {
+                &stops[stops.partition_point(|&x| x <= point)..]
             } else {
-                let end = stops.partition_point(|&x| x < point);
-                (end, end)
+                &stops[..stops.partition_point(|&x| x < point)]
             };
-            if available == 0 {
-                let next = self
-                    .document
-                    .borrow()
-                    .adjacent(point, forward)
-                    .map_err(position)?;
+            if forward && expand && targets.last() == Some(&limit) {
+                targets = &targets[..targets.len() - 1];
+                if targets.is_empty() {
+                    break;
+                }
+            }
+            if targets.is_empty() {
+                let doc = self.document.borrow();
+                let next = doc.adjacent(point, forward).map_err(position)?;
                 if next == point || (expand && forward && next == limit) {
                     break;
                 }
                 point = next;
                 remaining -= 1;
             } else {
-                let steps = remaining.min(available);
-                point = stops[if forward {
-                    start + steps - 1
+                let steps = remaining.min(targets.len());
+                point = if forward {
+                    targets[steps - 1]
                 } else {
-                    start - steps
-                }];
+                    targets[targets.len() - steps]
+                };
                 remaining -= steps;
             }
         }

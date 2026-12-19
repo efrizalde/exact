@@ -1,6 +1,26 @@
 //! Authored tests: a `test` block and its steps (LLP 1017 P7).
 use crate::{Expr, Span, TapForm};
 
+/// An assertion on HTTP releases since the first launch of a test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchAssertion {
+    /// Prefix of the released request URL.
+    pub prefix: String,
+    /// Optional HTTP method restriction.
+    pub method: Option<String>,
+    /// The assertion on this filter.
+    pub check: FetchCheck,
+}
+
+/// What to check on HTTP requests matching an `expect fetch` filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchCheck {
+    /// Total releases since the test began.
+    Times(u32),
+    /// Presence of a field on the last matching release.
+    HasHeader(String),
+}
+
 /// The literal comparison in an authored `expect state` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateComparison {
@@ -490,6 +510,15 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `expect name "testId" == "value"` reads a control's accessible name.
+    ExpectName {
+        /// The control's test ID.
+        target: String,
+        /// The whole nonblank name.
+        value: String,
+        /// Source extent.
+        span: Span,
+    },
     /// Inspect a mounted source without starting a drag (LLP 1263.003 D1).
     ExpectDrag {
         /// Source test ID.
@@ -617,6 +646,13 @@ pub enum Step {
         at_most: bool,
         /// The count.
         value: u32,
+        /// Where.
+        span: Span,
+    },
+    /// Check matching HTTP releases since the test began, including earlier launches.
+    ExpectFetch {
+        /// The filter and what it must match.
+        assertion: FetchAssertion,
         /// Where.
         span: Span,
     },

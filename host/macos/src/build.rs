@@ -38,6 +38,7 @@ use std::{
 pub const HOST_SOURCES: &[&str] = &[
     "App.swift",
     "Snapshot.swift",
+    "../../../apple/scene/SceneReads.swift",
     "SessionView.swift",
     "Applier.swift",
     "Text.swift",
@@ -597,18 +598,13 @@ fn build_compiled(
         selected.styled_measure = true;
     }
 
-    if selected.origin
-        || selected.worlds
-        || use_pack
-        || generation.is_some()
-        || delivery_json.is_some()
-    {
+    let ordinary_core = !selected.origin && !selected.worlds && delivery_json.is_none();
+    if !ordinary_core || use_pack || generation.is_some() {
         selected.worker_engine = false;
     }
 
     // Origin, stores, worlds and signed updates can supply app-specific host inputs.
-    let local_dev =
-        !options.release && !selected.origin && !selected.worlds && delivery_json.is_none();
+    let local_dev = !options.release && ordinary_core;
     let reuse_host =
         local_dev && !config.store && launch_sources.is_empty() && packages.can_reuse_host();
     let share = local_dev
@@ -634,7 +630,7 @@ fn build_compiled(
             selected.archive_plan.images,
             selected.archive_plan.literal_colours,
             options.release,
-            false,
+            selected.mouse_press,
         )
         .map_err(|e| format!("build macOS Origin staticlib: {e:?}"))?;
         (Archive::Built(arc), Some(rh), Some(rs))
@@ -644,7 +640,7 @@ fn build_compiled(
         } else {
             exact_core_link::emit_appkit
         };
-        let links_source = emit(
+        let mut links_source = emit(
             &plan,
             selected.archive_plan.images,
             selected.archive_plan.tier2,
@@ -660,6 +656,9 @@ fn build_compiled(
                 None => format!("exact-core-link did not admit plan whole: {raw}"),
             }
         })?;
+        if delivery_json.is_some() {
+            exact_core_link::enable_plan_updates(&mut links_source);
+        }
         if share {
             layers = decision
                 .as_ref()

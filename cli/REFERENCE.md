@@ -81,6 +81,26 @@ The parser's refusals, for every verb: [`cli.missing-verb`](../diag/REFERENCE.md
 
 Run `exact --static-web build APP --out DIRECTORY` to publish a site. See the [website guide](../web/AUTHORING.md).
 
+### Terminal apps
+
+`exact tui dev terminal.contract app.ts` runs a terminal app with live reload, and `exact tui build terminal.contract app.ts -o my-app` writes it as one executable. Follow the [terminal guide](https://exact.expo.dev/docs/platforms/terminal) to install `exact-tui-build`, the runner for `exact tui`.
+
+### The Contract compiler
+
+`contract` compiles and inspects Contract files without a host. From the root of the checkout, run `cargo run --locked -p contract -- <verb>`. `contract --help` lists every verb.
+
+| Verb | What it does |
+| --- | --- |
+| `contract build <file.contract> --json` | Compiles a file and its imports and prints the diagnostics. `[]` means there are none. |
+| `contract vocab [<name>]` | Prints the [Contract lookup card](../contract/reference/CARD.md), or the entry for one function, tag, style or concept. |
+| `contract migrate <file.contract>` | Rewrites the Exact 2 spellings in one file in place. See [Migrate from Exact 2](https://exact.expo.dev/docs/migrate#update-contract-files). |
+| `contract forma check <app>` | Checks the app's design tokens. See [Forma's commands](https://exact.expo.dev/docs/learn/forma#commands). |
+| `contract types <file.contract> [-o app.d.ts]` | Writes the TypeScript types of the file's data shapes. |
+| `contract rust <file.contract> [-o shapes.rs]` | Writes the Rust structs of the file's data shapes. |
+| `contract symbols <file.contract>` | Prints each definition and reference in the file and its imports, with its file, line and column, as JSON. |
+| `contract preflight <app-directory> [--target <host>]` | Checks offline that `app.json` lists each package the app uses, with the grants, configuration and permissions it needs. |
+| `contract verify <file.contract>` | Checks the properties in the app’s test file during tests and generated runs. See [State properties](https://exact.expo.dev/docs/learn/testing#state-properties). |
+
 ### Verbs by section
 
 - [Help and feedback](#help-and-feedback): [`help`](#help), [`version`](#version), [`ops`](#ops), [`explain`](#explain), [`governs`](#governs), [`feedback`](#feedback)
@@ -806,7 +826,7 @@ exact feedback: Capture, audit, stage, and submit Authoring Diaries v2 feedback.
 
 Usage: exact feedback [action] [--kind <string>] [--area <string>] [--capability <string>] [--status <string>] [--code <string>] [--seam <string>] [--for <string>] [--cost-min <integer>] [--expected <string>] [--observed <string>] [--workaround <string>] [--detail <string>] [--summary <string>] [--receipt <string>] [--reason <string>] [--label <string>] [--staged <string>] [--repro-url <string>] [--repro-input <string>] [--agent <string>] [--endpoint <string>] [--id <string>] [--surface] [--include-surface] [--yes]
 
-Local-first Authoring Diaries v2 capture for exact3 (snapback6 LLP 5000.033).
+Record feedback locally and preview it before sending (LLP 1172.025 A10).
 Actions: status, begin, note, need, checkpoint, ack, audit, preview, stage,
 send, delete, ask, local, always, never, allow-source-disclosure,
 disallow-source-disclosure, cohort, reset-id, clear.
@@ -1360,7 +1380,7 @@ A named host checks target admission. Without a host, `--strict` checks preview
 session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
 For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
 
-Hosts: web, ios, macos, android, linux; optional (with none, serves the app interactively).
+Hosts: web, ios, macos, android, linux; optional (with none, checks Contract and skips target admission).
 Target: <path>, optional. Contract file to check (default app.contract).
 Arguments:
   --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
@@ -2283,7 +2303,8 @@ exact wait: Wait for a condition or handle.
 
 Usage: exact wait [host] [test-id] [--state <string>] [--shows <string>] [--settled <integer>] --within <integer> [--presented]
 
-Check after turns; a miss names the last value. A handle miss names its stage and elapsed time and leaves it running. Completed handles return the open answer.
+Check after each turn. A miss gives the last value or the running stage
+and elapsed time. Handles return open results or verify receipts.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, optional. Handle, test id, or revision.
@@ -2297,7 +2318,7 @@ Flags:
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.wait-missed, session.refused, and the parser's.
+Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.wait-missed, session.refused, verify.false, verify.incomplete, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -2305,42 +2326,250 @@ Its result, when it passes:
 
 ```json
 {
-  "additionalProperties": false,
+  "$defs": {
+    "claim": {
+      "additionalProperties": false,
+      "properties": {
+        "assumes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "counterexample": {
+          "$ref": "#/$defs/counterexample"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fact": {
+          "enum": [
+            "no-runtime-error",
+            "termination",
+            "urls",
+            "reachability",
+            "controls",
+            "requests",
+            "single-results"
+          ]
+        },
+        "obligation": {
+          "description": "What would decide an unknown fact.",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "held",
+            "false",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "fact",
+        "verdict",
+        "detail",
+        "assumes"
+      ],
+      "type": "object"
+    },
+    "counterexample": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "type": "string"
+        },
+        "inputs": {
+          "description": "From launch, as the session's record names them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "test_contract": {
+          "description": "A failing Contract test replayed by the session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "inputs",
+        "checkpoint"
+      ],
+      "type": "object"
+    },
+    "evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "proved",
+            "checked",
+            "exhaustive",
+            "tested"
+          ]
+        },
+        "walk": {
+          "description": "The bound and what the walk reached and held fixed.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "walk"
+      ],
+      "type": "object"
+    },
+    "property": {
+      "additionalProperties": false,
+      "properties": {
+        "assumes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "counterexample": {
+          "$ref": "#/$defs/counterexample"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fact": {
+          "description": "The authored test name.",
+          "type": "string"
+        },
+        "obligation": {
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "held",
+            "false",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "fact",
+        "verdict",
+        "detail",
+        "assumes"
+      ],
+      "type": "object"
+    },
+    "verification_receipt": {
+      "additionalProperties": false,
+      "description": "One claim per fact, with its verdict and evidence.",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/claim"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "description": "Whether every in-scope claim has evidence.",
+          "enum": [
+            "complete",
+            "incomplete"
+          ]
+        },
+        "execution": {
+          "description": "Whether any claim was falsified.",
+          "enum": [
+            "zero-defects",
+            "failed"
+          ]
+        },
+        "properties": {
+          "items": {
+            "$ref": "#/$defs/property"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "enum": [
+            "hostless"
+          ]
+        },
+        "verdict": {
+          "description": "The verdict is `verified (hostless)` only when execution is zero-defects and coverage is complete. Otherwise it is `incomplete` or `not verified`, with the counts.",
+          "type": "string"
+        },
+        "world": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "app",
+        "scope",
+        "execution",
+        "coverage",
+        "verdict",
+        "world",
+        "claims"
+      ],
+      "type": "object"
+    }
+  },
   "anyOf": [
     {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "type": "string"
+        },
+        "held": {
+          "description": "What satisfied the condition.",
+          "type": "string"
+        }
+      },
       "required": [
         "checkpoint",
         "held"
-      ]
+      ],
+      "type": "object"
     },
     {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "type": "array"
+        },
+        "checkpoint": {
+          "type": "string"
+        },
+        "released": {
+          "type": "array"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
       "required": [
         "checkpoint",
         "url",
         "released",
         "cancelled"
-      ]
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/verification_receipt"
     }
-  ],
-  "description": "The condition answer, or the completed open answer unchanged.",
-  "properties": {
-    "cancelled": {
-      "type": "array"
-    },
-    "checkpoint": {
-      "type": "string"
-    },
-    "held": {
-      "type": "string"
-    },
-    "released": {
-      "type": "array"
-    },
-    "url": {
-      "type": "string"
-    }
-  },
-  "type": "object"
+  ]
 }
 ```
 
@@ -4223,14 +4452,14 @@ exact test: Run authored Contract tests in fresh hostless sessions.
 
 Usage: exact test [file]
 
-Run the selected test file, or app.test.contract, one fresh session per test. Reports failures, injected replies and the journal checkpoint.
+Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run.
 
 Hosts: none; it takes no host.
 Target: <file>, optional. Test file or standalone component file.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.refused, verify.false, and the parser's.
+Refusals: session.no-app, session.refused, verify.false, verify.incomplete, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -4273,6 +4502,10 @@ Its result, when it passes:
           },
           "name": {
             "type": "string"
+          },
+          "unknown": {
+            "description": "Why the test could not run.",
+            "type": "string"
           }
         },
         "required": [
@@ -4302,10 +4535,11 @@ exact verify: Check hostless app facts and print a receipt.
 
 Usage: exact verify [--depth <integer>] [--states <integer>] [--merge <string>] [--handle]
 
-Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. Authored tests in app.test.contract
-use `at`, `before data`, inputs, `expect no requests`, and `expect request`.
-Fresh sessions replay counterexamples. Long walks return a wait handle.
+Walks check errors, controls, reachability, URLs and reply order.
+Exhaustive walks keep every path. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method M]`
+with `times == N` or `has header "name"`. Failures replay in fresh sessions.
+Long walks return a handle.
 
 Hosts: none; it takes no host.
 Target: none.
@@ -4462,11 +4696,56 @@ Its result, when it passes:
         "assumes"
       ],
       "type": "object"
-    }
-  },
-  "additionalProperties": false,
-  "anyOf": [
-    {
+    },
+    "verification_receipt": {
+      "additionalProperties": false,
+      "description": "One claim per fact, with its verdict and evidence.",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/claim"
+          },
+          "type": "array"
+        },
+        "coverage": {
+          "description": "Whether every in-scope claim has evidence.",
+          "enum": [
+            "complete",
+            "incomplete"
+          ]
+        },
+        "execution": {
+          "description": "Whether any claim was falsified.",
+          "enum": [
+            "zero-defects",
+            "failed"
+          ]
+        },
+        "properties": {
+          "items": {
+            "$ref": "#/$defs/property"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "enum": [
+            "hostless"
+          ]
+        },
+        "verdict": {
+          "description": "The verdict is `verified (hostless)` only when execution is zero-defects and coverage is complete. Otherwise it is `incomplete` or `not verified`, with the counts.",
+          "type": "string"
+        },
+        "world": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "required": [
         "app",
         "scope",
@@ -4475,70 +4754,32 @@ Its result, when it passes:
         "verdict",
         "world",
         "claims"
-      ]
+      ],
+      "type": "object"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/verification_receipt"
     },
     {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "description": "The walk leaves the session at this checkpoint.",
+          "type": "string"
+        },
+        "handle": {
+          "type": "object"
+        }
+      },
       "required": [
         "checkpoint",
         "handle"
-      ]
-    }
-  ],
-  "description": "One claim per fact, each with its verdict and the evidence it rests on; or the walk's handle.",
-  "properties": {
-    "app": {
-      "type": "string"
-    },
-    "checkpoint": {
-      "description": "Where the session stands; the walk does not move it.",
-      "type": "string"
-    },
-    "claims": {
-      "items": {
-        "$ref": "#/$defs/claim"
-      },
-      "type": "array"
-    },
-    "coverage": {
-      "description": "Whether every in-scope claim has evidence.",
-      "enum": [
-        "complete",
-        "incomplete"
-      ]
-    },
-    "execution": {
-      "description": "Whether any claim was falsified.",
-      "enum": [
-        "zero-defects",
-        "failed"
-      ]
-    },
-    "handle": {
+      ],
       "type": "object"
-    },
-    "properties": {
-      "items": {
-        "$ref": "#/$defs/property"
-      },
-      "type": "array"
-    },
-    "scope": {
-      "enum": [
-        "hostless"
-      ]
-    },
-    "verdict": {
-      "description": "`verified (hostless)` only when execution is zero-defects and coverage is complete; otherwise `incomplete` or `not verified`, with the counts.",
-      "type": "string"
-    },
-    "world": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
     }
-  },
-  "type": "object"
+  ]
 }
 ```
 
@@ -4557,7 +4798,7 @@ Linux stamps a movable GTK 4 application. With --release it also builds
 an unsigned Debian package for x86-64. Set its version with --version.
 Xcode links Swift modules. Use --profile app-drop for an IPA or APK.
 
-Hosts: web, ios, android, macos, windows, linux; optional (with none, serves the app interactively).
+Hosts: web, ios, android, macos, windows, linux; optional (with none, builds for the web).
 Target: none.
 Arguments:
   --store-input <string>  optional. Prepared Play module or App Store archive directory.
@@ -4918,12 +5159,12 @@ exact push: Check, stage or publish local updates.
 
 Usage: exact push [--set <path>] [--fleet-sha256 <string>] [--profile <string>] [--bootstrap <path>] [--recovery <path>] [--candidate <path>] [--expect <string>] [--out <string>] [--check] [--publish] [--stage]
 
-Check before signing, then stage. Use --set with --check or --publish for a local origin.
+Check before signing. Verify plan decoding separately for mobile pairs and release sets.
 
 Hosts: none; it takes no host.
 Target: none.
 Arguments:
-  --set <path>  optional. Release set JSON.
+  --set <path>  optional. Release set JSON for --check or --publish.
   --fleet-sha256 <string>  optional. Require this inventory digest and no exclusions.
   --profile <string>  optional. Policy-only distribution profile.
   --bootstrap <path>  optional. Binary delivery.json.
@@ -4932,9 +5173,9 @@ Arguments:
   --expect <string>  optional. Comparison digest from --check.
   --out <string>  optional. Staging directory or local origin.
 Flags:
-  --check    Compare a pair or signed release set.
-  --publish  Switch a checked local release set.
-  --stage    Verify and stage a signed candidate locally.
+  --check    Compare a pair or signed set.
+  --publish  Switch to a checked set.
+  --stage    Verify and stage a signed candidate.
 Global flags: --json, --strict, --help.
 Side effects: writes-files.
 Progress: none. Cancellation: per-file.
@@ -4954,6 +5195,7 @@ Its result, when it passes:
         "target",
         "bootstrap_sha256",
         "bootstrap_provenance",
+        "plan_decoding",
         "recovery",
         "release",
         "manifest_sha256",
@@ -4976,7 +5218,8 @@ Its result, when it passes:
         "excluded",
         "fleet_sha256",
         "comparison",
-        "bootstrap_provenance"
+        "bootstrap_provenance",
+        "plan_decoding"
       ]
     }
   ],
@@ -5009,6 +5252,12 @@ Its result, when it passes:
     },
     "manifest_sha256": {
       "type": "string"
+    },
+    "plan_decoding": {
+      "enum": [
+        "pending",
+        "passed"
+      ]
     },
     "profile": {
       "type": "string"

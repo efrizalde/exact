@@ -4,13 +4,13 @@
 use super::*;
 use alloc::{boxed::Box, collections::BTreeSet};
 
-pub struct Subscriptions {
+pub struct Subscriptions<V> {
     cells: Box<BTreeSet<usize>>,
-    parts: Box<[Part]>,
+    parts: Box<[Part<V>]>,
 }
 
-impl Subscriptions {
-    pub fn new(cells: BTreeSet<usize>, siblings: Option<Box<Siblings>>) -> Self {
+impl<V: Clone + Default> Subscriptions<V> {
+    pub fn new(cells: BTreeSet<usize>, siblings: Option<Box<Siblings<V>>>) -> Self {
         Self {
             cells: Box::new(cells),
             parts: siblings
@@ -24,11 +24,11 @@ impl Subscriptions {
     }
 
     /// Even an unread local must reach its owner for the next event.
-    pub fn candidate<V>(
+    pub fn candidate(
         &self,
         changed: &BTreeSet<usize>,
         writes: &instances::LocalWrites<V>,
-    ) -> Box<Siblings> {
+    ) -> Box<Siblings<V>> {
         Box::new(Siblings {
             parts: self.parts.to_vec(),
             changed: changed.clone(),
@@ -43,34 +43,36 @@ impl Subscriptions {
     }
 }
 
-impl core::fmt::Debug for Subscriptions {
+impl<V> core::fmt::Debug for Subscriptions<V> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         self.cells.fmt(f)
     }
 }
 
 #[derive(Default)]
-pub struct Siblings {
-    parts: Vec<Part>,
-    stack: Vec<Frame>,
+pub struct Siblings<V> {
+    parts: Vec<Part<V>>,
+    stack: Vec<Frame<V>>,
     changed: BTreeSet<usize>,
     writes: Vec<String>,
     disabled: bool,
     reused: bool,
 }
 
-struct Frame {
-    parents: Vec<Part>,
+struct Frame<V> {
+    parents: Vec<Part<V>>,
     earlier: BTreeSet<usize>,
     start: (usize, usize, usize),
     volatile: bool,
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Part {
+pub(super) struct Part<V> {
+    item: Option<V>,
+    first_else: bool,
     path: Rc<str>,
     reads: Rc<BTreeSet<usize>>,
-    pub(super) children: Rc<[Part]>,
+    children: Rc<[Part<V>]>,
     bytes: usize,
     outer: usize,
     pub(super) rows: usize,
@@ -79,7 +81,7 @@ pub(super) struct Part {
     volatile: bool,
 }
 
-impl Siblings {
+impl<V: Clone + Default> Siblings<V> {
     /// A non-cell input or journal entry must be replayed on the next render.
     pub fn invalidate(&mut self) {
         if let Some(frame) = self.stack.last_mut() {
@@ -95,12 +97,40 @@ impl Siblings {
         core::mem::take(&mut self.reused)
     }
 
-    pub(super) fn retained(&self) -> &[Part] {
-        if self.reused {
-            &self.parts
-        } else {
-            &[]
+    /// Reuse a row at its current index only when the complete key order
+    /// stands. A structural change replaces the entire site, including its
+    /// old frame addresses and any zero-width occurrences.
+    pub fn occurrences(&mut self, paths: &[String], items: &[V], same: fn(&V, &V) -> bool) {
+        if self.disabled {
+            return;
         }
+        if self.parts.len() != paths.len()
+            || self
+                .parts
+                .iter()
+                .zip(paths)
+                .any(|(p, path)| &*p.path != path)
+        {
+            self.parts = paths
+                .iter()
+                .map(|path| Part {
+                    path: path.as_str().into(),
+                    ..Part::default()
+                })
+                .collect();
+        }
+        for (part, item) in self.parts.iter_mut().zip(items) {
+            if !part.item.as_ref().is_some_and(|old| same(old, item)) {
+                part.item = Some(item.clone());
+                part.volatile = true;
+            }
+        }
+    }
+
+    pub fn guard_reads(&self, index: usize) -> Option<Rc<BTreeSet<usize>>> {
+        let row = self.parts.get(index)?;
+        (row.first_else && !row.volatile && !self.changed.is_disjoint(&row.reads))
+            .then(|| row.reads.clone())
     }
 
     pub fn begin(
@@ -110,6 +140,7 @@ impl Siblings {
         reads: &mut BTreeSet<usize>,
         start: (usize, usize, usize),
         remaining: usize,
+        guard_unchanged: bool,
         retain: impl FnOnce(usize) -> bool,
     ) -> Option<usize> {
         if self.disabled {
@@ -124,12 +155,12 @@ impl Siblings {
         }
         let part = &mut self.parts[index];
         part.old_rows = part.rows;
-        // Only static paths split. Stop at the first arm or call, before a
-        // key can contain separators. Replay on overflow for the exact trap.
+        // A keyed prefix includes the full length-delimited identity.
+        // Replay on overflow so the binding that exceeds the limit reports it.
         part.reuse = !fresh
             && !part.volatile
             && part.bytes <= remaining
-            && self.changed.is_disjoint(&part.reads)
+            && (guard_unchanged || self.changed.is_disjoint(&part.reads))
             && !self.writes.iter().any(|w| {
                 w.strip_prefix(path)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':']))
@@ -155,16 +186,22 @@ impl Siblings {
         index: usize,
         reads: &mut BTreeSet<usize>,
         end: (usize, usize, usize),
+        first_else: bool,
     ) {
         let Some(frame) = self.stack.pop() else {
             return;
         };
         let children = core::mem::replace(&mut self.parts, frame.parents);
         let part = &mut self.parts[index];
+        part.first_else = first_else;
         part.children = children.into();
         part.reads = Rc::new(core::mem::replace(reads, frame.earlier));
         reads.extend(part.reads.iter().copied());
-        part.rows = end.0 - frame.start.0;
+        part.rows = if part.is_loop() {
+            part.children.iter().map(|row| row.rows).sum()
+        } else {
+            end.0 - frame.start.0
+        };
         part.bytes = end.1 - frame.start.1;
         part.outer = end.2 - frame.start.2;
         part.volatile = frame.volatile;
@@ -172,6 +209,44 @@ impl Siblings {
             self.invalidate();
         }
     }
+}
+
+impl<V> Siblings<V> {
+    pub(super) fn retained(&self) -> &[Part<V>] {
+        if self.reused {
+            &self.parts
+        } else {
+            &[]
+        }
+    }
+}
+
+impl<V> Part<V> {
+    fn is_loop(&self) -> bool {
+        self.children
+            .first()
+            .is_some_and(|child| child.item.is_some())
+    }
+
+    pub(super) fn below(&self) -> &[Self] {
+        if self.is_loop() {
+            &[]
+        } else {
+            &self.children
+        }
+    }
+}
+
+/// Keyed occurrences place rows in the same collection as the site.
+/// A static wrapper places its children one level below.
+pub(super) fn spans<V>(parts: &[Part<V>]) -> impl Iterator<Item = &Part<V>> {
+    parts.iter().flat_map(|part| {
+        if !part.reuse && part.is_loop() && part.children.iter().any(|row| row.reuse) {
+            &*part.children
+        } else {
+            core::slice::from_ref(part)
+        }
+    })
 }
 
 #[derive(Default)]
@@ -182,11 +257,10 @@ pub(super) struct Replaced {
 
 impl Replaced {
     /// A call can own local state even when it emits no mounted rows.
-    pub(super) fn record(&mut self, parts: &[Part]) {
+    pub(super) fn record<V>(&mut self, parts: &[Part<V>]) {
         self.paths.extend(
-            parts
-                .iter()
-                .filter(|p| !p.reuse && p.children.is_empty())
+            spans(parts)
+                .filter(|p| !p.reuse && p.below().is_empty())
                 .map(|p| String::from(&*p.path)),
         );
     }
@@ -195,7 +269,7 @@ impl Replaced {
     /// mounted, so leave its descendants to their own collection.
     pub(super) fn place<V: Clone>(
         &mut self,
-        parts: &[Part],
+        parts: &[Part<V>],
         turn: &mut Turn<'_>,
         parent: SlotId,
         nodes: &mut [Node<V>],
@@ -207,13 +281,13 @@ impl Replaced {
         let mut dropped = Vec::new();
         let mut positions = Vec::with_capacity(nodes.len());
         let mut at = self.fields.len();
-        for part in parts {
+        for part in spans(parts) {
             if !part.reuse {
                 let first = dropped.len();
                 for at in before..before + part.old_rows {
                     dropped.push(current.order().select_logical(at as u32)?);
                 }
-                if part.children.is_empty() && previous.has_fields() {
+                if part.below().is_empty() && previous.has_fields() {
                     self.fields.extend_from_slice(&dropped[first..]);
                 }
                 for at in after..after + part.rows {

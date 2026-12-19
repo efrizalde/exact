@@ -14,9 +14,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 mod authored_scroll;
+mod focus;
 mod menus;
 mod named;
 mod offline_images;
+mod viewport;
 
 /// One turn's detail, beside the turn of the same index.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,12 +85,27 @@ struct Locations {
     uses: Option<ComponentLocations>,
 }
 
+impl Locations {
+    fn read(map: &SourceMap, bytes: &[u8]) -> Result<Self, String> {
+        let (table_bytes, uses) = if map.captures_callers() {
+            (
+                map.development_table_with_uses(bytes, false)?,
+                Some(map.component_locations()?),
+            )
+        } else {
+            (map.verification_table(bytes)?, None)
+        };
+        let table = SourceMap::read_development_table(&table_bytes, bytes)?;
+        Ok(Self { table, uses })
+    }
+}
+
 /// An app compiled once: its plan and its development source map, from which
 /// [`CoreEngine::compiled`] builds each engine without recompiling.
 pub struct Compiled {
     manifest: PathBuf,
     plan: exact_core_plan::PlanRef,
-    portable: std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>,
+    portable: [std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>; 2],
     dev: DevState,
 }
 
@@ -156,16 +173,7 @@ impl Compiled {
     ) -> Result<Self, String> {
         let bytes = plan.encode();
         let declarations = parse_declarations(&map.declarations_json()?);
-        let (table_bytes, uses) = if map.captures_callers() {
-            (
-                map.development_table_with_uses(&bytes, false)?,
-                Some(map.component_locations()?),
-            )
-        } else {
-            (map.verification_table(&bytes)?, None)
-        };
-        let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
-        let mut dev = DevState::new(Locations { table, uses }, DEFAULT_VIEWPORT);
+        let mut dev = DevState::new(Locations::read(map, &bytes)?, DEFAULT_VIEWPORT);
         dev.directory = directory.into();
         dev.declarations = declarations.into();
         Ok(Self {
@@ -180,7 +188,8 @@ impl Compiled {
 #[derive(Clone)]
 pub(super) struct DevState {
     pub(super) authored: bool,
-    pub(super) focused_field: Option<(exact_core::SlotId, u32)>,
+    focused: Option<focus::Mount>,
+    autofocus: Option<Box<focus::Autofocus>>,
     pub(super) tracks_context: bool,
     pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
     directory: PathBuf,
@@ -191,7 +200,9 @@ pub(super) struct DevState {
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
+    list_error: Option<String>,
     offline_images: Option<Box<offline_images::Images>>,
+    sizes: Option<Box<viewport::Sizes>>,
     #[cfg(debug_assertions)]
     visits: core::cell::Cell<usize>,
 }
@@ -200,7 +211,8 @@ impl DevState {
     fn new(locations: Locations, viewport: Viewport) -> Self {
         Self {
             authored: false,
-            focused_field: None,
+            focused: None,
+            autofocus: None,
             tracks_context: false,
             open_menu: None,
             directory: PathBuf::from("."),
@@ -210,9 +222,29 @@ impl DevState {
             details: BTreeMap::new(),
             viewport,
             scroll_requests: None,
+            list_error: None,
             offline_images: None,
+            sizes: None,
             #[cfg(debug_assertions)]
             visits: Default::default(),
+        }
+    }
+
+    pub(super) fn opened(&mut self) {
+        self.focused = None;
+        if let Some(autofocus) = self.autofocus.as_mut() {
+            **autofocus = Default::default();
+        }
+        self.tracks_context = false;
+        self.open_menu = None;
+        if let Some(images) = self.offline_images.as_mut() {
+            **images = Default::default();
+        }
+        if let Some(sizes) = self.sizes.as_mut() {
+            **sizes = Default::default();
+        }
+        if let Some(requests) = self.scroll_requests.as_mut() {
+            requests.clear();
         }
     }
 
@@ -363,6 +395,40 @@ impl CoreEngine {
         }))
     }
 
+    /// Preserve the live viewport and unrelated host facts across authored changes.
+    pub fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        use exact_plan_analysis::viewport::Preferences;
+        let mut sample = self.viewport_sample();
+        let mut media = Preferences::from_bits(sample.preferences);
+        let before = media.bits();
+        match (name, value) {
+            ("prefers-reduced-motion", "reduce" | "no-preference") => {
+                media.reduced_motion = value == "reduce"
+            }
+            ("prefers-color-scheme", "dark" | "light") => media.dark = value == "dark",
+            ("root-font-size", size) => {
+                let Ok(font) = size.strip_suffix("px").unwrap_or(size).parse() else {
+                    return Verdict::AppRefused;
+                };
+                sample.font = font;
+            }
+            ("visibility-state", "hidden" | "visible") => {
+                let mut page = self.window_page();
+                let hidden = value == "hidden";
+                if page.hidden == hidden && page.has_focus != hidden {
+                    return Verdict::Idle;
+                }
+                page.hidden = hidden;
+                page.has_focus = !hidden;
+                return self.update_host_facts(|facts| facts.window_page = Some(page));
+            }
+            _ => return Verdict::AppRefused,
+        }
+        // The sample also carries pane flags outside the media bit field.
+        sample.preferences ^= before ^ media.bits();
+        self.resize_with_sample(sample)
+    }
+
     fn development(
         app: &Compiled,
         session: u64,
@@ -370,9 +436,16 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        // A hostless test reads the wake result, so it admits `wakelock`.
-        let links =
-            |column| exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
+        let hostless =
+            test && exact_core_plan::PLACES && exact_core_plan::lists::uses_window(&app.plan);
+        let links = |column| {
+            let mut links =
+                exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
+            if let Some(regions) = &mut links.regions {
+                regions.hostless_lists = hostless;
+            }
+            links.with_orientationlock(!accounts)
+        };
         let start = |column, links| {
             let host = HostInputs {
                 viewport: DEFAULT_VIEWPORT,
@@ -383,7 +456,7 @@ impl CoreEngine {
                 return Self::selected(&app.plan, session, host, links);
             }
             Self::product_with(app.plan.clone(), session, host, links, |plan, links| {
-                app.portable
+                app.portable[usize::from(hostless)]
                     .get_or_init(|| Admitted::new(plan, links))
                     .clone()
             })
@@ -403,9 +476,19 @@ impl CoreEngine {
         };
         let mut dev = app.dev.clone();
         dev.authored = test;
-        dev.scroll_requests = (test && authored_scroll::bound(&app.plan)).then(BTreeMap::new);
         if test {
-            dev.offline_images = offline_images::configured(&app.plan);
+            if engine.admitted.used().contains_key("prop.autofocus") {
+                dev.autofocus = Some(Box::default());
+            }
+            dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);
+            if app
+                .plan
+                .handlers
+                .iter()
+                .any(|h| h.event == EventKind::Resize)
+            {
+                dev.sizes = Some(Box::default());
+            }
         }
         engine.inspect.dev = Some(Box::new(dev));
         Ok(engine)
@@ -515,7 +598,8 @@ where
     ) -> Verdict {
         use exact_core_plan::vocab::PropId;
         use exact_plan::Value;
-        if props.flag(PropId::Editable as u16) == Some(false) || self.visible_mount(id).is_none() {
+        if props.flag(PropId::Editable as u16) == Some(false) || self.focusable_mount(id).is_none()
+        {
             return Verdict::Dropped;
         }
         let (text, input_type) = if paste {
@@ -608,6 +692,7 @@ where
                     exact_scene::NativeEvent::IntrinsicSize => return None,
                     exact_scene::NativeEvent::Submit => EventKind::Submit,
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
+                    exact_scene::NativeEvent::ScrollDragStart => EventKind::Scrolldragstart,
                 },
             ),
             Event::KeyboardHeight { points }
@@ -625,36 +710,38 @@ where
                 )
             }
             Event::Field { node, action } => (*node, crate::input::field_kind(action)),
+            Event::Enter { node } => (*node, EventKind::Submit),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
-            Event::Text { node, .. } | Event::Paste { node, .. } => (*node, EventKind::Input),
+            Event::Pick { node, wire: None } => (*node, EventKind::Cancel),
+            Event::Text { node, .. } | Event::Paste { node, .. } | Event::Pick { node, .. } => {
+                (*node, EventKind::Input)
+            }
             #[cfg(exact_native)]
             Event::Submit { target } => (target.node, EventKind::Submit),
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
             _ => (0, EventKind::Press),
         };
+        let old = Self::snapshot_slots(&self.plan, session);
         let reader = session.reader();
-        let (target, handler) = match self.view.numbers.resolve(&reader, node) {
-            Some(id) if node != 0 => {
-                let target = reader
-                    .get(id)
-                    .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
-                let kind = match event {
-                    Event::Text { .. } => self
-                        .edit_kind(id)
-                        .unwrap_or_else(|| self.authored_kind(id, kind)),
-                    Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
-                    Event::Press { .. } => self.authored_kind(id, kind),
-                    _ => kind,
-                };
-                let handler = session
-                    .handler(id, kind)
-                    .map(|action| self.plan.str(self.plan.action(action).name).to_string());
-                (target, handler)
-            }
-            _ => (None, None),
+        let Some(id) = reader.resolve(node) else {
+            return Some((None, None, old));
         };
-        Some((target, handler, Self::snapshot_slots(&self.plan, session)))
+        let target = reader
+            .get(id)
+            .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
+        let kind = match event {
+            Event::Text { .. } => self.authored_kind(id, self.edit_kind(id).unwrap_or(kind)),
+            Event::Paste { .. } | Event::Pick { wire: Some(_), .. } => {
+                self.edit_kind(id).unwrap_or(kind)
+            }
+            Event::Press { .. } => self.authored_kind(id, kind),
+            _ => kind,
+        };
+        let handler = session
+            .handler(id, kind)
+            .map(|action| self.plan.str(self.plan.action(action).name).to_string());
+        Some((target, handler, old))
     }
 
     pub(super) fn dev_snapshot_slots(&self) -> Option<Vec<(String, String)>> {
@@ -662,10 +749,7 @@ where
         Some(Self::snapshot_slots(&self.plan, self.session.as_ref()?))
     }
 
-    pub(super) fn snapshot_slots(
-        plan: &Plan,
-        session: &Session<DATA, SELECT>,
-    ) -> Vec<(String, String)> {
+    fn snapshot_slots(plan: &Plan, session: &Session<DATA, SELECT>) -> Vec<(String, String)> {
         (0..plan.slots.len())
             .filter_map(|i| {
                 let slot = SlotsId(i as u32);
@@ -675,15 +759,11 @@ where
             .collect()
     }
 
-    pub(super) fn record_dev_detail(&mut self, pos: usize) {
-        // Only the last turn of a clock batch owns the final projection.
-        if pos + 1 == self.log.turns.len() && self.log.turns[pos].verdict == Verdict::Accepted {
-            self.settle_offline_images();
-        }
+    pub(super) fn record_dev_detail(&mut self) {
         let Some(dev) = &mut self.inspect.dev else {
             return;
         };
-        let turn = &self.log.turns[pos];
+        let turn = self.log.turns.last().expect("recorded turn");
         let refusal = self.log.reason(turn.index).map(|reason| match reason {
             refusal::Reason::Named(key) => (*key).to_string(),
             refusal::Reason::Message(msg) => msg.clone(),
@@ -695,19 +775,16 @@ where
             ..Detail::default()
         };
         dev.details.insert(turn.index, detail);
-        self.apply_authored_offsets();
     }
 
-    pub(super) fn patch_dev_detail(
+    pub(super) fn describe_last_turn(
         &mut self,
-        pos: usize,
         target: Option<String>,
         handler: Option<String>,
         old_slots: Vec<(String, String)>,
         secure: bool,
     ) {
-        let turn = &self.log.turns[pos];
-        let Some(dev) = &mut self.inspect.dev else {
+        let (Some(turn), Some(dev)) = (self.log.turns.last(), &mut self.inspect.dev) else {
             return;
         };
         let Some(detail) = dev.details.get_mut(&turn.index) else {
@@ -760,6 +837,9 @@ where
         view: &PublicationState<SELECT>,
         dev: Option<&DevState>,
     ) -> Result<exact_scene::Tables, String> {
+        if let Some(error) = dev.and_then(|d| d.list_error.as_ref()) {
+            return Err(error.clone());
+        }
         let mut numbers = view.numbers.clone();
         let projection =
             view.sites
@@ -769,29 +849,31 @@ where
             dev.visits
                 .set(dev.visits.get() + projection.tables.items.len());
         }
-        #[cfg(not(debug_assertions))]
-        let _ = dev;
         #[cfg(not(exact_native))]
         view.scene.mark_input_stamp();
         Ok(projection.tables)
     }
 
-    /// The active screen's text, in the scene's reading order, for development sessions.
-    pub fn screen(&self) -> Result<Vec<String>, String> {
-        let tables = self
-            .walk()?
+    fn read_scene(&self) -> Result<(&Session<DATA, SELECT>, exact_scene::Producer), String> {
+        let session = self
+            .session
+            .as_ref()
             .ok_or("open the app before reading the screen")?;
+        let tables = Self::walked(session, &self.view, self.inspect.dev.as_deref())?;
         let mut producer = exact_scene::Producer::new(1, 1)?;
         producer.walked(tables)?;
+        Ok((session, producer))
+    }
+
+    /// The active screen's text, in the scene's reading order, for development sessions.
+    pub fn screen(&self) -> Result<Vec<String>, String> {
+        let (_, producer) = self.read_scene()?;
         let scene = producer.snapshot();
         Ok(scene
             .reading_order()
             .into_iter()
-            .filter_map(|node| {
-                scene
-                    .row::<exact_scene::Text>(node)
-                    .map(|(_, text)| text.clone())
-            })
+            .filter_map(|node| scene.row::<exact_scene::Text>(node))
+            .map(|(_, text)| text.clone())
             .collect())
     }
 
@@ -1118,6 +1200,16 @@ where
         Ok(())
     }
 
+    fn publish_design(&mut self, plan: Plan, map: SourceMap) -> Result<(), String> {
+        let bytes = plan.encode();
+        let locations = Locations::read(&map, &bytes)?;
+        self.replace_design_plan(&bytes)?;
+        if let Some(dev) = self.inspect.dev.as_mut() {
+            dev.locations = Rc::new(locations);
+        }
+        Ok(())
+    }
+
     pub(super) fn edit_design_token(
         &mut self,
         name: String,
@@ -1128,23 +1220,7 @@ where
         };
         let entry = dev.directory.join("app.contract");
         let development = dev.locations.uses.is_some();
-        let publish = |plan: Plan, map: SourceMap| -> Result<(), String> {
-            let bytes = plan.encode();
-            let (table_bytes, uses) = if map.captures_callers() {
-                (
-                    map.development_table_with_uses(&bytes, false)?,
-                    Some(map.component_locations()?),
-                )
-            } else {
-                (map.verification_table(&bytes)?, None)
-            };
-            let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
-            self.replace_design_plan(&bytes)?;
-            if let Some(dev) = self.inspect.dev.as_mut() {
-                dev.locations = Rc::new(Locations { table, uses });
-            }
-            Ok(())
-        };
+        let publish = |plan, map| self.publish_design(plan, map);
         let edit = if development {
             contract::forma_params::edit_design_token(&entry, &name, &value, publish)
         } else {
@@ -1166,23 +1242,7 @@ where
             return Err(Verdict::AppRefused);
         };
         let entry = dev.directory.join("app.contract");
-        let publish = |plan: Plan, map: SourceMap| -> Result<(), String> {
-            let bytes = plan.encode();
-            let (table_bytes, uses) = if map.captures_callers() {
-                (
-                    map.development_table_with_uses(&bytes, false)?,
-                    Some(map.component_locations()?),
-                )
-            } else {
-                (map.verification_table(&bytes)?, None)
-            };
-            let table = SourceMap::read_development_table(&table_bytes, &bytes)?;
-            self.replace_design_plan(&bytes)?;
-            if let Some(dev) = self.inspect.dev.as_mut() {
-                dev.locations = Rc::new(Locations { table, uses });
-            }
-            Ok(())
-        };
+        let publish = |plan, map| self.publish_design(plan, map);
         let edit = session
             .edit_design_token(&entry, name, value, publish)
             .map_err(|_| Verdict::AppRefused)?;
@@ -1252,7 +1312,7 @@ fn subject_reads(
         (BTreeSet::new(), BTreeSet::new(), vec![(code, frames.len())]);
     while let Some((code, depth)) = todo.pop() {
         let Ok(code) =
-            exact_plan::bytecode::instructions(plan.code(code)).collect::<Result<Vec<_>, _>>()
+            exact_plan::bytecode::instructions(&plan.code_at(code)).collect::<Result<Vec<_>, _>>()
         else {
             continue;
         };

@@ -219,6 +219,7 @@ fn compared(plan: &Plan, arm: ArmsId) -> Option<Rows> {
 pub(crate) struct ButtonLabel {
     pub(crate) text: BindingsId,
     pub(crate) native_display: bool,
+    pub(crate) fixed: bool,
 }
 
 impl ButtonLabel {
@@ -255,29 +256,66 @@ fn native_display(plan: &Plan, button: &exact_plan::NodesRow) -> bool {
         && is(&row, StyleId::AlignItems, "center")
 }
 
+// The fixed height preserves the button's flex box. Only flatten text
+// with a visible item and no change to bidirectional isolation.
+fn fixed_label(plan: &Plan, node: &exact_plan::NodesRow, text: BindingsId) -> Option<()> {
+    let height = crate::mode::style_binding(plan, node, StyleId::Height)?;
+    let expr = ops(plan, plan.binding(height).expr)?;
+    if node.node_type != NodeType::Control as u8
+        || !matches!(expr.as_slice(), [v, end]
+        if v.op == Opcode::Number && v.number > 0.0 && end.op == Opcode::Return)
+    {
+        return None;
+    }
+    for id in node.bindings.iter().filter(|id| *id != height) {
+        let b = plan.binding(id);
+        if b.kind == BindingKind::Style && b.written && b.id != StyleId::FlexShrink as u16 {
+            return None;
+        }
+    }
+    let body = ops(plan, plan.binding(text).expr)?;
+    let printable = |s: &str| s.bytes().all(|b| (b' '..=b'~').contains(&b));
+    (body.iter().any(|i| i.op == Opcode::LoadItem)
+        && body.iter().all(|i| match i.op {
+            Opcode::LoadItem => i.args[0] == 0,
+            Opcode::Call => i.args[0] == Stdlib::ToString as u64,
+            Opcode::Str => printable(plan.str(exact_plan::StrId(i.args[0] as u32))),
+            Opcode::Concat | Opcode::Return => true,
+            _ => false,
+        }))
+    .then_some(())
+}
+
 // The first document and the live view must agree before the first patch.
 // A viewport supplies a binding graph, even before script emission sets its flag.
 pub(crate) fn plain_label(plan: &Plan, site: NodesId, tag: &str) -> Option<ButtonLabel> {
     if tag != "button"
         || plan.node(site).arm.is_none()
-        || !super::sources::platforms(plan)
+        || plan.router.is_none() && !super::sources::platforms(plan)
         || super::sources::subscription_only(plan)
     {
         return None;
     }
     let labels = plan.facts.row_labels.get_or_init(|| {
+        let routed = plan.router.is_some() && !crate::web_persist::has_persisted_slots(plan);
         let mut labels = std::collections::BTreeMap::new();
         for id in 0..plan.regions.len() {
-            let Some((arm, Rows::Compared(_))) = classify(plan, id) else {
-                continue;
+            let (arm, fixed) = match classify(plan, id) {
+                Some((arm, Rows::Compared(_))) => (arm, false),
+                Some((arm, Rows::Buttons(false))) if routed => (arm, true),
+                _ => continue,
             };
             for (index, node) in plan.view_nodes().filter(|(_, n)| n.arm == Some(arm)) {
                 let button = NodesId(index as u32);
                 if let Some(text) = sole_text(plan, button, &node) {
+                    if fixed && fixed_label(plan, &node, text).is_none() {
+                        continue;
+                    }
                     labels.insert(
                         button,
                         ButtonLabel {
                             text,
+                            fixed,
                             native_display: native_display(plan, &node),
                         },
                     );
@@ -1118,7 +1156,8 @@ mod tests {
             (nested.as_str(), false),
         ] {
             let page = crate::expr_tests::build(fixture).unwrap();
-            for marker in ["function region(", "regionCache", "items=env.at("] {
+            assert!(!page.contains("function region("), "{fixture}");
+            for marker in ["regionCache", "items=env.at("] {
                 assert_eq!(page.contains(marker), !direct, "{marker} in {fixture}");
             }
             assert!(page.contains("bindingCache.clear()") || page.contains("cacheUndo"));

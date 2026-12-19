@@ -21,3 +21,5 @@ mod native_views_tests;
 mod sdk_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod world_table_tests;

@@ -197,6 +197,225 @@ fn seeded_probe_failures_do_not_claim_a_capture() {
 }
 
 #[test]
+#[ignore = "drives a packaged AppKit view that delivers its event on the next main queue turn"]
+fn seeded_probe_waits_only_for_the_named_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::create_dir_all(app.join("modules/apple")).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.example.probewait","name":"ProbeWait"},"modules":["sample-panel"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"component App:
+  state playing = false
+  state ready = false
+  state label = "Ready"
+  action play:
+    playing = true
+  action receive(value: string):
+    ready = value == "mounted"
+  action step:
+    label = "Resume"
+  view:
+    column:
+      button "Play" testId="playtest" press=play
+      sample-panel phase=playing message=receive width=50 height=50
+      if ready:
+        button "Step" testId="Step" press=step
+      text label
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("modules/apple/Panel.swift"),
+        r#"import AppKit
+let exactModule: ExactModule.Type = PanelModule.self
+final class PanelModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    ["sample-panel": ExactNativeFactory(for: PanelModule.self, firstFrame: true) { _, _, events in
+      Panel(events: events)
+    }]
+  }
+}
+final class Panel: ExactNativeInstance {
+  let box = NSView()
+  override var view: ExactNativeView { box }
+  override func setProps(_ props: [String: String]) throws {
+    DispatchQueue.main.async { [events] in events.message("mounted") }
+  }
+}
+"#,
+    )
+    .unwrap();
+    let cache = workspace_root().join("target/macos-probe-wait");
+    let host = exact_macos::build::build_or_stamp_dev_host(app, &cache).unwrap();
+    let run = |script: &str| {
+        run_with_probe_and_script(&host.executable, &app.join("report"), Some(script))
+    };
+
+    // An already mounted target must not yield to the queued callback.
+    let misses = [
+        "press:Step",
+        "wait-for:playtest",
+        "wait-for:playtest:5001",
+        "wait-for::25",
+    ];
+    let early = run(&format!(
+        "press:playtest;wait-for:playtest:5000;{}",
+        misses.join(";")
+    ));
+    let ready = run("press:playtest;wait-for:Step:2000;press:Step");
+    let late = run("wait-for:Step:25;press:playtest;wait-for:Step:2000;press:Step");
+    assert_eq!(
+        early["script"]["missed"],
+        serde_json::json!(misses),
+        "{early}"
+    );
+    assert_eq!(early["script"]["steps"], 2);
+    assert!(early["script"].get("timeouts").is_none());
+    assert!(probe_texts(&early).contains(&"Ready"));
+    assert_eq!(ready["script"]["missed"], serde_json::json!([]), "{ready}");
+    assert_eq!(ready["script"]["steps"], 3);
+    assert!(ready["script"].get("timeouts").is_none());
+    assert!(probe_texts(&ready).contains(&"Resume"), "{ready}");
+    assert_eq!(
+        late["script"]["missed"],
+        serde_json::json!(["wait-for:Step:25"]),
+        "{late}"
+    );
+    let timeouts = late["script"]["timeouts"].as_array().unwrap();
+    assert_eq!(timeouts.len(), 1);
+    assert_eq!(timeouts[0]["test_id"], "Step");
+    assert!(
+        (25..2000).contains(&timeouts[0]["waited_ms"].as_u64().unwrap()),
+        "{late}"
+    );
+    assert_eq!(late["script"]["steps"], 3);
+    assert!(probe_texts(&late).contains(&"Resume"), "{late}");
+}
+
+#[test]
+#[ignore = "packages a persisted counter and relaunches the same AppKit executable"]
+fn seeded_probe_settings_stay_in_the_selected_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Domain(String);
+    impl Drop for Domain {
+        fn drop(&mut self) {
+            let _ = Command::new("defaults").args(["delete", &self.0]).output();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let id = format!(
+        "org.example.settings.{}",
+        root.file_name().unwrap().to_str().unwrap().replace('.', "")
+    );
+    fs::write(
+        root.join("app.json"),
+        format!(r#"{{"app":{{"id":"{id}","name":"Probe"}}}}"#),
+    )
+    .unwrap();
+    fs::write(
+        root.join("app.contract"),
+        r#"component App:
+  state n = 0 persist
+  action inc():
+    n = n + 1
+  view:
+    button(testId="inc", press=inc()):
+      text `Count ${n}`
+"#,
+    )
+    .unwrap();
+    let product = build_app(
+        root,
+        &MacosBuildOptions {
+            out_dir: Some(root.join("out")),
+            unsigned: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let domain = Domain(id);
+    let defaults = |op: &str, args: &[&str]| {
+        let result = Command::new("defaults")
+            .args([op, &domain.0, "exact.state.n"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        result.stdout
+    };
+    defaults("write", &["-string", "7"]);
+    let report = root.join("report.json");
+    let error = root.join("stderr");
+    let run = |args: &[&str], press: bool, expected: Result<&str, &str>| {
+        fs::write(&report, b"previous").unwrap();
+        let mut cmd = Command::new(&product.executable);
+        cmd.current_dir(root)
+            .args(["--exact-background", "--exact-exit-after-probe"])
+            .args(args)
+            .stderr(fs::File::create(&error).unwrap());
+        if press {
+            cmd.args(["--exact-script", "press:inc"]);
+        }
+        let status = run_probe_command(&product.executable, &mut cmd);
+        let diagnostic = fs::read_to_string(&error).unwrap();
+        let bytes = fs::read(&report).unwrap();
+        match expected {
+            Ok(text) => {
+                assert!(status.success(), "{diagnostic}");
+                let scene = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(probe_texts(&scene), [text], "{args:?}");
+            }
+            Err(reason) => {
+                assert_eq!(status.code(), Some(1), "{diagnostic}");
+                assert!(diagnostic.contains(reason), "{diagnostic}");
+                assert_eq!(bytes, b"previous");
+            }
+        }
+    };
+    let settings = "--exact-settings-dir";
+    let probe = "--exact-probe";
+    let in_dir =
+        |dir, press, expected| run(&[probe, "report.json", settings, dir], press, expected);
+    in_dir("A", true, Ok("Count 1"));
+    in_dir("B", false, Ok("Count 0"));
+    in_dir("A", false, Ok("Count 1"));
+    run(&[probe, "report.json"], false, Ok("Count 7"));
+    in_dir("app.json", true, Err(settings));
+    assert_eq!(defaults("read", &[]), b"7\n");
+    run(&[probe, "report.json", settings], true, Err(settings));
+    run(&[settings, "A"], true, Err(probe));
+    let slot = fs::read_dir(root.join("A"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(fs::read(&slot).unwrap(), b"1");
+    for (size, text) in [(16384, "Count 1"), (16385, "Count 0")] {
+        fs::write(&slot, format!("{:<size$}", 1)).unwrap();
+        in_dir("A", false, Ok(text));
+    }
+    fs::remove_file(&slot).unwrap();
+    std::os::unix::fs::symlink(root.join("app.json"), &slot).unwrap();
+    in_dir("A", true, Err("read"));
+    assert!(slot.is_symlink());
+
+    let locked = root.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    in_dir("locked", true, Err("save"));
+    assert_eq!(defaults("read", &[]), b"7\n");
+}
+
+#[test]
 #[ignore = "builds Shop and navigates to its AppKit entry control"]
 fn shop_loads_local_modules_in_the_search_tab() {
     shop_search(false);

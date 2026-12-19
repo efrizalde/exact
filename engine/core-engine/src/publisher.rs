@@ -147,7 +147,6 @@ impl Behind {
             items,
             rows,
             removals,
-            replaces: Vec::new(),
         };
         snapshot.apply(&encode(header, &folded.roots, change)?)?;
         #[cfg(debug_assertions)]
@@ -184,11 +183,11 @@ pub(super) struct Publisher {
 }
 
 /// What a revision carries beyond the roots.
+#[derive(Default)]
 pub(super) struct Change<'a> {
     pub items: Vec<&'a Item>,
     pub rows: Sides,
     pub removals: Vec<Removal>,
-    pub replaces: Vec<exact_scene::Replace>,
 }
 
 impl Publisher {
@@ -259,7 +258,6 @@ impl Publisher {
                 items: tables.items.iter().collect(),
                 rows: tables.sides.clone(),
                 removals: Vec::new(),
-                replaces: Vec::new(),
             };
             return self.publish(&tables.roots, change, true).map(Some);
         };
@@ -312,16 +310,7 @@ impl Publisher {
         if !self.based() {
             return Err("a change needs an acknowledged base; publish whole".into());
         }
-        self.publish(
-            roots,
-            Change {
-                items: Vec::new(),
-                rows: Sides::default(),
-                removals: Vec::new(),
-                replaces: Vec::new(),
-            },
-            false,
-        )
+        self.publish(roots, Change::default(), false)
     }
 
     #[cfg(all(
@@ -485,21 +474,20 @@ fn compare<'a>(held: &Tables, tables: &'a Tables) -> Change<'a> {
         items,
         rows: diff.rows,
         removals,
-        replaces: Vec::new(),
     }
 }
 
 /// Each node's record and parent, by id.
-fn placed(t: &Tables) -> alloc::collections::BTreeMap<u32, (&Item, Option<u32>)> {
-    let parents = t
-        .items
-        .iter()
-        .flat_map(|i| i.children.iter().map(|&c| (c, i.node.node)));
-    let parents: alloc::collections::BTreeMap<u32, u32> = parents.collect();
-    t.items
-        .iter()
-        .map(|i| (i.node.node, (i, parents.get(&i.node.node).copied())))
-        .collect()
+fn placed(t: &Tables) -> BTreeMap<u32, (&Item, Option<u32>)> {
+    let mut placed: BTreeMap<_, _> = t.items.iter().map(|i| (i.node.node, (i, None))).collect();
+    for item in &t.items {
+        for child in &item.children {
+            if let Some((_, parent)) = placed.get_mut(child) {
+                *parent = Some(item.node.node);
+            }
+        }
+    }
+    placed
 }
 
 struct Diff<'a> {
@@ -578,7 +566,6 @@ fn encode(header: Header, roots: &[u32], change: Change<'_>) -> Result<Revision,
         .iter()
         .fold(0u64, |m, x| m | Header::table_bit(x.table));
     r.removals = change.removals;
-    r.replaces = change.replaces;
     Ok(r)
 }
 

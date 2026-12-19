@@ -252,7 +252,7 @@ impl SoleSite {
         derive
             .checked_sub(p.component_def(caller.def).props.start)
             .and_then(|i| caller.args.iter().nth(i as usize))
-            .is_some_and(|arg| store::literal(p.code(p.arg(arg).expr)).is_some())
+            .is_some_and(|arg| store::literal(&p.code_at(p.arg(arg).expr)).is_some())
     }
 }
 /// Renders a keyed region that is a node's only content, so that its caller can keep it:
@@ -455,6 +455,8 @@ impl RowStyle {
 
 /// One occurrence rendered on its own.
 pub struct Rendered {
+    /// Only meaningful for a wrapper with a single conditional child.
+    pub first_else: bool,
     pub nodes: Vec<Node<Value>>,
     pub reads: alloc::collections::BTreeSet<usize>,
     pub bytes: usize,
@@ -495,24 +497,6 @@ pub fn layout_parent(p: &Plan, n: &exact_plan::NodesRow) -> Option<NodesId> {
     p.layout_parent(n)
 }
 
-const CONTAINERS: &[LayoutKind] = &[
-    LayoutKind::Container,
-    LayoutKind::Scroll,
-    LayoutKind::Button,
-    LayoutKind::ButtonBox,
-    LayoutKind::Link,
-    LayoutKind::Table,
-    LayoutKind::TableCaption,
-    LayoutKind::TableHead,
-    LayoutKind::TableBody,
-    LayoutKind::TableFoot,
-    LayoutKind::TableRow,
-    LayoutKind::TableCell,
-    LayoutKind::Popover,
-    LayoutKind::Canvas,
-    LayoutKind::Svg,
-];
-
 fn build_topology(
     p: &Plan,
     scopes: &[ComponentScope],
@@ -526,7 +510,9 @@ fn build_topology(
         .ok_or("regions.container")?
         .map(|id| id.0);
     let root = p.node(NodesId(span.parent));
-    if root.arm.is_some() || !root_kind(&root).is_some_and(|k| CONTAINERS.contains(&k)) {
+    if root.arm.is_some()
+        || root_kind(&root).is_none_or(|k| k.is_leaf() || k == LayoutKind::Metadata)
+    {
         return Err("regions.container");
     }
     let place = |arm: Option<exact_plan::ArmsId>, parent: Option<NodesId>, order: u32| Place {
@@ -762,7 +748,7 @@ impl Forest {
         let Some(key) = &program.key else {
             return Ok(None);
         };
-        if !delivered::own(p.code(p.regions[region as usize].key)) {
+        if !delivered::own(&p.code_at(p.regions[region as usize].key)) {
             return Ok(None);
         }
         program

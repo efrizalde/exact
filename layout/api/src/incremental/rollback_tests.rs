@@ -388,3 +388,62 @@ fn check_posted_offers(commit: bool) {
         assert_eq!(cache.intrinsic(Solver::Block, offer(epoch)).is_some(), live);
     }
 }
+
+#[test]
+fn a_replacement_can_use_the_removed_slots_cache_and_leaf_memo_positions() {
+    let mut tree = SimpleTree::default();
+    let first = tree.insert(None, BoxStyle::default());
+    let mut job =
+        LayoutReleases::default().into_job(1, 1, tree, SolverRegistry::new(|_, _| unreachable!()));
+    let arena = job.state.arena.clone();
+    let install = |job: &mut LayoutJob, key: NodeKey| {
+        let epoch = job.tree.epoch(key);
+        let input = IntrinsicInput {
+            epoch,
+            ..Default::default()
+        };
+        job.state.caches.cache_for(&arena, key).store_intrinsic(
+            Solver::Block,
+            input,
+            MinMaxSizes::default(),
+        );
+        job.state
+            .leaf_memos
+            .insert(key, LeafMemo::empty(epoch, EnvRevision::default()));
+        input
+    };
+    let mut old = first;
+    let mut offer = install(&mut job, old);
+    for rollback in [false, true] {
+        let before = job.state_text();
+        job.begin_txn();
+        job.txn_remove_begin(old);
+        assert!(job.txn_remove_step());
+        assert!(job.state.caches.get(&old).is_some());
+        assert!(job.state.leaf_memos.get(&old).is_some());
+        let next = job.txn_insert(None, BoxStyle::default());
+        assert_eq!(old.index, next.index);
+        assert_ne!(old.generation, next.generation);
+        let next_offer = install(&mut job, next);
+        assert!(job.state.caches.get(&old).is_none());
+        assert!(job.state.leaf_memos.get(&old).is_none());
+        if rollback {
+            while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+            assert_eq!(job.state_text(), before);
+            assert!(job.state.caches.get(&next).is_none());
+            assert!(job.state.leaf_memos.get(&next).is_none());
+        } else {
+            while !job.commit_txn(&mut Budget::new(1)) {}
+            old = next;
+            offer = next_offer;
+        }
+        assert!(job
+            .state
+            .caches
+            .get(&old)
+            .unwrap()
+            .intrinsic(Solver::Block, offer)
+            .is_some());
+        assert_eq!(job.state.leaf_memos.get(&old).unwrap().epoch, offer.epoch);
+    }
+}

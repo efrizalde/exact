@@ -71,17 +71,24 @@ impl OptU {
     }
 }
 
-const FLAG_STRETCH: u8 = 1 << 0;
-const FLAG_BASIS_DEFINITE: u8 = 1 << 1;
-const FLAG_IS_LEAF: u8 = 1 << 2;
-const FLAG_IS_CONTAINER: u8 = 1 << 3;
-const FLAG_MEASURED_UNCONSTRAINED: u8 = 1 << 4;
-const FLAG_MEASURED_CONSTRAINED: u8 = 1 << 5;
-const FLAG_HAS_RATIO: u8 = 1 << 6;
-const FLAG_NEEDS_AUTO_MIN: u8 = 1 << 7;
-const OBS_CONTENT_MAIN: u8 = 1 << 0;
-const OBS_REUSED_PREV: u8 = 1 << 1;
-const OBS_HAS_REL_INSET: u8 = 1 << 2;
+macro_rules! item_flag {
+    ($field:ident, $bit:literal, $get:ident, $set:ident) => {
+        #[inline(always)]
+        pub(super) fn $get(&self) -> bool {
+            self.$field & (1 << $bit) != 0
+        }
+
+        #[inline(always)]
+        pub(super) fn $set(&mut self, on: bool) {
+            let mask = 1 << $bit;
+            if on {
+                self.$field |= mask;
+            } else {
+                self.$field &= !mask;
+            }
+        }
+    };
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct SimpleItem {
@@ -182,115 +189,17 @@ impl SimpleItem {
         baseline: None,
     };
 
-    #[inline(always)]
-    pub(super) fn set_flag(&mut self, bit: u8, on: bool) {
-        if on {
-            self.flags |= bit;
-        } else {
-            self.flags &= !bit;
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn stretch(&self) -> bool {
-        (self.flags & FLAG_STRETCH) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_stretch(&mut self, on: bool) {
-        self.set_flag(FLAG_STRETCH, on);
-    }
-    #[inline(always)]
-    pub(super) fn basis_definite(&self) -> bool {
-        (self.flags & FLAG_BASIS_DEFINITE) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_basis_definite(&mut self, on: bool) {
-        self.set_flag(FLAG_BASIS_DEFINITE, on);
-    }
-    #[inline(always)]
-    pub(super) fn is_leaf(&self) -> bool {
-        (self.flags & FLAG_IS_LEAF) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_is_leaf(&mut self, on: bool) {
-        self.set_flag(FLAG_IS_LEAF, on);
-    }
-    #[inline(always)]
-    pub(super) fn is_container(&self) -> bool {
-        (self.flags & FLAG_IS_CONTAINER) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_is_container(&mut self, on: bool) {
-        self.set_flag(FLAG_IS_CONTAINER, on);
-    }
-    #[inline(always)]
-    pub(super) fn measured_unconstrained(&self) -> bool {
-        (self.flags & FLAG_MEASURED_UNCONSTRAINED) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_measured_unconstrained(&mut self, on: bool) {
-        self.set_flag(FLAG_MEASURED_UNCONSTRAINED, on);
-    }
-    #[inline(always)]
-    pub(super) fn measured_constrained(&self) -> bool {
-        (self.flags & FLAG_MEASURED_CONSTRAINED) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_measured_constrained(&mut self, on: bool) {
-        self.set_flag(FLAG_MEASURED_CONSTRAINED, on);
-    }
-    #[inline(always)]
-    pub(super) fn has_ratio(&self) -> bool {
-        (self.flags & FLAG_HAS_RATIO) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_has_ratio(&mut self, on: bool) {
-        self.set_flag(FLAG_HAS_RATIO, on);
-    }
-    #[inline(always)]
-    pub(super) fn needs_auto_min(&self) -> bool {
-        (self.flags & FLAG_NEEDS_AUTO_MIN) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_needs_auto_min(&mut self, on: bool) {
-        self.set_flag(FLAG_NEEDS_AUTO_MIN, on);
-    }
-    #[inline(always)]
-    pub(super) fn obs_content_main(&self) -> bool {
-        (self.obs_flags & OBS_CONTENT_MAIN) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_obs_content_main(&mut self, on: bool) {
-        if on {
-            self.obs_flags |= OBS_CONTENT_MAIN;
-        } else {
-            self.obs_flags &= !OBS_CONTENT_MAIN;
-        }
-    }
-    #[inline(always)]
-    pub(super) fn obs_reused_prev(&self) -> bool {
-        (self.obs_flags & OBS_REUSED_PREV) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_obs_reused_prev(&mut self, on: bool) {
-        if on {
-            self.obs_flags |= OBS_REUSED_PREV;
-        } else {
-            self.obs_flags &= !OBS_REUSED_PREV;
-        }
-    }
-    #[inline(always)]
-    pub(super) fn has_rel_inset(&self) -> bool {
-        (self.obs_flags & OBS_HAS_REL_INSET) != 0
-    }
-    #[inline(always)]
-    pub(super) fn set_has_rel_inset(&mut self, on: bool) {
-        if on {
-            self.obs_flags |= OBS_HAS_REL_INSET;
-        } else {
-            self.obs_flags &= !OBS_HAS_REL_INSET;
-        }
-    }
+    item_flag!(flags, 0, stretch, set_stretch);
+    item_flag!(flags, 1, basis_definite, set_basis_definite);
+    item_flag!(flags, 2, is_leaf, set_is_leaf);
+    item_flag!(flags, 3, is_container, set_is_container);
+    item_flag!(flags, 4, measured_unconstrained, set_measured_unconstrained);
+    item_flag!(flags, 5, measured_constrained, set_measured_constrained);
+    item_flag!(flags, 6, has_ratio, set_has_ratio);
+    item_flag!(flags, 7, needs_auto_min, set_needs_auto_min);
+    item_flag!(obs_flags, 0, obs_content_main, set_obs_content_main);
+    item_flag!(obs_flags, 1, obs_reused_prev, set_obs_reused_prev);
+    item_flag!(obs_flags, 2, has_rel_inset, set_has_rel_inset);
 
     #[inline(always)]
     pub(super) fn clamp(&self, axis: usize, border: U) -> U {
@@ -876,8 +785,8 @@ pub(super) fn resolve_border_axis(
     edge: U,
     calc: &CalcTable,
 ) -> Option<Option<U>> {
-    if value == LengthValue::Auto {
-        return Some(None);
+    if matches!(value, LengthValue::Keyword(_)) {
+        return None;
     }
     let resolved = resolve_length(value, basis, calc).ok()?;
     Some(resolved.map(|n| box_sizing.border_size(n, edge).max(edge)))

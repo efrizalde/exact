@@ -150,6 +150,7 @@ impl ConstraintSpace {
             env: self.env,
             percent_basis: self.percent_basis,
             stretch_fit: self.stretch_fit,
+            orthogonal_flow: self.orthogonal_flow,
             definite_block: self.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
             ignore_preferred_inline_size: self.ignore_own_size[0],
             ignore_inline_bounds: self.ignore_own_bounds[0],
@@ -164,6 +165,7 @@ impl crate::IntrinsicInput {
             env: self.env,
             percent_basis: self.percent_basis,
             stretch_fit: self.stretch_fit,
+            orthogonal_flow: self.orthogonal_flow,
             fixed: [None, self.definite_block.map(|v| (v, Definite(true)))],
             ignore_own_size: [self.ignore_preferred_inline_size, false],
             ignore_own_bounds: [self.ignore_inline_bounds, false],
@@ -243,7 +245,7 @@ impl ConstraintSpace {
     #[inline]
     pub fn normalize_for(&self, deps: &SubtreeDeps, hints: SubtreeHints) -> Self {
         let mut key = *self;
-        if (deps.percentage[0] == 0 && deps.calc[0] == 0)
+        if !deps.reads_basis(0, self.orthogonal_flow)
             || (hints.node_no_own_inline_basis()
                 && (key.fixed[0].is_some()
                     || (hints.node_fixed_px_inline() && !key.ignore_own_size[0]))
@@ -252,7 +254,7 @@ impl ConstraintSpace {
         {
             key.percent_basis[0] = None;
         }
-        if !self.orthogonal_flow && deps.percentage[1] == 0 && deps.calc[1] == 0 {
+        if !deps.reads_basis(1, self.orthogonal_flow) {
             key.percent_basis[1] = None;
         }
         if hints.node_fixed_px_inline()

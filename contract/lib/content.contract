@@ -263,27 +263,22 @@ type BadgePreferences = {
   prefersContrast: string,
 }
 
-// A status in a word, as "Full", "Cancelled" or "Locked": the label in a
-// capsule, in the caption style (semibold), so a state reads as text, never
-// as a colour alone. `tint` is its fill: `none` the neutral grey, the accent
-// (`some("AccentColor")`) as a tint (the accent at 16% under the label's own
-// ink, which reads on every accent in either scheme: a solid accent under
-// white ink is 1.4:1 on yellow and 3.5:1 on the system blue, short of the
-// 4.5:1 a caption needs), or a state's hue (`some("-exact-system-orange")`
-// for Full, the system red for Cancelled, green for Open). On a hue the ink
-// is white (the label's in the dark scheme, the fill in the page's), as UIKit
-// draws a filled button's title and a badge's count on any colour (black on
-// red was the tell, polls); the light hues, green, mint,
-// teal, cyan, yellow and orange, which white fails (green is 2.2:1), keep
-// dark ink. It keeps its own size: centred in a row, beside a title that
-// gives way (`flex=1 min-width=0`), and at the start of a column.
-// Windows contrast themes use the system's highlight/text pair for role tints,
-// as WinUI's InfoBadge does. Literal fills retain the caller's choice.
-// Call: Badge(label="Full", tint=some("-exact-system-orange"))
+// A semibold caption in a capsule. Keep the status in the label so it
+// reads without colour. Give the title beside it `flex=1 min-width=0`
+// so the badge keeps its own size.
+// `tint` selects a fill. The default is neutral grey. AccentColor paints
+// a 16% tint. The system hues green, mint, teal, cyan, yellow and orange
+// use dark ink. Other solid colours use white.
+// Supply `ink` to pair the label with its fill in the surrounding scheme.
+// Omit it or pass `none` for the default. Both colours accept Forma tokens.
+// Choose colours that reach 4.5:1 in both schemes. Windows contrast themes
+// still use the system highlight pair for role tints.
+// Call: Badge(label="Requested", tint=some("#fdf1d8"), ink=some("#8a5800"))
 component Badge:
   props:
     label: string
     tint: string?
+    ink: string? = none
   resource preferences = exactViewport() as shape BadgePreferences
   derive fill = match tint { case some(t) => t, case none => "-exact-tertiary-fill" }
   view:
@@ -299,7 +294,7 @@ component Badge:
           text label font="-exact-caption1"
             font-weight=600
             white-space="nowrap"
-            color="-exact-label"
+            color=(ink ?? "-exact-label")
       elif fill == "AccentColor":
         row position="relative" padding="2px 8px" border-radius=999 overflow="hidden":
           view position="absolute"
@@ -310,21 +305,21 @@ component Badge:
           text label font="-exact-caption1"
             font-weight=600
             white-space="nowrap"
-            color="-exact-label"
+            color=(ink ?? "-exact-label")
             position="relative"
       elif ["-exact-system-green", "-exact-system-mint", "-exact-system-teal", "-exact-system-cyan", "-exact-system-yellow", "-exact-system-orange"].includes(fill):
-        row padding="2px 8px" border-radius=999 background-color=fill color-scheme="light":
+        row padding="2px 8px" border-radius=999 background-color=fill color-scheme=(match ink { case some(_) => none, case none => "light" }):
           text label font="-exact-caption1"
             font-weight=600
             white-space="nowrap"
-            color="-exact-label"
+            color=(ink ?? "-exact-label")
       else:
         row padding="2px 8px" border-radius=999 background-color=fill:
           text label font="-exact-caption1"
             font-weight=600
             white-space="nowrap"
-            color="-exact-label"
-            color-scheme="dark"
+            color=(ink ?? "-exact-label")
+            color-scheme=(match ink { case some(_) => none, case none => "dark" })
 
 // A large round button, as the Clock's Start, Stop and Lap: the platform's own button drawn
 // as an 80-point circle, so its press, focus and disabled look are the platform's. It is for

@@ -7,6 +7,9 @@ pub(crate) mod exact_runner;
 #[path = "it/corpus.rs"]
 mod corpus;
 
+#[path = "it/rejects.rs"]
+mod rejects;
+
 #[path = "read_after_write.rs"]
 mod read_after_write;
 
@@ -57,3 +60,6 @@ fn conditional_description_uses_the_runner_region_links() {
     let row = scene.nodes.iter().find(|n| n.node == detail).unwrap();
     assert_eq!((list.y, row.x, row.width), (24., 40., 160.));
 }
+
+#[path = "it/app_json.rs"]
+mod app_json;

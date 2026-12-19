@@ -1,6 +1,267 @@
 use super::*;
 
 #[test]
+fn text_blocks_between_containers_preserve_local_offsets() {
+    let page = r#"<div id="log"></div>
+        <p>Flex items</p>
+        <div class="box" style="display:flex;position:relative;width:90px;justify-content:end">
+          <div style="width:20px" data-offset-x="70"></div>
+        </div>
+        <p style="margin-bottom:4px">Grid items</p>
+        <div class="box" style="position:relative;border:2px solid;padding-top:3px">
+          <div style="display:grid;grid-template-rows:10px 30px">
+            <div style="grid-row:2" data-offset-y="13" data-expected-height="30"></div>
+          </div>
+        </div>"#;
+    let check = "<script>checkLayout('.box')</script>";
+    let run = fixture(page, check, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.elements, run.reading.expectations), (2, 3));
+    let html = run.html.unwrap();
+    assert!(html.contains(">Flex items</p>") && html.contains(">Grid items</p>"));
+    let moved = page.replace("10px 30px", "12px 30px");
+    assert!(
+        matches!(fixture(&moved, check, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "15")
+    );
+}
+
+#[test]
+fn local_offsets_can_still_depend_on_the_parent_font() {
+    let row = r#"<p>Row</p><div id="t" style="position:relative;width:80px">
+        <div style="display:inline-block;width:40px;height:50px"></div><div
+            style="display:inline-flex;width:40px;height:50px" data-offset-y="0"></div>
+        </div>"#;
+    admit(row, CHECK);
+    admit(&row.replace("50px", "16px"), CHECK);
+    let sizes = row
+        .replace("80px", "79px")
+        .replace("data-offset-y=\"0\"", "data-expected-height=\"50\"");
+    admit(&sizes, CHECK);
+    // The default line strut sets the ascent beside a short image, and
+    // its descent moves the next line even beside a tall inline block.
+    for dependent in [
+        r#"<p>Row</p><div id="t" style="position:relative"><img width="12" height="1"
+            data-offset-y="13"></div>"#
+            .to_owned(),
+        row.replace("50px", "1px"),
+        row.replace("80px", "79px"),
+        row.replace("80px", "80px;line-height:160px"),
+        row.replace("id=\"t\"", "id=\"t\" data-expected-height=\"54\""),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+    let resize =
+        "<script>document.body.offsetTop; t.style.width = '79px'; checkLayout('#t')</script>";
+    refuse(row, resize, "font");
+    admit(row, &resize.replace("79px", "81px"));
+}
+
+#[test]
+fn a_text_block_cannot_hide_a_position_dependency() {
+    let page = r#"<p>Introduction</p>
+        <div id="t" style="position:relative;display:grid;height:60px">
+          <div data-offset-y="0"></div>
+        </div>"#;
+    admit(page, CHECK);
+    for dependent in [
+        page.replace("position:relative", "position:static"),
+        page.replace("data-offset-y", "data-total-y"),
+        page.replace("data-offset-y", "data-expected-client-height"),
+        page.replace("<div data-", "<div style='position:sticky;top:100px' data-"),
+        page.replace("<p>", "<p style='float:left'>"),
+        page.replace(
+            "</p>",
+            "</p><div style='float:right;width:30px;height:40px'></div>",
+        ),
+        page.replace("Introduction", "<span>Introduction</span>"),
+        format!("<body style='width:max-content'>{page}"),
+        format!("<style>p::before {{content:''; display:block}}</style>{page}"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
+fn a_column_resize_keeps_floats_in_their_own_formatting_context() {
+    let page = r#"<p>Two floats</p><div id="t" style="width:500px">
+        <div id="column" style="display:flex;flex-direction:column;width:70px;position:relative"
+            data-expected-height="100">
+          <div>
+            <div style="float:left;width:50px;height:100px"></div>
+            <div style="float:left;width:50px;height:100px" data-offset-x="50" data-offset-y="0"></div>
+          </div>
+        </div>
+    </div>"#;
+    let resize = r#"<script>document.body.offsetTop;
+        document.getElementById('column').style.width = '100px'; checkLayout('#t')</script>"#;
+    admit(page, resize);
+    let narrow = resize.replace("100px", "99px");
+    assert!(
+        matches!(fixture(page, &narrow, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "200")
+    );
+    for display in [
+        "grid",
+        "flow-root",
+        "block;overflow:hidden",
+        "block;align-content:start",
+    ] {
+        admit(
+            &page.replace("display:flex", &format!("display:{display}")),
+            resize,
+        );
+    }
+    for display in ["block", "block;overflow:clip"] {
+        refuse(
+            &page.replace("display:flex", &format!("display:{display}")),
+            resize,
+            "font",
+        );
+    }
+}
+
+#[test]
+fn intrinsic_column_wrapping_uses_the_contained_floats() {
+    let page = r#"<p>Wrapped columns</p>
+      <div id="t" style="display:flex;flex-flow:column wrap;position:relative;width:max-content;height:100px"
+        data-expected-width="100">
+        <div style="width:10%;aspect-ratio:1/5;min-height:0;flex:none" data-expected-height="50">
+          <div style="float:left;width:10px;height:200px"></div>
+          <div style="float:left;width:10px;height:200px" data-offset-y="200"></div>
+        </div>
+        <div style="width:80px;flex:0 0 1px;min-height:0" data-offset-x="0"></div>
+      </div>"#;
+    admit(page, CHECK);
+    let shorter = page.replace("1/5", "1/4");
+    assert!(
+        matches!(fixture(&shorter, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "80")
+    );
+}
+
+#[test]
+fn nested_text_blocks_can_move_a_grid_but_cannot_size_its_tracks() {
+    let page = format!(
+        r#"{AHEM}<body style="margin:0"><p>Overview</p>
+        <div><p>Column</p>
+          <div id="t" style="display:grid;position:relative;width:300px;height:80px;
+              grid-template: minmax(min-content,max-content) / minmax(min-content,max-content);
+              font:10px/1 Ahem">
+            <div style="writing-mode:vertical-rl" data-offset-x="0" data-offset-y="0"
+                data-expected-width="20" data-expected-height="80">X X X X X X</div>
+          </div>
+        </div>"#
+    );
+    admit(&page, READY);
+    let wider = page.replace("height:80px", "height:120px");
+    assert!(
+        matches!(fixture(&wider, READY, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "10")
+    );
+    for dependent in [
+        page.replace("<div><p>", "<div data-expected-height='120'><p>"),
+        page.replace("<div><p>", "<div style='width:min-content'><p>"),
+        page.replace("<div><p>", "<div style='display:flex'><p>"),
+        page.replace("<div><p>", "<div style='position:relative'><p>")
+            .replace("display:grid;position:relative", "display:grid"),
+        page.replace("<div><p>", "<div style='margin-trim:block'><p>"),
+    ] {
+        refuse(&dependent, READY, "font");
+    }
+}
+
+#[test]
+fn relayout_rechecks_the_width_of_the_text_containing_block() {
+    let page = r#"<body style="margin:0"><p>Widths</p>
+        <div style="display:grid;width:25%" data-expected-width="200"></div>
+        <br><div id="t" style="display:grid;width:50%" data-expected-width="400"></div>"#;
+    let change = r#"<script>document.body.offsetTop;
+        document.body.style.width = '75%'; document.body.offsetTop;
+        document.body.style.width = '100%'; checkLayout('body > div')</script>"#;
+    admit(page, change);
+    assert!(
+        matches!(fixture(page, &change.replace("100%", "50%"), crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "100")
+    );
+    for width in ["min-content", "max-content", "fit-content"] {
+        refuse(page, &change.replace("75%", width), "font");
+    }
+}
+
+#[test]
+fn fixed_grid_tracks_keep_their_size_when_text_moves_the_static_position() {
+    let page = r#"<p>Grid size</p>
+        <div id="t" style="position:absolute;display:grid;grid-template-columns:32px 10px;
+            column-gap:6px;grid-template-rows:20px;padding:2px 3px;border:1px solid"
+            data-expected-width="56" data-expected-height="26"></div>"#;
+    admit(page, CHECK);
+    let vertical = page.replace("display:grid", "display:grid;writing-mode:vertical-rl");
+    assert!(
+        matches!(fixture(&vertical, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "28")
+    );
+    admit(&vertical.replace("56", "28").replace("26", "54"), CHECK);
+    admit(
+        &page
+            .replace("grid-template-rows:20px;", "")
+            .replace("26", "6"),
+        CHECK,
+    );
+    admit(
+        &page
+            .replace("grid-template-columns:32px 10px;", "")
+            .replace("56", "8"),
+        CHECK,
+    );
+    for dependent in [
+        page.replace("data-expected-height", "data-offset-y"),
+        page.replace("32px 10px", "repeat(auto-fill,10px)"),
+        page.replace("32px 10px", "30% 10px"),
+        page.replace("32px 10px", "1fr"),
+        page.replace("absolute", "fixed"),
+        page.replace("absolute", "absolute;max-height:stretch"),
+        page.replace("absolute", "absolute;top:0;bottom:0"),
+        page.replace("absolute", "absolute;align-self:stretch"),
+        page.replace("</div>", "<div></div></div>"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
+fn a_paragraph_before_an_inline_block_does_not_set_its_intrinsic_width() {
+    let page = r#"<p>Intrinsic width</p>
+        <div id="t" style="display:inline-block" data-expected-width="200">
+          <img width="50" height="30" style="min-width:200px;max-width:100px"
+            data-expected-width="200" data-expected-height="30">
+        </div>"#;
+    for display in ["inline-block", "inline-grid", "inline-flex"] {
+        admit(&page.replace("inline-block", display), CHECK);
+    }
+    let smaller = page.replace("min-width:200px", "min-width:60px");
+    assert!(
+        matches!(fixture(&smaller, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "60")
+    );
+    for dependent in [
+        page.replace("id=\"t\"", "id=\"t\" data-offset-y=\"0\""),
+        page.replace("id=\"t\"", "id=\"t\" data-expected-height=\"34\""),
+        page.replace(
+            "id=\"t\"",
+            "id=\"t\" data-expected-bounding-client-rect-height=\"34\"",
+        ),
+        page.replace("min-width:200px", "height:50%;min-width:200px"),
+        page.replace("data-expected-height", "data-total-y"),
+        page.replace("<img", "unknown<img"),
+        format!("<body data-expected-height='60'>{page}"),
+        format!("<body style='width:fit-content'>{page}"),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
 fn seeded_normal_flow_sibling_sizes_do_not_need_the_preceding_line_metrics() {
     let page = r#"<p>Leading text</p><div id="t" style="width:80px"><div style="padding-top:25%" data-expected-height="20"></div></div>"#;
     admit(page, CHECK);
@@ -32,10 +293,14 @@ fn seeded_normal_flow_sibling_sizes_do_not_need_the_preceding_line_metrics() {
     ] {
         refuse(&unsafe_page, CHECK, "font");
     }
+    admit(
+        page,
+        "<script>document.body.style.width = '120px'; checkLayout('#t');</script>",
+    );
     for change in [
         "document.getElementById('t').setAttribute('data-total-y','20')",
         "document.getElementById('t').style.position = 'absolute'",
-        "document.body.style.width = '120px'",
+        "document.body.style.width = 'max-content'",
     ] {
         let script = format!("<script>{change}; checkLayout('#t');</script>");
         refuse(page, &script, "font");

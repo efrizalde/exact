@@ -659,6 +659,12 @@ component Label
         }
         assert_eq!(whens(&plain.root.view), 1);
         assert_eq!(whens(&typed.root.view), 1);
+        let implicit = source.replace(r#" navigationBack="back""#, "");
+        let implicit = crate::parse(&implicit).unwrap();
+        let (implicit, errors) = super::expand_typed(&implicit);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(whens(&implicit.root.view), 1);
+        assert_eq!(implicit.owners, plain.owners);
         assert_eq!(plain.owners, typed.owners);
         assert!(matches!(
             plain.owners.last(),
@@ -668,6 +674,43 @@ component Label
     let dynamic = src.replace(r#""tabpanel""#, "`tab${t.name}`");
     let expanded = super::expand(&crate::parse(&dynamic).unwrap()).unwrap();
     assert!(!Node::walk(&expanded.root.view).any(|n| matches!(n, Node::When { .. })));
+}
+
+#[test]
+fn only_the_outlet_panel_owns_a_lazy_arm() {
+    use crate::Node;
+    let file = crate::parse(
+        r#"routes nav:
+  tab home "/" Screen
+  tab saved "/saved" Screen
+component App:
+  view:
+    main:
+      outlet
+component Screen:
+  view:
+    column:
+      column role="tabpanel":
+        text "Local"
+"#,
+    )
+    .unwrap();
+    let app = super::expand(&file).unwrap();
+    let panels: Vec<_> = Node::walk(&app.root.view)
+        .filter_map(|node| match node {
+            Node::Element {
+                attrs, children, ..
+            } if attrs.iter().any(|a| a.name == "role") => Some(matches!(
+                children.as_slice(),
+                [Node::When {
+                    cond: Expr::Bool(true, _),
+                    ..
+                }]
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(panels, [true, false, false]);
 }
 
 #[test]
@@ -770,6 +813,34 @@ fn gated_device_fact_is_lifted_per_instance_and_hoisted_refreshes_rewrite() {
     assert!(expanded.root.resources.iter().any(|r| r.name == "vp@Child"));
     assert_eq!(expanded.root.mutations.len(), 1);
     assert_eq!(expanded.root.mutations[0].refreshes[0].0, "vp@Child");
+}
+
+#[test]
+fn an_oversized_dispatcher_is_explained_before_any_body_is_copied() {
+    let mut src = String::from("component App\n  state n = 0\n  action move(by: number)\n");
+    src += &"    n = by\n".repeat(61);
+    src += "  action run(k: string)\n";
+    for i in 1..=20 {
+        src += &format!("    if k == \"c{i}\"\n      move({i})\n");
+    }
+    src += "  view\n    column keydown=run\n      text `${n}`\n";
+    let overlapping = src.replace("\"c20\"", "\"c1\"");
+    for (source, dispatcher) in [(&src, true), (&overlapping, false)] {
+        let file = crate::parse(source).unwrap();
+        let (out, errors) = super::calls::expand_file(&file);
+        assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}");
+        };
+        assert_eq!(error.id, "syntax-call-size");
+        assert_eq!(
+            source.lines().nth(error.span.line as usize - 1),
+            Some("      move(17)")
+        );
+        assert!(error.message.contains("1260 statements"), "{error:?}");
+        assert!(error.message.contains("20 calls to `move`"), "{error:?}");
+        assert_eq!(error.message.contains("`match`"), dispatcher, "{error:?}");
+    }
 }
 
 #[test]

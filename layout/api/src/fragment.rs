@@ -33,6 +33,13 @@ pub struct Fragment {
 }
 
 impl Fragment {
+    fn clamp_baselines(&mut self, writing: Writing) {
+        let block = logical_size(writing, self.size)[1];
+        let clamp = |baseline: LayoutUnit| baseline.clamp(LayoutUnit::ZERO, block);
+        self.baselines.first = self.baselines.first.map(clamp);
+        self.baselines.last = self.baselines.last.map(clamp);
+    }
+
     /// The child's contribution to its parent's overflow (CSS Overflow 3 §2.2).
     pub fn overflow_for_parent(&self, style: &crate::BoxStyle) -> LayoutRect {
         use crate::Overflow;
@@ -61,6 +68,7 @@ pub struct IntrinsicInput {
     pub epoch: Epoch,
     pub env: EnvRevision,
     pub percent_basis: [Option<LayoutUnit>; 2],
+    pub orthogonal_flow: bool,
     /// Insets and margins can change the count of automatic repeats
     /// without changing the containing block for percentage padding.
     pub stretch_fit: [Option<LayoutUnit>; 2],
@@ -83,12 +91,12 @@ impl IntrinsicInput {
         has_leaf: bool,
     ) -> Self {
         let mut key = *self;
-        if (deps.percentage[0] == 0 && deps.calc[0] == 0)
+        if !deps.reads_basis(0, self.orthogonal_flow)
             || (hints.node_no_own_inline_basis() && key.writing.mode == WritingMode::HorizontalTb)
         {
             key.percent_basis[0] = None;
         }
-        if deps.percentage[1] == 0 && deps.calc[1] == 0 {
+        if !deps.reads_basis(1, self.orthogonal_flow) {
             key.percent_basis[1] = None;
         }
         if hints.intrinsic_depends_on_block == 0
@@ -152,7 +160,7 @@ impl LeafMemo {
             epoch,
             env,
             min_w: NO_LEAF_UNIT,
-            max_w: 0,
+            max_w: NO_LEAF_UNIT,
             nat_h: 0,
             nat_baseline: NO_LEAF_UNIT,
             nat_block_cap: NO_LEAF_UNIT,
@@ -488,12 +496,10 @@ impl FragmentArena {
     pub fn insert(&self, mut f: Fragment) -> FragmentId {
         f.children.hold(self);
         f.children.give();
-        if f.scroll.is_some() {
-            let clamp = |baseline: LayoutUnit| baseline.clamp(LayoutUnit::ZERO, f.size.height);
-            f.baselines.first = f.baselines.first.map(clamp);
-            f.baselines.last = f.baselines.last.map(clamp);
-        }
         let mut s = self.store.borrow_mut();
+        if f.scroll.is_some() {
+            f.clamp_baselines(s.spaces.get(f.key.0).expect("unknown space").writing);
+        }
         s.retain_space_inner(f.key.0);
         if let Some(e) = f.exclusions_out {
             s.exclusions.retain(e)
@@ -523,9 +529,7 @@ impl FragmentArena {
         f.children.hold(self);
         f.children.give();
         if f.scroll.is_some() {
-            let clamp = |baseline: LayoutUnit| baseline.clamp(LayoutUnit::ZERO, f.size.height);
-            f.baselines.first = f.baselines.first.map(clamp);
-            f.baselines.last = f.baselines.last.map(clamp);
+            f.clamp_baselines(space.writing);
         }
         let norm = space.normalize_for(deps, hints);
         let hash = crate::space::fast_hash(&norm);

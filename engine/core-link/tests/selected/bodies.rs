@@ -82,7 +82,13 @@ fn large_plans_cap_static_body_tables_and_still_validate_at_build() {
         assert_eq!(unique.len() <= 256, count <= 256);
         assert!(unique.len() <= 4_096);
         assert!(unique.iter().map(|b| b.len()).sum::<usize>() > 262_144);
-        assert_capped(&exact_core_link::emit(&plan).unwrap());
+        let links = exact_core_link::emit(&plan).unwrap();
+        assert_capped(&links);
+        let paged =
+            Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&plan.encode()).unwrap();
+        assert!(paged.is_code_paged());
+        assert_eq!(exact_core_link::emit(&paged).unwrap(), links);
+        assert!(!paged.is_code_materialized());
     }
 
     // Fail closed when a capped plan carries an unsupported stdlib call.

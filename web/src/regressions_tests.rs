@@ -31,6 +31,30 @@ fn refused(request: &Build, feature: &str) -> Diagnostic {
 }
 
 #[test]
+fn badge_selects_only_custom_contrast() {
+    let badge = r#"use Badge from "exact:content"
+component App:
+  view:
+    Badge(label="Full", tint=some("-exact-system-orange"))
+"#;
+    let html = crate::expr_tests::build(badge).unwrap();
+    assert!(html.contains(">Full<"));
+    assert!(html.contains("(prefers-contrast: custom)"));
+    assert!(!html.contains("(prefers-contrast: more)"));
+    assert!(!html.contains("(prefers-contrast: less)"));
+
+    let source = include_str!("../tests/fixtures/viewport/contrast.contract");
+    let wrong = source.replace("prefersContrast: string", "prefersContrast: number");
+    let (_temp, request) = fixture(&wrong);
+    refused(&request, "declare viewport.prefersContrast as string");
+
+    let motion = include_str!("../tests/fixtures/viewport/motion.contract");
+    let html = crate::expr_tests::build(motion).unwrap();
+    assert!(html.contains("prefers-reduced-motion"));
+    assert!(!html.contains("prefers-contrast"));
+}
+
+#[test]
 fn resource_used_by_later_node_names_its_declaration() {
     let source = "component App\n  resource answer = load() as shape string\n  view\n    column\n      text \"First\"\n      text answer\n";
     let (_temp, request) = fixture(source);
@@ -141,6 +165,42 @@ component App:
     assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
     assert!(!quiet.out.join("exact-pkg").exists());
     assert!(!quiet.out.join("exact-modules.mjs").exists());
+}
+
+#[test]
+fn sign_in_publishes_only_the_selected_client_id() {
+    let package = format!("{}/sign-in", "@exact");
+    let apple = "dev.example.notes";
+    let google = "notes.apps.googleusercontent.com";
+    for (provider, selected, unused) in [("Apple", apple, google), ("Google", google, apple)] {
+        let (_temp, request) = fixture(&format!(
+            r#"use signInWith{provider}, SignInCredential from "{package}"
+component App:
+  mutation result as shape SignInCredential
+  action signIn:
+    send result = signInWith{provider}(nonce="sign-in-test-12345678")
+  view:
+    button "Sign in" press=signIn
+"#
+        ));
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.test", "name": "Test"},
+            "packages": [package],
+            "grants": [format!("signin.{}", provider.to_lowercase())],
+            "config": { (package.clone()): {
+                "apple.clientId": apple, "google.serverClientId": google
+            }},
+        });
+        std::fs::write(request.app.join("app.json"), manifest.to_string()).unwrap();
+        let result = build(&request);
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+        let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+        assert!(html.contains(selected), "missing {provider} client ID");
+        assert!(
+            !html.contains(unused),
+            "published unused client ID {unused}"
+        );
+    }
 }
 
 #[test]
@@ -380,6 +440,29 @@ fn repeated_binding_without_a_repeated_handler_is_refused() {
 }
 
 #[test]
+fn resource_gates_do_not_make_region_reads_local() {
+    let source = r#"source load() -> string:
+  url "https://feed.example/data"
+component App:
+  state enabled = false
+  resource reply = load() when enabled as shape string else empty()
+  derive visible = failed(reply)
+  action toggle:
+    enabled = !enabled
+  view:
+    column:
+      button "Toggle" press=toggle
+      if visible:
+        text "Failed"
+"#;
+    for (condition, local) in [("failed(reply)", false), ("enabled && failed(reply)", true)] {
+        let compiled = contract::compile(&source.replace("failed(reply)", condition)).unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        assert_eq!(active::changing_regions(&plan), local, "{condition}");
+    }
+}
+
+#[test]
 fn regions_reading_local_state_choose_their_publication() {
     let source = r#"component App:
   state rows = [1, 2]
@@ -408,6 +491,72 @@ fn regions_reading_local_state_choose_their_publication() {
     assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
 }
 
+pub(crate) const DECIMAL_COUNTER: &str = r#"component App:
+  state count = 999
+  action increment:
+    count = count + 1
+  view:
+    column:
+      text formatNumber(count, "decimal") testId="value"
+      button "Add" press=increment testId="run"
+"#;
+
+#[test]
+fn live_decimal_counter_selects_one_formatter_only_when_needed() {
+    for route in ["", crate::expr_tests::days::BUILD_ROUTE] {
+        let source = format!("{route}{DECIMAL_COUNTER}");
+        let (_temp, request) = fixture(&source);
+        let findings = check_source(&request.app.join("app.contract"), &source);
+        assert!(findings.is_empty(), "{findings:?}");
+        let html = crate::expr_tests::build(&source).unwrap();
+        assert!(html.contains(">999<"));
+        assert_eq!(html.matches("Intl.NumberFormat").count(), 1);
+
+        let fixed = source.replace("  state count", "  state fixed = 1234.5\n  state count");
+        for number in ["1234.5", "fixed"] {
+            let source = fixed.replace("formatNumber(count,", &format!("formatNumber({number},"));
+            let html = crate::expr_tests::build(&source).unwrap();
+            assert!(html.contains(">1,234.5<"));
+            assert!(!html.contains("Intl.NumberFormat"), "{source}");
+        }
+    }
+}
+
+fn add_format_locales(request: &Build) {
+    let strings = request.app.join("strings");
+    std::fs::create_dir(&strings).unwrap();
+    for locale in ["en", "de"] {
+        std::fs::write(strings.join(format!("{locale}.json")), "{}").unwrap();
+    }
+}
+
+#[test]
+fn seeded_live_decimal_variants_are_refused_by_check_and_build() {
+    for route in ["", crate::expr_tests::days::BUILD_ROUTE] {
+        for style in [
+            r#""compact""#,
+            r#""percent""#,
+            r#""currency", "USD""#,
+            r#""decimal", 0"#,
+            r#""decimal""#,
+        ] {
+            let source = format!("{route}{}", DECIMAL_COUNTER.replace(r#""decimal""#, style));
+            let (_temp, mut request) = fixture(&source);
+            request.development = false;
+            if style == r#""decimal""# {
+                add_format_locales(&request);
+            }
+            let form = r#"formatNumber(n, "decimal")"#;
+            let findings = check_source(&request.app.join("app.contract"), &source);
+            assert!(
+                findings.iter().any(|d| d.message.contains(form)),
+                "{findings:?}"
+            );
+            refused(&request, form);
+        }
+    }
+}
+
 pub(crate) const DAY_BUTTON: &str = r#"component App:
   state day = 86400000
   action next:
@@ -426,11 +575,7 @@ fn an_interactive_day_label_publishes_in_the_scalar_page() {
     let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
     assert!(html.contains("Tomorrow") && html.contains("function $day("));
 
-    let strings = request.app.join("strings");
-    std::fs::create_dir(&strings).unwrap();
-    for locale in ["en", "de"] {
-        std::fs::write(strings.join(format!("{locale}.json")), "{}").unwrap();
-    }
+    add_format_locales(&request);
     request.out = request.out.with_file_name("localized");
     refused(&request, "format locale's table");
 }

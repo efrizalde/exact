@@ -375,13 +375,19 @@ fn duo_measured_panes_take_and_release_only_their_own_allocation() {
     );
     let other = mounted(&mut e, &s, "panes-workspace-heading");
     assert_eq!(e.update_owner(other, Some(report)), Verdict::AppRefused);
-    assert_eq!(e.update_owner(first, Some(report)), Verdict::Accepted);
+    assert_eq!(
+        e.update_owner_with_keyboard(first, Some(report), 0.),
+        Verdict::Accepted
+    );
     sync_snapshot(&mut e, &mut s);
     let mut peer = report;
     peer.width = 631.;
     peer.safe_area.left = 0.;
     peer.safe_area.right = 84.;
-    assert_eq!(e.update_owner(second, Some(peer)), Verdict::Accepted);
+    assert_eq!(
+        e.update_owner_with_keyboard(second, Some(peer), 0.),
+        Verdict::Accepted
+    );
     sync_snapshot(&mut e, &mut s);
     assert_eq!(
         node_frame(&mut e, &s, "panes-workspace-pane"),
@@ -393,6 +399,20 @@ fn duo_measured_panes_take_and_release_only_their_own_allocation() {
     );
     assert_eq!(e.local_safe_area(first).unwrap().left, 22.);
     assert_eq!(e.local_safe_area(second).unwrap().right, 84.);
+    // A docked keyboard reaches only the lower of two stacked panes.
+    for (overlap, height) in [(160., 320.), (0., 480.)] {
+        assert_eq!(
+            e.update_owner_with_keyboard(first, Some(report), 0.),
+            Verdict::Idle
+        );
+        assert_eq!(
+            e.update_owner_with_keyboard(second, Some(peer), overlap),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut e, &mut s);
+        assert_eq!(node_frame(&mut e, &s, "panes-workspace-pane").3, 480.);
+        assert_eq!(node_frame(&mut e, &s, "panes-activity-pane").3, height);
+    }
     for (name, mode) in [("panes-overlay", Some("overlay")), ("panes-css", None)] {
         let node = node_id(&mut e, name);
         assert_eq!(

@@ -1,11 +1,9 @@
-//! A resource's compiled value is released once nothing outside the runner
-//! holds it (`crate::exact_runner::held`): a source that adopted it (LLP 1027 D11)
-//! answers its edits through a mutation, as a live list does, and the
-//! baked copy of what it replaced is freed. A later read decodes the
-//! plan's bytes again: the value never changes for a reader.
+//! A source can adopt the compiled rows and answer edits through a mutation
+//! (LLP 1027 D11). Once the last reader releases the compiled record, its
+//! replaced rows are freed. A later read recovers the record from the plan.
 
-use crate::exact_runner::{DataError, DataSource, Items, Runner, Value};
 use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Items, Runner, Value};
 use exact_kernel_style::PropId;
 
 const SRC: &str = r#"
@@ -25,6 +23,8 @@ component App:
   derive baked = peek ? initial.rows.length : 0
   action edit:
     send changed = edit()
+  action reload:
+    refresh initial
   action look:
     peek = true
 
@@ -124,6 +124,10 @@ fn an_adopted_value_replaced_on_screen_is_released_and_reads_the_same() {
     )
     .unwrap();
     let first = first_row(&r);
+    let [Value::Record(adopted), _, _] = r.data_ref().rows.as_slice() else {
+        panic!("the source adopted all three rows")
+    };
+    assert!(Items::ptr_eq(&first, adopted));
     // The list shows it: held.
     r.advance(0.).unwrap();
     assert!(alive(&first));
@@ -138,8 +142,11 @@ fn an_adopted_value_replaced_on_screen_is_released_and_reads_the_same() {
 
     // Read for inspection, it is the same value, decoded again, and
     // released again after the next update.
+    assert_eq!(r.snapshot().resource("initial"), Some(&baked));
     assert_eq!(r.resource("initial"), Some(&baked));
-    assert!(crate::exact_runner::agent::state(&r).contains("\"baked\""));
+    let state: serde_json::Value =
+        serde_json::from_str(&crate::exact_runner::agent::state(&r)).unwrap();
+    assert_eq!(state["resources"]["initial"]["rows"][0]["text"], "baked");
     let again = first_row(&r);
     r.act("edit", vec![]).unwrap();
     assert!(!alive(&again), "an inspection's copy is released");
@@ -165,6 +172,42 @@ fn an_adopted_value_replaced_on_screen_is_released_and_reads_the_same() {
     r.act("edit", vec![]).unwrap();
     assert!(alive(&kept), "read by an expression: kept");
     assert_eq!(r.resource("initial"), Some(&baked));
+}
+
+#[test]
+fn a_live_answer_replaces_the_released_compiled_value() {
+    let plan = contract::bake(contract::compile(SRC).unwrap(), Feed::default()).unwrap();
+    let mut r = Runner::boot(
+        plan,
+        Feed::default(),
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let first = first_row(&r);
+    r.act("edit", vec![]).unwrap();
+    assert!(!alive(&first));
+
+    let inspected = first_row(&r);
+    let same = r.resource("initial").unwrap().clone();
+    r.engine.overlay_resources(vec![(0, same)]).unwrap();
+    r.advance(0.).unwrap();
+    assert!(!alive(&inspected), "an unchanged overlay pinned the row");
+
+    r.act("reload", vec![]).unwrap();
+    let live = r.data_ref().value();
+    assert_eq!(
+        live,
+        Value::record(vec![Value::list(vec![
+            row(0, "edit 1"),
+            row(1, "baked"),
+            row(2, "baked")
+        ])])
+    );
+    r.act("edit", vec![]).unwrap();
+    assert_eq!(r.resource("initial"), Some(&live));
+    assert_eq!(r.snapshot().resource("initial"), Some(&live));
 }
 
 #[test]

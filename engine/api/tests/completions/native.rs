@@ -124,7 +124,8 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::LocalEnter
             | NativeEvent::LocalOver
             | NativeEvent::LocalLeave
-            | NativeEvent::Refresh => continue,
+            | NativeEvent::Refresh
+            | NativeEvent::ScrollDragStart => continue,
             NativeEvent::Activate | NativeEvent::Navigate => ("action", "start"),
             NativeEvent::Close | NativeEvent::RequestClose => ("dialog", "start"),
             NativeEvent::Focus => ("field", "focused"),

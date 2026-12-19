@@ -1,6 +1,6 @@
 #![cfg(feature = "intl")]
 
-use exact_js_api::{EngineConfig, JsEngine};
+use exact_js_api::{EngineConfig, JsEngine, StatelessGrants};
 use exact_js_ibex::IbexEngine;
 use exact_js_ibex_compile::compile_module;
 use exact_js_intl_pack::{pack_base, PackFilter};
@@ -67,7 +67,8 @@ fn datetime_parts_preserve_local_fields_and_literals() {
         }
         "#,
     )
-    .unwrap();
+    .unwrap()
+    .with_grants(StatelessGrants::CLOCK);
     let mut call = |name| {
         let out = engine.call_stateless(&module, name, &[], None).unwrap();
         Value::from_bytes(&out.value_bytes)

@@ -218,7 +218,9 @@ component Meter(onEnd: action(Sample)):
         .unwrap();
     let info = contract_types::HoleInfo::from_message(&hole.message).unwrap();
     assert_eq!(info.expected, "action(Sample)");
-    assert_eq!(info.candidates, ["accept", "clear"]);
+    assert_eq!(info.candidates, ["accept"]);
+    let missing = source.replace("ended=accept", "ended=clear");
+    assert_eq!(compile(&missing).err().unwrap().id, "lower-handler-arity");
 
     let media = source.replace("ended=clear", "ended=accept");
     let errors = contract::compile_path_source_all(&path, &media, false)

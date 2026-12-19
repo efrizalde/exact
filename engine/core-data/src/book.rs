@@ -30,6 +30,21 @@ impl<'a> ResourceRows<'a> {
 }
 
 impl dyn Book {
+    /// Newly committed compiled answers, in declaration order.
+    pub fn take_baked(&self) -> impl Iterator<Item = (usize, &[Value])> {
+        self.resources()
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                let baked = row.baked.as_ref()?;
+                baked
+                    .ready
+                    .replace(false)
+                    .then_some((i, baked.args.as_slice()))
+            })
+    }
+
     pub fn stand_in(&self, index: usize) -> &Value {
         &self.resources().rows[index].placeholder
     }

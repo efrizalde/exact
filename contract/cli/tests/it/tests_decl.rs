@@ -758,6 +758,39 @@ test "read":
 }
 
 #[test]
+fn fetch_assertions_take_a_count_or_a_header_name() {
+    let source = r#"test "requests":
+  expect fetch "/items" times == 0
+  expect fetch "/items" method PATCH times == 2
+  expect fetch "/items" method POST has header "Content-Type"
+"#;
+    let tests = contract::tests(source).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&contract::tests_json(&tests)).unwrap();
+    assert_eq!(
+        json[0]["steps"],
+        serde_json::json!([
+            {"op":"expect-fetch", "prefix":"/items", "times":0, "line":2},
+            {"op":"expect-fetch", "prefix":"/items", "method":"PATCH", "times":2, "line":3},
+            {"op":"expect-fetch", "prefix":"/items", "method":"POST", "hasHeader":"Content-Type", "line":4}
+        ])
+    );
+    for bad in [
+        "times == -1",
+        "times == 0.5",
+        "times == 4294967296",
+        "times 1",
+        "method GTE times == 1",
+        r#"has header """#,
+        r#"has header "bad name""#,
+        r#"has header "Authorization" == "value""#,
+    ] {
+        let source = format!("test \"bad\":\n  expect fetch \"/items\" {bad}\n");
+        assert!(contract::tests(&source).is_err(), "{bad}");
+    }
+    assert!(contract::tests("test \"bad\":\n  expect fetch \"\" times == 0\n").is_err());
+}
+
+#[test]
 fn only_a_tests_leading_fail_fetch_overrides_the_files() {
     // A later `fail fetch` of the same prefix is a step: the file's launch
     // line still arms it before the first data load (LLP 1103 D3).

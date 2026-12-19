@@ -475,6 +475,11 @@ fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
     for (view, expected) in [
         ("column:\n      text \"A\"\n      text \"B\"", false),
         ("text:\n      text \"A\"\n      text \"B\"", true),
+        (r#"text "A" href="https://example.test/""#, false),
+        (
+            "text:\n      text \"A\" href=\"https://example.test/\"\n      text \"B\"",
+            true,
+        ),
         (r#"text "**Updated**" markup="markdown""#, true),
         (r#"text "Today" markup="none""#, false),
     ] {
@@ -491,6 +496,11 @@ fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
             assert_eq!(
                 links.contains(include_str!("../swift/MarkdownRuns.swift")),
                 reader
+            );
+            assert_eq!(
+                links.contains(include_str!("../swift/InlineLinks.swift")),
+                expected && view.contains("href="),
+                "{view}"
             );
             assert_eq!(
                 links.contains(include_str!("../swift/InlineRuns.swift")),

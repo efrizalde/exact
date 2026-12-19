@@ -1,0 +1,9 @@
+check = "cargo test --manifest-path game/Cargo.toml --release -p exact-game-asset-bake --test transport -- --ignored --nocapture"
+
+gate = false
+daily = true
+platform = "linux"
+paths = ["game/asset-bake", "game/asset"]
+requires = ["command -v brotli", "command -v python3"]
+
+reason = "Compare compressed PCM and image records with the original transport formats."

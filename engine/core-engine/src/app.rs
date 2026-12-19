@@ -540,7 +540,7 @@ where
     }
 
     /// Bind the launch name before the root can read its page or start tasks.
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     pub fn set_window_name(&mut self, name: String) {
         debug_assert!(self.session.is_none());
         self.host

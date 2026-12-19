@@ -23,7 +23,7 @@ func isInlineLabel(_ view: UIView) -> Bool { view is InlineLabel }
 }
 
 // The paragraph paints the glyphs. Its controls own only input and accessibility.
-final class InlineControl: UIControl {
+final class InlineControl: SceneControlBase {
   weak var paragraph: InlineLabel?
   override var frame: CGRect {
     didSet {

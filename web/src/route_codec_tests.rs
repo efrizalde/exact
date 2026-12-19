@@ -909,7 +909,11 @@ console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefor
 
 #[test]
 fn tabs_without_query_keys_encode_just_the_checked_context() {
-    let compiled = contract::compile(include_str!("../tests/workloads/routes.contract")).unwrap();
+    let source = include_str!("../tests/workloads/routes.contract");
+    let single = contract::compile(source).unwrap();
+    let sole = CodecSpec::from_plan(&Plan::new(&single));
+    let source = source.replace("  notfound", "    saved \"/saved\"\n  notfound");
+    let compiled = contract::compile(&source).unwrap();
     let plan = Plan::new(&compiled);
     let spec = CodecSpec::from_plan(&plan);
     let cases = [
@@ -921,6 +925,9 @@ fn tabs_without_query_keys_encode_just_the_checked_context() {
         ("/items/7?id=8", false),
         ("/items/7?_context=%2F&_context=%2Fother", false),
         ("/items/7?_context=%2Fitems%2F1", false),
+        ("/saved?_context=%2Fother", false),
+        ("/saved?_context=%2F", false),
+        ("/other?_context=%2F", false),
     ];
     for opening in [false, true] {
         let js = emit(&spec, opening);
@@ -936,6 +943,20 @@ fn tabs_without_query_keys_encode_just_the_checked_context() {
         assert_eq!(decoded[5]["reason"], "Duplicate");
         assert_eq!(decoded[6]["reason"], "Duplicate");
         assert_eq!(decoded[7]["reason"], "Placement");
+        assert_eq!(decoded[8]["url"], "/saved");
+        assert_eq!(decoded[9]["url"], "/saved?_context=%2F");
+        assert_eq!(decoded[10]["reason"], "Placement");
+        assert_eq!(js.matches(r#"["home","other"]"#).count(), 1);
+        assert!(emit(&sole, opening).contains(r#""contexts":["home","other"]"#));
+        let mut detached = spec.clone();
+        detached
+            .routes
+            .iter_mut()
+            .find(|r| r.name == "saved")
+            .unwrap()
+            .parent = None;
+        let entry = eval_js_codec(&emit(&detached, opening), &[cases[8]]);
+        assert_eq!(entry[0]["url"], "/saved?_context=%2Fother");
         assert!(!js.contains("const qPairs="));
     }
 }

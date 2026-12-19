@@ -30,11 +30,18 @@ impl Collections {
         self.parents.get_mut(p.bits()).unwrap()
     }
 }
+fn cut(index: u32, remove: u32) -> SpliceEdit {
+    SpliceEdit::Replace {
+        index,
+        remove,
+        insert: Vec::new(),
+    }
+}
 impl CoreSession {
-    fn stage_children(
+    fn stage_children<const N: usize>(
         &mut self,
         p: SlotId,
-        edits: impl IntoIterator<Item = SpliceEdit>,
+        edits: [SpliceEdit; N],
     ) -> Result<(), CoreFault> {
         if self.scratch.splices.last().is_none_or(|b| b.parent != p) {
             self.scratch.splices.try_reserve(1)?;
@@ -45,10 +52,8 @@ impl CoreSession {
             });
         }
         let batch = self.scratch.splices.last_mut().unwrap();
-        for edit in edits {
-            batch.edits.try_reserve(1)?;
-            batch.edits.push(edit);
-        }
+        batch.edits.try_reserve(N)?;
+        batch.edits.extend(edits);
         Ok(())
     }
     /// Whether the turn's splices leave some parent's child order other than the reader's,
@@ -132,6 +137,24 @@ impl CoreSession {
                 &mut self.layout_links.driver,
             )?;
         }
+        let previous = self
+            .scratch
+            .splices
+            .last_mut()
+            .filter(|b| b.parent == p)
+            .and_then(|b| b.edits.last_mut());
+        if let Some(SpliceEdit::Replace {
+            index: start,
+            remove: 0,
+            insert,
+        }) = previous
+        {
+            if index.checked_sub(*start) == Some(insert.len() as u32) {
+                insert.try_reserve(1)?;
+                insert.push(id);
+                return Ok(());
+            }
+        }
         self.stage_children(
             p,
             [SpliceEdit::Replace {
@@ -196,11 +219,6 @@ impl CoreSession {
         if !matches!(edits, [KeyedEdit::Delete(_), KeyedEdit::Delete(_), ..]) {
             return Ok(0);
         }
-        let cut = |index, remove| SpliceEdit::Replace {
-            index,
-            remove,
-            insert: Vec::new(),
-        };
         let mut detached = 0;
         let (mut start, mut len) = (0, 0);
         for edit in edits {
@@ -254,25 +272,14 @@ impl CoreSession {
                 p,
                 [
                     SpliceEdit::Require { index, handle: id },
-                    SpliceEdit::Replace {
-                        index,
-                        remove,
-                        insert: Vec::new(),
-                    },
+                    cut(index, remove),
                 ],
             )?;
         }
         if let Some(order) = self.keyed.parents.get(id.bits()) {
             let remove = order.rendered_len();
             if remove > 0 {
-                self.stage_children(
-                    id,
-                    [SpliceEdit::Replace {
-                        index: 0,
-                        remove,
-                        insert: Vec::new(),
-                    }],
-                )?
+                self.stage_children(id, [cut(0, remove)])?
             }
             self.keyed.parents.remove(id.bits());
             self.keyed.items.remove(id.bits());

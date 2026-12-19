@@ -108,8 +108,7 @@ impl SourceMap {
             .selection_program
             .as_ref()
             .unwrap_or(&plan)
-            .code
-            .len();
+            .code_len();
         for arm in &self.sites.attribute_arms {
             let source = arm.condition[0].source_id as usize;
             let offset = base + code.len() / 2;

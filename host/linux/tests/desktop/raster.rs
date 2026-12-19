@@ -248,6 +248,44 @@ fn seeded_equal_files_share_pixels_but_keep_their_sources() {
 }
 
 #[test]
+fn seeded_thumbnail_matches_a_single_padded_draw_across_the_filter_threshold() {
+    for (width, height, w, h) in [
+        (128, 128, 31, 32),
+        (128, 128, 32, 32),
+        (512, 512, 64, 64),
+        (513, 447, 113, 79),
+        (983, 814, 93, 150),
+        (528, 576, 132, 144),
+        (256, 1088, 1, 68),
+    ] {
+        let image = Decoded::new(api::Raster {
+            width,
+            height,
+            rgba: (0..width * height)
+                .flat_map(|i| i.wrapping_mul(2654435761).to_le_bytes())
+                .collect(),
+        });
+        let pattern = Pattern::default();
+        let mut expected = ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+        let cr = cairo::Context::new(&expected).unwrap();
+        cr.scale(
+            f64::from(w) / f64::from(width),
+            f64::from(h) / f64::from(height),
+        );
+        let source = image.paint(&cr, &pattern).unwrap();
+        drop(cr);
+        let mut reduced = image.reduce(&pattern, w, h).unwrap();
+        assert_eq!(source.extend(), cairo::Extend::Pad);
+        let expected = expected.data().unwrap();
+        let actual = reduced.data().unwrap();
+        assert!(
+            expected[..] == actual[..],
+            "{width} × {height} to {w} × {h}"
+        );
+    }
+}
+
+#[test]
 fn seeded_thumbnail_reuses_only_an_exact_reduction_of_shared_pixels() {
     thumbnail(true);
 }
@@ -364,10 +402,92 @@ fn seeded_installed_pixels_reach_the_window_in_native_order() {
         assert_eq!(&surface.data().unwrap()[..], native);
         cache.current.clear();
         data.truncate(data.len() - 12);
-        cache.inputs.files.insert(path.into(), data);
+        cache.opening.inputs.files.insert(path.into(), data);
         cache.start(&(), path);
         assert!(matches!(cache.current[path], State::Failed));
     }
+}
+
+#[test]
+fn seeded_opening_paints_a_single_thumbnail_and_restores_the_exact_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    let path = "assets/a.png";
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 512, 512);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    let rgba: Vec<u8> = (0..512 * 512)
+        .flat_map(|i| [i as u8, (i / 13) as u8, 32, (i / 37) as u8])
+        .collect();
+    writer.write_image_data(&rgba).unwrap();
+    writer.finish().unwrap();
+    std::fs::write(assets.join("a.png"), &bytes).unwrap();
+    std::fs::write(assets.join("copy.png"), &bytes).unwrap();
+    let open = |suffix: &str| {
+        let text = format!(
+            r#"component App:
+  state on = false
+  action change:
+    on = !on
+  view:
+    column:
+      button "Change" press=change
+      image "assets/a.png" width=96 height=96{suffix}
+"#
+        );
+        let plan = contract::compile(&text).unwrap();
+        let package = api::describe(dir.path(), &plan, false).unwrap();
+        let bundle = api::encode(&package, &plan).unwrap();
+        let (package, plan) = api::open_window::<false, false>(&bundle).unwrap();
+        Opening::prepare(package.images, &plan, 1)
+    };
+    for suffix in [
+        " min-width=0 flex-shrink=1",
+        "\n      image \"assets/a.png\" width=80 height=80",
+        "\n      image \"assets/copy.png\" width=80 height=80",
+        "\n      image (on ? \"assets/copy.png\" : \"assets/a.png\") width=80 height=80",
+    ] {
+        let opening = open(suffix);
+        assert_eq!(opening.items.len(), 1, "{suffix}");
+        assert_eq!(opening.inputs.files.len(), 1, "{suffix}");
+        assert!(
+            opening.items[path].pattern().original.get().is_some(),
+            "{suffix}"
+        );
+    }
+    // A first frame can skip the prepared node entirely.
+    let mut late = Cache::new(open(""), mpsc::channel().0);
+    late.opening.items.clear();
+    late.opening.inputs.finish_initial();
+    late.start(&(), path);
+    assert!(matches!(late.current[path], State::Ready(Asset::Pixels(_))));
+
+    let mut cache = Cache::new(open(""), mpsc::channel().0);
+    let checked = cache.opening.inputs.files[path].as_ptr();
+    cache.start(&(), path);
+    let State::Ready(Asset::Pixels(image)) = &cache.current[path] else {
+        panic!("expected a prepared picture");
+    };
+    if !cfg!(feature = "commands") {
+        let original = image.pixels.lock().unwrap();
+        assert_eq!(original.as_ref().unwrap().as_ptr(), checked);
+        assert!(!cache.opening.inputs.files.contains_key(path));
+    }
+    let pattern = image.pattern();
+    let target = ImageSurface::create(Format::ARgb32, 512, 512).unwrap();
+    let cr = Context::new(&target).unwrap();
+    assert!(image.thumbnail(&pattern, &cr, (96, 96), [0., 0., 96., 96.]));
+    assert_eq!(pattern.original.get().is_some(), cfg!(feature = "commands"));
+    assert_eq!(image.bytes, rgba.len());
+    cr.set_operator(cairo::Operator::Source);
+    image.paint(&cr, &pattern).unwrap();
+    drop(cr);
+    let expected = prepare(rgba);
+    target
+        .with_data(|pixels| assert_eq!(pixels, expected))
+        .unwrap();
 }
 
 #[test]
@@ -444,12 +564,12 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
             assert!(sizes.iter().any(|size| size.source == changing));
             for path in ["assets/a.png", "assets/b.png"] {
                 assert_eq!(
-                    cache.inputs.files.contains_key(path),
+                    cache.opening.inputs.files.contains_key(path),
                     cfg!(feature = "commands")
                 );
             }
             for path in ["assets/c.png", "assets/d.png"] {
-                assert!(cache.inputs.files.contains_key(path));
+                assert!(cache.opening.inputs.files.contains_key(path));
             }
             host.press(host.find("change").unwrap()).unwrap();
         }
@@ -461,8 +581,8 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         let mut cache = Cache::new(opening, mpsc::channel().0);
         let path = "assets/a.png";
         cache.start(&(), path);
-        assert!(cache.prepared.is_empty());
-        assert!(cache.inputs.files.contains_key(path));
+        assert!(cache.opening.items.is_empty());
+        assert!(cache.opening.inputs.files.contains_key(path));
         let State::Ready(Asset::Pixels(prepared)) = &cache.current[path] else {
             panic!("missing checked image");
         };

@@ -68,6 +68,8 @@ impl Options {
 pub struct Counts {
     #[cfg(debug_assertions)]
     work: Arc<std::sync::Mutex<Work>>,
+    #[cfg(debug_assertions)]
+    on_invoke: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[cfg(debug_assertions)]
@@ -86,6 +88,14 @@ pub struct Work {
 
 #[cfg(debug_assertions)]
 impl Counts {
+    /// Observe the worker after it accepts a call and before it invokes the export.
+    pub fn on_invoke(observe: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            on_invoke: Some(Arc::new(observe)),
+            ..Self::default()
+        }
+    }
+
     pub fn read(&self) -> Work {
         *self.work.lock().unwrap()
     }
@@ -442,6 +452,10 @@ impl Execution {
             }
         };
         let before = self.carrier.retire_replacements();
+        #[cfg(debug_assertions)]
+        if let Some(observe) = &options.counts.on_invoke {
+            observe();
+        }
         let res = self
             .carrier
             .invoke_bytes(&decoded_req.export_name, &decoded_req.args_bytes);

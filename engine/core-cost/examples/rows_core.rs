@@ -1,41 +1,10 @@
 //! The Rows plan opened through `Engine::open` on the core with its generated links, by
 //! `hello_core`'s recipe: a product with a keyed region and no router.
-use exact_core_engine::{CoreEngine, HostInputs};
-use exact_engine_api::{Acknowledgement, Engine, Metrics, StyledPlatform, Verdict, Viewport};
-use exact_plan::Plan;
+mod frame;
+mod product;
 
-struct Fixed;
-impl StyledPlatform for Fixed {
-    fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
-        let size = r.runs[0].style.font_size;
-        Metrics::new(size * r.runs[0].text.len() as f32 / 2., size, size * 0.75)
-    }
-}
+const LINKS: exact_core_plan::Links = include!(concat!(env!("OUT_DIR"), "/rows.links.rs"));
 
-pub fn main() {
-    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/rows.plan"));
-    let plan = Plan::decode(std::hint::black_box(bytes)).unwrap();
-    let host = HostInputs {
-        viewport: Viewport {
-            width: 320.,
-            height: 640.,
-            font: 16.,
-        },
-        platform: Box::new(Fixed),
-        column: exact_kernel_style::style::metrics::Column::Web,
-    };
-    const LINKS: exact_core_plan::Links = include!(concat!(env!("OUT_DIR"), "/rows.links.rs"));
-    let mut engine = CoreEngine::<
-        { LINKS.data.is_some() },
-        { exact_core_engine::edits(&LINKS) },
-        { exact_core_engine::routes(&LINKS) },
-        { LINKS.selection() },
-    >::product(plan, 1, host, LINKS)
-    .unwrap();
-    assert_eq!(engine.open("/").unwrap(), "/");
-    let revision = engine.take_revision().unwrap().unwrap();
-    let h = revision.header;
-    std::hint::black_box(revision);
-    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
-    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+fn main() {
+    frame::run(include_bytes!(concat!(env!("OUT_DIR"), "/rows.plan")));
 }

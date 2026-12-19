@@ -6,11 +6,11 @@ use std::{fs, sync::atomic::AtomicBool};
 const DESIGN: &str = "forma spacing\n\ntheme\n  space = 8px\n";
 const SOURCE: &str = "component App\n  view\n    column padding=12 gap=\"space\" testId=\"pane\"\n      text \"First\"\n      text \"Second\"\n";
 
-struct App(crate::test_driver::Dir);
+struct App(tempfile::TempDir);
 
 impl App {
     fn new() -> Self {
-        let app = Self(crate::test_driver::Dir::fresh().unwrap());
+        let app = Self(tempfile::tempdir().unwrap());
         let root = app.path();
         fs::create_dir(root.join("session")).unwrap();
         fs::write(root.join("app.contract"), SOURCE).unwrap();

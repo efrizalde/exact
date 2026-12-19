@@ -1,6 +1,6 @@
 import UIKit
 
-final class LinkTextControl: UIControl {
+final class LinkTextControl: SceneControlBase {
   let label = PlatformLabel()
   override func layoutSubviews() {
     super.layoutSubviews()

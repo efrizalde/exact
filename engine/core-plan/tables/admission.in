@@ -31,6 +31,7 @@ admission! {
         Virtualized,
         InitialItemCount,
         ReachMargin,
+        // Screen requests stay refused unless the target links their respective consumers.
         Wakelock,
         Orientationlock,
         Decorations,
@@ -373,11 +374,11 @@ admission! {
         ContentVisibility,
         ContainIntrinsicHeight,
     }
-    // Literal none leaves a plain label unchanged. Literal user-select text
-    // selects a native paragraph or a group of passive labels on UIKit.
+    // Literal none leaves plain labels and the listed UIKit controls unchanged.
+    // A passive box can exclude its contents from a UIKit selection group.
     plain_text_none {
         UserSelect,
-        OutlineStyle,
+        OutlineStyle => uikit(TextInput),
     }
     // A call the guard of a style binding of two closed values may make: the style, and
     // the standard function. A panel shown by its route's top entry is such a binding
@@ -406,9 +407,16 @@ admission! {
         (Display, First),
         (Display, At),
         (Display, Length),
+        (Width, Length),
         (TextColor, First),
         (TextColor, Includes),
         (TextColor, Top),
+        (TextColor, Trim),
+        (TextColor, IsEmpty),
+        (TextColor, Length),
+        (TintColor, Trim),
+        (TintColor, IsEmpty),
+        (TintColor, Length),
         (BackgroundColor, First),
         (BackgroundColor, Includes),
         (BackgroundColor, StartsWith),
@@ -424,6 +432,10 @@ admission! {
         (BorderColorRight, First),
         (BorderColorBottom, First),
         (BorderColorLeft, First),
+        (BorderColorTop, Includes),
+        (BorderColorRight, Includes),
+        (BorderColorBottom, Includes),
+        (BorderColorLeft, Includes),
     }
     lists {
         ("node.List", Node(LayoutKind::Scroll)),

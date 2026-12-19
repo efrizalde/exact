@@ -1,0 +1,15 @@
+prepare = "bun install --frozen-lockfile"
+tool_build = "cargo build --locked -p exact-cli --bin exact"
+check = "CHROME_NO_SANDBOX=1 bun test web/tests/workloads/framework.test.mjs"
+
+builds = "Build the web publisher once for the Chromium workloads."
+exclusive = ["build-directory", "browser", "bun-install"]
+
+gate = false
+daily = true
+platform = "linux"
+package = "exact-static-web"
+paths = ["web", "cli", "contract", "tools/browser", "package.json", "bun.lock"]
+requires = ["command -v bun"]
+
+reason = "Drive the published browser workloads with real input and check retained state, navigation and work counts."

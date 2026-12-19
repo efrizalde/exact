@@ -1,7 +1,7 @@
 //! The session's carrier (LLP 1172.005 E20) starts on the first call and restarts on the
 //! first call after the session hears its end. Replies go back through the delivery door.
 use exact_engine_api::{Call, CallFailure, CallFailureKind, CapabilityInfo, Reply, Ticket};
-use exact_engine_carrier::{Asked, Carrier, Heard};
+use exact_engine_carrier::{Answered, Asked, Carrier, Heard};
 use exact_session_host::HostWake;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,6 +29,7 @@ pub fn built() -> Carrying {
 /// plans can link a module factory without the collection engine that uses one.
 pub struct AppCarriers {
     pub(crate) process: Carrying,
+    pub(crate) build: Option<crate::cli::AppBuilder>,
     pub(crate) select_startup: fn(&Path) -> Result<AppStartup, String>,
     pub(crate) origin: Option<crate::origin::ProcessLink>,
     pub(crate) prepare_collection: Option<crate::origin::PrepareLink>,
@@ -43,6 +44,7 @@ impl From<Carrying> for AppCarriers {
     fn from(process: Carrying) -> Self {
         Self {
             process,
+            build: None,
             select_startup: |_| Ok(crate::startup::start_process_app),
             origin: Some(crate::origin::start),
             prepare_collection: Some(crate::origin::PreparedCollection::compile_in),
@@ -63,6 +65,14 @@ where
 }
 
 impl AppCarriers {
+    /// Let a CLI session build imported scripts and fixed Rust queries.
+    pub fn with_builder(process: Carrying, build: crate::cli::AppBuilder) -> Self {
+        Self {
+            build: Some(build),
+            ..Self::from(process)
+        }
+    }
+
     /// A process carrier for a Rust data crate and a module factory for app.ts.
     pub fn with_module<F, M>(process: Carrying, module: F) -> Self
     where
@@ -74,6 +84,7 @@ impl AppCarriers {
         });
         Self {
             process,
+            build: None,
             select_startup,
             origin: None,
             prepare_collection: None,
@@ -575,14 +586,18 @@ pub(crate) fn module_carrier(
     plan: Vec<u8>,
     module: ModuleFactory,
 ) -> Result<Hostless, String> {
-    let mut carried = Hostless::new(
-        Err("The app.ts module thread closed. Reopen the session.".into()),
+    let (mut carried, hear) = module_inbox();
+    carried.running = Some(Running::Module(module(app, plan, hear)?));
+    Ok(carried)
+}
+
+fn module_inbox() -> (Hostless, ModuleNotice) {
+    let carried = Hostless::new(
+        Err("The module closed. Reopen the session.".into()),
         CarrierStarts::default(),
     );
     let inbox = carried.inbox.clone();
-    let ask = module(app, plan, Arc::new(move |heard| inbox.put(0, heard)))?;
-    carried.running = Some(Running::Module(ask));
-    Ok(carried)
+    (carried, Arc::new(move |heard| inbox.put(0, heard)))
 }
 
 pub(crate) fn arm_session(carrier: &Hostless, tell: std::sync::mpsc::Sender<crate::Msg>) {
@@ -592,18 +607,33 @@ pub(crate) fn arm_session(carrier: &Hostless, tell: std::sync::mpsc::Sender<crat
     carrier.arm(false);
 }
 
-fn app_bytecode(
+#[derive(Clone)]
+pub(super) enum Module {
+    Process,
+    TypeScript(Vec<u8>),
+    Fixed(Arc<crate::cli::RustAnswers>),
+}
+
+fn compile_module(
     app: &Path,
     plan: &exact_plan::Plan,
     map: &contract::SourceMap,
     build: Option<crate::cli::AppBuilder>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Module, String> {
     use exact_js_ibex_compile::{compile_app_entry, AppEntry};
 
+    if let Some(build) = build {
+        if let Some(answers) = (build.rust)(app, plan)? {
+            return Ok(Module::Fixed(Arc::new(answers)));
+        }
+    }
+    if !app.join("app.ts").is_file() || app.join("data/Cargo.toml").is_file() {
+        return Ok(Module::Process);
+    }
     let source =
         std::fs::read_to_string(app.join("app.ts")).map_err(|e| format!("read app.ts: {e}"))?;
-    match compile_app_entry(&source).map_err(|e| format!("compile app.ts: {e}"))? {
-        AppEntry::Standalone(bytes) => Ok(bytes),
+    let bytes = match compile_app_entry(&source).map_err(|e| format!("compile app.ts: {e}"))? {
+        AppEntry::Standalone(bytes) => bytes,
         AppEntry::NeedsBundle(import) => {
             let build = build.ok_or_else(|| format!("compile app.ts importing {import:?}: run exact test with the TypeScript build tools"))?;
             let declarations = map
@@ -611,47 +641,62 @@ fn app_bytecode(
                 .ok_or("missing TypeScript declarations for app.ts")?;
             let expected =
                 exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
-            build(app, &declarations.text, &expected)
-                .map_err(|e| format!("compile app.ts importing {import:?}: {e}"))
+            (build.typescript)(app, &declarations.text, &expected)
+                .map_err(|e| format!("compile app.ts importing {import:?}: {e}"))?
         }
+    };
+    Ok(Module::TypeScript(bytes))
+}
+
+pub type ModuleWorker = Box<dyn Fn(String, Vec<u8>) -> Reply + Send>;
+
+impl crate::startup::SuiteBuild {
+    /// Share the build or its diagnostic across cases, with fresh script globals per engine.
+    pub(super) fn worker(
+        &self,
+        app: &Path,
+        plan: &exact_plan::Plan,
+        map: &contract::SourceMap,
+    ) -> Result<Option<ModuleWorker>, String> {
+        let compile = || compile_module(app, plan, map, self.bundle);
+        let module = match &self.cache {
+            Some(cell) => cell.get_or_init(compile).clone()?,
+            None => compile()?,
+        };
+        Ok(match module {
+            Module::Process => None,
+            Module::Fixed(answers) => Some(Box::new(move |source, args| {
+                let key = (source, args);
+                match answers.get(&key) {
+                    Some(bytes) => Reply::Called(Ok(bytes.clone())),
+                    None => failed(&key.0, "Missing Rust answer for these arguments"),
+                }
+            })),
+            Module::TypeScript(bytes) => {
+                let worker = exact_js_ibex::IbexCarrierWorker::start(
+                    plan.encode(),
+                    bytes,
+                    exact_js_api::EngineConfig::default(),
+                    "exact-test-ibex",
+                )?;
+                Some(Box::new(move |source, args| worker.call(source, args)))
+            }
+        })
     }
 }
 
-/// A suite can reuse immutable bytecode. Each case gets a new module instance.
-pub(super) fn inline_ibex_carrier(
-    app: &Path,
-    plan: &exact_plan::Plan,
-    map: &contract::SourceMap,
-    module: crate::startup::SuiteModule,
+pub(super) fn inline_carrier(
+    worker: ModuleWorker,
     tell: std::sync::mpsc::Sender<crate::Msg>,
-) -> Result<Hostless, String> {
-    let compile = || app_bytecode(app, plan, map, module.build);
-    let bytes = match module.cache {
-        Some(cell) => cell.get_or_init(compile).clone()?,
-        None => compile()?,
+) -> Hostless {
+    let (mut carried, hear) = module_inbox();
+    let ask = move |Asked { key, source, args }| {
+        let reply = worker(source, args);
+        hear(Heard::Answered(Answered { key, reply }));
     };
-    let worker = Arc::new(exact_js_ibex::IbexCarrierWorker::start(
-        plan.encode(),
-        bytes,
-        exact_js_api::EngineConfig::default(),
-        "exact-test-ibex",
-    )?);
-    let carried = module_carrier(
-        app,
-        Vec::new(),
-        Box::new(move |_app, _plan, hear| {
-            let worker = Arc::clone(&worker);
-            Ok(Box::new(move |asked: Asked| {
-                let reply = worker.call(asked.source, asked.args);
-                hear(Heard::Answered(exact_engine_carrier::Answered {
-                    key: asked.key,
-                    reply,
-                }));
-            }))
-        }),
-    )?;
+    carried.running = Some(Running::Module(Box::new(ask)));
     arm_session(&carried, tell);
-    Ok(carried)
+    carried
 }
 
 pub(crate) type Hostless = Carried<(u64, Ticket)>;

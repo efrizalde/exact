@@ -44,10 +44,29 @@ pub struct ShareRequest<Id> {
 
 #[cfg(not(exact_core_no_std))]
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextReplacement {
+    pub text: String,
+    pub range: Option<[u32; 2]>,
+    pub selection: ReplacementSelection,
+}
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ReplacementSelection {
+    Preserve = 0,
+    Select = 1,
+    Start = 2,
+    End = 3,
+}
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCommand<Id = u32, Target = u32> {
     SetScheme(u8),
     Focus(Id),
     SelectText(Id),
+    ReplaceText(Id, Box<TextReplacement>),
     Blur,
     FocusWindow,
     HideWindow,
@@ -256,6 +275,8 @@ pub(super) struct HostConfig {
     pub(super) platform_dark: bool,
     #[cfg(exact_button_metrics)]
     pub(super) buttons: Option<alloc::rc::Rc<exact_core::layout_seam::ButtonMetrics>>,
+    #[cfg(exact_switch_control)]
+    pub(super) switch_size: Option<[i32; 2]>,
     pub(super) native_button_sizing: bool,
     pub(super) border_grid: Option<exact_core::style_ir::BorderGrid>,
 }
@@ -278,6 +299,8 @@ impl HostConfig {
             platform_dark: false,
             #[cfg(exact_button_metrics)]
             buttons: None,
+            #[cfg(exact_switch_control)]
+            switch_size: None,
             native_button_sizing: false,
             border_grid: None,
         }
@@ -299,6 +322,8 @@ impl HostConfig {
             platform_dark: self.platform_dark,
             #[cfg(exact_button_metrics)]
             buttons: self.buttons.clone(),
+            #[cfg(exact_switch_control)]
+            switch_size: self.switch_size,
             native_button_sizing: self.native_button_sizing,
             border_grid: self.border_grid,
         }
@@ -344,6 +369,10 @@ impl HostConfig {
         #[cfg(exact_button_metrics)]
         {
             inputs.buttons = self.buttons.clone();
+        }
+        #[cfg(exact_switch_control)]
+        {
+            inputs.switch_size = self.switch_size;
         }
         inputs.native_button_sizing = self.native_button_sizing;
         inputs.border_grid = self.border_grid;
@@ -749,4 +778,51 @@ pub(super) struct TestState {
     pub(super) declarations_read: core::cell::Cell<u64>,
     /// As `check`, of each scroll's coverage.
     pub(super) coverage: core::cell::RefCell<Option<(usize, Vec<String>)>>,
+}
+
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> KeptAnswers
+    for CoreEngine<DATA, EDITS, ROUTES, SELECT>
+where
+    Self: DataPath,
+{
+    fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
+        if self.session.is_some() {
+            return Err(Refusal {
+                reason: Reason::Table,
+                detail: "session is already open".into(),
+                fix: "call open",
+            });
+        }
+        if !DATA || kept.is_empty() || !exact_core_plan::kept::has_kept_declared(&self.plan) {
+            return self.open_with_seed(url, None);
+        }
+        let Some(decoded) = exact_core_plan::kept::KeptImage::decode(&self.plan, kept) else {
+            return self.open_with_seed(url, None);
+        };
+        match self.open_with_seed(url, Some(&decoded)) {
+            Ok(canonical) => {
+                // Keep previously stored entries in memory so subsequent take_kept() preserves
+                // other kept resources when a single resource updates, without marking dirty now.
+                self.kept = Some(Box::new(KeptStore {
+                    image: decoded,
+                    dirty: false,
+                    conditional: alloc::collections::BTreeMap::new(),
+                }));
+                Ok(canonical)
+            }
+            Err(_) => self.open_with_seed(url, None),
+        }
+    }
+
+    fn take_kept(&mut self) -> Option<Vec<u8>> {
+        if !DATA {
+            return None;
+        }
+        let store = self.kept.as_mut()?;
+        if !store.dirty {
+            return None;
+        }
+        store.dirty = false;
+        Some(store.image.encode())
+    }
 }

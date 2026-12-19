@@ -41,6 +41,11 @@ struct AppRouteOwners {
     return mount.pane
   }
 
+  func topInsetChanged(_ id: UInt32) -> Bool {
+    guard let report = admitted[id], let pane = pane(id, report.id.generation) else { return false }
+    return pane.safeAreaInsets.top != report.allocation.safe.top
+  }
+
   // Before the first sheet sample the scene still carries document coordinates.
   func localOrigin(_ id: UInt32, _ generation: UInt32, _ origin: CGPoint) -> CGPoint {
     admitted[id]?.id.generation == generation ? origin : .zero

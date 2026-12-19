@@ -4,6 +4,42 @@ use super::live;
 use super::services;
 use super::{interactions, App, Interactions, Payload, Plan, Provider};
 
+#[derive(Default)]
+pub(super) struct Commands {
+    pub editor: bool,
+    pub open_window: bool,
+}
+
+pub(super) fn commands(plan: &Plan) -> Commands {
+    let mut found = Commands::default();
+    exact_core_plan::any_command(plan, |name, _| {
+        found.editor |= exact_core_plan::text_method(name).is_some();
+        found.open_window |= name == "openWindow";
+        found.editor && found.open_window
+    });
+    found
+}
+
+pub(super) fn package_protocol(app: &App, plan: &Plan) -> String {
+    let provider = app.provider(plan);
+    let mut protocol = provider.protocol();
+    if provider.collection() && super::origin::field_actions(plan) {
+        protocol.push_str("-fields");
+    }
+    if provider != Provider::Plain && commands(plan).editor {
+        protocol.push_str("-editor");
+    }
+    protocol
+}
+
+/// An older presenter must reject a bundle even when the listener mounts later.
+pub fn field_groups(plan: &Plan) -> bool {
+    use exact_plan::EventKind::{Focusin, Focusout};
+    plan.handlers
+        .iter()
+        .any(|h| matches!(h.event, Focusin | Focusout))
+}
+
 /// Window services that can also own a gesture runtime (LLP 1231.000 D9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionWindow {
@@ -110,7 +146,11 @@ impl Provider {
 
     pub fn base(self) -> Self {
         match self {
+            #[cfg(feature = "script")]
+            Self::OriginScript => Self::Origin,
             Self::OriginCommands => Self::Origin,
+            #[cfg(all(feature = "account", feature = "script"))]
+            Self::AccountScript => Self::Account,
             #[cfg(feature = "account")]
             Self::AccountCommands => Self::Account,
             Self::Transfer => Self::Commands,
@@ -204,9 +244,13 @@ impl Provider {
             Self::Regions => "private-regions-v1",
             Self::World(world) => &world.protocol(),
             Self::Origin => "origin-v1",
+            #[cfg(feature = "script")]
+            Self::OriginScript => "origin-script-v1",
             Self::OriginCommands => "origin-commands-v6",
             #[cfg(feature = "account")]
             Self::Account => "account-v1",
+            #[cfg(all(feature = "account", feature = "script"))]
+            Self::AccountScript => "account-script-v1",
             #[cfg(feature = "account")]
             Self::AccountCommands => "account-commands-v6",
             #[cfg(feature = "script")]
@@ -257,9 +301,13 @@ impl Provider {
             Self::Regions => "exact-linux-regions",
             Self::World(world) => world.runner(),
             Self::Origin => "exact-linux-origin",
+            #[cfg(feature = "script")]
+            Self::OriginScript => "exact-linux-origin-script",
             Self::OriginCommands => "exact-linux-origin-commands",
             #[cfg(feature = "account")]
             Self::Account => "exact-linux-account",
+            #[cfg(all(feature = "account", feature = "script"))]
+            Self::AccountScript => "exact-linux-account-script",
             #[cfg(feature = "account")]
             Self::AccountCommands => "exact-linux-account-commands",
             #[cfg(feature = "script")]
@@ -317,7 +365,11 @@ impl App {
             Some(Payload::Documents(..)) => {
                 return MotionWindow::Documents.presenter(interactions(plan, false).motion)
             }
+            #[cfg(feature = "script")]
+            Some(Payload::DeviceScript(..)) => return Provider::OriginScript,
             Some(Payload::Device(_)) => return Provider::origin(super::origin::commands(plan)),
+            #[cfg(all(feature = "account", feature = "script"))]
+            Some(Payload::Account(a)) if a.module.is_some() => return Provider::AccountScript,
             #[cfg(feature = "account")]
             Some(Payload::Account(_)) => return Provider::account(super::origin::commands(plan)),
             None => {}

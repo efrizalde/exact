@@ -5,10 +5,12 @@ use crate::{facts, replay, walk, Options, Seed};
 use exact_engine_api::{Engine, Event, FailureKind, Reply, Verdict, Work};
 use exact_plan::{Plan, TypeKind, TypesId};
 use exact_session::api::{Answer, Op};
-use exact_session::{Carries, Carrying, Provenance, Resolved};
+use exact_session::test_driver::TestApp;
+use exact_session::{Carries, Provenance, Resolved};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+#[cfg(test)]
 use std::path::Path;
 
 #[derive(Default)]
@@ -235,8 +237,7 @@ impl Checks {
     pub fn claim(
         &self,
         walked: &Walked,
-        app: &Path,
-        carrying: Carrying,
+        app: TestApp<'_>,
         ctx: &walk::Context<'_>,
         calls: bool,
     ) -> Claim {
@@ -256,7 +257,7 @@ impl Checks {
             return Claim::unknown(Fact::SingleResults, "a Contract completion step that selects a held capability and can deliver it twice or after supersession".into(), format!("{why}; {detail}"));
         }
         if let Some(restart) = &self.restart {
-            match restart.replay(app, carrying, ctx) {
+            match restart.replay(app, ctx) {
                 Ok(Some(why)) => return Claim::unknown(
                     Fact::SingleResults,
                     "a Contract completion step that can carry an old capability across a session restore and deliver its captured answer".into(),
@@ -361,14 +362,9 @@ fn sample(plan: &Plan, ty: TypesId, earlier: bool, remaining: &mut usize) -> Opt
 }
 
 impl Restart {
-    fn replay(
-        &self,
-        app: &Path,
-        carrying: Carrying,
-        ctx: &walk::Context<'_>,
-    ) -> Result<Option<String>, String> {
+    fn replay(&self, app: TestApp<'_>, ctx: &walk::Context<'_>) -> Result<Option<String>, String> {
         let mode = exact_session::test_driver::CompileMode::Verification;
-        replay::with_session(app, carrying, (None, mode), |client| {
+        replay::with_session(app, (None, mode), |client| {
             let call = |op| client.call(op).map_err(|r| r.message);
             call(Op::Outstanding)?;
             let start = client.checkpoint();
