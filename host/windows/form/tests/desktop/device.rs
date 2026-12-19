@@ -620,6 +620,13 @@ fn seeded_indented_blanks_keep_unfinished_markdown_edits_local() -> Result<()> {
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_quoted_blanks_keep_unfinished_markdown_edits_local() -> Result<()> {
+    markdown_edit("> Status *pending")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_inline_backticks_leave_markdown_headings_independent() -> Result<()> {
     markdown_edit("## Visiting ```the museum```")
 }
@@ -666,10 +673,12 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     writeln!(source, "{first_row:<58}00000").unwrap();
     let examples = first_row == "## Code examples";
     let sections = first_row.starts_with("## ");
-    let indented = first_row == "Status *pending";
+    let indented = first_row.ends_with("Status *pending");
     let fenced = first_row.starts_with("~~~");
     let prefix = if first_row.starts_with("- [ ] ") {
         "- [ ] "
+    } else if first_row.starts_with("> ") {
+        "> "
     } else {
         ""
     };
@@ -683,7 +692,7 @@ fn markdown_edit(first_row: &str) -> Result<()> {
             continue;
         }
         if indented && i % 8 == 7 {
-            writeln!(source, "{:62}\r", "").unwrap();
+            writeln!(source, "{prefix:62}\r").unwrap();
             continue;
         }
         let text = match i % 8 {

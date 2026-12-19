@@ -408,7 +408,7 @@ fn seeded_starting_emphasis_stays_within_a_short_section() {
 
 #[test]
 fn seeded_whitespace_ends_emphasis_only_outside_fences() {
-    for gap in ["  \n", "\t\r\n", " \u{a0}\u{2003}\n"] {
+    for gap in ["  \n", "\t\r\n", " \u{a0}\u{2003}\n", ">\n", "  > > \t\r\n"] {
         let mut source = format!("*first\n{gap}last*\n\n~~~\n{gap}*code*\n~~~\n");
         let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
         let before = doc.markdown().unwrap();
@@ -433,6 +433,37 @@ fn seeded_whitespace_ends_emphasis_only_outside_fences() {
         }
         assert_eq!(before.context(0), 0..2);
         assert_eq!(before.context(2), 2..4);
+    }
+}
+
+#[test]
+fn seeded_empty_quotes_separate_replies_until_they_contain_text() {
+    let prefix = "> - *First\r\n";
+    let item = format!("{prefix}> note\r\n> reply*\r\n");
+    let mut source = item.repeat(80);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let at = 40 * item.len() + prefix.len();
+    let mut previous = "> note";
+    // A break leaves the reply on its own. With content, keep the
+    // whole list item so the parser can pair the emphasis markers.
+    for (line, start) in [
+        (">", 122),
+        (">    > \u{2003}", 122),
+        (">     >", 120),
+        ("> \u{200b}", 120),
+        ("   > >", 122),
+        ("    >", 120),
+        (&">".repeat(255), 122),
+        (&">".repeat(256), 120),
+        ("> 🦊", 120),
+    ] {
+        doc.replace(at..at + previous.encode_utf16().count(), line)
+            .unwrap();
+        source.replace_range(at..at + previous.len(), line);
+        let view = doc.markdown().unwrap();
+        assert_eq!(view.context(122).start, start, "{line:?}");
+        check_styles(&doc, &source, line);
+        previous = line;
     }
 }
 

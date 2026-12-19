@@ -748,7 +748,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             _ => return Ok(()),
         };
         let clock = wall::Clock::new(&plan)?;
-        let origin = clock.as_ref().map_or_else(Instant::now, |c| c.origin);
+        let origin = clock.as_ref().map_or_else(Instant::now, |c| c.poll.origin);
         let inputs = HostInputs {
             viewport: viewport(size),
             platform: Box::new(font.measurer()),
@@ -1354,7 +1354,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
         let due = activity::next_deadline(self.activities.as_deref_mut(), due);
         self.clock
             .as_ref()
-            .map(|c| due.map_or(c.next, |at| at.min(c.next)))
+            .and_then(|c| c.poll.deadline(due))
             .or(due)
     }
     fn wake(&mut self, now: f64) -> Result<(), String> {

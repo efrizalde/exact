@@ -824,3 +824,68 @@ fn a_numeric_updated_at_order_with_remove_opens_without_stamps() {
     })
     .unwrap();
 }
+
+#[test]
+fn wall_correction_reaches_the_next_tick_without_moving_its_deadline() {
+    use exact_plan::Value;
+    use std::{cell::Cell, rc::Rc, time::UNIX_EPOCH};
+
+    let source = CLOCK_FIXTURE
+        .replace("locale: string", "timeZone: string")
+        .replace(
+            "sampled = performanceNow()",
+            "sampled = wall.epochAtZero + performanceNow()",
+        )
+        .replace(
+            "  view:",
+            "  task tick mount:\n    every(1000, sample)\n  view:",
+        );
+    let mut engine = clock_engine(&clock_fixture(&source));
+    let now = Rc::new(Cell::new(0.));
+    let elapsed = now.clone();
+    clock::open_clocked(
+        &mut engine,
+        "/",
+        move || elapsed.get(),
+        || UNIX_EPOCH + std::time::Duration::from_secs(10),
+        None,
+    )
+    .unwrap();
+    let deadline = engine.timer_deadline().unwrap();
+    now.set(500.);
+    let corrected = 10_000. + 86_400_000.;
+    let date = UNIX_EPOCH + std::time::Duration::from_millis(86_410_500);
+    clock::refresh_wall(&mut engine, || date, "America/Vancouver".into()).unwrap();
+    assert_eq!(engine.now_ms(), 0.);
+    assert_eq!(
+        engine.resource("wall"),
+        Some(&Value::record(vec![
+            Value::Number(corrected),
+            Value::Number(engine.wall_time().utc_offset),
+            Value::str("America/Vancouver"),
+        ]))
+    );
+    let zone_change = exact_origin_state::time::WallSample {
+        time: exact_origin_state::time::WallTime {
+            epoch_at_zero: corrected,
+            utc_offset: 345.,
+        },
+        zone: "Asia/Kathmandu".into(),
+    };
+    assert_eq!(engine.refresh_wall_clock(&zone_change), Verdict::Accepted);
+    assert_eq!(
+        engine.resource("wall"),
+        Some(&Value::record(vec![
+            Value::Number(corrected),
+            Value::Number(345.),
+            Value::str("Asia/Kathmandu"),
+        ]))
+    );
+    assert_eq!(engine.timer_deadline(), Some(deadline));
+    now.set(1000.);
+    assert_eq!(engine.clock_to(now.get()), Verdict::Accepted);
+    assert_eq!(
+        engine.slot("sampled"),
+        Some(&Value::Number(corrected + 1000.))
+    );
+}

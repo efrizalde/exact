@@ -4,7 +4,9 @@
 mod updates;
 
 use crate::build::SelectedPlan;
-use exact_apple_tool::build::{carrier_bindings, LinkSelection, TIER2_TEXT_C_HEADER};
+use exact_apple_tool::build::{
+    carrier_bindings, link_wall_clock, LinkSelection, TIER2_TEXT_C_HEADER,
+};
 
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
 pub fn emit_links(selected: &SelectedPlan) -> (String, String) {
@@ -534,11 +536,18 @@ func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? {{
     }
     swift.push_str("  return Array(url.utf8).withUnsafeBufferPointer { exact_session_open(session, $0.baseAddress, $0.count) }\n}\n");
 
-    // Live clock & deadline wake (`P9`: no-ops when the plan declares no timers/debounces).
+    let observer = if selected.archive_plan.wall_clock {
+        link_wall_clock(header, swift, selected.worker_engine, selected.origin);
+        swift.push_str(include_str!("../swift/WallClock.swift"));
+        "observeWallClock(host)"
+    } else {
+        ""
+    };
     if selected.clock {
         let frame_paced = selected.frame_timers;
         swift.push_str(&format!(
-            r#"func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
+            r#"@MainActor func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
+  {observer}
   _ = exact_session_live_clock(session, macHostNowMs)
   host.wakeStorage = MacWakeHost(framePaced: {frame_paced})
 }}
@@ -552,45 +561,41 @@ func cancelAppClock(_ host: SessionView) {{
 "#
         ));
         if selected.captured.is_some_and(|c| c.clock) {
-            swift.push_str(&format!(r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {{
-  exact_session_deadline(session, now, at, leeway, token)
-}}
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {{
-  guard let token else {{ return false }}
+            swift.push_str(r#"let queryAppDeadline = exact_session_deadline
+let releaseAppDeadlineArm = exact_armed_deadline_release
+func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
+  guard let token else { return false }
   var ran = false
   _ = exact_session_wake(session, token, now, &ran)
   return ran
-}}
-func releaseAppDeadlineArm(_ token: OpaquePointer) {{
-  exact_armed_deadline_release(token)
-}}
-func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {{
-  guard let lhs, let rhs else {{ return lhs == nil && rhs == nil }}
+}
+func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {
+  guard let lhs, let rhs else { return lhs == nil && rhs == nil }
   return exact_armed_deadline_same(lhs, rhs)
-}}
+}
 "#
-            ));
+            );
         } else {
-            swift.push_str(&format!(
-                r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {{
+            swift.push_str(
+                r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {
   token.pointee = nil
   return exact_session_deadline(session, now, at, leeway)
-}}
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {{
+}
+func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
   exact_session_wake(session, now)
-}}
-@inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {{}}
-@inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {{ true }}
+}
+@inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {}
+@inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool { true }
 "#
-            ));
+            );
         }
     } else {
-        swift.push_str(
-            r#"@inline(__always) func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
-@inline(__always) func rearmAppClock(_ host: SessionView) {}
-@inline(__always) func cancelAppClock(_ host: SessionView) {}
-"#,
-        );
+        swift.push_str(&format!(
+            r#"@inline(__always) @MainActor func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{ {observer} }}
+@inline(__always) func rearmAppClock(_ host: SessionView) {{}}
+@inline(__always) func cancelAppClock(_ host: SessionView) {{}}
+"#
+        ));
     }
 }
 

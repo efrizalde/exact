@@ -42,9 +42,11 @@ fn environment() {
     assert_eq!(std::env::var("CARGO_MANIFEST_DIR").unwrap(), env!("CARGO_MANIFEST_DIR"));
     assert_eq!(std::env::var("CARGO_PKG_NAME").unwrap(), "leaf");
     assert_eq!(std::env::var("SLICE_VALUE").unwrap(), "two words");
-    let own = std::env::current_exe().unwrap();
-    assert!(own.parent().unwrap().parent().unwrap().join("leaf").exists(), "Cargo profile ancestry is preserved");
-    let bin = std::process::Command::new(env!("CARGO_BIN_EXE_leaf")).output().unwrap();
+    let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let leaf = std::path::Path::new(env!("CARGO_BIN_EXE_leaf")).canonicalize().unwrap();
+    let profile = leaf.parent().unwrap();
+    assert!(own.starts_with(profile), "test {own:?} is outside the Cargo profile {profile:?}");
+    let bin = std::process::Command::new(leaf).output().unwrap();
     assert_eq!(bin.stdout, b"artifact-bin\n");
     assert!(std::process::Command::new("cargo").args(["build", "--offline", "-p", "leaf"]).status().unwrap().success());
 }

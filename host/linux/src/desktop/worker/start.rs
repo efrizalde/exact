@@ -144,7 +144,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
         host.wall = wall;
         host.wall
             .as_ref()
-            .map_or_else(Instant::now, |clock| clock.origin)
+            .map_or_else(Instant::now, |clock| clock.poll.origin)
     };
     #[cfg(not(feature = "wall-clock"))]
     let origin = Instant::now();

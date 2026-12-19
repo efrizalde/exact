@@ -269,7 +269,11 @@ fn wall_clock(
     Ok((epoch, offset))
 }
 
-#[cfg(any(all(exact_wall_clock, target_vendor = "apple"), all(test, unix)))]
+#[cfg(any(
+    all(exact_wall_clock, target_vendor = "apple"),
+    all(target_os = "macos", not(exact_core_product)),
+    all(test, unix)
+))]
 #[path = "clock_place.rs"]
 pub(super) mod clock_place;
 

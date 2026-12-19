@@ -501,6 +501,7 @@ struct MacSectionHeaders {
 ");
     }
     if selected.scroll {
+        swift.push_str(include_str!("../swift/StripReader.swift"));
         swift.push_str(
             r#"@MainActor func macScrollIsLive(_ view: NSView) -> Bool { (view as? SceneScrollView)?.isLiveScrolling == true }
 func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }

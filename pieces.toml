@@ -4052,6 +4052,9 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [63, "Restore a horizontal strip after AppKit clamps its reading position during a pane or safe area resize (LLP 1252 D3)."],
+  [2, "Include the focused AppKit segmented control in window Tab traversal (LLP 1252 D3)."],
+  [1, "Keep the focused AppKit view with a moving inspector while identifying shared field editors separately (LLP 1263.001 D1)."],
   [3, "Translate the AppKit document on both axes for uniform safe area changes (LLP 1253.000 D1)."],
   [2, "Honor a changed scrollTop when the AppKit inspector has no vertical travel (LLP 1252 D3)."],
   [38, "Preserve the inspector reader when AppKit moves clearance between edges before placing the pane (LLP 1252 D3)."],

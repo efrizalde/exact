@@ -33,7 +33,7 @@ pub fn root() -> PathBuf {
         .expect("workspace exists")
 }
 
-fn tool_command(program: impl AsRef<OsStr>) -> Command {
+pub fn tool_command(program: impl AsRef<OsStr>) -> Command {
     raise_open_file_limit();
     Command::new(tool_program(
         program.as_ref(),

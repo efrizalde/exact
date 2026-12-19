@@ -259,6 +259,12 @@ edit can put another row at the same index. Publish bindings and children
 against the slots in edit order, even for two insertions at the front
 (`a_second_insert_at_the_front_keeps_each_binding_with_its_row`). A new
 collection also uses these slots for its first walk, in insertion order.
+A newly attached parent with one declared child can use that child
+as its complete insertion receipt. Check the lengths before opening
+the receipt. Borrow its label and identifier for the mount and keep
+the text owned by the scene. The identifier's presence bit distinguishes
+an empty name from an absent one
+(`a_fresh_child_only_copies_its_label_into_the_scene`).
 Creation starts with empty properties, so a row born without a test
 identifier needs no clear. Keep an explicit empty string distinct from
 absence, and clear the identifier when a retained row loses it
@@ -420,6 +426,12 @@ keep the row's own style. A refused turn restores the previous row and
 driver value together
 (`a_changed_box_keeps_one_computed_style_across_rollback`,
 `retaining_a_driver_copy_requires_the_complete_style`).
+
+When looking up a shared solver style, reject differing widths first.
+For absolute boxes also reject a differing top inset before comparing
+the complete style. Vertical lists often differ only there. A matching
+width and top still require checking every other field
+(`absolute_offset_misses_reject_vertical_origins_first`).
 
 For an absolute container whose only changes replace pixel offsets,
 the layout driver can copy its current solver style and change those

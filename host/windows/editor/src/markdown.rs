@@ -39,10 +39,6 @@ fn lines(text: &Rope, range: Range<usize>) -> RopeSlice<'_> {
     text.slice(text.line_to_char(range.start)..text.line_to_char(range.end))
 }
 
-fn blank(line: RopeSlice<'_>) -> bool {
-    line.chars().all(char::is_whitespace)
-}
-
 impl Index {
     fn splice(&mut self, at: Range<usize>, blocks: &str, groups: &str) {
         let start = at.start;
@@ -76,18 +72,19 @@ impl Index {
         if size > 2 * GROUP {
             return false;
         }
-        let part = lines(text, group.start..end);
+        let part = lines(text, group.start..end).to_string();
         let last = self.blocks.char(group.end - 1);
-        if part.lines().take(size - 1).any(blank) || blank(part.line(size - 1)) != (last == '\n') {
+        let blank = part.split('\n').take(size).position(md::is_blank_line);
+        if blank != (last == '\n').then_some(size - 1) {
             return false;
         }
         let spaces = || " ".repeat(size - 1);
         let marks = if marked {
-            let Some(marks) = marked_breaks(&part.to_string(), spaces()) else {
+            let Some(marks) = marked_breaks(&part, spaces()) else {
                 return false;
             };
             marks
-        } else if independent(&part.to_string()) {
+        } else if independent(&part) {
             if size == group.len() {
                 return true;
             }
@@ -277,7 +274,7 @@ fn restarts(source: &str, count: usize) -> String {
             (true, true) => FENCE,
             (true, false) => '\n',
             (false, true) => BODY,
-            _ if line.trim().is_empty() => '\n',
+            _ if md::is_blank_line(line) => '\n',
             _ => ' ',
         });
         if fences.peek().is_some() {
