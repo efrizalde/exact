@@ -25,10 +25,11 @@ extension TextReplacement {
   }
 
   @MainActor private func publish(_ host: SessionView, _ draft: MacTextDraft, _ result: NSRange) {
-    if !draft.changeOnly { draft.lastAuthoredValue = draft.draftText }
     draft.selectionWatch.selected(result, direction: "none")
     guard !draft.changeOnly, let scene = host.snapshot, let row = scene.node(node) else { return }
-    let offsets = (draft as? SceneTextAreaView)?.sourceSelection(result).1 ?? result
+    var offsets = result
+    draft.lastAuthoredValue =
+      (draft as? MacSelectionSource)?.sourceForSelection(&offsets) ?? draft.draftText
     let record =
       "\(text.utf8.count)\n\(text)\(offsets.location) \(NSMaxRange(offsets)) none measure\n\(draft.lastAuthoredValue)"
     host.editorData.selections.post(host, scene, row, .rangereplacement, record)

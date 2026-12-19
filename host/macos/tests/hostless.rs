@@ -765,14 +765,19 @@ component Detail:
         applier.contains("macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)")
     );
     assert!(fonts.contains("postScriptName"));
-    assert!(links_full.contains(
-        "let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance"
-    ));
+    let configure = links_full
+        .split_once("func configureMacFieldView(")
+        .unwrap()
+        .1;
+    let (_, themed) = configure
+        .split_once(
+            "let dark = view.superview != nil ? macViewIsDark(view) : host.isDarkAppearance",
+        )
+        .unwrap();
+    assert!(themed.contains("applyMacFieldBox(field, node, snapshot, dark)"));
+    assert!(themed.contains("applyMacFieldBox(areaScroll, node, snapshot, dark,"));
     assert!(links_full
         .contains("let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)"));
-    assert!(links_full.contains(
-        "let dark = areaScroll.superview != nil ? macViewIsDark(areaScroll) : host.isDarkAppearance"
-    ));
     assert!(links_full.contains("macWhitespaceIsPreLine"));
 
     // 3. Field IME pendingValue, fieldPolicy/fieldChange, placeholder clear, and re-entrant take().

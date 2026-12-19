@@ -1,25 +1,24 @@
 import AppKit
 
 @MainActor protocol MacSelectionSource {
-  func sourceSelection(_ range: NSRange) -> (String, NSRange)
+  func sourceForSelection(_ selection: inout NSRange) -> String
 }
 
 @MainActor final class MacSelections {
   weak var active: MacSelectionWatch?
   var revision: UInt64 = 0
 
-  @discardableResult func post(
+  func post(
     _ host: SessionView, _ scene: Snapshot, _ node: ExactSceneNode, _ event: SceneNativeEvent,
     _ record: String
-  ) -> Bool {
-    guard !host.retired, host.snapshot === scene, let session = host.session else { return false }
+  ) {
+    guard !host.retired, host.snapshot === scene, let session = host.session else { return }
     let target = ExactSceneTarget(
       revision: scene.header.revision, node: node.node, generation: node.generation)
     revision += 1
     guard postAppNativeEventWithRequest(session, target, event.rawValue, revision, record, scene)
-    else { return false }
+    else { return }
     host.take()
-    return true
   }
 }
 
@@ -41,6 +40,8 @@ import AppKit
   var direction = "none"
 
   func reset() {
+    changed = false
+    last = nil
     saved = nil
     direction = "none"
   }
@@ -49,13 +50,11 @@ import AppKit
     _ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView?, paragraph: Bool
   ) {
     guard let node = host.snapshot?.node(id) else { return }
-    let replaced = owner !== view || self.id != id || generation != node.generation
-    if replaced {
+    if owner === view, self.id == id, generation == node.generation {
+      if self.editor === editor { return }
+    } else {
       reset()
-      last = nil
-      changed = false
     }
-    guard replaced || self.editor !== editor else { return }
     self.host = host
     self.id = id
     self.owner = view
@@ -113,10 +112,10 @@ import AppKit
     if editor.hasMarkedText() {
       changed = false
       refresh()
-      return
+    } else {
+      let range = editor.selectedRange()
+      selected(range, direction: saved == range ? direction : "none")
     }
-    let range = editor.selectedRange()
-    selected(range, direction: saved == range ? direction : "none")
   }
 
   func selected(_ range: NSRange, direction: String) {
@@ -144,8 +143,8 @@ import AppKit
     let range = editor?.selectedRange() ?? saved ?? NSRange()
     guard range.location != NSNotFound, NSMaxRange(range) <= value.utf16.count else { return }
     let notify = changed && !marked
-    let (source, offsets) =
-      (editor as? MacSelectionSource)?.sourceSelection(range) ?? (value, range)
+    var offsets = range
+    let source = (editor as? MacSelectionSource)?.sourceForSelection(&offsets) ?? value
     // The worker can have published the controlled echo before AppKit takes it.
     if notify, macCoreOffMain, node.flags & SceneFlag.fieldInput != 0, !macEditsSettled(host),
       !source.utf8.elementsEqual(scene.text(id).utf8), host.sessionError().isEmpty
@@ -182,23 +181,27 @@ import AppKit
     guard macMeasuresRanges || paragraph, !editor.isHiddenOrHasHiddenAncestor,
       let window = editor.window
     else { return [] }
+    let visible = editor.visibleRect
+    func project(_ box: NSRect) -> NSRect? {
+      guard box.height > 0, visible.intersects(box.insetBy(dx: -0.5, dy: 0)) else { return nil }
+      var local = box
+      if range.length == 0 { local.size.width = 0 }
+      return editor.convert(local, to: host)
+    }
     if editor.isFieldEditor {
       var actual = NSRange()
       let screen = editor.firstRect(forCharacterRange: range, actualRange: &actual)
-      guard actual == range, screen.height > 0 else { return [] }
-      var local = editor.convert(window.convertFromScreen(screen), from: nil)
-      guard editor.visibleRect.intersects(local.insetBy(dx: -0.5, dy: 0)) else { return [] }
-      if range.length == 0 { local.size.width = 0 }
-      return [editor.convert(local, to: host)]
+      let local = editor.convert(window.convertFromScreen(screen), from: nil)
+      guard actual == range, let box = project(local) else { return [] }
+      return [box]
     }
     guard let layout = editor.textLayoutManager, let content = layout.textContentManager,
       let start = content.location(content.documentRange.location, offsetBy: range.location),
       let end = content.location(start, offsetBy: range.length),
       let span = NSTextRange(location: start, end: end)
     else { return [] }
-    if let visible = layout.textViewportLayoutController.viewportRange,
-      start.compare(visible.location) == .orderedAscending
-        || end.compare(visible.endLocation) == .orderedDescending
+    if let viewport = layout.textViewportLayoutController.viewportRange,
+      !viewport.contains(span)
     {
       return []
     }
@@ -207,15 +210,12 @@ import AppKit
     var complete = true
     layout.enumerateTextSegments(in: span, type: .selection, options: [.rangeNotRequired]) {
       _, box, _, _ in
-      var local = box.offsetBy(dx: origin.x, dy: origin.y)
-      if range.length == 0 { local.size.width = 0 }
-      guard rects.count < 256, local.height > 0,
-        editor.visibleRect.intersects(local.insetBy(dx: -0.5, dy: 0))
+      guard rects.count < 256, let rect = project(box.offsetBy(dx: origin.x, dy: origin.y))
       else {
         complete = false
         return false
       }
-      rects.append(editor.convert(local, to: host))
+      rects.append(rect)
       return true
     }
     return complete ? rects : []

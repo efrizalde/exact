@@ -828,21 +828,9 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
         swift.push_str(
             r#"  return hints?.secure == 1 ? (view is SceneSecureTextField) : (view is SceneTextField)
 }
-func macFieldNodeId(_ view: NSView) -> UInt32? {
-"#,
-        );
-        if selected.header_search && selected.nav_chrome && selected.native_hints {
-            swift.push_str("  if let f = view as? MacHeaderSearch { return f.nodeId }\n");
-        }
-        if selected.recipient_fields {
-            swift.push_str("  if let f = view as? SceneRecipientField { return f.nodeId }\n");
-        }
-        swift.push_str(
-            r#"  if let f = view as? SceneTextField { return f.nodeId }
-  if let f = view as? SceneSecureTextField { return f.nodeId }
-  if let a = view as? SceneTextAreaView { return a.nodeId }
-  if let s = view as? SceneTextAreaScroll { return (s.documentView as? SceneTextAreaView)?.nodeId }
-  return nil
+@MainActor func macFieldNodeId(_ view: NSView) -> UInt32? {
+  let editor = (view as? SceneTextAreaScroll)?.documentView ?? view
+  return (editor as? MacDraftEditor)?.nodeId
 }
 func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
   host.deliverFieldSubmit(nodeId: id)
@@ -851,77 +839,51 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
   _ view: NSView, _ id: UInt32, _ node: ExactSceneNode, _ snapshot: Snapshot, _ host: SessionView,
   _ disabled: Bool, _ inert: Bool, _ testId: String?, _ fonts: inout MacUpdateFonts
 ) -> Bool {
-  let hasPolicy = (node.flags & SceneFlag.fieldPolicy) != 0
-  let permitsEdit =
-    !disabled && !inert && (node.flags & SceneFlag.fieldReadonly == 0)
-    && (!hasPolicy
-      || (node.flags & (SceneFlag.fieldEditable | SceneFlag.fieldInput | SceneFlag.fieldChange)) != 0)
-  let changeOnly = hasPolicy && (node.flags & SceneFlag.fieldInput) == 0 && (node.flags & SceneFlag.fieldChange) != 0
-  func configureLine(_ field: NSTextField & MacBorderSurface) -> MacFieldHints? {
-    field.isEnabled = !disabled && !inert
-    field.isEditable = permitsEdit
+  let scroll = view as? SceneTextAreaScroll
+  guard let draft = (scroll?.documentView ?? view) as? MacDraftEditor else { return false }
+  let policy = node.flags & SceneFlag.fieldPolicy != 0
+  let enabled = !disabled && !inert
+  let editable = enabled && node.flags & SceneFlag.fieldReadonly == 0
+    && (!policy || node.flags & (SceneFlag.fieldEditable | SceneFlag.fieldInput | SceneFlag.fieldChange) != 0)
+  draft.changeOnly = policy && node.flags & SceneFlag.fieldInput == 0 && node.flags & SceneFlag.fieldChange != 0
+  let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
+  let font = fonts.textFont(host, snapshot, id, ts, ts.map(snapshotTextStyleExtra))
+  let dark = view.superview != nil ? macViewIsDark(view) : host.isDarkAppearance
+  let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
+  let color = ink.map { packedNSColor(dark ? $0.dark : $0.light) } ?? .labelColor
+  let hints = snapshotFieldHints(snapshot, id)
+  let phColor = hints.flatMap { $0.coloured != 0 ? packedNSColor(dark ? $0.dark : $0.light) : nil }
+  let name = snapshot.name(id)
+  let alignment = macTextAlignment(ts)
+  if let field = view as? NSTextField & MacBorderSurface {
+    field.isEnabled = enabled
+    field.isEditable = editable
     if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }
-    let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
-    let font = fonts.textFont(host, snapshot, id, ts, ts.map(snapshotTextStyleExtra))
     if field.font != font { field.font = font }
-    field.applyMacAlignment(macTextAlignment(ts))
-    let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance
+    field.applyMacAlignment(alignment)
     applyMacFieldBox(field, node, snapshot, dark)
-    let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-    field.textColor = ink.map { packedNSColor(dark ? $0.dark : $0.light) } ?? .labelColor
-    let hints = snapshotFieldHints(snapshot, id)
+    field.textColor = color
     if let hints {
-      let phColor: NSColor? =
-        hints.coloured != 0 ? packedNSColor(dark ? hints.dark : hints.light) : nil
       field.applyPlaceholder(hints.placeholder, colour: phColor, dark: dark)
     } else {
       field.applyPlaceholder("", colour: nil)
     }
-    let name = snapshot.name(id)
     field.setAccessibilityLabel(name.isEmpty ? nil : name)
-    field.setAccessibilityIdentifier(testId ?? "")
-    return hints
-  }
+    (field as? SceneTextField)?.fieldHints = hints
 "#,
         );
         if selected.recipient_fields {
             swift.push_str(
-                r#"  if let field = view as? SceneRecipientField {
-    field.changeOnly = changeOnly
-    field.configure(snapshot, hints: configureLine(field))
-    if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
-    return true
-  }
-"#,
+                "    (field as? SceneRecipientField)?.configure(snapshot, hints: hints)\n",
             );
         }
         swift.push_str(
-            r#"  if let field = view as? SceneTextField {
-    field.host = host
-    field.changeOnly = changeOnly
-    field.fieldHints = configureLine(field)
-    if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
-    return true
-  }
-  if let field = view as? SceneSecureTextField {
-    field.host = host
-    field.changeOnly = changeOnly
-    _ = configureLine(field)
-    if macFieldSettled(host, node) { field.applyControlledValue(snapshot.text(id)) }
-    return true
-  }
-  if let areaScroll = view as? SceneTextAreaScroll {
+            r#"    if macFieldSettled(host, node) { draft.applyControlledValue(snapshot.text(id)) }
+  } else if let areaScroll = scroll {
     let area = areaScroll.textArea
-    area.host = host
-    area.isEditable = permitsEdit
-    area.isSelectable = !disabled && !inert
-    area.changeOnly = changeOnly
+    area.isEditable = editable
+    area.isSelectable = enabled
     if disabled && areaScroll.alphaValue == 1 { areaScroll.alphaValue = 0.45 }
-    let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
-    let font = fonts.textFont(host, snapshot, id, ts, ts.map(snapshotTextStyleExtra))
-    let dark = areaScroll.superview != nil ? macViewIsDark(areaScroll) : host.isDarkAppearance
-    let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-    let color = ink.map { packedNSColor(dark ? $0.dark : $0.light) } ?? .labelColor
 "#,
         );
         swift.push_str(if selected.markdown_editor {
@@ -934,13 +896,10 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
 "#
         });
         swift.push_str(
-            r#"    let hints = snapshotFieldHints(snapshot, id)
-    applyMacFieldBox(areaScroll, node, snapshot, dark, growing: hints?.contentSizing == 1)
+            r#"    applyMacFieldBox(areaScroll, node, snapshot, dark, growing: hints?.contentSizing == 1)
     if macFieldSettled(host, node) { area.applyControlledValue(snapshot.text(id)) }
-    let alignment = macTextAlignment(ts)
     if area.alignment != alignment { area.alignment = alignment }
     areaScroll.writingSettings = MacWritingSettings(hints)
-    let phColor = hints.flatMap { $0.coloured != 0 ? packedNSColor(dark ? $0.dark : $0.light) : nil }
     area.applyPlaceholder(hints?.placeholder ?? "", colour: phColor)
 "#,
         );
@@ -948,12 +907,10 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
             swift.push_str("    if hints?.contentSizing == 1 { area.applyGrowingEditor(ts) }\n");
         }
         swift.push_str(
-            r#"    let name = snapshot.name(id)
-    area.setAccessibilityLabel(name.isEmpty ? nil : name)
-    areaScroll.setAccessibilityIdentifier(testId ?? "")
-    return true
+            r#"    area.setAccessibilityLabel(name.isEmpty ? nil : name)
   }
-  return false
+  view.setAccessibilityIdentifier(testId ?? "")
+  return true
 }
 "#,
         );

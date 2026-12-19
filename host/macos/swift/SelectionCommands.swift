@@ -2,12 +2,7 @@ import AppKit
 
 typealias MacFieldSelection = MacSelectionWatch
 
-extension SceneTextAreaView: MacSelectionSource {
-  func sourceSelection(_ range: NSRange) -> (String, NSRange) {
-    var offsets = range
-    return (sourceForSelection(&offsets), offsets)
-  }
-}
+extension SceneTextAreaView: MacSelectionSource {}
 
 // The acknowledged revision owns the batch, even if an earlier edit publishes a new scene.
 struct MacFieldCommand {
@@ -38,11 +33,9 @@ struct MacFieldCommand {
       view.window === owner
     else { return true }
     let area = (view as? SceneTextAreaScroll)?.documentView as? SceneTextAreaView
-    let line = view as? NSTextField
-    let editor = area ?? (line?.currentEditor() as? NSTextView)
-    guard let draft = (area ?? view) as? MacTextDraft, editor?.hasMarkedText() != true else {
-      return true
-    }
+    let editor = area ?? ((view as? NSTextField)?.currentEditor() as? NSTextView)
+    guard let draft = (area ?? view) as? MacTextDraft, editor?.hasMarkedText() != true
+    else { return true }
     let value = draft.draftText as NSString
     func boundary(_ offset: UInt32) -> Int {
       let n = min(Int(offset), value.length)
