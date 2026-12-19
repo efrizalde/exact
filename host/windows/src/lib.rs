@@ -3,6 +3,7 @@ use display::host::ExactApp;
 pub use display::paint::{Effect, Quad};
 pub use display::{Frame, Held, Host};
 mod carrier;
+mod images;
 mod module;
 use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
 use exact_plan::Plan;
@@ -107,7 +108,9 @@ impl<C: display::Calls, H: display::Http> Animation<C, H> {
 const LINKS: Links = Links {
     data: None,
     fetches: None,
-    ..exact_core_link::dynamic(StyleColumn::Neutral)
+    // Fork slice (images): image rows admit; the picture provider in
+    // images.rs decodes data:/symbol: sources for the CPU painter.
+    ..exact_core_link::dynamic_images(StyleColumn::Neutral)
 };
 
 /// Only checked plans can reach CreateWindowExW. The loose-plan runner has
@@ -143,7 +146,7 @@ impl Program {
         let admission = LINKS.admit_selected::<false>(&plan)?;
         // Fork slice (koko-windows-host): EXACT_WINDOWS_DEGRADE=1 opens plans
         // using preview-unsupported features, warning instead of refusing.
-        // Images render as empty boxes, fetches/modules/commands stay inert.
+        // Fetches/modules/commands stay inert; images decode via images.rs.
         let degrade = std::env::var_os("EXACT_WINDOWS_DEGRADE").is_some();
         // Fork slice: a configured native module answers app
         // sources and module calls, so those admit without degrade.
@@ -160,7 +163,7 @@ impl Program {
         for node in plan.nodes.iter() {
             use NodeType::*;
             match NodeType::from_wire(node.node_type) {
-                Some(View | Text | ScrollView | List | Pressable | Control) => (),
+                Some(View | Text | ScrollView | List | Pressable | Control | Image) => (),
                 Some(TextInput) if warn("text input") => (),
                 Some(TextInput) => return Err("Windows text services are unavailable".into()),
                 Some(kind) if warn(&format!("{kind:?} nodes")) => (),
@@ -378,7 +381,7 @@ impl Display {
             None => ModuleCalls::none(),
         };
         let engine_wake = wake.clone();
-        let host = Host::boot_window_measured(
+        let mut host = Host::boot_window_measured(
             &program.app,
             (id, &program.url),
             (calls, ()),
@@ -388,6 +391,10 @@ impl Display {
             platform,
         )?;
         host.wake_with(Box::new(move || wake()));
+        // Fork slice (images): decode data:/symbol: image sources
+        // for the shared CPU painter, cached per source.
+        let mut pictures = images::Images::default();
+        host.pictures_with(Box::new(move |source| pictures.picture(source)));
         Ok(Self {
             host,
             view: Viewport {

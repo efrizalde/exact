@@ -1119,7 +1119,7 @@ where
             .retain(|source, _| held.binary_search(&source.as_str()).is_ok());
         self.stale |= self.given.len() != before;
         for source in held {
-            if let Some(picture) = pictures(source) {
+            if let Some(picture) = pictures(source).filter(|p| self.given.get(source) != Some(p)) {
                 self.given.insert(source.to_string(), picture);
                 self.stale = true;
             }
