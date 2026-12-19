@@ -29,7 +29,7 @@ pub use labels::{Measurer as LabelMeasurer, Style as LabelStyle};
 mod wheel;
 use display::paint::Effects;
 
-type Sample = dyn FnMut(&Host, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
+type Sample = dyn FnMut(&Host<ModuleCalls, ()>, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
     + Send
     + std::panic::UnwindSafe;
 
@@ -48,7 +48,7 @@ impl Animation {
     /// node ids only. Return the next absolute sample time or None to sleep
     /// until the scene changes. Late samples skip directly to the current time.
     pub fn new(
-        sample: impl FnMut(&Host, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
+        sample: impl FnMut(&Host<ModuleCalls, ()>, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
             + Send
             + std::panic::UnwindSafe
             + 'static,
@@ -89,7 +89,7 @@ impl Animation {
         batch: &mut Vec<Quad>,
         mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
     ) -> Result<bool, String> {
-        dispatch_frame::<false, false>(
+        dispatch_frame::<_, _, false, false>(
             host,
             input,
             spare,
@@ -413,7 +413,7 @@ impl Display {
         input: Input,
         mut show: impl FnMut(Frame, (u32, u32)) -> Result<Frame, String>,
     ) -> Result<bool, String> {
-        dispatch_frame::<false, false>(
+        dispatch_frame::<_, _, false, false>(
             &mut self.host,
             input,
             &mut self.spare,
@@ -434,7 +434,7 @@ impl Display {
         let Some(input) = self.view.accept(&message) else {
             return Ok(true);
         };
-        dispatch_frame::<true, true>(
+        dispatch_frame::<_, _, true, true>(
             &mut self.host,
             input,
             &mut self.spare,
@@ -455,7 +455,7 @@ impl Display {
         let Some(input) = self.view.accept(&message) else {
             return Ok(true);
         };
-        dispatch_frame::<true, false>(
+        dispatch_frame::<_, _, true, false>(
             &mut self.host,
             input,
             &mut self.spare,
@@ -495,7 +495,7 @@ pub fn dispatch_layers<C: display::Calls, H: display::Http>(
     batch: Option<&mut Vec<Quad>>,
     mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
-    dispatch_frame::<false, false>(host, input, spare, batch, None, None, |frame, q, _, _| {
+    dispatch_frame::<_, _, false, false>(host, input, spare, batch, None, None, |frame, q, _, _| {
         show(frame, q)
     })
 }
@@ -510,7 +510,7 @@ pub fn dispatch_composed<C: display::Calls, H: display::Http>(
     animation: Option<(&mut Animation, Duration)>,
     mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
-    dispatch_frame::<true, false>(
+    dispatch_frame::<_, _, true, false>(
         host,
         input,
         spare,
