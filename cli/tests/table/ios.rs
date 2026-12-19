@@ -1,6 +1,54 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn intersect_refusal_points_to_an_admitted_list_edge() {
+    let source = r#"component App:
+  state count = 10
+  action loadMore:
+    count = min(count + 10, 50)
+  view:
+    list virtualized=true height=200 estimated-item-height=44:
+      for i in range(min(count, 50)) key=i:
+        text `Row ${i}` height=44 intersect=loadMore
+"#;
+    let (web, _) = run(
+        "exact check web",
+        &[
+            (
+                "app.json",
+                br#"{"app":{"id":"com.example.feed","name":"Feed"}}"#,
+            ),
+            ("app.contract", source.as_bytes()),
+        ],
+    );
+    assert_eq!(web.exit_code, 0, "{:?}", web.findings);
+    let (ios, _) = run("exact check ios", &[("app.contract", source.as_bytes())]);
+    let key = "handlers.event.intersect";
+    assert_eq!(ios.exit_code, 1);
+    assert_eq!(finding_sites(&ios, key), [("app.contract", 8)]);
+    let error = finding(&ios, key).unwrap();
+    let hint = error.expected.as_deref().expect("intersect repair");
+    for term in ["`reachend=`", "`list virtualized=true`", "`scroll=`"] {
+        assert!(hint.contains(term), "{error:?}");
+    }
+    let fixed = source
+        .replace(" intersect=loadMore", "")
+        .replace("list virtualized", "list reachend=loadMore virtualized");
+    let offsets = r#"component App:
+  state top = 0
+  action moved(x: number, y: number):
+    top = y
+  view:
+    scroll height=200 scroll=moved:
+      text `Offset ${top}` height=600
+"#;
+    for repair in [fixed.as_str(), offsets] {
+        let (ios, _) = run("exact check ios", &[("app.contract", repair.as_bytes())]);
+        assert_eq!(ios.exit_code, 0, "{:?}", ios.findings);
+    }
+}
+
+#[test]
 fn module_refusal_names_only_unlinked_calls_and_explains_the_repair() {
     let entry = br#"use PhotoAsset, pickMedia as attach from "@exact/photos"
 use scheduleLocal from "@exact/notifications"

@@ -845,6 +845,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             } else {
                 computed::declared_solvers::<SELECT>(p)
             };
+            let flex = flex || (!product.flex && links.sheet_headers(p).is_some());
             a.count_str(UnlinkedFlex.key(), usize::from(flex && !product.flex), true);
             a.count_str(UnlinkedGrid.key(), usize::from(grid && !product.grid), true);
         }
@@ -891,6 +892,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let has_refreshing = has_prop(vocab::PropId::Refreshing);
     let has_submit = lookup("handlers.event.submit").is_some();
     let has_error = lookup("handlers.event.error").is_some();
+    let has_drag_start = lookup("handlers.event.scrolldragstart").is_some();
     let has_refresh = lookup("handlers.event.refresh").is_some();
     #[cfg(not(exact_core_no_std))]
     let android_motion = host == AdmissionHost::AndroidCanvas
@@ -1064,6 +1066,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
                 E::Error if has_error && name != Some("Image") => {
                     a.count_str("handlers.error-target", 1, true);
+                }
+                E::Scrolldragstart if has_drag_start && !is_refresh_owner(n.node_type) => {
+                    a.count_str("handlers.scrolldragstart-target", 1, true);
                 }
                 E::Refresh if has_refresh && !is_refresh_owner(n.node_type) => {
                     a.count_str("handlers.refresh-target", 1, true);

@@ -11,7 +11,7 @@ pub(crate) use storage::OrderPool;
 
 const FANOUT: usize = 32;
 const MIN: usize = FANOUT / 2;
-/// Up to six entries share a single slice and need no order arena.
+/// Up to six entries need no order arena.
 const SMALL_LIMIT: usize = 6;
 // Only the root may have fewer than MIN entries. Each additional level
 // multiplies the minimum row count by MIN, and the count fits in a u32.
@@ -90,11 +90,33 @@ impl Block {
         c
     }
 }
-fn copy_small(slice: &[(SlotId, u32)]) -> Result<Box<[(SlotId, u32)]>, CoreFault> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(slice.len())?;
-    v.extend_from_slice(slice);
-    Ok(v.into_boxed_slice())
+#[derive(Clone)]
+enum Small {
+    One((SlotId, u32)),
+    Slice(Box<[(SlotId, u32)]>, u32),
+}
+impl Small {
+    fn entries(&self) -> &[(SlotId, u32)] {
+        match self {
+            Self::One(entry) => core::slice::from_ref(entry),
+            Self::Slice(entries, _) => entries,
+        }
+    }
+    fn rendered(&self) -> u32 {
+        match self {
+            Self::One((_, width)) => *width,
+            Self::Slice(_, count) => *count,
+        }
+    }
+    fn try_clone(&self) -> Result<Self, CoreFault> {
+        let Self::Slice(entries, count) = self else {
+            return Ok(self.clone());
+        };
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(entries.len())?;
+        copy.extend_from_slice(entries);
+        Ok(Self::Slice(copy.into_boxed_slice(), *count))
+    }
 }
 
 #[derive(Clone)]
@@ -121,7 +143,7 @@ impl BTree {
 
 #[derive(Clone)]
 enum Repr {
-    Small(Box<[(SlotId, u32)]>, u32, OrderPool),
+    Small(Small, OrderPool),
     Tree(Box<[BTree; 1]>),
 }
 
@@ -140,7 +162,7 @@ const _: () = assert!(core::mem::size_of::<CountedOrderTree>() <= 32);
 impl CountedOrderTree {
     pub(crate) fn new(pool: OrderPool) -> Self {
         Self {
-            repr: Repr::Small(Box::default(), 0, pool),
+            repr: Repr::Small(Small::Slice(Box::default(), 0), pool),
         }
     }
 
@@ -159,7 +181,7 @@ impl CountedOrderTree {
     }
     pub fn len(&self) -> u32 {
         match &self.repr {
-            Repr::Small(entries, ..) => entries.len() as u32,
+            Repr::Small(small, _) => small.entries().len() as u32,
             Repr::Tree(t) => t[0].counts.logical_count,
         }
     }
@@ -168,7 +190,7 @@ impl CountedOrderTree {
     }
     pub fn rendered_len(&self) -> u32 {
         match &self.repr {
-            Repr::Small(_, rendered, _) => *rendered,
+            Repr::Small(small, _) => small.rendered(),
             Repr::Tree(t) => t[0].counts.rendered_count,
         }
     }
@@ -180,9 +202,9 @@ impl CountedOrderTree {
     }
     pub fn rank_rendered(&self, id: SlotId) -> Result<u32, CoreFault> {
         match &self.repr {
-            Repr::Small(entries, ..) => {
+            Repr::Small(small, _) => {
                 let mut before = 0u32;
-                for &(slot, w) in entries {
+                for &(slot, w) in small.entries() {
                     if slot == id {
                         return Ok(before);
                     }
@@ -195,7 +217,8 @@ impl CountedOrderTree {
     }
     pub fn rank_logical(&self, id: SlotId) -> Result<u32, CoreFault> {
         match &self.repr {
-            Repr::Small(entries, ..) => entries
+            Repr::Small(small, _) => small
+                .entries()
                 .iter()
                 .position(|&(slot, _)| slot == id)
                 .map(|i| i as u32)
@@ -205,11 +228,11 @@ impl CountedOrderTree {
     }
     pub fn select_rendered(&self, mut n: u32) -> Result<(SlotId, u32), CoreFault> {
         match &self.repr {
-            Repr::Small(entries, rendered, _) => {
-                if n >= *rendered {
+            Repr::Small(small, _) => {
+                if n >= small.rendered() {
                     return Err(CoreFault::OutOfBounds);
                 }
-                for &(slot, w) in entries {
+                for &(slot, w) in small.entries() {
                     if n < w {
                         return Ok((slot, n));
                     }
@@ -222,7 +245,8 @@ impl CountedOrderTree {
     }
     pub fn select_logical(&self, n: u32) -> Result<SlotId, CoreFault> {
         match &self.repr {
-            Repr::Small(entries, ..) => entries
+            Repr::Small(small, _) => small
+                .entries()
                 .get(n as usize)
                 .map(|&(slot, _)| slot)
                 .ok_or(CoreFault::OutOfBounds),
@@ -289,26 +313,29 @@ impl CountedOrderTree {
     ) -> Result<u32, CoreFault> {
         match &mut self.repr {
             Repr::Tree(t) => t[0].insert_in_turn(index, handle, rendered_width),
-            Repr::Small(entries, rendered, pool) => {
+            Repr::Small(small, pool) => {
+                let entries = small.entries();
                 if entries.iter().any(|&(s, _)| s.slot == handle.slot) {
                     return Err(CoreFault::StaleBase);
                 }
-                let Some(next_rendered) = rendered.checked_add(rendered_width) else {
+                let Some(next_rendered) = small.rendered().checked_add(rendered_width) else {
                     return Err(CoreFault::IntegerOverflow);
                 };
                 let pos = index as usize;
                 if pos > entries.len() {
                     return Err(CoreFault::OutOfBounds);
                 }
-                if entries.len() < SMALL_LIMIT {
+                if entries.is_empty() {
+                    *small = Small::One((handle, rendered_width));
+                    Ok(0)
+                } else if entries.len() < SMALL_LIMIT {
                     let mut next = Vec::new();
                     next.try_reserve_exact(entries.len() + 1)?;
                     next.extend_from_slice(&entries[..pos]);
                     next.push((handle, rendered_width));
                     next.extend_from_slice(&entries[pos..]);
                     let before = entries[..pos].iter().map(|&(_, w)| w).sum();
-                    *entries = next.into_boxed_slice();
-                    *rendered = next_rendered;
+                    *small = Small::Slice(next.into_boxed_slice(), next_rendered);
                     Ok(before)
                 } else {
                     let mut tree = BTree::new(pool)?;
@@ -328,7 +355,8 @@ impl CountedOrderTree {
     }
     pub(crate) fn remove_in_turn(&mut self, h: SlotId) -> Result<(u32, u32), CoreFault> {
         match &mut self.repr {
-            Repr::Small(entries, rendered, _) => {
+            Repr::Small(small, _) => {
+                let entries = small.entries();
                 let pos = entries
                     .iter()
                     .position(|&(s, _)| s == h)
@@ -336,15 +364,15 @@ impl CountedOrderTree {
                 let before: u32 = entries[..pos].iter().map(|&(_, w)| w).sum();
                 let width = entries[pos].1;
                 if entries.len() == 1 {
-                    *entries = Box::default();
-                    *rendered = 0;
+                    *small = Small::Slice(Box::default(), 0);
+                } else if entries.len() == 2 {
+                    *small = Small::One(entries[1 - pos]);
                 } else {
                     let mut next = Vec::new();
                     next.try_reserve_exact(entries.len() - 1)?;
                     next.extend_from_slice(&entries[..pos]);
                     next.extend_from_slice(&entries[pos + 1..]);
-                    *entries = next.into_boxed_slice();
-                    *rendered -= width;
+                    *small = Small::Slice(next.into_boxed_slice(), small.rendered() - width);
                 }
                 Ok((before, width))
             }
@@ -372,9 +400,7 @@ impl CountedOrderTree {
     }
     pub(crate) fn try_clone(&self) -> Result<Self, CoreFault> {
         let repr = match &self.repr {
-            Repr::Small(entries, rendered, pool) => {
-                Repr::Small(copy_small(entries)?, *rendered, pool.clone())
-            }
+            Repr::Small(small, pool) => Repr::Small(small.try_clone()?, pool.clone()),
             Repr::Tree(t) => Repr::Tree(try_box(t[0].clone())?),
         };
         Ok(Self { repr })
@@ -390,8 +416,8 @@ impl CountedOrderTree {
     }
     pub fn iter(&self) -> OrderCursor<'_> {
         match &self.repr {
-            Repr::Small(entries, ..) => OrderCursor {
-                kind: CursorKind::Slice(entries),
+            Repr::Small(small, _) => OrderCursor {
+                kind: CursorKind::Slice(small.entries()),
             },
             Repr::Tree(t) => {
                 let mut blocks = [0; LEVELS];

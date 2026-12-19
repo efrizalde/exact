@@ -389,11 +389,14 @@ fn seeded_single_child_keeps_sibling_storage_inline() {
     row.put(&button, 0., 0.);
     let mut order = siblings(&row, vec![button.clone().upcast()]);
     let children = order.get_mut(&row).unwrap();
-    assert_eq!(children.tail.capacity(), 0);
+    assert_eq!(children.earlier.capacity(), 0);
     let label = Label::new(None);
     row.put(&label, 0., 0.);
     children.push(label.clone().upcast());
-    assert_eq!(children.tail.as_slice(), [label.clone().upcast::<Widget>()]);
+    assert_eq!(
+        children.earlier.as_slice(),
+        [button.clone().upcast::<Widget>()]
+    );
     button.insert_after(&row, Some(&label));
     native::restack(order, [], &gtk4::Overlay::new(), &Default::default());
     assert_eq!(
@@ -540,4 +543,32 @@ fn seeded_desktop_roles_restore_both_flags_before_naming_a_button() {
             assert!(gtk4::test_accessible_has_state(&button, key), "{key:?}");
         }
     }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_departing_rows_bound_the_next_widget_map() {
+    let controls = directory();
+    let mut widgets = HashMap::new();
+    for c in &controls {
+        widgets.insert(c.target, mount(c));
+    }
+    let count = widgets.len();
+    assert!(count >= 8);
+    let first = controls[0].target;
+    let retained = widgets[&first].widget.clone();
+    let previous = native::refill(&mut widgets, 4 * count);
+    assert!(widgets.is_empty());
+    assert_eq!(previous.len(), count);
+    let reserved = widgets.capacity();
+    assert!((count..4 * count).contains(&reserved));
+    widgets.extend(previous);
+    assert_eq!(widgets.capacity(), reserved);
+    assert_eq!(widgets[&first].widget, retained);
+
+    let previous = native::refill(&mut widgets, 1);
+    assert_eq!(previous[&first].widget, retained);
+    assert!((1..count).contains(&widgets.capacity()));
+    assert!(native::refill(&mut widgets, count).is_empty());
+    assert_eq!(widgets.capacity(), 0);
 }

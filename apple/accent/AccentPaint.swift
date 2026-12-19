@@ -71,7 +71,7 @@ import UIKit
 }
 
 /// A raster tile holds resolved colours, so a row that paints the accent keeps its views.
-func paintsAccent(_ host: SessionView, _ paint: ExactScenePaint) -> Bool {
+func paintsAccent(_: SessionView, _ paint: ExactScenePaint) -> Bool {
   paint.accent != 0
 }
 

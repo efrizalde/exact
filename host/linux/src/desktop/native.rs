@@ -646,18 +646,23 @@ pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
 
+// Rebuilding a full list from zero moves the retained widgets at each growth.
+// Covered descendants need no native entry, and the next screen may be smaller.
+pub(super) fn refill(map: &mut HashMap<Target, Native>, count: usize) -> HashMap<Target, Native> {
+    let next = HashMap::with_capacity(map.len().min(count));
+    std::mem::replace(map, next)
+}
+
 #[derive(Default)]
 pub(super) struct Siblings {
-    first: Option<Widget>,
-    pub tail: Vec<Widget>,
+    last: Option<Widget>,
+    pub earlier: Vec<Widget>,
 }
 
 impl Siblings {
     pub fn push(&mut self, widget: Widget) {
-        if self.first.is_none() {
-            self.first = Some(widget);
-        } else {
-            self.tail.push(widget);
+        if let Some(previous) = self.last.replace(widget) {
+            self.earlier.push(previous);
         }
     }
 }
@@ -703,16 +708,14 @@ pub(super) fn restack<'a>(
         let parent = gone.parent();
         if parent.as_ref() == Some(root.upcast_ref()) {
             root.remove_overlay(gone);
-            continue;
-        }
-        if let Some(parent) = parent.and_downcast::<Fixed>() {
+        } else if let Some(parent) = parent.and_downcast::<Fixed>() {
             parent.remove(gone);
         }
     }
     // A departing sibling can make every following child look out of order.
     for (container, children) in siblings {
         let mut previous = None;
-        for child in children.first.iter().chain(&children.tail) {
+        for child in children.earlier.iter().chain(&children.last) {
             if child.prev_sibling().as_ref() != previous {
                 child.insert_after(&container, previous);
             }

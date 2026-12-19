@@ -579,6 +579,12 @@ pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutK
     })
 }
 
+pub fn needs_switch(p: &Plan) -> bool {
+    p.nodes
+        .iter()
+        .any(|n| form_control(p, &n) == Some(LayoutKind::Switch))
+}
+
 /// Products with a date control need the native calendar picker.
 pub fn needs_date_picker(p: &Plan) -> bool {
     p.nodes

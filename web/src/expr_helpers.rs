@@ -74,6 +74,10 @@ helpers! {
     Number => "const $num=s=>{s=s.trim();if(!/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(s))return null;const n=+s;return isFinite(n)&&(n||!/[1-9]/.test(s.split(/e/i)[0]))?n:null};",
     Parsed => include_str!("number-rows.js"),
     Fixed => "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';",
+    Decimal => concat!(
+        "const $group=Intl.NumberFormat('en-US').format;",
+        "const $decimal=n=>Number.isFinite(n)?$group(n):'';",
+    ),
     Range => range_source(false, false),
     RangeLimit => range_source(false, true),
     // Adding a day to a positive remainder can round a fractional offset up to the next minute.
@@ -129,6 +133,7 @@ pub(crate) fn function_helper(f: Stdlib) -> Option<Helper> {
         Stdlib::Slice => Some(Helper::Slice),
         Stdlib::ParseNumber => Some(Helper::Number),
         Stdlib::ToFixed => Some(Helper::Fixed),
+        Stdlib::FormatNumber => Some(Helper::Decimal),
         Stdlib::Range => Some(Helper::Range),
         Stdlib::FormatTime => Some(Helper::Time),
         Stdlib::FormatDate => Some(Helper::Date),

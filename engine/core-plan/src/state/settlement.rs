@@ -88,7 +88,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let publish_row = crate::field::repeated::<SELECT>(
             &self.plan,
             state.columns::<SELECT>(),
-            paint_rows,
+            self.styles.as_deref(),
             state.region.as_ref().and_then(|r| r.descriptions),
         );
         let mut refusal = None;

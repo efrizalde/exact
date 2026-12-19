@@ -113,8 +113,8 @@ pub(crate) struct List {
     /// driven by recent scroll delta so steady high-speed flings (48k–96k pt/s) stay ahead
     /// of the leading edge without enlarging trailing overscan (`LLP 1250.001`).
     lead_mult: [f64; 2],
-    /// A dense AppKit turn may keep the previous rows through bottom padding.
-    retain_at_bottom: bool,
+    /// A clipped buffer or a jump may keep adjacent mounted rows.
+    retain_rows: bool,
     #[cfg(test)]
     whole_invalidations: u64,
 }
@@ -538,7 +538,7 @@ impl List {
             opening_reserve: None,
             jump_buffer: None,
             lead_mult: [1.0, 1.0],
-            retain_at_bottom: false,
+            retain_rows: false,
             #[cfg(test)]
             whole_invalidations: 0,
         };
@@ -643,7 +643,7 @@ impl List {
         // A scroll report reads the installed list after the slot exchange.
         // Until then the mounted positions belong to the previous rows.
         if subject_changed || body_changed {
-            next.retain_at_bottom = false;
+            next.retain_rows = false;
         }
         let index_turn = (subject_changed || body_changed).then(|| IndexTurn::arm(self));
         let work = if subject_changed {

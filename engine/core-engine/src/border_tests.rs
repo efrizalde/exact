@@ -32,3 +32,44 @@ fn an_accent_pair_marks_only_the_colours_it_paints() {
     assert_eq!([literal.background_light, literal.background_dark], pair);
     assert_eq!([literal.top_light, literal.top_dark], pair);
 }
+
+#[test]
+fn an_accent_role_marks_its_paint_and_the_same_literal_pair_does_not() {
+    use crate::failure_tests::{test_host, Host, Op};
+    use crate::{CoreEngine, DEFAULT_VIEWPORT};
+    use exact_core_plan::StyleColumn;
+    use exact_engine_api::Engine;
+    use exact_scene::Paint;
+
+    let border = r#"border-width=2 border-style="solid""#;
+    let plan = contract::compile(&format!(
+        r##"component App:
+  view:
+    column:
+      view testId="role" width=80 height=40 background-color="AccentColor" {border} border-color="AccentColor"
+      view testId="fill" width=80 height=40 background-color="AccentColor" {border} border-color="#112233"
+      view testId="literal" width=80 height=40 background-color="light-dark(#0088ff, #0091ff)" {border} border-color="#0088ff"
+"##
+    ))
+    .unwrap();
+    let mut inputs = test_host(DEFAULT_VIEWPORT);
+    inputs.column = StyleColumn::Ios;
+    let mut host = Host {
+        engine: CoreEngine::new(plan, 7, inputs).unwrap(),
+        scene: Default::default(),
+        last: None,
+    };
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    let mut paint = |name: &str| {
+        let id = host.node(name);
+        host.scene.row::<Paint>(id).unwrap().0
+    };
+    let (role, fill, literal) = (paint("role"), paint("fill"), paint("literal"));
+    assert_eq!((role.accent, fill.accent, literal.accent), (0b11111, 1, 0));
+    assert_eq!(
+        (literal.background_light, literal.background_dark),
+        (role.background_light, role.background_dark)
+    );
+    assert_eq!(literal.top_light, role.top_light);
+}
