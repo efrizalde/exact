@@ -79,6 +79,15 @@ impl Retained {
             .iter()
             .find_map(|p| (&**p as &dyn Any).downcast_ref())
     }
+    pub(crate) fn part_mut<T: Part>(&mut self) -> Option<&mut T> {
+        let Self::Extended { parts, .. } = self else {
+            return None;
+        };
+        parts.iter_mut().find_map(|p| {
+            let part: &mut dyn Any = Rc::get_mut(p)?;
+            part.downcast_mut()
+        })
+    }
     pub(crate) fn replace(
         &mut self,
         bit: u8,
@@ -148,6 +157,16 @@ impl Part for Choices {
 pub(crate) struct Choice(pub u16, pub u32);
 impl Change for Choice {
     fn apply(&self, record: &mut Retained) -> Result<(), CoreFault> {
+        if let Some(existing) = record.part_mut::<Choices>() {
+            match existing.0.binary_search_by_key(&self.0, |p| p.0) {
+                Ok(i) => existing.0[i].1 = self.1,
+                Err(i) => {
+                    existing.0.try_reserve(1)?;
+                    existing.0.insert(i, (self.0, self.1));
+                }
+            }
+            return Ok(());
+        }
         let old = record.part::<Choices>().map_or(&[][..], |v| &v.0);
         let at = old.binary_search_by_key(&self.0, |p| p.0);
         if at.is_ok_and(|i| old[i].1 == self.1) {
@@ -214,6 +233,16 @@ impl Part for ChoicePairs {
 pub(crate) struct ChoicePair(pub u16, pub [u32; 2]);
 impl Change for ChoicePair {
     fn apply(&self, record: &mut Retained) -> Result<(), CoreFault> {
+        if let Some(existing) = record.part_mut::<ChoicePairs>() {
+            match existing.0.binary_search_by_key(&self.0, |p| p.0) {
+                Ok(i) => existing.0[i].1 = self.1,
+                Err(i) => {
+                    existing.0.try_reserve(1)?;
+                    existing.0.insert(i, (self.0, self.1));
+                }
+            }
+            return Ok(());
+        }
         let old = record.part::<ChoicePairs>().map_or(&[][..], |v| &v.0);
         let at = old.binary_search_by_key(&self.0, |p| p.0);
         if at.is_ok_and(|i| old[i].1 == self.1) {

@@ -565,6 +565,10 @@ Admission checks the height once for siblings and the position once per child. O
 
 A created or updated record shares the current row with the reader. An unpublished update also holds its original reader handle in the same record. Cancelling or removing the update drops that reference. Freezing the suffix releases the remaining originals before the delta leaves the session. A suffix of creations has none to release, and a single update names its slot directly. Created and removed records need no original handle. Removing a published row quarantines its slot, so its deleted contents can be released during the removal. The receipt holds the epoch needed to advance quarantine. A reader or delta retained by a caller owns its snapshot until that caller releases it.
 
+Iterators keep one page handle per level and visit occupied slots in order. The encoder writes the edits and child splices directly into the reserved output. In `encoding_interleaved_children_allocates_only_the_output`, 145 nodes and 49 child orders take one allocation. Synchronous preparation can share any of the last eight property records after a full equality check. A write to a shared record leaves its other readers unchanged.
+
+Each mounted box subscribes to its own inset edges even when it reuses a computed style. A change to the environment clears the mount cache before the next lookup. The journal keeps room for four layout preimages between turns and grows by sixteen per page during a larger turn. Growing the journal preserves the addresses of earlier entries.
+
 **Splice composition.** `coalesce_splices(pending_against_acked, next_turn_edits)` is a pure function. Its first argument names the acknowledged epoch and order roots, the immutable prefix already sent if any, and the projected head after pending edits. Its second names the expected head and gives edits in execution order. A mismatched epoch, head, parent or required anchor, or an output head not past the input head, returns `Err(StaleBase)`, so a list is never taken twice (`1190/splice-replay`). No operand changes. Admission of a source receipt alone does not establish a scene base.
 
 For each touched parent keep a counted sequence of spans referencing the acknowledged order, with inserted spans referencing new slot handles. The tree shares untouched base ranges. Split spans at touched boundaries, trim deletions, insert new spans and join adjacent compatible ranges. Resolve each edit against the **current projected sequence**, including all length changes from earlier edits. A move edit supplies its destination index **after** removal of the moved span (including handles in the unsent suffix), cutting the identified live span and reinserting it at that post-removal destination. Touching an already edited range retains the identity of its surviving and inserted portions. Overlapping deletes remove their still-live intersections once when composed from valid successive heads. A request to delete a required handle missing from its stated head is stale.
@@ -1182,12 +1186,17 @@ style cascade. Commit the new charges, cached fields and subscriptions
 together. A refused update leaves all three intact
 (`a_refused_translation_keeps_the_old_charge_and_can_retry`).
 
-During one such refresh, the evaluator can use the same operand and
-local buffers for successive expressions. Each expression starts with
-empty stacks, fresh execution limits and its own scope. Return only
+A region render or refresh owns the operand and local buffers for its
+bindings. Nested derives and list callbacks share the execution limits
+and use only the operands above their own stack base. A derive sees only
+its own locals. A callback also sees its enclosing locals. Each binding
+starts with empty stacks, fresh execution limits and its own scope. Return only
 empty buffers to the group. Discard a failed frame in full. After
 warm-up, another numeric load, bind and return at the same depth makes
 zero stack allocations (`repeated_evaluation_reuses_capacity_only`).
+For 32 text rows that each read a derive and uppercase a short ASCII
+label, the render allocates at most one more time than the same rows
+with literal labels (`one_render_shares_the_stack_across_bindings_and_their_derives`).
 
 A presenter can keep a clipped group of passive boxes at their initial
 solver positions. Require one immutable collection with stable keys,

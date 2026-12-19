@@ -29,17 +29,16 @@ impl Collections {
             .or_else(|| self.get(p).map(|c| &c.order))
     }
     pub(crate) fn children(&mut self, p: SlotId) -> Result<&mut CountedOrderTree, CoreFault> {
-        if self.parents.get(p.bits()).is_none() {
-            let order = if let Some(collection) = self.get(p) {
-                let mut order = collection.order.try_clone()?;
-                order.insert_in_turn(order.len(), p, 0)?;
-                order
-            } else {
-                CountedOrderTree::new(self.orders.clone())
+        let orders = &self.orders;
+        let items = &self.items;
+        self.parents.get_or_insert_with(p.bits(), || {
+            let Some(collection) = Self::lookup(items, p) else {
+                return Ok(CountedOrderTree::new(orders.clone()));
             };
-            self.parents.put(p.bits(), order);
-        }
-        Ok(self.parents.get_mut(p.bits()).unwrap())
+            let mut order = collection.order.try_clone()?;
+            order.insert_in_turn(order.len(), p, 0)?;
+            Ok(order)
+        })
     }
 }
 fn cut(index: u32, remove: u32) -> SpliceEdit {
@@ -65,6 +64,59 @@ impl CoreSession {
         }
         let batch = self.scratch.splices.last_mut().unwrap();
         batch.edits.append(edits)
+    }
+    // Sort references, leaving the turn buffer in journal order. Each parent
+    // gets one composition, in the order its edits were staged.
+    pub(crate) fn apply_splices(
+        &mut self,
+        epoch: u64,
+        reader: &mut crate::scene_delta::ReaderProjection,
+        pending: &mut crate::scene_delta::Pending,
+    ) -> Result<(), CoreFault> {
+        let batches = &self.scratch.splices;
+        let base = self.scene.splice_base();
+        if batches.iter().any(|batch| batch.base != base) {
+            return Err(CoreFault::StaleBase);
+        }
+        match batches.as_slice() {
+            [] => return Ok(()),
+            [batch] => {
+                return pending.splice(
+                    batch,
+                    reader,
+                    epoch,
+                    #[cfg(debug_assertions)]
+                    &mut self.counters,
+                )
+            }
+            _ => {}
+        }
+        let mut order = Vec::new();
+        order.try_reserve_exact(batches.len())?;
+        order.extend(
+            batches
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (b.parent.bits(), i)),
+        );
+        order.sort_unstable();
+        let mut slices: Vec<&[SpliceEdit]> = Vec::new();
+        for group in order.chunk_by(|a, b| a.0 == b.0) {
+            let parent = batches[group[0].1].parent;
+            slices.clear();
+            slices.try_reserve(group.len())?;
+            slices.extend(group.iter().map(|&(_, i)| &*batches[i].edits));
+            pending.splice_batches(
+                base,
+                parent,
+                &slices,
+                reader,
+                epoch,
+                #[cfg(debug_assertions)]
+                &mut self.counters,
+            )?;
+        }
+        Ok(())
     }
     /// Whether the turn's splices leave some parent's child order other than the reader's,
     /// each parent's batches composed from the order the turn began with

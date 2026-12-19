@@ -18,7 +18,25 @@ use core::cmp::Ordering;
 /// Rust's `str` order is code-point order, which differs between U+E000…
 /// U+FFFF and the astral planes.
 pub fn order(a: &str, b: &str) -> Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let min_len = ab.len().min(bb.len());
+    let mut i = 0;
+    while i + 8 <= min_len && ab[i..i + 8] == bb[i..i + 8] {
+        i += 8;
+    }
+    while i < min_len && ab[i] == bb[i] {
+        i += 1;
+    }
+    if i == min_len {
+        return ab.len().cmp(&bb.len());
+    }
+    if ab[i] < 0x80 && bb[i] < 0x80 {
+        return ab[i].cmp(&bb[i]);
+    }
+    while i > 0 && (ab[i] & 0xC0) == 0x80 {
+        i -= 1;
+    }
+    a[i..].encode_utf16().cmp(b[i..].encode_utf16())
 }
 
 /// The result would pass the byte bound.
@@ -132,6 +150,10 @@ pub(crate) fn clamp(index: f64, len: usize) -> usize {
 /// never grows its input — a cut half's U+FFFD is 3 bytes of its pair's 4 —
 /// so it needs no bound of its own.
 pub fn slice(s: &str, start: f64, end: f64) -> String {
+    if s.is_ascii() {
+        let (from, to) = (clamp(start, s.len()), clamp(end, s.len()));
+        return s[from..to.max(from)].to_owned();
+    }
     let units: Vec<u16> = s.encode_utf16().collect();
     let (from, to) = (clamp(start, units.len()), clamp(end, units.len()));
     if from >= to {
@@ -218,8 +240,33 @@ pub(crate) fn escape_html(text: &str, limit: usize) -> Result<Option<String>, To
 /// through one counter, so a `` $` ``/`$'` replacement that grows it
 /// quadratically stops at the bound, before anything past it is kept.
 pub fn replace_all(s: &str, find: &str, with: &str, limit: usize) -> Result<String, TooLong> {
-    let parts = template(with);
+    Ok(replace_all_opt(s, find, with, limit)?.unwrap_or_else(|| s.to_owned()))
+}
+
+pub(crate) fn replace_all_opt(
+    s: &str,
+    find: &str,
+    with: &str,
+    limit: usize,
+) -> Result<Option<String>, TooLong> {
     let mut b = Built::new(limit);
+    if !find.is_empty() && !with.contains('$') {
+        let mut end = 0;
+        for (at, m) in s.match_indices(find) {
+            if end == 0 {
+                b.out.reserve(s.len().min(limit));
+            }
+            b.text(&s[end..at])?;
+            b.text(with)?;
+            end = at + m.len();
+        }
+        if end == 0 {
+            return (s.len() <= limit).then_some(None).ok_or(TooLong);
+        }
+        b.text(&s[end..])?;
+        return b.finish().map(Some);
+    }
+    let parts = template(with);
     if find.is_empty() {
         let units: Vec<u16> = s.encode_utf16().collect();
         for at in 0..=units.len() {
@@ -235,7 +282,7 @@ pub fn replace_all(s: &str, find: &str, with: &str, limit: usize) -> Result<Stri
                 }
             }
         }
-        return b.finish();
+        return b.finish().map(Some);
     }
     // A non-empty `find` is well formed, so its matches begin and end on
     // character boundaries: the same matches as in UTF-16, found in UTF-8.
@@ -253,7 +300,7 @@ pub fn replace_all(s: &str, find: &str, with: &str, limit: usize) -> Result<Stri
         end = at + m.len();
     }
     b.text(&s[end..])?;
-    b.finish()
+    b.finish().map(Some)
 }
 
 /// `String.prototype.indexOf(needle)` (LLP 1088 §9.1): the first match's
@@ -262,6 +309,7 @@ pub fn replace_all(s: &str, find: &str, with: &str, limit: usize) -> Result<Stri
 /// boundaries: the same first match as in UTF-16, found in UTF-8.
 pub fn index_of(s: &str, needle: &str) -> f64 {
     match s.find(needle) {
+        Some(at) if s[..at].is_ascii() => at as f64,
         Some(at) => s[..at].encode_utf16().count() as f64,
         None => -1.0,
     }
@@ -270,10 +318,10 @@ pub fn index_of(s: &str, needle: &str) -> f64 {
 /// How many pieces `split(s, sep)` makes, counted before any is built, so
 /// the VM charges their list steps first (LLP 1090 D3).
 pub fn pieces(s: &str, sep: &str) -> usize {
-    if sep.is_empty() {
-        s.encode_utf16().count()
-    } else {
-        s.matches(sep).count() + 1
+    match sep.is_empty() {
+        true if s.is_ascii() => s.len(),
+        true => s.encode_utf16().count(),
+        false => s.matches(sep).count() + 1,
     }
 }
 
@@ -296,149 +344,5 @@ pub fn split(s: &str, sep: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Expected values from `bun -e`: `s.indexOf(t)`, and `s.split(sep)`
-    /// with each piece `.toWellFormed()`.
-    #[test]
-    fn index_of_and_split_are_javascripts() {
-        for (s, t, want) in [
-            ("hello", "l", 2.0),
-            ("hello", "", 0.0),
-            ("", "", 0.0),
-            ("hello", "z", -1.0),
-            ("a😀b", "b", 3.0),
-            ("😀😀", "😀", 0.0),
-            ("é😀é", "é", 0.0),
-            ("x😀é", "é", 3.0),
-        ] {
-            assert_eq!(index_of(s, t), want, "{s:?}.indexOf({t:?})");
-        }
-        for (s, sep, want) in [
-            ("a,b,,c", ",", vec!["a", "b", "", "c"]),
-            ("", ",", vec![""]),
-            ("", "", vec![]),
-            ("abc", "", vec!["a", "b", "c"]),
-            ("a😀", "", vec!["a", "\u{FFFD}", "\u{FFFD}"]),
-            ("aaa", "aa", vec!["", "a"]),
-            (",a,", ",", vec!["", "a", ""]),
-            ("a😀b😀", "😀", vec!["a", "b", ""]),
-        ] {
-            assert_eq!(split(s, sep), want, "{s:?}.split({sep:?})");
-            assert_eq!(pieces(s, sep), want.len(), "{s:?}.split({sep:?}).length");
-        }
-    }
-
-    /// Expected values from `bun -e`, `….toWellFormed()`.
-    #[test]
-    fn slice_is_javascripts_over_code_units() {
-        let inf = f64::INFINITY;
-        for (s, a, b, want) in [
-            ("hello", 1.0, 3.0, "el"),
-            ("hello", -3.0, inf, "llo"),
-            ("hello", 1.9, -1.2, "ell"),
-            ("hello", f64::NAN, 2.0, "he"),
-            ("hello", -inf, inf, "hello"),
-            ("hello", inf, 2.0, ""),
-            ("hello", 3.0, 1.0, ""),
-            ("a😀b", 1.0, 2.0, "\u{FFFD}"),
-            ("a😀b", 2.0, 4.0, "\u{FFFD}b"),
-            ("a😀b", 0.0, -1.0, "a😀"),
-            ("ab", -0.0, 1.0, "a"),
-            ("calc", 0.0, -1.0, "cal"),
-            ("", 0.0, inf, ""),
-        ] {
-            assert_eq!(slice(s, a, b), want, "{s:?}.slice({a}, {b})");
-        }
-    }
-
-    #[test]
-    fn transfer_html_checks_the_escaped_utf8_length() {
-        assert_eq!(escape_html("峰", 3), Ok(None));
-        assert_eq!(escape_html("峰", 2), Err(TooLong));
-        assert_eq!(escape_html("峰&😀", 12), Ok(Some("峰&amp;😀".into())));
-        assert_eq!(escape_html("峰&😀", 11), Err(TooLong));
-        assert_eq!(escape_html("峰&😀", 7), Err(TooLong));
-        assert_eq!(escape_html("&&", 9), Err(TooLong));
-    }
-
-    #[test]
-    fn replace_all_is_javascripts_with_get_substitution() {
-        for (s, find, with, want) in [
-            ("aXbXc", "X", "-", "a-b-c"),
-            ("aaa", "aa", "b", "ba"),
-            ("abc", "", "-", "-a-b-c-"),
-            ("😀", "", "", "😀"),
-            ("😀", "", "-", "-\u{FFFD}-\u{FFFD}-"),
-            ("😀😀", "", "", "😀😀"),
-            (
-                "abc",
-                "b",
-                "[$&|$`|$'|$$|$1|$<n>|$]",
-                "a[b|a|c|$|$1|$<n>|$]c",
-            ),
-            ("abc", "", "$`", "aababcabc"),
-            ("x.y", ".", "$$", "x$y"),
-            ("-5", "-", "", "5"),
-            ("abc", "d", "x", "abc"),
-            ("", "", " ", " "),
-        ] {
-            assert_eq!(
-                replace_all(s, find, with, usize::MAX).as_deref(),
-                Ok(want),
-                "{s:?}.replaceAll({find:?}, {with:?})"
-            );
-        }
-    }
-
-    /// The bound is the normalized result's UTF-8 length, exactly: a pair
-    /// an empty pattern split and rejoined counts 4, a lone half 3.
-    #[test]
-    fn replace_all_counts_split_pairs_at_the_byte_boundary() {
-        assert_eq!(replace_all("😀😀", "", "", 8).as_deref(), Ok("😀😀"));
-        assert_eq!(replace_all("😀😀", "", "", 7), Err(TooLong));
-        // A result that ends on a completed pair past the limit (the JS
-        // target's budget.js holds the same).
-        assert_eq!(replace_all("xxx", "x", "😀", 8), Err(TooLong));
-        assert_eq!(replace_all("xx", "x", "😀", 8).as_deref(), Ok("😀😀"));
-        let many = "😀".repeat(100);
-        assert_eq!(
-            replace_all(&many, "", "", 400).as_deref(),
-            Ok(many.as_str())
-        );
-        assert_eq!(replace_all(&many, "", "", 399), Err(TooLong));
-        // Each half alone, then a hyphen: 3 + 1 per half, 1 more at the start.
-        assert_eq!(replace_all("😀", "", "-", 9).map(|s| s.len()), Ok(9));
-        assert_eq!(replace_all("😀", "", "-", 8), Err(TooLong));
-        // The halves `` $` `` carries across pieces: h, h, l, h, l is a lone
-        // half and two pairs, 3 + 4 + 4.
-        assert_eq!(
-            replace_all("😀", "", "$`", 11).as_deref(),
-            Ok("\u{FFFD}😀😀")
-        );
-        assert_eq!(replace_all("😀", "", "$`", 10), Err(TooLong));
-        // A slice's half cut at the end is settled there, 3 bytes.
-        assert_eq!(slice("😀", 0.0, 1.0).len(), 3);
-    }
-
-    /// `` $` `` doubles the string at every boundary: the result is
-    /// quadratic, and the bound stops it before it is built.
-    #[test]
-    fn a_quadratic_substitution_traps_at_the_bound() {
-        let s = "x".repeat(10_000);
-        assert_eq!(replace_all(&s, "", "$`$'", 1 << 20), Err(TooLong));
-    }
-
-    /// Order across U+E000 and U+10000, where code-point order differs.
-    #[test]
-    fn order_is_code_unit_order() {
-        assert_eq!(order("09:30", "10:00"), Ordering::Less);
-        assert_eq!(order("\u{E000}", "\u{10000}"), Ordering::Greater);
-        assert!("\u{E000}" < "\u{10000}", "Rust's own order differs");
-        assert_eq!(order("a", "ab"), Ordering::Less);
-        assert_eq!(order("b", "ab"), Ordering::Greater);
-        assert_eq!(order("", "a"), Ordering::Less);
-        assert_eq!(order("é", "é"), Ordering::Equal);
-    }
-}
+#[path = "strings_tests.rs"]
+mod tests;

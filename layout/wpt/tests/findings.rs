@@ -9,6 +9,7 @@ use crate::{
 };
 
 mod alignment;
+pub(crate) mod auto_placement;
 mod baselines;
 mod sizing;
 mod stretch;
@@ -17,6 +18,18 @@ mod track_pairs;
 
 const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
+
+pub(crate) const TABLE_CAPTION: &str = r#"<style>
+        #t {display:flex;position:relative;align-items:baseline}
+        table {border-spacing:0}
+        #t > div,td {font-size:20px;line-height:0}
+        td {padding:4px}
+        span {display:inline-block;width:1em;height:1em}
+        </style><div id="t"><div data-offset-y="4"><span></span></div>
+        <table data-offset-y="0">
+          <caption style="block-size:24px;caption-side:bottom">Bottom</caption>
+          <tr style="vertical-align:baseline"><td><span></span><br><span></span></td></tr>
+        </table></div>"#;
 
 pub(crate) const INLINE_IMAGES: &str = r#"<div id="t">
     <div style="position:relative" data-expected-height="18">
@@ -460,11 +473,10 @@ fn grid_template_changes_recompute_names_and_clear_areas() {
     ] {
         refuse(&page.replace(from, to), "", "script");
     }
-    refuse(
-        &page.replace("</style>", "[data-offset-x]{height:5px}</style>"),
-        "",
-        "script",
-    );
+    for selector in ["[data-offset-x]", "body > div:last-child #probe"] {
+        let unstable = page.replace("</style>", &format!("{selector}{{height:5px}}</style>"));
+        refuse(&unstable, "", "script");
+    }
     refuse(
         &page.replace("display:grid", "display:grid;grid-template-areas:'x y'"),
         "",
@@ -550,6 +562,7 @@ fn grid_template_auto_repeat_rechecks_each_item_after_collapsing_tracks() {
     let run = fixture(page, script, crate::seeds::HARNESS);
     assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
     assert_eq!((run.reading.calls, run.reading.expectations), (2, 4));
+    admit(&format!(r#"<div id="log"></div>{page}"#), script);
     let stale = fixture(
         page,
         &script.replace("auto-fit", "auto-fill"),

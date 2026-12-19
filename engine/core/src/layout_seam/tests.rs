@@ -1030,3 +1030,89 @@ fn compact_inline_sharing_and_compact_slot_preserve_semantics() {
     assert!(a.set(StylePropId::HEIGHT, None, 1).unwrap());
     assert!(a.is_empty());
 }
+
+#[test]
+fn mount_memo_tracks_insets_and_invalidates_on_env_change_and_rollback() {
+    let mut session = crate::CoreSession::new(72);
+    session.set_layout_driver(Some(Box::new(MockDriver::default())));
+    enable_layout_env(
+        &mut session,
+        LayoutEnv {
+            viewport: [400.0, 800.0],
+            safe_area: [20.0, 0.0, 0.0, 0.0],
+            ..LayoutEnv::default()
+        },
+    );
+    let inset_site = StyleSite::new(
+        StyleIr::compile(&[StyleRule {
+            selector: Default::default(),
+            specificity: 1,
+            order: 0,
+            property: StylePropId::PAD_TOP,
+            operand: StyleOperand::Value(StyleValue::Inset(InsetLength {
+                edge: 0,
+                adjustment: 4 * 64,
+            })),
+        }])
+        .unwrap(),
+    );
+
+    let (a, b, c) = session
+        .turn(|t| {
+            let root = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(400 * 64, 800 * 64),
+                Default::default(),
+            )?;
+            let a = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                inset_site.clone(),
+            )?;
+            assert!(t.session.layout.styles.iter().any(|entry| {
+                entry
+                    .memo
+                    .is_some_and(|key| key.site == inset_site.ptr_key())
+            }));
+            let b = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                inset_site.clone(),
+            )?;
+            t.set_safe_area([40 * 64, 0, 0, 0])?;
+            let c = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                inset_site.clone(),
+            )?;
+            Ok((a, b, c))
+        })
+        .unwrap();
+
+    let expected = StyleValue::Length((40 + 4) * 64);
+    for id in [a, b, c] {
+        assert_eq!(session.computed_style(id).unwrap().padding[0], expected);
+    }
+
+    let refused = session.turn(|t| {
+        t.set_safe_area([10 * 64, 0, 0, 0])?;
+        Err::<(), _>(CoreFault::InvalidPlan)
+    });
+    assert_eq!(
+        refused,
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::InvalidPlan
+        )))
+    );
+    for id in [a, b, c] {
+        assert_eq!(session.computed_style(id).unwrap().padding[0], expected);
+    }
+}

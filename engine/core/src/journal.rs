@@ -55,7 +55,7 @@ pub struct TxnJournal {
     /// rows that stood are kept apart, in the same order: a row the turn mounts has no
     /// preimage and takes none's room.
     layout_rows: Vec<(SlotId, bool)>,
-    layout_preimages: Paged<(u32, LayoutRow), 4>,
+    layout_preimages: Paged<(u32, LayoutRow)>,
     layout_marks: Pages<TouchStamp>,
     // A mark covers a preimage only while its record survives in this turn.
     stamp: TouchStamp,
@@ -64,25 +64,31 @@ pub struct TxnJournal {
     meta_marks: Pages<TouchStamp>,
     node_marks: Pages<TouchStamp>,
 }
-/// A list that grows a page at a time: growing it during publication moves page handles,
-/// never the entries already written. It holds the preimages, which are large, four to
-/// a page, so a turn that touches one row holds a page no larger than a list's first
-/// block; the list of rows beside them is twelve bytes a row.
+/// Growing the journal moves only page handles. Keep four preimages for a
+/// recurring small edit and allocate sixteen at a time for a larger turn.
 ///
-/// The pages stand behind one pointer and its length, sixteen bytes in the session: a
-/// boxed slice of one list is the way to box the list with an allocation that can refuse.
+/// A boxed slice of one list keeps the session cost at sixteen bytes
+/// and lets the initial allocation fail.
 /// Every page but the last is full, so the length needs no word of its own.
-struct Paged<T, const PAGE: usize> {
+struct Paged<T> {
     pages: Box<[Vec<Vec<T>>]>,
 }
-impl<T, const PAGE: usize> Default for Paged<T, PAGE> {
+impl<T> Default for Paged<T> {
     fn default() -> Self {
         Self {
             pages: Box::default(),
         }
     }
 }
-impl<T, const PAGE: usize> Paged<T, PAGE> {
+impl<T> Paged<T> {
+    const FIRST: usize = 4;
+    const PAGE: usize = 16;
+    fn before_last(pages: usize) -> usize {
+        match pages {
+            0 | 1 => 0,
+            n => Self::FIRST + (n - 2) * Self::PAGE,
+        }
+    }
     fn pages(&self) -> &[Vec<T>] {
         self.pages.first().map_or(&[], Vec::as_slice)
     }
@@ -90,7 +96,7 @@ impl<T, const PAGE: usize> Paged<T, PAGE> {
         let pages = self.pages();
         pages
             .last()
-            .map_or(0, |last| (pages.len() - 1) * PAGE + last.len())
+            .map_or(0, |last| Self::before_last(pages.len()) + last.len())
     }
     fn reserve_one(&mut self) -> Result<(), CoreFault> {
         if self.pages.is_empty() {
@@ -100,9 +106,13 @@ impl<T, const PAGE: usize> Paged<T, PAGE> {
             self.pages = holder.into_boxed_slice();
         }
         let pages = &mut self.pages[0];
-        if pages.last().is_none_or(|last| last.len() == PAGE) {
+        let page_size = |n| if n == 1 { Self::FIRST } else { Self::PAGE };
+        if pages
+            .last()
+            .is_none_or(|last| last.len() == page_size(pages.len()))
+        {
             let mut page = Vec::new();
-            page.try_reserve_exact(PAGE)?;
+            page.try_reserve_exact(page_size(pages.len() + 1))?;
             pages.try_reserve(1)?;
             pages.push(page);
         }
@@ -127,8 +137,8 @@ impl<T, const PAGE: usize> Paged<T, PAGE> {
         let Some(pages) = self.pages.first_mut() else {
             return;
         };
-        pages.truncate(len.div_ceil(PAGE).max(1));
-        let before = (pages.len().max(1) - 1) * PAGE;
+        pages.truncate(1 + len.saturating_sub(Self::FIRST).div_ceil(Self::PAGE));
+        let before = Self::before_last(pages.len());
         if let Some(last) = pages.last_mut() {
             last.truncate(len.saturating_sub(before));
         }
@@ -296,11 +306,6 @@ impl TxnJournal {
         *mark = self.stamp;
         Ok(())
     }
-    pub(crate) fn layout_touched(&self, mark: Watermark) -> impl Iterator<Item = &SlotId> {
-        self.layout_rows[mark.layout_rows..]
-            .iter()
-            .map(|(id, _)| id)
-    }
     pub(crate) fn layout_rows_len(&self) -> usize {
         self.layout_rows.len()
     }
@@ -447,6 +452,7 @@ impl crate::CoreSession {
         &mut self,
         range: core::ops::Range<usize>,
         epoch: u64,
+        mut recent: Option<&mut crate::scene_delta::RecentProperties>,
     ) -> Result<(), CoreFault> {
         for run in self.scratch.writes[range]
             .chunk_by(|a, b| matches!((a,b), (Write::Property(x,_),Write::Property(y,_)) if x == y))
@@ -474,19 +480,19 @@ impl crate::CoreSession {
                     self.nodes.insert(id, (text.clone(), Default::default()))?
                 }
                 Write::Set(_, text) => {
-                    let (_, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
-                    self.nodes.insert(id, (text.clone(), fields.clone()))?;
+                    let (slot_text, _) = self.nodes.get_mut(id).ok_or(CoreFault::StaleSlot)?;
+                    *slot_text = text.clone();
                 }
                 Write::Property(..) => {
-                    let (text, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
+                    let (_, fields) = self.nodes.get_mut(id).ok_or(CoreFault::StaleSlot)?;
                     let changes = run.iter().map(|w| {
                         let Write::Property(_, field) = w else {
                             unreachable!()
                         };
                         field
                     });
-                    let next = self.properties.update_run(fields, changes)?;
-                    self.nodes.insert(id, (text.clone(), next))?;
+                    self.properties
+                        .update_run_in_place(fields, changes, recent.as_deref_mut())?;
                 }
                 Write::Remove(_) => {
                     self.nodes.remove(id).ok_or(CoreFault::StaleSlot)?;
@@ -509,7 +515,7 @@ pub(crate) struct TurnScratch {
     pub timers: Vec<CapabilityRecord>,
     pub splices: Vec<crate::scene_delta::SpliceBatch>,
     pub writes: Vec<Write>,
-    pub text_memos: Vec<Text>,
+    pub text_memos: Vec<crate::shared::Handle<alloc::string::String>>,
     pub effects: Vec<u64>,
     pub touched: Vec<SlotId>,
     pub journal: TxnJournal,
@@ -796,7 +802,7 @@ mod tests {
     }
     #[test]
     fn publication_keeps_rows_stable_and_reuses_its_small_pages_after_rollback() {
-        type Rows = Paged<[u64; 64], 16>;
+        type Rows = Paged<[u64; 64]>;
         let mut rows = Rows::default();
         let fill = |rows: &mut Rows, n| {
             for i in rows.len()..n {
@@ -807,23 +813,24 @@ mod tests {
         assert_eq!(core::mem::size_of::<Rows>(), 16);
         fill(&mut rows, 1);
         let first = rows.pages()[0].as_ptr();
+        assert_eq!(rows.pages()[0].capacity(), 4);
         fill(&mut rows, 1024);
-        assert_eq!((rows.len(), rows.pages().len()), (1024, 64));
+        assert_eq!((rows.len(), rows.pages().len()), (1024, 65));
         assert_eq!(first, rows.pages()[0].as_ptr());
         for _ in 0..10 {
             rows.pop().unwrap();
         }
         assert_eq!(rows.len(), 1014);
         rows.truncate(23);
-        assert_eq!((rows.len(), rows.pages().len()), (23, 2));
+        assert_eq!((rows.len(), rows.pages().len()), (23, 3));
         // A page reserved and not written leaves the length and the next pop as they were.
-        for _ in 0..7 {
+        for _ in 0..3 {
             assert_eq!(rows.pop().unwrap()[0], rows.len() as u64);
         }
         rows.reserve_one().unwrap();
-        assert_eq!(rows.len(), 16);
+        assert_eq!(rows.len(), 20);
         let last: Vec<_> = (0..3).map(|_| rows.pop().unwrap()[0]).collect();
-        assert_eq!(last, [15, 14, 13]);
+        assert_eq!(last, [19, 18, 17]);
         rows.truncate(0);
         assert_eq!((rows.len(), rows.pages().len()), (0, 1));
         assert!(rows.pop().is_none());

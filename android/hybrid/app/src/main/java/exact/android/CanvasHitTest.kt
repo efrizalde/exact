@@ -19,6 +19,7 @@ internal data class CanvasHitResult(
     val gestures: ArrayList<Int> = ArrayList(4),
 ) {
     var nativeViewId: Int = 0
+    var videoTap: VideoTouch? = null
     var hitAny: Boolean = false
 
     fun press(node: SceneNode, sx: Float, sy: Float, nx: Float, ny: Float, height: Float) {
@@ -231,6 +232,22 @@ private fun hitTestNode(
         }
     }
     if (node.inert || !inside || node.isPointerNone) return false
+    if (EXACT_VIDEO_CONTROLS_ENABLED && node.kind == KIND_VIDEO && !node.isDisabled) {
+        val controls = scene.videoControls?.invoke(node.id)
+        if (controls != null && pointInsideRoundedNativeNode(node, nx, ny, effH)) {
+            // Only the visible bar takes the native stream. Keep body drags on
+            // the canvas even if scrolling retires the player before release.
+            if (controls.hitsBar(effH - ny)) {
+                out.nativeViewId = node.id
+            } else {
+                out.videoTap = controls
+                out.press(node, sx, sy, nx, ny, effH)
+            }
+            out.hitAny = true
+            out.include(node)
+            return true
+        }
+    }
     if (EXACT_NATIVE_VIEWS_ENABLED && nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW && node.shownWidth > 0f && effH > 0f) {
         if (!pointInsideRoundedNativeNode(node, nx, ny, effH)) return false
         if (!node.isDisabled) out.nativeViewId = node.id

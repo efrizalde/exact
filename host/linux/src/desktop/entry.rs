@@ -137,54 +137,34 @@ pub(super) fn package_for<const MOTION: bool>(
         .map_err(|e| e.to_string())?
         .with_file_name("app.exact");
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    #[cfg(feature = "origin")]
-    if provider.base() == api::Provider::Origin && args.len() == 1 && args[0] == "--verify" {
-        super::origin::decode(&bytes, provider)?;
-        return Ok(None);
-    }
-    #[cfg(feature = "activities")]
-    if provider == api::Provider::Activities && args.len() == 1 && args[0] == "--verify" {
-        api::activity::decode(&bytes)?;
-        return Ok(None);
-    }
-    #[cfg(feature = "activity-queries")]
-    if provider == api::Provider::ActivityQueries && args.len() == 1 && args[0] == "--verify" {
-        api::activity::decode_queries(&bytes, &path.with_file_name(api::live::FILE))?;
-        return Ok(None);
-    }
-    #[cfg(feature = "facts")]
-    if provider.is_facts() && args.len() == 1 && args[0] == "--verify" {
-        api::delivery::decode_for(&bytes, provider)?;
-        return Ok(None);
-    }
-    #[cfg(feature = "queries")]
-    let queries = match provider {
-        api::Provider::Queries => true,
-        #[cfg(feature = "query-clock")]
-        api::Provider::TimedQueries => true,
-        _ => false,
-    };
-    #[cfg(feature = "queries")]
-    if queries && args.len() == 1 && args[0] == "--verify" {
-        api::live::decode(&bytes, &path.with_file_name(api::live::FILE), provider)?;
-        return Ok(None);
-    }
-    #[cfg(feature = "script")]
-    if matches!(
-        provider.base(),
-        api::Provider::Script | api::Provider::Documents
-    ) && args.len() == 1
-        && args[0] == "--verify"
-    {
-        api::script::decode_window::<MOTION>(&bytes, provider)?;
-        return Ok(None);
-    }
-    #[cfg(feature = "providers")]
-    if provider == api::Provider::Providers && args.len() == 1 && args[0] == "--verify" {
-        return Ok(Some((Package(bytes), false, entry)));
-    }
     if args.len() == 1 && args[0] == "--verify" {
-        Package::read::<MOTION>(&bytes, provider, false, &entry)?;
+        #[cfg(feature = "queries")]
+        let queries =
+            || api::live::decode(&bytes, &path.with_file_name(api::live::FILE), provider).map(drop);
+        match provider {
+            #[cfg(feature = "origin")]
+            p if p.base() == api::Provider::Origin => super::origin::decode(&bytes, p).map(drop)?,
+            #[cfg(feature = "activities")]
+            api::Provider::Activities => api::activity::decode(&bytes).map(drop)?,
+            #[cfg(feature = "activity-queries")]
+            api::Provider::ActivityQueries => {
+                api::activity::decode_queries(&bytes, &path.with_file_name(api::live::FILE))
+                    .map(drop)?
+            }
+            #[cfg(feature = "facts")]
+            p if p.is_facts() => api::delivery::decode_for(&bytes, p).map(drop)?,
+            #[cfg(feature = "queries")]
+            api::Provider::Queries => queries()?,
+            #[cfg(feature = "query-clock")]
+            api::Provider::TimedQueries => queries()?,
+            #[cfg(feature = "script")]
+            p if matches!(p.base(), api::Provider::Script | api::Provider::Documents) => {
+                api::script::decode_window::<MOTION>(&bytes, p).map(drop)?
+            }
+            #[cfg(feature = "providers")]
+            api::Provider::Providers => return Ok(Some((Package(bytes), false, entry))),
+            _ => Package::read::<MOTION>(&bytes, provider, false, &entry).map(drop)?,
+        }
         return Ok(None);
     }
     if !args.is_empty() && !dev {

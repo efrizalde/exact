@@ -1358,6 +1358,7 @@ fn build_window_fixture(
         ),
         (config.store || app.join("app.ts").is_file(), "Calls"),
         (selected.scroll, "Scroll"),
+        (selected.scroll, "ScrollReports"),
         (selected.scroll, "RowRecycle"),
         (menus, "Menus"),
         (selected.field, "DragDrop"),

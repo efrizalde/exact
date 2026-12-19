@@ -671,7 +671,7 @@ fn build_at(
             prebuilt::registry(every_row, lists, &bytes)?
         };
         let navigation = router || dynamic_core;
-        if owner.chain || owner.vertical_bar || owner.sidebar {
+        if owner.samples_bands() {
             sources.push(root().join("apple/swift/SessionChain.swift"));
         }
         if owner.enabled && navigation {
@@ -679,7 +679,7 @@ fn build_at(
             if owner.sidebar && paths::sdk_version(&sdk)? >= (27, 0) {
                 sources.push(root().join("apple/swift/TabSidebar.swift"));
             }
-            if owner.chain || owner.vertical_bar || owner.sidebar {
+            if owner.samples_bands() {
                 sources.push(root().join("apple/swift/NativeChain.swift"));
             }
         }

@@ -66,6 +66,7 @@ tempfile = { version = "3", optional = true }
 scraper = { version = "0.29", default-features = false, optional = true }
 exact-markdown = { path = "../../markdown", optional = true }
 gtk4 = { version = "0.10", optional = true }
+memmap2 = { version = "0.9", optional = true }
 pangocairo = { version = "0.21", optional = true }
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
 futures-channel = { version = "0.3", optional = true }
@@ -142,7 +143,7 @@ script = ["commands", "exact-linux-api/script"]
 documents = ["script", "dep:sha2"]
 account = ["exact-linux-api/account", "exact-secrets/linux-service", "dep:url", "origin", "reads", "dep:exact-auth-door", "dep:exact-auth-oauth", "dep:exact-secrets"]
 origin = ["desktop", "dep:exact-store-api", "dep:exact-engine-origin", "dep:exact-origin-start", "dep:exact-origin-state", "dep:exact-partition-writer", "dep:exact-store-file-host", "dep:exact-collection-door", "dep:getrandom"]
-desktop = ["dep:exact-image-api", "dep:exact-vector", "gtk4", "gtk4/v4_14", "dep:pangocairo", "dep:exact-linux-api"]
+desktop = ["dep:memmap2", "dep:exact-image-api", "dep:exact-vector", "gtk4", "gtk4/v4_14", "dep:pangocairo", "dep:exact-linux-api"]
 reads = ["desktop", "dep:ureq"]
 sends = ["reads", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]
 local = ["desktop", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]

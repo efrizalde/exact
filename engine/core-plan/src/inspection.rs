@@ -909,12 +909,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
         if name == Some("Video") {
+            use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
             if native_tables::is_audio(p, &n)
-                && (host != AdmissionHost::UIKit || !native_tables::foreground_audio(p, &n))
+                && (host != UIKit || !native_tables::foreground_audio(p, &n))
             {
                 a.count_str("node.Audio", 1, true);
             }
-            if !matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) {
+            if !matches!(host, UIKit | AppKit | AndroidCanvas) {
                 for id in n.bindings.iter() {
                     if native_tables::requests_playback_controls(p, &p.binding(id)) {
                         a.count_str("value.prop.controls", 1, true);

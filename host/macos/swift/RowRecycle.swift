@@ -145,8 +145,8 @@ extension SessionView {
       resetRecycledMacVector(view, newId: newId)
     } else if isMacVideoView(view) {
       resetRecycledMacVideo(view, newId: newId)
-    } else if isMacScrollView(view) {
-      resetRecycledMacScroll(view, oldId: oldId, newId: newId, host: self)
+    } else if let scroll = view as? SceneScrollView {
+      scroll.resetForRecycle(oldId: oldId, newId: newId, host: self)
     } else {
       // Only the container changes identity. Drop the child and invalidate its callbacks.
       retireMacNativeView(view)

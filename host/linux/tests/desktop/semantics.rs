@@ -267,16 +267,35 @@ fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() 
 }
 
 #[test]
+fn seeded_worker_waits_to_open_services_and_propagates_refusal() {
+    let plan = contract::compile("component App:\n  view:\n    text \"Welcome\"\n").unwrap();
+    let (opened, calls) = mpsc::channel();
+    let start = work::<false, (), ()>(plan, false, HashMap::new(), move |_| {
+        opened.send(()).unwrap();
+        Err("service refused".into())
+    });
+    assert_eq!(calls.try_recv(), Err(mpsc::TryRecvError::Empty));
+    let font = text::Font {
+        row: 22.,
+        round: true,
+        description: "Sans 11".into(),
+    };
+    let result = worker_frames(Options::default(), [Action::End], |channels| {
+        start(font, channels)
+    });
+    assert_eq!(result.err().as_deref(), Some("service refused"));
+    assert_eq!(calls.try_recv(), Ok(()));
+}
+
+#[test]
 fn seeded_opening_size_stops_at_the_first_non_resize() {
     let open = |actions: Vec<Action>| {
         let plan = contract::compile("component App:\n  view:\n    text \"Welcome\"\n").unwrap();
+        let start = work::<false, _, _>(plan, false, HashMap::new(), |_| {
+            Ok((api::Images::default(), (), ()))
+        });
         worker_frames(Options::default(), actions, |channels| {
-            work::<false, _>(
-                plan,
-                false,
-                ((), ()),
-                HashMap::new(),
-                api::Images::default(),
+            start(
                 text::Font {
                     row: 22.,
                     round: true,

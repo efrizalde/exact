@@ -185,6 +185,10 @@ impl Lab {
 
     /// The host's answer to the published row, as the UIKit consumer sends it.
     fn answer(&mut self, row: ScrollPlacement, applied: f64, offset: f64) {
+        self.respond(row, applied, offset, false);
+    }
+
+    fn respond(&mut self, row: ScrollPlacement, applied: f64, offset: f64, cancelled: bool) {
         let h = self.snapshot.header;
         let (record, value) = placement_observation(
             h.session,
@@ -193,7 +197,7 @@ impl Lab {
             [row.sequence, row.input_epoch, row.run],
             applied,
             offset,
-            false,
+            cancelled,
         );
         assert_eq!(record.phase, Phase::Completed as u32);
         assert_eq!(
@@ -296,13 +300,14 @@ fn opening_at_the_end_requires_a_placement_consumer() {
         .unwrap()
         .missing
         .is_empty());
+    exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
     for host in [Portable, AndroidCanvas, AppKit, AndroidHybrid] {
         let admission = exact_core_link::DYNAMIC
             .admit_on(host, &plan, |_, _| {})
             .unwrap();
         assert_eq!(
             admission.missing.contains_key("list.window-policy"),
-            host != AndroidHybrid
+            matches!(host, Portable | AndroidCanvas)
         );
     }
 }
@@ -335,6 +340,149 @@ fn a_reveal_from_the_end_of_a_pinned_list_keeps_its_destination() {
             lab.mounted("item-0"),
             "pinned={pinned}: the revealed row is not mounted"
         );
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn the_initial_top_wins_over_the_end_until_the_reader_returns() {
+    let mut lab = Lab::long(r#"scroll-start="end" scrollFollowEnd=true scrollTop=0"#);
+    assert!(lab.row().is_none(), "the initial top competed with the end");
+    lab.drag_to(7800., 7800.);
+    lab.press("add");
+    assert_eq!(lab.row().map(|row| row.kind), Some(0));
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn an_authored_jump_supersedes_follow_only_when_the_top_changes() {
+    let app = source("scrollFollowEnd=true scrollTop=requested", 200)
+        .replace("state before", "state requested = 7800\n  state before")
+        .replace(
+            "count = count + 1",
+            "count = count + 1\n    requested = 400",
+        );
+    let mut lab = Lab::from_source(&app, Some(0.5));
+    assert!(lab.mounted("item-199"), "the first window missed scrollTop");
+    lab.drag_to(7800., 7800.);
+    lab.press("add");
+    assert!(
+        lab.row().is_none(),
+        "an end competed with the authored jump"
+    );
+    lab.scroll(400., 7860.);
+    lab.press("add");
+    assert!(lab.row().is_none(), "the jump left the reader pinned");
+    lab.drag_to(7900., 7900.);
+    lab.press("add");
+    assert_eq!(lab.row().map(|row| row.kind), Some(0));
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn a_reveal_to_the_last_row_resumes_following_at_the_reported_end() {
+    let app = source("scrollFollowEnd=true", 200).replace(
+        r#"scrollIntoView("feed", 0, block="start")"#,
+        r#"scrollIntoView("feed", 199, block="end")"#,
+    );
+    let mut lab = Lab::from_source(&app, Some(0.5));
+    lab.press("jump");
+    assert_ne!(lab.find("item-199"), 0);
+    lab.scroll(7800., 7800.);
+    lab.press("add");
+    assert_eq!(lab.row().map(|row| row.kind), Some(0));
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn an_element_reveal_supersedes_a_deferred_end_even_when_already_visible() {
+    use exact_core_engine::{HostCommand, RevealPosition};
+
+    for (block, offset) in [("end", 480.), ("nearest", 600.)] {
+        let app = source("scrollFollowEnd=true", 20)
+            .replace("row testId=", "row id=`target${i}` testId=")
+            .replace(
+                r#"scrollIntoView("feed", 0, block="start")"#,
+                &format!(r#"scrollIntoView("target16", block="{block}", behavior="instant")"#),
+            );
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(600., 600.);
+        lab.notice(1, 600.);
+        lab.press("add");
+        assert_eq!(lab.row(), None);
+        // Layout reports the larger range while the finger stays still.
+        lab.scroll(600., 640.);
+        let end = lab.row().unwrap();
+        assert_eq!((end.kind, end.input_epoch), (0, 1));
+        lab.press("jump");
+        let target = lab.find("item-16");
+        assert!(lab.engine.take_host_commands().iter().any(|command| {
+            matches!(command, HostCommand::Reveal(id, RevealPosition::Align { .. }) if *id == target)
+        }));
+        // AppKit consumes the superseded row at the clip's actual position.
+        assert_eq!(lab.row(), Some(end));
+        lab.respond(end, 0., offset, true);
+        lab.notice(1, offset);
+        if offset != 600. {
+            lab.scroll(offset, 640.);
+        }
+        lab.press("add");
+        assert_ne!(lab.row().map(|row| row.kind), Some(0), "{block}");
+        lab.press("prepend");
+        assert_eq!(lab.row().map(|row| (row.kind, row.total)), Some((1, 80.)));
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn an_append_cannot_follow_the_end_over_a_reveal_before_the_range_report() {
+    use exact_core_engine::{HostCommand, RevealPosition};
+    let app = source("scrollFollowEnd=true", 20)
+        .replace("row testId=", "row id=`target${i}` testId=")
+        .replace(
+            r#"scrollIntoView("feed", 0, block="start")"#,
+            "count = count + 1\n    scrollIntoView(\"target16\", block=\"nearest\", behavior=\"instant\")",
+        );
+    for (separate, report_range) in [(true, false), (true, true), (false, false), (false, true)] {
+        let app = if separate {
+            app.replace("count = count + 1\n    scrollIntoView", "scrollIntoView")
+        } else {
+            app.clone()
+        };
+        let mut lab = Lab::from_source(&app, Some(0.5));
+        lab.drag_to(600., 600.);
+        lab.notice(1, 600.);
+        if separate {
+            lab.press("add");
+            assert_eq!(lab.row(), None);
+        }
+        lab.press("jump");
+        let h = lab.snapshot.header;
+        let mut commands = lab
+            .engine
+            .take_acknowledged_host_commands(Acknowledgement::new(
+                h.session,
+                h.revision,
+                h.generation,
+            ));
+        commands.extend(lab.engine.take_host_commands());
+        let target = lab.find("item-16");
+        assert!(commands.iter().any(|command| {
+            matches!(command, HostCommand::Reveal(id, RevealPosition::Align { .. }) if *id == target)
+        }));
+        // The target is visible. AppKit cancels any deferred End without moving the clip.
+        let end = lab.row().expect("the reveal must carry the measured end");
+        assert_eq!((end.kind, end.input_epoch), (0, 1));
+        lab.respond(end, 0., 600., true);
+        if report_range {
+            lab.scroll(600., 640.);
+        }
+        lab.notice(1, 600.);
+        assert_eq!(lab.row(), None, "rest followed the append over the reveal");
+        lab.press("add");
+        assert_eq!(lab.row(), None);
+        lab.press("prepend");
+        assert_eq!(lab.row().map(|row| (row.kind, row.total)), Some((1, 80.)));
     }
 }
 
@@ -492,4 +640,28 @@ fn an_unechoed_answer_moves_the_readers_baseline() {
         Some(0),
         "a finger held at the end did not follow at rest"
     );
+}
+
+/// An empty chat that follows its end reports no position. Its first page that
+/// overflows the port still opens at the end.
+#[test]
+fn an_empty_following_list_opens_its_first_overflow_at_the_end() {
+    let mut lab = Lab::boot_with("scrollFollowEnd=true", 0, Some(0.));
+    lab.press("add");
+    let row = lab.row().expect("the first page publishes the end");
+    assert_eq!(row.kind, 0);
+    lab.answer(row, 0., 0.);
+    for _ in 0..5 {
+        lab.press("add");
+    }
+    let row = lab.row().expect("the first overflow publishes the end");
+    assert_eq!(row.kind, 0);
+    lab.answer(row, 0., 40.);
+    assert_eq!(lab.row(), None);
+    // A list that does not follow keeps its first page where it opened.
+    let mut ordinary = Lab::boot_with("", 0, Some(0.));
+    for _ in 0..6 {
+        ordinary.press("add");
+    }
+    assert_eq!(ordinary.row(), None);
 }

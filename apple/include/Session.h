@@ -189,6 +189,8 @@ typedef struct {
     uint32_t available;
     ExactSegmentRect frame;
     ExactSafeAreaInsets insets;
+    uint32_t keyboard_kind; // Unreported, resting, docked or floating on the first entry.
+    ExactSegmentRect keyboard_frame; // Allocation coordinates, before clipping.
 } ExactNativeBand;
 int32_t exact_session_update_controller_chain(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t);
 // Submit a controller's regions in the same placement report as its safe area.

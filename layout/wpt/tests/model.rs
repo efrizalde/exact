@@ -76,7 +76,7 @@ struct Resolved {
     normal_flow_path: bool,
     font: FontStyle,
     display: Display,
-    border_spacing: [f32; 2],
+    table: tables::TableStyle,
     writing: Writing,
     float: FloatSide,
     clear: ClearSide,
@@ -141,7 +141,7 @@ fn compute(
                 normal_flow_path: false,
                 font: parent.map_or(FontStyle::default(), |p| p.font),
                 display: Display::None,
-                border_spacing: [0.; 2],
+                table: tables::TableStyle::default(),
                 writing: parent.map_or(Writing::default(), |p| p.writing),
                 float: FloatSide::None,
                 clear: ClearSide::None,
@@ -272,12 +272,7 @@ fn compute(
         };
         let default = default_display(name).expect("admitted element");
         let mut display = get("display").map(display_from).unwrap_or(default);
-        tables::validate_display(name, default, display, &rules)?;
-        let border_spacing = match get("border-spacing") {
-            Some(value) => units.border_spacing(value)?,
-            None if name == "table" => [2.; 2],
-            None => parent.map_or([0.; 2], |p| p.border_spacing),
-        };
+        let table = tables::resolve(name, default, display, &rules, units, parent)?;
         if metadata(name) && display != Display::None {
             return Err("visible metadata element".into());
         }
@@ -356,12 +351,14 @@ fn compute(
         // Read the shared block properties through the parity adapter.
         // The solver and the browser keep the original formatting context.
         let adapter_display = match display {
-            Display::FlowRoot | Display::Table | Display::TableRow | Display::TableCell => {
-                Display::Block
-            }
-            _ => display,
+            Display::Block
+            | Display::FlowRoot
+            | Display::Table
+            | Display::TableRow
+            | Display::TableCell => "block",
+            _ => display_name(name, display),
         };
-        emit("display", display_name(name, adapter_display));
+        emit("display", adapter_display);
         if matches!(name, "table" | "button") && get("box-sizing").is_none() {
             emit("box-sizing", "border-box");
         }
@@ -458,11 +455,7 @@ fn compute(
         let mut track_lists: [Option<String>; 4] = [None, None, None, None];
         let mut abspos_align_self: Option<String> = None;
         let mut abspos_justify_self: Option<String> = None;
-        let mut reading_extras = String::new();
-        if display == Display::Table || get("border-spacing").is_some() {
-            let [across, down] = border_spacing;
-            reading_extras.push_str(&format!("border-spacing:{across}px {down}px;"));
-        }
+        let mut reading_extras = table.reading(display, &rules);
         let mut vertical_align = VerticalAlign::Baseline;
         let viewport =
             name == "html" || (name == "body" && root_overflow == [Overflow::Visible; 2]);
@@ -491,6 +484,8 @@ fn compute(
                     reading_extras.push_str(&format!("margin-trim:{value};"));
                     continue;
                 }
+                "caption-side" => continue,
+                "vertical-align" if table.baseline => continue,
                 "vertical-align" => {
                     if !inline(display) || display == Display::Inline {
                         return Err("vertical-align context".into());
@@ -801,7 +796,7 @@ fn compute(
             normal_flow_path: flow::normal_path(name, viewport, &rules),
             font,
             display,
-            border_spacing,
+            table,
             writing,
             float,
             clear,
@@ -847,6 +842,7 @@ pub fn convert_with_overrides(
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
 ) -> Result<Case, String> {
     let mut styles = compute(doc, doc_path, files, overrides)?;
+    grid_tracks::validate_placement_edits(doc, &styles)?;
     tables::validate_positioned(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
@@ -1018,8 +1014,10 @@ pub fn convert_with_overrides(
         nodes: &mut nodes,
         fixed_grids: vec![false; styles.len()],
         fixed_lines: BTreeMap::new(),
+        atomic_tables: BTreeSet::new(),
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
+    add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.node(0, None, false)?;
     let unverified_rows = add.unverified_rows;
     // The harness appends an in-flow log during the first check. It can
@@ -1097,6 +1095,7 @@ struct Build<'a, 'doc, 'font> {
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
     fixed_lines: BTreeMap<usize, LeafMetrics>,
+    atomic_tables: BTreeSet<usize>,
 }
 
 fn css_whitespace(text: &str) -> bool {

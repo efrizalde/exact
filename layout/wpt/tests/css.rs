@@ -13,6 +13,7 @@ pub fn space(c: char) -> bool {
 }
 
 type Specificity = (usize, usize, usize);
+const IDENT: &str = r"-?[_a-zA-Z][-_a-zA-Z0-9]*";
 
 #[derive(Clone)]
 pub struct Selectors {
@@ -26,6 +27,28 @@ pub struct Selectors {
 impl Selectors {
     pub fn parse(source: &str) -> Result<Self, String> {
         Self::parse_inner(source, false)
+    }
+
+    /// The first check can append a classless div with ID "log". Each
+    /// selector must end in a class or a different ID so later checks
+    /// visit the same elements. The reading also adds classes for ::before.
+    pub fn grid_check(source: &str) -> Option<Self> {
+        static TARGET: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&format!(r"[.#]{IDENT}$")).unwrap());
+        let selectors = Self::parse(source).ok()?;
+        if source
+            .split('.')
+            .skip(1)
+            .any(|class| class.starts_with(crate::reading::BEFORE_CLASS))
+        {
+            return None;
+        }
+        let fixed = source
+            .split(',')
+            .map(|s| s.trim_matches(space))
+            .all(|part| TARGET.is_match(part) && !part.ends_with("#log"));
+        (fixed && !selectors.reads_attributes && !selectors.reads_later_siblings)
+            .then_some(selectors)
     }
 
     /// The harness can append its log during the first check. Restrict both
@@ -54,7 +77,6 @@ impl Selectors {
     }
 
     fn parse_inner(source: &str, allow_before: bool) -> Result<Self, String> {
-        const IDENT: &str = r"-?[_a-zA-Z][-_a-zA-Z0-9]*";
         const ATTR_VALUE: &str = r#"(?:'[-_a-zA-Z0-9 ]+'|"[-_a-zA-Z0-9 ]+"|[-_a-zA-Z0-9]+)"#;
         static SELECTOR: LazyLock<Regex> = LazyLock::new(|| {
             let attribute = format!(r"\[\s*{IDENT}\s*(?:[~|^$*]?=\s*{ATTR_VALUE}\s*)?\]");
@@ -150,33 +172,35 @@ struct RawDeclaration {
     important: bool,
 }
 
-// CSS Writing Modes §3.1 includes legacy SVG aliases. They, sideways modes
-// and CSS-wide keywords must still reach validation even without solver support.
-fn invalid_writing_mode(value: &str) -> bool {
+// A single unrecognized identifier is invalid only after accounting for
+// CSS-wide keywords and valid forms outside the solver's vocabulary.
+fn invalid_keyword(value: &str, recognized: impl FnOnce(&str) -> bool) -> bool {
     let mut input = Parser::new(value);
     let Ok(keyword) = input.expect_ident_cloned() else {
         return false;
     };
     let keyword = keyword.to_ascii_lowercase();
     input.is_exhausted()
-        && values::writing_mode(&keyword).is_none()
         && !matches!(
             keyword.as_str(),
-            "sideways-rl"
-                | "sideways-lr"
-                | "lr"
-                | "lr-tb"
-                | "rl"
-                | "rl-tb"
-                | "tb"
-                | "tb-rl"
-                | "initial"
-                | "inherit"
-                | "unset"
-                | "revert"
-                | "revert-layer"
-                | "revert-rule"
+            "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule"
         )
+        && !recognized(&keyword)
+}
+
+// CSS Writing Modes §3.1 also accepts sideways modes and legacy SVG aliases.
+fn invalid_writing_mode(value: &str) -> bool {
+    invalid_keyword(value, |word| {
+        values::writing_mode(word).is_some()
+            || matches!(
+                word,
+                "sideways-rl" | "sideways-lr" | "lr" | "lr-tb" | "rl" | "rl-tb" | "tb" | "tb-rl"
+            )
+    })
+}
+
+pub fn invalid_auto_flow(value: &str) -> bool {
+    invalid_keyword(value, |word| matches!(word, "row" | "column" | "dense"))
 }
 
 struct Declarations;
@@ -472,7 +496,10 @@ impl Cascade {
         for (prop, value) in overrides {
             // An empty CSSOM assignment removes the inline declaration. With no
             // original declaration the fresh cascade already has the right value.
-            if prop == "grid-template-areas" && value.is_empty() && self.get(prop).is_none() {
+            if matches!(prop.as_str(), "grid-template-areas" | "grid-auto-flow")
+                && value.is_empty()
+                && self.get(prop).is_none()
+            {
                 continue;
             }
             if prop == "box-sizing" && self.winners.get(prop).is_some_and(|(p, _)| p.important) {

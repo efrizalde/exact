@@ -25,7 +25,8 @@ fn compare([fast, full]: &mut [Session; 2]) {
     assert_eq!(fast.virtualized_list_slots(), full.virtualized_list_slots());
     for id in fast.virtualized_list_slots() {
         assert_eq!(fast.window_position(id), full.window_position(id));
-        assert_eq!(fast.list_placement(id), full.list_placement(id));
+        assert_eq!(fast.list_rows(id), full.list_rows(id));
+        assert_eq!(fast.list_shift(id), full.list_shift(id));
         assert_eq!(
             fast.window_quiet_interval(id),
             full.window_quiet_interval(id)

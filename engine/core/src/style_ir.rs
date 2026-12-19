@@ -1138,8 +1138,8 @@ impl ComputedStyle {
             && self.align == other.align
     }
     #[inline]
-    pub(crate) fn has_tokens(&self) -> bool {
-        !self.tokens.is_empty()
+    pub(crate) fn has_custom_tokens(&self) -> bool {
+        !self.custom_tokens().is_empty()
     }
 
     fn custom_tokens(&self) -> &[(u16, Option<StyleValue>)] {

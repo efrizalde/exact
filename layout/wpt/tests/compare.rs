@@ -1,6 +1,7 @@
 use crate::{
     document::{js_space, Document, DomNode},
     model::{display_name, Case, LaidOut},
+    mutations::{ElementRef, ScriptAction},
 };
 use exact_layout::*;
 use regex::Regex;
@@ -77,13 +78,13 @@ pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> 
     })
 }
 
-pub fn only_item_offsets(doc: &Document<'_>, container: usize, axis: usize) -> bool {
+pub fn only_item_offsets(doc: &Document<'_>, accepts: impl Fn(usize, usize) -> bool) -> bool {
     doc.actions.is_empty()
         && doc.checked.iter().flatten().all(|&i| {
             let node = &doc.elements[i];
             ATTRIBUTES.iter().all(|&(name, metric)| {
                 !node.attrs.contains_key(name)
-                    || (node.parent == Some(container) && metric == Metric::Offset(axis))
+                    || matches!(metric, Metric::Offset(axis) if node.parent.is_some_and(|p| accepts(p, axis)))
             })
         })
 }
@@ -102,14 +103,17 @@ pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize)
 
 // The size predicate covers only the border box. CSSOM View §6 gives
 // client sizes separate rules for inline boxes and scrollbars.
+fn local_metric(metric: Metric, size: impl Fn(usize) -> bool, offset: impl Fn() -> bool) -> bool {
+    match metric {
+        Metric::OffsetSize(axis) | Metric::Bounds(axis) => size(axis),
+        Metric::Offset(_) => offset(),
+        _ => false,
+    }
+}
+
 fn local_metrics(node: &DomNode, size: impl Fn(usize) -> bool, offset: impl Fn() -> bool) -> bool {
     ATTRIBUTES.iter().all(|&(name, metric)| {
-        !node.attrs.contains_key(name)
-            || match metric {
-                Metric::OffsetSize(axis) | Metric::Bounds(axis) => size(axis),
-                Metric::Offset(_) => offset(),
-                _ => false,
-            }
+        !node.attrs.contains_key(name) || local_metric(metric, &size, &offset)
     })
 }
 
@@ -134,8 +138,7 @@ pub fn only_local_geometry(
         !doc.actions.iter().any(|action| {
             matches!(
                 action,
-                crate::mutations::ScriptAction::SetDataAttr { .. }
-                    | crate::mutations::ScriptAction::SetViewportSize { .. }
+                ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. }
             )
         }) && (0..doc.elements.len()).all(local)
     }
@@ -146,13 +149,25 @@ pub fn only_subtree_geometry(
     local_size: impl Fn(usize, usize) -> bool,
     offset_parent: impl Fn(usize) -> bool,
 ) -> bool {
-    doc.elements.iter().enumerate().all(|(i, node)| {
-        local_metrics(
-            node,
-            |axis| local_size(i, axis),
-            || doc.ancestors(i).any(&offset_parent),
-        )
-    })
+    let offset = |i| doc.ancestors(i).any(&offset_parent);
+    doc.elements
+        .iter()
+        .enumerate()
+        .all(|(i, node)| local_metrics(node, |axis| local_size(i, axis), || offset(i)))
+        && doc.actions.iter().all(|action| match action {
+            ScriptAction::SetDataAttr {
+                target: ElementRef::Index(i),
+                attr,
+                ..
+            } => ATTRIBUTES.iter().any(|&(name, metric)| {
+                name == attr && local_metric(metric, |axis| local_size(*i, axis), || offset(*i))
+            }),
+            ScriptAction::SetDataAttr { .. } => false,
+            ScriptAction::SetViewportSize { target, axis, .. } => {
+                target.resolve(doc).is_some_and(|i| local_size(i, *axis))
+            }
+            _ => true,
+        })
 }
 
 pub fn only_table_widths(doc: &Document<'_>) -> bool {

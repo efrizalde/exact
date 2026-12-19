@@ -352,15 +352,17 @@ where
                 let reorder = options.reorder;
                 let open = prepare(&mut options, id, entry.input.clone(), entry.closing.clone());
                 live.insert(id, entry);
-                let plan = plan.clone();
-                let vectors = catalogue.clone();
                 let images = app.images.clone();
-                let work = session(app.name.clone(), options, move |font, channels| {
-                    let services = open(&plan)?;
-                    worker::work::<MOTION, _>(
-                        plan, reorder, services, vectors, images, font, channels,
-                    )
-                });
+                let start = worker::work::<MOTION, _, _>(
+                    plan.clone(),
+                    reorder,
+                    catalogue.clone(),
+                    move |plan| {
+                        let (calls, http) = open(plan)?;
+                        Ok((images, calls, http))
+                    },
+                );
+                let work = session(app.name.clone(), options, start);
                 tasks.push(async move { (id, work.await) });
             }
             if live.is_empty() {
