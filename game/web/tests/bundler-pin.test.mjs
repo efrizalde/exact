@@ -119,5 +119,5 @@ test('the page build takes its bundler from the guard, and nothing else under ga
   assert.throws(seeded('game/web/pages.mjs', text => `import { rolldown } from 'rolldown';\n${text}`), /game\/web\/pages\.mjs names the bundler itself/);
   assert.throws(seeded('game/web/pages.mjs', text => `${text}\nconst bundler = require('rolldown');`), /game\/web\/pages\.mjs names the bundler itself/);
   assert.throws(seeded('game/dev/serve.mjs', text => `${text}\nconst bundler = await import(import.meta.resolve('rolldown'));`), /game\/dev\/serve\.mjs names the bundler itself/);
-  assert.throws(seeded(GARDEN, text => text.replace(/(if \(!native\) await import\('\.\.\/\.\.\/web\/bundler-pin\.mjs'\);[^\n]*\n)(make\([^\n]*\n)/, '$2$1')), /rewrites its art before it asks/);
+  assert.throws(seeded(GARDEN, text => text.replace(/(await import\('\.\.\/\.\.\/web\/bundler-pin\.mjs'\);[^\n]*\n)(make\([^\n]*\n)/, '$2$1')), /rewrites its art before it asks/);
 });

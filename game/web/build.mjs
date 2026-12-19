@@ -16,7 +16,7 @@ import { pageHeaders, placeOf, seedHeld, withPageContent } from '../dev/place.mj
 assertBunVersion();
 const { rolldown } = await import('./bundler-pin.mjs');
 const { parseAst } = await import('rolldown/parseAst');
-const { minifySync } = await import('rolldown/utils');
+const { minifySync, Visitor } = await import('rolldown/utils');
 export const { CEILING, TIERS, LINKED, games, selectGame, readPage, pageSeams, assertTierLinks, embedSource } = await import('./pages.mjs');
 export const NIGHTLY = 'nightly-2026-08-21';
 export const NIGHTLY_CARGO = ['-Zbuild-std=std,panic_abort', '-Zbuild-std-features=optimize_for_size'];
@@ -216,20 +216,18 @@ function withoutFlag(source, flag, tag) {
   const value = disabledFlag(flag);
   const walk = node => {
     if (!node || typeof node !== 'object') return;
-    if (tag && node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) { edits.push([node.start, node.end, `export const ${flag} = false;`]); return; }
-    if (node.type === 'IfStatement' || (tag && node.type === 'ConditionalExpression')) {
-      const v = value(node.test);
-      if (v === false) { edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']); return; }
-      if (tag && v === true) { edits.push([node.start, node.end, source.slice(node.consequent.start, node.consequent.end)]); return; }
-    }
-    if (!tag) {
-      const folded = value(node);
-      if (folded !== undefined) { edits.push([node.start, node.end, String(folded)]); return; }
-    } else if (node.type === 'LogicalExpression') {
+    if (tag && node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) return edits.push([node.start, node.end, `export const ${flag} = false;`]);
+    const conditional = node.type === 'IfStatement' || (tag && node.type === 'ConditionalExpression');
+    const test = conditional ? value(node.test) : undefined;
+    if (test === false) return edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']);
+    if (tag && test === true) return edits.push([node.start, node.end, source.slice(node.consequent.start, node.consequent.end)]);
+    const folded = tag ? undefined : value(node);
+    if (folded !== undefined) return edits.push([node.start, node.end, String(folded)]);
+    if (tag && node.type === 'LogicalExpression') {
       const a = value(node.left), b = value(node.right);
-      if (node.operator === '&&' && (a === false || b === false)) { edits.push([node.start, node.end, 'false']); return; }
-      if ((node.operator === '&&' && a === true) || (node.operator === '||' && a === false)) { edits.push([node.start, node.end, source.slice(node.right.start, node.right.end)]); return; }
-      if (node.operator === '||' && b === false) { edits.push([node.start, node.end, source.slice(node.left.start, node.left.end)]); return; }
+      if (node.operator === '&&' && (a === false || b === false)) return edits.push([node.start, node.end, 'false']);
+      if ((node.operator === '&&' && a === true) || (node.operator === '||' && a === false)) return edits.push([node.start, node.end, source.slice(node.right.start, node.right.end)]);
+      if (node.operator === '||' && b === false) return edits.push([node.start, node.end, source.slice(node.left.start, node.left.end)]);
     }
     for (const child of Object.values(node)) if (Array.isArray(child)) child.forEach(walk); else if (child && typeof child === 'object') walk(child);
   };
@@ -256,10 +254,8 @@ export function withoutCompute(source, checkRing = true) {
 }
 /** Declares gates before authored seams, retaining each deletion-equivalent variant. */
 export function gateSeams(sources, game, sound, assets, bridge = false, warmup = false) {
-  if (!warmup) {
-    for (const id of ['./worker.mjs', './ring/ring.mjs']) {
-      if (sources[id]) sources[id] = withoutWarmup(sources[id]);
-    }
+  for (const id of ['./worker.mjs', './ring/ring.mjs']) {
+    if (!warmup && sources[id]) sources[id] = withoutWarmup(sources[id]);
   }
   const bare = { sound: {}, assets: {}, embed: {}, gamepad: {}, osText: {}, timestamps: {} }, names = ['./host.mjs', './worker.mjs'], osText = !!game.osText;
   for (const name of names) {
@@ -324,11 +320,17 @@ export function assertWorkerWasmUrl(code, check = false) {
   assert(check ? urls[0].includes('../fixture.wasm') : /^['"`]\.\/fixture\.wasm['"`]$/.test(urls[0]), `wrong worker fixture.wasm URL: ${urls[0]}`);
 }
 export function assertMinifiedJs(file, code, emitted = [file]) {
-  const graph = new Set(emitted);
-  for (const m of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|(?:^|[;}\s])import\s*)(['"`])([^'"`]+)\1/g)) {
-    const spec = m[2], target = normId('./' + file, spec)?.slice(2);
-    assert(target && graph.has(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
+  const literal = node => node.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : node.value;
+  const checkImport = ({ source }) => assert(typeof literal(source) === 'string', `${file} contains a computed import; fix: use a literal path to a bundled module`);
+  for (const { path: spec } of new Bun.Transpiler({ loader: 'js' }).scanImports(code)) {
+    const target = normId('./' + file, spec)?.slice(2);
+    assert(target && emitted.includes(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
   }
+  const browserGlobal = object => ['globalThis', 'window', 'self'].includes(object?.name);
+  const loader = node => node.type === 'ChainExpression' ? loader(node.expression)
+    : browserGlobal(node.object) ? (node.computed ? literal(node.property) : node.property.name) : node.object?.name ?? node.name;
+  const browserCall = ({ callee }) => assert(loader(callee) !== 'require', `${file} calls require; fix: bundle the dependency as a browser module`);
+  new Visitor({ ImportExpression: checkImport, CallExpression: browserCall }).visit(parseAst(code));
   const shrunk = minifySync(file, code, { module: true }).code;
   assert(code.length <= shrunk.length + 16, `${file} is not minified (${code.length} bytes vs ${shrunk.length} minified); fix: minify delivery JavaScript through rolldown`);
 }
@@ -393,13 +395,11 @@ export function bridgePublication(shape) {
   const { convert: _, ...description } = publication(shape);
   return description;
 }
-export function bridgeSchema({ publications = {}, messagesIn = {}, messagesOut = {} }) {
-  return {
-    publications: Object.fromEntries(Object.entries(publications).map(([name, shape]) => [name, bridgePublication(shape)])),
-    messagesIn,
-    messagesOut,
-  };
-}
+export const bridgeSchema = ({ publications = {}, messagesIn = {}, messagesOut = {} }) => ({
+  publications: Object.fromEntries(Object.entries(publications).map(([name, shape]) => [name, bridgePublication(shape)])),
+  messagesIn,
+  messagesOut,
+});
 export function assertContentExports(game, exports, development) {
   assert(game.assets || !exports.includes('pictures_facts'),
     `${game.name} exports pictures but its page has no assets directory; fix: set assets in page.mjs to the directory holding the asset manifest`);
