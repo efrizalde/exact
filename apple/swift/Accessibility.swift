@@ -634,23 +634,21 @@ func coveredControllerRoots(_ host: SessionView) -> Set<UInt32>? {
   return covered?.union(panes) ?? panes
 }
 
-@inline(__always) private func coveredArrangementRoots<T: UIView>(_: T) -> Set<UInt32>? { nil }
+private func coveredArrangementRoots(_: some UIView) -> Set<UInt32>? { nil }
 @inline(__always) func coveredSearchRoots<T: UIView>(_: T) -> Set<UInt32>? { nil }
-@inline(__always) private func syncSeparatorHook<T: UIView>(_: T, _: UIView, _: UInt32, _: Bool) {}
-@inline(__always) private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-@inline(__always) private func spokenByParagraph<T: UIView>(_: T, _: UInt32, _: Bool) -> Bool {
-  false
-}
+private func syncSeparatorHook(_: some UIView, _: UIView, _: UInt32, _: Bool) {}
+private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
+private func spokenByParagraph(_: some UIView, _: UInt32, _: Bool) -> Bool { false }
 
-@inline(__always) private func isSystemPicker<T: UIView>(_: T, _: UIView) -> Bool { false }
+private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
 
 @MainActor @inline(__always)
 private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {
   view.accessibilityTraits = traits
 }
 
-@MainActor @inline(__always) private func chromeReadoutsEnabled<T: UIView>(_: T) -> Bool { false }
-@MainActor @inline(__always)
-private func chromeOwnsReadoutView<T: UIView>(_: T, _: UInt32, _: UIView) -> Bool { false }
-@MainActor @inline(__always)
-private func chromeReadoutInert<T: UIView>(_: T, _: UInt32, _: Snapshot) -> Bool? { nil }
+@MainActor private func chromeReadoutsEnabled(_: some UIView) -> Bool { false }
+@MainActor private func chromeOwnsReadoutView(_: some UIView, _: UInt32, _: UIView) -> Bool {
+  false
+}
+@MainActor private func chromeReadoutInert(_: some UIView, _: UInt32, _: Snapshot) -> Bool? { nil }

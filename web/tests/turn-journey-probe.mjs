@@ -113,18 +113,19 @@ function observe(seed, sites) {
   }
   kept = (id, key, inputs, compute, site) => {
     visit('kept');
+    const cache = typeof $c === 'undefined' ? bindingCache : $c.bindingCache;
     if (active && seed === 'delivery-scope' &&
-        bindingCache.get(id + '|' + key)?.value?.children?.some(row => row.attrs?.['data-testid'] === 'catalogue')) {
+        cache.get(id + '|' + key)?.value?.children?.some(row => row.attrs?.['data-testid'] === 'catalogue')) {
       active.seededScopes++;
       inputs = [null, ...inputs];
     }
-    return native.kept(id, key, inputs, recordBinding(id, key, inputs, compute, bindingCache), site);
+    return native.kept(id, key, inputs, recordBinding(id, key, inputs, compute, cache), site);
   };
   region = (id, key, visible, version, compute, members, site) => {
     visit('region');
     let inputs;
     const trackVersion = (...args) => inputs = version(...args);
-    const trackCompute = (...args) => recordBinding(id, key, inputs, compute, regionCache)(...args);
+    const trackCompute = (...args) => recordBinding(id, key, inputs, compute, typeof $c === 'undefined' ? regionCache : $c.regionCache)(...args);
     return native.region(id, key, visible, trackVersion, trackCompute, members, site);
   };
 
@@ -193,7 +194,7 @@ export async function functionEntries(page, names) {
     await page.load();
     const {result} = await page.call('Profiler.takePreciseCoverage');
     return Object.fromEntries(await Promise.all(names.map(async name => {
-      const candidates = result.flatMap(script => script.url === page.url ? script.functions
+      const candidates = result.flatMap(script => script.url === (page.scriptURL ?? page.url) ? script.functions
         .filter(fn => fn.functionName === name).map(fn => [script.scriptId, fn.ranges[0]]) : []);
       if (candidates.length !== 1) throw Error('Expected one named ' + name + ' in the published document');
       const [[scriptId, range]] = candidates;

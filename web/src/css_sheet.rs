@@ -715,76 +715,45 @@ impl Sheet {
             let kind = token.as_bytes().first().copied();
             let id = token.get(1..).and_then(|s| s.parse::<usize>().ok());
             match (kind, id.and_then(|i| self.entries.get(i).map(|e| (i, e)))) {
-                (Some(b'H'), Some((id, entry))) => {
-                    if self.enabled && allowed.contains(&id) {
-                        if let Some(name) = &entry.class_name {
-                            used.insert(id);
+                (Some(kind @ (b'H' | b'J' | b'P' | b'Q')), Some((id, entry))) => {
+                    let name = entry
+                        .class_name
+                        .as_ref()
+                        .filter(|_| self.enabled && allowed.contains(&id));
+                    if name.is_some() {
+                        used.insert(id);
+                    }
+                    match (kind, name) {
+                        (b'H' | b'P', Some(name)) => {
                             out.push_str(" class=\"");
                             out.push_str(name);
                             out.push('"');
-                        } else {
-                            let escaped = styles::html_css(&entry.css, styles::HtmlCss::Attribute);
-                            out.push_str(" style=\"");
-                            out.push_str(&escaped);
-                            out.push('"');
+                            if kind == b'P' {
+                                out.push_str(" style=\"");
+                            }
                         }
-                    } else {
-                        let escaped = styles::html_css(&entry.css, styles::HtmlCss::Attribute);
-                        out.push_str(" style=\"");
-                        out.push_str(&escaped);
-                        out.push('"');
-                    }
-                }
-                (Some(b'J'), Some((id, entry))) => {
-                    if self.enabled && allowed.contains(&id) {
-                        if let Some(name) = &entry.class_name {
-                            used.insert(id);
+                        (b'H' | b'P', None) => {
+                            out.push_str(" style=\"");
+                            out.push_str(&styles::html_css(&entry.css, styles::HtmlCss::Attribute));
+                            if kind == b'H' {
+                                out.push('"');
+                            }
+                        }
+                        (_, Some(name)) => {
                             out.push_str("class:'");
                             out.push_str(name);
                             out.push('\'');
-                        } else {
+                            if kind == b'Q' {
+                                out.push_str(",style:");
+                            }
+                        }
+                        (_, None) => {
                             out.push_str("style:");
                             out.push_str(&crate::resource::quote(&entry.css));
+                            if kind == b'Q' {
+                                out.push('+');
+                            }
                         }
-                    } else {
-                        out.push_str("style:");
-                        out.push_str(&crate::resource::quote(&entry.css));
-                    }
-                }
-                (Some(b'P'), Some((id, entry))) => {
-                    if self.enabled && allowed.contains(&id) {
-                        if let Some(name) = &entry.class_name {
-                            used.insert(id);
-                            out.push_str(" class=\"");
-                            out.push_str(name);
-                            out.push_str("\" style=\"");
-                        } else {
-                            let escaped = styles::html_css(&entry.css, styles::HtmlCss::Attribute);
-                            out.push_str(" style=\"");
-                            out.push_str(&escaped);
-                        }
-                    } else {
-                        let escaped = styles::html_css(&entry.css, styles::HtmlCss::Attribute);
-                        out.push_str(" style=\"");
-                        out.push_str(&escaped);
-                    }
-                }
-                (Some(b'Q'), Some((id, entry))) => {
-                    if self.enabled && allowed.contains(&id) {
-                        if let Some(name) = &entry.class_name {
-                            used.insert(id);
-                            out.push_str("class:'");
-                            out.push_str(name);
-                            out.push_str("',style:");
-                        } else {
-                            out.push_str("style:");
-                            out.push_str(&crate::resource::quote(&entry.css));
-                            out.push('+');
-                        }
-                    } else {
-                        out.push_str("style:");
-                        out.push_str(&crate::resource::quote(&entry.css));
-                        out.push('+');
                     }
                 }
                 _ => {
@@ -890,16 +859,17 @@ impl Sheet {
                 let (act, act_map) =
                     self.resolve_mapped(&html[act_start..act_end], &allowed, &mut used, true);
                 let tail = self.resolve(&html[act_end..], &allowed, &mut used);
+                let offset = |old| {
+                    let i = act_map.partition_point(|&(end, _)| end <= old);
+                    let (before, after) = act_map[..i].last().copied().unwrap_or_default();
+                    after + (old - before)
+                };
+                doc.remap_ranges(offset, |s| self.resolve(s, &allowed, &mut used));
                 let head_and_markup = self.install(head_and_markup, &used);
                 let new_act_start = head_and_markup.len() + shape.len();
                 let new_act_end = new_act_start + act.len();
                 doc.shape_bytes = shape.len();
                 doc.activation = new_act_start..new_act_end;
-                doc.remap_ranges(&|old| {
-                    let i = act_map.partition_point(|&(end, _)| end <= old);
-                    let (before, after) = act_map[..i].last().copied().unwrap_or_default();
-                    after + (old - before)
-                });
                 format!("{head_and_markup}{shape}{act}{tail}")
             } else if let Some(range) = data_activations.get_mut(file) {
                 let act_start = range.start.min(html.len());

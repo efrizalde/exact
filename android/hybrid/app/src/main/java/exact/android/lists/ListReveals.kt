@@ -2,31 +2,9 @@ package exact.android
 
 import android.widget.OverScroller
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
 internal const val LIST_REVEALS = true
-
-// Validate the full batch before moving any viewport. The native view tail can follow it.
-internal fun readListReveals(buf: ByteBuffer): ByteBuffer? {
-    if (buf.remaining() < 4 || buf.getInt(buf.position()) != 0x45585256) return null
-    check(buf.remaining() >= 8) { "truncated EXRV header" }
-    buf.int
-    val count = buf.int
-    check(count in 1..buf.remaining() / 24) { "invalid EXRV count" }
-    val rows = buf.slice().order(ByteOrder.LITTLE_ENDIAN)
-    rows.limit(count * 24)
-    repeat(count) {
-        buf.int
-        when (buf.int) {
-            0 -> buf.position(buf.position() + 16)
-            1 -> check(buf.int in 0..3 && buf.int in 0..3 && buf.int in 0..1 && buf.int == 0)
-            2 -> check(buf.float.isFinite() && buf.long == 0L && buf.int == 0)
-            else -> error("unknown EXRV command")
-        }
-    }
-    return rows
-}
 
 private fun aligned(
     current: Float, port: Float, low: Float, high: Float,

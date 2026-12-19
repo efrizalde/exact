@@ -1233,7 +1233,7 @@ class SceneState : PlacementOwner() {
             if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nvLayoutTouched = true
         }
         dialogTailHook?.invoke(buf)
-        val reveals = if (LIST_REVEALS) readListReveals(buf) else null
+        val commands = if (LIST_REVEALS || FIELD_COMMANDS) readSceneCommands(buf) else null
         if (LIST_PLACEMENT) placements.read(this, buf, renewedIds)
         if (EXACT_NATIVE_VIEWS_ENABLED) {
             nativeViewTailHook?.invoke(buf, whole)
@@ -1253,7 +1253,7 @@ class SceneState : PlacementOwner() {
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()
-        return reveals
+        return commands
     }
 
     internal fun isOverflowAncestor(id: Int): Boolean =

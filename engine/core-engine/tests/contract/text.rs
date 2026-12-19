@@ -785,8 +785,7 @@ fn native_popup_follows_the_host_font_within_authored_heights() {
                 Verdict::Accepted
             );
         }
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
         let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
         assert_eq!(scene.item(controls[0]).unwrap().node.height, font.max(44.));
         assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
@@ -883,8 +882,7 @@ fn pressable_text_keeps_its_action_when_the_label_changes() {
     let mut scene = Snapshot::default();
     let activation = exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE;
     for (step, expected) in ["Show", "Hide", "Show"].into_iter().enumerate() {
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
         let root = scene.item(scene.tables().roots[0]).unwrap();
         let label = root.children[0];
         let node = root.children[1];
@@ -913,7 +911,7 @@ fn markdown_measurement_uses_the_displayed_lines() {
     struct Lines;
     impl StyledPlatform for Lines {
         fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
-            let text = r.runs[0].text.as_ref();
+            let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
             assert!(!text.contains("**"), "measure the rendered text: {text:?}");
             let lines = match r.paragraph.white_space {
                 WhiteSpace::PreWrap | WhiteSpace::PreLine => text.lines().count(),
@@ -947,8 +945,7 @@ fn markdown_measurement_uses_the_displayed_lines() {
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     for (step, expected) in [66., 22., 66.].into_iter().enumerate() {
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
         let root = scene.item(scene.tables().roots[0]).unwrap();
         let heights: Vec<_> = root
             .children
@@ -1004,8 +1001,7 @@ fn live_border_and_label_commit_together_on_press() {
     let mut engine = exact_core_engine::CoreEngine::selected(plan, 1, inputs, LINKS).unwrap();
     let mut scene = Snapshot::default();
     engine.open("/").unwrap();
-    let ack = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    super::present(&mut engine, &mut scene);
     let frame = super::find(&mut engine, "box").unwrap();
     let label = super::find(&mut engine, "label").unwrap();
     let mut refused = Vec::new();
@@ -1029,8 +1025,7 @@ fn live_border_and_label_commit_together_on_press() {
             refused.push((word, verdict));
             continue;
         }
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
         assert_eq!(scene.row::<Text>(label).unwrap().1, word);
         let paint = scene.row::<Paint>(frame).unwrap().0;
         assert_eq!([paint.top, paint.right, paint.bottom, paint.left], [1.; 4]);

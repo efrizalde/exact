@@ -11,36 +11,10 @@ import {checkResponsePolicy, importMap, policyOf, refusesToListen, refusesUnopen
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {literalSource} from './admission-fixtures.mjs';
 import {countDoors, pressModule, publicationCLI, seedPress} from './literal-browser.mjs';
-import {countBookkeeping, sized} from './loader-law.mjs';
+import {contract, countBookkeeping, sized} from './loader-law.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
 const fixture = import.meta.dir;
-const contract = `routes nav
-  home "/" render=build
-  item "/items/:id" render=request
-  about "/about" render=build
-
-component App
-  state count = 0
-  action increment
-    count = count + 1
-  view
-    column
-      if top(nav).name == "home"
-        link href=path("item", "one") testId="open"
-          text "Open item"
-      if top(nav).name == "item"
-        text "Item" testId="item"
-        link href=path("about") testId="about-link"
-          text "About"
-      if top(nav).name == "about"
-        text "About" testId="about"
-        link href=path("item", "one") testId="item-link"
-          text "Item"
-      button press=increment testId="increment"
-        text count.toString() testId="count"
-      text "End" height=1800
-`;
 const engines = {
   chromium: {},
   firefox: process.env.FIREFOX_BIN ? {executablePath: process.env.FIREFOX_BIN} : {},
@@ -414,10 +388,9 @@ for (const engine of Object.keys(engines)) {
         await page.getByTestId('increment').click();
         const follow = () => page.getByTestId('about-link').evaluate(link => link.click());
         await follow();
-        await page.waitForFunction(() => self.failures.length === 1);
+        await page.waitForFunction(url => self.failures.length === 1 && location.href === url, opening);
         assert.match((await page.evaluate(() => self.failures))[0], /Region integrity check failed/);
         assert.equal(requests, 2, 'authentication made a separate request');
-        assert.equal(page.url(), opening);
         assert.equal(await page.getByTestId('about').count(), 0);
         assert.equal(await page.getByTestId('count').textContent(), '1');
 
@@ -616,7 +589,7 @@ test('the static publication host sends the recorded policy on every cold route'
   } finally {
     await browser?.close();
   }
-}), 60000);
+}, {compress: true}), 60000);
 
 test('the direct static handler sends the recorded document policy', async () => {
   const check = async origin => {
@@ -1253,7 +1226,7 @@ test('the map check refuses a loader that imports chunks by address', () =>
     await page.waitForTimeout(500);
     assert.equal(counted() - before, 0, 'no chunk is requested');
   }, {seed: html => once(html.replace(/<script type="importmap">[^<]*<\/script>/, ''), 'const regionPress="regions/', 'const regionPress="/regions/'),
-    press: text => once(text, '))):import(path);', "))):import('/'+path);"), ready: false}),
+    press: text => once(text, '))):loadRegion(path);', "))):import('/'+path);"), ready: false}),
   /no chunk is requested/), 60000);
 test('the cold-load check refuses a document that fetches its press loader twice', () =>
   assert.rejects(() => walk('chromium', undefined, async () => {}, {seed: html => {
@@ -1272,7 +1245,7 @@ test('the late-failure check refuses a retry that ignores the abort', () =>
         held.resolve();
         await page.waitForTimeout(500);
         assert.equal(requests.filter(p => p === item).length, 1, 'no retry starts for the aborted navigation');
-      }, {press: text => once(text, 'warmed.catch(()=>(s.throwIfAborted(),import(path)))', 'warmed.catch(()=>import(path))')});
+      }, {press: text => once(text, 'warmed.catch(()=>(s.throwIfAborted(),loadRegion(path)))', 'warmed.catch(()=>loadRegion(path))')});
     } finally { held.resolve(); }
   }, /no retry starts for the aborted navigation/), 60000);
 
@@ -1380,24 +1353,18 @@ test('the loader does the same work at 8, 64 and 512 routes and through a 256-me
 }, 1800000);
 test('the request law refuses a loader that loads each chunk twice', () =>
   assert.rejects(() => requestLaw(8, {press: html => {
-    const anchor = '))):import(path);';
-    assert.equal(html.split(anchor).length, 2, 'the seed has exactly one anchor');
-    return html.replace(anchor, "))):import(path).then(m=>import('/'+path+'?again').then(()=>m));");
+    return once(html, '))):loadRegion(path);', "))):loadRegion(path).then(m=>import('/'+path+'?again').then(()=>m));");
   }}), /the first navigation requests three chunks/), 120000);
 test('the work law refuses a press loader that scans the route rows', async () => {
   await requestLaw(8);
   await assert.rejects(() => requestLaw(64, {press: html => {
-    const anchor = '=>targetFind(p)';
-    assert.equal(html.split(anchor).length, 2, 'the seed has exactly one anchor');
-    return html.replace(anchor, '=>rows.find(([parts])=>parts?.length===p.length&&parts.every((s,i)=>s===null||s===decodeURIComponent(p[i])))');
+    return once(html, '=>targetFind(p)', '=>rows.find(([parts])=>parts?.length===p.length&&parts.every((s,i)=>s===null||s===decodeURIComponent(p[i])))');
   }}), /each press does the same bookkeeping at every size/);
 }, 300000);
 test('the work law refuses a loader that looks up every route on each press', async () => {
   await requestLaw(8);
   await assert.rejects(() => requestLaw(64, {press: html => {
-    const anchor = 'if(!name||!resume&&need.some(([,p])=>held.has(p)))return;';
-    assert.equal(html.split(anchor).length, 2, 'the seed has exactly one anchor');
-    return html.replace(anchor, 'if(!name||rows.filter(([,p])=>held.has(p)).length||!resume&&need.some(([,p])=>held.has(p)))return;');
+    return once(html, 'if(!name||!resume&&need.some(([,p])=>held.has(p)))return;', 'if(!name||rows.filter(([,p])=>held.has(p)).length||!resume&&need.some(([,p])=>held.has(p)))return;');
   }}), /each press does the same bookkeeping at every size/);
 }, 300000);
 

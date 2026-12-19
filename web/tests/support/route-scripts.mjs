@@ -60,5 +60,5 @@ export function routeScripts() {
       headers: {'content-type': 'text/javascript', 'cache-control': 'no-store'},
     });
   }
-  return {edit, region, bytes};
+  return {edit, region, bytes, reference};
 }

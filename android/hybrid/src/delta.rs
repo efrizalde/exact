@@ -1268,12 +1268,12 @@ impl Session {
             &self.test_ids,
             &mut self.dialogs,
         );
-        #[cfg(exact_list_reveals)]
-        if !self.reveals.is_empty() {
+        #[cfg(any(exact_list_reveals, exact_field_commands))]
+        if !self.host_commands.is_empty() {
             use exact_core_engine::{HostCommand as Command, RevealPosition::*};
             push_u32(&mut buf, 0x4558_5256); // EXRV
-            push_u32(&mut buf, self.reveals.len() as u32);
-            for command in self.reveals.drain(..) {
+            push_u32(&mut buf, self.host_commands.len() as u32);
+            for command in self.host_commands.drain(..) {
                 let words = match command {
                     Command::RevealInsets(id, edges) => {
                         let [t, r, b, l] = edges.map(|v| v as u32);
@@ -1288,7 +1288,9 @@ impl Session {
                         },
                     ) => [id, 1, block.into(), inline.into(), smooth.into(), 0],
                     Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
-                    _ => unreachable!("only list reveals enter this tail"),
+                    Command::Focus(id) => [id, 3, 0, 0, 0, 0],
+                    Command::Blur => [0, 4, 0, 0, 0, 0],
+                    _ => unreachable!("only list and field commands enter this tail"),
                 };
                 buf.extend(words.into_iter().flat_map(u32::to_le_bytes));
             }

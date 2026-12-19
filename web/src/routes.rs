@@ -1063,6 +1063,7 @@ pub(crate) fn session(
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let source = select_template(&source, "cold-continuation", continuation);
+    let source = select_template(&source, "redirect", crate::regions::redirects(plan));
     let source = select_template(&source, "continuation", has_continuation);
     let source = select_template(&source, "startup", startup);
     let viewport = crate::resource::sources::platforms(plan);

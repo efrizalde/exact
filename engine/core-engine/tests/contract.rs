@@ -66,6 +66,22 @@ fn hello() -> Plan {
     contract::compile(include_str!("../../../apps/hello/app.contract")).unwrap()
 }
 
+fn present(engine: &mut impl Engine, scene: &mut Snapshot) {
+    let ack = received(engine, scene);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+}
+
+#[cfg(feature = "development")]
+fn replace_layout(engine: &mut exact_core_engine::CoreEngine, scene: &mut Snapshot, bytes: &[u8]) {
+    engine.replace_design_plan(bytes).unwrap();
+    // These edits preserve the visible layout. Native publication elides that frame.
+    if cfg!(exact_native) {
+        assert!(engine.take_revision().unwrap().is_none());
+    } else {
+        present(engine, scene);
+    }
+}
+
 fn received(engine: &mut impl Engine, scene: &mut Snapshot) -> Acknowledgement {
     let revision = engine.take_revision().unwrap().unwrap();
     scene.apply(&revision).unwrap();
@@ -120,8 +136,7 @@ fn content_sized_textarea_publishes_the_editors_height_in_the_edit_revision() {
         (58., Some("abcdefghijklmnop")),
         (32., None),
     ] {
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        present(&mut engine, &mut scene);
         let kids = &scene.item(scene.tables().roots[0]).unwrap().children;
         let field = kids[0];
         assert_eq!(scene.item(field).unwrap().node.height, height);
@@ -139,8 +154,7 @@ fn content_sized_textarea_publishes_the_editors_height_in_the_edit_revision() {
     }
     assert_eq!(engine.resize(sample(f32::NAN)), Verdict::AppRefused);
     assert_eq!(engine.resize(sample(40.)), Verdict::Accepted);
-    let ack = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    present(&mut engine, &mut scene);
     let kids = &scene.item(scene.tables().roots[0]).unwrap().children;
     assert_eq!(scene.item(kids[0]).unwrap().node.height, 58.);
     assert_eq!(scene.item(kids[1]).unwrap().node.y, 58.);
@@ -175,8 +189,7 @@ fn content_sizing_measures_a_saved_value_when_a_region_opens() {
     let mut engine = exact_core_engine::CoreEngine::new(plan, 1, inputs).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
-    let ack = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    present(&mut engine, &mut scene);
     let root = scene.tables().roots[0];
     let node = scene.item(root).unwrap().children[0];
     assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
@@ -332,9 +345,7 @@ fn check_display_plan(designs: [&Plan; 2], initial: &[f32], alternate: &[f32]) {
     let mut engine = exact_core_engine::CoreEngine::new(designs[0], 1, host(VIEWPORT)).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
-    let mut check = |engine: &mut exact_core_engine::CoreEngine, heights: &[f32]| {
-        let ack = received(engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let check = |scene: &Snapshot, heights: &[f32]| {
         let root = scene.item(scene.tables().roots[0]).unwrap();
         let (&button, panels) = root.children.split_last().unwrap();
         assert_eq!(panels.len(), heights.len());
@@ -347,16 +358,25 @@ fn check_display_plan(designs: [&Plan; 2], initial: &[f32], alternate: &[f32]) {
         );
         root.children.clone()
     };
-    let children = check(&mut engine, initial);
+    present(&mut engine, &mut scene);
+    let children = check(&scene, initial);
     let node = *children.last().unwrap();
     for (heights, _design) in [(alternate, designs[1]), (initial, designs[0])] {
         assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
         assert_eq!(engine.run(), Verdict::Accepted);
-        assert_eq!(check(&mut engine, heights), children);
+        present(&mut engine, &mut scene);
+        assert_eq!(check(&scene, heights), children);
         #[cfg(feature = "development")]
         {
-            engine.replace_design_plan(&_design.encode()).unwrap();
-            assert_eq!(check(&mut engine, heights), children);
+            let bytes = _design.encode();
+            if bytes == designs[0].encode() {
+                replace_layout(&mut engine, &mut scene, &bytes);
+            } else {
+                // The first palette edit publishes the button's typography.
+                engine.replace_design_plan(&bytes).unwrap();
+                present(&mut engine, &mut scene);
+            }
+            assert_eq!(check(&scene, heights), children);
         }
     }
 }
@@ -536,8 +556,7 @@ fn window_padding_keeps_only_the_rows_around_each_scroll_position() {
         .unwrap();
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        present(&mut engine, &mut scene);
         let node = find(&mut engine, "list").unwrap();
         assert!(find(&mut engine, "row-0").is_some());
         assert_eq!(find(&mut engine, "row-79"), None);
@@ -554,8 +573,7 @@ fn window_padding_keeps_only_the_rows_around_each_scroll_position() {
                 Verdict::Queued
             );
             assert_eq!(engine.run(), Verdict::Accepted);
-            let ack = received(&mut engine, &mut scene);
-            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            present(&mut engine, &mut scene);
             let row = &scene
                 .item(find(&mut engine, mounted).unwrap())
                 .unwrap()
@@ -687,8 +705,7 @@ fn centered_caption_matches_a_centered_button_in_both_directions() {
                 engine.open("/").unwrap();
                 let mut scene = Snapshot::default();
                 ["Save", "Saved"].map(|label| {
-                    let ack = received(&mut engine, &mut scene);
-                    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+                    present(&mut engine, &mut scene);
                     let root = scene.item(scene.tables().roots[0]).unwrap();
                     let button = scene.item(root.children[0]).unwrap();
                     let node = button.node.node;
@@ -910,12 +927,11 @@ fn window_start_matches_the_omitted_origin_on_open_and_scroll() {
             .unwrap();
             engine.open("/").unwrap();
             let mut scene = Snapshot::default();
-            let ack = received(&mut engine, &mut scene);
-            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            present(&mut engine, &mut scene);
             let node = find(&mut engine, "list").unwrap();
             assert!(find(&mut engine, "row-0").is_some());
             assert_eq!(find(&mut engine, "row-79"), None);
-            for (motion, offset, present, absent) in [
+            for (motion, offset, visible, absent) in [
                 (ScrollMotion::By(600.), 600., "row-15", "row-79"),
                 (ScrollMotion::End, 3000., "row-79", "row-0"),
                 (ScrollMotion::Start, 0., "row-0", "row-79"),
@@ -929,8 +945,7 @@ fn window_start_matches_the_omitted_origin_on_open_and_scroll() {
                     Verdict::Queued
                 );
                 assert_eq!(engine.run(), Verdict::Accepted);
-                let ack = received(&mut engine, &mut scene);
-                assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+                present(&mut engine, &mut scene);
                 let Cause::Event(Event::Scroll {
                     position: Some(pos),
                     ..
@@ -939,7 +954,7 @@ fn window_start_matches_the_omitted_origin_on_open_and_scroll() {
                     panic!("missing scroll position");
                 };
                 assert_eq!((pos.offset, pos.maximum), (offset, 3000.));
-                assert!(scene.item(find(&mut engine, present).unwrap()).is_some());
+                assert!(scene.item(find(&mut engine, visible).unwrap()).is_some());
                 assert_eq!(find(&mut engine, absent), None);
             }
         }
@@ -1150,8 +1165,7 @@ fn grid_column_choices_keep_handler_arguments_and_regions_after_reindexing() {
     let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
-    let ack = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    present(&mut engine, &mut scene);
     let root = scene.item(scene.tables().roots[0]).unwrap();
     let marker = root.children[3];
     assert_eq!(scene.item(marker).unwrap().node.height, 17.);
@@ -1159,8 +1173,7 @@ fn grid_column_choices_keep_handler_arguments_and_regions_after_reindexing() {
     assert!(engine.replace_design_plan(&different.encode()).is_err());
     engine.replace_design_plan(&edited.encode()).unwrap();
     assert_eq!(engine.plan().encode(), edited.encode());
-    let ack = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    present(&mut engine, &mut scene);
     let root = scene.item(scene.tables().roots[0]).unwrap();
     let node = root.children[1];
     assert_eq!(
@@ -1168,8 +1181,7 @@ fn grid_column_choices_keep_handler_arguments_and_regions_after_reindexing() {
         Verdict::Queued
     );
     assert_eq!(engine.run(), Verdict::Accepted);
-    let ack = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    present(&mut engine, &mut scene);
     let root = scene.item(scene.tables().roots[0]).unwrap();
     let grid = scene.item(root.children[0]).unwrap();
     assert_eq!(scene.item(marker).unwrap().node.height, 29.);
@@ -1194,14 +1206,9 @@ fn grid_column_choices_reflow_each_grid_on_a_press() {
             assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
             assert_eq!(engine.run(), Verdict::Accepted);
         }
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        present(&mut engine, &mut scene);
         #[cfg(feature = "development")]
-        {
-            engine.replace_design_plan(&replacement).unwrap();
-            let ack = received(&mut engine, &mut scene);
-            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        }
+        replace_layout(&mut engine, &mut scene, &replacement);
         let root = scene.item(scene.tables().roots[0]).unwrap();
         for (i, width) in widths.into_iter().enumerate() {
             let grid = scene.item(root.children[i]).unwrap();
@@ -1247,8 +1254,7 @@ fn numeric_grid_lines_move_a_tile_across_both_axes() {
                 assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
                 assert_eq!(engine.run(), Verdict::Accepted);
             }
-            let ack = received(&mut engine, &mut scene);
-            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            present(&mut engine, &mut scene);
             let root = scene.item(scene.tables().roots[0]).unwrap();
             let grid = scene.item(root.children[0]).unwrap();
             for (id, y) in grid.children.iter().zip([0., 30.]) {
@@ -1286,8 +1292,7 @@ fn only_a_native_popup_sizes_a_flex_start_select_to_its_widest_option() {
     engine.set_native_button_sizing(true);
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
-    let ack = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    present(&mut engine, &mut scene);
     let root = scene.item(scene.tables().roots[0]).unwrap();
     let (select, fixed, node) = (root.children[0], root.children[1], root.children[2]);
     assert_eq!(scene.item(fixed).unwrap().node.width, 60.);
@@ -1328,8 +1333,7 @@ fn popup_titles_use_option_labels_then_values_and_unmatched_current_values() {
     engine.set_native_button_sizing(true);
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
-    let ack = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    present(&mut engine, &mut scene);
     let root = scene.item(scene.tables().roots[0]).unwrap();
     let (select, node) = (root.children[0], root.children[1]);
     assert_eq!(scene.item(select).unwrap().node.width, 6. * 8. + 40.);
@@ -1358,8 +1362,7 @@ fn native_button_sizing_follows_the_label_from_open() {
         engine.set_native_button_sizing(enabled);
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        present(&mut engine, &mut scene);
         let root = scene.tables().roots[0];
         let button = scene.item(root).unwrap().children[0];
         let before = scene.item(button).unwrap().node.width;
@@ -1465,8 +1468,7 @@ fn text_box_trim_follows_the_paragraph_and_inherits_only_the_edge() {
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     for h in [12., 10., 12.] {
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        present(&mut engine, &mut scene);
         for (name, expected) in [("badge", h), ("plain", 24.)] {
             let id = find(&mut engine, name).unwrap();
             assert_eq!(scene.item(id).unwrap().node.height, expected, "{name}");
