@@ -55,7 +55,8 @@ type KeyboardRow = {
 }
 
 type KeyboardFrame = { x: number, y: number, width: number, height: number }
-type KeyboardFacts = { guide: KeyboardFrame?, occupancy: KeyboardFrame? }
+type KeyboardEdges = { top: bool, right: bool, bottom: bool, left: bool }
+type KeyboardFacts = { guide: KeyboardFrame?, occupancy: KeyboardFrame?, near: KeyboardEdges?, away: KeyboardEdges? }
 type EditorBox = { keyboard: KeyboardFacts? }
 
 fn keyboardGuide(box: EditorBox) -> string =
@@ -74,6 +75,18 @@ fn keyboardDepth(box: EditorBox) -> string =
       case none => "Docked height unavailable"
     },
     case none => "Waiting for keyboard height"
+  }
+
+fn edgeNames(flags: KeyboardEdges?) -> string =
+  match flags {
+    case some(e) => (e.top || e.right || e.bottom || e.left) ? `${e.top ? " top" : ""}${e.right ? " right" : ""}${e.bottom ? " bottom" : ""}${e.left ? " left" : ""}` : " none",
+    case none => " unavailable"
+  }
+
+fn keyboardEdges(box: EditorBox) -> string =
+  match box.keyboard {
+    case some(keys) => `Near${edgeNames(keys.near)} · Away${edgeNames(keys.away)}`,
+    case none => "Waiting for keyboard edges"
   }
 
 style Screen:
@@ -333,6 +346,7 @@ component DuoLab:
                         column gap=4:
                           text keyboardGuide(editorBox) testId="keyboard-editor-guide"
                           text keyboardDepth(editorBox) testId="keyboard-editor-occupancy"
+                          text keyboardEdges(editorBox) testId="keyboard-editor-edges"
                         text "If a blank band appears, tap Share immediately. The file keeps the recent geometry from before the share sheet."
                   if entry.name == "keyboard-form":
                     list id=`keyboard-scroll-${entry.id}` flex=1 min-height=0 listStyle="inset-grouped" class=ReadableList testId="keyboard-long-form":

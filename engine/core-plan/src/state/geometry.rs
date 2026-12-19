@@ -32,6 +32,7 @@ struct Keyboard {
     bottom: i32,
     guide: Option<[f64; 4]>,
     followed: Option<[i32; 4]>,
+    tracking: Option<[u8; 2]>,
 }
 
 impl Keyboard {
@@ -43,6 +44,8 @@ impl Keyboard {
             _ => return,
         });
         self.docked = owner.keyboard_kind == 2;
+        self.tracking =
+            (owner.keyboard_tracking != 0).then_some([owner.keyboard_near, owner.keyboard_away]);
         self.followed = Some(match owner.keyboard_kind {
             2 => [0, 0, self.bottom, 0],
             3 => floating_overlap([x, y, w, h], rect),
@@ -140,10 +143,19 @@ pub fn geometry_chrome(plan: &Plan) -> (bool, bool) {
     (reads("verticalBarEdge"), reads("sidebarAvailable"))
 }
 
+fn wants_tracking(plan: &Plan, row: &ResourcesRow) -> bool {
+    wants(plan, row, "keyboard", "near") || wants(plan, row, "keyboard", "away")
+}
+
+pub fn geometry_keyboard_tracking(plan: &Plan) -> bool {
+    plan.resources.iter().any(|row| wants_tracking(plan, row))
+}
+
 fn wants_guide(plan: &Plan, row: &ResourcesRow) -> bool {
     wants(plan, row, "keyboard", "guide")
         || wants(plan, row, "keyboard", "docked")
         || wants(plan, row, "observations", "keyboardUndocked")
+        || wants_tracking(plan, row)
 }
 
 pub fn geometry_keyboard_guide(plan: &Plan) -> bool {
@@ -243,6 +255,7 @@ fn keyboard(fields: Projection<'_>, ty: TypesId, keys: Option<Keyboard>) -> Opti
     fields.optional(ty, keys.is_some(), |inner| {
         let rect = keys.map_or([0; 4], |k| k.occupancy);
         let guide = keys.and_then(|k| k.guide);
+        let tracking = keys.and_then(|k| k.tracking);
         record(plan, inner, |name, field| match name {
             "docked" => fields.optional(field, true, |_| {
                 Some(Value::Bool(keys.is_some_and(|k| k.docked)))
@@ -258,9 +271,11 @@ fn keyboard(fields: Projection<'_>, ty: TypesId, keys: Option<Keyboard>) -> Opti
             "occupancy" => fields.optional(field, true, |ty| {
                 lengths(plan, ty, ["x", "y", "width", "height"], rect)
             }),
-            "near" | "away" => fields.optional(field, false, |ty| {
+            "near" | "away" => fields.optional(field, tracking.is_some(), |ty| {
+                let mask = tracking.unwrap_or_default()[usize::from(name == "away")];
                 record(plan, ty, |edge, _| {
-                    EDGES.contains(&edge).then_some(Value::Bool(false))
+                    let i = EDGES.iter().position(|&key| key == edge)?;
+                    Some(Value::Bool(mask & (1 << i) != 0))
                 })
             }),
             _ => None,
@@ -779,6 +794,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     occupancy: [0, owner.size.height - depth, owner.size.width, depth],
                     guide: None,
                     followed: None,
+                    tracking: None,
                     bottom: clip(owner, [0, 0, depth, 0])[2],
                 })
             }),

@@ -28,7 +28,11 @@ pub struct NativeBand {
     pub insets: [f32; 4],
     /// Only the allocation carries a keyboard. Zero is unreported, then resting,
     /// docked or floating. The rectangle is in allocation points before clipping.
-    pub keyboard_kind: u32,
+    pub keyboard_kind: u8,
+    /// UIKit tracks proximity and distance independently in physical edge order.
+    pub keyboard_tracking: u8,
+    pub keyboard_near: u8,
+    pub keyboard_away: u8,
     pub keyboard_frame: [f32; 4],
 }
 
@@ -55,7 +59,13 @@ impl NativeBand {
                 2 | 3 => frame.iter().all(|n| n.is_finite()) && frame[2] > 0. && frame[3] > 0.,
                 _ => false,
             };
-            if !valid_keyboard
+            let valid_tracking = match e.keyboard_tracking {
+                0 => e.keyboard_near == 0 && e.keyboard_away == 0,
+                1 => e.keyboard_kind != 0 && e.keyboard_near < 16 && e.keyboard_away < 16,
+                _ => false,
+            };
+            if !valid_tracking
+                || !valid_keyboard
                 || e.available > 1
                 || e.vertical_bar_edge > 3
                 || e.sidebar_available > 2

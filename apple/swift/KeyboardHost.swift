@@ -254,15 +254,25 @@ final class KeyboardHost: NSObject {
     if let window = controller?.viewIfLoaded?.window, !Self.belongs(notification, to: window) {
       return
     }
+    let end = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?
+      .cgRectValue
     let rect: CGRect
     if notification.name == UIResponder.keyboardWillHideNotification {
-      // Explicit `.zero` overrides any lagging `keyboardLayoutGuide.layoutFrame` during dismissal.
+      // The first pinch can hide the docked keyboard with the floating
+      // keyboard's frame as its destination. Require both readings to agree.
+      if let end, end == observedFrame, let root = controller?.viewIfLoaded,
+        let window = root.window
+      {
+        let live = root.keyboardLayoutGuide.layoutFrame
+        if !live.isEmpty, live.width < root.bounds.width, live.intersects(root.bounds),
+          root.convert(live, to: window.screen.coordinateSpace) == end
+        {
+          return
+        }
+      }
       rect = .zero
     } else {
-      guard
-        let end = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?
-          .cgRectValue
-      else { return }
+      guard let end else { return }
       rect =
         (end.origin.x + end.origin.y + end.size.width + end.size.height).isFinite ? end : .zero
     }
@@ -408,7 +418,7 @@ final class KeyboardHost: NSObject {
 
   // Convert the window reading before intersecting with a nested controller.
   // A sheet can end above the keyboard yet still need its guide.
-  static func keyboardGuide(in view: UIView) -> (UInt32, CGRect)? {
+  static func keyboardGuide(in view: UIView) -> (UInt8, CGRect)? {
     guard let window = view.window, let screen = window.rootViewController as? ScreenController,
       let root = screen.viewIfLoaded, let host = attached(to: screen)
     else { return nil }

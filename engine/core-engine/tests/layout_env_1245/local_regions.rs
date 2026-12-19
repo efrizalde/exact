@@ -1152,3 +1152,83 @@ component App
     }
     assert_eq!(send(&mut engine, measured(1, [0.; 4]), 0.), Verdict::Idle);
 }
+
+#[test]
+fn geometry_keyboard_tracking_is_measured_independently_of_frame_and_depth() {
+    use exact_core_plan::NativeBand;
+    let plan = compile(
+        r#"
+type Edges = { top: bool, right: bool, bottom: bool, left: bool }
+type Tracking = { near: Edges?, away: Edges? }
+type Box = { keyboard: Tracking?, generation: number }
+fn flags(e: Edges?) -> string = match e { case some(v) => `${v.top ? "T" : "-"}${v.right ? "R" : "-"}${v.bottom ? "B" : "-"}${v.left ? "L" : "-"}`, case none => "none" }
+fn describe(b: Box) -> string = match b.keyboard { case some(k) => `${flags(k.near)} ${flags(k.away)}`, case none => "absent" }
+component App
+  resource card = exactGeometry("card") as shape Box
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      column id="card" width=100 height=80
+      text describe(card) testId="result"
+      text `${card.generation}` testId="generation"
+"#,
+    );
+    let sample = sample_at(390., 844.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let mut band = NativeBand {
+        available: 1,
+        keyboard_kind: 1,
+        ..Default::default()
+    };
+    let mut last = String::new();
+    for (tracking, near, away, expected) in [
+        (0, 0, 0, "none none"),
+        (1, 0, 0, "---- ----"),
+        (1, 4, 1, "--B- T---"),
+        (1, 10, 5, "-R-L T-B-"),
+        (1, 9, 2, "T--L -R--"),
+        (0, 0, 0, "none none"),
+    ] {
+        band.keyboard_tracking = tracking;
+        band.keyboard_near = near;
+        band.keyboard_away = away;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "result"), expected);
+        let generation = node_text(&mut engine, &scene, "generation");
+        assert_ne!(generation, last);
+        last = generation;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::Idle
+        );
+    }
+    // Only the edge states are requested. Moving the guide alone must leave
+    // the answer and its generation unchanged.
+    band.keyboard_kind = 3;
+    band.keyboard_frame = [50., 90., 200., 100.];
+    assert_eq!(
+        engine.resize_placed_chain(sample, 0., &[band]),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "generation"), last);
+    assert!(!NativeBand::valid_chain(&[NativeBand {
+        available: 1,
+        keyboard_tracking: 1,
+        ..Default::default()
+    }]));
+    for (present, near, away) in [(0, 1, 0), (0, 0, 2), (2, 0, 0), (1, 16, 0), (1, 0, 128)] {
+        band.keyboard_tracking = present;
+        band.keyboard_near = near;
+        band.keyboard_away = away;
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &[band]),
+            Verdict::AppRefused
+        );
+    }
+}

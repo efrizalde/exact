@@ -19,6 +19,16 @@
       check(
         KeyboardHost.keyboardGuide(in: sheet)?.0 == 3 && openKeyboardMinY(in: root) == nil,
         "a settled floating guide inherited the old docked height")
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: floated)
+      postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: floated)
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: floated)
+      check(
+        KeyboardHost.keyboardGuide(in: sheet)?.1 == floated.offsetBy(dx: -20, dy: -120),
+        "the first pinch hid an on-screen floating guide")
+      postKeyboard(
+        UIResponder.keyboardWillHideNotification,
+        screenRect: floated.offsetBy(dx: 0, dy: root.bounds.height))
+      check(KeyboardHost.keyboardGuide(in: sheet)?.0 == 1, "offscreen dismissal left a stale guide")
       root.fakeKeyboard.overrideFrame = prior
       for x: CGFloat in [-90, 70] {
         let rect = CGRect(x: x, y: 604, width: 320, height: 240)

@@ -115,9 +115,10 @@ pub use exact_scroll_placement::{
 pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_chrome, geometry_keyboard,
-    geometry_keyboard_guide, geometry_view, is_carryable_root_slot, mouse_record, needs_session,
-    plain_text_root, types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock,
-    Session, TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
+    geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view, is_carryable_root_slot,
+    mouse_record, needs_session, plain_text_root, types_compatible, ActionError, Admitted,
+    CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict, TerminalCarry, WindowFeedback,
+    MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;

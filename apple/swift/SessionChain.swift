@@ -104,7 +104,8 @@ func documentBands(_ host: SessionView, matching previous: [ExactNativeBand]?) -
 private func sameBand(_ a: ExactNativeBand, _ b: ExactNativeBand) -> Bool {
   a.relation == b.relation && a.available == b.available && a.kinds == b.kinds
     && a.vertical_bar_edge == b.vertical_bar_edge && a.sidebar_available == b.sidebar_available
-    && a.keyboard_kind == b.keyboard_kind
+    && a.keyboard_kind == b.keyboard_kind && a.keyboard_tracking == b.keyboard_tracking
+    && a.keyboard_near == b.keyboard_near && a.keyboard_away == b.keyboard_away
     && a.keyboard_frame.x == b.keyboard_frame.x && a.keyboard_frame.y == b.keyboard_frame.y
     && a.keyboard_frame.width == b.keyboard_frame.width
     && a.keyboard_frame.height == b.keyboard_frame.height

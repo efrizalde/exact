@@ -140,6 +140,43 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  static func verifyKeyboardEdges(_ root: UIView, _ child: UIView) {
+    let keyboard = root.keyboardLayoutGuide
+    let existing = root.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
+    keyboard.setConstraints([existing], activeWhenNearEdge: .top)
+    _ = KeyboardEdges.update(root)
+    let nearTop = keyboard.constraints(activeWhenNearEdge: .top)
+    check(nearTop.count == 2 && nearTop.contains(existing), "replaced a host constraint")
+    let count = root.layoutGuides.count
+    // Control the independent decisions on each side of UIKit's tracking boundary.
+    for edge: NSDirectionalRectEdge in [.top, .trailing, .bottom, .leading] {
+      keyboard.constraints(activeWhenNearEdge: edge).last!.isActive = edge == .leading
+      keyboard.constraints(activeWhenAwayFrom: edge).last!.isActive = edge == .bottom
+    }
+    // A floating drag can change the active constraints without laying out the root.
+    var moved = ExactNativeBand()
+    KeyboardEdges.read(child, into: &moved)
+    check(moved.keyboard_near == 8 && moved.keyboard_away == 4, "drag waited for root layout")
+    func sample(_ direction: UISemanticContentAttribute, expected: UInt8) {
+      root.semanticContentAttribute = direction
+      _ = KeyboardEdges.update(root)
+      var band = ExactNativeBand()
+      KeyboardEdges.read(child, into: &band)
+      check(
+        band.keyboard_tracking == 1 && band.keyboard_near == expected && band.keyboard_away == 4,
+        "tracking lost the physical side or inferred the opposite state")
+      check(
+        !KeyboardEdges.update(root) && root.layoutGuides.count == count,
+        "duplicate markers or update")
+    }
+    sample(.forceLeftToRight, expected: 8)
+    sample(.forceRightToLeft, expected: 2)
+    root.semanticContentAttribute = .unspecified
+    var detached = ExactNativeBand()
+    KeyboardEdges.read(UIView(), into: &detached)
+    check(detached.keyboard_tracking == 0, "detached view reported tracking")
+  }
+
   static func verifyDocumentChain() {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let root = UIViewController()
@@ -173,6 +210,7 @@ extension FoldHostProbeMain {
         && probe_band(3).insets.bottom == Float(window.safeAreaInsets.bottom)
         && probe_band(3).insets.top == Float(window.safeAreaInsets.top),
       "wrong document relations")
+    verifyKeyboardEdges(root.view, host)
     verifyViewMargins(host)
     verifyViewGeometry(host)
     let calls = probe_sample_calls()
