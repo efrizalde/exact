@@ -2,6 +2,7 @@ use super::{parse_nm_symbol_line, HashSet, Result};
 use exact_plan::Plan;
 
 pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &str) -> Result<()> {
+    let open_url = exact_core_plan::open_url_required(plan);
     let settings = plan.root_settings_required();
     let wake = exact_core_plan::wakelock_required(plan);
     let date = exact_core_plan::needs_date_picker(plan);
@@ -14,6 +15,7 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
         ("exact.android.app.GeneratedLocalCalls", calls),
         ("exact.android.power.WakeNative", wake),
         ("exact.android.WallClockNative", wall_clock),
+        ("exact.android.OpenUrlNative", open_url),
     ] {
         if dex.contains(name) != required {
             return Err(format!("DEX class {name} mismatch (required={required})"));
@@ -27,6 +29,7 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
         ("Java_exact_android_power_WakeNative_takeDelta", wake),
         ("Java_exact_android_WallClockNative_create", wall_clock),
         ("Java_exact_android_WallClockNative_refresh", wall_clock),
+        ("Java_exact_android_OpenUrlNative_take", open_url),
     ] {
         let exported = symbols
             .lines()

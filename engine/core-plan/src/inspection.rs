@@ -184,12 +184,12 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let dormant_copy = copy && !writer;
                 let name = if copy && writer { "copyText" } else { name };
                 if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
-                    // Apple hosts can open a URL but cannot yet send `opened`
+                    // The native openers cannot yet send `opened`
                     // or `failed` back to a named element.
                     if SELECT & HOST_COMMANDS != 0
                         && name == "openURL"
                         && i.second == 2
-                        && (host == AdmissionHost::AppKit || uikit)
+                        && (host == AdmissionHost::AppKit || uikit || android_opener(host))
                     {
                         record("command.openURL.reply", count);
                     } else {

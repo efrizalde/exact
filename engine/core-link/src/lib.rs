@@ -15,6 +15,10 @@ use exact_core_plan::{
     binding_closed_values, grid_column_count, grid_guard_in_scope, grid_template_id,
     grid_templates, paint, parse_scalar_open, style_operand, theme_fixed_literal, THEME,
 };
+mod android_url;
+#[cfg(test)]
+mod android_url_tests;
+pub use android_url::android_open_url;
 mod development;
 mod fonts;
 mod grid;
@@ -486,9 +490,13 @@ fn emit_for_with_sites(
     base_links.property_mask |= providers;
     let admission = base_links.admit_on(host, p, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
-    native::require_presenters(p, native_target)?;
     let used = &admission.used;
     let has = |key: &str| used.contains_key(key);
+    let android_url = host == AdmissionHost::AndroidCanvas && has("command.openURL");
+    if android_url && !exact_core_plan::ANDROID_URL_BRIDGE {
+        return Err("Android openURL requires --cfg exact_android_open_url".into());
+    }
+    native::require_presenters(p, native_target)?;
     let session = exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, module_development)?;
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
@@ -749,6 +757,7 @@ fn emit_for_with_sites(
     select(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
+            || android_url
             || apple
                 && (plan_uses_element_scroll(p) || has("command.share") || has("command.openURL")),
     );

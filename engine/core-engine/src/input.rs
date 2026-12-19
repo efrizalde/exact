@@ -1139,7 +1139,8 @@ where
                 &self.view.covered,
             );
         }
-        let (reset, opened) = Self::collect_window_commit(session, &mut self.view, &self.window);
+        let (reset, opened) =
+            Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
         if offset_only {
             self.view.status.scrolled(session.core());
         } else {
@@ -1160,7 +1161,8 @@ where
     pub(super) fn collect_window_commit(
         session: &mut exact_core_plan::Session<DATA, SELECT>,
         view: &mut PublicationState<SELECT>,
-        window: &WindowState,
+        window: &mut WindowState,
+        plan: &exact_plan::Plan,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
         if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS }
             && !session.hostless_lists()
@@ -1175,7 +1177,12 @@ where
                 }
             }
         }
-        let did_reset = session.take_did_reset();
+        let did_reset = session.take_did_reset() && !plan.route_guards.is_empty();
+        // A later timer in this clock batch can already open a URL for the new account.
+        #[cfg(not(exact_core_no_std))]
+        if did_reset {
+            Self::discard_android_urls(Some(session), window);
+        }
         let commands = session.drain_named_commands("openWindow");
         let mut opened_windows = Vec::new();
         for args in commands {
@@ -1230,7 +1237,7 @@ where
         if did_route_change {
             self.sync_window_target();
         }
-        if did_reset && !self.plan.route_guards.is_empty() {
+        if did_reset {
             self.broadcast_auth_fence_if_attached();
         }
         #[cfg(not(exact_core_no_std))]

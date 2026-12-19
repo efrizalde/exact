@@ -71,6 +71,10 @@ fn from_plan(
     viewport: Viewport,
 ) -> Result<CoreEngine, String> {
     // Product links handle admission. The dynamic reader also needs the projections compiled into this host.
+    #[cfg(all(not(exact_core_product), not(exact_android_open_url)))]
+    if exact_core_plan::open_url_required(plan) {
+        return Err("Android openURL requires --cfg exact_android_open_url".into());
+    }
     #[cfg(all(not(exact_core_product), not(exact_canvas_images)))]
     if exact_core_link::plan_uses_images(plan) {
         return Err(

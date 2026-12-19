@@ -986,3 +986,63 @@ fn packaged_orientation_belongs_to_the_launcher() {
     assert!(check(&activity(launcher, attr), Some("landscape-primary")).is_err());
     assert!(check(&activity(launcher, attr), None).is_err());
 }
+
+#[test]
+fn open_url_stages_only_outbound_grants_and_refuses_unwired_products() {
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    let out = tmp.path().join("out");
+    let compile = |args: &str| {
+        contract::compile(&format!(
+            "routes nav:\n  home \"/\":\n    item \"/item\"\n\ncomponent App:\n  derive link = searchParam(top(nav), \"url\")\n  action go:\n    openURL({args})\n  view:\n    button id=\"status\" press=go:\n      text link\n"
+        )).unwrap()
+    };
+    let plan = compile("\"app-settings:\"");
+    let stage = |plan: &exact_plan::Plan| stage_android_native_views(plan, &app, &out);
+    let reply = compile("\"https://example.com\", \"status\"");
+    assert!(stage(&reply).unwrap_err().contains("command.openURL.reply"));
+    let manifest = app.join("app.json");
+    fs::write(&manifest, r#"{"worlds":{"world":"game"}}"#).unwrap();
+    assert!(stage(&plan).unwrap_err().contains("command.openURL"));
+    for schemes in [
+        r#""sms""#,
+        r#"["sms",1]"#,
+        r#"["sms","1chat"]"#,
+        r#"["sms","é"]"#,
+        r#"["sms","bad:"]"#,
+    ] {
+        let json = format!(r#"{{"open_url":{{"schemes":{schemes}}}}}"#);
+        fs::write(&manifest, json).unwrap();
+        let error = stage(&plan).unwrap_err();
+        assert!(error.contains("open_url.schemes"), "{schemes}: {error}");
+        assert!(!out.exists());
+    }
+    fs::write(&manifest, r#"{"open_url":{"schemes":["editor","sms"]}}"#).unwrap();
+    let hello = contract::compile_path(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello/app.contract"),
+    )
+    .unwrap();
+    stage(&hello).unwrap();
+    assert!(!out.exists());
+    fs::write(
+        &manifest,
+        r#"{
+        "open_url":{"schemes":["Editor","sms","Tool+v2.alpha-beta"]},
+        "protocol_handlers":[
+            {"protocol":"own+app","url":"/item?url=%s"},
+            {"protocol":"archive","url":"/item?url=%s","distribution_only":true}
+        ]
+    }"#,
+    )
+    .unwrap();
+    stage(&plan).unwrap();
+    let grants = fs::read_to_string(out.join("url/OpenUrlGrants.kt")).unwrap();
+    assert!(grants.contains("\"editor\"") && grants.contains("\"sms\""));
+    assert!(grants.contains("\"tool+v2.alpha-beta\""));
+    let xml = fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert!(grants.contains("\"own+app\"") && !grants.contains("archive"));
+    assert!(xml.contains("android:scheme=\"own+app\""));
+    assert!(!xml.contains("editor") && !xml.contains("<queries>"));
+}

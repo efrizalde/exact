@@ -331,6 +331,9 @@ pub(super) fn check_source(
             cwd: &request.cwd,
             host,
         };
+        let android_url = (host == "android")
+            .then(|| exact_core_link::android_open_url(&plan, app_dir, is_origin))
+            .and_then(Result::err);
         let mut gaps = None;
         if host != "linux" && (preview || !is_origin) {
             let mut admission_sites = admit::Sites::new();
@@ -388,6 +391,9 @@ pub(super) fn check_source(
                 &sites,
                 |k| match (preview, host, k) {
                     (true, _, _) => None,
+                    (_, "android", "command.openURL.reply") => {
+                        android_url.as_ref().map(|(_, message)| message.clone())
+                    }
                     (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
                         Some(CANVAS_ROTATION.into())
                     }
@@ -474,6 +480,11 @@ pub(super) fn check_source(
                     None,
                     files,
                 );
+            }
+            if let Some((key, message)) = android_url {
+                if is_origin || key != "command.openURL.reply" {
+                    refuse(message, Some(key.into()), None, Default::default());
+                }
             }
             if let Err(message) =
                 exact_core_link::app_clipboard_writer(&plan, &app_dir.join("app.json"))

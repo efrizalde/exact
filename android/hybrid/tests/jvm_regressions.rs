@@ -4,6 +4,9 @@
 #[path = "jvm/tools.rs"]
 mod tools;
 
+#[cfg(exact_android_open_url)]
+mod wire;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -128,6 +131,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/app/src/main/java/exact/android/ExactProtocolStub.kt"));
     full_kt.push(root.join("modules/packages/clipboard/android/ClipboardText.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/AndroidHybridRegressionTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/url/Grants.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GrowingFieldTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ScrollSnapTest.kt"));
@@ -329,12 +333,24 @@ object PlainStubParityTest {
     fs::remove_file(stub_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
     let android = stub_classes.join("exact/android");
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
+    fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
     assert!(!android.join("SettingsNative.class").exists());
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
-        let base = classes.join("exact/android/GrowingEditText.class");
-        assert_eq!(base.exists(), selected, "growing editor in {classes:?}");
-        let app = fs::read(classes.join("exact/android/ExactApplication.class")).unwrap();
+        let host = classes.join("exact/android");
+        for name in ["GrowingEditText.class", "OpenUrlNative.class"] {
+            assert_eq!(host.join(name).exists(), selected, "{name} in {classes:?}");
+        }
+        // Source maps name the inline stub even when no instruction calls it.
+        let activity = run_checked(
+            jdk.command("javap")
+                .args(["-p", "-c"])
+                .arg(host.join("ExactActivity.class")),
+            "javap ExactActivity",
+        );
+        assert_eq!(activity.contains("OpenUrlKt.drainOpenUrls:"), selected);
+        assert!(!activity.contains("OpenUrlStubKt."));
+        let app = fs::read(host.join("ExactApplication.class")).unwrap();
         for name in ["SettingsKt", "createApp", "getSharedPreferences"] {
             let present = app.windows(name.len()).any(|part| part == name.as_bytes());
             assert_eq!(present, selected, "{name} in {classes:?}");
@@ -459,6 +475,125 @@ object PlainStubParityTest {
     assert!(
         wall_clock_stdout.contains("WallClockTest passed"),
         "unexpected WallClockTest output: {wall_clock_stdout}"
+    );
+}
+
+// Build and test exact-android with --cfg exact_android_canvas --cfg exact_android_open_url.
+// Point EXACT_ANDROID_JNI at the resulting host cdylib.
+#[cfg(exact_android_open_url)]
+#[test]
+#[ignore = "loads the selected hybrid JNI library into the desktop JVM"]
+fn open_url_across_jni() {
+    let jdk = tools::Jdk::resolve(&["java"]);
+    let android_jar = tools::android_jar(36, false);
+    let (kotlinc, stdlib) = tools::kotlin(&jdk);
+    let lib = PathBuf::from(std::env::var_os("EXACT_ANDROID_JNI").expect("set EXACT_ANDROID_JNI"));
+    let root = repo_root().join("android/hybrid");
+    let stage = TempDir(std::env::temp_dir().join(format!("exact-url-{}", std::process::id())));
+    fs::create_dir(&stage.0).unwrap();
+    let jar = stage.0.join("url.jar");
+    let mut sources = Vec::new();
+    collect_files(&root.join("tests/jvm/url"), "kt", None, &mut sources);
+    run_checked(
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(std::env::join_paths([&android_jar, &stdlib]).unwrap())
+            .arg(root.join("app/src/main/java/exact/android/url/OpenUrl.kt"))
+            .args(sources)
+            .arg("-d")
+            .arg(&jar),
+        "kotlinc OpenUrlTest",
+    );
+    let mut ids = Vec::new();
+    for (name, update) in [("command", ""), ("update", "    label = \"Done\"\n")] {
+        let plan = contract::compile(&format!(
+            r#"
+routes nav
+  home "/" Home
+    when signedIn else redirect login
+  login "/login" Login
+  notfound NotFound
+
+component App
+  state signedIn = true
+  action signOut
+    signedIn = false
+    nav = reset(nav, "/login")
+  provide
+    signOut = signOut
+  view
+    main width="100%" height="100%"
+      outlet
+
+component Home
+  state label = "Open"
+  action go
+{update}    openURL("app-settings:")
+    openURL("https://example.com")
+    openURL("EDITOR://item/🚀")
+  inject
+    signOut: action
+  view
+    column
+      button press=go testId="open"
+        text label
+      button press=signOut testId="sign-out"
+        text "Sign Out"
+
+component Login
+  view
+    text "Please Sign In"
+
+component NotFound
+  props
+    url: string
+  view
+    text url
+"#
+        ))
+        .unwrap();
+        assert!(!plan.route_guards.is_empty());
+        let bytes = plan.encode();
+        fs::write(stage.0.join(format!("{name}.plan")), &bytes).unwrap();
+        let app = exact_android::window::AndroidApp::from_bytes(&bytes).unwrap();
+        let mut session = exact_android::Session::new_in_app(
+            &app,
+            1,
+            true,
+            false,
+            "/",
+            None,
+            exact_engine_api::Viewport {
+                width: 390.0,
+                height: 844.0,
+                font: 16.0,
+            },
+            Default::default(),
+            exact_android::FixedMeasure,
+            || {},
+        )
+        .unwrap();
+        let mut mirror = wire::Mirror::default();
+        mirror.apply(session.take_delta().unwrap());
+        for test_id in ["open", "sign-out"] {
+            let id = mirror.by_test_id(test_id).unwrap();
+            ids.push((id, mirror.nodes[&id].generation));
+        }
+    }
+    assert_eq!(ids[..2], ids[2..]);
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(std::env::join_paths([jar, android_jar, stdlib]).unwrap())
+            .arg("exact.android.OpenUrlTest")
+            .arg(lib.canonicalize().unwrap())
+            .arg(&stage.0)
+            .args(
+                ids[..2]
+                    .iter()
+                    .flat_map(|(id, generation)| [id.to_string(), generation.to_string()]),
+            ),
+        "java OpenUrlTest",
     );
 }
 

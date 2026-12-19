@@ -271,14 +271,15 @@ pub fn app_clipboard_writer(plan: &Plan, manifest: &std::path::Path) -> Result<b
     if !exact_core_plan::clipboard_writer_required(plan) {
         return Ok(false);
     }
-    let data = match std::fs::read(manifest) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", manifest.display()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
-        Err(e) => return Err(format!("{}: {e}", manifest.display())),
-    };
-    clipboard_writer(plan, &data)
+    clipboard_writer(plan, &app_manifest(manifest)?)
+}
+
+pub(super) fn app_manifest(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Value::Null),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// Inspect and require support under iOS literal-colour admission (`StyleColumn::Ios`,

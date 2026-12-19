@@ -316,6 +316,10 @@ fi
 if [ -f "$nv_stage/src/ExactResources.json" ]; then
     cp "$nv_stage/src/ExactResources.json" "$stage/assets/"
 fi
+has_open_url=0
+if [ -f "$nv_stage/src/url/OpenUrlGrants.kt" ]; then
+    has_open_url=1
+fi
 has_local_calls=0
 if [ -f "$nv_stage/src/calls.kt" ]; then
     has_local_calls=1
@@ -413,6 +417,9 @@ fi
 if [ "$has_layout_motion" = "1" ]; then
     rustflags="--cfg exact_layout_motion $rustflags"
 fi
+if [ "$has_open_url" = 1 ]; then
+    rustflags="--cfg exact_android_open_url $rustflags"
+fi
 if [ "$has_root_settings" = 1 ]; then
     rustflags="--cfg exact_root_settings $rustflags"
 fi
@@ -493,10 +500,16 @@ fi
 if [ "$has_wall_clock" = "1" ]; then
     jni_map_file="${jni_map_file%.map}-wall-clock.map"
 fi
+if [ "$has_open_url" = 1 ]; then
+    jni_map_file="${jni_map_file%.map}-url.map"
+fi
 {
     echo "{"
     echo "  global:"
     echo "    Java_exact_android_Native_*;"
+    if [ "$has_open_url" = 1 ]; then
+        echo "    Java_exact_android_OpenUrlNative_take;"
+    fi
     if [ "$has_root_settings" = 1 ]; then
         echo "    Java_exact_android_SettingsNative_createApp;"
     fi
@@ -573,6 +586,10 @@ if [ "$has_colour_roles" != "1" ]; then
     link_cfg="$link_cfg --cfg exact_no_scene_colours"
 fi
 selection="${has_images}-${has_vectors}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}"
+if [ "$has_open_url" = 1 ]; then
+    link_cfg="$link_cfg --cfg exact_android_open_url"
+    selection="$selection-url"
+fi
 link_dir="$root/target/android/core-link-$selection"
 if [ "$installed" = 1 ]; then
     key=$(python3 -I -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$link_cfg")
@@ -716,6 +733,10 @@ echo "[3/6] Compiling Kotlin/Java sources..."
 set --
 for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     base=$(basename "$f")
+    if [ "$base" = OpenUrlStub.kt ] && [ "$has_open_url" = 1 ]; then
+        set -- "$@" "$nv_stage/src/url/OpenUrlGrants.kt"
+        f="$root/android/hybrid/app/src/main/java/exact/android/url/OpenUrl.kt"
+    fi
     if [ "$base" = ScrollSnapStub.kt ] && [ "$has_scroll_snap" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/scroll/ScrollSnap.kt"
     fi
@@ -1045,6 +1066,7 @@ compile_host() {
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
+    rm -f "$stage/classes/exact/android/OpenUrlStubKt.class"
     if [ "$has_date_picker" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
     fi

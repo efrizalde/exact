@@ -189,7 +189,7 @@ pub fn encode_field_hints(
 }
 
 /// A UTF-8 byte count bounds the UTF-16 unit count, including surrogate pairs.
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, target_os = "android", exact_android_open_url))]
 pub(crate) fn java_units<'a>(s: &str, buf: &'a mut [u16]) -> std::borrow::Cow<'a, [u16]> {
     if s.len() > buf.len() {
         return s.encode_utf16().collect::<Vec<_>>().into();
