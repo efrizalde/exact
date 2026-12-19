@@ -146,6 +146,19 @@ fn seeded_workspace_native_rules() {
 #[test]
 #[ignore = "executes native AppKit layer, placement, key-listener and scroll-extent parity"]
 fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
+    use exact_macos::build::{emit_links, select_for_plan};
+    // A plain scroll view has no placement table in its scene catalogue.
+    let plan =
+        contract::compile("component App:\n  view:\n    scroll height=180:\n      text \"Row\"\n")
+            .unwrap();
+    let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("plain"), true);
+    assert!(selected.scroll && !selected.native_hints);
+    let (_, plain) = emit_links(&selected);
+    let scroll_links = plain
+        .lines()
+        .filter(|line| line.contains("func appList") || line.contains("func setAppScrollActive("))
+        .collect::<Vec<_>>()
+        .join("\n");
     let host = include_str!("../swift/SessionView.swift");
     let focus = &host[host.find("  func acceptsMacEditor(").unwrap()
         ..host.find("  func deliverMacNodeFocus(").unwrap()];
@@ -176,6 +189,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/Borders.swift"),
             include_str!("../swift/Controls.swift"),
             include_str!("../swift/WorkspaceRules.swift"),
+            &scroll_links,
             include_str!("../swift/Scroll.swift"),
             include_str!("../swift/ScrollReports.swift"),
             include_str!("../swift/StripReader.swift"),

@@ -251,7 +251,7 @@ pub(super) fn apply_window(
     core.requests.geometry(result);
     let now = core.loaded.now();
     core.loaded.settle(now);
-    core.refresh_meta();
+    core.refresh_meta(matches!(result, Verdict::Accepted | Verdict::Queued));
     result
 }
 

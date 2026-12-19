@@ -18,7 +18,6 @@ enum SceneTable: UInt32 {
   case authored = 12
   case label = 13
   case slop = 14
-  case scrollplacement = 15
   case site = 16
   case transform = 17
   case boxshadow = 18
@@ -136,11 +135,6 @@ struct ExactSceneScrollExtent {
   var node: UInt32 = 0
   var width: Float = 0
   var height: Float = 0
-}
-
-struct ExactSceneScrollPlacement {
-  var node, sequence, input_epoch, kind, run: UInt32
-  var total: Float
 }
 
 struct ExactSceneDialog {
@@ -540,7 +534,7 @@ enum MacParagraph {
 
 struct MacEditorIdle { mutating func activity() {} }
 struct MacScrollGeometry { func schedule(_ h: SessionView, node: UInt32) {} }
-final class MacRowImages {}
+final class MacRowImages { var active = false }
 
 class MacChoiceBox: SceneBoxView {}
 final class AppSceneControl: SceneControlView {}
@@ -816,14 +810,6 @@ func resolveMacFont(
   _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32, _ family: UInt32
 ) -> NSFont { NSFont.systemFont(ofSize: size) }
 func macClippedRowImage(_ v: NSView) -> Bool { false }
-func appListRows(
-  _ s: UnsafeMutableRawPointer, _ id: UInt32, _ slack: UnsafeMutablePointer<Double>?
-) -> Int { 0 }
-func appListPlaced(
-  _ raw: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
-  _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32,
-  _ applied: Double, _ offset: Double, _ cancelled: Bool
-) -> Bool { true }
 func snapMacScrollTarget(_ h: SessionView, _ id: UInt32, _ sc: SceneScrollView, _ p: CGPoint)
   -> CGPoint
 { p }

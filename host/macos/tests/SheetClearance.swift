@@ -14,6 +14,34 @@ extension Snapshot {
   func childCount(_ id: UInt32) -> Int { children(id).count }
 }
 
+func queryAppScrollQuiet(
+  _ raw: UnsafeMutableRawPointer, _ id: UInt32, _ lo: inout Double, _ hi: inout Double
+) -> Bool {
+  if id == 5 { return false }
+  lo = -.infinity
+  hi = .infinity
+  return true
+}
+func postAppScrolled(
+  _ raw: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
+  _ target: inout ExactSceneTarget, _ offset: Double, _ maximum: Double, _ completed: Bool
+) -> Bool {
+  let host = Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue()
+  if host.full { return false }
+  host.reportModes.append(host.reportInteractive)
+  host.wire.append("report \(target.node)")
+  if target.node == 33 { host.lastStrip = (offset, maximum) }
+  if target.node == 5 || target.node == 8 { host.changes.append(offset) }
+  if completed { host.ends.append(offset) }
+  return true
+}
+func setAppScrollInteractive(_ raw: UnsafeMutableRawPointer, _ active: Bool) {
+  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().reportInteractive = active
+}
+func setAppScrollActive(_ raw: UnsafeMutableRawPointer, _ active: Bool) {
+  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().scrollActivity.append(active)
+}
+
 protocol MacAccessibilityLeaf: AnyObject { var axHidden: Bool { get set } }
 
 extension MacWheelState {
@@ -1361,11 +1389,13 @@ MainActor.assumeIsolated {
     owner.flushMacScrollReports()
   }
   precondition(reports.quietHitCount == 8 && reports.postedCount == 0 && owner.ends.isEmpty)
+  precondition(owner.scrollActivity == [true], "one wheel burst must suspend relief once")
   let deadline = Date(timeIntervalSinceNow: 5)
   while list.isLiveScrolling && Date() < deadline {
     RunLoop.main.run(mode: .default, before: deadline)
   }
   precondition(!list.isLiveScrolling && owner.ends == [80] && reports.postedCount == 1)
+  precondition(owner.scrollActivity == [true, false])
   list.scrollWheel(with: wheel)
   list.contentView.scrollToPosition(CGPoint(x: 0, y: 90))
   NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
@@ -1375,4 +1405,5 @@ MainActor.assumeIsolated {
   list.scrollWheel(with: wheel)
   list.resetForRecycle(oldId: 9, newId: 10, host: owner)
   precondition(!list.isLiveScrolling)
+  precondition(owner.scrollActivity == [true, false, true, false, true, false])
 }

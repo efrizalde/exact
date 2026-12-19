@@ -15,8 +15,7 @@ private struct MacRowShape: Hashable {
 
   init?(_ row: ExactSceneNode) {
     guard let type = SceneKind(rawValue: row.kind), type != .field else { return nil }
-    kind = row.kind
-    tier = type.tier(row.flags)
+    (kind, tier) = (row.kind, type.tier(row.flags))
     flags =
       row.flags
       & (SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline)
@@ -123,31 +122,24 @@ extension SessionView {
   }
 
   func adoptMacRecycledViews(_ detached: MacRecycledViews) {
-    for (new, view) in detached {
-      views[new] = view
-      recycledViewCount += 1
-    }
+    for (new, view) in detached { views[new] = view }
+    recycledViewCount += detached.count
   }
 
   private func resetRecycledMacView(_ view: NSView, oldId: UInt32, newId: UInt32) {
     MacTransitions.reset(view)
     if view.alphaValue != 1 { view.alphaValue = 1 }
     if view.isHidden { view.isHidden = false }
-    if let box = view as? SceneBoxView {
-      box.resetForRecycle(newId: newId)
-    } else if let text = view as? SceneTextView {
-      text.resetForRecycle()
-    } else if isMacGlyphTextView(view) {
-      resetRecycledMacGlyphText(view, snapshot, newId)
-    } else if isMacImageView(view) {
-      resetRecycledMacImage(view, newId: newId, in: snapshot)
-    } else if isMacVectorView(view) {
-      resetRecycledMacVector(view, newId: newId)
-    } else if isMacVideoView(view) {
-      resetRecycledMacVideo(view, newId: newId)
-    } else if let scroll = view as? SceneScrollView {
+    switch view {
+    case let box as SceneBoxView: box.resetForRecycle(newId: newId)
+    case let text as SceneTextView: text.resetForRecycle()
+    case _ where isMacGlyphTextView(view): resetRecycledMacGlyphText(view, snapshot, newId)
+    case _ where isMacImageView(view): resetRecycledMacImage(view, newId: newId, in: snapshot)
+    case _ where isMacVectorView(view): resetRecycledMacVector(view, newId: newId)
+    case _ where isMacVideoView(view): resetRecycledMacVideo(view, newId: newId)
+    case let scroll as SceneScrollView:
       scroll.resetForRecycle(oldId: oldId, newId: newId, host: self)
-    } else {
+    default:
       // Only the container changes identity. Drop the child and invalidate its callbacks.
       retireMacNativeView(view)
       // The typed resets above clear appearance and accessibility on direct reuse too.
@@ -179,14 +171,38 @@ extension SessionView {
   private var indices: [Key: Int] = [:]
   private var slots: [Slot?] = []
   private var vacant: [Int] = []
-  private static let entryLimit = 128
-  private static let smallCapacity = 2 * 1024 * 1024
-  private static let smallLimit = 64 * 1024
-  private var bytes = 0
-  private var smallBytes = 0
-  private var next = 0
+  private static let entryLimit = 128, smallCapacity = 2 * 1024 * 1024, smallLimit = 64 * 1024
+  private(set) var bytes = 0
+  private var smallBytes = 0, next = 0, oldest = 0
   private var recent: [Int] = []
-  private var oldest = 0
+  private var trim: Timer?
+  var active: Bool {
+    didSet {
+      if !active { return scheduleTrim() }
+      trim?.invalidate()
+      trim = nil
+    }
+  }
+
+  init(active: Bool = false) { self.active = active }
+  deinit { trim?.invalidate() }
+
+  private func scheduleTrim() {
+    guard !active, bytes > 0 else { return }
+    let delay = 2.5
+    if let trim {
+      trim.fireDate = Date(timeIntervalSinceNow: delay)
+      return
+    }
+    trim = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.trim = nil
+        (self.indices, self.slots, self.vacant, self.recent) = ([:], [], [], [])
+        (self.bytes, self.smallBytes, self.next, self.oldest) = (0, 0, 0, 0)
+      }
+    }
+  }
 
   // Remember one-off previews without retaining their text or pixels.
   // A collision can admit a preview early. Only a full key can return pixels.
@@ -210,6 +226,7 @@ extension SessionView {
       label: label, inlineDark: inlineDark, ink: ink, size: size, scale: scale, space: space)
     if let index = indices[key] {
       slots[index]!.reused = true
+      scheduleTrim()
       return slots[index]!.image
     }
     guard let image = draw() else { return nil }
@@ -250,6 +267,7 @@ extension SessionView {
     indices[key] = index
     bytes += cost
     smallBytes += smallCost
+    scheduleTrim()
     return image
   }
 }
