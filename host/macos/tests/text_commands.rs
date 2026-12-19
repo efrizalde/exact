@@ -133,7 +133,7 @@ fn macos_replacement_input_links_only_for_a_trailing_record() {
 }
 
 #[test]
-fn only_replacement_workers_link_the_publication_hold() {
+fn macos_workers_link_the_publication_hold_only_for_replacements() {
     check_worker(include_str!("mail/replacement.contract"), true, true);
     let field = r#"input id="draft" aria-label="Draft""#;
     let dialog = "dialog id=\"details\":\n        text \"Details\"";
