@@ -18,6 +18,7 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
 
   override init(frame: NSRect) {
     super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
     layerContentsRedrawPolicy = .onSetNeedsDisplay
   }

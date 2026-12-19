@@ -1404,6 +1404,7 @@ grow = [
   [10, "Preserve a compact UIKit gallery position while the fitted span excludes trailing padding (LLP 1245.000 S3)."],
   [76, "Reveal an inline UIKit caret beside a floating keyboard within existing scroll ranges (LLP 1263.002 D2)."],
   [8, "Keep the active UIKit caret inside nested clipping views and adjusted scroll bounds (LLP 1263.002 D2)."],
+  [34, "Read the undocked UIKit keyboard guide on empty frame notifications and preserve its position through edits (LLP 1263.002 D2)."],
   [174, "Emit opt-in pre-scene AppDelegate BGTaskScheduler slot registration hooks and physical slot tables in exact-apple-tool while refusing prebuilt hosts (LLP 1266.003)."],
   [233, "Link ExactBackgroundAdapter and apple/background/BackgroundHost.swift, validate declared handlers and bundled app.ibc exports against compiled Contract app sources, and report refused BGTaskScheduler slot registration (LLP 1266.003)."],
 ]
@@ -4419,7 +4420,7 @@ grow = [
   [66, "Use the lines from the Apple snapshot reader to draw Markdown runs alone and inside paragraphs (LLP 1186.005 D1)."],
   [91, "Select a standalone AppKit wake reader and share one display assertion across visible windows (LLP 1172.008.001 D2)."],
   [5, "Preserve inspector reading distance across local changes to either vertical inset (LLP 1263.001 D1)."],
-  [354, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3)."],
+  [332, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3)."],
 ]
 
 [[piece]]

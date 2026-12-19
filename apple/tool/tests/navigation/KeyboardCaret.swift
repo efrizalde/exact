@@ -112,6 +112,38 @@
       let keys = CGRect(
         x: initialCursor.minX - 20, y: initialCursor.minY - 8, width: 200, height: 112)
       let count = body.resizeCount
+      // UIKit reports a resting bottom line while the guide follows the
+      // floating keyboard. A second drag can report that very same line.
+      let bottomLine = CGRect(x: 0, y: panel.bounds.maxY, width: panel.bounds.width, height: 0)
+      panel.fakeKeyboard.overrideFrame = keys.offsetBy(dx: 90, dy: 0)
+      floatKeys(bottomLine)
+      check(cursor() == initialCursor, "the undocked guide moved an uncovered editor")
+      panel.fakeKeyboard.overrideFrame = keys
+      floatKeys(bottomLine)
+      check(
+        abs(cursor().maxY - keys.minY) < 1 && body.resizeCount == count
+          && list.adjustedContentInset == savedInsets
+          && FoldHost.sampleKeyboardHeight(of: body) == 0,
+        "the empty notification hid a moving keyboard guide")
+      check(panel.keyboardLayoutGuide.followsUndockedKeyboard, "the keyboard guide stayed docked")
+      list.contentOffset = .zero
+      floatKeys(bottomLine)
+      check(list.contentOffset == .zero, "the same guide reclaimed a manual scroll")
+      // An edit can cause UIKit to stretch the guide across the window
+      // while its keyboard remains in the same place.
+      panel.fakeKeyboard.overrideFrame = CGRect(
+        x: 0, y: keys.minY, width: panel.bounds.width, height: keys.height)
+      floatKeys(bottomLine)
+      check(list.contentOffset == .zero, "a width-only guide change moved the editor")
+      revealEditedCaret(note, in: body)
+      check(abs(cursor().maxY - keys.minY) < 1, "the editor forgot the floating guide")
+      panel.fakeKeyboard.overrideFrame = keys
+      list.contentOffset = .zero
+      postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: nil)
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: bottomLine)
+      revealEditedCaret(note, in: body)
+      check(list.contentOffset == .zero, "a stale guide reclaimed the editor after dismissal")
+      panel.fakeKeyboard.overrideFrame = .zero
       floatKeys(keys.offsetBy(dx: 90, dy: 0))
       check(cursor() == initialCursor, "a keyboard beside the insertion point moved the list")
       floatKeys(keys)

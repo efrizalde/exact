@@ -1,7 +1,7 @@
 use super::{
     build, fixture, json, last,
     painted_backing::{appearance, near, samples},
-    prepare_native, walk, Options, Result, Simulator,
+    prepare_native, walk, walk_capturing, Options, Result, Simulator,
 };
 
 #[test]
@@ -10,6 +10,7 @@ fn a_painted_stack_stays_inside_its_sheet() -> Result<()> {
     prepare_native()?;
     let source = fixture("painted-sheet", include_str!("painted_sheet.contract"));
     let mut device = Simulator::create()?;
+    first_sheet_preserves_the_home_link_frame(&mut device)?;
     let steps = [json!({"press":"Open sheet"})];
     for development in [true, false] {
         let product = build::build_app_from(
@@ -110,5 +111,42 @@ fn transparent_fullscreen_keeps_the_presenting_page_visible(device: &mut Simulat
         near(pixel, [20, 101, 187]),
         "expected blue behind overlay, saw {pixel:?}"
     );
+    Ok(())
+}
+
+fn first_sheet_preserves_the_home_link_frame(device: &mut Simulator) -> Result<()> {
+    let source = fixture("sheet-return", include_str!("sheet_return.contract"));
+    let product = build::build_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "sheet-return",
+        &source,
+    )?;
+    let steps = [
+        json!({"press": "Open sheet", "wait-for-label": "Close"}),
+        json!({"press": "Close"}),
+    ];
+    let record = walk_capturing(device, &product, "/", &steps, "", |_| false)?;
+    let states = &record["walk"];
+    assert_eq!(states[1]["url"], "/sheet");
+    assert!(states[1]["sheetContentFrame"].is_array(), "{record}");
+    let guide = &states[0]["stack"]["contentFrame"];
+    let [before, after] = [&states[0], &states[2]].map(|state| {
+        assert_eq!(state["url"], "/");
+        assert!(state.get("sheetContentFrame").is_none(), "{state}");
+        super::super::root_chrome(state, guide).unwrap();
+        state["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|label| label["text"] == "Open sheet" && label["shown"] == true)
+            .expect("visible home link")["frame"]
+            .clone()
+    });
+    assert_eq!(before, after, "home link moved across the first sheet");
+    assert_eq!(before[1], guide[1].as_f64().unwrap() + 96.);
     Ok(())
 }

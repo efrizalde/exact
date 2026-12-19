@@ -349,6 +349,12 @@ in the same order used to drop their instances, after assigning all
 new mounts. A scroll through nested rows must preserve the order of a
 recursive walk without allocating a separate stack per row.
 
+Retained wrappers keep their slots across moves and updates. Each new
+wrapper takes the next slot from the insertion receipt because the list
+emits insertions in final child order. Check that refreshing retained
+rows preserves their generations and does not reread the child order
+(`refreshing_retained_rows_keeps_their_slots_without_reading_the_order_again`).
+
 A repeated row resolves its declaration through its current layout
 parent. Declaration lookup, document order and retirement read the
 generation-checked parent link alone. Document order distinguishes a
