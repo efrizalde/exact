@@ -1348,7 +1348,6 @@ grow = [
   [43, "Separate zero-fill from executable bytes and weak system runtime links from required framework peers (LLP 1172.006 E9 and LLP 1172.008.003)."],
   [7, "Link the grouped row's leading-symbol check only with the image records it reads."],
   [52, "Respect sheet insets and restore unguarded Back with a hidden bar (LLP 1263.001 D1 and D2)."],
-  [66, "Keep placement and gesture answers on the displayed image revision."],
   [86, "Encode empty options as null in Swift module records and check the generated bindings and provider replies (LLP 1172.008.003 D4)."],
   [22, "Continue the default inspector sheet color through UIKit safe bands (LLP 1263.001 D1)."],
   [8, "Sample the local horizontal size class with split viewport changes (LLP 1212.003 D1)."],

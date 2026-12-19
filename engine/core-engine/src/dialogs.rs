@@ -1,7 +1,6 @@
 //! Native dialog command carrier (`showModal` / `close`) on [`CoreEngine`].
 //! Compiled only under `#[cfg(all(exact_native, not(exact_core_no_std)))]`.
 use super::*;
-use exact_core::scene_delta::StringProperty;
 
 #[derive(Default)]
 pub(super) struct DialogState {

@@ -868,27 +868,83 @@ component App:
 
 #[cfg(exact_native)]
 fn placement_host(source: &str) -> Host {
-    // On a portable host, pin the same list with a gesture at its end.
-    let source = source.replace(" scroll-start=\"end\"", "");
-    let plan = contract::compile(&source).unwrap().encode();
-    let mut host = Host(
+    let plan = contract::compile(source).unwrap().encode();
+    let host = Host(
         ImageSession::build::<true>(SESSION, || engine_for(&plan))
             .unwrap()
             .into_raw(),
     );
-    let raw = host.0;
-    unsafe { captured::both::place_lists(raw, 0.5) };
-
-    // Advance core before the first image frame so the two revision numbers differ.
-    let base = &mut host.session().base;
-    let engine = &mut base.engine().unwrap().engine;
-    let h = engine.take_revision().unwrap().unwrap().header;
-    assert_eq!(
-        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
-        Verdict::Accepted
-    );
-    base.resize(320., 844., 17.).unwrap();
+    unsafe { captured::both::place_lists(host.0, 0.5) };
     host
+}
+
+#[cfg(all(exact_native, target_os = "ios"))]
+#[test]
+fn an_image_list_opens_at_the_end_and_retires_the_answered_request() {
+    let mut host = placement_host(include_str!("placement.contract"));
+    host.publish();
+    let list = host.target("feed");
+    let frame = host.session().images.producer.snapshot();
+    let h = frame.header;
+    let (row, _) = frame
+        .row::<scene::ScrollPlacement>(list.node)
+        .expect("missing opening placement");
+    assert_eq!(
+        (row.node, row.kind, row.sequence, row.input_epoch),
+        (list.node, 0, 1, 0)
+    );
+    assert!(unsafe {
+        placed(
+            host.0,
+            h.session,
+            h.generation,
+            &list,
+            1,
+            0,
+            0,
+            0.,
+            600.,
+            false,
+        )
+    });
+    host.publish();
+    let frame = host.session().images.producer.snapshot();
+    assert!(frame.row::<scene::ScrollPlacement>(list.node).is_none());
+    assert!(unsafe { exact_images_take(host.0) }.is_null());
+}
+
+#[cfg(exact_native)]
+fn placement_host_with_tab(source: &str) -> Host {
+    // Portable hosts admit the same list when it opens at the start.
+    let source = source
+        .replace(" scroll-start=\"end\"", "")
+        .replace(
+            "action append",
+            "state chosen = false\n  action choose\n    chosen = !chosen\n  action append",
+        )
+        .replace(
+            "button \"Append\"",
+            r#"button "Choose" role="tab" aria-selected=chosen press=choose testId="choose"
+      button "Append""#,
+        );
+    placement_host(&source)
+}
+
+#[cfg(exact_native)]
+fn skip_role_change(host: &mut Host) {
+    // The basic image publisher omits role state. Core advances under the same frame.
+    let choose = host.target("choose");
+    let inner = |host: &mut Host| {
+        host.session()
+            .images
+            .inner_revision(choose.revision)
+            .unwrap()
+    };
+    let before = inner(host);
+    assert!(host.press(choose));
+    assert!(unsafe { exact_images_run(host.0) });
+    assert!(unsafe { exact_images_take(host.0) }.is_null());
+    assert!(inner(host) > before);
 }
 
 #[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
@@ -900,8 +956,9 @@ fn an_image_list_delivers_the_reveal_bound_to_its_append_once() {
             "count = count + 2",
             "count = count + 2\n    scrollIntoView(\"feed\", 18, block=\"start\")",
         );
-    let mut host = placement_host(&source);
+    let mut host = placement_host_with_tab(&source);
     host.publish();
+    skip_role_change(&mut host);
     let append = host.target("append");
     assert!(host.press(append));
     assert!(unsafe { exact_images_run(host.0) });
@@ -953,20 +1010,15 @@ fn an_image_list_delivers_the_reveal_bound_to_its_append_once() {
 #[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
 #[test]
 fn an_image_list_keeps_a_reveal_when_the_image_tables_do_not_change() {
-    // The basic publisher omits role state. Only the inner scene sees the toggle.
     let source = include_str!("placement.contract")
-        .replace("state count", "state chosen = false\n  state count")
-        .replace(
-            "button \"Append\"",
-            "button \"Append\" role=\"tab\" aria-selected=chosen",
-        )
         .replace("list virtualized", "list id=\"feed\" virtualized")
         .replace(
             "count = count + 2",
             "chosen = !chosen\n    scrollIntoView(\"feed\", 1, block=\"start\")",
         );
-    let mut host = placement_host(&source);
+    let mut host = placement_host_with_tab(&source);
     host.publish();
+    skip_role_change(&mut host);
     let append = host.target("append");
     assert!(host.press(append));
     assert!(unsafe { exact_images_run(host.0) });
@@ -983,7 +1035,7 @@ fn an_image_list_keeps_a_reveal_when_the_image_tables_do_not_change() {
 #[cfg(all(exact_native, not(exact_host_appkit)))]
 #[test]
 fn image_placement_answers_and_gestures_follow_the_displayed_revision() {
-    let mut host = placement_host(include_str!("placement.contract"));
+    let mut host = placement_host_with_tab(include_str!("placement.contract"));
     let raw = host.0;
 
     let snapshot = unsafe { snapshot::exact_snapshot_create() };
@@ -1016,13 +1068,10 @@ fn image_placement_answers_and_gestures_follow_the_displayed_revision() {
     };
     let (h, list, row) = present(&mut host);
     assert!(row.is_none());
-    assert_ne!(
-        host.session().images.inner_revision(h.revision).unwrap(),
-        h.revision
-    );
     let shown = unsafe { exact_images_shown_identity(host.0) };
     assert!(!shown.is_null());
     unsafe { captured::exact_shown_identity_release(shown) };
+    skip_role_change(&mut host);
     let notice = |target: Target| unsafe {
         placed(
             raw,
