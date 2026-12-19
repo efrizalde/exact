@@ -110,9 +110,9 @@ impl<C: display::Calls, H: display::Http> Animation<C, H> {
 // the picture provider in images.rs decodes data:/symbol:
 // sources and rasterizes inline svg subtrees; data links stay
 // linked now that the module carrier answers app sources, so
-// routed plans with resources admit without degrade. The host
-// writes the clipboard, so copyText admits as a writer. Declared
-// Declared fetches run on carrier::FetchHttp.
+// routed plans with resources admit. The host writes the
+// clipboard, so copyText admits as a writer. Declared fetches
+// run on carrier::FetchHttp.
 const LINKS: Links = exact_core_link::dynamic_images(StyleColumn::Neutral)
     .with_clipboard_writer(true)
     .with_windows_host();
@@ -147,32 +147,21 @@ impl Program {
     }
 
     pub fn admit(plan: Plan, url: &str) -> Result<Self, String> {
-        // Fork slice (koko-windows-host): EXACT_WINDOWS_DEGRADE=1 opens plans
-        // using preview-unsupported features, warning instead of refusing.
-        // Fetches/commands stay inert; images decode via images.rs.
-        let degrade = std::env::var_os("EXACT_WINDOWS_DEGRADE").is_some();
-        // Fork slice: a configured native module answers app
-        // sources and module calls, so those admit without degrade.
+        // Fork slice (koko-windows-host): a configured native
+        // module answers app sources and module calls, so those
+        // admit; without one they refuse plainly.
         let has_module =
             std::env::var_os("EXACT_WINDOWS_MODULE").is_some_and(|path| !path.is_empty());
-        Self::admit_with(plan, url, degrade, has_module)
+        Self::admit_with(plan, url, has_module)
     }
 
-    fn admit_with(plan: Plan, url: &str, degrade: bool, has_module: bool) -> Result<Self, String> {
+    fn admit_with(plan: Plan, url: &str, has_module: bool) -> Result<Self, String> {
         // The display host boots with its data path (Host DATA=true)
         // and the module carrier answers it; admit as the Windows
         // presenter, whose clipboard, editor commands, and file
         // picker this host executes.
         let admission =
             LINKS.admit_on(exact_core_plan::AdmissionHost::Windows, &plan, |_, _| {})?;
-        let warn = |what: &str| {
-            if degrade {
-                eprintln!("exact-windows: degraded, {what} unavailable in preview");
-                true
-            } else {
-                false
-            }
-        };
         for node in plan.nodes.iter() {
             use NodeType::*;
             match NodeType::from_wire(node.node_type) {
@@ -190,20 +179,19 @@ impl Program {
                 // Other svg parts (rect/line/…) lower into the same
                 // catalogue; admit the family the lowering knows.
                 Some(kind) if format!("{kind:?}").starts_with("Svg") => (),
-                Some(kind) if warn(&format!("{kind:?} nodes")) => (),
                 Some(kind) => return Err(format!("Windows preview cannot display {kind:?}")),
                 None => return Err("unknown node type".into()),
             }
         }
         // Declared fetches admit: FetchHttp executes them.
         if let Some(name) = exact_core_plan::app_source_names(&plan).next() {
-            if !has_module && !warn(&format!("application function {name}")) {
+            if !has_module {
                 return Err(format!(
                     "Windows preview has no application function for {name}"
                 ));
             }
         }
-        if !plan.modules.is_empty() && !has_module && !warn("native modules") {
+        if !plan.modules.is_empty() && !has_module {
             return Err("Windows preview cannot load native modules".into());
         }
         // Host commands this host executes: the display host's own
@@ -231,11 +219,9 @@ impl Program {
             true
         });
         if let Some(command) = command {
-            if !warn(&format!("host command {command}")) {
-                return Err(format!(
-                    "Windows preview cannot execute the host command {command}"
-                ));
-            }
+            return Err(format!(
+                "Windows preview cannot execute the host command {command}"
+            ));
         }
         if plan.bindings.iter().any(|binding| {
             binding.kind == exact_plan::BindingKind::Prop
@@ -243,11 +229,7 @@ impl Program {
         }) {
             return Err("Windows preview does not support link targets".into());
         }
-        if let Err(reason) = admission.require_supported() {
-            if !warn(&reason) {
-                return Err(reason);
-            }
-        }
+        admission.require_supported()?;
         Ok(Self {
             app: ExactApp::new(plan),
             module: std::env::var_os("EXACT_WINDOWS_MODULE")
@@ -869,6 +851,9 @@ fn dispatch_frame<
 }
 
 #[cfg(test)]
+mod list_decoration_tests;
+
+#[cfg(test)]
 mod fields_tests {
     use super::*;
     use exact_data_seam::{Answer as SeamAnswer, DataError, DataSource, Store, Value};
@@ -947,9 +932,9 @@ mod fields_tests {
     #[test]
     fn typed_text_reaches_the_module_and_renders() {
         let plan = plan();
-        // Inputs admit without degrade; the module answers sources.
-        let program = Program::admit_with(plan.clone(), "/", false, true)
-            .expect("routed plan with fields admits without degrade");
+        // Inputs admit; the module answers sources.
+        let program =
+            Program::admit_with(plan.clone(), "/", true).expect("routed plan with fields admits");
         let edits = Arc::new(Mutex::new(Vec::new()));
         let data = ComposerData {
             edits: edits.clone(),
@@ -1079,12 +1064,11 @@ mod commands_tests {
     }
 
     #[test]
-    fn svg_and_host_commands_run_without_degrade() {
+    fn svg_and_host_commands_run() {
         let plan = plan();
         // Svg nodes, copyText, showOpenFilePicker, and
-        // setSelectionRange all admit with no degrade and no module.
-        let program = Program::admit_with(plan, "/", false, false)
-            .expect("svg + commands plan admits without degrade");
+        // setSelectionRange all admit with no module.
+        let program = Program::admit_with(plan, "/", false).expect("svg + commands plan admits");
         let clipboard = Arc::new(Mutex::new(Vec::new()));
         let calls = ModuleCalls::none()
             .with_clipboard_sink(clipboard.clone())
@@ -1144,8 +1128,8 @@ mod commands_tests {
 mod koko_plan_tests {
     use super::*;
 
-    /// Admit a real app plan from KOKO_PLAN, with and without
-    /// degrade, printing the exact refusal either way.
+    /// Admit a real app plan from KOKO_PLAN (with a module
+    /// configured), printing the exact refusal if it refuses.
     #[test]
     #[ignore = "needs KOKO_PLAN pointing at a compiled app.plan"]
     fn koko_plan_admission() {
@@ -1153,11 +1137,9 @@ mod koko_plan_tests {
         let bytes = std::fs::read(&path).expect("plan readable");
         let plan = Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(&bytes)
             .expect("plan decodes");
-        for degrade in [false, true] {
-            match Program::admit_with(plan.clone(), "/", degrade, true) {
-                Ok(_) => eprintln!("degrade={degrade}: admitted"),
-                Err(reason) => eprintln!("degrade={degrade}: refused: {reason}"),
-            }
+        match Program::admit_with(plan, "/", true) {
+            Ok(_) => eprintln!("admitted"),
+            Err(reason) => panic!("refused: {reason}"),
         }
     }
 }
@@ -1186,7 +1168,7 @@ mod fetch_paste_tests {
     }
 
     #[test]
-    fn declared_fetch_round_trips_without_degrade() {
+    fn declared_fetch_round_trips() {
         let port = serve_once("{\"subject\":\"fetched-ok\"}");
         let plan = contract::compile(&format!(
             "type Profile = {{ subject: string }}\n\
@@ -1200,8 +1182,7 @@ mod fetch_paste_tests {
         ))
         .unwrap();
         assert!(!plan.fetches.is_empty(), "plan declares a fetch");
-        let program = Program::admit_with(plan, "/", false, false)
-            .expect("declared-fetch plan admits without degrade");
+        let program = Program::admit_with(plan, "/", false).expect("declared-fetch plan admits");
         let mut display = Display::open(&program, (640, 480), 96, || {}).unwrap();
         let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -1213,7 +1194,7 @@ mod fetch_paste_tests {
     }
 
     #[test]
-    fn paste_selectionchange_and_pan_dispatch_without_degrade() {
+    fn paste_selectionchange_and_pan_dispatch() {
         let plan = contract::compile(
             "component App\n\
              \x20 state draft = \"\"\n\
@@ -1243,8 +1224,8 @@ mod fetch_paste_tests {
              \x20     text width testId=\"width\"\n",
         )
         .unwrap();
-        let program = Program::admit_with(plan, "/", false, false)
-            .expect("paste/selectionchange/pan plan admits without degrade");
+        let program =
+            Program::admit_with(plan, "/", false).expect("paste/selectionchange/pan plan admits");
         let mut display = Display::open(&program, (640, 480), 96, || {}).unwrap();
         let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
         display.dispatch(Input::Expose, &mut show).unwrap();

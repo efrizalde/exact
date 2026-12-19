@@ -39,10 +39,12 @@ jobs:
         run: "cargo test --locked -p exact-windows --lib fields_tests"
       - name: Image sources decode and rasterize (SVG data URL frame)
         run: "cargo test --locked -p exact-windows --lib images::"
-      - name: Inline svg and host commands without degrade
+      - name: Inline svg and host commands
         run: "cargo test --locked -p exact-windows --lib commands_tests"
       - name: Declared fetches, paste, selection, pan, drop
         run: "cargo test --locked -p exact-windows --lib fetch_paste_tests"
+      - name: End list, percentage row insets, decorations
+        run: "cargo test --locked -p exact-windows --lib list_decoration_tests"
       - name: Announced topics cross the logic ABI
         run: "cargo test --locked -p exact-logic-abi an_announced_topic"
       - name: Build preview host and forms runner

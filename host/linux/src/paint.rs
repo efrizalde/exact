@@ -1083,7 +1083,78 @@ fn face<const HARDWARE: bool>(
             };
             let caret = view.caret == Some(id);
             let left = within.x - (end + 1 - within.w).max(0) * i32::from(caret);
+            // Fork slice (koko-windows-host): decoration spans
+            // paint over the field ground and under its text:
+            // the span's background, then its text in the span's
+            // colour, with any underline or strike. Offsets are
+            // UTF-16 units into the value as shown.
+            let spans: &[exact_core_engine::DecorationSpan] = match meta {
+                Some(meta) if !value.is_empty() && !meta.secure => &meta.decorations,
+                _ => &[],
+            };
+            let span_box = |span: &exact_core_engine::DecorationSpan| {
+                let mut units = 0u32;
+                let (mut from, mut to) = (None, None);
+                for (at, ch) in shown.char_indices() {
+                    if units == span.start {
+                        from = Some(at);
+                    }
+                    if units == span.end {
+                        to = Some(at);
+                    }
+                    units += ch.len_utf16() as u32;
+                }
+                if units == span.end {
+                    to = Some(shown.len());
+                }
+                let (from, to) = (from?, to?);
+                (from < to).then(|| {
+                    (
+                        left + font::width(&shown[..from]) as i32,
+                        font::width(&shown[from..to]) as i32,
+                        &shown[from..to],
+                    )
+                })
+            };
+            for span in spans {
+                if let (Some(background), Some((x, w, _))) = (span.background, span_box(span)) {
+                    let rect = Rect {
+                        x,
+                        y: middle,
+                        w,
+                        h: font::LINE as i32,
+                    };
+                    frame.fill(rect, SQUARE, inside, faded(background, alpha));
+                }
+            }
             frame.text(&shown, left, middle, 1, inside, colour);
+            for span in spans {
+                let Some((x, w, text)) = span_box(span) else {
+                    continue;
+                };
+                if let Some(span_colour) = span.color {
+                    frame.text(text, x, middle, 1, inside, faded(span_colour, alpha));
+                }
+                let line_colour = faded(span.color.unwrap_or(ink), alpha);
+                if span.underline {
+                    let rect = Rect {
+                        x,
+                        y: middle + font::LINE as i32 - 2,
+                        w,
+                        h: 1,
+                    };
+                    frame.fill(rect, SQUARE, inside, line_colour);
+                }
+                if span.strike {
+                    let rect = Rect {
+                        x,
+                        y: middle + font::LINE as i32 / 2,
+                        w,
+                        h: 1,
+                    };
+                    frame.fill(rect, SQUARE, inside, line_colour);
+                }
+            }
             if caret {
                 let bar = Rect {
                     x: left + end,

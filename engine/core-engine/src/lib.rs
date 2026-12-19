@@ -179,6 +179,7 @@ mod submit;
 pub use submit::ExternalHrefOutcome;
 #[cfg(not(exact_core_no_std))]
 mod terminal_companion;
+mod terminal_decorations;
 #[cfg(not(exact_core_no_std))]
 pub mod terminal_height;
 #[cfg(not(exact_core_no_std))]
@@ -192,6 +193,7 @@ pub use terminal_companion::{
     DesktopCommand, FieldPreferences, ParagraphFacts, SnapFacts, TerminalCompanion,
     TerminalNodeMeta, TerminalSurfaceSample,
 };
+pub use terminal_decorations::DecorationSpan;
 
 use alloc::collections::VecDeque;
 use exact_core::layout_seam::{Constraints, LayoutRefusalKey, LayoutRetirement, SessionInputs};

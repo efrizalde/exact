@@ -59,14 +59,10 @@ impl AppPlan {
         let plan = decode_plan(bytes)?;
         // Inspect inactive branches too. A rejected form cannot fall
         // through to a display with no editor.
-        // Fork slice: EXACT_WINDOWS_DEGRADE=1 routes text-input plans to
-        // the display host (inputs inert) instead of form admission,
-        // whose region/service limits reject large app plans.
-        if std::env::var_os("EXACT_WINDOWS_DEGRADE").is_none()
-            && plan
-                .nodes
-                .iter()
-                .any(|node| node.node_type == NodeType::TextInput as u8)
+        if plan
+            .nodes
+            .iter()
+            .any(|node| node.node_type == NodeType::TextInput as u8)
         {
             FormPlan::admit(plan, Entry::App(url)).map(|form| Self::Form(Box::new(form)))
         } else {

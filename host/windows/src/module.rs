@@ -666,8 +666,8 @@ impl ModuleCalls {
         })
     }
 
-    /// `EXACT_WINDOWS_MODULE=<dll>` selects the module, mirroring
-    /// `EXACT_WINDOWS_DEGRADE`. Unset means no module.
+    /// `EXACT_WINDOWS_MODULE=<dll>` selects the module.
+    /// Unset means no module.
     pub fn from_env(plan: &[u8]) -> Result<Self, String> {
         match std::env::var_os("EXACT_WINDOWS_MODULE") {
             Some(path) if !path.is_empty() => Self::load(&PathBuf::from(path), plan, None),

@@ -10,6 +10,8 @@ use exact_core::scene_delta::{StringProperty, TextNode};
 pub use exact_core_plan::terminal_surface::Sample as TerminalSurfaceSample;
 use exact_core_plan::vocab::PropId;
 
+use super::terminal_decorations::DecorationSpan;
+
 /// Input method preferences carried alongside a field's value.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FieldPreferences {
@@ -188,6 +190,15 @@ pub struct TerminalNodeMeta {
     pub white_space: u8,
     pub text_overflow: u8,
     pub content_bottom: Option<f32>,
+    /// A list declared `scroll-start="end"`: the host opens it at
+    /// its end (fork slice, koko-windows-host).
+    pub scroll_start_end: bool,
+    /// A list declared `scrollFollowEnd=true`: growth keeps it
+    /// at its end while it sits there.
+    pub scroll_follow_end: bool,
+    /// A field's decoration spans, resolved against the
+    /// compiler's style table (fork slice, koko-windows-host).
+    pub decorations: Vec<DecorationSpan>,
     pub pointer_ignored: bool,
     pub paragraph: Option<ParagraphFacts>,
     pub snap: Option<SnapFacts>,
@@ -728,7 +739,7 @@ where
         eligible: impl Fn(u32) -> bool,
         normalize: impl Fn(&str) -> Option<K>,
     ) -> Vec<DesktopCommand<K>> {
-        use exact_scene::{flag, state, Authored};
+        use exact_scene::{Authored, flag, state};
         let Some(session) = self.session.as_ref() else {
             return Vec::new();
         };
@@ -1139,6 +1150,10 @@ where
             meta.head_title = carried_str(&row, PropId::HeadTitle);
             meta.placeholder = string(&row, StringProperty::Placeholder);
             meta.value = string(&row, StringProperty::Value);
+            meta.decorations = super::terminal_decorations::decorations(
+                carried_str(&row, PropId::Decorations),
+                carried_str(&row, PropId::DecorationStyles),
+            );
             meta.image_source = string(&row, StringProperty::ImageSource);
             meta.semantic_tag = string(&row, StringProperty::SemanticTag);
             meta.aria_keyshortcuts = carried_str(&row, PropId::AccessibilityKeyShortcuts);
@@ -1174,6 +1189,20 @@ where
                     }
                     meta.has_gesture = meta.dataset.is_some()
                         && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
+                    for id in declaration.bindings.iter() {
+                        let b = self.plan.binding(id);
+                        if b.kind != exact_plan::BindingKind::Prop {
+                            continue;
+                        }
+                        let literal = exact_core_plan::literal_value(&self.plan, &b);
+                        if b.id == PropId::ScrollStart as u16 {
+                            meta.scroll_start_end =
+                                literal.as_ref().and_then(|v| v.as_str()) == Some("end");
+                        } else if b.id == PropId::ScrollFollowEnd as u16 {
+                            meta.scroll_follow_end =
+                                literal.as_ref().and_then(|v| v.as_bool()) == Some(true);
+                        }
+                    }
                     for h in declaration.handlers.iter() {
                         let hr = self.plan.handler(h);
                         match hr.event {
@@ -1238,7 +1267,7 @@ where
                     sheets.push(owner);
                 }
             }
-            use exact_scene::{flag, Kind};
+            use exact_scene::{Kind, flag};
             let active = flag::EDITABLE | flag::FOCUSABLE | flag::PRESSABLE | flag::SCROLLS;
             if SPARSE
                 && Kind::of(item.node.kind) == Some(Kind::Box)
@@ -1333,10 +1362,12 @@ component App
 
         // Changing only z-index on a statically positioned child leaves scene and opacity equal.
         assert!(engine.dispatch_terminal_key(None, None, "z").unwrap());
-        assert!(engine
-            .take_revision_with_terminal(Some(&comp1))
-            .unwrap()
-            .is_none());
+        assert!(
+            engine
+                .take_revision_with_terminal(Some(&comp1))
+                .unwrap()
+                .is_none()
+        );
 
         assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
         let (rev2, comp2) = engine
@@ -1361,10 +1392,12 @@ component App
             }),
             Verdict::Accepted
         );
-        assert!(engine
-            .take_revision_with_terminal(Some(&comp2))
-            .unwrap()
-            .is_none());
+        assert!(
+            engine
+                .take_revision_with_terminal(Some(&comp2))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

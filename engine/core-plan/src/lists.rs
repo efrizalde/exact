@@ -60,7 +60,10 @@ fn option(b: &BindingsRow, id: PropId) -> bool {
 /// Whether `host` applies a list's placement requests, and so opens a list at its end
 /// (LLP 1172.002.001). Admission follows the consumer: other hosts refuse `scroll-start="end"`.
 pub(crate) fn places_end(host: AdmissionHost) -> bool {
-    host == AdmissionHost::UIKit
+    // Fork slice (koko-windows-host): the shared display host
+    // opens a `scroll-start="end"` list at its end and follows
+    // growth while it sits there, so Windows places the end too.
+    matches!(host, AdmissionHost::UIKit | AdmissionHost::Windows)
 }
 
 #[inline(always)]
@@ -872,6 +875,7 @@ fn row_geometry<const COMPONENTS: bool>(
     p: &Plan,
     port: NodesId,
     window: bool,
+    percentage_insets: bool,
     images: bool,
     styles: Option<&crate::StyleUnit>,
     fixed_children: &impl Fn(usize, usize) -> bool,
@@ -908,8 +912,12 @@ fn row_geometry<const COMPONENTS: bool>(
                     .is_some_and(|n| n >= 0.)
             };
             let reason = match key.name() {
+                // Fork slice (koko-windows-host): the shared
+                // display host measures rows at the list's width,
+                // so a percentage inset resolves against that
+                // width in the measured height as in layout.
                 "padding_top" | "padding_bottom" | "margin_top" | "margin_bottom"
-                    if !every_value(p, &b, inset) =>
+                    if !percentage_insets && !every_value(p, &b, inset) =>
                 {
                     "list.row-percentage-inset"
                 }
@@ -1058,11 +1066,29 @@ pub(super) fn inspect<const SELECT: u32>(
     let styles = links.styles;
     let prove = if const { SELECT & crate::COMPONENTS != 0 } {
         box_shape::<true>(p, id, virtualized, count);
-        row_geometry::<true>(p, id, virtualized, images, styles, fixed_children, count);
+        row_geometry::<true>(
+            p,
+            id,
+            virtualized,
+            host == AdmissionHost::Windows,
+            images,
+            styles,
+            fixed_children,
+            count,
+        );
         crate::code::boolean_choice::<true>
     } else {
         box_shape::<false>(p, id, virtualized, count);
-        row_geometry::<false>(p, id, virtualized, images, styles, fixed_children, count);
+        row_geometry::<false>(
+            p,
+            id,
+            virtualized,
+            host == AdmissionHost::Windows,
+            images,
+            styles,
+            fixed_children,
+            count,
+        );
         crate::code::boolean_choice::<false>
     };
     if !virtualized {

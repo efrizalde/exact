@@ -71,11 +71,21 @@ fn publish(
         Some(Value::Option(None)) => None,
         other => other,
     };
-    let operand = value.map(|value| match value {
-        Value::Bool(on) => Operand::Bool(*on),
-        Value::Number(n) => Operand::Number(*n),
-        other => other.as_str().map_or(Operand::Other, Operand::Text),
-    });
+    // Fork slice (koko-windows-host): a `TextDecorations` record
+    // crosses as its column's named JSON (LLP 1114.007): the
+    // value it was computed for and its spans. A record of
+    // another shape is of no column's kind and unsets.
+    let decorations = (column == crate::vocab::PropId::Decorations as u16)
+        .then(|| value.and_then(decorations_json))
+        .flatten();
+    let operand = match &decorations {
+        Some(json) => Some(Operand::Text(json)),
+        None => value.map(|value| match value {
+            Value::Bool(on) => Operand::Bool(*on),
+            Value::Number(n) => Operand::Number(*n),
+            other => other.as_str().map_or(Operand::Other, Operand::Text),
+        }),
+    };
     // A computed screen request outside its grammar is unset and journaled.
     // The compiler refuses such a literal (LLP 1172.008.001).
     let operand = match operand {
@@ -162,6 +172,54 @@ fn publish(
         turn.set_table_span(id, is_row, span)?;
     }
     Ok(ok)
+}
+
+/// A `TextDecorations(value, spans)` record as named JSON, or
+/// `None` for a value of another shape. Span offsets are UTF-16
+/// units, as authored.
+fn decorations_json(value: &exact_plan::Value) -> Option<String> {
+    use exact_plan::Value;
+    let Value::Record(fields) = value else {
+        return None;
+    };
+    let [text, Value::List(spans)] = fields.as_slice() else {
+        return None;
+    };
+    let mut out = String::from("{\"value\":");
+    json_string(&mut out, text.as_str()?);
+    out.push_str(",\"spans\":[");
+    for (i, span) in spans.iter().enumerate() {
+        let Value::Record(span) = span else {
+            return None;
+        };
+        let [name, Value::Number(start), Value::Number(end)] = span.as_slice() else {
+            return None;
+        };
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"name\":");
+        json_string(&mut out, name.as_str()?);
+        out.push_str(&format!(",\"start\":{start},\"end\":{end}}}"));
+    }
+    out.push_str("]}");
+    Some(out)
+}
+
+fn json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
 }
 
 fn parse_view_box(text: &str) -> Option<(f32, f32)> {

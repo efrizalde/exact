@@ -101,6 +101,7 @@ where
             presented: None,
             focus: None,
             scroll: HashMap::new(),
+            end_lists: HashMap::new(),
             typed: HashMap::new(),
             prevented: false,
             posted: false,

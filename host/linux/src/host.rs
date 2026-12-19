@@ -252,6 +252,10 @@ pub struct Host<
     presented: Option<Painted>,
     focus: Option<u32>,
     scroll: HashMap<u32, f32>,
+    /// Fork slice (koko-windows-host): each `scroll-start="end"`
+    /// or `scrollFollowEnd` list's generation, last content end,
+    /// and whether its opening placement has run.
+    end_lists: HashMap<u32, (u32, f32, bool)>,
     typed: HashMap<u32, String>,
     /// A `keydown` handler called `preventDefault()` in the turn just settled.
     prevented: bool,
@@ -641,8 +645,11 @@ where
                 .retain(|node, _| held.get(node).is_some_and(|m| m.value.is_none()));
             self.scroll
                 .retain(|&node, _| self.snapshot.item(node).is_some());
+            self.end_lists
+                .retain(|&node, _| self.snapshot.item(node).is_some());
             self.stale = true;
         }
+        self.place_end_lists();
         for (name, target) in std::mem::take(&mut self.aimed) {
             let node = match name {
                 Aimed::Edit(_) => editor_node(&self.companion, &target),
@@ -829,7 +836,7 @@ where
                         Ok(After::Stay)
                     }
                     after => Ok(after),
-                }
+                };
             }
             Key::Named("Escape") if !self.companion.open_modals.is_empty() => return self.back(),
             Key::Named(_) => {}
@@ -1575,6 +1582,48 @@ where
                 maximum: f64::from(most),
             }),
         });
+    }
+
+    /// Fork slice (koko-windows-host): open a
+    /// `scroll-start="end"` list at its end once it has content
+    /// to scroll, and keep a `scrollFollowEnd` list at its end
+    /// while it sits there as content grows (measured rows and
+    /// arriving rows both grow it). Scrolling away from the end
+    /// stops the following until the end is reached again.
+    fn place_end_lists(&mut self) {
+        let targets: Vec<(u32, bool, bool)> = self
+            .companion
+            .nodes
+            .iter()
+            .filter(|(_, meta)| meta.scroll_start_end || meta.scroll_follow_end)
+            .map(|(&node, meta)| (node, meta.scroll_start_end, meta.scroll_follow_end))
+            .collect();
+        for (node, start_end, follow_end) in targets {
+            let Some(item) = self.snapshot.item(node) else {
+                continue;
+            };
+            let generation = item.node.generation;
+            let Some((_, port, content)) = self.port(node) else {
+                continue;
+            };
+            let most = (content - port).max(0.0);
+            let offset = self.offset(node);
+            let seen = self.end_lists.get(&node).copied();
+            let (last_most, placed) = match seen {
+                Some((seen_generation, last_most, placed)) if seen_generation == generation => {
+                    (last_most, placed)
+                }
+                _ => (most, !start_end),
+            };
+            let opening = start_end && !placed && most > 0.0 && offset == 0.0;
+            let following =
+                follow_end && placed && offset >= last_most - 1.0 && most > offset + 0.5;
+            let placed = placed || opening;
+            self.end_lists.insert(node, (generation, most, placed));
+            if opening || following {
+                self.scroll_to(node, most, port, content);
+            }
+        }
     }
 
     /// Whether `scroller` can move `by` pixels: it is not at that end of its content.

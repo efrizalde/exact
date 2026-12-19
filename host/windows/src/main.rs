@@ -24,7 +24,7 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
     // Headless admission check: decode and admit the plan under
-    // the current environment (module/degrade), print, exit.
+    // the current environment (module), print, exit.
     let mut raw = std::env::args_os().skip(1);
     if raw.next().is_some_and(|arg| arg == "--check-plan") {
         let plan_path = raw

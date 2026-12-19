@@ -18,7 +18,7 @@
 //!   known gap, named rather than faked.
 //!
 //! Anything else (http(s) URLs, asset paths) decodes to nothing and
-//! the box stays empty, as under degrade. A decode failure is cached
+//! the box stays empty. A decode failure is cached
 //! too: a broken source is not re-parsed on every settle.
 
 use display::Picture;
@@ -741,7 +741,7 @@ mod tests {
     }
 
     /// End to end: a plan whose image source is an SVG data URL is
-    /// admitted without degrade and the presented frame carries the
+    /// admitted and the presented frame carries the
     /// decoded pixels, not an empty box.
     #[test]
     fn a_plan_image_shows_its_svg_data_url_in_the_frame() {

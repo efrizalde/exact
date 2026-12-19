@@ -34,7 +34,9 @@ admission! {
         // Screen requests stay refused unless the target links their respective consumers.
         Wakelock,
         Orientationlock,
-        Decorations,
+        // Fork slice (koko-windows-host): `decorations` is carried
+        // as its schema column (named JSON) and the shared painter
+        // paints the spans in the field.
         AtomFaces,
         KeepMounted,
         NavigationSource,
