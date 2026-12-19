@@ -174,8 +174,7 @@ class GestureController(
             val dt = if (lastFrameS > 0.0) (nowS - lastFrameS).coerceIn(0.0, 0.05) else 0.0
             lastFrameS = nowS
             Native.gestureAdvance(handle, nowS)
-            drainHaptics()
-            drainCommits()
+            deliverGestures()
             var anyActive = stepReorderAutoScroll(nowS, dt)
             if (sampleReorderNow(nowS)) anyActive = true
             if (sampleVisuals(nowS)) anyActive = true
@@ -532,8 +531,7 @@ class GestureController(
         val prevHidden = hiddenReorderRowId
         val hadOffsets = reorderSiblingOffsets.isNotEmpty()
         reorderActive = Native.gestureSyncReorder(h, out.toByteArray(), nowS)
-        drainHaptics()
-        drainCommits()
+        deliverGestures()
         val vis = sampleReorderNow(nowS)
         if (reorderActive || vis) {
             ensureAnimating()
@@ -718,10 +716,7 @@ class GestureController(
         val h = handle
         if (h == 0L) return false
         val ok = Native.gestureReorderStepAction(h, handleNode.toLong(), kind, targetListNode, nowSeconds())
-        if (ok) {
-            drainHaptics()
-            drainCommits()
-        }
+        if (ok) deliverGestures()
         return ok
     }
 
@@ -908,8 +903,7 @@ class GestureController(
                     h, pid, PHASE_DOWN,
                     (event.x / density).toDouble(), (event.y / density).toDouble(), nowS, chain,
                 )
-                drainHaptics()
-                drainCommits()
+                deliverGestures()
                 if ((bits and 2) != 0) {
                     reorderArmed = true
                     reorderPointerId = pid
@@ -926,8 +920,7 @@ class GestureController(
                     h, reorderPointerId, PHASE_MOVE,
                     (event.getX(idx) / density).toDouble(), (event.getY(idx) / density).toDouble(), nowS, EMPTY_LONGS,
                 )
-                drainHaptics()
-                drainCommits()
+                deliverGestures()
                 if ((bits and 4) != 0) {
                     reorderDragging = true
                     sampleReorderNow(nowS)
@@ -957,8 +950,7 @@ class GestureController(
                 reorderArmed = false
                 reorderDragging = false
                 reorderPointerId = -1
-                drainHaptics()
-                drainCommits()
+                deliverGestures()
                 val prevHidden = hiddenReorderRowId
                 val hadOffsets = reorderSiblingOffsets.isNotEmpty()
                 val vis = sampleReorderNow(nowS)
@@ -1098,8 +1090,7 @@ class GestureController(
         val state = Native.gestureStepPointer(
             h, pointerId, phase, relX, relY, timeS, leading, trailing, hitNodes,
         )
-        drainHaptics()
-        drainCommits()
+        deliverGestures()
         if (phase == PHASE_CANCEL || phase == PHASE_UP) {
             for (id in activeHitChain) {
                 val binding = registrations[id.toInt()] ?: continue
@@ -1123,8 +1114,7 @@ class GestureController(
             gestureRecognized = true
             ensureAnimating()
         }
-        drainHaptics()
-        drainCommits()
+        deliverGestures()
         sampleAllNow(advanceS)
         scheduleDeadline(advanceS)
     }
@@ -1167,11 +1157,10 @@ class GestureController(
         }
     }
 
-    private fun drainHaptics() {
+    private fun deliverGestures() {
         val h = handle
         if (h == 0L) return
-        val cues = Native.gestureTakeHaptics(h) ?: return
-        for (wire in cues) {
+        Native.gestureTakeHaptics(h)?.forEach { wire ->
             val constant = when (wire) {
                 0 -> HapticFeedbackConstants.CLOCK_TICK
                 1 -> HapticFeedbackConstants.KEYBOARD_TAP
@@ -1184,6 +1173,7 @@ class GestureController(
             }
             hostView.performHapticFeedback(constant)
         }
+        drainCommits()
     }
 
     private fun ensureAnimating() {

@@ -161,6 +161,7 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     }
     scene.editableIds.add(2)
     val presses = mutableListOf<Int>()
+    var held = 0
     val footer = SceneNode(3).apply {
         flags = FLAG_PRESSABLE
         kind = KIND_PRESSABLE
@@ -193,7 +194,7 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
         ExactVectorRenderer(context.assets), ExactThemeState(),
         onPress = { _, id, _ -> presses.add(id) },
         onScrollReport = { _, _ -> },
-        onGestureCommit = { _, _, _, _, _ -> },
+        onGestureCommit = { _, id, _, _, _ -> held = id },
         onLocalScroll = { fields.sync(false) },
     )
     content.addView(canvas)
@@ -280,13 +281,16 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     }
     drag(32)
     check(abs(port.scrollY - 56f) < 1f) { "Focus overrode a later drag" }
-    fun tap(travel: Int) = with(Stroke(px(248).toFloat())) {
+    fun tap(travel: Int, hold: Boolean = false) = with(Stroke(px(248).toFloat())) {
         send(MotionEvent.ACTION_DOWN, 0, 0)
         send(MotionEvent.ACTION_MOVE, 10, px(travel), returnToStart = true)
+        if (hold) canvas.commitGesture(footer.id, 15, "")
         send(MotionEvent.ACTION_UP, 20, 0)
     }
     tap(32)
     check(presses.isEmpty()) { "A move out and back in one batch pressed the footer" }
+    tap(1, hold = true)
+    check(held == footer.id && presses.isEmpty()) { "A long press must reach the footer without a tap" }
     tap(1)
     check(presses == listOf(footer.id))
 }

@@ -103,14 +103,7 @@ class ExactCanvasView(
         scene,
         density,
         touchSlop / density,
-        onCommit = { nodeId, wireKind, payload ->
-            val node = scene.nodes[nodeId]
-            if (node == null) {
-                if (wireKind == 17) rejectReorderHold()
-                return@GestureController
-            }
-            onGestureCommit(scene.revision, nodeId, node.generation, wireKind, payload)
-        },
+        onCommit = ::commitGesture,
         onAutoScroll = { node, force ->
             scrolledLocally(node)
             if (!node.reportsScrollX) maybeReportScroll(node, force = force)
@@ -211,6 +204,14 @@ class ExactCanvasView(
         ripple.cancel()
         rippleNodeId = 0
         rippleNodeGen = 0
+    }
+
+    internal fun commitGesture(id: Int, kind: Int, payload: String) {
+        // A long press can remove its recognizer before the matching Up.
+        if (kind == LONG_PRESS && downTargetId != 0) cancelActivePress()
+        val node = scene.nodes[id]
+        if (node != null) onGestureCommit(scene.revision, id, node.generation, kind, payload)
+        else if (kind == 17) rejectReorderHold()
     }
 
     private fun cancelActivePress() {
@@ -1393,6 +1394,7 @@ class ExactCanvasView(
     internal data class ScrollStepResult(val nextX: Float, val nextY: Float)
 
     internal companion object {
+        private const val LONG_PRESS = 15
         private const val MAX_RENDER_NODE_PX = 4096f
         internal const val PUNCH_SKIP_HIDDEN = -2
         const val SCROLL_AXIS_NONE = 0
