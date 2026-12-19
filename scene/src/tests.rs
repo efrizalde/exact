@@ -79,7 +79,7 @@ fn snapshots_refuse_wrong_order_session_and_generation() {
         Snapshot { header, ..Snapshot::default() }.apply(r).is_ok()
     };
     let change = Revision { header, ..Revision::default() };
-    for schema in [220, 222, 223, 224, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238] {
+    for schema in [220, 222, 223, 224].into_iter().chain(227..=240).chain(243..=262) {
         let old = Revision { header: Header { schema, ..header }, ..Revision::default() };
         assert!(!follows(&old, (4, 2, 7)), "accepted obsolete native schema {schema}");
     }
