@@ -65,8 +65,9 @@ macro_rules! admission {
                 };
                 emit(&format!("prop.{}", prop.name()), rule);
             }
-            let field = if env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
-                || env::var_os("CARGO_CFG_EXACT_VECTORS").is_some() {
+            let vectors = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+                || env::var_os("CARGO_CFG_EXACT_VECTORS").is_some();
+            let field = if vectors {
                 paint_field::field::<true>
             } else {
                 paint_field::field::<false>
@@ -87,6 +88,7 @@ macro_rules! admission {
                 }
             }
             $(if (image_nodes || $key != "node.Image")
+                && (vectors || $key != "style.transform")
                 && ($key != "style.control_size" || env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
                     || env::var_os("CARGO_CFG_EXACT_BUTTON_METRICS").is_some()) {
                 emit($key, stringify!($lower));

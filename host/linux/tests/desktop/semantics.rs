@@ -623,6 +623,7 @@ fn seeded_desktop_roles_restore_both_flags_before_naming_a_button() {
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_departing_rows_bound_the_next_widget_map() {
+    use std::hash::BuildHasher;
     let controls = directory();
     let mut widgets = HashMap::new();
     for c in &controls {
@@ -632,7 +633,7 @@ fn seeded_departing_rows_bound_the_next_widget_map() {
     assert!(count >= 8);
     let first = controls[0].target;
     let retained = widgets[&first].widget.clone();
-    let previous = native::refill(&mut widgets, 4 * count);
+    let previous = refill(&mut widgets, None, 4 * count);
     assert!(widgets.is_empty());
     assert_eq!(previous.len(), count);
     let reserved = widgets.capacity();
@@ -641,10 +642,28 @@ fn seeded_departing_rows_bound_the_next_widget_map() {
     assert_eq!(widgets.capacity(), reserved);
     assert_eq!(widgets[&first].widget, retained);
 
-    let previous = native::refill(&mut widgets, 1);
+    assert!(recycle(Widgets::with_capacity(count), count).is_none());
+    let mut retiring = Widgets::with_capacity(count);
+    retiring.insert(first, mount(&controls[0]));
+    let gone = retiring[&first].widget.downgrade();
+    let seed = retiring.hasher().hash_one(first);
+    let slot = std::ptr::from_ref(&retiring[&first]);
+    let spare = recycle(retiring, count).unwrap();
+    assert!(gone.upgrade().is_none());
+    assert!(spare.is_empty());
+    let mut previous = refill(&mut widgets, Some(spare), count);
+    assert!(widgets.is_empty());
+    assert_eq!(widgets.hasher().hash_one(first), seed);
+    widgets.insert(first, previous.remove(&first).unwrap());
+    assert_eq!(std::ptr::from_ref(&widgets[&first]), slot);
+    widgets.extend(previous);
+
+    let spare = HashMap::with_capacity(count);
+    let previous = refill(&mut widgets, Some(spare), 1);
     assert_eq!(previous[&first].widget, retained);
+    assert!(recycle(previous, 1).is_none());
     assert!((1..count).contains(&widgets.capacity()));
-    assert!(native::refill(&mut widgets, count).is_empty());
+    assert!(refill(&mut widgets, None, count).is_empty());
     assert_eq!(widgets.capacity(), 0);
 }
 

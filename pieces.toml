@@ -1396,6 +1396,7 @@ grow = [
   [-66, "Share native string lookups and transfer the saved lines to the AppKit Markdown reader (LLP 1186.005 D1)."],
   [288, "Link scene feedback and narrow the window mask in selected UIKit apps (LLP 1172.008.001 D3)."],
   [-6, "Share selection checks and generated tier rules while refreshing moved UIKit highlights (LLP 1172.023.000)."],
+  [61, "Resolve compiler-supplied grouped cards against UIKit inspector material and restore scene colors on release or reuse (LLP 1263.001)."],
 ]
 
 [[piece]]

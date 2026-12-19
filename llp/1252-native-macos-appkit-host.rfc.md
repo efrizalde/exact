@@ -1695,6 +1695,13 @@ the least recently used first. Editing a clone detaches its bytecode into
 one writable buffer. Appending preserves every existing offset. Replacing
 the pool discards the old pages without decoding them.
 
+The engine and script workers copy transient plans of at least 1 MiB
+into private anonymous mappings. Dropping the copy after decoding
+unmaps its pages. Smaller inputs and failed mappings use the heap.
+The Apple session tests check bundle identity and the mapping threshold.
+`boot_bytes` reads the copy after the caller frees its buffer and checks
+that dropping the copy unmaps both the first and last pages.
+
 The workspace uses its own window worker for input, layout and app
 replies. AppKit owns the split view, table, panels and native editors.
 Before a close or quit decision, check the engine, outstanding calls and

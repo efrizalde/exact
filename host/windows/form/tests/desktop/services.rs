@@ -339,6 +339,44 @@ unsafe fn check_resize(
     Ok(())
 }
 
+#[cfg(feature = "gpu-fields")]
+unsafe fn paint_hidden(window: &Window) -> Result<()> {
+    assert!(!IsWindowVisible(window.hwnd).as_bool() || IsIconic(window.hwnd).as_bool());
+    assert!(
+        !window.device.active(),
+        "hidden form kept the hardware target"
+    );
+    for field in &window.children().fields {
+        field.handle(window, WM_PAINT, WPARAM(0), LPARAM(0))?;
+        assert!(!window.device.active(), "hidden paint created a target");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "gpu-fields")]
+unsafe fn restore_fields(
+    window: &Window,
+    selected: &[u32],
+    pixels: impl Fn() -> Result<Vec<u32>>,
+) -> Result<()> {
+    let fields = &window.children().fields;
+    let store = fields[1].store();
+    let visible = store.visible_spans()?;
+    assert!(visible.iter().any(|r| !r.is_empty()));
+    for hide in [SW_HIDE, SW_SHOWMINNOACTIVE] {
+        let _ = ShowWindow(window.hwnd, hide);
+        paint_hidden(window)?;
+        assert!(store.visible_spans()?.iter().all(|r| r.is_empty()));
+        let _ = ShowWindow(window.hwnd, SW_RESTORE);
+        assert_eq!(GetFocus(), fields[1].hwnd);
+        assert!(pixels()? == selected, "changed ink on restore");
+        assert!(window.device.active(), "restore stayed on software");
+        assert_eq!(store.visible_spans()?, visible);
+        assert_eq!(store.selection(), 0..3);
+    }
+    Ok(())
+}
+
 enum Trial<'a> {
     Services(&'a [InputScope]),
     Submit,
@@ -382,6 +420,8 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         }
         Trial::Submit | Trial::Search => (),
+        #[cfg(feature = "gpu-fields")]
+        Trial::Recovery => (),
         _ => {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
@@ -411,7 +451,11 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         Trial::Spelling => return reflow::check_spelling(&window, &events),
         Trial::Scroll => return reflow::check_scroll(&window, &mut form, &events, reply),
         #[cfg(feature = "gpu-fields")]
-        Trial::Recovery => return reflow::check_recovery(&window),
+        Trial::Recovery => {
+            paint_hidden(&window)?;
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            return reflow::check_recovery(&window);
+        }
         Trial::TextSize => return reflow::check_text_size(&window),
         Trial::Contrast => return reflow::check_contrast(&window, form.stage().unwrap()),
         #[cfg(feature = "markdown")]

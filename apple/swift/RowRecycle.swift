@@ -43,6 +43,7 @@ extension SessionView {
       if label.layer.cornerRadius != 0 { label.layer.cornerRadius = 0 }
       if label.layer.masksToBounds { label.layer.masksToBounds = false }
     }
+    resetInspectorCard(self, id, view)
     resetRecycledAccess(id, view)
     resetRecycledHover(view)
     resetRecycledColourScope(id, view)
@@ -247,3 +248,5 @@ private func resetPooledLayerScope<T>(_ layer: T) {}
 private func chromeOwnsReadoutView<T: UIView>(_: T, _: UInt32, _: UIView) -> Bool { false }
 @MainActor @inline(__always) private func cancelFoldViewAnimations<T: UIView>(_: T, _: UIView) {}
 @MainActor @inline(__always) private func cancelFoldPaintTree<T: UIView>(_: T, _: CALayer) {}
+
+@inline(__always) private func resetInspectorCard<T: UIView>(_: T, _: UInt32, _: UIView) {}

@@ -59,6 +59,31 @@ test('the reduced motion preference updates the declared transition and viewport
  });
 });
 const contrastMedia = value => ({features:[{name:'prefers-contrast',value}]});
+test('Forma state and optional Badge tints agree before and after activation', async () => {
+  const colors = `(() => {
+    const labels = [...document.querySelectorAll('div')].filter(n => !n.children.length);
+    const fill = n => getComputedStyle(n).backgroundColor;
+    return [fill(document.querySelector('[data-testid=swatch]')),
+      ...['State','Token','Hex','Default'].map(t => fill(labels.find(n => n.textContent === t).parentElement))];
+  })()`;
+  const ocean = 'rgb(18, 52, 86)', sky = 'rgb(171, 205, 239)';
+  for (const name of ['tints', 'tints-dev']) {
+    const snapshot = await onePage(name, 800, evaluate => evaluate(colors), undefined, {scriptDisabled:true});
+    const neutral = snapshot[4];
+    expect(neutral).not.toBe(ocean);
+    expect(neutral).not.toBe(sky);
+    expect(snapshot).toEqual([ocean, ocean, neutral, ocean, neutral]);
+    await onePage(name, 800, async evaluate => {
+      expect(await evaluate('viewportErrors')).toEqual([]);
+      expect(await evaluate(colors)).toEqual(snapshot);
+      for (const expected of [[sky, sky, sky, neutral, neutral], snapshot]) {
+        await evaluate('document.querySelector("button").click()');
+        expect(await evaluate(colors)).toEqual(expected);
+      }
+      expect(await evaluate('viewportErrors')).toEqual([]);
+    });
+  }
+});
 test('Badge follows the document contrast preference and preserves literal fills', async () => {
  for (const [name, initial] of [['contrast','no-preference'], ['contrast-dev','custom']]) {
   await onePage(name,800,async (evaluate,send) => {

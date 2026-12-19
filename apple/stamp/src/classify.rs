@@ -10,6 +10,7 @@ use crate::plist::{
 };
 use crate::{Flavor, SdkTarget, StampError};
 use contract::PortCompiled;
+use exact_core_plan::{AdmissionHost, StyleOptOuts};
 use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
@@ -871,7 +872,7 @@ fn classify_plan(
         exact_core_link::dynamic(column)
     };
     let admission = links
-        .admit_on(exact_core_plan::AdmissionHost::UIKit, plan, |_, _| {})
+        .admit_on(AdmissionHost::UIKit, plan, |_, _| {})
         .and_then(|mut report| {
             // The resident simulator has its own engine surface but projects the
             // same UIKit style values as the device host.
@@ -1059,12 +1060,14 @@ pub fn uikit_style_nodes(
 }
 
 /// Both UIKit preflights reuse a node’s rotation check for its angle and axis.
-pub fn uikit_node_style(
-    plan: &Plan,
+pub fn uikit_node_style<'p>(
+    plan: &'p Plan,
     site: NodesId,
-) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + '_ {
+    opt_outs: &'p StyleOptOuts<'_, { u32::MAX }>,
+) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + 'p {
     use exact_core_plan::presentation;
     let node = plan.node(site);
+    let opt_out = opt_outs.for_node(node);
     let mut rotation = None;
     move |binding, glyph_conflict| {
         let id = binding.id.into();
@@ -1087,8 +1090,7 @@ pub fn uikit_node_style(
                 && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site)
                 && !container_nodes(plan).any(|parent| parent == site)
                 && owns_paragraph(plan, &node, StyleId::TextBoxTrim))
-            || exact_core_plan::plain_text_style(plan, &node, binding) == Some(true)
-            || exact_core_plan::uikit_inert(plan, &node, binding)
+            || opt_out(binding) == Some(true)
             || exact_core_plan::selectable_group(plan, site, binding)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site))
@@ -1099,9 +1101,10 @@ pub fn uikit_node_style(
 }
 
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
+    let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(plan, NodesId(i as u32));
+            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))

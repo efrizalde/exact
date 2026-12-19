@@ -1,55 +1,37 @@
 //! AppKit wheel and swipe samples in Contract field order.
+use super::back_guard::BackGuard;
+use crate::{CoreEngine, DataPath};
+use exact_core::scene_delta::{columns, ReaderProjection};
+use exact_engine_api::{Verdict, Write};
 use exact_plan::{EventKind, Value};
 use exact_scene::wheel_payload::{HistorySwipePayload, WheelPayload};
-use exact_scene::NativeEvent;
+use exact_scene::{NativeEvent, Target};
+
+const BACK: u32 = 1;
+const FORWARD: u32 = 2;
 
 pub(super) fn parse(kind: NativeEvent, value: &str) -> Option<(EventKind, Vec<Value>)> {
     let (event, record) = match kind {
         NativeEvent::Wheel => {
             let w = WheelPayload::parse(value)?;
-            (
-                EventKind::Wheel,
-                vec![
-                    Value::Number(w.x),
-                    Value::Number(w.y),
-                    Value::Number(w.dx),
-                    Value::Number(w.dy),
-                    Value::Number(w.mode.into()),
-                    Value::Bool(w.flags & 1 != 0),
-                    Value::Bool(w.flags & 2 != 0),
-                    Value::Bool(w.flags & 4 != 0),
-                    Value::Bool(w.flags & 8 != 0),
-                    Value::str(w.phase),
-                    Value::Bool(w.momentum),
-                ],
-            )
+            let mut fields: Vec<Value> = [w.x, w.y, w.dx, w.dy, w.mode.into()]
+                .into_iter()
+                .map(Value::Number)
+                .collect();
+            fields.extend((0..4).map(|b| Value::Bool(w.flags & (1 << b) != 0)));
+            fields.extend([Value::str(w.phase), Value::Bool(w.momentum)]);
+            (EventKind::Wheel, fields)
         }
         NativeEvent::HistorySwipe => {
-            let swipe = HistorySwipePayload::parse(value)?;
-            (
-                EventKind::Historyswipe,
-                vec![
-                    Value::str(swipe.phase),
-                    Value::str(swipe.direction),
-                    Value::Number(swipe.amount),
-                    Value::Number(swipe.x),
-                    Value::Number(swipe.y),
-                ],
-            )
+            let s = HistorySwipePayload::parse(value)?;
+            let mut fields = vec![Value::str(s.phase), Value::str(s.direction)];
+            fields.extend([s.amount, s.x, s.y].into_iter().map(Value::Number));
+            (EventKind::Historyswipe, fields)
         }
         _ => return None,
     };
     Some((event, vec![Value::record(record)]))
 }
-
-use super::back_guard::BackGuard;
-use crate::{CoreEngine, DataPath};
-use exact_core::scene_delta::{columns, ReaderProjection};
-use exact_engine_api::{Verdict, Write};
-use exact_scene::Target;
-
-const BACK: u32 = 1;
-const FORWARD: u32 = 2;
 
 /// Only Core sees every committed stack change. The last location ahead
 /// is the next Forward destination, including after a multi-visit pop.
@@ -129,16 +111,12 @@ impl History {
         let Some(&node) = tables.roots.first() else {
             return;
         };
+        let Some(id) = numbers.id(node) else { return };
         let Some((target, _)) = tables.sides.pointer_targets.get_mut(&u64::from(node)) else {
             return;
         };
-        let Some(id) = numbers.id(node) else { return };
         let follows_router = session.handler(id, EventKind::Navigate).is_some()
-            || tables
-                .sides
-                .entries
-                .values()
-                .any(|(entry, _)| entry.outlet != 0);
+            || tables.sides.entries.values().any(|(e, _)| e.outlet != 0);
         target.history = if follows_router {
             self.offered(allowed)
         } else {
@@ -154,13 +132,10 @@ where
     Self: DataPath,
 {
     fn history_directions(&self) -> u32 {
-        let Some(&root) = self.view.sites.roots.first() else {
-            return 0;
-        };
-        let Some(session) = &self.session else {
-            return 0;
-        };
-        History::allowed(&session.reader(), root)
+        match (self.view.sites.roots.first(), &self.session) {
+            (Some(&root), Some(session)) => History::allowed(&session.reader(), root),
+            _ => 0,
+        }
     }
 
     pub(crate) fn back_withheld(&self) -> bool {

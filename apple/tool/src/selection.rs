@@ -1,5 +1,6 @@
 use crate::Result;
 use exact_apple_stamp::classify::{container_nodes, has_heading};
+use exact_core_plan::{AdmissionHost, StyleOptOuts};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::bytecode::instructions_of;
 use exact_plan::collection::{Admission, CollectionPlan};
@@ -508,7 +509,7 @@ pub fn appearance(plan: &exact_plan::Plan) -> bool {
         || native_property(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
         || selects_style(plan, |style| {
             let field = style.name();
-            !StyleMask::LAYOUT.has(style)
+            (!StyleMask::LAYOUT.has(style) && style != StyleId::OutlineStyle)
                 || field.starts_with("border_")
                 || ["overflow_x", "overflow_y"].contains(&field)
         })
@@ -783,12 +784,16 @@ pub(crate) fn style_refusals_for_product(
                 .extend(ancestor_nodes(plan, Some(exact_plan::NodesId(site)), None).map(|id| id.0));
         }
     }
+    let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
     let menus = std::cell::OnceCell::new();
     exact_apple_stamp::classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
-            let mut style =
-                exact_apple_stamp::classify::uikit_node_style(plan, exact_plan::NodesId(i as u32));
+            let mut style = exact_apple_stamp::classify::uikit_node_style(
+                plan,
+                exact_plan::NodesId(i as u32),
+                &opt_outs,
+            );
             let reorder_handle = has_reorder_handle(plan, &n);
             let (parents, promoted) = (&parents, &promoted);
             let menus = &menus;

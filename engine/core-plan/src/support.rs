@@ -126,20 +126,19 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
 /// layout transitions and planar rotations on painted leaves.
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
     let apple = uikit || host == crate::AdmissionHost::AppKit;
+    let canvas = host == crate::AdmissionHost::AndroidCanvas;
+    let motion = apple || canvas;
     match key {
         "prop.navigationHistory" if host == crate::AdmissionHost::AppKit => Some(Column(
             crate::vocab::PropId::NavigationHistory as u16,
             K::Str,
         )),
         "style.transition" if !apple => Some(Metadata),
-        "style.field_sizing" if !apple => None,
+        "style.field_sizing" | "style.background_image" if !apple => None,
         "style.resize" if host != crate::AdmissionHost::AppKit => None,
-        "style.background_image" if !apple => None,
-        "style.layout_transition" | "style.rotate" | "style.rotate_axis"
-            if !apple && host != crate::AdmissionHost::AndroidCanvas =>
-        {
-            None
-        }
+        #[cfg(any(not(exact_core_product), exact_vectors))]
+        "style.transform" if !canvas => None,
+        "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !motion => None,
         "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_button_metrics))]
         "style.control_size" if !uikit => None,
