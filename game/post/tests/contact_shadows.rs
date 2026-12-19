@@ -514,3 +514,46 @@ fn contact_shadows_and_horizon_gtao_verify_perspective_ortho_thickness_normal_ga
         "Horizon GTAO self-occluded open flat wall (off={open_off:.1}, on={open_on:.1})"
     );
 }
+
+#[test]
+fn contact_shadow_fragments_stay_within_four_calls() {
+    // These helpers return values. Naga resolves their calls before the driver sees them.
+    fn depth(module: &naga::Module, f: &naga::Function) -> usize {
+        1 + f
+            .expressions
+            .iter()
+            .filter_map(|(_, expr)| match expr {
+                naga::Expression::CallResult(callee) => {
+                    Some(depth(module, &module.functions[*callee]))
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    let mut renderer = Renderer::for_post(Capabilities::default(), 1, 20);
+    renderer.add(Post::builtins().effect::<ContactShadows>().lit());
+    let shaders = renderer.shaders();
+    let source = &shaders
+        .iter()
+        .find(|s| s.text.contains("fn cs_trace("))
+        .unwrap()
+        .text;
+    let levels = |text: &str| {
+        let module = naga::front::wgsl::parse_str(text).unwrap();
+        ["cs_trace", "cs_composite", "cs_single"].map(|name| {
+            let entry = module.entry_points.iter().find(|e| e.name == name).unwrap();
+            depth(&module, &entry.function)
+        })
+    };
+    let actual = levels(source);
+    assert!(
+        actual.iter().all(|n| *n <= 4),
+        "contact shadow depths {actual:?}"
+    );
+
+    let mut seeded = source.replace("cs_cam(m)", "extra_camera(m)");
+    seeded.push_str("\nfn extra_camera(m: mat4x4f) -> CsCam { return cs_cam(m); }");
+    assert!(levels(&seeded)[0] > 4);
+}

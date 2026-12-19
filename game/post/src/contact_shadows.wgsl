@@ -35,24 +35,25 @@ fn cs_apply(colour: vec4f, factor: f32, id: u32) -> vec4f {
     return vec4f(c, colour.a);
 }
 
-fn cs_det(a: vec3f, b: vec3f, c: vec3f) -> f32 {
-    return dot(a, cross(b, c));
-}
-
+// Keep the trace within four call levels for mobile shader compilers (LLP 1232.003 D3).
 fn cs_cross4(a: vec4f, b: vec4f, c: vec4f) -> vec4f {
     return vec4f(
-        cs_det(a.yzw, b.yzw, c.yzw),
-        -cs_det(a.xzw, b.xzw, c.xzw),
-        cs_det(a.xyw, b.xyw, c.xyw),
-        -cs_det(a.xyz, b.xyz, c.xyz),
+        dot(a.yzw, cross(b.yzw, c.yzw)),
+        -dot(a.xzw, cross(b.xzw, c.xzw)),
+        dot(a.xyw, cross(b.xyw, c.xyw)),
+        -dot(a.xyz, cross(b.xyz, c.xyz)),
     );
+}
+
+fn cs_project(p: vec4f, row: vec4f) -> vec3f {
+    let q = select(p, -p, dot(row, p) < 0.0);
+    return q.xyz / max(abs(q.w), 1e-6) * select(1.0, -1.0, q.w < 0.0);
 }
 
 fn cs_world(m: mat4x4f, uv: vec2f, z: f32) -> vec3f {
     let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let p = cs_cross4(m[0] - ndc.x * m[3], m[1] - ndc.y * m[3], m[2] - z * m[3]);
-    let q = select(p, -p, dot(m[3], p) < 0.0);
-    return q.xyz / max(abs(q.w), 1e-6) * select(1.0, -1.0, q.w < 0.0);
+    return cs_project(p, m[3]);
 }
 
 fn cs_ign(px: vec2f) -> f32 {
@@ -60,8 +61,9 @@ fn cs_ign(px: vec2f) -> f32 {
 }
 
 fn cs_cam(m: mat4x4f) -> CsCam {
-    let p_near = cs_world(m, vec2f(0.5, 0.5), 1.0);
-    let p_mid = cs_world(m, vec2f(0.5, 0.5), 0.5);
+    // At screen centre both normalized coordinates are zero.
+    let p_near = cs_project(cs_cross4(m[0], m[1], m[2] - m[3]), m[3]);
+    let p_mid = cs_project(cs_cross4(m[0], m[1], m[2] - 0.5 * m[3]), m[3]);
     let fwd = normalize(p_mid - p_near);
     let eye_h = cs_cross4(m[0], m[1], m[3]);
     let is_persp = abs(eye_h.w) > 1e-6;
