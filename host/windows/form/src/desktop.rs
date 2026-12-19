@@ -674,6 +674,13 @@ impl Window {
             }
             return Ok(result);
         }
+        #[cfg(feature = "gpu-fields")]
+        if msg == WM_WINDOWPOSCHANGED
+            && (!IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool())
+        {
+            // Let DefWindowProc deliver WM_MOVE and WM_SIZE below.
+            self.device.hidden();
+        }
         match msg {
             READY => self.install()?,
             TEXT_SIZE => self.refresh_text_size()?,
@@ -721,18 +728,14 @@ impl Window {
             }
             #[cfg(feature = "gpu-fields")]
             WM_DISPLAYCHANGE | WM_WTSSESSION_CHANGE => {
-                if msg == WM_DISPLAYCHANGE {
-                    self.device.display_changed();
-                } else {
-                    match w.0 as u32 {
-                        WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
-                            self.device.session_changed(true)
-                        }
-                        WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
-                            self.device.session_changed(false)
-                        }
-                        _ => return Ok(LRESULT(0)),
+                let device = &self.device;
+                match (msg, w.0 as u32) {
+                    (WM_DISPLAYCHANGE, _) => device.display_changed(),
+                    (_, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT) => device.session_changed(true),
+                    (_, WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT) => {
+                        device.session_changed(false)
                     }
+                    _ => return Ok(LRESULT(0)),
                 }
                 for field in &self.children().fields {
                     field.invalidate(msg)?;

@@ -31,14 +31,8 @@ fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
         ),
     ] {
         let page = crate::expr_tests::build(&format!("{source}{extra}")).unwrap();
-        assert_eq!(page.contains("recentPush?.visit===id"), single, "{extra}");
         assert!(
             !page.contains("old.focusVisit===fields.focusVisit"),
-            "{extra}"
-        );
-        assert_eq!(
-            page.contains("routeScrollRestore(true,true);"),
-            single,
             "{extra}"
         );
         if single {
@@ -47,6 +41,9 @@ fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
         // A recorded visible owner receives its saved pair without first
         // scrolling to the origin. Missing records still reset the sole owner.
         for step in [
+            "recentPush?.visit===id",
+            "routeScrollRestore(true,true);",
+            "r.querySelector(routeScrollQuery)",
             "nodes:routeScrollers().map(n=>",
             "let [owner]=routeScrollers();",
             "if(routeShown(node)){if(owner===node)owner=null;node.scrollLeft=x;",
@@ -54,11 +51,6 @@ fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
         ] {
             assert_eq!(page.contains(step), single, "{extra}: {step}");
         }
-        assert_eq!(
-            page.contains("r.querySelector(routeScrollQuery)"),
-            single,
-            "{extra}"
-        );
         assert_eq!(
             page.contains("r.querySelectorAll(routeScrollQuery)"),
             !single,
@@ -116,6 +108,11 @@ fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
     }
     assert_route_hook_seeds(&source, HEADING_CHILD, &[(HEADING_CHILD, "")]);
 }
+#[test]
+fn route_source_stays_within_its_ceiling() {
+    crate::recorded::assert_route_source(&crate::recorded::ratchets());
+}
+
 #[test]
 fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
     use std::io::Write;
@@ -390,29 +387,12 @@ fn sized_routes_contract(count: usize) -> String {
     format!("{routes}\n{arms}")
 }
 
-/// Verifies per-press router tab lookup is O(1) in route count across 8, 64, and 512 routes
-/// with zero linear `Array.prototype.find` scans, and multi-route publishing splits cleanly.
 #[test]
 fn route_tab_lookup_is_constant_time_and_multi_route_publishes() {
-    let manifest = r#"{"name":"Scale","app":{"id":"dev.exact.fixture.scale","name":"Scale"}}"#;
-    let count = 8usize;
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
-    std::fs::write(
-        dir.path().join("app.contract"),
-        sized_routes_contract(count),
-    )
-    .unwrap();
-    let out = dir.path().join("site");
-    let built = crate::build_with_cold_entries(
-        &crate::Build {
-            app: dir.path().into(),
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        },
-        crate::ColdEntries::CompareDeferred,
-    );
+    let count = 8;
+    let (_dir, mut request) = crate::regressions_tests::fixture(&sized_routes_contract(count));
+    request.development = false;
+    let built = crate::build_with_cold_entries(&request, crate::ColdEntries::CompareDeferred);
     assert_eq!(built.exit_code, 0, "count={count}: {:?}", built.findings);
     let templates = built.result["regions"]["templates"]
         .as_object()
@@ -460,10 +440,7 @@ console.log(JSON.stringify(counts));
 if (counts.some(c => c !== 0)) process.exit(1);
 "#
     );
-    let output = std::process::Command::new("bun")
-        .args(["-e", &probe])
-        .output()
-        .expect("run bun O(1) tab lookup check");
+    let output = crate::tests::bun::run(&probe);
     assert!(
         output.status.success(),
         "O(1) tab lookup failed: {}{}",
@@ -472,88 +449,46 @@ if (counts.some(c => c !== 0)) process.exit(1);
     );
 }
 
-fn check_route_source_contract(
-    src_root: &std::path::Path,
-    repo_root: &std::path::Path,
-    extra_text: Option<&str>,
-) -> Vec<String> {
-    let mut violations = Vec::new();
-    let forbidden_tokens = ["precommitHandler", "NavigationPrecommitController"];
-    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+#[test]
+fn seeded_route_source_contract_forbids_precommit_and_legacy_routers() {
+    fn forbidden(source: &str) -> Option<&'static str> {
+        ["precommitHandler", "NavigationPrecommitController"]
+            .into_iter()
+            .find(|token| source.contains(token))
+    }
+    for seed in [
+        "event.intercept({async precommitHandler(c){}})",
+        "typeof NavigationPrecommitController==='function'",
+    ] {
+        assert!(forbidden(seed).is_some(), "accepted {seed}");
+    }
+
+    let root = crate::recorded::root();
+    let mut pending = vec![root.join("web/src")];
+    while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                walk(&path, out);
-            } else if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e, "rs" | "js" | "mjs"))
+                pending.push(path);
+            } else if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("rs" | "js" | "mjs")
+            ) && !path.ends_with("routes_tests.rs")
             {
-                out.push(path);
+                let source = std::fs::read_to_string(&path).unwrap();
+                if let Some(token) = forbidden(&source) {
+                    panic!("{} contains {token}", path.display());
+                }
             }
         }
     }
-    let mut files = Vec::new();
-    walk(src_root, &mut files);
-    for file in files {
-        if file.file_name().and_then(|n| n.to_str()) == Some("routes_tests.rs") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&file).unwrap();
-        for token in forbidden_tokens {
-            if text.contains(token) {
-                violations.push(format!("{}: contains forbidden `{token}`", file.display()));
-            }
-        }
-    }
-    if let Some(extra) = extra_text {
-        for token in forbidden_tokens {
-            if extra.contains(token) {
-                violations.push(format!("seeded: contains forbidden `{token}`"));
-            }
-        }
-    }
-    let routes_rs = std::fs::read_to_string(src_root.join("routes.rs")).unwrap();
-    if routes_rs.contains("exact_route::canonical") {
-        violations.push("web/src/routes.rs: still uses exact_route::canonical".into());
-    }
+    assert!(!include_str!("routes.rs").contains("exact_route::canonical"));
     for retired in [
         "web/src/route-url.js",
         "host/web-js/router.js",
         "host/web/navigation/routes.js",
     ] {
-        if repo_root.join(retired).exists() {
-            violations.push(format!("retired legacy file still exists: {retired}"));
-        }
-    }
-    violations
-}
-
-/// Source-contract test (LLP 1212 D4):
-/// - zero `precommitHandler` / `NavigationPrecommitController` references in `web/src/`
-/// - zero `exact_route::canonical` in `web/src/routes.rs`
-/// - `web/src/route-url.js`, `host/web-js/router.js`, and `host/web/navigation/routes.js` deleted
-#[test]
-fn seeded_route_source_contract_forbids_precommit_and_legacy_routers() {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src_root = manifest_dir.join("src");
-    let repo_root = manifest_dir.parent().unwrap();
-    let violations = check_route_source_contract(&src_root, repo_root, None);
-    assert!(
-        violations.is_empty(),
-        "route source contract violated:\n{}",
-        violations.join("\n")
-    );
-    // Seeded failures: injecting precommitHandler or NavigationPrecommitController must be caught.
-    for seed in [
-        "event.intercept({async precommitHandler(c){}})",
-        "typeof NavigationPrecommitController==='function'",
-    ] {
-        let seeded = check_route_source_contract(&src_root, repo_root, Some(seed));
-        assert!(
-            !seeded.is_empty(),
-            "contract check must refuse seeded `{seed}`"
-        );
+        assert!(!root.join(retired).exists(), "retired router {retired}");
     }
 }
 

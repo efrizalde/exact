@@ -1007,6 +1007,34 @@ color paragraphs had no consistent gain. Korean with emoji took
 44.89 and 43.87 ms for insertion, with 18 of 32 pairs faster.
 These times exclude input delivery and display refresh.
 
+For a field with several paragraphs, [repaint the changed runs](../host/windows/editor/src/tsf/viewport.rs)
+when exactly one layout changes and every paragraph keeps its origin.
+This includes the first paragraph even if its first lines have scrolled
+above the field. A new wrap that moves a later paragraph requires a full
+repaint. Unchanged paragraphs can have ink inside the damaged rectangle.
+Draw that ink in its original order.
+
+[Edit the first paragraph](../host/windows/form/tests/desktop/device.rs)
+above stacked accents, Japanese, emoji and flags. Include a replacement
+that wraps, then shorten the line again. Scroll the start of a wrapped
+paragraph out of view and change the last digit. Compare the pixels,
+caret, selection bounds and visible ranges with a fresh paint at 96,
+120, 144 and 192 DPI on software and hardware Direct2D. Reusing the
+old glyphs for the edited line must fail both comparisons.
+
+On one Windows 11 x64 PC, replace the digit in `Plan 0` above 12
+copies of a line in a 406 × 220 field. Use `英🇬🇧日🇯🇵韓🇰🇷米🇺🇸`,
+`불🔥떡🍡호랑이🐯콩🌱` and `North end of the lake trail`. Alternate
+1 and 0. Run four pairs of optimized builds, with the updated build
+first in the middle two. At 96 and 144 DPI on each painter, discard
+two warmups and measure ten edits per build and line in each pair.
+
+All 320 paired edits above color text and 154 of 160 above English
+finished sooner. At 96 DPI above the Korean line, the 95th percentile
+of 40 edits fell from 16.04 to 1.66 ms in software and from 18.96 to
+3.09 ms on hardware. Time from insertion through GDI flush excludes
+keyboard delivery and display refresh.
+
 If a wrapped color paragraph exceeds the field height both before
 and after an edit, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
 Match font, size, origin, direction, measuring mode, glyphs, advances and offsets.
@@ -2030,6 +2058,33 @@ pixels. Reuse neither pixels nor selection layers across targets.
 If the target had completed a draw, allow one fresh attempt on the
 next paint. If creation or the first draw fails, stay on software.
 
+Use the visibility check for accessible text ranges to decide when
+ordinary fields may acquire hardware. Paint on software while an
+[ancestor is hidden](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible)
+or the [form is minimized](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic).
+Release the shared hardware target on hide or minimize. Let Windows
+send size and move messages through the [default window procedure](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanged).
+Keep only [the target’s factory](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1resource-getfactory)
+for the next visible hardware draw. Share it across the form.
+Creating another factory on every restore delays the first frame.
+In Letter on Windows 11 x64, using each field’s software factory
+raised median private memory after hiding from 43 to 70 MiB.
+Discard the idle factory on display and connection changes. A failed
+first draw leaves the form on software across a hide and a restore.
+
+[Paint both fields](../host/windows/form/tests/desktop/services.rs)
+before showing Letter and again while hidden and minimized. Require
+zero live field targets before and after each hidden paint. On each
+restore, require hardware, the same selection and matching pixels.
+Undo the edit after both cycles. For timing, alternate hide and
+minimize. Measure from restore through the field update and GDI
+flush. Read [private bytes](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex)
+after each hide. Discard two cycles per process and keep ten.
+Run four build pairs, reversing the middle two. Check the selected
+pixels after each sample. Releasing a field target does
+not establish that the driver released a device. D4 still requires
+process memory and reveal measurements on the utility shell.
+
 In the trial, [subscribe](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)
 to connection changes for the window's session and unsubscribe before
 destroying the window. On a [console or remote disconnect](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change),
@@ -2609,11 +2664,17 @@ dismissal against the picker window itself.
     stop at the document edge. Stop scrolling on reentry, release,
     cancellation, focus transfer or capture loss. A [canceled timer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-killtimer)
     can leave a message behind. Give each new timer its own identifier.
+  - [Finish the selection](../host/windows/form/tests/desktop/actions.rs)
+    at the [button release position](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-lbuttonup)
+    even if the last mouse move stopped short. Skip a repeated position
+    so release at an edge cannot add a scroll step. For character and
+    word drags, release capture if an edit or another selection takes
+    over. [Check queued ticks](../host/windows/form/tests/desktop/services.rs)
+    after the button lifts in both single-line and multiline fields.
   - Double-clicking ordinary text selects a word. Keep capture while the
     second button press lasts. Extend by whole words and include the
-    starting word when reversing direction. Release capture if an edit
-    or another selection interrupts the gesture. The private field keeps
-    its single selection unit. [Test both directions](../host/windows/form/tests/desktop/services.rs)
+    starting word when reversing direction. The private field keeps its
+    single selection unit. [Test both directions](../host/windows/form/tests/desktop/services.rs)
     and check that the next single click restores character selection.
   - Publish Contract `maxlength` with the companion revision (LLP 1211
     D3), even when the limit is the only change. Count UTF-16 units after
@@ -3108,11 +3169,22 @@ before publishing the frame or its targets.
 
 Keep up to 32 recent DirectWrite layouts per window for labels of at most
 256 UTF-8 bytes each. A scroll can reuse a label when the source text,
-style, logical width and height, button role and alignment all match.
+style, logical width and height, horizontal and vertical alignment all match.
 Set alignment only on creation because a displayed frame can still hold
 that layout. Recompute ink bounds, scale, placement, clip and color for
 each draw. Compare repeated titles against a fresh paint after changing
-the text, size, alignment, width or color.
+the text, size, alignment, width or color. Check a centered field after
+plain text with the same content, style and inner box.
+
+For a host that owns its scene, create one `Labels` on the window thread.
+Give its `platform()` to layout and its grid to the shared CPU painter
+(LLP 1231 D3). Blend coverage as well as color over a system backdrop.
+When a paragraph sets line height, measure and paint at that height.
+Split added or removed leading equally above and below the natural line.
+Include line height when reusing a layout. Two equal-sized boxes can
+contain the same text with different line spacing.
+Check a half-opaque red glyph on clear pixels and an opaque sibling over
+that glyph. Call `check()` before presenting the frame.
 
 [Check](../host/windows/tests/labels.rs) the globe, Hebrew label and Arabic
 title, a click after wrapping at 150% scale, a rounded clip, half opacity

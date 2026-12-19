@@ -1,3 +1,7 @@
+extension Revision {
+  var macTransformNodes: some Sequence<UInt32> { transforms.lazy.map { $0.node } }
+}
+
 extension ExactSceneTransform {
   var planarAngle: CGFloat {
     CGFloat(axis_z < 0 ? -angle : angle).remainder(dividingBy: 360)

@@ -1351,7 +1351,7 @@ impl List {
                         tree::publish_fields(
                             turn,
                             slot.unwrap(),
-                            nodes::view(&self, child, Vec::new()).fields,
+                            nodes::fields(&self, child),
                             previous,
                             &mut live,
                             crate::held,

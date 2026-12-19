@@ -436,8 +436,7 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        let hostless =
-            test && exact_core_plan::PLACES && exact_core_plan::lists::uses_window(&app.plan);
+        let hostless = test && exact_core_plan::lists::uses_window(&app.plan);
         let links = |column| {
             let mut links =
                 exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);

@@ -33,11 +33,19 @@ final class ClipPanel: ExactNativeInstance {
       else { return }
       let mounted = parent.subviews.compactMap { $0 as? SceneNativeViewContainer }
       guard mounted.first === box else { return }
-      guard mounted.count == 3, !box.clipsToBounds, box.layer.mask == nil,
+      guard mounted.count == 4, !box.clipsToBounds, box.layer.mask == nil,
         mounted[1].clipsToBounds, mounted[1].layer.cornerRadius == 12,
         mounted[2].clipsToBounds, mounted[2].layer.mask != nil
       else {
         self.finish("scene clips")
+        return
+      }
+      let rounded = mounted[3]
+      guard rounded.clipsToBounds, let mask = rounded.layer.mask as? CAShapeLayer,
+        mask.frame == rounded.bounds, let path = mask.path,
+        !path.contains(CGPoint(x: 1, y: 1)), path.contains(CGPoint(x: 16, y: 16))
+      else {
+        self.finish("rounded scene clip")
         return
       }
       for panel in mounted {

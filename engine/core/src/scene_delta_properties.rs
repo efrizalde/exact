@@ -3,7 +3,7 @@ use super::{columns, CoreFault, Handle, Pool, Text};
 use alloc::{rc::Rc, vec::Vec};
 #[path = "scene_delta_styles.rs"]
 mod styles;
-pub(crate) use styles::{Choice, ChoicePair, ClearChoice, ClearChoicePair, Part, Retained};
+pub(crate) use styles::{Part, Retained};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -166,11 +166,6 @@ pub(crate) enum PropertyWrite {
 /// A change to an optional wire section. Only its writer links its representation.
 pub(crate) trait Change {
     fn apply(&self, record: &mut Retained) -> Result<(), CoreFault>;
-    fn apply_changed(&self, record: &mut Retained) -> Result<bool, CoreFault> {
-        let before = record.clone();
-        self.apply(record)?;
-        Ok(*record != before)
-    }
     fn refused(&self) -> Option<alloc::string::String>;
     fn column(&self) -> Option<(u16, Option<&columns::Value>)> {
         None
@@ -182,97 +177,60 @@ pub(crate) struct PropertyStorage {
     pool: Option<Pool<Retained>>,
 }
 impl PropertyStorage {
-    pub(crate) fn update(
+    #[cfg(test)]
+    fn update(
         &mut self,
         current: &Properties,
         write: &PropertyWrite,
     ) -> Result<Properties, CoreFault> {
-        match write {
-            PropertyWrite::Choice(field, choice) => {
-                if current.style_choice(*field) == Some(*choice) {
-                    return Ok(current.clone());
-                }
-            }
-            PropertyWrite::ClearChoice(field) => {
-                if current.style_choice(*field).is_none() {
-                    return Ok(current.clone());
-                }
-            }
-            PropertyWrite::ChoicePair(field, pair) => {
-                if current.style_choice_pair(*field) == Some(*pair) {
-                    return Ok(current.clone());
-                }
-            }
-            PropertyWrite::ClearChoicePair(field) => {
-                if current.style_choice_pair(*field).is_none() {
-                    return Ok(current.clone());
-                }
-            }
-            _ => {}
-        }
+        self.update_run(current, core::iter::once(write))
+    }
+
+    pub(crate) fn update_run<'a>(
+        &mut self,
+        current: &Properties,
+        mut writes: impl Iterator<Item = &'a PropertyWrite>,
+    ) -> Result<Properties, CoreFault> {
+        use PropertyWrite::*;
+        // Skip equal assignments before copying a retained optional section.
+        let Some(first) = writes.find(|write| match *write {
+            String(kind, text) => current.string(*kind) != *text,
+            Role(role) => current.role() != *role,
+            Heading(level) => current.heading_level() != *level,
+            Choice(field, choice) => current.style_choice(*field) != Some(*choice),
+            ClearChoice(field) => current.style_choice(*field).is_some(),
+            ChoicePair(field, pair) => current.style_choice_pair(*field) != Some(*pair),
+            ClearChoicePair(field) => current.style_choice_pair(*field).is_some(),
+            Section(_) => true,
+        }) else {
+            return Ok(current.clone());
+        };
         let mut fields = current
             .0
             .as_ref()
             .map_or_else(Retained::default, |h| h.read(Clone::clone));
-        let unchanged = match write {
-            PropertyWrite::String(kind, text) => {
-                if fields.strings[*kind as usize] == *text {
-                    true
-                } else {
-                    fields.strings[*kind as usize] = text.clone();
-                    false
-                }
+        for write in core::iter::once(first).chain(writes) {
+            match write {
+                String(kind, text) => fields.strings[*kind as usize] = text.clone(),
+                Role(role) => fields.role = *role,
+                Heading(level) => fields.level = *level,
+                Choice(field, choice) => styles::Choice(*field, *choice).apply(&mut fields)?,
+                ClearChoice(field) => styles::ClearChoice(*field).apply(&mut fields)?,
+                ChoicePair(field, pair) => styles::ChoicePair(*field, *pair).apply(&mut fields)?,
+                ClearChoicePair(field) => styles::ClearChoicePair(*field).apply(&mut fields)?,
+                Section(change) => change.apply(&mut fields)?,
             }
-            PropertyWrite::Role(role) => {
-                if fields.role == *role {
-                    true
-                } else {
-                    fields.role = *role;
-                    false
-                }
-            }
-            PropertyWrite::Heading(level) => {
-                if fields.level == *level {
-                    true
-                } else {
-                    fields.level = *level;
-                    false
-                }
-            }
-            PropertyWrite::Choice(field, choice) => {
-                Choice(*field, *choice).apply(&mut fields)?;
-                false
-            }
-            PropertyWrite::ClearChoice(field) => {
-                ClearChoice(*field).apply(&mut fields)?;
-                false
-            }
-            PropertyWrite::ChoicePair(field, pair) => {
-                ChoicePair(*field, *pair).apply(&mut fields)?;
-                false
-            }
-            PropertyWrite::ClearChoicePair(field) => {
-                ClearChoicePair(*field).apply(&mut fields)?;
-                false
-            }
-            PropertyWrite::Section(change) => {
-                let changed = change.apply_changed(&mut fields)?;
-                !changed
-            }
-        };
-        if unchanged {
-            return Ok(current.clone());
         }
-        if matches!(
-            write,
-            PropertyWrite::String(_, None)
-                | PropertyWrite::Role(None)
-                | PropertyWrite::Heading(None)
-        ) {
-            fields.compact();
-        }
+        fields.compact();
         if fields == Retained::default() {
             return Ok(Properties::default());
+        }
+        if current
+            .0
+            .as_ref()
+            .is_some_and(|h| h.read(|old| *old == fields))
+        {
+            return Ok(current.clone());
         }
         let pool = self.pool.get_or_insert_with(Pool::default);
         Ok(Properties(Some(pool.put(fields)?)))
@@ -670,6 +628,56 @@ pub struct Typography {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjacent_properties_keep_one_record_per_node() {
+        let mut session = crate::CoreSession::new(1);
+        let (a, b) = session
+            .turn(|t| {
+                let a = t.create_text("a")?;
+                let b = t.create_text("b")?;
+                t.set_role(a, Some(2))?;
+                t.set_style_choice(a, 5, 7)?;
+                t.set_role(a, Some(3))?;
+                t.set_heading_level(b, 4)?;
+                t.clear_heading_level(b)?;
+                Ok((a, b))
+            })
+            .unwrap();
+        let before = session.reader();
+        let fields = before.get(a).unwrap().properties;
+        assert_eq!(fields.role(), Some(3));
+        assert_eq!(fields.style_choice(5), Some(7));
+        assert!(!before.get(b).unwrap().properties.present());
+        assert_eq!(
+            session.properties.pool.as_ref().unwrap().allocated_slots(),
+            1
+        );
+
+        let mut stale = a;
+        stale.generation += 1;
+        assert!(session
+            .turn(|t| {
+                t.set_role(a, None)?;
+                t.clear_style_choice(a, 5)?;
+                t.set_role(stale, Some(9))
+            })
+            .is_err());
+        assert_eq!(session.reader().get(a).unwrap().properties, fields);
+        session
+            .turn(|t| {
+                t.set_role(a, None)?;
+                t.clear_style_choice(a, 5)?;
+                t.set_heading_level(b, 2)
+            })
+            .unwrap();
+        assert!(!session.reader().get(a).unwrap().properties.present());
+        assert_eq!(
+            session.reader().get(b).unwrap().properties.heading_level(),
+            Some(2)
+        );
+        assert_eq!(before.get(a).unwrap().properties, fields);
+    }
 
     #[test]
     fn seeded_optional_sections_do_not_duplicate_empty_fields() {

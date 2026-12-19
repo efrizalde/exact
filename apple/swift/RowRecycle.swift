@@ -43,6 +43,7 @@ extension SessionView {
       if label.layer.cornerRadius != 0 { label.layer.cornerRadius = 0 }
       if label.layer.masksToBounds { label.layer.masksToBounds = false }
     }
+    resetInspectorCard(self, id, view)
     resetRecycledAccess(id, view)
     resetRecycledHover(view)
     resetRecycledColourScope(id, view)
@@ -188,29 +189,6 @@ extension SessionView {
           && views[id]?.superview === views[UInt32(p)]
       })
   }
-
-  private static let archetypePoolCap = 8
-
-  func enqueueRecycledArchetype(_ templateId: UInt32, _ view: UIView) {
-    #if REPORTS
-      var bucket = rowArchetypePool[templateId] ?? []
-      guard bucket.count < Self.archetypePoolCap else { return }
-      bucket.append(view)
-      rowArchetypePool[templateId] = bucket
-    #endif
-  }
-
-  func dequeueRecycledArchetype(_ templateId: UInt32) -> UIView? {
-    #if REPORTS
-      guard var bucket = rowArchetypePool[templateId], let reused = bucket.popLast() else {
-        return nil
-      }
-      rowArchetypePool[templateId] = bucket.isEmpty ? nil : bucket
-      return reused
-    #else
-      return nil
-    #endif
-  }
 }
 @inline(__always)
 private func resetRecycledLabel<T: UIView>(_: T, _: UIView) {}
@@ -247,3 +225,5 @@ private func resetPooledLayerScope<T>(_ layer: T) {}
 private func chromeOwnsReadoutView<T: UIView>(_: T, _: UInt32, _: UIView) -> Bool { false }
 @MainActor @inline(__always) private func cancelFoldViewAnimations<T: UIView>(_: T, _: UIView) {}
 @MainActor @inline(__always) private func cancelFoldPaintTree<T: UIView>(_: T, _: CALayer) {}
+
+@inline(__always) private func resetInspectorCard<T: UIView>(_: T, _: UInt32, _: UIView) {}

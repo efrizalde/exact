@@ -192,6 +192,9 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     let ws = root();
     let dir = ws.join("host/macos/swift");
     let mut sources: Vec<_> = HOST_SOURCES.iter().map(|f| dir.join(f)).collect();
+    // Swift can ignore the AppKit version in DragLinks after an unversioned
+    // canImport(AppKit) in Scene.swift or a package.
+    sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
     let chrome = s.nav_chrome || s.material || s.router || s.multi_window || s.workspace;
     let menus = s.dialogs || s.menus || s.shortcuts || s.context_menus;
     let shadow = s.box_shadow && s.native_hints;
@@ -251,7 +254,6 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     if s.tier2 {
         sources.push(work.join("ExglWire.swift"));
     }
-    sources.extend([work.join("Scene.swift"), work.join("Links.swift")]);
     sources
 }
 

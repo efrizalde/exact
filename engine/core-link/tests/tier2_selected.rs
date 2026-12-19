@@ -1110,3 +1110,30 @@ fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
         assert_eq!(links.contains("BODY_READERS"), required, "{expression}");
     }
 }
+
+#[test]
+fn fixed_card_inset_bakes_the_row_distance_for_each_apple_host() {
+    let plan = contract::compile(
+        r#"style Cards:
+  listStyle="inset-grouped"
+component App:
+  view:
+    list class=Cards cardInset=8:
+      section:
+        header:
+          text "Amount"
+        row:
+          text "One serving"
+"#,
+    )
+    .unwrap();
+    let uikit = exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
+    let appkit = exact_core_link::emit_appkit(&plan, false, true, true, true).unwrap();
+    for (links, column, units) in [(uikit, "Ios", 28 * 64), (appkit, "Web", 18 * 64)] {
+        let arm = format!(
+            r#"{column}) if !b.written && v.as_str() == Some("-exact-grouped-row-inset+8") => Some(Set(Length({units})))"#
+        );
+        assert_eq!(links.matches(&arm).count(), 2, "{arm}");
+        assert!(!links.contains("ControllerPadding("));
+    }
+}

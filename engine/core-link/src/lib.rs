@@ -182,13 +182,7 @@ pub const DYNAMIC: Links = Links {
     )),
     theme: Some(development::dynamic_theme(exact_core_plan::THEME)),
     columns: Some(&exact_core_plan::TAB_COLUMNS),
-    native: Some(
-        const {
-            &NativeTables::select::<{ u8::MAX }>()
-                .with_selection(true, true)
-                .with_sheet_headers()
-        },
-    ),
+    native: Some(&NativeTables::DYNAMIC),
 };
 
 /// Dynamic links rejecting platform colour roles for literal-colour product admission

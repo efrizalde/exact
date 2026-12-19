@@ -9,6 +9,8 @@ pub mod classify;
 pub mod fs_confined;
 pub mod gesture;
 pub mod host_manifest;
+#[path = "../../kinds.rs"]
+pub mod kinds;
 pub mod manifest_impact;
 pub mod plist;
 #[path = "../../popovers.rs"]

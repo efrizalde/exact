@@ -1455,6 +1455,11 @@
       "presented": [
         "appkit"
       ],
+      "uikit_refusal": {
+        "key": "host.ios.unpresented-iframe",
+        "description": "an `iframe`",
+        "guidance": "Replace the frame with Contract content for iOS."
+      },
       "uikit_catalogue": "native"
     },
     {

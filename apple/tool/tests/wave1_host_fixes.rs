@@ -996,7 +996,7 @@ struct DisposeMain {
     view.entryByNode[1] = ExactSceneEntry(node: 1, visit: 1, outlet: 1)
     view.orderIndex = [ObjectIdentifier(view): [ObjectIdentifier(field): 0]]
     view.orderKeeps = [ObjectIdentifier(view): [ObjectIdentifier(field)]]
-    view.rowArchetypePool[1] = [UIView()]
+    view.recyclePool = NSObject()
     view.navigation[1] = nav
     view.routeDetents[1] = [.medium()]
     view.windowHost = delegateObj
@@ -1012,7 +1012,7 @@ struct DisposeMain {
     check(view.windowHost == nil, "dispose must clear windowHost")
     check(view.entryByNode.isEmpty, "dispose must clear entryByNode")
     check(view.orderIndex == nil && view.orderKeeps.isEmpty, "dispose must clear orderIndex/orderKeeps")
-    check(view.rowArchetypePool.isEmpty, "dispose must clear rowArchetypePool")
+    check(view.recyclePool == nil, "dispose must release the view and layer pool")
     check(view.routeDetents.isEmpty, "dispose must clear routeDetents")
     check(view.fieldValues.isEmpty && view.dirtyFields.isEmpty && view.composingFields.isEmpty, "dispose must clear orphaned field maps")
     check(view.dialogues.controllers.isEmpty && view.dialogues.handlers.isEmpty && view.dialogues.actionShapes.isEmpty, "dispose must dispose DialogHost collections")

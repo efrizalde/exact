@@ -155,6 +155,20 @@ type Gesture = fn(
     Rc<Cell<Receipt>>,
 ) -> Result<Rc<Cell<photo::Pose>>, String>;
 
+type Widgets = HashMap<Target, Native>;
+
+fn refill(map: &mut Widgets, spare: Option<Widgets>, count: usize) -> Widgets {
+    let n = map.len().min(count);
+    let next = spare.filter(|s| (n..=n * 2).contains(&s.capacity()));
+    std::mem::replace(map, next.unwrap_or_else(|| Widgets::with_capacity(n)))
+}
+
+fn recycle(mut old: Widgets, live: usize) -> Option<Widgets> {
+    let retired = !old.is_empty();
+    old.clear();
+    (retired && old.capacity() <= live * 2).then_some(old)
+}
+
 struct WindowState {
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     projected: canvas::Display,
@@ -179,12 +193,13 @@ struct WindowState {
     body: gtk4::ScrolledWindow,
     card: Rc<native::DialogSlot>,
     card_background: native::Background,
-    button_focus: std::cell::OnceCell<gtk4::CssProvider>,
+    mounts: native::Mounts,
     return_to: Option<glib::WeakRef<Widget>>,
     back: Option<Button>,
     visit: Rc<Cell<Option<u64>>>,
     serial: Rc<Cell<u64>>,
-    widgets: HashMap<Target, Native>,
+    widgets: Widgets,
+    spare: Option<Widgets>,
     sources: raster::Sources,
     #[cfg(feature = "providers")]
     views: views::Registry,
@@ -281,15 +296,11 @@ impl Ground {
 fn place(container: &Fixed, widget: &Widget, rect: crate::Rect) {
     // A gesture or sticky header can have moved the child since its last layout.
     let at = (rect.x as f32, rect.y as f32);
-    let placed = match container.child_transform(widget) {
-        None => at == (0., 0.),
-        Some(t) => {
-            matches!(
-                t.category(),
-                gsk::TransformCategory::_2dTranslate | gsk::TransformCategory::Identity
-            ) && t.to_translate() == at
-        }
-    };
+    use gsk::TransformCategory::{_2dTranslate, Identity};
+    let transform = container.child_transform(widget);
+    let placed = transform.map_or(at == (0., 0.), |t| {
+        matches!(t.category(), _2dTranslate | Identity) && t.to_translate() == at
+    });
     if !placed {
         container.move_(widget, f64::from(rect.x), f64::from(rect.y));
     }
@@ -384,7 +395,7 @@ impl WindowState {
         self.transfers.reset(frame.receipt.id);
         let ordering = !frame.parts.is_empty();
         let mut parts = frame.parts;
-        let mut old = native::refill(&mut self.widgets, frame.controls.len());
+        let mut old = refill(&mut self.widgets, self.spare.take(), frame.controls.len());
         let focused = old
             .iter()
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
@@ -438,7 +449,7 @@ impl WindowState {
                     &c,
                     self.input.clone(),
                     self.serial.clone(),
-                    &self.button_focus,
+                    &self.mounts,
                     #[cfg(feature = "providers")]
                     &self.views,
                 )?;
@@ -458,14 +469,10 @@ impl WindowState {
                 }
                 if popup {
                     self.layers.root.add_overlay(&new.widget);
-                } else {
-                    pending = scroll::NewRow::put(
-                        self.container(c.parent, c.modal),
-                        &new.widget,
-                        &c,
-                        controls.as_slice().first(),
-                        &old,
-                    );
+                } else if ready.is_none() {
+                    let parent = self.container(c.parent, c.modal);
+                    let next = controls.as_slice().first();
+                    pending = scroll::NewRow::put(parent, &new.widget, &c, next, &old);
                 }
                 new
             };
@@ -517,17 +524,16 @@ impl WindowState {
                 });
             }
             let container = self.container(c.parent, c.modal);
-            native::record(&mut siblings, container, &native.widget);
-            if let Some(rest) = &native.pose {
+            if let Some(row) = ready {
+                row.show(container, &native.widget, c.rect);
+            } else if let Some(rest) = &native.pose {
                 let pose = photo::Pose::from_control(&c)?;
                 rest.set(pose);
                 pose.apply(container, &native.widget);
             } else if pending.is_none() {
                 place(container, &native.widget, c.rect);
             }
-            if let Some(row) = ready {
-                row.show();
-            }
+            native::record(&mut siblings, container, &native.widget);
             if let Some(sticky) = c.sticky {
                 if let Some(port) = self
                     .widgets
@@ -594,13 +600,10 @@ impl WindowState {
                 }
             }
         }
-        native::restack(
-            siblings,
-            old.values().map(|n| &n.widget),
-            &self.layers.root,
-            &self.editors,
-        );
-        drop(old);
+        let retiring = old.values().map(|n| &n.widget);
+        native::restack(siblings, retiring, &self.layers.root, &self.editors);
+        self.mounts.retire(&old, &self.widgets);
+        self.spare = recycle(old, self.widgets.len());
         self.sources.retire();
         for header in headers {
             if let Some(parent) = header.parent() {
@@ -1236,12 +1239,13 @@ async fn session(
         body: scroll,
         card,
         card_background: native::Background::default(),
-        button_focus: Default::default(),
+        mounts: Default::default(),
         return_to: None,
         back,
         visit,
         serial: Rc::default(),
         widgets: HashMap::new(),
+        spare: None,
         sources: raster::Sources::default(),
         #[cfg(feature = "providers")]
         views,

@@ -16,7 +16,9 @@ pub(crate) fn live_choice(plan: &Plan, b: &BindingsRow) -> bool {
             Some(StyleId::PressColor | StyleId::PressBackgroundColor | StyleId::PressCursor) => {
                 crate::expr::constant(plan, b.expr, &Scope::default()).is_none()
             }
-            Some(StyleId::Filter) => crate::active::depends(plan, b.expr),
+            Some(StyleId::Filter | StyleId::BackgroundColor) => {
+                crate::active::depends(plan, b.expr)
+            }
             Some(
                 StyleId::BoxShadow | StyleId::Animation | StyleId::ClipPath | StyleId::PressHaptic,
             ) => crate::active::reads_state(plan, b.expr),
@@ -293,10 +295,12 @@ impl Site<'_> {
             }
         }
         let mut leaf = |value: &exact_plan::Value| {
-            // An absent property leaves the cascade alone, including for links and transforms.
-            if matches!(value, exact_plan::Value::Option(None)) {
-                return Ok(quote(""));
-            }
+            // A choice can carry its option on each arm. Only a present arm sets a style.
+            let value = match value {
+                exact_plan::Value::Option(None) => return Ok(quote("")),
+                exact_plan::Value::Option(Some(payload)) => payload.as_ref(),
+                value => value,
+            };
             if style == StyleId::LetterSpacing && value.as_str() == Some("normal") {
                 return Ok(quote("letter-spacing:normal;"));
             }

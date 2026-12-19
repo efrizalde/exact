@@ -774,3 +774,61 @@ fn removing_rows_keeps_their_storage_through_rollback() {
     while stage.driver.rollback_step(&mut Budget::new(1)).is_none() {}
     assert_eq!(stage.driver.state_text(), before);
 }
+
+#[test]
+fn adjacent_flex_buttons_reuse_only_finished_solver_storage() {
+    use exact_core::{
+        layout_seam::{LayoutDriver, LayoutKind},
+        style_ir::{ComputedStyle, Display, StyleValue},
+    };
+    let mut stage = Stage::new();
+    let before = stage.driver.state_text();
+    let mut flex = ComputedStyle::default();
+    flex.display = Display::Flex;
+    flex.height = StyleValue::Length(48 * 64);
+    for units in [1, u32::MAX] {
+        stage.driver.begin();
+        let mut buttons = Vec::new();
+        for width in 100..116 {
+            flex.width = StyleValue::Length(width * 64);
+            let button = stage.mount(Some(stage.root), LayoutKind::ButtonBox, &flex, "");
+            buttons.push((button, width));
+            stage.mount(
+                Some(button),
+                LayoutKind::Text,
+                &ComputedStyle::default(),
+                "press",
+            );
+        }
+        let bytes = std::mem::size_of::<exact_layout_flex::FlexFrame>();
+        let (deltas, frames) = heap::allocations_of_sizes([bytes; 2], || stage.flush(units));
+        assert!(deltas.len() >= 32);
+        for (id, width) in buttons {
+            let delta = deltas.iter().find(|d| d.id == id).unwrap();
+            assert_eq!(delta.rect.width, width * 64);
+        }
+        while stage.driver.rollback_step(&mut Budget::new(1)).is_none() {}
+        assert_eq!(stage.driver.state_text(), before);
+        assert!(frames <= 1, "{frames} allocations for 16 sibling buttons");
+    }
+}
+
+#[test]
+fn direct_button_labels_check_their_scope_without_a_heap_stack() {
+    let mut tree = SimpleTree::default();
+    let plain = BoxStyle {
+        display: Display::Block,
+        ..BoxStyle::default()
+    };
+    let mut style = plain.clone();
+    exact_layout_block::configure_button_content(&mut style).unwrap();
+    let button = tree.insert(None, style);
+    for _ in 0..16 {
+        let child = tree.insert(Some(button), plain.clone());
+        tree.set_text(child, "label".into());
+    }
+    let (result, bytes) =
+        heap::allocated(|| exact_layout_block::check_button_contents(&tree, button));
+    result.unwrap();
+    assert_eq!(bytes, 0);
+}
