@@ -1455,6 +1455,11 @@
       "presented": [
         "appkit"
       ],
+      "uikit_refusal": {
+        "key": "host.ios.unpresented-iframe",
+        "description": "an `iframe`",
+        "guidance": "Replace the frame with Contract content for iOS."
+      },
       "uikit_catalogue": "native"
     },
     {
@@ -4673,6 +4678,21 @@
       ]
     },
     {
+      "name": "AudioPlayback",
+      "rows": "audio_playback",
+      "feature": "audio",
+      "presented": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["volume", "f32", [0.0, 1.0]],
+        ["rate", "f32", [0.25, 4.0]]
+      ],
+      "rules": {
+        "node": "Marks a VideoMedia row as foreground audio without a picture or controls."
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -5427,6 +5447,7 @@
       "strikethroughStyle"
     ]
   },
+  "audio_version_bit": 65536,
   "native_version": 249,
   "admission_version": 250,
   "field_traits": {

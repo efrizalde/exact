@@ -186,25 +186,24 @@ final class LinkDrag: NSPanGestureRecognizer {
 
   required init?(coder: NSCoder) { nil }
 
-  private func eligible(at point: NSPoint) -> Snapshot? {
+  private func hit(_ point: NSPoint) -> (SessionView, Snapshot)? {
     guard let control = view as? SceneControlView, let host = control.enclosingSessionView(),
       !host.retired, host.views[id] === control, let scene = host.snapshot,
       scene.acceptsTarget(id, generation: generation), !scene.inert(id),
       let node = scene.node(id), node.flags & SceneFlag.disabled == 0,
       control.acceptsPointerPress(at: point)
     else { return nil }
-    return scene
+    return (host, scene)
   }
 
   func source(at point: NSPoint) -> LinkSource? {
-    guard let scene = eligible(at: point), let offer = LinkOffer(scene, id) else { return nil }
-    guard let host = (view as? SceneControlView)?.enclosingSessionView() else { return nil }
+    guard let (host, scene) = hit(point), let offer = LinkOffer(scene, id) else { return nil }
     return LinkSource(offer, lift: LinkLift(offer, host, scene, id, generation))
   }
 
   override func mouseDown(with event: NSEvent) {
     let point = event.locationInWindow
-    guard eligible(at: point) != nil else {
+    guard hit(point) != nil else {
       state = .failed
       return
     }
@@ -225,7 +224,7 @@ final class LinkDrag: NSPanGestureRecognizer {
     guard let origin, let control = view as? SceneControlView else { return }
     self.origin = nil
     control.setPressed(false)
-    guard eligible(at: origin) != nil else { return }
+    guard hit(origin) != nil else { return }
     func previewRect() -> NSRect {
       guard let window = control.window else { return .zero }
       // An unclipped view can see past its bounds, including behind a toolbar.
@@ -233,12 +232,10 @@ final class LinkDrag: NSPanGestureRecognizer {
       return control.bounds.intersection(control.visibleRect).intersection(content)
     }
     let rect = previewRect()
-    guard !rect.isEmpty, let bitmap = control.bitmapImageRepForCachingDisplay(in: rect) else {
-      return
-    }
-    control.cacheDisplay(in: rect, to: bitmap)
+    guard !rect.isEmpty, let rep = control.bitmapImageRepForCachingDisplay(in: rect) else { return }
+    control.cacheDisplay(in: rect, to: rep)
     let image = NSImage(size: rect.size)
-    image.addRepresentation(bitmap)
+    image.addRepresentation(rep)
     // Drawing can run application code. Recheck the original window hit at handoff.
     guard previewRect() == rect, let source = source(at: origin) else { return }
     let (frame, preview) = source.preview(image, in: rect, on: control)
@@ -247,12 +244,15 @@ final class LinkDrag: NSPanGestureRecognizer {
       item.setDraggingFrame(frame, contents: index == 0 ? preview : nil)
       return item
     }
-    if #available(macOS 27, *) {
-      _ = control.beginDraggingSession(items: items, gesture: self, source: source)
-    } else if let event = NSApp.currentEvent, event.window === control.window,
+    #if canImport(AppKit, _version: 2700)
+      if #available(macOS 27, *) {
+        _ = control.beginDraggingSession(items: items, gesture: self, source: source)
+        return
+      }
+    #endif
+    guard let event = NSApp.currentEvent, event.window === control.window,
       event.type == .leftMouseDragged
-    {
-      control.beginDraggingSession(with: items, event: event, source: source)
-    }
+    else { return }
+    control.beginDraggingSession(with: items, event: event, source: source)
   }
 }

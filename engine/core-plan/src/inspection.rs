@@ -991,6 +991,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 if b.id == vocab::PropId::SemanticTag as u16
                     && direct(&p.code_at(b.expr), Opcode::Str)
                         .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
+                    && (host != AdmissionHost::UIKit || !native_tables::foreground_audio(p, &n))
                 {
                     a.count_str("node.Audio", 1, true);
                 }

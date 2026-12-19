@@ -2,11 +2,7 @@
 use super::*;
 
 pub fn needs_clock(plan: &Plan) -> bool {
-    exact_origin_state::time::reads_wall_clock(plan)
-        || plan
-            .bindings
-            .iter()
-            .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Datetime as u16)
+    exact_origin_state::time::reads_wall_clock(plan) || origin::has_datetime(plan)
 }
 
 /// A read of exactActivities never grants authority to send.

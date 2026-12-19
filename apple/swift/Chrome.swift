@@ -721,23 +721,16 @@ extension SessionView {
     remountReleasedReadoutsHook(self, s)
   }
 }
-@inline(__always)
 private func restoreBarEdge<T: UIViewController>(_: T) {}
-@inline(__always)
 private func tabBarContentRectHook<T: UIView>(_: T) -> CGRect? { nil }
-@inline(__always)
 private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
-@inline(__always)
 private func inspectorChrome<T: UIView>(_: T) -> (UINavigationController, ExactSceneEntry)? { nil }
-@inline(__always)
 private func deferPendingNavigationBarHidden<T: UIView>(
   _: T, outlet: UInt32, column: UInt32, hidden: Bool
 ) -> Bool { false }
-@inline(__always)
 private func deferPendingModalBarHidden<T: UIView>(_: T, group: UInt32, hidden: Bool) -> Bool {
   false
 }
-@inline(__always)
 private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
 {}
 @inline(__always) private func searchDetailRoot<T: UINavigationController>(_: T)

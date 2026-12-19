@@ -247,6 +247,28 @@ fn build_request_checks_the_plan_before_prebuilding() {
         "UIKit cannot present corner_shape on plan node 0; remove those styles or add their scene and applier translation"
     );
 
+    let frame = r#"component App:
+  view:
+    iframe "data:text/html,Hello" sandbox=""
+"#;
+    fs::write(&unsupported, frame).unwrap();
+    let resident = build::resident::Resident::preflight("frame", &staging).unwrap_err();
+    let plan = contract::compile(frame).unwrap();
+    let issues = admit_ios_plan(&plan, &staging, false).unwrap_err();
+    let [issue] = issues.as_slice() else {
+        panic!("{issues:?}");
+    };
+    assert_eq!(issue.nodes, [exact_plan::NodesId(0)]);
+    assert_eq!(issue.key.as_deref(), Some("host.ios.unpresented-iframe"));
+    assert!(issue.message.contains("iframe"), "{issue:?}");
+    assert_eq!(resident.to_string(), issue.message);
+    let refused = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(refused.findings[0].id, "apple.check-failed");
+    assert_eq!(
+        refused.findings[0].message,
+        issue.message.trim_end_matches('.')
+    );
+
     let menu = r#"component App:
   state picked = false
   action pick:

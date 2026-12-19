@@ -358,6 +358,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "inputs",
         &["exact_host_appkit"],
     );
+    assert!(mac.iter().any(|arg| arg.contains("exact_wall_clock")));
     assert!(
         !mac.iter()
             .any(|arg| arg.contains("exact_file_input") || arg.contains("exact_bound_path")),

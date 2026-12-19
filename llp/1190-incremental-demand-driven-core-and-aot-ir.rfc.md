@@ -246,6 +246,13 @@ levels suffice for a 32-bit count. Iteration allocates nothing, including
 across split blocks and rows with no rendered width. A reconciliation
 reuses one buffer of child slots across the sibling groups it visits.
 
+Each directory entry owns the evaluated field vector. Overwriting a
+shared entry leaves its old vector in place for earlier readers
+(`each_field_run_needs_only_its_directory_entry`). When staging rendered
+fields, retain each prepared entry. A disjoint prefix can enter with
+its branch intact. Replace a held
+field only on a full slot and generation match (`staged_fields_keep_the_rendered_entries`).
+
 A placement takes only the receipt fields from each edit before
 applying the keyed receipt. Record each new slot at insertion. A later
 edit can put another row at the same index. Publish bindings and children
@@ -1367,6 +1374,8 @@ and retain the original input for replay.
 AppKit admits `pointerdown`, `pointermove` and `pointerup` on the native input path. Validate the shown slot, generation and listener for each event. Decode seven finite numbers in at most 256 bytes and reject invalid button transitions, pressure outside 0 through 1 and modifier masks outside four bits. The primary mouse has pointer id 1. Its button is 0 on down and up and −1 on motion. Supply the typed `PointerEvent` only when the resolved handler has a parameter after its bound arguments.
 
 Measure the old AppKit list window and restore the anchor before choosing its next bounds. Use the same bounds for mounting and feedback. For a step up to one viewport, use at most one viewport of any buffer clipped by the document edge to keep rows already mounted at the opposite edge.
+
+For a dense AppKit list reporting each movement, reserve one fast step in each direction when twice the step exceeds the maximum forward lead plus one estimated row and fits the spare budget (LLP 1270.033). A larger following movement can still cross the leading edge.
 
 A clip can enter the padding while still showing rows. Compute the available lead from the same row bounds used for mounting. A port in leading padding starts at row zero. A port in trailing padding ends at the last row. Keep the physical scroll position for the host. In a 728-point viewport with 36-point rows and four and eight points of padding, `mac_padded_list_keeps_loaded_rows_for_a_turn_at_either_edge` checks that four 300-point steps back from either edge stay covered without mounting another row at the turn.
 

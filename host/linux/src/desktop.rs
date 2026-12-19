@@ -55,7 +55,7 @@ pub mod views;
 #[cfg(feature = "showcase")]
 pub use vector::draw_static;
 mod entry;
-#[cfg(feature = "wall-clock")]
+#[cfg(any(feature = "wall-clock", feature = "origin"))]
 pub(crate) mod wall;
 #[cfg(feature = "commands")]
 mod windows;
@@ -193,7 +193,7 @@ struct WindowState {
     body: gtk4::ScrolledWindow,
     card: Rc<native::DialogSlot>,
     card_background: native::Background,
-    button_focus: std::cell::OnceCell<gtk4::CssProvider>,
+    mounts: native::Mounts,
     return_to: Option<glib::WeakRef<Widget>>,
     back: Option<Button>,
     visit: Rc<Cell<Option<u64>>>,
@@ -449,7 +449,7 @@ impl WindowState {
                     &c,
                     self.input.clone(),
                     self.serial.clone(),
-                    &self.button_focus,
+                    &self.mounts,
                     #[cfg(feature = "providers")]
                     &self.views,
                 )?;
@@ -602,6 +602,7 @@ impl WindowState {
         }
         let retiring = old.values().map(|n| &n.widget);
         native::restack(siblings, retiring, &self.layers.root, &self.editors);
+        self.mounts.retire(&old, &self.widgets);
         self.spare = recycle(old, self.widgets.len());
         self.sources.retire();
         for header in headers {
@@ -664,32 +665,6 @@ impl WindowState {
         }
         Ok(())
     }
-}
-
-#[cfg(any(feature = "origin", feature = "wall-clock"))]
-fn wall_time(
-    start: std::time::Instant,
-) -> Result<(exact_origin_state::time::WallTime, glib::DateTime, f64), String> {
-    let elapsed = || start.elapsed().as_secs_f64() * 1000.;
-    let before = elapsed();
-    let now = glib::DateTime::now_local().map_err(|e| e.to_string())?;
-    let after = elapsed();
-    Ok((wall_at(&now, before, after)?, now, after))
-}
-
-#[cfg(any(feature = "origin", feature = "wall-clock"))]
-fn wall_at(
-    now: &glib::DateTime,
-    before: f64,
-    after: f64,
-) -> Result<exact_origin_state::time::WallTime, String> {
-    let unix = now.to_unix() as f64 * 1000. + f64::from(now.microsecond()) / 1000.;
-    let time = exact_origin_state::time::WallTime {
-        epoch_at_zero: unix - (before + after) / 2.,
-        utc_offset: now.utc_offset().as_microseconds() as f64 / 60_000_000.,
-    };
-    time.validate().map_err(|_| "invalid desktop clock")?;
-    Ok(time)
 }
 
 #[cfg(feature = "origin")]
@@ -1238,7 +1213,7 @@ async fn session(
         body: scroll,
         card,
         card_background: native::Background::default(),
-        button_focus: Default::default(),
+        mounts: Default::default(),
         return_to: None,
         back,
         visit,

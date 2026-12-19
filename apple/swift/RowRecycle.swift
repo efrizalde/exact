@@ -189,51 +189,17 @@ extension SessionView {
           && views[id]?.superview === views[UInt32(p)]
       })
   }
-
-  private static let archetypePoolCap = 8
-
-  func enqueueRecycledArchetype(_ templateId: UInt32, _ view: UIView) {
-    #if REPORTS
-      var bucket = rowArchetypePool[templateId] ?? []
-      guard bucket.count < Self.archetypePoolCap else { return }
-      bucket.append(view)
-      rowArchetypePool[templateId] = bucket
-    #endif
-  }
-
-  func dequeueRecycledArchetype(_ templateId: UInt32) -> UIView? {
-    #if REPORTS
-      guard var bucket = rowArchetypePool[templateId], let reused = bucket.popLast() else {
-        return nil
-      }
-      rowArchetypePool[templateId] = bucket.isEmpty ? nil : bucket
-      return reused
-    #else
-      return nil
-    #endif
-  }
 }
-@inline(__always)
 private func resetRecycledLabel<T: UIView>(_: T, _: UIView) {}
-@inline(__always)
 private func resetRecycledVideo<T: UIView>(_: T, _: UIView) {}
-@inline(__always)
 private func resetRecycledNativeView<T: UIView>(_: T, _: UIView) {}
-@inline(__always)
 private func resetRecycledMaterial<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetRecycledBoxShadow<T: UIView>(_: T, _: UInt32) {}
-@inline(__always)
 private func resetRecycledTransform<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetRecycledScrollEdge<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetRecycledRefreshHook<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetRecycledMotion<T: UIView>(_: T, _: UInt32, _: UIView) {}
-@inline(__always)
 private func resetPooledLayerMotion<T: UIView>(_: T, _: CALayer) {}
-@inline(__always)
 private func resetPooledLayerScope<T>(_ layer: T) {}
 
 @inline(__always) private func resetRecycledSelectHook<T: UIView>(_: T, _: UIView) {}

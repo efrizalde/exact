@@ -25,9 +25,7 @@ pub fn documents(
     let root = app
         .canonicalize()
         .map_err(|e| format!("{host} iframe app directory: {e}"))?;
-    let refuse = |reason: &str| {
-        format!("{host} iframe {reason}. Use a bundled HTML file or a data:text/html source in a native Core app.")
-    };
+    let refuse = |reason: &str| format!("{host} iframe {reason}.");
     if origin {
         return Err(refuse("requires native Core"));
     }
@@ -82,7 +80,7 @@ pub fn documents(
             )
         {
             return Err(refuse(
-                "requires a local HTML file inside the app directory",
+                "requires a local HTML file inside the app directory or a data:text/html source",
             ));
         }
         let file = root
@@ -121,10 +119,14 @@ fn frame<'a>(
     for id in node.handlers.iter() {
         match plan.handler(id).event {
             EventKind::Load => {}
-            _ if !interactive => return Err(refuse("cannot host guest event handlers")),
-            EventKind::Message => messages = true,
-            EventKind::Close => closes = true,
-            _ => return Err(refuse("has an unsupported event handler")),
+            EventKind::Message if interactive => messages = true,
+            EventKind::Close if interactive => closes = true,
+            event => {
+                return Err(refuse(&format!(
+                    "does not support the `{}=` handler. Remove it from the iframe",
+                    event.name()
+                )))
+            }
         }
     }
     let mut src = None;

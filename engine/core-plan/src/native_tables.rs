@@ -983,3 +983,35 @@ pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
                 exact_plan::Opcode::Return as u8,
             ]
 }
+
+/// Contract lowers audio to a video leaf with a fixed semantic tag (LLP 1042).
+pub fn is_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    node.node_type == crate::vocab::NodeType::Video as u8
+        && crate::sites::literal_prop(plan, node, crate::vocab::PropId::SemanticTag)
+            .is_some_and(|tag| plan.str(tag) == "audio")
+}
+
+pub fn uses_audio(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| is_audio(plan, &node))
+}
+
+/// Only a per-app UIKit archive can carry the foreground player.
+pub fn foreground_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use crate::vocab::PropId::*;
+    cfg!(any(exact_audio, not(target_os = "ios")))
+        && node.handlers.is_empty()
+        && node.bindings.iter().all(|id| {
+            let b = plan.binding(id);
+            b.kind != BindingKind::Prop
+                || match crate::vocab::PropId::from_wire(b.id) {
+                    Some(
+                        SemanticTag | Src | Paused | Autoplay | Loop | Muted | Volume
+                        | PlaybackRate | Id | TestId | AccessibilityLabel,
+                    ) => true,
+                    Some(Controls) => {
+                        crate::literal_value(plan, &b) == Some(exact_plan::Value::Bool(false))
+                    }
+                    _ => false,
+                }
+        })
+}

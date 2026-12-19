@@ -1,6 +1,7 @@
 use crate::{build::Product, root, run, sdk_tool, strings, tool_command, Failure, Result, SUITE};
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     fs,
     io::{BufRead, BufReader, Read, Seek},
     path::PathBuf,
@@ -160,40 +161,150 @@ pub fn pin() -> SimulatorPin<'static> {
     serde_json::from_str(include_str!("../simulator-pin.json")).expect("valid simulator pin")
 }
 
+// A repeated key can turn a malformed inventory into a missing runtime or hide
+// an availability error. Check keys as serde decodes them, before building each map.
+struct InventoryValue(Value);
+
+impl<'de> serde::Deserialize<'de> for InventoryValue {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+        use std::result::Result;
+
+        struct Inventory;
+        impl<'de> Visitor<'de> for Inventory {
+            type Value = Value;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("simctl inventory with unique keys")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut entries: M) -> Result<Value, M::Error> {
+                let mut map = serde_json::Map::new();
+                while let Some(key) = entries.next_key::<String>()? {
+                    if map.contains_key(&key) {
+                        return Err(M::Error::custom(format!(
+                            "duplicate JSON object key {key:?}"
+                        )));
+                    }
+                    map.insert(key, entries.next_value::<InventoryValue>()?.0);
+                }
+                Ok(Value::Object(map))
+            }
+
+            fn visit_seq<S: SeqAccess<'de>>(self, mut items: S) -> Result<Value, S::Error> {
+                let mut rows = Vec::new();
+                while let Some(InventoryValue(row)) = items.next_element()? {
+                    rows.push(row);
+                }
+                Ok(Value::Array(rows))
+            }
+
+            fn visit_str<E>(self, s: &str) -> Result<Value, E> {
+                Ok(s.into())
+            }
+            fn visit_bool<E>(self, b: bool) -> Result<Value, E> {
+                Ok(b.into())
+            }
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_u64<E>(self, n: u64) -> Result<Value, E> {
+                Ok(n.into())
+            }
+            fn visit_i64<E>(self, n: i64) -> Result<Value, E> {
+                Ok(n.into())
+            }
+            fn visit_f64<E>(self, n: f64) -> Result<Value, E> {
+                Ok(n.into())
+            }
+        }
+        de.deserialize_any(Inventory).map(InventoryValue)
+    }
+}
+
+fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
+    row[key]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("simctl inventory requires a nonempty string for {key}").into())
+}
+
 impl SimulatorPin<'_> {
     pub fn validate(self, inventory: &str) -> Result<String> {
-        let list: Value = serde_json::from_str(inventory).map_err(|e| e.to_string())?;
-        let runtime = list["runtimes"]
+        let InventoryValue(list) = serde_json::from_str(inventory)
+            .map_err(|e| format!("invalid simctl inventory: {e}"))?;
+        let includes_device = |row: &Value, key: &str| -> Result<bool> {
+            let rows = row[key]
+                .as_array()
+                .ok_or_else(|| format!("simctl inventory requires a {key} array"))?;
+            let mut found = false;
+            for device in rows {
+                found |= field(device, "identifier")? == self.device_type;
+            }
+            Ok(found)
+        };
+        let installed = includes_device(&list, "devicetypes")?;
+        let mut builds = BTreeSet::new();
+        let mut selection = None;
+        let mut unavailable = None;
+        for row in list["runtimes"]
             .as_array()
             .ok_or("simctl inventory has no runtime list")?
-            .iter()
-            .find(|row| row["identifier"] == self.runtime && row["isAvailable"] == true)
-            .ok_or_else(|| {
-                Failure::environment(format!(
-                    "simulator requires {}; install it in Xcode Settings > Components",
-                    self.runtime,
-                ))
-            })?;
-        let includes_device = |rows: &Value| {
-            rows.as_array()
-                .is_some_and(|rows| rows.iter().any(|row| row["identifier"] == self.device_type))
-        };
-        if !includes_device(&list["devicetypes"])
-            || !includes_device(&runtime["supportedDeviceTypes"])
         {
+            let id = field(row, "identifier")?;
+            let available = row["isAvailable"]
+                .as_bool()
+                .ok_or_else(|| format!("simctl runtime {id} requires boolean isAvailable"))?;
+            let detail = match &row["availabilityError"] {
+                Value::Null => None,
+                Value::String(s) => Some(s.trim()).filter(|s| !s.is_empty()),
+                _ => {
+                    return Err(
+                        format!("simctl runtime {id} has non-string availabilityError").into(),
+                    )
+                }
+            };
+            if id != self.runtime {
+                continue;
+            }
+            if !available {
+                unavailable = unavailable.or(detail);
+                continue;
+            }
+            // The pin names a runtime, so simctl can choose any installed build.
+            let version = field(row, "version")?;
+            let supported = includes_device(row, "supportedDeviceTypes")?;
+            let info = (version, supported);
+            if !builds.insert(field(row, "buildversion")?)
+                || selection
+                    .replace(info)
+                    .is_some_and(|previous| previous != info)
+            {
+                return Err(format!("duplicate or conflicting builds for {id}").into());
+            }
+        }
+        let Some((version, supported)) = selection else {
+            if let Some(detail) = unavailable {
+                return Err(format!(
+                    "simulator runtime {} is unavailable: {detail}",
+                    self.runtime
+                )
+                .into());
+            }
+            return Err(Failure::environment(format!(
+                "simulator requires {}; install it in Xcode Settings > Components",
+                self.runtime,
+            )));
+        };
+        if !installed || !supported {
             return Err(Failure::environment(format!(
                 "simulator requires {} on {}; install Xcode and the simulator components that support it",
                 self.device_type, self.runtime,
             )));
         }
         Ok(format!(
-            "Simulator iOS {} ({}) on {}",
-            runtime["version"]
-                .as_str()
-                .ok_or("simulator runtime has no version")?,
-            runtime["buildversion"]
-                .as_str()
-                .ok_or("simulator runtime has no build version")?,
+            "Simulator iOS {version} ({}) on {}",
+            builds.into_iter().collect::<Vec<_>>().join(", "),
             self.device_type,
         ))
     }
@@ -219,91 +330,7 @@ impl SimulatorPin<'_> {
 }
 
 #[cfg(test)]
-mod pin_tests {
-    use super::*;
-
-    const INVENTORY: &str = include_str!("../tests/fixtures/simctl-inventory.json");
-
-    #[test]
-    fn booted_override_requires_the_pinned_device_type() {
-        let pin = pin();
-        let tablet = "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5";
-        let inventory = serde_json::json!({"devices": {(pin.runtime): [
-            {"udid": "phone", "state": "Booted", "deviceTypeIdentifier": pin.device_type},
-            {"udid": "tablet", "state": "Booted", "deviceTypeIdentifier": tablet},
-        ]}});
-        pin.validate_booted(&inventory, "phone").unwrap();
-        let error = pin
-            .validate_booted(&inventory, "tablet")
-            .expect_err("a booted tablet does not satisfy the phone pin")
-            .to_string();
-        assert!(
-            error.contains("tablet") && error.contains(pin.device_type),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn selects_the_pinned_runtime_and_device_from_the_recorded_inventory() {
-        let expected =
-            "Simulator iOS 26.5 (23F77) on com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro";
-        let pin = pin();
-        assert_eq!(pin.validate(INVENTORY).unwrap(), expected);
-
-        let list: Value = serde_json::from_str(INVENTORY).unwrap();
-        let first = SimulatorPin {
-            runtime: list["runtimes"][0]["identifier"].as_str().unwrap(),
-            ..pin
-        };
-        assert_ne!(first.validate(INVENTORY).unwrap(), expected);
-    }
-
-    #[test]
-    fn missing_or_unavailable_runtime_is_an_environment_refusal_by_name() {
-        let pin = pin();
-        for unavailable in [false, true] {
-            let mut list: Value = serde_json::from_str(INVENTORY).unwrap();
-            let runtimes = list["runtimes"].as_array_mut().unwrap();
-            if unavailable {
-                runtimes
-                    .iter_mut()
-                    .find(|row| row["identifier"] == pin.runtime)
-                    .unwrap()["isAvailable"] = false.into();
-            } else {
-                runtimes.retain(|row| row["identifier"] != pin.runtime);
-            }
-            let error = pin.validate(&list.to_string()).unwrap_err();
-            assert!(matches!(error, Failure::Environment(ref message)
-                if message.contains(pin.runtime) && message.contains("install")));
-        }
-    }
-
-    #[test]
-    fn missing_or_unsupported_device_type_is_an_environment_refusal_by_name() {
-        let pin = pin();
-        for unsupported in [false, true] {
-            let mut list: Value = serde_json::from_str(INVENTORY).unwrap();
-            let types = if unsupported {
-                let row = list["runtimes"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|row| row["identifier"] == pin.runtime)
-                    .unwrap();
-                &mut row["supportedDeviceTypes"]
-            } else {
-                &mut list["devicetypes"]
-            };
-            types
-                .as_array_mut()
-                .unwrap()
-                .retain(|row| row["identifier"] != pin.device_type);
-            let error = pin.validate(&list.to_string()).unwrap_err();
-            assert!(matches!(error, Failure::Environment(ref message)
-                if message.contains(pin.device_type) && message.contains("install")));
-        }
-    }
-}
+mod pin_tests;
 
 #[cfg(all(test, unix))]
 mod tests {

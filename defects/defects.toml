@@ -52,10 +52,9 @@ awaited = "Add an inactive route made visible and a comparison of what the activ
 id = "inactive-route-paint-through-ios-simulator"
 class = "inactive-route-paint-through"
 platform = "ios-simulator"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add an inactive route made visible and a comparison of what the active route paints on ios-simulator."
+unit = "ios-simulator-inactive-route-paint-through-defect"
+seed = "ios-inactive-route-paint-through"
+expect = "inactive route painted through active /detail route"
 
 [[defect]]
 id = "inactive-route-paint-through-iphone"

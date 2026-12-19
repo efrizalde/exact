@@ -1077,3 +1077,41 @@ fn a_run_of_unchanged_choices_needs_no_copy() {
     requests(true);
     assert_eq!(requests(true), requests(false));
 }
+
+#[test]
+fn each_field_run_needs_only_its_directory_entry() {
+    use exact_core::{
+        keyed::{instances::Instances, tree},
+        scene_delta::Field,
+    };
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session.turn(|turn| turn.create_text("row")).unwrap();
+    let mut next = Instances::default();
+    for value in [1, 2] {
+        let before = next.clone();
+        let fields = vec![(Field::Role, Some(value))];
+        let original = fields.as_ptr();
+        session
+            .turn(|turn| {
+                REQUEST.set(Some((0, usize::MAX)));
+                let result = tree::publish_fields(
+                    turn,
+                    id,
+                    fields,
+                    &before,
+                    &mut next,
+                    i32::eq,
+                    |_, _, _, _| Ok(()),
+                );
+                let (_, left) = REQUEST.replace(None).unwrap();
+                assert_eq!(usize::MAX - left, 1);
+                result
+            })
+            .unwrap();
+        assert_eq!(next.fields(id).as_ptr(), original);
+        assert_eq!(next.fields(id)[0].1, Some(value));
+        if value == 2 {
+            assert_eq!(before.fields(id)[0].1, Some(1));
+        }
+    }
+}
