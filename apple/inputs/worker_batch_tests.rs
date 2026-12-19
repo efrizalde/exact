@@ -63,7 +63,6 @@ fn each_reply_samples_the_clock_but_kept_answers_wait_for_publication() {
             ..SharedClock::default()
         })),
         pending_signals: Default::default(),
-        pending_shown: Default::default(),
         pending_kept_seed: Default::default(),
         #[cfg(all(exact_host_appkit, exact_native))]
         requests: Default::default(),
