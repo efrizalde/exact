@@ -214,15 +214,13 @@ extension SessionView {
     if snapshot == nil { snapshot = Snapshot() }
     guard let snapshot else { return }
     let recyclePlan = prepareAppRowRecycle(self, snapshot, revision, removed)
-    // If a revision is about to remove/recycle the currently hovered node, deliver `hover-leave`
-    // against the still-live pre-apply snapshot so app hover state never sticks (`Wave 5d Bug #6`).
+    // Send leave while the retiring hover target still belongs to the displayed revision.
     if let hov = hoveredNode, let session, let hNode = snapshot.node(hov),
       (hNode.flags & SceneFlag.nativeHover) != 0,
       (hNode.flags & SceneFlag.disabled) == 0, !snapshot.inert(hov)
     {
-      let removedSet = Set(removed)
       let removedInWhole = whole && !revision.nodes.contains(where: { $0.node == hov })
-      if removedSet.contains(hov) || appRowRecycleContainsOld(recyclePlan, hov) || removedInWhole {
+      if removed.contains(hov) || appRowRecycleContainsOld(recyclePlan, hov) || removedInWhole {
         hoveredNode = nil
         let hTarget = ExactSceneTarget(
           revision: snapshot.header.revision, node: hov, generation: hNode.generation)
@@ -425,9 +423,9 @@ extension SessionView {
       updates = snapshot.all
     } else {
       var set = Set(revision.nodes.map(\.node))
-      for row in revision.transforms
-      where !set.contains(row.node) && snapshot.firstChild(row.node) == nil {
-        placementOnly.insert(row.node)
+      for id in revision.macTransformNodes where !set.contains(id) && snapshot.firstChild(id) == nil
+      {
+        placementOnly.insert(id)
       }
       if resnapRoots.isEmpty { motion.apply(self, snapshot, &set) }
       set.formUnion(changedRoots)
@@ -774,8 +772,9 @@ extension SessionView {
       focusChanged = true
       return view
     }
+    let existing = views[id]
     func reuse(_ matches: (NSView) -> Bool, make: () -> NSView) -> NSView {
-      if let existing = views[id], matches(existing) { return existing }
+      if let existing, matches(existing) { return existing }
       retireView(id)
       return install(make())
     }
@@ -800,16 +799,13 @@ extension SessionView {
 
     if isImageSceneKind(node.kind) { return reuse(isMacImageView) { makeMacImageView(id) } }
     if isSvgSceneKind(node.kind) { return reuse(isMacVectorView) { makeMacVectorView(id) } }
-    if let surface = macReaderView(node.kind, views[id]) ?? macNativeView(node.kind, views[id]) {
+    if let surface = macReaderView(node.kind, existing) ?? macNativeView(node.kind, existing)
+      ?? macFormControlView(node.kind, existing, id)
+    {
       return reuse({ $0 === surface }) { surface }
     }
     if isVideoSceneKind(node.kind) { return reuse(isMacVideoView) { makeMacVideoView(id) } }
     if isWorldSceneKind(node.kind) { return reuse(isMacWorldView) { makeMacWorldView() } }
-    if isFormControlSceneKind(node.kind) {
-      return reuse({ matchesMacFormControlView($0, kind: node.kind) }) {
-        makeMacFormControlView(id, kind: node.kind, host: self)
-      }
-    }
     let kind = SceneKind(rawValue: node.kind) ?? .box
     let wantedType: NSView.Type
     switch kind {
@@ -818,7 +814,7 @@ extension SessionView {
         return reuse({ $0 is SceneLinkTextView }) { SceneLinkTextView(nodeId: id, frame: .zero) }
       }
       let wantGlyph = hasGlyphLinesRow(snapshot, id)
-      if let existing = views[id],
+      if let existing,
         wantGlyph ? isMacGlyphTextView(existing) : (existing is SceneTextView)
       {
         return existing
@@ -832,7 +828,7 @@ extension SessionView {
     case .field:
       let multiline = (node.flags & SceneFlag.fieldMultiline) != 0
       let hints = multiline ? nil : snapshotFieldHints(snapshot, id)
-      if let existing = views[id],
+      if let existing,
         matchesMacFieldView(existing, multiline: multiline, hints: hints)
       {
         return existing
@@ -851,7 +847,7 @@ extension SessionView {
         (node.flags & SceneFlag.pressable != 0) ? AppSceneControl.self : SceneBoxView.self
     }
 
-    if let existing = views[id], type(of: existing) == wantedType { return existing }
+    if let existing, type(of: existing) == wantedType { return existing }
     retireView(id)
     if wantedType == SceneProgressView.self { return install(SceneProgressView(nodeId: id)) }
     if wantedType == AppSceneControl.self {
@@ -947,7 +943,7 @@ extension SessionView {
       || configureMacVectorView(view, id, snapshot, self, identifier)
       || configureMacNativeView(view, self, node, disabled || inert || pointerNone)
       || configureMacReader(view, id, node, snapshot, self, identifier)
-      || configureMacVideoView(view, id, snapshot, identifier)
+      || configureMacVideoView(view, self, id, snapshot, identifier, disabled || inert, pointerNone)
       || configureMacWorldView(view, id, snapshot, self, identifier)
     {
       return

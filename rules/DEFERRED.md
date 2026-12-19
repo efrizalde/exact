@@ -127,6 +127,12 @@ Without one of the two, a reviewer refuses the change.
   name on the last match. The waiver covers only these assertions in the
   test syntax and driver. Header values remain inaccessible.
 
+- **Fixed card insets in inset-grouped lists** (LLP 1245.000 S3 and LLP 1263.004 D6),
+  granted 2026-12-18 under the owner's delegation, pending ratification.
+  The two-column meal editor in the interactions guide uses a literal
+  `cardInset` to keep rounded cards within the panel’s own margins. Automatic
+  insets remain the default.
+
 - **Accessible names in hostless tests** (LLP 1172.025.000 §1.3). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
   owner's ratification. `expect name` may check the accessible name of a

@@ -301,6 +301,10 @@ final class MacRouteSheet: NSWindow {
     if !host.dispatchMacKeyEvent(event) { super.keyDown(with: event) }
   }
 
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    !macVideoBlocksFocus(responder) && super.makeFirstResponder(responder)
+  }
+
   override func selectKeyView(following view: NSView) {
     guard let host = inputHost else { return }
     if !host.traverseContent(from: view, forward: true) { super.selectKeyView(following: view) }

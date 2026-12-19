@@ -522,7 +522,7 @@ fn a_switch_without_handlers_posts_through_the_shown_native_entry() {
 }
 
 #[test]
-fn video_controls_are_admitted_only_on_uikit() {
+fn video_controls_are_admitted_on_both_apple_hosts() {
     use exact_core_plan::{AdmissionHost, StyleColumn};
     let links = exact_core_link::dynamic(StyleColumn::Web);
     for (props, controls) in [
@@ -536,13 +536,16 @@ fn video_controls_are_admitted_only_on_uikit() {
         )).unwrap();
         for host in [
             AdmissionHost::Portable,
+            AdmissionHost::Gtk,
+            AdmissionHost::AndroidCanvas,
             AdmissionHost::AppKit,
             AdmissionHost::UIKit,
         ] {
             let admission = links.admit_on(host, &plan, |_, _| {}).unwrap();
+            let apple = matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit);
             assert_eq!(
                 admission.missing.contains_key("value.prop.controls"),
-                controls && host != AdmissionHost::UIKit,
+                controls && !apple,
                 "{props}: {:?}",
                 admission.missing
             );

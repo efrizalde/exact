@@ -220,10 +220,12 @@ extension SessionView {
     return true
   }
   func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
-    // Boxes and controls get their style before their new bounds. Use the size
-    // from the same publication as the clip and paint, even on first mount.
+    // Style can precede placement. Take the size from the same publication as the clip and paint.
     var bounds = view.bounds
-    if view is SceneBox || view is SceneControl, let node = snapshot?.node(id) {
+    if view is SceneBox || view is SceneControl || isVectorViewHook(self, view)
+      || isNativeViewHook(self, view),
+      let node = snapshot?.node(id)
+    {
       bounds.size = node.frame.size
     }
     return bounds
@@ -801,31 +803,22 @@ func roundedBoxPath(
   b.close()
   return b.cgPath
 }
-@inline(__always)
 private func clipVideoCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
-@inline(__always)
 private func clipNativeViewCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
-@inline(__always)
 private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-@inline(__always)
+private func isVectorViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 @inline(__always) private func paintInspectorSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func paintFitSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func refreshRadioGroups<T: UIView>(_: T) {}
 @inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
-@inline(__always)
 private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}
-@inline(__always)
 private func presentsTransforms<T: UIView>(_: T) -> Bool { false }
-@inline(__always)
 private func boxShadowFaceHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always)
 private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
-@inline(__always)
 private func refreshBoxShadowAppearanceHook<T: UIView>(_: T) {}
-@inline(__always)
 private func refreshMotionAppearanceHook<T: UIView>(_: T) {}
-@inline(__always)
 private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func isInlineLabel<T: UIView>(_: T) -> Bool { false }
@@ -842,17 +835,13 @@ private func notifyScrollRebalanceImages<T: UIView>(_: T) {}
 typealias LayerPaint = (paint: ExactScenePaint, patterns: UInt32, size: CGSize, scheme: Int)
 typealias BorderStroke = (Int, CAShapeLayer, CAShapeLayer) -> Void
 
-@inline(__always)
 private func borderPatternsHook<T: UIView>(_: T, _: ExactScenePaint) -> UInt32 { 0 }
 
-@inline(__always)
 private func borderStrokeHook<T: UIView>(
   _: T, _: ExactScenePaint, _: UInt32, _: CGSize, _: [CGFloat], _: Radii
 ) -> BorderStroke? { nil }
-@inline(__always)
 private func adjustInspectorPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
 
-@inline(__always)
 private func adjustSidebarPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
 
 @inline(__always) private func paintGroupedLines<T: UIView>(_: T, _: UInt32) {}

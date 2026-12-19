@@ -136,8 +136,8 @@ pub struct CoreLayoutDriver {
     asked: Rc<Cell<u64>>,
     txn_active: bool,
     rollback_count: Option<usize>,
-    /// Leaves replaced since the last flush, published again whatever the receipts
-    /// name: a first line can move while its box does not.
+    /// Recheck these boxes even without a solver receipt. A new leaf can move
+    /// its first line and a change of controller can move the local origin.
     releafed: Vec<SlotId>,
     undo: UndoLog,
     text_edit: Option<TextEdit>,
@@ -212,6 +212,10 @@ macro_rules! text_edit_call {
             );
         }
     };
+}
+
+fn style_candidate(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+    old.width == new.width && (new.position != 2 || old.insets[0] == new.insets[0])
 }
 
 impl CoreLayoutDriver {
@@ -720,9 +724,9 @@ impl CoreLayoutDriver {
                 return Ok(pair);
             }
         }
-        // Reject distinct widths before comparing the entire style.
+        // Absolute rows often differ only in the top inset near the end of the style.
         let same = |(k, computed, _): &(LayoutKind, Rc<ComputedStyle>, _)| {
-            *k == kind && computed.width == style.width && **computed == *style
+            *k == kind && style_candidate(computed, style) && **computed == *style
         };
         if self.txn_active && self.styled_before.is_none() {
             self.styled_before = Some(self.styled.clone());

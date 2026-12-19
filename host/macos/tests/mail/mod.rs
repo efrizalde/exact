@@ -1,9 +1,11 @@
 //! Bounded mail workload for the production AppKit presenter (LLP 1252).
 pub(super) mod clipboard;
+mod field_input;
 mod load;
 mod network;
 mod retained;
 mod store;
+mod video;
 
 use super::*;
 use exact_engine_api::Reply;
@@ -381,27 +383,6 @@ fn exercise_list_navigation(worker: bool) {
 }
 
 #[test]
-#[ignore = "plays and retires bundled video in a worker list"]
-fn list_video_on_appkit() {
-    exercise_list_video(true);
-}
-
-#[test]
-#[ignore = "plays and retires bundled video with the worker disabled"]
-fn list_video_on_main() {
-    exercise_list_video(false);
-}
-
-fn exercise_list_video(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Video",
-        include_str!("video.contract"),
-        include_str!("VideoWindow.swift"),
-    );
-}
-
-#[test]
 #[ignore = "exercises focus, blur and native field editing on the worker"]
 fn list_fields_on_appkit() {
     exercise_fields(true);
@@ -555,7 +536,7 @@ component App
       column id="sa-mac-content" height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content"
       column id="sa-mac-screen" height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
       text `${round(heightOf(content))},${round(heightOf(screen))}` testId="readout"
-      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))}` testId="native"
+      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))},${round(relationTop(chain, "root"))}` testId="native"
       column height="env(safe-area-inset-top)" testId="view"
       column width=100 height=80 scale=0.5 translate="10% 25%"
         column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
@@ -832,7 +813,7 @@ fn exercise_list_fixture(
         )
         .unwrap();
     }
-    if case == "Video" {
+    if case.starts_with("Video") {
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
     }

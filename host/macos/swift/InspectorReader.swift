@@ -4,14 +4,16 @@ struct MacInspectorReader {
   private var held:
     (route: UInt32, visit: UInt64, generation: UInt32, distance: CGFloat, expected: CGFloat)?
 
-  // AppKit can withdraw the bottom inset before the pane moves below
-  // its new top edge. Save a reader who would reach the temporary end.
-  @MainActor mutating func beforeInsetChange(_ scroll: SceneScrollView, bottom: CGFloat? = nil) {
+  // The clip can lose travel at either edge without a change in pane size.
+  @MainActor mutating func beforeInsetChange(
+    _ scroll: SceneScrollView, to inset: NSEdgeInsets? = nil
+  ) {
     guard held == nil, !scroll.isLiveScrolling else { return }
     let clip = scroll.contentView
-    let current = clip.contentInsets.bottom
-    guard current > 0 else { return }
-    let loss = current - (bottom ?? scroll.safeAreaInsets.bottom)
+    let current = clip.contentInsets
+    guard current.top > 0 || current.bottom > 0 else { return }
+    let next = inset ?? scroll.safeAreaInsets
+    let loss = (current.top + current.bottom) - (next.top + next.bottom)
     if loss > 0, clip.scrollPosition.y + loss >= clip.scrollRange.height {
       _ = beforeResize(scroll)
     }
@@ -63,13 +65,15 @@ struct MacInspectorReader {
 
   // An inset can expose travel without a width change. AppKit can keep the
   // old origin or constrain it to the new end. Any other position is a move.
-  @MainActor mutating func recover(_ scroll: SceneScrollView) -> CGFloat? {
+  @MainActor mutating func recover(_ scroll: SceneScrollView, from previous: CGFloat? = nil)
+    -> CGFloat?
+  {
     guard let held else { return nil }
     let clip = scroll.contentView
     let limit = clip.scrollRange.height
     let next = min(limit, held.distance)
-    guard next != held.expected else { return nil }
-    let y = clip.scrollPosition.y
+    guard previous != nil || next != held.expected else { return nil }
+    let y = previous ?? clip.scrollPosition.y
     guard abs(y - held.expected) < 0.5 || abs(y - limit) < 0.5 else {
       self.held = nil
       return nil

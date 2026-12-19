@@ -1,25 +1,7 @@
 //! Admission of the tables, bindings and nodes selected by a product.
 use super::*;
 
-pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
-    input: exact_plan::input::PlanView<'_>,
-    lookup: impl Fn(&str) -> Option<Lower>,
-    host: AdmissionHost,
-    scan: &mut code::Scan,
-    links: Links,
-    site: impl FnMut(AdmissionSite, &str),
-) -> Result<Admission, String> {
-    let p = (links.decoder.validate)(input, links.admits_pages::<SELECT>())
-        .map_err(|e| format!("invalid format-7 plan: {e}"))?;
-    if p.kernel_schema_digest != catalog::KERNEL_DIGEST {
-        return Err("kernel schema digest differs; recompile the plan".into());
-    }
-    theme::in_batch(&links, p, || {
-        inspect_rows::<DATA, SELECT>(p, lookup, host, scan, links, site)
-    })
-}
-
-fn inspect_rows<const DATA: bool, const SELECT: u32>(
+pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     p: &Plan,
     lookup: impl Fn(&str) -> Option<Lower>,
     host: AdmissionHost,
@@ -202,12 +184,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let dormant_copy = copy && !writer;
                 let name = if copy && writer { "copyText" } else { name };
                 if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
-                    // Apple hosts can open a URL but cannot yet send `opened`
+                    // The native openers cannot yet send `opened`
                     // or `failed` back to a named element.
                     if SELECT & HOST_COMMANDS != 0
                         && name == "openURL"
                         && i.second == 2
-                        && (host == AdmissionHost::AppKit || uikit)
+                        && (host == AdmissionHost::AppKit || uikit || android_opener(host))
                     {
                         record("command.openURL.reply", count);
                     } else {
@@ -454,7 +436,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
     };
     #[cfg(exact_native)]
-    let mut native_required = native_tables::handlers(p);
+    let mut native_required = 0;
     for (index, b) in p.bindings.iter().enumerate() {
         let id = exact_plan::BindingsId(index as u32);
         let switch_size = SELECT & LISTS != 0 && implicit_control_size(&b);
@@ -826,11 +808,19 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         true,
     );
     #[cfg(exact_native)]
-    a.count_str(
-        "prop.native-tables-unlinked",
-        (native_required & !native_tables).count_ones() as usize,
-        true,
-    );
+    {
+        let selection = vocab::StyleId::UserSelect as u16;
+        let linked = support::unread_style::<SELECT>(selection)
+            && rules
+                .get(rule_key(BindingKind::Style, selection))
+                .is_some_and(|r| r.1.is_some());
+        native_required |= native_tables::handlers(p, linked);
+        a.count_str(
+            "prop.native-tables-unlinked",
+            (native_required & !native_tables).count_ones() as usize,
+            true,
+        );
+    }
     use exact_core::layout_seam::eligibility::{
         caption_gaps, tree_gaps, BindingUse, BoxKind, BoxStyle,
     };
@@ -887,6 +877,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
     let mut offsets = bound_styles.and_then(|s| Some((s.offsets?, s.parse, Default::default())));
+    let opt_outs = StyleOptOuts::<SELECT>::new(p, if uikit { AdmissionHost::UIKit } else { host });
     let filters = host == AdmissionHost::UIKit && has_style(vocab::StyleId::Filter);
     let has_semantic_tag = has_prop(vocab::PropId::SemanticTag);
     let has_refreshing = has_prop(vocab::PropId::Refreshing);
@@ -916,14 +907,21 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 a.count_str(&key, 1, true);
             });
         }
+        let opt_out = opt_outs.for_node(n);
         if filters {
+            let linked = |id, b: &_| {
+                rules
+                    .by_index(binding(id).rule_idx)
+                    .1
+                    .and_then(|_| opt_out(b))
+            };
             for id in n.bindings.iter().filter(|id| {
                 let b = p.binding(*id);
                 b.kind == BindingKind::Style && b.id == vocab::StyleId::Filter as u16
             }) {
                 if !is_leaf(i)
                     || (n.node_type != vocab::NodeType::Image as u8
-                        && !sites::foreground_text(p, node_id))
+                        && !sites::foreground_text(p, node_id, &linked))
                 {
                     site(AdmissionSite::Binding(id), "value.style.filter");
                     a.count_str("value.style.filter", 1, true);
@@ -987,21 +985,16 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
         if name == Some("Video") {
-            for b in n.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind != BindingKind::Prop {
-                    continue;
-                }
-                if b.id == vocab::PropId::SemanticTag as u16
-                    && direct(&p.code_at(b.expr), Opcode::Str)
-                        .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
-                {
-                    a.count_str("node.Audio", 1, true);
-                }
-                if host != AdmissionHost::UIKit
-                    && b.id == vocab::PropId::Controls as u16
-                    && literal_value(p, &b) != Some(exact_plan::Value::Bool(false))
-                {
-                    a.count_str("value.prop.controls", 1, true);
+            if native_tables::is_audio(p, &n)
+                && (host != AdmissionHost::UIKit || !native_tables::foreground_audio(p, &n))
+            {
+                a.count_str("node.Audio", 1, true);
+            }
+            if !matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) {
+                for id in n.bindings.iter() {
+                    if native_tables::requests_playback_controls(p, &p.binding(id)) {
+                        a.count_str("value.prop.controls", 1, true);
+                    }
                 }
             }
         }
@@ -1159,8 +1152,17 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 mark(location, "value.style.control_size", true);
             }
-            if is_style(StyleId::ClipRule) && !sites::literal_clip_rule(p, &n, &b) {
-                mark(location, "value.style.clip_rule", true);
+            if is_style(StyleId::ClipRule) {
+                let svg = n.node_type == vocab::NodeType::Svg as u8 || sites::svg_part(&n);
+                let valid = literal_value(p, &b)
+                    .is_some_and(|v| matches!(v.as_str(), Some("nonzero" | "evenodd")));
+                if !svg || !valid {
+                    mark(location, "value.style.clip_rule", true);
+                }
+            }
+            #[cfg(any(not(exact_core_product), exact_vectors))]
+            if is_style(StyleId::Transform) && (checked.literal.is_none() || !sites::svg_part(&n)) {
+                mark(location, "value.style.transform", true);
             }
             if (is_style(StyleId::FieldSizing) || is_style(StyleId::Resize))
                 && rule.is_some()
@@ -1260,12 +1262,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && rule.is_some()
-                && plain_text_style(p, &n, &b) == Some(false)
-                && !(uikit && uikit_inert(p, &n, &b))
+                && opt_out(&b) == Some(false)
                 && !(uikit
                     && links.native.is_some_and(|n| n.selection_groups)
                     && selectable_group(p, node_id, &b))
-                && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !(apple
                     && links.native.is_some_and(|n| n.selectable_paragraphs)
                     && selection_binding(p, &b)
@@ -1365,13 +1365,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         supports_colour_roles(links.style_column) && links.property_mask & LITERAL_COLOURS == 0,
         |key| a.count_str(key, 1, true),
     );
+    let control_host = controls().then_some(host);
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
-            || ((host == AdmissionHost::AppKit
-                || native_tables::uikit_scene(host, links.style_column))
-                && key == "command.stopPropagation"
-                && code::non_key_stop(p))
-            || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())
+            || (apple && key == "command.stopPropagation" && code::non_key_stop(p))
+            || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), control_host)
         {
             a.missing.insert(key.clone(), n);
         }
@@ -1421,21 +1419,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if let Some(columns) = links.selected_columns::<SELECT>() {
         (columns.admit)(p, &mut a);
     }
+    #[cfg(any(exact_native, not(exact_core_no_std)))]
+    let sheet_host = apple || host == AdmissionHost::AndroidCanvas;
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
-        native.admit(p, apple, &mut a);
+        native.admit(p, sheet_host, &mut a);
     }
     #[cfg(not(any(exact_native, exact_core_no_std)))]
-    if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
-    {
-        for node in p.nodes.iter() {
-            for b in node.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind == BindingKind::Prop {
-                    native_tables::check_sheet(p, &node, &b, apple, &mut a);
-                }
-            }
-        }
-    }
+    native_tables::check_sheet_bindings(p, sheet_host, &mut a);
     if DATA
         && !p.fetches.is_empty()
         && needs_failure_records(&a.used)
@@ -1470,6 +1461,8 @@ fn needs_node_check<const SELECT: u32>(
         return b.id == vocab::PropId::TransformDragFor as u16;
     }
     match S::from_bit(u32::from(b.id)) {
+        #[cfg(any(not(exact_core_product), exact_vectors))]
+        Some(S::Transform) => rule.is_some(),
         Some(
             S::ControlSize
             | S::ClipRule
@@ -1490,7 +1483,7 @@ fn needs_node_check<const SELECT: u32>(
         _ => {
             (const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && rule.is_some()
-                && support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id))
+                && style_selection::opt_out_row(b.id))
                 || (SELECT & HIDDEN_TEXT != 0 && visibility::declaration(b))
         }
     }

@@ -516,10 +516,14 @@ impl Store {
         result.err().map_or(S_OK, |e| e.code())
     }
 
+    fn check_line_breaks(&self, text: &str) -> Result<()> {
+        require(self.multiline || !text.contains(['\r', '\n']))
+    }
+
     fn replace(&self, at: Range<usize>, text: &str, kind: Kind) -> Result<Option<TS_TEXTCHANGE>> {
         self.require_writable()?;
         require(!self.rejecting.get())?;
-        require(self.multiline || !text.contains(['\r', '\n']))?;
+        self.check_line_breaks(text)?;
         let mut doc = self.document.borrow_mut();
         let before = self
             .history
@@ -962,16 +966,17 @@ impl ITextStoreACP_Impl for Store_Impl {
         )?;
         let at = self.document.borrow().selection();
         require(!self.rejecting.get() && self.document.borrow().fits(at.len(), n as usize))?;
-        let new_end = at.start + n as usize;
+        let first = at.start as i32;
         unsafe {
-            if !query {
-                *change = self
-                    .replace(at.clone(), &decode(*text, n)?, Kind::Atomic)?
-                    .ok_or(E_INVALIDARG)?;
+            let text = decode(*text, n)?;
+            if query {
+                self.check_line_breaks(&text)?;
+            } else {
+                *change = self.replace(at, &text, Kind::Atomic)?.ok_or(E_INVALIDARG)?;
             }
             if flags != TS_IAS_NOQUERY {
-                *start = at.start as i32;
-                *end = new_end as i32;
+                *start = first;
+                *end = first + n as i32;
             }
         }
         Ok(())

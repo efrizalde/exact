@@ -82,11 +82,14 @@ pub fn appkit_command(name: &str) -> bool {
 
 #[cfg(not(exact_core_no_std))]
 mod queries;
+
+/// The hybrid builder selects the same bridge for the emitter and the Android library.
+pub const ANDROID_URL_BRIDGE: bool = cfg!(exact_android_open_url);
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
     haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    root_font_command_required, surface_resource_reads,
+    open_url_required, root_font_command_required, surface_resource_reads,
 };
 mod regions;
 mod sites;
@@ -327,6 +330,11 @@ pub fn sets_root_font(used: &Counts) -> bool {
     used.contains_key(support::ROOT_FONT_KEY)
 }
 
+#[inline]
+fn android_opener(host: AdmissionHost) -> bool {
+    support::URL_ROWS && host == AdmissionHost::AndroidCanvas
+}
+
 impl Links {
     /// Dynamic hosts and products accepting replacement plans can receive larger pools.
     pub const fn paged_code(&self) -> bool {
@@ -506,6 +514,7 @@ impl Links {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
                             || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
+                            || (android_opener(host) && key == "command.openURL")
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
@@ -636,10 +645,10 @@ pub use exact_core::vm::{Admission, Counts};
 
 pub use style_selection::{
     grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
-    measures_typography, needs_offset_bases, needs_paint_order, plain_text_style, selectable_group,
-    selectable_text, selection_binding, style_operand, suppress_focus_ring, uikit_inert,
-    unread_rows, unread_style, unsupported_blocks, uses_selectable_paragraph, uses_selection_group,
-    uses_text_selection, OffsetLink, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    measures_typography, needs_offset_bases, needs_paint_order, selectable_group, selectable_text,
+    selection_binding, style_operand, suppress_focus_ring, unread_rows, unread_style,
+    unsupported_blocks, uses_focus_ring_override, uses_selectable_paragraph, uses_selection_group,
+    uses_text_selection, OffsetLink, StyleOptOuts, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{linked_declaration, linked_literal, names_text_style};
 mod style_selection;
@@ -649,12 +658,11 @@ pub(crate) use terminal::style as terminal_style;
 mod display_scope;
 pub use display_scope::{display_in_scope, DisplayScope};
 mod inspection;
-use inspection::inspect_selected;
 pub use native_tables::{is_refresh_owner, node_binds_refreshing};
 mod admission_support;
 pub(crate) use admission_support::boot_refused;
-use admission_support::inspect;
 pub use admission_support::AdmissionSite;
+use admission_support::{inspect, inspect_selected};
 pub use admission_support::{
     needs_data, needs_failure_records, require_supported, translate, uses_data,
 };

@@ -342,7 +342,7 @@ pub(crate) fn emit_use_call(
 
 #[cfg(test)]
 #[path = "../tests/support/component_dom.rs"]
-mod component_dom;
+pub(crate) mod component_dom;
 #[cfg(test)]
 #[path = "component_factories_tests.rs"]
 mod length_tests;

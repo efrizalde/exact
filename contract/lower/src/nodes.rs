@@ -349,15 +349,14 @@ impl Lowerer<'_> {
         let expanded = numeric.as_deref().unwrap_or(expanded);
         // @ref LLP 1084 D1, D3 — a grouped list's sheet, before its
         // author's rows, and its sections' shape.
-        let grouped = grouped::style(tag, expanded)?;
+        let grouped = grouped::sheet(tag, expanded)?;
         let listed;
         let mut sections = None;
         let (expanded, children) = match grouped {
-            Some(style) => {
-                let defaults = grouped::list_rows(style, *span, cover, expanded);
-                listed = [defaults, expanded.to_vec()].concat();
+            Some(list) => {
+                listed = grouped::list_rows(list.style, *span, cover, expanded);
                 sections = Some(grouped::sections(
-                    style,
+                    list,
                     children,
                     grouped::ClassRows {
                         rows: &|a| self.class_rows(a),

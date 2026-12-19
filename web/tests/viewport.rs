@@ -333,6 +333,7 @@ fn viewport_publication() {
         "style",
         "motion",
         "contrast",
+        "tints",
         "data",
         "gated",
         "refused",

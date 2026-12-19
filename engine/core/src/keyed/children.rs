@@ -48,13 +48,11 @@ impl CoreSession {
             self.scratch.splices.push(SpliceBatch {
                 base: self.scene_base(),
                 parent: p,
-                edits: Vec::new(),
+                edits: crate::splices::StagedEdits::Many(Vec::new()),
             });
         }
         let batch = self.scratch.splices.last_mut().unwrap();
-        batch.edits.try_reserve(N)?;
-        batch.edits.extend(edits);
-        Ok(())
+        batch.edits.append(edits)
     }
     /// Whether the turn's splices leave some parent's child order other than the reader's,
     /// each parent's batches composed from the order the turn began with
@@ -215,35 +213,58 @@ impl CoreSession {
         &mut self,
         parent: SlotId,
         edits: &[KeyedEdit],
+        positioned: bool,
     ) -> Result<usize, CoreFault> {
         if !matches!(edits, [KeyedEdit::Delete(_), KeyedEdit::Delete(_), ..]) {
             return Ok(0);
         }
         let mut detached = 0;
         let (mut start, mut len) = (0, 0);
-        for edit in edits {
-            let KeyedEdit::Delete(id) = *edit else { break };
-            if self.layout.parent(id) != Ok(Some(parent)) {
+        let mut ids = [SlotId::initial(0); crate::order_tree::FANOUT];
+        for chunk in edits.chunks(ids.len()) {
+            let mut count = 0;
+            for edit in chunk {
+                let KeyedEdit::Delete(id) = *edit else { break };
+                if self.layout.parent(id) != Ok(Some(parent)) {
+                    break;
+                }
+                ids[count] = id;
+                count += 1;
+            }
+            // Position bindings must still see each intermediate collection.
+            if !positioned {
+                let order = &mut self.keyed.edit(parent).order;
+                let mut rows = &ids[..count];
+                while !rows.is_empty() {
+                    let (_, n) = order.remove_rows(rows)?;
+                    rows = &rows[n..];
+                }
+            }
+            let mut rows = &ids[..count];
+            while !rows.is_empty() {
+                let (index, n) = self.keyed.children(parent).remove_rows(rows)?;
+                if len > 0 && index != start {
+                    self.stage_children(parent, [cut(start, len)])?;
+                    len = 0;
+                }
+                // Check each handle at its original position before the cut.
+                start = index;
+                for &handle in &rows[..n] {
+                    self.stage_children(
+                        parent,
+                        [SpliceEdit::Require {
+                            index: start + len,
+                            handle,
+                        }],
+                    )?;
+                    len += 1;
+                }
+                rows = &rows[n..];
+            }
+            detached += count;
+            if count < chunk.len() {
                 break;
             }
-            let (index, width) = self.keyed.children(parent).remove_in_turn(id)?;
-            debug_assert_eq!(width, 1);
-            if len > 0 && index != start {
-                self.stage_children(parent, [cut(start, len)])?;
-                len = 0;
-            }
-            // In the mixed order each removal exposes its successor at the same
-            // index. The reader checks all the handles before cutting the run.
-            start = index;
-            self.stage_children(
-                parent,
-                [SpliceEdit::Require {
-                    index: start + len,
-                    handle: id,
-                }],
-            )?;
-            len += 1;
-            detached += 1;
         }
         if len > 0 {
             self.stage_children(parent, [cut(start, len)])?;
@@ -286,4 +307,44 @@ impl CoreSession {
         }
         Ok(())
     }
+}
+
+#[test]
+fn a_lone_child_edit_stays_in_the_turn_buffer() {
+    let mut s = CoreSession::new(1);
+    let parent = SlotId::initial(7);
+    let child = SlotId::initial(13);
+    let start = s.scratch.mark();
+    let one = || SpliceEdit::Replace {
+        index: 0,
+        remove: 0,
+        insert: vec![child],
+    };
+    s.stage_children(parent, [one()]).unwrap();
+    let first = s.scratch.mark();
+    let batch = &s.scratch.splices[0];
+    assert!(core::slice::from_ref(batch)
+        .as_ptr_range()
+        .contains(&batch.edits.as_ptr().cast()));
+    let require = SpliceEdit::Require {
+        index: 0,
+        handle: child,
+    };
+    s.stage_children(parent, [require, cut(0, 1)]).unwrap();
+    let batch = &s.scratch.splices[0];
+    assert!(matches!(&batch.edits[..], [
+        SpliceEdit::Replace { insert, .. },
+        SpliceEdit::Require { handle, .. },
+        SpliceEdit::Replace { remove: 1, .. }
+    ] if insert == &[child] && *handle == child));
+    s.stage_children(child, [cut(0, 2)]).unwrap();
+    s.scratch.reset(first);
+    assert_eq!(s.scratch.splices.len(), 1);
+    assert!(matches!(&s.scratch.splices[0].edits[..], [
+        SpliceEdit::Replace { insert, .. }
+    ] if insert == &[child]));
+    s.stage_children(child, [cut(0, 2)]).unwrap();
+    assert!(!s.scratch.reset_step(start, 1));
+    assert!((0..5).any(|_| s.scratch.reset_step(start, 1)));
+    assert!(s.scratch.splices.is_empty());
 }

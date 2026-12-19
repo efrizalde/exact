@@ -329,302 +329,220 @@ impl Surface {
     }
 }
 
-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Surface {
-    fn event(
-        _: &mut Self,
-        _: &wl_registry::WlRegistry,
-        _: wl_registry::Event,
-        _: &GlobalListContents,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
+// Wayland associates each event type with its protocol module. Keep the
+// callback signature here so handlers name only the inputs they consume.
+macro_rules! dispatch {
+    ($module:ident::$proxy:ident, $data:ty,
+        |$state:tt, $object:tt, $event:tt, $queue:tt| $body:block) => {
+        impl Dispatch<$module::$proxy, $data> for Surface {
+            fn event(
+                $state: &mut Self,
+                $object: &$module::$proxy,
+                $event: $module::Event,
+                _: &$data,
+                _: &Connection,
+                $queue: &QueueHandle<Self>,
+            ) $body
+        }
+    };
 }
+
+dispatch!(wl_registry::WlRegistry, GlobalListContents, |_, _, _, _| {});
 
 delegate_noop!(Surface: ignore wl_compositor::WlCompositor);
 delegate_noop!(Surface: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(Surface: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 
-impl Dispatch<wl_surface::WlSurface, ()> for Surface {
-    fn event(
-        state: &mut Self,
-        _: &wl_surface::WlSurface,
-        event: wl_surface::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_surface::Event::PreferredBufferScale { factor } = event {
-            state.scale = factor.max(1) as u32;
-        }
+dispatch!(wl_surface::WlSurface, (), |state, _, event, _| {
+    if let wl_surface::Event::PreferredBufferScale { factor } = event {
+        state.scale = factor.max(1) as u32;
     }
-}
+});
 delegate_noop!(Surface: ignore wl_shm::WlShm);
 delegate_noop!(Surface: ignore wl_shm_pool::WlShmPool);
 
-impl Dispatch<wl_buffer::WlBuffer, usize> for Surface {
-    fn event(
-        state: &mut Self,
-        buffer: &wl_buffer::WlBuffer,
-        event: wl_buffer::Event,
-        _: &usize,
-        _: &Connection,
-        _: &QueueHandle<Self>,
+dispatch!(wl_buffer::WlBuffer, usize, |state, buffer, event, _| {
+    // The compositor has finished with this buffer: it may be drawn into again.
+    if let (wl_buffer::Event::Release, Some(buffers)) = (event, state.buffers.as_mut()) {
+        for (held, busy) in &mut buffers.each {
+            *busy &= held != buffer;
+        }
+    }
+});
+
+dispatch!(wl_callback::WlCallback, (), |state, _, event, _| {
+    if let wl_callback::Event::Done { .. } = event {
+        state.waiting = false;
+    }
+});
+
+dispatch!(xdg_wm_base::XdgWmBase, (), |_, base, event, _| {
+    if let xdg_wm_base::Event::Ping { serial } = event {
+        base.pong(serial);
+    }
+});
+
+dispatch!(xdg_surface::XdgSurface, (), |state, shell, event, _| {
+    if let xdg_surface::Event::Configure { serial } = event {
+        shell.ack_configure(serial);
+        state.configured = true;
+        state.pending_configure = true;
+    }
+});
+
+dispatch!(xdg_toplevel::XdgToplevel, (), |state, _, event, _| {
+    match event {
+        // No size asked: the app keeps the size it booted at.
+        xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
+            state.asked = Some((width as u32, height as u32));
+        }
+        xdg_toplevel::Event::Close => state.closed = true,
+        _ => {}
+    }
+});
+
+dispatch!(wl_seat::WlSeat, (), |state, seat, event, handle| {
+    let wl_seat::Event::Capabilities {
+        capabilities: WEnum::Value(has),
+    } = event
+    else {
+        return;
+    };
+    // A seat's devices come and go, and say so each time: one object is held for
+    // each device while the seat has it, so no key or press is heard twice.
+    match (
+        has.contains(wl_seat::Capability::Keyboard),
+        state.keyboard.take(),
     ) {
-        // The compositor has finished with this buffer: it may be drawn into again.
-        if let (wl_buffer::Event::Release, Some(buffers)) = (event, state.buffers.as_mut()) {
-            for (held, busy) in &mut buffers.each {
-                *busy &= held != buffer;
+        (true, held) => {
+            state.keyboard = held.or_else(|| Some(seat.get_keyboard(handle, ())));
+        }
+        (false, Some(gone)) => {
+            gone.release();
+            state.held = None;
+            state.input.push(Input::Held(Vec::new()));
+        }
+        (false, None) => {}
+    }
+    match (
+        has.contains(wl_seat::Capability::Pointer),
+        state.mouse.take(),
+    ) {
+        (true, None) => {
+            let pointer = seat.get_pointer(handle, ());
+            let shapes = state.shapes.as_ref();
+            state.cursor = shapes.map(|shapes| shapes.get_pointer(&pointer, handle, ()));
+            state.mouse = Some(pointer);
+        }
+        (true, held) => state.mouse = held,
+        (false, Some(gone)) => {
+            if let Some(cursor) = state.cursor.take() {
+                cursor.destroy();
+            }
+            gone.release();
+            state.input.push(Input::PointerLeave);
+        }
+        (false, None) => {}
+    }
+    match (has.contains(wl_seat::Capability::Touch), state.touch.take()) {
+        (true, held) => state.touch = held.or_else(|| Some(seat.get_touch(handle, ()))),
+        (false, Some(gone)) => {
+            gone.release();
+            state.input.push(Input::TouchCancel);
+        }
+        (false, None) => {}
+    }
+});
+
+dispatch!(wl_keyboard::WlKeyboard, (), |state, _, event, _| {
+    // A key is its Linux code, whatever the keymap prints on it: a keypad's table names
+    // codes, and a keyboard is read as a US one (D10).
+    match event {
+        wl_keyboard::Event::Key {
+            key: code,
+            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+            ..
+        } => {
+            state.input.push(Input::KeyDown(code));
+            // A modifier does not repeat, and does not end the repeat of the key held.
+            if Held::bit(code).is_none() {
+                let first = state.repeat.map(|(first, _)| first);
+                state.held = first.map(|first| (code, Instant::now() + first));
             }
         }
-    }
-}
-
-impl Dispatch<wl_callback::WlCallback, ()> for Surface {
-    fn event(
-        state: &mut Self,
-        _: &wl_callback::WlCallback,
-        event: wl_callback::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_callback::Event::Done { .. } = event {
-            state.waiting = false;
-        }
-    }
-}
-
-impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Surface {
-    fn event(
-        _: &mut Self,
-        base: &xdg_wm_base::XdgWmBase,
-        event: xdg_wm_base::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let xdg_wm_base::Event::Ping { serial } = event {
-            base.pong(serial);
-        }
-    }
-}
-
-impl Dispatch<xdg_surface::XdgSurface, ()> for Surface {
-    fn event(
-        state: &mut Self,
-        shell: &xdg_surface::XdgSurface,
-        event: xdg_surface::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let xdg_surface::Event::Configure { serial } = event {
-            shell.ack_configure(serial);
-            state.configured = true;
-            state.pending_configure = true;
-        }
-    }
-}
-
-impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Surface {
-    fn event(
-        state: &mut Self,
-        _: &xdg_toplevel::XdgToplevel,
-        event: xdg_toplevel::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            // No size asked: the app keeps the size it booted at.
-            xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
-                state.asked = Some((width as u32, height as u32));
-            }
-            xdg_toplevel::Event::Close => state.closed = true,
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<wl_seat::WlSeat, ()> for Surface {
-    fn event(
-        state: &mut Self,
-        seat: &wl_seat::WlSeat,
-        event: wl_seat::Event,
-        _: &(),
-        _: &Connection,
-        handle: &QueueHandle<Self>,
-    ) {
-        let wl_seat::Event::Capabilities {
-            capabilities: WEnum::Value(has),
-        } = event
-        else {
-            return;
-        };
-        // A seat's devices come and go, and say so each time: one object is held for
-        // each device while the seat has it, so no key or press is heard twice.
-        match (
-            has.contains(wl_seat::Capability::Keyboard),
-            state.keyboard.take(),
-        ) {
-            (true, held) => {
-                state.keyboard = held.or_else(|| Some(seat.get_keyboard(handle, ())));
-            }
-            (false, Some(gone)) => {
-                gone.release();
+        wl_keyboard::Event::Key { key: code, .. } => {
+            state.input.push(Input::KeyUp(code));
+            if state.held.is_some_and(|(held, _)| held == code) {
                 state.held = None;
-                state.input.push(Input::Held(Vec::new()));
             }
-            (false, None) => {}
         }
-        match (
-            has.contains(wl_seat::Capability::Pointer),
-            state.mouse.take(),
-        ) {
-            (true, None) => {
-                let pointer = seat.get_pointer(handle, ());
-                let shapes = state.shapes.as_ref();
-                state.cursor = shapes.map(|shapes| shapes.get_pointer(&pointer, handle, ()));
-                state.mouse = Some(pointer);
-            }
-            (true, held) => state.mouse = held,
-            (false, Some(gone)) => {
-                if let Some(cursor) = state.cursor.take() {
-                    cursor.destroy();
-                }
-                gone.release();
-                state.input.push(Input::PointerLeave);
-            }
-            (false, None) => {}
+        // A rate of none turns repeat off.
+        wl_keyboard::Event::RepeatInfo { rate, delay } => {
+            state.repeat = (rate > 0).then(|| {
+                let first = Duration::from_millis(delay.max(0) as u64);
+                (first, Duration::from_secs_f64(1.0 / f64::from(rate)))
+            });
         }
-        match (has.contains(wl_seat::Capability::Touch), state.touch.take()) {
-            (true, held) => state.touch = held.or_else(|| Some(seat.get_touch(handle, ()))),
-            (false, Some(gone)) => {
-                gone.release();
-                state.input.push(Input::TouchCancel);
-            }
-            (false, None) => {}
+        wl_keyboard::Event::Enter { keys, .. } => {
+            let (codes, _) = keys.as_chunks::<4>();
+            let held = codes.iter().copied().map(u32::from_ne_bytes).collect();
+            state.input.push(Input::Held(held));
         }
+        wl_keyboard::Event::Leave { .. } => {
+            state.held = None;
+            state.input.push(Input::Held(Vec::new()));
+        }
+        _ => {}
     }
-}
+});
 
-impl Dispatch<wl_keyboard::WlKeyboard, ()> for Surface {
-    fn event(
-        state: &mut Self,
-        _: &wl_keyboard::WlKeyboard,
-        event: wl_keyboard::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        // A key is its Linux code, whatever the keymap prints on it: a keypad's table names
-        // codes, and a keyboard is read as a US one (D10).
-        match event {
-            wl_keyboard::Event::Key {
-                key: code,
-                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
-                ..
-            } => {
-                state.input.push(Input::KeyDown(code));
-                // A modifier does not repeat, and does not end the repeat of the key held.
-                if Held::bit(code).is_none() {
-                    let first = state.repeat.map(|(first, _)| first);
-                    state.held = first.map(|first| (code, Instant::now() + first));
-                }
+dispatch!(wl_pointer::WlPointer, (), |state, _, event, _| {
+    let (x, y) = state.pointer;
+    match event {
+        wl_pointer::Event::Enter {
+            serial,
+            surface_x,
+            surface_y,
+            ..
+        } => {
+            state.pointer = (surface_x as f32, surface_y as f32);
+            // The pointer has no image over a surface until the surface gives it one.
+            if let Some(cursor) = &state.cursor {
+                cursor.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
             }
-            wl_keyboard::Event::Key { key: code, .. } => {
-                state.input.push(Input::KeyUp(code));
-                if state.held.is_some_and(|(held, _)| held == code) {
-                    state.held = None;
-                }
-            }
-            // A rate of none turns repeat off.
-            wl_keyboard::Event::RepeatInfo { rate, delay } => {
-                state.repeat = (rate > 0).then(|| {
-                    let first = Duration::from_millis(delay.max(0) as u64);
-                    (first, Duration::from_secs_f64(1.0 / f64::from(rate)))
-                });
-            }
-            wl_keyboard::Event::Enter { keys, .. } => {
-                let (codes, _) = keys.as_chunks::<4>();
-                let held = codes.iter().copied().map(u32::from_ne_bytes).collect();
-                state.input.push(Input::Held(held));
-            }
-            wl_keyboard::Event::Leave { .. } => {
-                state.held = None;
-                state.input.push(Input::Held(Vec::new()));
-            }
-            _ => {}
         }
-    }
-}
-
-impl Dispatch<wl_pointer::WlPointer, ()> for Surface {
-    fn event(
-        state: &mut Self,
-        _: &wl_pointer::WlPointer,
-        event: wl_pointer::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let (x, y) = state.pointer;
-        match event {
-            wl_pointer::Event::Enter {
-                serial,
-                surface_x,
-                surface_y,
-                ..
-            } => {
-                state.pointer = (surface_x as f32, surface_y as f32);
-                // The pointer has no image over a surface until the surface gives it one.
-                if let Some(cursor) = &state.cursor {
-                    cursor.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
-                }
-            }
-            wl_pointer::Event::Leave { .. } => {
-                state.input.push(Input::PointerLeave);
-            }
-            wl_pointer::Event::Motion {
-                surface_x,
-                surface_y,
-                ..
-            } => state.pointer = (surface_x as f32, surface_y as f32),
-            wl_pointer::Event::Button {
-                button: BUTTON,
-                state: WEnum::Value(pressed),
-                ..
-            } => state.input.push(match pressed {
-                wl_pointer::ButtonState::Pressed => Input::PointerDown(x, y),
-                _ => Input::PointerUp(x, y),
-            }),
-            // The wheel's turn is a length on the surface, down when positive.
-            wl_pointer::Event::Axis {
-                axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
-                value,
-                ..
-            } => state.input.push(Input::Wheel(x, y, value as f32)),
-            _ => {}
+        wl_pointer::Event::Leave { .. } => {
+            state.input.push(Input::PointerLeave);
         }
+        wl_pointer::Event::Motion {
+            surface_x,
+            surface_y,
+            ..
+        } => state.pointer = (surface_x as f32, surface_y as f32),
+        wl_pointer::Event::Button {
+            button: BUTTON,
+            state: WEnum::Value(pressed),
+            ..
+        } => state.input.push(match pressed {
+            wl_pointer::ButtonState::Pressed => Input::PointerDown(x, y),
+            _ => Input::PointerUp(x, y),
+        }),
+        // The wheel's turn is a length on the surface, down when positive.
+        wl_pointer::Event::Axis {
+            axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+            value,
+            ..
+        } => state.input.push(Input::Wheel(x, y, value as f32)),
+        _ => {}
     }
-}
+});
 
-impl Dispatch<wl_touch::WlTouch, ()> for Surface {
-    fn event(
-        state: &mut Self,
-        _: &wl_touch::WlTouch,
-        event: wl_touch::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        state.input.push(match event {
-            wl_touch::Event::Down { id, x, y, .. } => Input::TouchDown(id, x as f32, y as f32),
-            wl_touch::Event::Motion { id, x, y, .. } => Input::TouchMove(id, x as f32, y as f32),
-            wl_touch::Event::Up { id, .. } => Input::TouchUp(id),
-            wl_touch::Event::Cancel => Input::TouchCancel,
-            _ => return,
-        });
-    }
-}
+dispatch!(wl_touch::WlTouch, (), |state, _, event, _| {
+    state.input.push(match event {
+        wl_touch::Event::Down { id, x, y, .. } => Input::TouchDown(id, x as f32, y as f32),
+        wl_touch::Event::Motion { id, x, y, .. } => Input::TouchMove(id, x as f32, y as f32),
+        wl_touch::Event::Up { id, .. } => Input::TouchUp(id),
+        wl_touch::Event::Cancel => Input::TouchCancel,
+        _ => return,
+    });
+});

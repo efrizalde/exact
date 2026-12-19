@@ -1,5 +1,9 @@
 import AppKit
 
+extension Snapshot {
+  func childCount(_ id: UInt32) -> Int { children(id).count }
+}
+
 class RecordingScrollView: NSScrollView {
   var insetWrites = 0
   override var contentInsets: NSEdgeInsets { didSet { insetWrites += 1 } }
@@ -468,6 +472,75 @@ MainActor.assumeIsolated {
       precondition(strip.contentView.bounds.minX == expected, "restored a discarded offset")
     }
   }
+}
+
+// A gallery can lose all horizontal travel while its window or safe area changes.
+MainActor.assumeIsolated {
+  let strip = SceneScrollView(nodeId: 33, frame: CGRect(x: 0, y: 0, width: 580, height: 140))
+  let owner = SessionView()
+  owner.views[33] = strip
+  owner.snapshot?.childIds[33] = [51, 52, 53]
+  strip.host = owner
+  strip.reportAxis = 1
+  let clip = strip.contentView
+  strip.updateExtent(CGSize(width: 658, height: 140))
+  @MainActor func move(_ x: CGFloat) {
+    clip.scrollToPosition(CGPoint(x: x, y: 0))
+    strip.reflectScrolledClipView(clip)
+  }
+  @MainActor func size(
+    _ width: CGFloat, _ expected: CGFloat, height: CGFloat = 140, extent: CGFloat = 658
+  ) {
+    let pane = CGSize(width: width, height: height)
+    let document = CGSize(width: max(width, extent), height: height)
+    updateAppScrollExtent(strip, document, paneSize: pane) { strip.frame.size = pane }
+    strip.layoutSubtreeIfNeeded()
+    guard abs(clip.scrollPosition.x - expected) < 0.5, clip.scrollPosition.y == 0 else {
+      fatalError(
+        "strip \(pane) in \(document) landed at \(clip.scrollPosition), expected \(expected)")
+    }
+    owner.flushMacScrollReports()
+    guard owner.lastStrip?.0 == expected, owner.lastStrip?.1 == clip.scrollRange.width else {
+      fatalError(
+        "strip reported \(String(describing: owner.lastStrip)), expected \(expected) of \(clip.scrollRange.width)"
+      )
+    }
+  }
+  move(21)
+  owner.flushMacScrollReports()
+  for start: CGFloat in [0, 58, 78] {
+    move(start)
+    size(498, start == 78 ? 160 : start)
+    size(648, min(start, 10))
+    size(704, 0)
+    size(630, min(start, 28))
+    size(580, start)
+    size(420, start == 78 ? 238 : start)
+    size(580, start)
+  }
+  size(580, 254, height: 182, extent: 834)
+  size(580, 78)
+  size(648, 10)
+  move(4)
+  size(704, 0)
+  size(580, 4)
+  move(58)
+  size(648, 10)
+  strip.isLiveScrolling = true
+  size(580, 10)
+  strip.isLiveScrolling = false
+  move(78)
+  size(580, 78, extent: 868)
+  size(420, 78, extent: 868)
+  move(448)
+  owner.snapshot?.childIds[33]?.append(54)
+  size(400, 448, extent: 1078)
+  move(58)
+  size(1090, 0, extent: 1078)
+  strip.resetForRecycle(oldId: 33, newId: 33, host: owner)
+  strip.reportAxis = 1
+  owner.enqueueMacScroll(strip, allowQuiet: false, interactive: false)
+  size(420, 0, extent: 1078)
 }
 
 // Growing a quiet strip at rest must not create vertical travel while

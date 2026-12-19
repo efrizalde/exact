@@ -1220,14 +1220,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if kind == Kind::Video {
-            if let Some(video) = crate::carried::video_props(&row.properties) {
-                let fit = paint.as_ref().map_or(0, |p| p.object_fit);
-                insert(
-                    sides,
-                    exact_scene::VideoMedia::new(node, video.flags, fit),
-                    video.src,
-                );
-            }
+            let fit = paint.as_ref().map_or(0, |p| p.object_fit);
+            crate::carried::publish_media(sides, node, &row.properties, fit).map_err(fault)?;
         }
         #[cfg(exact_native)]
         if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {

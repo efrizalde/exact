@@ -1,6 +1,7 @@
 //! Visibility of the applied scene. A newer router value can be waiting on the frame clock.
+use crate::paint::Palette;
 use exact_core_engine::TerminalCompanion;
-use exact_scene::{Paint, PaintOrder, Snapshot};
+use exact_scene::{PaintOrder, Snapshot};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -19,6 +20,7 @@ impl Navigation {
         scene: &Snapshot,
         companion: &TerminalCompanion,
         selected: Option<Range<u32>>,
+        palette: Palette,
     ) -> Self {
         let mut result = Self::default();
         let mut stack = Vec::new();
@@ -120,11 +122,7 @@ impl Navigation {
             let Some(parent) = scene.parent(node).and_then(|id| scene.item(id)) else {
                 continue;
             };
-            let Some(item) = scene.item(node) else {
-                continue;
-            };
-            let n = &item.node;
-            let Some((p, _)) = scene.row::<Paint>(node) else {
+            let Some(n) = scene.item(node).map(|item| &item.node) else {
                 continue;
             };
             if companion
@@ -135,15 +133,18 @@ impl Navigation {
                 || n.y > 0.
                 || n.x + n.width < parent.node.width
                 || n.y + n.height < parent.node.height
-                || p.background_light & 255 != 255
-                || [
-                    p.top_left_x,
-                    p.top_right_x,
-                    p.bottom_left_x,
-                    p.bottom_right_x,
-                ]
-                .iter()
-                .any(|&r| r > 0.)
+            {
+                continue;
+            }
+            let local = palette.at(scene, companion, Some(node));
+            let Some(p) = local.box_paint(scene, node) else {
+                continue;
+            };
+            if p.background_light & 255 != 255
+                || p.top_left_x > 0.
+                || p.top_right_x > 0.
+                || p.bottom_left_x > 0.
+                || p.bottom_right_x > 0.
             {
                 continue;
             }

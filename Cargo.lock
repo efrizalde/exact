@@ -517,6 +517,7 @@ dependencies = [
  "exact-filesystem",
  "exact-forma",
  "exact-grants",
+ "exact-js-admit",
  "exact-kernel-style",
  "exact-layout",
  "exact-layout-block",

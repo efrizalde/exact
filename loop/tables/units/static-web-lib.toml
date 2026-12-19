@@ -9,4 +9,4 @@ package = "exact-static-web"
 
 paths = ["web", "apps", "contract/corpus", "contract/reference/docs/recipes/corner-overlay.md", "engine", "model"]
 
-reason = "The whole library suite runs hourly: thirty of its tests take most of its processor time, and its blocking subset runs the rest."
+reason = "The full suite includes routed publications, component scaling and pagination. Only the checks named in static-web-lib-subset block."

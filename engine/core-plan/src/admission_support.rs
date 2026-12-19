@@ -62,6 +62,24 @@ pub fn require_supported<const SELECT: u32>(admission: &Admission) -> Result<(),
     })
 }
 
+pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
+    input: exact_plan::input::PlanView<'_>,
+    lookup: impl Fn(&str) -> Option<Lower>,
+    host: AdmissionHost,
+    scan: &mut code::Scan,
+    links: Links,
+    site: impl FnMut(AdmissionSite, &str),
+) -> Result<Admission, String> {
+    let p = (links.decoder.validate)(input, links.admits_pages::<SELECT>())
+        .map_err(|e| format!("invalid format-7 plan: {e}"))?;
+    if p.kernel_schema_digest != catalog::KERNEL_DIGEST {
+        return Err("kernel schema digest differs; recompile the plan".into());
+    }
+    theme::in_batch(&links, p, || {
+        inspection::inspect_rows::<DATA, SELECT>(p, lookup, host, scan, links, site)
+    })
+}
+
 pub(super) fn inspect(
     p: &Plan,
     lookup: impl Fn(&str) -> Option<Lower>,

@@ -296,3 +296,52 @@ fn compact_driver_records_preserve_deltas_and_rollback_equivalence() {
     while !driver.commit() {}
     assert_eq!(reemitted, 0);
 }
+
+#[test]
+fn absolute_offset_misses_reject_vertical_origins_first() {
+    use exact_core::{layout_seam::LayoutDriver, SlotId};
+
+    let mut style = ComputedStyle::default();
+    style.position = 2;
+    style.insets = [StyleValue::Length(0); 4];
+    assert!(crate::style_candidate(&style, &style));
+    for side in 0..4 {
+        let mut moved = style.clone();
+        moved.insets[side] = StyleValue::Length(-37);
+        assert_eq!(crate::style_candidate(&style, &moved), side != 0);
+    }
+    let mut other = style.clone();
+    other.width = StyleValue::Length(64);
+    assert!(!crate::style_candidate(&style, &other));
+
+    let mut driver = crate::inspectable_driver();
+    let mut padded = style.clone();
+    padded.padding[0] = StyleValue::Length(64);
+    assert!(crate::style_candidate(&style, &padded));
+    driver.begin();
+    let mut shifted = style.clone();
+    shifted.insets[3] = StyleValue::Length(128);
+    for (i, value) in [&style, &padded, &style, &shifted].into_iter().enumerate() {
+        driver
+            .mount(
+                SlotId::initial(i as u32),
+                None,
+                LayoutKind::Container,
+                value,
+                "",
+                None,
+            )
+            .unwrap();
+    }
+    let computed = |i| {
+        &driver
+            .nodes
+            .find(&crate::slot_key(SlotId::initial(i)))
+            .unwrap()
+            .style
+    };
+    assert!(Rc::ptr_eq(computed(0), computed(2)));
+    assert_eq!(**computed(1), padded);
+    assert_eq!(**computed(3), shifted);
+    assert_ne!(computed(0), computed(1));
+}

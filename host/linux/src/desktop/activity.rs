@@ -36,7 +36,7 @@ impl Render {
         if !state.conforms(&entry.plan, entry.state) {
             return Err("wrong activity state".into());
         }
-        let origin = clock.as_ref().map_or_else(Instant::now, |c| c.origin);
+        let origin = clock.as_ref().map_or_else(Instant::now, |c| c.poll.origin);
         let mut host: crate::Host = crate::Host::start_measured(
             entry.plan.clone(),
             (1, "/", |engine| {

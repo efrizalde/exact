@@ -1379,17 +1379,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
 }
 @MainActor @inline(__always)
 private func prepareTabStack<T: UIView>(_: T, _: UInt32, _: [ExactSceneEntry]) {}
-@inline(__always)
 private func needsFullscreenBackdrop<T: UIView>(_: T, _: UInt32) -> Bool { false }
-@inline(__always)
 private func tabBarOwnsOutletHook<T: UIView>(_: T, _: UInt32) -> Bool { false }
-@inline(__always)
 private func layoutTabBarHostHook<T: UIView>(_: T) {}
-@inline(__always)
 private func restoreExitOrderHook<T: UIView>(_: T) {}
-@inline(__always)
 private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
-@inline(__always)
 private func applyModalBackGuardsHook<T: UIView, G>(_: T, _: G) {}
 @MainActor @inline(__always)
 func deferPendingNavigationBarHidden(

@@ -1,10 +1,10 @@
-use crate::support;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 use crate::vocab::{NodeType, PropId, StyleId};
+use crate::{support, AdmissionHost};
 use exact_core::layout_seam::eligibility::BoxSummary;
-use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan};
+use exact_plan::{BindingKind, BindingsId, BindingsRow, NodesRow, Plan};
 
 /// The core operand for a schema style row, from the same table admission and mount read.
 pub fn style_operand(id: StyleId) -> Option<exact_core::style_ir::StylePropId> {
@@ -34,7 +34,7 @@ pub fn unread_rows(p: &Plan) -> u32 {
 
 // Switching to block changes how lists collapse margins and positioned children align.
 // Numeric sizes avoid dependence on flex sizing or a percentage reference box.
-fn flow_box(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+fn flow_box(p: &Plan, node: &NodesRow) -> bool {
     matches!(
         NodeType::from_wire(node.node_type),
         Some(NodeType::View | NodeType::Text)
@@ -140,36 +140,67 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
     }
 }
 
-/// A passive label needs no presenter for a literal `none`. On a passive box,
-/// `user-select="none"` stops selection inherited from an enclosing group.
-pub fn plain_text_style(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> Option<bool> {
-    if b.kind != BindingKind::Style || !support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id)
-    {
-        return None;
-    }
-    if !literal_none(p, b) || !passive(p, node) {
-        return Some(false);
-    }
-    let label = node.node_type == NodeType::Text as u8;
-    if b.id != StyleId::UserSelect as u16 {
-        return Some(label);
-    }
-    Some(
-        (label || node.node_type == NodeType::View as u8)
-            && unambiguous_exclusion(p, node)
-            && !(label && grouped_inline_run(p, node)),
-    )
+pub(super) fn opt_out_row(style: u16) -> bool {
+    support::unread_style::<{ support::PLAIN_TEXT_NONE }>(style)
 }
 
-fn unambiguous_exclusion(p: &Plan, node: &exact_plan::NodesRow) -> bool {
-    crate::theme::any_token(p, "none").is_none() && !requests_text_selection(p, node)
+/// Check selection and outline opt-outs for one host. Repeated declarations
+/// share a theme lookup per plan and a focus check per node.
+pub struct StyleOptOuts<'p, const SELECT: u32> {
+    plan: &'p Plan,
+    host: AdmissionHost,
+    unthemed: core::cell::OnceCell<bool>,
+}
+
+impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
+    pub fn new(plan: &'p Plan, host: AdmissionHost) -> Self {
+        Self {
+            plan,
+            host,
+            unthemed: core::cell::OnceCell::new(),
+        }
+    }
+
+    /// `Some(true)` means the host already honours the opt-out. For `Some(false)`,
+    /// admission must find a presenter or refuse the value. Unselected and
+    /// unrelated rows return `None`.
+    pub fn for_node(&self, node: NodesRow) -> impl Fn(&BindingsRow) -> Option<bool> + '_ {
+        use AdmissionHost::{AppKit, UIKit};
+        use NodeType::{Image, List, Pressable, ScrollView, Text, View};
+        let p = self.plan;
+        let passive = core::cell::LazyCell::new(move || passive(p, &node));
+        move |b| {
+            let selected = support::unread_style::<SELECT>(b.id);
+            if b.kind != BindingKind::Style || !selected || !opt_out_row(b.id) {
+                return None;
+            }
+            if !literal_none(p, b) || !self.unthemed.get_or_init(|| unthemed_none(p)) {
+                return Some(false);
+            }
+            let kind = NodeType::from_wire(node.node_type);
+            if outline_binding(b) {
+                return Some(match self.host {
+                    AppKit => true,
+                    UIKit if support::UIKIT_NONE.contains(&(node.node_type, b.id)) => true,
+                    _ => matches!(kind, Some(Text | View)) && *passive,
+                });
+            }
+            let excluded = match (self.host, kind) {
+                (AppKit, Some(View | Text | Image | ScrollView | List | Pressable)) => true,
+                (_, Some(Text)) => *passive && !grouped_inline_run(p, &node),
+                (_, Some(View)) => *passive,
+                _ => false,
+            };
+            Some(excluded && !requests_text_selection(p, &node))
+        }
+    }
 }
 
 // UIKit collects a whole paragraph as one label. An exclusion on a run
 // cannot remove its substring from that label's selection document.
-fn grouped_inline_run(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+fn grouped_inline_run(p: &Plan, node: &NodesRow) -> bool {
     use NodeType::{Control, List, Pressable, ScrollView, TextInput, View};
-    let boundary = |n: &exact_plan::NodesRow| {
+    let boundary = |n: &NodesRow| {
         selection_boundary(p, n).is_some()
             || match NodeType::from_wire(n.node_type) {
                 Some(View) => crate::sites::press_handler(p, n),
@@ -182,7 +213,7 @@ fn grouped_inline_run(p: &Plan, node: &exact_plan::NodesRow) -> bool {
         .any(|at| selection_boundary(p, &p.node(at)) == Some(true))
 }
 
-fn passive(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+fn passive(p: &Plan, node: &NodesRow) -> bool {
     node.handlers.len == 0
         && !node.bindings.iter().any(|id| {
             let prop = p.binding(id);
@@ -201,7 +232,7 @@ pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {
             .is_some_and(|id| p.str(exact_plan::StrId(id)) == "text")
 }
 
-fn requests_text_selection(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+fn requests_text_selection(p: &Plan, node: &NodesRow) -> bool {
     node.bindings
         .iter()
         .any(|id| selection_binding(p, &p.binding(id)))
@@ -231,7 +262,7 @@ impl crate::Links {
         p: &Plan,
         used: &crate::Counts,
     ) -> bool {
-        SELECT & support::PLAIN_TEXT_NONE != 0
+        support::unread_style::<SELECT>(StyleId::UserSelect as u16)
             && self.native.is_some_and(|n| n.selectable_paragraphs)
             && used.contains_key("style.user_select")
             && uses_selectable_paragraph(p)
@@ -253,7 +284,7 @@ pub fn selectable_group(p: &Plan, id: exact_plan::NodesId, b: &BindingsRow) -> b
 
 /// Explicit exclusions and inner groups stop traversal. A selectable
 /// paragraph already has its own native presenter.
-pub(super) fn selection_boundary(p: &Plan, node: &exact_plan::NodesRow) -> Option<bool> {
+pub(super) fn selection_boundary(p: &Plan, node: &NodesRow) -> Option<bool> {
     node.bindings.iter().find_map(|id| {
         let b = p.binding(id);
         if b.kind != BindingKind::Style || b.id != StyleId::UserSelect as u16 {
@@ -268,7 +299,7 @@ pub(super) fn selection_boundary(p: &Plan, node: &exact_plan::NodesRow) -> Optio
 
 /// Whether a native text row should present a read-only selectable paragraph.
 pub fn selectable_text<const SELECT: u32>(p: &Plan, id: exact_plan::NodesId) -> bool {
-    if const { SELECT & support::PLAIN_TEXT_NONE == 0 } {
+    if !support::unread_style::<SELECT>(StyleId::UserSelect as u16) {
         return false;
     }
     let node = p.node(id);
@@ -280,38 +311,32 @@ fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
         .is_some_and(|id| p.str(exact_plan::StrId(id)) == "none")
 }
 
-/// Additional literal resets that match the UIKit control's own appearance.
-pub fn uikit_inert(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> bool {
-    b.kind == BindingKind::Style
-        && support::UIKIT_NONE.contains(&(node.node_type, b.id))
-        && literal_none(p, b)
+pub(super) fn outline_binding(b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Style && b.id == StyleId::OutlineStyle as u16
 }
 
-pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
-    b.kind == BindingKind::Style && b.id == StyleId::OutlineStyle as u16 && literal_none(p, b)
+fn unthemed_none(p: &Plan) -> bool {
+    crate::theme::any_token(p, "none").is_none()
 }
 
-/// AppKit selects text only in a read-only paragraph, so a literal `none` on a node
-/// that is neither a field nor a foreign view keeps what the host already does.
-pub(super) fn appkit_inert(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> bool {
-    use NodeType::{Image, List, Pressable, ScrollView, Text, View};
-    outline_none(p, b)
-        || b.id == StyleId::UserSelect as u16
-            && literal_none(p, b)
-            && unambiguous_exclusion(p, node)
-            && matches!(
-                NodeType::from_wire(node.node_type),
-                Some(View | Text | Image | ScrollView | List | Pressable)
-            )
+/// Whether AppKit needs the focus ring override. Source selection runs
+/// before admission, so it must also rule out a theme token named `none`.
+pub fn uses_focus_ring_override(p: &Plan) -> bool {
+    p.nodes
+        .iter()
+        .any(|node| suppress_focus_ring::<{ u32::MAX }>(p, &node))
+        && unthemed_none(p)
 }
 
-/// AppKit needs a scene flag only when a plain label cannot already honour the declaration.
-pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+/// Whether this mounted site suppresses its AppKit focus ring. Admission
+/// has already checked the theme.
+pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &NodesRow) -> bool {
     support::unread_style::<SELECT>(StyleId::OutlineStyle as u16)
         && node.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            outline_none(p, &b) && plain_text_style(p, node, &b) != Some(true)
+            let binding = p.binding(id);
+            outline_binding(&binding) && literal_none(p, &binding)
         })
+        && !(node.node_type == NodeType::Text as u8 && passive(p, node))
 }
 
 fn grid_binding(b: &BindingsRow) -> bool {
@@ -517,8 +542,7 @@ pub fn needs_offset_bases(used: &crate::Counts) -> bool {
 
 /// A product without percentage offsets omits the checks and their root count.
 pub struct OffsetLink {
-    pub(crate) covers:
-        fn(&mut OffsetBases, &Plan, &exact_plan::NodesRow, crate::StyleLink, bool) -> bool,
+    pub(crate) covers: fn(&mut OffsetBases, &Plan, &NodesRow, crate::StyleLink, bool) -> bool,
     pub(crate) record: fn(OffsetBases, &mut crate::Admission),
 }
 
@@ -554,7 +578,7 @@ impl OffsetBases {
     fn covers(
         &mut self,
         p: &Plan,
-        node: &exact_plan::NodesRow,
+        node: &NodesRow,
         parse: crate::StyleLink,
         terminal: bool,
     ) -> bool {

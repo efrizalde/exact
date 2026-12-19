@@ -30,6 +30,32 @@ component App:
 "#;
 
 #[test]
+fn stateless_fetch_grant_only_warns_outside_the_declared_origins() {
+    let app = super::diagnostics::App::new("fetch-grant-consumer");
+    let path = app.write("app.contract", APP);
+    for (target, count) in [
+        ("https://api.example.test", 0),
+        ("https://*.example.test", 0),
+        ("https:", 0),
+        ("https://api.example.test:444", 1),
+    ] {
+        app.write(
+            "app.ts",
+            &format!("export const grants = `clock\n  net.fetch {target}`;\nexport function loadOther() {{ return {{temperature_2m: 0}}; }}"),
+        );
+        let report = contract::check_path(&path);
+        assert!(report.ok, "{:?}", report.diagnostics);
+        assert_eq!(report.diagnostics.len(), count, "{target}");
+        let (compiled, warnings) =
+            contract::compile_path_for_build(&path, Default::default(), Some("ios"))
+                .unwrap()
+                .compiled;
+        compiled.unwrap();
+        assert_eq!(warnings.len(), count, "{target}");
+    }
+}
+
+#[test]
 fn a_declaration_is_written_to_the_plan_with_its_origin() {
     let plan = contract::compile(APP).unwrap();
     let row = plan.fetch_named("weather").expect("the declared row");

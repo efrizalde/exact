@@ -28,16 +28,24 @@ fn authored_scroll_positions_select_the_writer_on_both_owners() {
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
+fn vector_sources() -> String {
     let borders = include_str!("../swift/Borders.swift");
     let text = include_str!("../swift/Text.swift");
-    run_appkit(&[
+    [
         &borders[..borders.find("func macPaintMatches").unwrap()],
         &text[text.find("func macViewAppearance").unwrap()..],
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
         include_str!("../swift/Vectors.swift"),
+    ]
+    .join("\n")
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
+    run_appkit(&[
+        &vector_sources(),
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
@@ -78,6 +86,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         &format!("enum Plain {{\n{stub}\n}}"),
         include_str!("../swift/MacDeferredWrites.swift"),
         &scroll,
+        include_str!("../swift/StripReader.swift"),
         include_str!("../swift/NoInspectorReader.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
@@ -113,20 +122,23 @@ fn appkit_frame_wakes_follow_the_active_display_link() {
 
 #[cfg(target_os = "macos")]
 fn run_appkit(parts: &[&str]) {
+    run_swift(&parts.join("\n"), None);
+}
+
+#[cfg(target_os = "macos")]
+fn run_swift(source: &str, header: Option<&str>) {
     use std::{fs, process::Command};
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    fs::write(&source, parts.join("\n")).unwrap();
-    let output = Command::new("xcrun")
-        .arg("swift")
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("main.swift"), source).unwrap();
+    let mut compile = Command::new("xcrun");
+    compile.current_dir(dir).args(["swiftc", "main.swift"]);
+    if let Some(text) = header {
+        fs::write(dir.join("Scene.h"), text).unwrap();
+        compile.args(["-import-objc-header", "Scene.h"]);
+    }
+    assert!(compile.status().unwrap().success());
+    assert!(Command::new(dir.join("main")).status().unwrap().success());
 }
 
 #[test]
@@ -213,10 +225,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
             !edges.is_empty()
         );
     }
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    std::fs::write(
-        &source,
+    run_swift(
         concat!(
             include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
             include_str!("../swift/IdentifiedView.swift"),
@@ -228,20 +237,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
             include_str!("../swift/ImageEvents.swift"),
             include_str!("ImageResults.swift"),
         ),
-    )
-    .unwrap();
-    let header = dir.path().join("Scene.h");
-    std::fs::write(&header, exact_scene_images::C_HEADER).unwrap();
-    let output = std::process::Command::new("xcrun")
-        .args(["swift", "-import-objc-header"])
-        .arg(header)
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        Some(exact_scene_images::C_HEADER),
     );
 }
 
@@ -312,6 +308,63 @@ precondition(appToolbarChromeRow(snap, 4) != nil && isAppToolbarChromeNode(snap,
 "#
     );
     run_appkit(&[&probe]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_bound_vector_shapes_update_layers_and_clear_invalid_paths() {
+    let plan = contract::compile(include_str!("bound_vectors.contract")).unwrap();
+    let cfg = MacosAppConfig::defaults_for("Icons");
+    let selected = select_for_plan(&plan, &cfg, true);
+    assert!(selected.vectors && selected.archive_plan.bound_path);
+    let (_, links_swift) = emit_links(&selected);
+    let vector_links_start = links_swift
+        .find("func macVectorStore(")
+        .expect("macVectorStore in Links.swift");
+    let vector_links_end = links_swift
+        .find("func addVectorTouched(")
+        .expect("addVectorTouched in Links.swift");
+    let vector_links = &links_swift[vector_links_start..vector_links_end];
+
+    use exact_schema::NodeType;
+    let site = |kind: NodeType| {
+        plan.nodes
+            .iter()
+            .position(|n| n.node_type == kind as u8)
+            .unwrap()
+    };
+    let inputs = format!(
+        r#"let rootSite: UInt32 = {}
+let pathSite: UInt32 = {}
+let circleSite: UInt32 = {}
+let catalogueData = Data({:?})
+let wire1 = Data({:?}).base64EncodedString()
+let wire2 = Data({:?}).base64EncodedString()
+"#,
+        site(NodeType::Svg),
+        site(NodeType::SvgPath),
+        site(NodeType::SvgCircle),
+        exact_vector::bake_uikit(&plan).unwrap(),
+        exact_vector::lower::path_wire("M0 0 L12 12").unwrap(),
+        exact_vector::lower::path_wire("M2 4 L20 18").unwrap(),
+    );
+    let (scene_h, scene_swift) = exact_apple_tool::build::scene_headers(
+        selected.scene_admission,
+        selected.archive_plan.catalogue.starts_with("rust-vectors"),
+        selected.native_hints,
+        selected.typography || selected.archive_plan.images,
+        selected.archive_plan.images,
+        selected.archive_plan.tier2,
+    );
+    let source = [
+        &vector_sources(),
+        scene_swift,
+        vector_links,
+        &inputs,
+        include_str!("BoundVectors.swift"),
+    ]
+    .join("\n");
+    run_swift(&source, Some(scene_h));
 }
 
 #[test]

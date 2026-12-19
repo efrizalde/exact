@@ -69,7 +69,7 @@ fn settle_composition() {
     while context.iteration(false) {}
 }
 
-fn wait_for_editor_frame(window: &Window) {
+pub(super) fn wait_for_editor_frame(window: &Window) {
     let clock = window.frame_clock().unwrap();
     let frame = clock.frame_counter();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
