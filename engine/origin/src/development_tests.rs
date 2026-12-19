@@ -8,6 +8,7 @@ use super::*;
 use exact_collection_api::origin::OriginInterim;
 use exact_collection_door::OriginPort;
 use exact_core_engine::Compiled;
+use std::path::Path;
 
 const APP: &str = "dev.exact.notes";
 pub(super) const NOTES: &str = r#"type Note = {
@@ -484,3 +485,28 @@ fn an_entry_that_skips_the_publish_is_refused() {
 
 #[path = "reply_tests.rs"]
 mod reply_tests;
+
+#[test]
+fn running_plan_opens_the_compiled_account_envelope() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../contract/tests/fixtures/account/app.contract");
+    let compiled = contract::compile_path_collection_mapped(&fixture).unwrap();
+    let plan = Collecting::running_plan(&compiled.envelope).unwrap();
+    assert_eq!(plan.app_id, compiled.plan.plan().app_id);
+    assert!(plan
+        .resources
+        .iter()
+        .any(|r| plan.str(r.source) == "exactAccount"));
+    let inner = compiled.plan.plan();
+    let declaration = compiled.plan.declaration();
+    assert_eq!(plan.slots.len(), inner.slots.len() + 1);
+    let window = plan.slots.last().unwrap();
+    assert_eq!(plan.str(window.name), declaration.name);
+    let region = declaration.region.0 as usize;
+    assert_eq!(window.init, inner.regions[region].subject);
+    let (subject, _) = plan.read_code_at(plan.regions[region].subject);
+    let mut expected = vec![Opcode::LoadSlot as u8];
+    expected.extend((inner.slots.len() as u32).to_le_bytes());
+    expected.push(Opcode::Return as u8);
+    assert_eq!(subject, expected);
+}
