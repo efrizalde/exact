@@ -288,21 +288,23 @@ fn a_host_that_does_not_place_lists_receives_no_request() {
     assert_eq!(lab.row(), None);
 }
 
-/// A host without a placement consumer refuses `scroll-start="end"`; the
-/// hostless session here is one, so only the iOS admission accepts it.
 #[test]
-fn only_ios_admits_a_list_that_starts_at_its_end() {
+fn opening_at_the_end_requires_a_placement_consumer() {
+    use exact_core_plan::AdmissionHost::*;
     let plan = contract::compile(&source(r#"scroll-start="end""#, 20)).unwrap();
     assert!(exact_core_link::admit_ios(&plan, false)
         .unwrap()
         .missing
         .is_empty());
-    let hostless = exact_core_link::admit(&plan).unwrap();
-    assert!(
-        hostless.missing.contains_key("list.window-policy"),
-        "{:?}",
-        hostless.missing
-    );
+    for host in [Portable, AndroidCanvas, AppKit, AndroidHybrid] {
+        let admission = exact_core_link::DYNAMIC
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap();
+        assert_eq!(
+            admission.missing.contains_key("list.window-policy"),
+            host != AndroidHybrid
+        );
+    }
 }
 
 /// A short drag whose live reports the host suppressed breaks the pin: its

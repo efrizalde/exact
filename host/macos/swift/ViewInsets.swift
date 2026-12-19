@@ -9,5 +9,7 @@ private struct WindowSample: Equatable {
 }
 private struct WindowSource {
   func followSystem(_ view: SessionView) {}
-  func sample(_ view: SessionView, safe: NSEdgeInsets) -> WindowSample { WindowSample() }
+  func sample(_ view: SessionView, safe: NSEdgeInsets, _ zoom: MacPageZoom) -> WindowSample {
+    WindowSample()
+  }
 }

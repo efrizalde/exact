@@ -179,8 +179,8 @@ fn web_admits_a_cookie_session_and_carries_the_account_runtime() {
             "url:\"/auth/session\"",
             "url:\"/auth/sign-out\"",
             "redirect:'error',credentials:'same-origin'",
-            "{cache:'no-store'}",
-            "(accountLeave(),",
+            "options.cache='no-store'",
+            "const login=request.login;",
             "new BroadcastChannel('exact-auth:'+accountApp+':'+accountIssuer)",
             "const session=accountId()",
             "accountIssuer=\"http://127.0.0.1:8787\"",
@@ -189,8 +189,7 @@ fn web_admits_a_cookie_session_and_carries_the_account_runtime() {
         ] {
             assert_eq!(page.matches(text).count(), 1, "{text}");
         }
-        // Both readers check the public account record before any login changes.
-        assert_eq!(page.matches("(accountValid(v),").count(), 2);
+        assert!(page.contains("accountValid(raw);"));
         for text in [
             "credentials:'omit'",
             "session=crypto.randomUUID()",
@@ -236,6 +235,10 @@ fn a_page_without_web_sign_in_carries_no_account_runtime() {
         ] {
             assert!(!page.contains(text), "{text}");
         }
+    }
+    // A header a cookie session reserves stays the author's here: the page sends no cookie.
+    for page in publish(&unconfirmed(&plain).0, COOKIE_MANIFEST) {
+        assert!(page.unwrap().contains("eXaCt-LoGiN"));
     }
 }
 
@@ -290,25 +293,85 @@ fn web_refuses_a_secret_header_in_a_cookie_session_app() {
     }
 }
 
-/// This slice publishes web sign-in for a page without routes, and refuses a routed one.
+const ROUTED: &str = include_str!("auth-cookie/routed.contract");
+
 #[test]
-fn web_refuses_account_sign_in_on_a_routed_page() {
-    let routed = COOKIE_SOURCE.replace(
-        "  view:\n    column:\n",
-        "  action follow(url: string):\n    nav = go(nav, url)\n  view:\n    column navigationKey=`${top(nav).id}` navigate=follow:\n",
-    );
-    // A routed page that only reads the account, with no turn of its own, is refused too.
-    let reading = "type Account = {\n  state: string,\n}\ncomponent App:\n  resource account = exactAccount() as shape Account\n  view:\n    text account.state\n";
+fn routed_sign_in_uses_the_document_account_runtime() {
+    refuses_account(ROUTED, WEB_MANIFEST, "exactAccount");
     for source in [
-        format!("routes nav:\n  home \"/\" render=build\n{routed}"),
-        format!("routes nav:\n  home \"/\" render=build\n{reading}"),
+        ROUTED,
+        &format!("routes nav:\n  home \"/\" render=build\n{ACCOUNT}"),
     ] {
+        for page in publish(source, COOKIE_MANIFEST) {
+            let page = page.unwrap();
+            assert_eq!(page.matches("r.exactAccount=Object.freeze(").count(), 1);
+            assert!(page.contains("credentials:'same-origin'"));
+            assert!(!page.contains("credentials:'omit'"));
+            assert!(!page.contains("exactLaunchScript"));
+            assert!(page.contains("options.cache='no-store'"));
+        }
+    }
+}
+
+#[test]
+fn routed_sign_in_requires_a_whole_document_without_kept_answers() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    std::fs::write(app.join("app.json"), COOKIE_MANIFEST).unwrap();
+    std::fs::write(app.join("app.contract"), ROUTED).unwrap();
+    let mut options = Build {
+        app: app.into(),
+        out: app.join("site"),
+        development: false,
+        fragment: None,
+    };
+    let embedded = exact_static_web::build_embed(&options, &Default::default());
+    options.fragment = Some("part".into());
+    let fragment = build(&options);
+    // A large route arm selects the release publisher's split templates.
+    let split = r#"routes nav:
+  home "/" render=build
+  profile "/profile" render=build
+type Account = { state: string }
+component App:
+  resource account = exactAccount() as shape Account
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    column navigationKey=`${top(nav).id}` navigate=follow:
+      text account.state
+      link href="/profile":
+        text "Open"
+      if top(nav).name == "home":
+        text "Long"
+      if top(nav).name == "profile":
+        text "Details"
+"#
+    .replace("Long", &"x".repeat(1250));
+    std::fs::write(app.join("app.contract"), split).unwrap();
+    options.fragment = None;
+    for (result, reason) in [
+        (embedded, "embedding"),
+        (fragment, "fragment"),
+        (build(&options), "split regions"),
+    ] {
+        assert!(
+            result.findings.iter().any(|d| d.message.contains(reason)),
+            "{:?}",
+            result.findings
+        );
+        assert!(!options.out.exists());
+    }
+    let kept = ROUTED.replace(
+        "greeting() as shape Profile",
+        "greeting() as shape Profile keep",
+    );
+    let persisted = ROUTED.replace("state draft = \"\"", "state draft = \"\" persist");
+    for (source, reason) in [(kept, "keep"), (persisted, "persist")] {
         for page in publish(&source, COOKIE_MANIFEST) {
-            let findings = page.unwrap_err();
+            let findings = page.err().expect("a private value can outlive this login");
             assert!(
-                findings.iter().any(|d| d
-                    .message
-                    .contains("account sign-in on the web is published for a page without routes")),
+                findings.iter().any(|d| d.message.contains(reason)),
                 "{findings:?}"
             );
         }
@@ -322,22 +385,29 @@ fn web_refuses_account_sign_in_on_a_routed_page() {
 fn a_page_reading_or_only_signing_out_carries_the_account_runtime() {
     let reading = "type Account = {\n  state: string,\n  subject: string,\n  error: string,\n}\ncomponent App:\n  resource account = exactAccount() as shape Account\n  view:\n    text account.state\n";
     let leaving = "type AuthOutcome = {\n  ok: bool,\n  code: string,\n  message: string,\n  retryable: bool,\n}\ncomponent App:\n  mutation signOutAttempt as shape AuthOutcome\n  action signOut:\n    send signOutAttempt = exactSignOut()\n  view:\n    button \"Sign out\" press=signOut\n";
-    for (source, rows) in [(reading, "accountRows=[0]"), (leaving, "accountRows=[]")] {
+    // Large release pages omit the unused resource delivery code.
+    let routed = format!(
+        "routes nav:\n  home \"/\" render=build\n{}{}",
+        leaving.replace("    button", "    column:\n      button"),
+        "      text \"Row\"\n".repeat(48),
+    );
+    for (source, rows) in [
+        (reading, "accountRows=[0]"),
+        (leaving, "accountRows=[]"),
+        (routed.as_str(), "accountRows=[]"),
+    ] {
         for page in publish(source, COOKIE_MANIFEST) {
             let page = page.unwrap();
             for text in [
                 rows,
                 "redirect:'error',credentials:'same-origin'",
-                "c.onmessage=e=>accountHeard(e.data);",
+                "accountChannel.onmessage=e=>accountHeard(e.data);",
                 "r.exactAccount=Object.freeze(",
-                "accountAfter(entry,turn(",
+                "const result=accountReceive(entry,reply,apply);",
             ] {
                 assert_eq!(page.matches(text).count(), 1, "{text}");
             }
-            assert_eq!(
-                page.contains("{cache:'no-store'}"),
-                rows == "accountRows=[0]"
-            );
+            assert!(page.contains("cache:'no-store'"));
         }
     }
 }
@@ -355,9 +425,7 @@ fn web_refuses_account_sign_in_in_a_snapshot_publication() {
     for page in publish(reading, &manifest.to_string()) {
         let findings = page.unwrap_err();
         assert!(
-            findings
-                .iter()
-                .any(|d| d.message.contains("account sign-in on the web")),
+            findings.iter().any(|d| d.message.contains("snapshot")),
             "{findings:?}"
         );
     }
@@ -376,11 +444,65 @@ fn cookie_account_replies_keep_the_raw_record_with_retained_numeric_rows() {
         let page = page.unwrap();
         for hook in [
             "return {value:$retain(row.value,row.decode(parsed)),raw:parsed};",
-            "accountSeen(answer.raw)",
+            "accountConfirm(request,answer.raw",
             "accountContinue(answer.raw)",
             "redirect:'error',credentials:'same-origin'",
         ] {
             assert_eq!(page.matches(hook).count(), 1, "{hook}");
+        }
+    }
+}
+
+/// `source` with a declared `Exact-Login` header, `source` with an event stream's handler,
+/// and the manifest that declares that stream.
+fn unconfirmed(source: &str) -> (String, String, String) {
+    let mut streams: serde_json::Value = serde_json::from_str(COOKIE_MANIFEST).unwrap();
+    streams["event_streams"] = serde_json::json!({"hello":{"on_event":"record"}});
+    let reserved = source.replace(
+        "source greeting() -> Profile:",
+        "source greeting() -> Profile:\n  header \"eXaCt-LoGiN\" \"none\"",
+    );
+    let callbacks = source.replace(
+        "component Notebook:",
+        "component Notebook:\n  action record:\n    refresh hello",
+    );
+    assert!(reserved != source && callbacks != source);
+    (reserved, callbacks, streams.to_string())
+}
+
+/// A cookie session binds every request to the login generation (LLP 1172.009 E5): the build
+/// refuses a source that sets the reserved header itself and a transport whose answers cannot
+/// confirm it. Contract has no source form for the other transports that carry no header.
+#[test]
+fn cookie_sessions_require_a_source_that_can_confirm_the_login() {
+    for source in [ROUTED, COOKIE_SOURCE] {
+        for transport in ["EventSource", "WebSocket", "beacon", "navigation"] {
+            let input = source.replace(
+                "source greeting() -> Profile:",
+                &format!("source greeting() -> Profile:\n  {transport} \"/events\""),
+            );
+            for page in publish(&input, COOKIE_MANIFEST) {
+                let findings = page.expect_err("unsupported source transport");
+                assert!(
+                    findings.iter().any(|d| d.message.contains(transport)),
+                    "{findings:?}"
+                );
+            }
+        }
+        let (reserved, callbacks, streams) = unconfirmed(source);
+        for (input, manifest, reason) in [
+            (reserved, COOKIE_MANIFEST.to_owned(), "reserved"),
+            (callbacks, streams, "event_streams"),
+        ] {
+            for result in publish(&input, &manifest) {
+                let findings = result.err().expect("unconfirmed source admitted");
+                assert!(
+                    findings
+                        .iter()
+                        .any(|d| d.message.contains("Exact-Login") && d.message.contains(reason)),
+                    "{findings:?}"
+                );
+            }
         }
     }
 }

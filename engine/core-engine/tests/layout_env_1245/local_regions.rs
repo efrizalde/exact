@@ -682,6 +682,10 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         edge(&mut engine, &scene),
         "Preferred vertical bar edge  unavailable"
     );
+    assert_eq!(
+        node_text(&mut engine, &scene, "sa-scroll-sidebar"),
+        "Sidebar  No reading"
+    );
     let top = 82.;
     let bottom = 34.;
     let safe_area = SafeAreaInsets {
@@ -694,6 +698,7 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         frame: [0., 0., 466., 678.],
         insets: [top, 84., bottom, 0.],
         vertical_bar_edge: 2,
+        sidebar_available: 1,
         available: 1,
         ..Default::default()
     };
@@ -719,6 +724,10 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     assert_eq!(
         edge(&mut engine, &scene),
         "Preferred vertical bar edge  leading"
+    );
+    assert_eq!(
+        node_text(&mut engine, &scene, "sa-scroll-sidebar"),
+        "Sidebar  Unavailable"
     );
     let read = |engine: &mut CoreEngine, scene: &Snapshot| {
         node_text(engine, scene, "sa-scroll-adjusted-verdict")

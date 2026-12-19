@@ -11,9 +11,7 @@ func macSchemeAppearance(_ scheme: UInt32) -> NSAppearance? {
   }
 }
 
-/// Flipped, layer-backed AppKit host view owning one Exact 3 session (`LLP 1252` D1/D3, `P12`).
-/// Installs strictly ONE viewport-level `NSTrackingArea` (never per-node tracking areas or
-/// `resetCursorRects()` overrides).
+/// One session owns the window's page and its single tracking area (LLP 1252 D3).
 final class SessionView: NSView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
@@ -54,8 +52,7 @@ final class SessionView: NSView {
     [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)] = []
   let appHandle: UnsafeMutableRawPointer?
   let sessionId: UInt64
-  let isPrimaryWindow: Bool
-  let rootedWindow: Bool
+  let isPrimaryWindow, rootedWindow: Bool
   var keyListeners = MacKeyListeners()
   var editorKeys = MacEditorKeys()
   var editorIdle = AppEditorIdle()
@@ -81,6 +78,7 @@ final class SessionView: NSView {
   var firstFrameTime: Double?
   private var localEventMonitor: Any?
   private var rootTrackingArea: NSTrackingArea?
+  var pageZoom = MacPageZoom()
   private var viewport = AppViewport()
   private enum ViewportLayout { case ready, applying, pending }
   private var viewportLayout = ViewportLayout.ready
@@ -170,8 +168,7 @@ final class SessionView: NSView {
   }
 
   private func installInputMonitor() {
-    // Flush any deferred `focusout` at the top of AppKit's event queue before the next key/mouse
-    // event runs so blur -> keystroke sequences never drop keys (`Exact2 Trap 11`).
+    // Dispatch the pending blur before a keystroke can reach the next responder.
     localEventMonitor = NSEvent.addLocalMonitorForEvents(
       matching: [.keyDown, .leftMouseDown, .rightMouseDown]
     ) { [weak self] event in
@@ -191,8 +188,7 @@ final class SessionView: NSView {
   override var isFlipped: Bool { true }
   override var acceptsFirstResponder: Bool { true }
 
-  /// Resolves the live light/dark appearance synchronously even right after `window.appearance = ...`
-  /// before AppKit's next display pass propagates `effectiveAppearance` (`Wave 2 B1`).
+  /// AppKit propagates the window's appearance on the next display pass.
   var isDarkAppearance: Bool {
     let ap = window?.appearance ?? appearance ?? effectiveAppearance
     return ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -348,9 +344,9 @@ final class SessionView: NSView {
   var layoutViewport = MacLayoutViewport()
   var placementScale: CGFloat = 1
 
-  private func updateWindowTextScale() {
+  func updateWindowTextScale() {
     guard let window, let macSetTextScale else { return }
-    let scale = window.backingScaleFactor
+    let scale = window.backingScaleFactor * pageZoom.factor
     guard let session, !retired, scale.isFinite, scale > 0, scale != textScale else { return }
     switch macSetTextScale(session, Float(scale)) {
     case 1:
@@ -382,10 +378,6 @@ final class SessionView: NSView {
 
   func take() {
     guard !retired, let session, !routeSheets.deferTake() else { return }
-    // Always re-arm the repeating clock before checking whether this turn produced a visible
-    // scene revision (`Wave 3b Bug #2`, matching iOS `ApplierTake.swift`): a tick whose state
-    // update produces no visual delta returns `nil` from `exact_session_take`, and returning
-    // before `rearmAppClock` permanently kills repeating `every(...)` timers!
     guard windowUpdates.drain(self, session) else { return }
     pumpMacCalls(self)
     defer {
@@ -400,6 +392,7 @@ final class SessionView: NSView {
         openingKeys.resume(self)
       }
     }
+    // A repeating timer needs its next wake even when this tick produced no scene.
     rearmAppClock(self)
     // Host commands wait for acknowledgement only when their turn has a new scene.
     // A window intent can retire this session before either path (LLP 1258.001 D2/D3).
@@ -452,7 +445,7 @@ final class SessionView: NSView {
         pointerInput.revalidate(self)
         if accepted {
           scrollGeometry.schedule(self)
-          acknowledgeAppHostCommands(self, session, &ack)
+          drainAppHostCommands(self, session, ack)
         }
       }
       drainClipboardWrites(self)
@@ -462,8 +455,7 @@ final class SessionView: NSView {
       // A measured list can publish a larger window once this revision is acknowledged.
       flushMacButtonSizes(self)
       flushAppScrollReports(self)
-      // Refresh hover/cursor AFTER `exact_session_acknowledge` so hover events never re-enter
-      // `take()` while a revision is still in flight under the one-in-flight rule.
+      // Hover can reenter take() once the revision is acknowledged.
       refreshPointerTarget()
       if firstFrameTime == nil {
         if isPrimaryWindow { macDeliveryFirstFrame() }
@@ -535,7 +527,6 @@ final class SessionView: NSView {
     }
   }
 
-  /// Resolves the currently focused AppKit responder back to a scene node id, if any.
   func activeFocusedMacNodeId() -> UInt32? {
     guard let responder = macInputWindow(self)?.firstResponder as? NSView else { return nil }
     var cur: NSView? = responder

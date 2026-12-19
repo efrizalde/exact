@@ -201,6 +201,10 @@ final class AppearanceChecks {
           .onDrag, .interactiveWithAccessory, .none,
         ]
         check(scroll.keyboardDismissMode == dismissal[stage], "scroll keyboard dismissal")
+        check(
+          scroll.contentSize.height <= scroll.bounds.height
+            && scroll.alwaysBounceVertical == (dismissal[stage] != .none),
+          "vertical drag for keyboard dismissal on fitting content")
         snap.mode = stage
         for x: CGFloat in [0, 90, 150, 240, 280, 350, 450, 550, 600] {
           var actual = CGPoint(x: x, y: 0)

@@ -98,6 +98,7 @@ impl Resident {
                 "--exact",
                 "close_tests::close_is_answered_before_the_resident_exits",
                 "--nocapture",
+                "--quiet",
             ])
             .env(MODE, mode)
             .stdout(Stdio::piped())

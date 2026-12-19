@@ -86,7 +86,8 @@ mod list_placement;
 mod origin_product;
 pub use origin_product::{
     build as build_origin_product, build_probe as build_origin_probe, build_target_origin_archive,
-    build_target_origin_archive_with_options,
+    build_target_origin_archive_with_options, identifiers as origin_identifiers,
+    origin_session_links,
 };
 mod app_bytecode;
 mod products;
@@ -710,12 +711,15 @@ fn build_at(
             prebuilt::registry(every_row, lists, &bytes)?
         };
         navigation = router || dynamic_core;
-        if owner.chain || owner.vertical_bar {
+        if owner.chain || owner.vertical_bar || owner.sidebar {
             sources.push(root().join("apple/swift/SessionChain.swift"));
         }
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
-            if owner.chain || owner.vertical_bar {
+            if owner.sidebar && paths::sdk_version(&sdk)? >= (27, 0) {
+                sources.push(root().join("apple/swift/TabSidebar.swift"));
+            }
+            if owner.chain || owner.vertical_bar || owner.sidebar {
                 sources.push(root().join("apple/swift/NativeChain.swift"));
             }
         }

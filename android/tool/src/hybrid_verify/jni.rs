@@ -4,39 +4,39 @@ use exact_plan::Plan;
 pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &str) -> Result<()> {
     let open_url = exact_core_plan::open_url_required(plan);
     let settings = plan.root_settings_required();
+    let placement = exact_core_plan::lists::places(plan);
     let wake = exact_core_plan::wakelock_required(plan);
     let date = exact_core_plan::needs_date_picker(plan);
     let wall_clock = exact_origin_state::time::reads_wall_clock(plan);
-    for (name, required) in [
-        ("exact.android.ExactPickerHost", date),
-        ("exact.android.ExactPickerHostStubKt", false),
-        ("exact.android.SettingsNative", settings),
-        ("exact.android.LocalCalls", calls),
-        ("exact.android.app.GeneratedLocalCalls", calls),
-        ("exact.android.power.WakeNative", wake),
-        ("exact.android.WallClockNative", wall_clock),
-        ("exact.android.OpenUrlNative", open_url),
-    ] {
-        if dex.contains(name) != required {
+    // These bridges use the JNI short name. No identifier needs escaping.
+    let classes: &[(&str, bool, &[&str])] = &[
+        ("ExactPickerHost", date, &[]),
+        ("ExactPickerHostStubKt", false, &[]),
+        ("PlacementNative", placement, &["scale", "answer", "scroll"]),
+        ("SettingsNative", settings, &["createApp"]),
+        ("LocalCalls", calls, &["take", "complete", "sample"]),
+        ("app.GeneratedLocalCalls", calls, &[]),
+        ("power.WakeNative", wake, &["takeDelta"]),
+        ("WallClockNative", wall_clock, &["create", "refresh"]),
+        ("OpenUrlNative", open_url, &["take"]),
+    ];
+    let exports: HashSet<_> = symbols
+        .lines()
+        .filter_map(parse_nm_symbol_line)
+        .filter_map(|(ty, name)| matches!(ty, 'T' | 'W').then_some(name))
+        .collect();
+    for &(class, required, methods) in classes {
+        let name = format!("exact.android.{class}");
+        if dex.contains(&name) != required {
             return Err(format!("DEX class {name} mismatch (required={required})"));
         }
-    }
-    for (name, required) in [
-        ("Java_exact_android_SettingsNative_createApp", settings),
-        ("Java_exact_android_LocalCalls_take", calls),
-        ("Java_exact_android_LocalCalls_complete", calls),
-        ("Java_exact_android_LocalCalls_sample", calls),
-        ("Java_exact_android_power_WakeNative_takeDelta", wake),
-        ("Java_exact_android_WallClockNative_create", wall_clock),
-        ("Java_exact_android_WallClockNative_refresh", wall_clock),
-        ("Java_exact_android_OpenUrlNative_take", open_url),
-    ] {
-        let exported = symbols
-            .lines()
-            .filter_map(parse_nm_symbol_line)
-            .any(|(ty, symbol)| matches!(ty, 'T' | 'W') && symbol == name);
-        if exported != required {
-            return Err(format!("JNI export {name} mismatch (required={required})"));
+        for method in methods {
+            let symbol = format!("Java_{}_{method}", name.replace('.', "_"));
+            if exports.contains(symbol.as_str()) != required {
+                return Err(format!(
+                    "JNI export {symbol} mismatch (required={required})"
+                ));
+            }
         }
     }
     Ok(())

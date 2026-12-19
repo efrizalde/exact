@@ -407,6 +407,7 @@ final class Snapshot {
 // Host shims for isolated production Applier/Controls/Borders/Scroll/WorkspaceRules testing.
 let macosHasScroll = true
 let macosHasDialogs = true
+func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
 let macosHasTestIdentifiers = false
 let macosHasMaterial = false
 let macosHasNavChrome = false
@@ -500,9 +501,10 @@ func exact_snapshot_side_text(_ raw: Int, _ table: UInt32, _ id: UInt64, _ targe
 }
 
 struct MacRouteOwners {
+  var mount: (node: UInt32, pane: NSView)?
+  var hasMounts: Bool { mount != nil }
+  func pane(_ id: UInt32, _ gen: UInt32) -> NSView? { mount?.node == id ? mount?.pane : nil }
   func retainMounted(_ snapshot: Snapshot) {}
-  var hasMounts = false
-  func pane(_ id: UInt32, _ gen: UInt32) -> NSView? { nil }
   func localOrigin(_ id: UInt32, _ gen: UInt32, _ o: CGPoint) -> CGPoint { o }
 }
 
@@ -1068,7 +1070,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   func verifyPlacementParity(_ label: String) {
     for id in snap.all {
       guard let view = host.views[id] else { continue }
-      let (expectedParent, rawFrame, absOrigin) = host.placement(id, in: snap)
+      let (expectedParent, rawFrame, absOrigin, _) = host.placement(id, in: snap)
       let expectedFrame = PixelGrid(scale: host.textScale).snapRect(
         rawFrame, origin: absOrigin, in: expectedParent)
       precondition(view.superview === expectedParent, "\(label): wrong superview for \(id)")
@@ -1299,6 +1301,8 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(button.accessibilityFrame() == screen.offsetBy(dx: 0, dy: 8))
   precondition(button.convert(button.bounds, to: list).minY == 58)
   verifyPlacementParity("translated document")
+  host.resnapDescendants(40, in: snap)
+  precondition(button.frame == local, "resnapping lost the document translation")
   moveRows(98, height: 60)
   precondition(button.frame.height == 60 && row.convert(row.bounds, to: list).minY == 118)
   moveRows(106, height: 60)
@@ -1349,6 +1353,23 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(list.flippedDoc.bounds.origin == .zero)
   precondition(button.accessibilityFrame() == original.offsetBy(dx: 84, dy: -8))
   precondition(row.convert(row.bounds, to: list).minX == 26)
+
+  // Half a sheet pixel is a whole pixel in the zoomed window.
+  let priorScale = host.textScale
+  let sheet = NSWindow(
+    contentRect: win.frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let scale = sheet.backingScaleFactor
+  host.textScale = 2 * scale
+  host.routeOwners.mount = (40, sheet.contentView!)
+  moveRows(106, whole: true)
+  moveRows(106 + Float(0.5 / scale))
+  precondition(list.flippedDoc.bounds.minY == 0, "fractional sheet shift moved the document")
+  precondition(button.frame.minY == 106 + 1 / scale)
+  moveRows(98 + Float(0.5 / scale))
+  precondition(list.flippedDoc.bounds.minY == 8 && host.lastApplyPlacementCount == 1)
+  precondition(button.frame.minY == 106 + 1 / scale)
+  host.routeOwners.mount = nil
+  host.textScale = priorScale
 
   // The tick and both labels move. Only one label also changes its paint.
   func labels(_ offset: Float, whole: Bool = false, paint: ExactScenePaint? = nil) {

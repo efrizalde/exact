@@ -1,0 +1,22 @@
+component App:
+  state count = 200
+  state before = 0
+  state extra = 0
+  action add:
+    count = count + 1
+  action fill:
+    count = 200
+  action prepend:
+    before = before + 1
+  action grow:
+    extra = extra + 20
+  view:
+    column width="100%" height="100%":
+      button "Fill" testId="fill" press=fill
+      button "Add" testId="add" press=add
+      button "Prepend" testId="prepend" press=prepend
+      button "Grow" testId="grow" press=grow
+      list virtualized=true listStyle="none" estimated-item-height=40 testId="feed" width="100%" height=200 scroll-start="end" scrollFollowEnd=true:
+        for i in range(min(count + before, 512)) key=i - before:
+          row testId=`item-${i}` width="100%" height=(i == 180 ? 40 + extra : 40):
+            text i

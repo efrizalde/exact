@@ -513,6 +513,24 @@ fn only_an_intact_template_with_the_same_native_inputs_is_reusable() {
 use crate::select::dynamic_dev_selection;
 
 #[test]
+fn page_zoom_template_provides_the_command_and_popover_transform() {
+    let mut host = dynamic_dev_selection("14.0");
+    for enabled in [true, false] {
+        assert_eq!(host.capabilities().contains("page_zoom"), enabled);
+        let (_, swift) = super::emit_links(&host);
+        assert_eq!(
+            swift.contains(include_str!("../swift/PageZoom.swift")),
+            enabled
+        );
+        assert_eq!(
+            swift.contains(include_str!("../swift/PagePopovers.swift")),
+            enabled
+        );
+        host.page_zoom = false;
+    }
+}
+
+#[test]
 fn missing_native_features_prevent_reuse() {
     let host = dynamic_dev_selection("14.0");
     assert!(host.capabilities().contains("core.bound_path"));

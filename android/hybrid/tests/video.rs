@@ -6,7 +6,6 @@ mod wire;
 
 #[cfg(all(exact_native, exact_video))]
 mod video_tests {
-    use exact_android::video::{decode_video_tail, VIDEO_TAIL_MAGIC};
     use exact_android::{FixedMeasure, Session};
     use exact_engine_api::{SafeAreaInsets, Viewport};
 
@@ -52,12 +51,6 @@ component App
         text "Toggle"
 "##;
 
-    fn extract_exvd(delta: &[u8]) -> Option<exact_android::video::VideoTail> {
-        let magic = VIDEO_TAIL_MAGIC.to_le_bytes();
-        let pos = delta.windows(4).rposition(|w| w == magic)?;
-        decode_video_tail(&delta[pos..])
-    }
-
     fn find_button(session: &Session, test_id: &str) -> (u32, u32) {
         let rev = session.snapshot().header.revision;
         let _ = rev;
@@ -95,10 +88,11 @@ component App
         .unwrap();
 
         // 1. Initial whole delta includes VideoMedia row in snapshot and EXVD tail.
+        let mut mirror = crate::wire::Mirror::default();
         let d1 = session
             .take_and_acknowledge_delta()
             .expect("initial whole delta");
-        let tail1 = extract_exvd(&d1).expect("initial EXVD video tail");
+        let tail1 = mirror.apply(&d1).video.expect("initial EXVD video tail");
         assert!(tail1.whole);
         assert_eq!(tail1.upserts.len(), 1);
         let v1 = &tail1.upserts[0];
@@ -123,7 +117,10 @@ component App
         let d2 = session
             .take_and_acknowledge_delta()
             .expect("delta after pause");
-        let tail2 = extract_exvd(&d2).expect("incremental EXVD tail after pause");
+        let tail2 = mirror
+            .apply(&d2)
+            .video
+            .expect("incremental EXVD tail after pause");
         assert!(!tail2.whole);
         assert_eq!(tail2.upserts.len(), 1);
         assert_ne!(tail2.upserts[0].flags & (1 << 0), 0, "paused=true");
@@ -135,7 +132,10 @@ component App
         let d3 = session
             .take_and_acknowledge_delta()
             .expect("delta after src swap");
-        let tail3 = extract_exvd(&d3).expect("incremental EXVD tail after src swap");
+        let tail3 = mirror
+            .apply(&d3)
+            .video
+            .expect("incremental EXVD tail after src swap");
         assert_eq!(tail3.upserts[0].src, "assets/videos/demo-b.m4v");
 
         // 4. Dynamic `muted` toggle clears muted bit.
@@ -144,7 +144,10 @@ component App
         let d4 = session
             .take_and_acknowledge_delta()
             .expect("delta after unmute");
-        let tail4 = extract_exvd(&d4).expect("incremental EXVD tail after unmute");
+        let tail4 = mirror
+            .apply(&d4)
+            .video
+            .expect("incremental EXVD tail after unmute");
         assert_eq!(tail4.upserts[0].flags & (1 << 2), 0, "muted=false");
 
         // 5. Conditional unmount retires video node and emits removal in EXVD tail.
@@ -158,7 +161,10 @@ component App
         let d5 = session
             .take_and_acknowledge_delta()
             .expect("delta after conditional unmount");
-        let tail5 = extract_exvd(&d5).expect("EXVD removal tail after unmount");
+        let tail5 = mirror
+            .apply(&d5)
+            .video
+            .expect("EXVD removal tail after unmount");
         assert_eq!(tail5.removals, vec![video_id]);
         assert!(tail5.upserts.is_empty());
     }
@@ -182,7 +188,10 @@ component App
         )
         .unwrap();
         let delta = session.take_and_acknowledge_delta().unwrap();
-        let tail = extract_exvd(&delta).expect("EXVD tail");
+        let tail = crate::wire::Mirror::default()
+            .apply(&delta)
+            .video
+            .expect("EXVD tail");
         assert_eq!(tail.upserts.len(), 1);
         assert_ne!(
             tail.upserts[0].flags & (1 << 0),
@@ -210,7 +219,10 @@ component App
         )
         .unwrap();
         let delta = session.take_and_acknowledge_delta().unwrap();
-        let tail = extract_exvd(&delta).expect("EXVD tail");
+        let tail = crate::wire::Mirror::default()
+            .apply(&delta)
+            .video
+            .expect("EXVD tail");
         assert_eq!(tail.upserts.len(), 1);
         assert_eq!(tail.upserts[0].flags & (1 << 0), 0, "autoplay=true plays");
         assert_eq!(
@@ -534,7 +546,6 @@ component NotFound
 #[cfg(all(exact_native, exact_video))]
 #[test]
 fn video_nested_below_depth_64_mounts_and_emits_exvd() {
-    use exact_android::video::{decode_video_tail, VIDEO_TAIL_MAGIC};
     use exact_android::{FixedMeasure, Session};
     use exact_engine_api::{SafeAreaInsets, Viewport};
 
@@ -565,12 +576,10 @@ fn video_nested_below_depth_64_mounts_and_emits_exvd() {
     )
     .unwrap();
     let delta = session.take_and_acknowledge_delta().expect("initial delta");
-    let magic = VIDEO_TAIL_MAGIC.to_le_bytes();
-    let pos = delta
-        .windows(4)
-        .rposition(|w| w == magic)
-        .expect("EXVD tail");
-    let tail = decode_video_tail(&delta[pos..]).expect("decoded EXVD tail");
+    let tail = wire::Mirror::default()
+        .apply(&delta)
+        .video
+        .expect("decoded EXVD tail");
     assert_eq!(tail.upserts.len(), 1);
     let vid = tail.upserts[0].node;
     let mut depth = 0usize;

@@ -34,26 +34,20 @@ private final class ExactRefreshControl: UIRefreshControl {
 /// Non-refresh apps omit this file completely and link zero symbols (`0 B` on `apps/hello`).
 @MainActor
 final class RefreshHost: NSObject {
-  private final class Entry {
+  @MainActor private final class Entry {
     weak var scroll: UIScrollView?
-    let control: ExactRefreshControl
-    let priorAlwaysBounceVertical: Bool
+    let control = ExactRefreshControl()
+    let independentBounce: Bool
     var refreshing: Bool
     var hasHandler: Bool
     var pendingBeginRefreshing: Bool = false
     var awaitingPullTurn: Bool = false
     var awaitingTurnTarget: UInt64 = 0
 
-    init(
-      scroll: UIScrollView,
-      control: ExactRefreshControl,
-      priorAlwaysBounceVertical: Bool,
-      refreshing: Bool,
-      hasHandler: Bool
-    ) {
+    init(scroll: UIScrollView, refreshing: Bool, hasHandler: Bool) {
       self.scroll = scroll
-      self.control = control
-      self.priorAlwaysBounceVertical = priorAlwaysBounceVertical
+      // Dismissal can change while the control is attached. Only save unrelated bounce.
+      independentBounce = scroll.alwaysBounceVertical && scroll.keyboardDismissMode == .none
       self.refreshing = refreshing
       self.hasHandler = hasHandler
     }
@@ -108,9 +102,8 @@ final class RefreshHost: NSObject {
         if scroll.refreshControl === entry.control {
           scroll.refreshControl = nil
         }
-        if scroll.alwaysBounceVertical != entry.priorAlwaysBounceVertical {
-          scroll.alwaysBounceVertical = entry.priorAlwaysBounceVertical
-        }
+        let bounce = entry.independentBounce || scroll.keyboardDismissMode != .none
+        if scroll.alwaysBounceVertical != bounce { scroll.alwaysBounceVertical = bounce }
       }
     }
     entry.scroll = nil
@@ -158,22 +151,15 @@ final class RefreshHost: NSObject {
     if let previous = entries.removeValue(forKey: id) {
       teardown(previous)
     }
-    let control = ExactRefreshControl()
+    let entry = Entry(scroll: scroll, refreshing: wantRefreshing, hasHandler: hasHandler)
+    let control = entry.control
     control.host = self
     control.nodeId = id
     control.addTarget(self, action: #selector(handleValueChanged(_:)), for: .valueChanged)
-    let priorBounce = scroll.alwaysBounceVertical
-    if !priorBounce {
+    if !scroll.alwaysBounceVertical {
       scroll.alwaysBounceVertical = true
     }
     scroll.refreshControl = control
-    let entry = Entry(
-      scroll: scroll,
-      control: control,
-      priorAlwaysBounceVertical: priorBounce,
-      refreshing: wantRefreshing,
-      hasHandler: hasHandler
-    )
     entries[id] = entry
     nodeByControl[ObjectIdentifier(control)] = id
     if wantRefreshing {

@@ -120,6 +120,12 @@ fn from_plan(
     if exact_core_link::plan_uses_android_transforms(plan) {
         return Err("Android transforms require --cfg exact_native --cfg exact_transforms".into());
     }
+    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_gradients))))]
+    if exact_core_link::plan_uses_gradient(plan) {
+        return Err(
+            "Android linear backgrounds require --cfg exact_native --cfg exact_gradients".into(),
+        );
+    }
     #[cfg(all(not(exact_core_product), not(all(exact_native, exact_hrefs))))]
     if exact_core_link::plan_uses_hrefs(plan) {
         return Err("Android external links require --cfg exact_native --cfg exact_hrefs".into());
@@ -168,6 +174,8 @@ fn from_plan(
             links.property_mask & !exact_core_plan::TABS | exact_core_plan::tabs(plan);
         CoreEngine::selected(plan.clone(), session_id, host, links)?
     };
+    #[cfg(all(exact_native, exact_android_placement))]
+    engine.set_list_placement(true, 0.);
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
     engine.set_drawn_bars(true);

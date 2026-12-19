@@ -1151,7 +1151,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
         let reset = fresh.finish_journal_replay();
         if reset {
-            seen.presented = 0;
+            seen = Revisions::default();
         }
         (self.engine, self.books) = (fresh, books);
         self.state_schema = None;
@@ -1216,7 +1216,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 let Some(op) = record.call() else {
                     if engine.finish_journal_replay() {
                         (taken, applied) = (None, None);
-                        seen.presented = 0;
+                        seen = Revisions::default();
                     }
                     continue;
                 };
