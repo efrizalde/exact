@@ -15,7 +15,7 @@ use crate::{
 use std::fmt::Write;
 
 pub const BEFORE_CLASS: &str = "exact-before-";
-const VOID: [&str; 5] = ["br", "img", "input", "link", "meta"];
+const VOID: [&str; 6] = ["br", "hr", "img", "input", "link", "meta"];
 
 /// The URL path the reading of `path` is served at, beside the original so
 /// that relative references resolve the same.
@@ -71,6 +71,18 @@ pub fn html(doc: &Document<'_>, styles: &Styles) -> String {
                 ".{BEFORE_CLASS}{idx}::before{{content:'';{css}}}"
             )
             .unwrap();
+        }
+    }
+    for action in &doc.actions {
+        if let crate::mutations::ScriptAction::WidthClass {
+            index,
+            class,
+            width,
+        } = action
+        {
+            // The original width is inline. Only the replacement class overrides it.
+            let id = &doc.elements[*index].attrs["id"];
+            write!(extra_style, "#{id}.{class}{{width:{width}!important}}").unwrap();
         }
     }
     element(doc, styles, &extra_style, 0, &mut out);

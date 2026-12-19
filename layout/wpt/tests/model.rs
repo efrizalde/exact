@@ -21,6 +21,7 @@ use std::{
 
 mod baseline;
 mod controls;
+mod definite;
 mod fieldset;
 mod flow;
 mod grid_labels;
@@ -191,7 +192,7 @@ fn compute(
             });
         let writing = Writing { mode, direction };
         let mut rules = cascade.physical(writing);
-        fieldset::defaults(name, writing, &mut rules)?;
+        crate::model_names::element_defaults(name, writing, &mut rules)?;
         let control = crate::document::form_control(name);
         if control {
             controls::declarations(&rules)?;
@@ -731,7 +732,7 @@ fn compute(
         } else if !viewport {
             let computed = Overflow::computed_pair(overflow);
             if computed[0] == computed[1] {
-                if computed[0] != Overflow::Visible {
+                if computed[0] != Overflow::Visible || name == "hr" {
                     emit("overflow", overflow_name(computed[0]));
                 }
             } else {
@@ -842,6 +843,7 @@ pub fn convert_with_overrides(
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
 ) -> Result<Case, String> {
     let mut styles = compute(doc, doc_path, files, overrides)?;
+    grid_tracks::validate_placement_edits(doc, &styles)?;
     tables::validate_positioned(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
@@ -991,13 +993,12 @@ pub fn convert_with_overrides(
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
-        independent_text: flow::independent_text(
+        independent_text: flow::labels(
             doc,
             &styles,
             &computed,
             before_boxes.iter().any(Option::is_some),
-        )
-        .unwrap_or_default(),
+        )?,
         unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,
@@ -1140,9 +1141,6 @@ impl Build<'_, '_, '_> {
         let key = self.tree.insert(parent, computed.style.clone());
         self.nodes[index] = key;
         self.tree.set_text_style(key, computed.text.clone());
-        if self.independent_text.contains(&index) {
-            return Ok(());
-        }
         if !style.hidden && style.display == Display::Table {
             return self.table(index, key);
         }
@@ -1169,7 +1167,7 @@ impl Build<'_, '_, '_> {
         let verified_font = style.font.ready(self.doc);
         let local_scroll =
             node.name == "body" && !maintained_space && self.local_scroll_checks(index);
-        let mut independent_labels = false;
+        let mut independent_labels = self.independent_text.contains(&index);
         // An in-flow inline box takes part in its line with its own font's
         // metrics, even when it is empty. Replaced inline elements are atomic inlines.
         if !style.hidden
@@ -1237,8 +1235,7 @@ impl Build<'_, '_, '_> {
                     let all_atoms_safe = node.children.iter().all(|child| match child {
                         Child::Text(t) => css_whitespace(t) && !maintained_space,
                         Child::Element(id) => {
-                            self.independent_text.contains(id)
-                                || !self.subtree_has_text(*id)
+                            !self.subtree_needs_text_metrics(*id)
                                 || (self.styles[*id].font.ready(self.doc)
                                     && atomic(self.styles[*id].display))
                         }

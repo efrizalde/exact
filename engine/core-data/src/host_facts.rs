@@ -171,35 +171,41 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
     }
 }
 
-fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
+fn project_record(plan: &Plan, ty: TypesId, read: impl Fn(&str) -> Option<Value>) -> Option<Value> {
     let record = plan.type_(ty);
     if record.kind != TypeKind::Record {
         return None;
     }
-    let format_locale = if facts.format_locale.is_empty() {
-        facts.locale.as_str()
-    } else {
-        facts.format_locale.as_str()
-    };
     let fields = record
         .fields
         .iter()
         .map(|index| {
             let field = plan.field(index);
-            let value = match plan.str(field.name) {
-                "epochAtZero" => Value::Number(facts.epoch_at_zero),
-                "utcOffset" => Value::Number(facts.utc_offset),
-                "locale" => Value::str(&facts.locale),
-                "formatLocale" => Value::str(format_locale),
-                "resolvedLocale" => Value::str(&facts.resolved_locale),
-                "timeZone" => Value::str(&facts.time_zone),
-                "seed" => Value::Number(facts.seed),
-                _ => return None,
-            };
+            let value = read(plan.str(field.name))?;
             value.conforms(plan, field.ty).then_some(value)
         })
         .collect::<Option<Vec<_>>>()?;
     Some(Value::record(fields))
+}
+
+fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
+    let format_locale = if facts.format_locale.is_empty() {
+        facts.locale.as_str()
+    } else {
+        facts.format_locale.as_str()
+    };
+    project_record(plan, ty, |name| {
+        Some(match name {
+            "epochAtZero" => Value::Number(facts.epoch_at_zero),
+            "utcOffset" => Value::Number(facts.utc_offset),
+            "locale" => Value::str(&facts.locale),
+            "formatLocale" => Value::str(format_locale),
+            "resolvedLocale" => Value::str(&facts.resolved_locale),
+            "timeZone" => Value::str(&facts.time_zone),
+            "seed" => Value::Number(facts.seed),
+            _ => return None,
+        })
+    })
 }
 
 /// At link time select any window field. At delivery refresh only the rows
@@ -233,69 +239,45 @@ pub const NATIVE_SHARE: bool = cfg!(all(
 ));
 
 pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
-    let record = plan.type_(row.ty);
-    if plan.str(row.source) != exact_plan::page::SOURCE
-        || row.args.len != 0
-        || row.each.len != 0
-        || record.kind != TypeKind::Record
-    {
+    if plan.str(row.source) != exact_plan::page::SOURCE || row.args.len != 0 || row.each.len != 0 {
         return None;
     }
     let page = facts.window_page.unwrap_or_default();
     let window_name = if cfg!(exact_host_appkit) { "main" } else { "" };
     #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     let window_name = facts.window_name.as_deref().unwrap_or(window_name);
-    let fields = record
-        .fields
-        .iter()
-        .map(|i| {
-            let field = plan.field(i);
-            let name = plan.str(field.name);
-            let value = match name {
-                "name" => Value::str(window_name),
-                "canShare" if NATIVE_SHARE => Value::Bool(true),
-                "platform" if cfg!(target_os = "ios") => Value::str("ios"),
-                "platform" if cfg!(target_os = "macos") => Value::str("macos"),
-                "platform" if cfg!(target_os = "android") => Value::str("android"),
-                #[cfg(not(exact_core_no_std))]
-                "platform" if !cfg!(target_arch = "wasm32") => Value::str(std::env::consts::OS),
-                "platform" if !cfg!(target_arch = "wasm32") => return None,
-                _ => page.field(name)?,
-            };
-            value.conforms(plan, field.ty).then_some(value)
+    project_record(plan, row.ty, |name| {
+        Some(match name {
+            "name" => Value::str(window_name),
+            "canShare" if NATIVE_SHARE => Value::Bool(true),
+            "platform" if cfg!(target_os = "ios") => Value::str("ios"),
+            "platform" if cfg!(target_os = "macos") => Value::str("macos"),
+            "platform" if cfg!(target_os = "android") => Value::str("android"),
+            #[cfg(not(exact_core_no_std))]
+            "platform" if !cfg!(target_arch = "wasm32") => Value::str(std::env::consts::OS),
+            "platform" if !cfg!(target_arch = "wasm32") => return None,
+            _ => page.field(name)?,
         })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Value::record(fields))
+    })
 }
 
 fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value> {
-    let record = plan.type_(ty);
-    if record.kind != TypeKind::Record {
-        return None;
-    }
-    let fields = record
-        .fields
-        .iter()
-        .map(|index| {
-            let field = plan.field(index);
-            let value = match plan.str(field.name) {
-                "stream" => Value::str(&d.stream),
-                "seq" => Value::Number(d.seq as f64),
-                "embeddedSeq" => Value::Number(d.embedded_seq as f64),
-                "staged" => Value::Bool(d.staged),
-                #[cfg(any(not(exact_core_product), exact_delivery_check))]
-                "checkStatus" => Value::str(DELIVERY_CHECK_STATES.get(d.check_status as usize)?),
-                "sunset" => Value::str(&d.sunset),
-                "interpreted" => Value::list(d.interpreted.iter().map(|s| Value::str(s)).collect()),
-                "compatibilityId" => Value::str(&d.compatibility_id),
-                "version" => Value::str(&d.version),
-                "buildNumber" => Value::str(&d.build_number),
-                _ => return None,
-            };
-            value.conforms(plan, field.ty).then_some(value)
+    project_record(plan, ty, |name| {
+        Some(match name {
+            "stream" => Value::str(&d.stream),
+            "seq" => Value::Number(d.seq as f64),
+            "embeddedSeq" => Value::Number(d.embedded_seq as f64),
+            "staged" => Value::Bool(d.staged),
+            #[cfg(any(not(exact_core_product), exact_delivery_check))]
+            "checkStatus" => Value::str(DELIVERY_CHECK_STATES.get(d.check_status as usize)?),
+            "sunset" => Value::str(&d.sunset),
+            "interpreted" => Value::list(d.interpreted.iter().map(|s| Value::str(s)).collect()),
+            "compatibilityId" => Value::str(&d.compatibility_id),
+            "version" => Value::str(&d.version),
+            "buildNumber" => Value::str(&d.build_number),
+            _ => return None,
         })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Value::record(fields))
+    })
 }
 
 fn project_activities(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {

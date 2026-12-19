@@ -115,8 +115,8 @@ use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
 pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
 pub use swift_hooks::{
-    emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, TIER2_TEXT_C_HEADER,
-    WORKER_ENGINE_C_HEADER,
+    emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, standalone_search_hooks,
+    TIER2_TEXT_C_HEADER, WORKER_ENGINE_C_HEADER,
 };
 pub mod resident;
 pub mod seed_patches;
@@ -564,10 +564,6 @@ fn build_at(
         let textarea = field && (reloadable || crate::selection::textarea(&plan));
         let growing_textarea =
             textarea && (reloadable || crate::selection::growing_textarea(&plan));
-        if growing_textarea {
-            sources.push(root().join("apple/swift/GrowingTextArea.swift"));
-        }
-        captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, textarea);
         field_policy = reloadable || crate::selection::field_policy(&plan);
         let resident_submit = resident.is_some() && !canvas;
         let field_submit = resident_submit
@@ -671,15 +667,18 @@ fn build_at(
             prebuilt::registry(every_row, lists, &bytes)?
         };
         let navigation = router || dynamic_core;
-        if owner.chain || owner.vertical_bar || owner.sidebar {
+        if owner.samples_bands() {
             sources.push(root().join("apple/swift/SessionChain.swift"));
         }
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
+            if owner.bar_width {
+                sources.push(root().join("apple/swift/AdjacentBar.swift"));
+            }
             if owner.sidebar && paths::sdk_version(&sdk)? >= (27, 0) {
                 sources.push(root().join("apple/swift/TabSidebar.swift"));
             }
-            if owner.chain || owner.vertical_bar || owner.sidebar {
+            if owner.samples_bands() {
                 sources.push(root().join("apple/swift/NativeChain.swift"));
             }
         }
@@ -1161,7 +1160,7 @@ fn build_at(
             development,
             dynamic_core,
         );
-        hooks.select_header_search(search && origin.is_none(), &mut sources);
+        hooks.select_editors(search && origin.is_none(), keyboard_host, &mut sources);
         hooks.select_chrome_extras(nav_chrome, &plan, reloadable, &mut sources);
         hooks.select_menus(
             &mut registry,

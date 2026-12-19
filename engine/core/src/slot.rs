@@ -193,6 +193,13 @@ impl<T> PagedColumn<T> {
             .filter(|(g, _)| *g == id.generation)
             .map(|(_, value)| value)
     }
+    pub(crate) fn get_mut(&mut self, id: SlotId) -> Option<&mut T> {
+        self.rows
+            .get_mut(id.slot)?
+            .as_mut()
+            .filter(|(g, _)| *g == id.generation)
+            .map(|(_, value)| value)
+    }
     pub fn insert(&mut self, id: SlotId, value: T) -> Result<(), CoreFault> {
         self.rows.ensure(id.slot)?;
         let cell = self.rows.get_mut(id.slot).ok_or(CoreFault::OutOfBounds)?;

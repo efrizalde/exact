@@ -866,20 +866,25 @@ class Prebuilt(unittest.TestCase):
 
             def app_copy(name, suffix, initial_pin=pin):
                 app = root / f"{name}-{suffix}"
-                shutil.copytree(CHECKOUT / "apps" / name, app)
+                parent = "contract/cli/tests/fixtures" if name == "preflight" else "apps"
+                shutil.copytree(CHECKOUT / parent / name, app)
                 app_file = app / "app.json"
                 write(app_file, dict(json.loads(app_file.read_bytes()), toolchain=initial_pin))
                 return app
 
             motion_cache = root / "gesture-cache"
             installed_cli = motion_cache / digest / "bin/exact"
-            for name in ("hello", "apple-gestures"):
+            for name in ("hello", "preflight", "apple-gestures"):
                 app = app_copy(name, "motion")
                 site = root / f"{name}-motion-site"
                 output, trace = clean_build(root, release, env, app, s.origin, motion_cache, site,
                                             airgapped=True, trace=True, allow_execs=(release, installed_cli))
                 passed(output)
                 assert_execs(trace, release, installed_cli)
+                if name == "preflight":
+                    packages = site / "exact-pkg"
+                    files = {p.relative_to(packages).as_posix() for p in packages.rglob("*.mjs")}
+                    assert files == {"keyboard/keyboard.mjs", "media/audio.mjs", "sign-in/apple.mjs"}, files
                 selected = {part for part, row in record["parts"].items()
                             if (motion_cache / row["hash"]).exists()}
                 assert selected == ({"web-motion"} if name == "apple-gestures" else set())

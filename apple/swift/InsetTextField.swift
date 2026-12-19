@@ -1,38 +1,39 @@
 import UIKit
 
-final class InsetTextField: UITextField {
-  var contentInsets = UIEdgeInsets.zero {
-    didSet {
-      if contentInsets != oldValue {
-        setNeedsLayout()
-        setNeedsDisplay()
-      }
-    }
-  }
+@MainActor protocol PaddedField: UITextField {
+  var contentInsets: UIEdgeInsets { get set }
+}
 
-  private func contentBounds(_ bounds: CGRect) -> CGRect {
-    CGRect(
-      x: bounds.minX + contentInsets.left, y: bounds.minY + contentInsets.top,
-      width: max(0, bounds.width - contentInsets.left - contentInsets.right),
-      height: max(0, bounds.height - contentInsets.top - contentInsets.bottom))
-  }
+func insetContentBounds(_ bounds: CGRect, _ insets: UIEdgeInsets) -> CGRect {
+  CGRect(
+    x: bounds.minX + insets.left, y: bounds.minY + insets.top,
+    width: max(0, bounds.width - insets.left - insets.right),
+    height: max(0, bounds.height - insets.top - insets.bottom))
+}
+
+final class InsetTextField: UITextField, PaddedField {
+  var contentInsets = UIEdgeInsets.zero
 
   // UIKit positions its placeholder through textRect(forBounds:).
   override func textRect(forBounds bounds: CGRect) -> CGRect {
-    super.textRect(forBounds: contentBounds(bounds))
+    super.textRect(forBounds: insetContentBounds(bounds, contentInsets))
   }
 
   override func editingRect(forBounds bounds: CGRect) -> CGRect {
-    super.editingRect(forBounds: contentBounds(bounds))
+    super.editingRect(forBounds: insetContentBounds(bounds, contentInsets))
   }
-
 }
 
 extension SessionView {
   typealias PlatformTextField = InsetTextField
 
   func applyFieldInsets(_ field: UITextField, _ id: UInt32) {
-    (field as? InsetTextField)?.contentInsets = fieldContentInsets(id)
+    guard let field = field as? PaddedField else { return }
+    let insets = fieldContentInsets(id)
+    guard field.contentInsets != insets else { return }
+    field.contentInsets = insets
+    field.setNeedsLayout()
+    field.setNeedsDisplay()
   }
 
   func fieldContentInsets(_ id: UInt32) -> UIEdgeInsets {

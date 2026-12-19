@@ -531,8 +531,7 @@ final class SessionView: SessionViewBase {
   }
 
   func activeFocusedMacNodeId() -> UInt32? {
-    guard let responder = macInputWindow(self)?.firstResponder as? NSView else { return nil }
-    var cur: NSView? = responder
+    var cur = macInputWindow(self)?.firstResponder as? NSView
     while let v = cur {
       if let fid = macFieldNodeId(v) { return fid }
       if let cid = macFormControlNodeId(v) { return cid }
@@ -549,28 +548,26 @@ final class SessionView: SessionViewBase {
     return node.kind == SceneKind.field.rawValue && appSearchField(self, node.node) != nil
   }
 
-  /// Focuses `nodeId` in AppKit (and optionally dispatches `NativeEvent.focus (4)` to the engine).
   @discardableResult func focusMacNodeById(_ nodeId: UInt32, notifyEngine: Bool) -> Bool {
     if let focused = focusAppSearchField(self, nodeId, notifyEngine) { return focused }
     guard let snapshot, let node = snapshot.node(nodeId),
       acceptsMacEditor(node, snapshot), let v = views[nodeId]
     else { return false }
     let responderView = macTabKeyView(v.superview) ?? macFocusTargetView(v)
-    guard !responderView.isHiddenOrHasHiddenAncestor,
+    guard responderView.acceptsFirstResponder, !responderView.isHiddenOrHasHiddenAncestor,
       let owner = responderView.window, owner === macInputWindow(self)
+    else { return false }
+    if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
+    // AppKit can return true and focus the window after a refusal. A field can use its editor.
+    guard owner.makeFirstResponder(responderView), let focused = owner.firstResponder as? NSView,
+      focused.isDescendant(of: responderView)
     else { return false }
     if owner !== window && owner.initialFirstResponder == nil {
       owner.initialFirstResponder = responderView
     }
-    if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
-    let ok = owner.makeFirstResponder(responderView)
-    if ok, node.kind == SceneKind.field.rawValue {
-      revealMacKeyView(self, expecting: v)
-    }
-    if notifyEngine && (ok || ProcessInfo.processInfo.arguments.contains("--exact-background")) {
-      deliverMacNodeFocus(nodeId, focused: true)
-    }
-    return ok
+    if node.kind == SceneKind.field.rawValue { revealMacKeyView(self, expecting: v) }
+    if notifyEngine { deliverMacNodeFocus(nodeId, focused: true) }
+    return true
   }
 
   func deliverMacNodeFocus(_ nodeId: UInt32, focused: Bool) {

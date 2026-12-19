@@ -140,11 +140,10 @@ fn measured_flex_and_grid_cursors_have_no_text_scan_storage() {
     let BoxChildren(Cursor::Raw(raw)) = BoxChildren::new(root) else {
         panic!("raw flex and grid cursors hold a scanner");
     };
-    assert!(std::mem::size_of::<BoxChildren>() <= std::mem::size_of::<Walk>());
-    assert!(std::mem::size_of::<BoxChildren>() < std::mem::size_of_val(&*raw));
-    println!(
-        "{} bytes for a measured cursor, {} extra bytes allocated by a raw cursor",
-        std::mem::size_of::<BoxChildren>(),
-        std::mem::size_of_val(&*raw),
-    );
+    let size = std::mem::size_of_val(&measured);
+    let scan = std::mem::size_of_val(&*raw);
+    // The inline cursor holds a parent, a child index and an enum tag.
+    assert!(size <= std::mem::size_of::<(NodeKey, u32, u32)>());
+    assert!(size < scan);
+    println!("{size} bytes for a measured cursor, {scan} extra bytes allocated by a raw cursor");
 }

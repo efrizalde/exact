@@ -1024,6 +1024,12 @@ fn two_coalesced_prepends_move_the_viewport_once_by_their_total() {
 }
 
 #[test]
+#[cfg(target_pointer_width = "64")]
+fn each_mounted_list_keeps_at_most_160_bytes_of_placement_state() {
+    assert!(core::mem::size_of::<Planner>() <= 160);
+}
+
+#[test]
 fn a_fractional_scene_total_retires_its_run() {
     let mut trace = Trace::reading(Mutant::None).unwrap();
     let correction = f64::from(0.1_f32);

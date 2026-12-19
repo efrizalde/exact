@@ -14,25 +14,15 @@ pub(super) enum Seed {
     Reorder,
     Unbounded,
 }
-pub(super) fn wake_on_acceptance(seed: Seed, n: Option<&Notification>) -> bool {
-    seed == Seed::AcceptedWake
-        && matches!(
-            n,
-            Some(Notification::Verdict {
-                verdict: Verdict::Accepted,
-                ..
-            })
-        )
-}
-pub(super) fn quiet_delay(seed: Seed, n: Option<&Notification>) -> bool {
-    seed == Seed::QuietDelay
-        && matches!(
-            n,
-            Some(Notification::Verdict {
-                verdict: Verdict::Delayed,
-                ..
-            })
-        )
+pub(super) fn seed_wake(seed: Seed, note: &Notification, wake: bool) -> bool {
+    let Notification::Verdict { verdict, .. } = note else {
+        return wake;
+    };
+    match (seed, verdict) {
+        (Seed::AcceptedWake, Verdict::Accepted) => true,
+        (Seed::QuietDelay, Verdict::Delayed) => false,
+        _ => wake,
+    }
 }
 pub(super) fn after_drain<C>(s: &mut State<C>) {
     // A stale drain races a queued publication and leaves its wake marked as sent.
@@ -1384,3 +1374,6 @@ fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
 #[cfg(exact_host_appkit)]
 #[path = "scroll_publish_tests.rs"]
 mod scroll_publish_tests;
+
+#[path = "deliver_batch_tests.rs"]
+mod deliver_batch_tests;

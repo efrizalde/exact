@@ -48,7 +48,7 @@ fn breadth(value: Breadth, rem: f32) -> GridTrackSize {
 }
 
 fn resolve_tracks(tracks: &[Track], rem: f32) -> (Vec<GridTrackSize>, Option<GridAutoRepeat>) {
-    let mut fixed = Vec::new();
+    let mut fixed = Vec::with_capacity(tracks.len());
     let mut auto_repeat: Option<GridAutoRepeat> = None;
     for &track in tracks {
         match track {

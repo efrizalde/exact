@@ -49,18 +49,23 @@ impl CoreLayoutDriver {
                 let Some(old) = self.nodes.remove(&slot_key(id)) else {
                     return Ok(true);
                 };
-                let root_at = self.roots.iter().position(|&r| r == id);
+                self.set_math_tracked(id, false);
+                let root_at = old
+                    .viewport()
+                    .and_then(|_| self.roots.iter().position(|&r| r == id));
                 if let Some(at) = root_at {
                     self.roots.remove(at);
                 }
-                let was_abs = self.abs_nodes.remove(&id);
+                let was_abs = !self.abs_nodes.is_empty() && self.abs_nodes.remove(&id);
                 self.clear_inline_lines(id);
                 self.clear_inline_run_children(id);
                 let (mut old_button, mut orphans) = (None, Vec::new());
                 if let Some(key) = old.key {
                     self.key_to_slot.remove(&key);
                     if let Some(b) = &self.buttons {
-                        old_button = b.borrow_mut().remove(&key);
+                        if !b.borrow().is_empty() {
+                            old_button = b.borrow_mut().remove(&key);
+                        }
                     }
                     orphans = self.job.tree().children(key).to_vec();
                     self.job.txn_remove_begin(key);
@@ -102,7 +107,6 @@ impl CoreLayoutDriver {
             };
             self.save_meta(child_slot);
             // A box left without a parent is a root in a viewport of its own.
-            let style = self.job.tree().style(child_key).clone();
             let mut kind = LayoutKind::Container;
             let mut space = Constraints::default();
             // A root is the box that has a viewport: the list of roots is not searched.
@@ -112,14 +116,21 @@ impl CoreLayoutDriver {
                 was_root = cm.viewport().is_some();
             }
             debug_assert_eq!(was_root, self.roots.contains(&child_slot));
-            let viewport = viewport_style(space);
-            let viewport = self.job.txn_insert(None, viewport);
+            let vp = self.viewport_box_style(space);
+            let viewport = self.job.txn_insert_shared(None, vp);
             self.job.txn_reparent(child_key, viewport, 0);
             if let Some(cm) = self.nodes.find_mut(&slot_key(child_slot)) {
                 cm.parent = None;
                 cm.root_mut().viewport = Some(viewport);
             }
-            self.update_button_registration(child_key, kind, &style);
+            if self.buttons.is_some() {
+                if kind == LayoutKind::ButtonBox {
+                    let style = self.job.tree().style(child_key).clone();
+                    self.update_button_registration(child_key, kind, &style);
+                } else {
+                    self.set_button_entry(child_key, None);
+                }
+            }
             if !was_root {
                 self.roots.push(child_slot);
                 if self.txn_active {
@@ -149,7 +160,7 @@ impl CoreLayoutDriver {
         self.clear_intrinsic(id);
         self.clear_reservation(id);
         self.clear_text_runs(id);
-        if self.covered.contains(&id) {
+        if !self.covered.is_empty() && self.covered.contains(&id) {
             if self.txn_active && self.covered_before.is_none() {
                 self.covered_before = Some(self.covered.clone());
             }

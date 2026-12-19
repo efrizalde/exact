@@ -191,6 +191,59 @@ impl<T: Clone> Directory<T> {
         }
     }
 
+    pub(crate) fn get_or_insert_with<E>(
+        &mut self,
+        key: u64,
+        make: impl FnOnce() -> Result<T, E>,
+    ) -> Result<&mut T, E> {
+        let mut node = match &mut self.0 {
+            slot @ None => {
+                let root = slot.insert(Rc::new(Node::Entry(key, make()?)));
+                let Node::Entry(_, value) = Rc::make_mut(root) else {
+                    unreachable!()
+                };
+                return Ok(value);
+            }
+            Some(node) => node,
+        };
+        loop {
+            let (other, shift) = match node.as_ref() {
+                Node::Entry(k, _) if *k == key => break,
+                Node::Entry(k, _) => (*k, diff_shift(*k, key)),
+                Node::Branch { shift, prefix, .. } if prefix_of(key, *shift) != *prefix => {
+                    (*prefix, diff_shift(*prefix, key))
+                }
+                Node::Branch { shift, mask, .. } => {
+                    let bit = 1u16 << nibble(key, *shift);
+                    let idx = child_index(*mask, bit);
+                    let Node::Branch { mask, children, .. } = Rc::make_mut(node) else {
+                        unreachable!()
+                    };
+                    if *mask & bit == 0 {
+                        children.insert(idx, Rc::new(Node::Entry(key, make()?)));
+                        *mask |= bit;
+                        node = &mut children[idx];
+                        break;
+                    }
+                    node = &mut children[idx];
+                    continue;
+                }
+            };
+            let new = Rc::new(Node::Entry(key, make()?));
+            *node = fork(shift, other, node.clone(), key, new);
+            let Node::Branch { children, .. } = Rc::make_mut(node) else {
+                unreachable!()
+            };
+            let index = usize::from(nibble(other, shift) < nibble(key, shift));
+            node = &mut children[index];
+            break;
+        }
+        let Node::Entry(_, value) = Rc::make_mut(node) else {
+            unreachable!()
+        };
+        Ok(value)
+    }
+
     pub fn put(&mut self, key: u64, value: T) {
         let Some(mut node) = self.0.as_mut() else {
             self.0 = Some(Rc::new(Node::Entry(key, value)));
@@ -347,6 +400,22 @@ impl<T: Clone> Directory<T> {
 mod tests {
     use super::Directory;
     use alloc::{collections::BTreeMap, vec::Vec};
+
+    #[test]
+    fn lazy_insert_preserves_siblings_and_snapshots_on_refusal() {
+        let mut dir = Directory::default();
+        for k in [0xf0, 0xf3, 0x01] {
+            *dir.get_or_insert_with(k, || Ok::<_, ()>(0)).unwrap() = k;
+        }
+        let held = dir.clone();
+        *dir.get_or_insert_with(0xf0, || Err(())).unwrap() += 1;
+        assert_eq!(dir.get_or_insert_with(0xf2, || Err(())), Err(()));
+        assert_eq!(dir.get(0xf2), None);
+        assert_eq!(dir.get(0xf3), Some(&0xf3));
+        assert_eq!(dir.get(0x01), Some(&0x01));
+        assert_eq!(dir.get(0xf0), Some(&0xf1));
+        assert_eq!(held.get(0xf0), Some(&0xf0));
+    }
 
     #[test]
     fn overlay_matches_replacement_across_sparse_and_dense_prefixes() {

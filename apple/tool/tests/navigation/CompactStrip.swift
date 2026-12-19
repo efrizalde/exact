@@ -1,6 +1,23 @@
 extension FoldHostProbeMain {
+  static func checkEditorReveal() {
+    let port = ViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 374))
+    port.contentInsetAdjustmentBehavior = .never
+    port.contentInset = UIEdgeInsets(top: 82, left: 0, bottom: 0, right: 84)
+    port.contentSize = CGSize(width: 382, height: 800)
+    port.contentOffset = CGPoint(x: 0, y: -82)
+    let field = CGRect(x: 32, y: 93, width: 402, height: 22)
+    port.scrollRectToVisible(field, animated: false)
+    check(port.contentOffset.x == 0, "a stale field width shifted a fitting page")
+    port.scrollRectToVisible(field.offsetBy(dx: -52, dy: 400), animated: false)
+    check(port.contentOffset.x == 0 && port.contentOffset.y > 0, "vertical reveal lost its axis")
+    port.contentSize.width = 700
+    port.scrollRectToVisible(field, animated: false)
+    check(port.contentOffset.x > 0, "a wide document lost horizontal reveal")
+  }
+
   // The phone can show every card in landscape without any side inset.
   static func compactStrip() {
+    checkEditorReveal()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
     host.snapshot?.header.revision = 9
     let parent = UIScrollView(frame: host.bounds)

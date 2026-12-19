@@ -1,4 +1,5 @@
 //! Small CSS name and keyword helpers factored out of `model.rs`.
+use crate::values;
 use exact_layout::*;
 
 pub fn display_from(value: &str) -> Display {
@@ -62,6 +63,38 @@ pub fn inline(display: Display) -> bool {
         display,
         Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
     )
+}
+
+/// Fill only sides left unset after mapping author declarations to physical edges.
+pub fn element_defaults(
+    name: &str,
+    writing: Writing,
+    rules: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let defaults: &[_] = match name {
+        "hr" => &[
+            ("margin-block", "0.5em"),
+            ("margin-inline", "auto"),
+            ("border", "1px inset"),
+            ("overflow", "hidden"),
+        ],
+        "legend" => &[("padding-inline", "2px")],
+        "fieldset" => &[
+            ("margin-inline", "2px"),
+            ("border", "2px groove"),
+            ("padding-block", "0.35em 0.625em"),
+            ("padding-inline", "0.75em"),
+            ("min-inline-size", "min-content"),
+        ],
+        _ => return Ok(()),
+    };
+    for &(property, value) in defaults {
+        for (key, value) in values::expand(property, value)? {
+            let key = values::physical(&key, writing).unwrap_or(key);
+            rules.entry(key).or_insert(value);
+        }
+    }
+    Ok(())
 }
 
 // HTML rendering §15.3.6, in the order font size and block margin.

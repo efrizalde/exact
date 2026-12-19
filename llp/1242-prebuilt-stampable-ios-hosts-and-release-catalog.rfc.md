@@ -143,7 +143,7 @@ The device and simulator development templates link the UIKit readers for file, 
      - **If development flavor (`!release`) and `stampable == true`:**
        - With `--unsigned`: runs `exact-apple-stamp` on Linux or macOS and emits the unsigned `.app` + `entitlements.plist`.
        - Without `--unsigned` on macOS: stamps and runs `/usr/bin/codesign` as a distinct post-stamp `signing` step.
-       - Without `--unsigned` on Linux: fails closed with `build.signing-unavailable` and remedy naming `--unsigned` (`P13`).
+       - On Linux, a signed stamp uses the executable at `EXACT_IOS_SIGNER` or, when unset, `rcodesign` on `PATH`. A configured executable named `codesign` takes Apple’s flags. Other names use `rcodesign sign`. Only device builds pass the generated entitlements file. A missing or failed signer or an absent bundle resource seal stops publication with `build.signing-unavailable` and a fix naming `--unsigned` (P13).
    - **Lazy download placement (`P9` & zero-network sandbox):** Trigger `exact_toolchain::install_parts` (`Use::IosDeviceStamp` / `Use::IosSimStamp`) **inside `cli/src/ops/release.rs::build`** strictly *after* in-process classification confirms `stampable == true` and ONLY when `--plan` and `--host-pack` are absent (never pre-dispatch in `cli/src/main.rs::parts()`).
 
 4. **Honest bundle identity & plist surface (`P11`, `P13`):**

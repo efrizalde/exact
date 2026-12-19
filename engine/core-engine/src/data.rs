@@ -706,6 +706,17 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
+    /// Deliver a contiguous batch of ready replies in FIFO order before one projection pass.
+    pub fn deliver_batch(
+        &mut self,
+        deliveries: impl IntoIterator<Item = (Capability, Reply)>,
+    ) -> Vec<Verdict> {
+        deliveries
+            .into_iter()
+            .map(|(c, r)| self.deliver(&c, r))
+            .collect()
+    }
+
     pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
         let ticket = cap.record.ticket();
         #[cfg(not(exact_core_no_std))]

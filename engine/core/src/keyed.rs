@@ -751,8 +751,11 @@ impl Collections {
         ((slot / GROUP) as u64, slot % GROUP)
     }
     pub fn get(&self, parent: SlotId) -> Option<&KeyedCollection> {
+        Self::lookup(&self.items, parent)
+    }
+    fn lookup(items: &Directory<CollectionGroup>, parent: SlotId) -> Option<&KeyedCollection> {
         let (group, index) = Self::address(parent);
-        let item = match self.items.get(group)? {
+        let item = match items.get(group)? {
             CollectionGroup::One(item) => item,
             CollectionGroup::Many(items) => items[index].as_deref()?,
         };

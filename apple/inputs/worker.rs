@@ -171,6 +171,7 @@ struct WorkerCore {
     modules: modules::Publisher,
     live_scroll_nodes: BTreeSet<u32>,
     live_exchanges: BTreeMap<Ticket, Exchange>,
+    delivery_pending: bool,
 }
 
 fn take_fixtures(rx: &Mutex<Option<Vec<u8>>>) -> Option<Faults> {
@@ -180,6 +181,20 @@ fn take_fixtures(rx: &Mutex<Option<Vec<u8>>>) -> Option<Faults> {
 }
 
 impl WorkerCore {
+    fn settle_and_forget(&mut self) {
+        self.loaded.settle(self.loaded.now());
+        self.loaded.forget_turns(self.loaded.next_turn_index());
+    }
+
+    fn finish_deliveries(&mut self, refresh: bool) {
+        if std::mem::take(&mut self.delivery_pending) {
+            self.settle_and_forget();
+            if refresh {
+                self.refresh_meta();
+            }
+        }
+    }
+
     fn new_input(&mut self) {
         #[cfg(any(exact_host_appkit, test))]
         self.recovery.resume();
@@ -370,19 +385,19 @@ impl Engine for WorkerCore {
         self.modules.committed(v);
         #[cfg(all(exact_host_appkit, exact_native))]
         self.finish_window_input(v);
-        let now = self.loaded.now();
-        self.loaded.settle(now);
-        self.loaded.forget_turns(self.loaded.next_turn_index());
+        self.settle_and_forget();
         self.refresh_meta();
         v
     }
 
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        self.finish_deliveries(true);
         self.apply_pending_fixtures();
         self.loaded.sync(question)
     }
 
     fn deliver(&mut self, capability: &Self::Capability, reply: Reply) -> Verdict {
+        self.delivery_pending = true;
         self.new_input();
         self.advance_loader_clock();
         #[cfg(exact_mac_modules)]
@@ -391,20 +406,12 @@ impl Engine for WorkerCore {
         }
         #[cfg(exact_mac_calls)]
         if let Some(ticket) = &capability.app_call {
-            let verdict = self.loaded.engine.deliver(ticket, reply);
-            let now = self.loaded.now();
-            self.loaded.settle(now);
-            self.loaded.forget_turns(self.loaded.next_turn_index());
-            self.refresh_meta();
-            return verdict;
+            return self.loaded.engine.deliver(ticket, reply);
         }
         let Some(exchange) = self.live_exchanges.remove(&capability.ticket) else {
             return Verdict::Dropped;
         };
-        let v = self.loaded.deliver(&exchange, reply);
-        self.loaded.settle(self.loaded.now());
-        self.refresh_meta();
-        v
+        self.loaded.deliver(&exchange, reply)
     }
 
     fn resize(&mut self, viewport: Viewport) -> Verdict {
@@ -446,15 +453,14 @@ impl Engine for WorkerCore {
             None => self.loaded.open(url),
         };
         if res.is_ok() {
-            let now = self.loaded.now();
-            self.loaded.settle(now);
-            self.loaded.forget_turns(self.loaded.next_turn_index());
+            self.settle_and_forget();
         }
         self.refresh_meta();
         res
     }
 
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.finish_deliveries(false);
         #[cfg(all(exact_host_appkit, exact_core_product))]
         self.loaded.engine.sync_auth_fence();
         #[cfg(any(exact_host_appkit, test))]
@@ -479,6 +485,7 @@ impl Engine for WorkerCore {
     }
 
     fn take_work(&mut self) -> Vec<Work<Self::Capability>> {
+        self.finish_deliveries(true);
         self.apply_pending_fixtures();
         self.advance_loader_clock();
         let mut out = Vec::new();
@@ -657,6 +664,7 @@ impl WorkerSession {
                     modules: modules::Publisher::default(),
                     live_scroll_nodes: BTreeSet::new(),
                     live_exchanges: BTreeMap::new(),
+                    delivery_pending: false,
                 };
                 core.refresh_meta();
                 {

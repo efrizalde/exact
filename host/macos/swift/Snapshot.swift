@@ -7,7 +7,8 @@ extension Snapshot {
   // The document can carry all its rows through a change of top clearance.
   // Keep a single native anchor without giving each direct row a view.
   private func scrollColumn(_ id: UInt32) -> Bool {
-    guard let port = UInt32(exactly: parent(id)), node(port)?.kind == SceneKind.scroll.rawValue,
+    guard let port = UInt32(exactly: exact_snapshot_parent(raw, id)),
+      exact_snapshot_node(raw, port)?.pointee.kind == SceneKind.scroll.rawValue,
       firstChild(port, only: true) == id
     else { return false }
     return childCount(id) > 1
@@ -23,7 +24,7 @@ extension Snapshot {
     while at >= 0 {
       let cur = UInt32(at)
       if hiddenRoots.contains(cur) { return true }
-      at = parent(cur)
+      at = exact_snapshot_parent(raw, cur)
     }
     return false
   }
@@ -32,19 +33,28 @@ extension Snapshot {
     // A native caption has a single accessible face. Child views would expose
     // its title twice or report a competing size for its image.
     if n.width == 0, n.height == 0, n.kind == SceneKind.text.rawValue || isImageSceneKind(n.kind) {
-      var at = parent(n.node)
-      while let owner = UInt32(exactly: at), let ancestor = node(owner) {
+      var at = exact_snapshot_parent(raw, n.node)
+      while let owner = UInt32(exactly: at), let ancestor = exact_snapshot_node(raw, owner)?.pointee
+      {
         if ancestor.kind == SceneKind.button.rawValue { return .nothing }
         if ancestor.width > 0 || ancestor.height > 0 { break }
-        at = parent(owner)
+        at = exact_snapshot_parent(raw, owner)
       }
     }
-    let base = baseTier(n)
-    if base != .view && n.kind == SceneKind.box.rawValue {
-      if MacHeaderFace.pins(n) || role(n.node) == .listbox { return .view }
+    let isBox = n.kind == SceneKind.box.rawValue
+    if n.tier == .view || (isBox && MacHeaderFace.pins(n)) { return .view }
+    let live = liveTables
+    let base = baseTier(n, live)
+    if base != .view && isBox {
+      if live & SceneTable.authoredBit != 0 {
+        let role = role(n.node)
+        if role == .listbox || macTabContainer(role) { return .view }
+      }
       if macosHasScroll && base == .nothing && scrollColumn(n.node) { return .view }
-      if macTabContainer(self, n.node) || macHasTitle(self, n.node) || appContextTarget(self, n)
-        || macHasPointerTarget(self, n.node)
+      if (live & SceneTable.advisoryTitleBit != 0 && macHasTitle(self, n.node))
+        || ((n.flags & SceneFlag.nativeContextMenu != 0 || live & SceneTable.contextMenuBit != 0)
+          && appContextTarget(self, n))
+        || (live & SceneTable.pointerTargetBit != 0 && macHasPointerTarget(self, n.node))
       {
         return .view
       }
@@ -55,26 +65,7 @@ extension Snapshot {
   // Return the subtrees whose surviving views may inherit different accessibility.
   func apply(_ revision: Revision) throws -> [UInt32] {
     try applyRows(revision)
-    let whole = revision.header.whole != 0
-    var changed: [UInt32] = []
-    if whole {
-      hiddenRoots.removeAll()
-    } else if hasHiddenRoots {
-      for removal in revision.removals
-      where removal.table == SceneTable.authored.rawValue
-        || removal.table == SceneTable.node.rawValue
-      {
-        let id = UInt32(truncatingIfNeeded: removal.key)
-        if hiddenRoots.remove(id) != nil { changed.append(id) }
-      }
-    }
-    for role in revision.roles {
-      if role.state & (1 << 4) != 0 {
-        if hiddenRoots.insert(role.node).inserted && !whole { changed.append(role.node) }
-      } else if hiddenRoots.remove(role.node) != nil {
-        changed.append(role.node)
-      }
-    }
-    return changed
+    return sceneApplyHiddenRoots(
+      revision, exact_revision_header(revision.raw)!, into: &hiddenRoots)
   }
 }

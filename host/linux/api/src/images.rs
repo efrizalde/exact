@@ -139,12 +139,7 @@ impl Images {
     fn checked(&mut self, path: &str, fit: Option<(u32, u32)>) -> Option<Checked> {
         if let Some((w, h)) = fit {
             let image = self.first.as_ref()?.get(path)?.get()?;
-            if w == 0
-                || h == 0
-                || w > image.width / 4
-                || h > image.height / 4
-                || w * image.height != h * image.width
-            {
+            if !thumbnail_fits(w, h, image.width, image.height) {
                 return None;
             }
         }
@@ -466,6 +461,16 @@ pub struct Raster {
 }
 
 impl Raster {
+    /// Accept only contiguous, opaque rows at an eligible reduction.
+    pub fn rgb_rows(bytes: &[u8], w: u32, h: u32) -> Option<PngReader<'_>> {
+        let reader = png_reader(bytes).ok()?;
+        let info = reader.info();
+        (!info.interlaced
+            && reader.output_color_type().0 == png::ColorType::Rgb
+            && thumbnail_fits(w, h, info.width, info.height))
+        .then_some(reader)
+    }
+
     pub fn opaque_pixel([r, g, b]: [u8; 3]) -> [u8; 4] {
         u32::from_be_bytes([255, r, g, b]).to_ne_bytes()
     }
@@ -573,6 +578,10 @@ fn png_reader(bytes: &[u8]) -> Result<PngReader<'_>, String> {
         return Err("expected a static PNG within 8192 pixels per side and 4 megapixels".into());
     }
     Ok(reader)
+}
+
+fn thumbnail_fits(w: u32, h: u32, width: u32, height: u32) -> bool {
+    w > 0 && h > 0 && w <= width / 4 && h <= height / 4 && w * height == h * width
 }
 
 fn finish(mut reader: PngReader<'_>) -> Result<(), String> {

@@ -189,6 +189,7 @@ css/css-flexbox/flexbox-lines-must-be-stretched-by-default.html	pass	1	1
 css/css-flexbox/flexbox_justifycontent-center-overflow.html	pass	3	1
 css/css-flexbox/flexbox_justifycontent-rtl-001.html	pass	12	1
 css/css-flexbox/flexbox_justifycontent-rtl-002.html	pass	12	1
+css/css-flexbox/flexbox_width-change-and-relayout-children.html	pass	1	1
 css/css-flexbox/flexbox_width-wrapping-column.html	pass	1	1
 css/css-flexbox/flexitem-no-margin-collapsing.html	pass	1	1
 css/css-flexbox/flexitem-stretch-image.html	pass	1	1
@@ -224,6 +225,7 @@ css/css-flexbox/multiline-min-preferred-width.html	pass	1	1
 css/css-flexbox/orthogonal-writing-modes-and-intrinsic-sizing.html	pass	2	1
 css/css-flexbox/percentage-heights-011.html	pass	1	1
 css/css-flexbox/percentage-heights-012.html	pass	10	1
+css/css-flexbox/percentage-max-width-cross-axis.html	pass	2	1
 css/css-flexbox/percentage-size.html	pass	8	1
 css/css-flexbox/relayout-align-items.html	pass	2	1
 css/css-flexbox/stretch-after-sibling-size-change.html	pass	1	1
@@ -434,6 +436,7 @@ css/css-grid/grid-definition/grid-auto-fit-rows-001.html	pass	33	1
 css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html	pass	8	1
 css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html	pass	4	1
 css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html	pass	16	8
+css/css-grid/grid-definition/grid-change-intrinsic-size-with-auto-repeat-tracks-001.html	pass	8	8
 css/css-grid/grid-definition/grid-percentage-auto-rows-indefinite-height-003.html	fails	4	1
 css/css-grid/grid-definition/grid-percentage-rows-indefinite-height-002.html	pass	4	1
 css/css-grid/grid-items/grid-item-border-box-sizing-001.html	pass	8	1
@@ -444,6 +447,7 @@ css/css-grid/grid-items/grid-item-min-contribution-behaves-as-auto-001.html	pass
 css/css-grid/grid-items/grid-item-min-contribution-fit-content-001.html	fails	1	1
 css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html	pass	2	1
 css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html	pass	4	1
+css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html	pass	1	1
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html	pass	2	1
 css/css-grid/grid-model/grid-container-padding-border-size-001.html	pass	6	1
 css/css-grid/grid-model/grid-container-rows-or-columns-only-001.html	pass	2	1
@@ -468,6 +472,7 @@ css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-s
 css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-003.html	pass	1	1
 css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-004.html	pass	1	1
 css/css-grid/layout-algorithm/grid-find-fr-size-gutters-002.html	pass	6	1
+css/css-grid/layout-algorithm/grid-flex-rows-container-height-change-001.html	pass	2	1
 css/css-grid/layout-algorithm/grid-flex-tracks-item-with-border-001.html	pass	3	1
 css/css-grid/layout-algorithm/grid-intrinsic-width-minmax-tracks-001.html	fails	35	1
 css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-001.html	pass	4	1
@@ -480,11 +485,14 @@ css/css-grid/layout-algorithm/grid-percentage-of-indefinite-auto-track-size-001.
 css/css-grid/layout-algorithm/grid-percentage-of-indefinite-track-size-001.html	pass	6	1
 css/css-grid/layout-algorithm/grid-percentage-tracks-intrinsic-container-001.html	pass	1	1
 css/css-grid/layout-algorithm/grid-relayout-orthogonal-items-same-result-001.html	pass	3	1
+css/css-grid/placement/grid-auto-flow-dynamic-change-001.html	pass	6	6
+css/css-grid/placement/grid-auto-placement-order-change-001.html	pass	4	4
 css/css-grid/placement/grid-container-change-grid-tracks-recompute-child-positions-001.html	pass	6	6
 css/css-grid/placement/grid-container-change-named-grid-recompute-child-positions-001.html	pass	4	4
 css/css-grid/placement/grid-implicit-columns-for-items-locked-to-row-001.html	pass	8	1
 css/css-grid/placement/grid-implicit-track-placement-001.html	pass	8	1
 css/css-grid/placement/grid-negative-line-placement-001.html	pass	7	1
+css/css-grid/placement/grid-placement-invalid-double-span-001.html	pass	4	1
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html	pass	4	1
 css/css-grid/placement/grid-placement-unknown-named-area-001.html	pass	4	1
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html	pass	4	1
@@ -498,6 +506,7 @@ css/css-sizing/min-max-width-contribution-box-sizing.html	pass	4	1
 css/css-sizing/replaced-keyword-max-width-contribution.html	pass	3	1
 css/css-sizing/replaced-min-width-greater-than-max-width.html	pass	1	1
 css/css-sizing/stretch/aspect-ratio-1.html	pass	4	1
+css/css-sizing/stretch/auto-margins-1.html	pass	2	1
 css/css-sizing/stretch/content-contribution-001.html	pass	5	1
 css/css-sizing/stretch/flex-item-height-001.html	pass	2	1
 css/css-sizing/stretch/flex-item-height-002.html	pass	1	1
@@ -507,8 +516,10 @@ css/css-sizing/stretch/flex-line-002.html	pass	4	1
 css/css-sizing/stretch/flex-line-003.html	pass	4	1
 css/css-sizing/stretch/flex-line-004.html	pass	4	1
 css/css-sizing/stretch/flex-line-005.html	pass	1	1
+css/css-sizing/stretch/flex-stretch-min-max-cross-001.html	pass	1	1
 css/css-sizing/stretch/grid-item-height-001.html	pass	2	1
 css/css-sizing/stretch/indefinite-1.html	pass	2	1
+css/css-sizing/stretch/indefinite-2.html	pass	1	1
 css/css-sizing/stretch/indefinite-5.html	pass	2	1
 css/css-sizing/stretch/indefinite-6.html	pass	2	1
 css/css-sizing/stretch/replaced-stretch-height-001.html	pass	1	1

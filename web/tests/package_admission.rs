@@ -97,9 +97,11 @@ component App:
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let adapter = include_bytes!("../../modules/packages/clipboard/web/clipboard.mjs");
+        let published = fs::read(out.join("exact-pkg/clipboard/clipboard.mjs"));
         assert_eq!(
-            out.join("exact-pkg/clipboard/clipboard.mjs").is_file(),
-            active
+            published.as_deref().ok(),
+            active.then_some(adapter.as_slice())
         );
         assert_eq!(out.join("exact-modules.mjs").is_file(), active);
     }

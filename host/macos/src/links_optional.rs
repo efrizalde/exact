@@ -296,8 +296,10 @@ func macAdvisoryTitle(_ snapshot: Snapshot, _ id: UInt32) -> String? {
             r#"let macSelectedMask: UInt32 = {}
 let macCheckedMask: UInt32 = {}
 func macTabContainer(_ snapshot: Snapshot, _ id: UInt32) -> Bool {{
-  let role = snapshot.role(id)
-  return ({} && role == .tablist) || ({} && role == .radiogroup)
+  macTabContainer(snapshot.role(id))
+}}
+func macTabContainer(_ role: SceneRole) -> Bool {{
+  ({} && role == .tablist) || ({} && role == .radiogroup)
 }}
 "#,
             exact_scene::state::SELECTED,
@@ -319,6 +321,7 @@ func macTabContainer(_ snapshot: Snapshot, _ id: UInt32) -> Bool {{
         );
     } else {
         swift.push_str(r#"@inline(__always) func macTabContainer(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
+@inline(__always) func macTabContainer(_ role: SceneRole) -> Bool { false }
 @inline(__always) func syncMacTabs(_ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32]) {}
 @inline(__always) func macTabKeyView(_ view: NSView?) -> NSView? { nil }
 @inline(__always) func macTabFocusNode(_ view: NSView) -> UInt32? { nil }

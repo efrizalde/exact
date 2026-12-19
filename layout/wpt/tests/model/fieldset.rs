@@ -3,31 +3,6 @@
 use super::*;
 use crate::mutations::ScriptAction;
 
-pub(super) fn defaults(
-    name: &str,
-    writing: Writing,
-    rules: &mut BTreeMap<String, String>,
-) -> Result<(), String> {
-    let defaults: &[_] = match name {
-        "legend" => &[("padding-inline", "2px")],
-        "fieldset" => &[
-            ("margin-inline", "2px"),
-            ("border", "2px groove"),
-            ("padding-block", "0.35em 0.625em"),
-            ("padding-inline", "0.75em"),
-            ("min-inline-size", "min-content"),
-        ],
-        _ => return Ok(()),
-    };
-    for &(property, value) in defaults {
-        for (key, value) in values::expand(property, value)? {
-            let key = values::physical(&key, writing).unwrap_or(key);
-            rules.entry(key).or_insert(value);
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn prepare(
     doc: &Document<'_>,
     styles: &[Resolved],
