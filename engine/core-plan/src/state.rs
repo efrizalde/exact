@@ -585,7 +585,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             } else if input && args.len() + 1 == s.plan.action(action).params.len as usize {
                 if let Some(value) = args.last().filter(|v| v.is_str()) {
                     // A full value alone supplies neither a caret nor an insertion.
-                    args.push(crate::input_record(value, false, 0, "", None));
+                    args.push(crate::input_record(value, false, [0, 0], "none", "", None));
                 }
             }
             s.invoke(action, &args, context, |_, _| Ok(()))
@@ -603,64 +603,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let pointer = matches!(
-                kind,
-                EventKind::Pointerdown | EventKind::Pointermove | EventKind::Pointerup
-            );
-            if !pointer || args.len() < s.plan.action(action).params.len as usize {
-                args.extend_from_slice(extra_args);
-            }
+            // Resolve forwarded and bound arguments before deciding which optional
+            // event arguments fit. A reorder always supplies the item and its neighbour.
+            use EventKind::*;
+            let remaining = (s.plan.action(action).params.len as usize).saturating_sub(args.len());
+            let count = match kind {
+                Input | Change | Selectionchange => remaining,
+                Reorderdrop => remaining.max(2),
+                Pointerdown | Pointermove | Pointerup if remaining == 0 => 0,
+                _ => extra_args.len(),
+            };
+            args.extend_from_slice(&extra_args[..count.min(extra_args.len())]);
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }
 
-    /// Dispatches a control `input`/`change` event, appending the typed scalar payload after
-    /// bound arguments and appending an optional trailing `InputEvent` record strictly when the
-    /// handler action's declared parameter count expects it (`LLP 1258.001` D1).
-    pub fn dispatch_control_event(
-        &mut self,
-        target: SlotId,
-        kind: EventKind,
-        payload: Value,
-        input_record: Value,
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let declared = s.plan.action(action).params.len as usize;
-            if declared > args.len() {
-                args.push(payload);
-            }
-            if declared > args.len() {
-                args.push(input_record);
-            }
-            s.invoke(action, &args, context, |_, _| Ok(()))
-        })
-    }
-
-    /// Dispatches `reorderdrop`, appending `(item, before)` and optionally `ReorderEvent`
-    /// only when the handler action declares the trailing record parameter (`LLP 1215.004` D3).
-    pub fn dispatch_reorder_drop(
-        &mut self,
-        target: SlotId,
-        item: Value,
-        before: Value,
-        record: Value,
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, EventKind::Reorderdrop, None)?;
-            args.push(item);
-            args.push(before);
-            let declared = s.plan.action(action).params.len as usize;
-            if declared > args.len() {
-                args.push(record);
-            }
-            s.invoke(action, &args, context, |_, _| Ok(()))
-        })
-    }
     /// Run one turn at the sampled live time; a refused turn keeps the earlier time.
     fn sampled<T>(
         &mut self,

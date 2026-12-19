@@ -24,67 +24,15 @@ where
             return Verdict::AppRefused;
         };
         if self
-            .displayed(target, |scene, t| {
-                t.revision != 0
-                    && t.revision <= scene.header.revision
-                    && scene.item(t.node).is_some_and(|i| {
-                        i.node.generation == t.generation
-                            && i.node.flags & exact_scene::flag::DISABLED == 0
-                    })
-                    && !scene.inert(t.node)
-            })
+            .navigable(target, exact_scene::NativeEvent::ReorderDrop)
             .is_none()
         {
             return Verdict::Dropped;
         }
-        let Some((target_id, item_val, before_val, record_val)) =
-            self.prepare_drop(target.node, target.generation, p)
-        else {
+        let Some((id, args)) = self.prepare_drop(target.node, target.generation, p) else {
             return Verdict::Dropped;
         };
-        let sample = self.prepare_input();
-        let session = self.session.as_mut().expect("mounted target");
-        let changed = match session
-            .dispatch_reorder_drop(target_id, item_val, before_val, record_val, sample)
-        {
-            Ok(changed) => changed,
-            Err(error) => {
-                self.log.refused.push((
-                    self.log.forgotten + self.log.turns.len() as u64,
-                    refusal::Reason::Action(ActionRefusal::new(
-                        session.handler(target_id, exact_plan::EventKind::Reorderdrop),
-                        error,
-                        false,
-                    )),
-                ));
-                return Verdict::CommitRefused;
-            }
-        };
-        let mut did_route_change = false;
-        for slot in changed {
-            writes.push(journal::write(
-                &self.plan,
-                slot,
-                session.slot(slot).unwrap(),
-            ));
-            if Some(slot) == self.plan.router {
-                routing::reproject::<DATA, ROUTES, SELECT>(
-                    &self.plan,
-                    session,
-                    self.window.split_geometry(),
-                    &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
-                );
-                self.view.status.changed(true);
-                did_route_change = true;
-            }
-        }
-        let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
-        self.view.status.changed(false);
-        self.apply_window_commit(did_route_change, did_reset, opened_windows);
-        Verdict::Accepted
+        self.deliver_action_args(id, exact_plan::EventKind::Reorderdrop, &args, writes)
     }
 
     pub(super) fn prepare_drop(
@@ -92,7 +40,7 @@ where
         node: u32,
         generation: u32,
         p: exact_scene::ReorderDropPayload,
-    ) -> Option<(exact_core::SlotId, Value, Value, Value)> {
+    ) -> Option<(exact_core::SlotId, [Value; 3])> {
         let session = self.session.as_ref()?;
         let target_id = session.shown_target(&self.view.numbers, node, generation)?;
         session.handler(target_id, exact_plan::EventKind::Reorderdrop)?;
@@ -159,7 +107,7 @@ where
             .map_or(Value::NONE, |b| Value::some(Value::str(b)));
         let record_val =
             Value::record(vec![Value::str(&p.from_list_id), Value::str(&p.to_list_id)]);
-        Some((target_id, item_val, before_val, record_val))
+        Some((target_id, [item_val, before_val, record_val]))
     }
 
     fn find_unique_group_list(

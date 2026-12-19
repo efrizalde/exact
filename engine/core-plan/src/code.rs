@@ -18,6 +18,17 @@ pub(crate) struct Scan {
     pub instructions: usize,
 }
 
+pub(crate) fn any_instruction(plan: &Plan, mut pred: impl FnMut(Instruction) -> bool) -> bool {
+    let (mut hit, mut scan) = (false, Scan::default());
+    plan.each_code(&mut |code| {
+        if !hit {
+            let (bytes, _) = plan.read_code_at(code);
+            scan.walk(&bytes, |ins| hit |= pred(ins));
+        }
+    });
+    hit
+}
+
 // Contract inlines ordinary action calls. Inspect the resulting body once at
 // admission or mount, never while delivering a key.
 fn action_command(

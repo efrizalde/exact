@@ -613,9 +613,9 @@ where
         };
         let caret = text.encode_utf16().count();
         let value = Value::str(&text);
-        let record =
-            crate::input::controls::input_record(&value, false, caret, input_type, Some(data));
-        self.deliver_control_event(id, kind, value, record, writes)
+        use exact_core_plan::input_record;
+        let record = input_record(&value, false, [caret; 2], "none", input_type, Some(data));
+        self.deliver_action_args(id, kind, &[value, record], writes)
     }
 
     /// Prefer the direct handler. Resolve the same fallback for dispatch and its record.

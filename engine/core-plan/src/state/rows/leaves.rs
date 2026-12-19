@@ -412,23 +412,12 @@ fn constant_list(p: &Plan, subject: exact_plan::Code) -> bool {
 }
 
 fn observes_geometry(p: &Plan) -> bool {
-    let mut found = false;
-    p.each_code(&mut |code| {
-        let bytes = p.code_at(code);
-        let mut r = exact_plan::bytes::Reader::new(&bytes);
-        while !r.is_empty() && !found {
-            let Ok((op, arg)) = exact_core_eval::instruction(&mut r) else {
-                found = true;
-                break;
-            };
-            found = op == Opcode::Call
-                && matches!(
-                    Stdlib::from_wire(arg[0] as u8),
-                    Some(Stdlib::Frame | Stdlib::Measure | Stdlib::RangeFrame)
-                );
-        }
-    });
-    found
+    crate::code::any_instruction(p, |ins| {
+        matches!(
+            ins.function,
+            Some(Stdlib::Frame | Stdlib::Measure | Stdlib::RangeFrame)
+        )
+    })
 }
 
 fn eligible(p: &Plan) -> Option<()> {

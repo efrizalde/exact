@@ -1,4 +1,4 @@
-use crate::code::{Instruction, Scan};
+use crate::code::{any_instruction, Scan};
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use exact_plan::{BindingKind, Code, EventKind, MutationMode, Opcode, Plan, StrId};
 use exact_schema::{PropId, StyleId};
@@ -14,17 +14,6 @@ pub fn uses_range_frame(plan: &Plan) -> bool {
     any_instruction(plan, |ins| {
         ins.function == Some(exact_plan::Stdlib::RangeFrame)
     })
-}
-
-fn any_instruction(plan: &Plan, mut pred: impl FnMut(Instruction) -> bool) -> bool {
-    let (mut hit, mut scan) = (false, Scan::default());
-    plan.each_code(&mut |code| {
-        if !hit {
-            let (bytes, _) = plan.read_code_at(code);
-            scan.walk(&bytes, |ins| hit |= pred(ins));
-        }
-    });
-    hit
 }
 
 pub fn open_url_required(plan: &Plan) -> bool {

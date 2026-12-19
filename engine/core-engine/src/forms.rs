@@ -268,7 +268,7 @@ mod desktop {
                     .session
                     .as_mut()
                     .unwrap()
-                    .dispatch_control_event(id, kind, payload, record, sample)
+                    .dispatch_at_args(id, kind, &[payload, record], sample)
                     .map_err(|e| format!("control dispatch failed: {e:?}"))?;
                 self.after_companion_event(&changed);
                 delivered = true;

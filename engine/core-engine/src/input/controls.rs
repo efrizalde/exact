@@ -145,20 +145,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: crate::DataPath,
 {
-    pub(crate) fn deliver_control_event(
-        &mut self,
-        id: SlotId,
-        kind: EventKind,
-        payload: Value,
-        input_record: Value,
-        writes: &mut Vec<Write>,
-    ) -> Verdict {
-        let sample = self.prepare_input();
-        let session = self.session.as_mut().expect("mounted target");
-        let result = session.dispatch_control_event(id, kind, payload, input_record, sample);
-        self.finish_input(id, kind, result, writes)
-    }
-
     #[cfg(any(not(exact_core_product), exact_date_input))]
     fn control_events(&self, id: SlotId, commit: bool) -> (bool, bool) {
         use EventKind::{Change, Input};
@@ -181,8 +167,9 @@ where
     ) -> Verdict {
         use EventKind::{Change, Input};
         let (has_input, has_change) = events;
+        let args = [payload, record];
         if !has_input && has_change {
-            return self.deliver_control_event(id, Change, payload, record, writes);
+            return self.deliver_action_args(id, Change, &args, writes);
         }
         #[cfg(all(
             feature = "form-controls",
@@ -193,8 +180,7 @@ where
             .as_ref()
             .and_then(|s| s.open_modals()?.last())
             .cloned();
-        let verdict =
-            self.deliver_control_event(id, Input, payload.clone(), record.clone(), writes);
+        let verdict = self.deliver_action_args(id, Input, &args, writes);
         if verdict != Verdict::Accepted || !has_change {
             return verdict;
         }
@@ -219,8 +205,7 @@ where
         });
         if still_live {
             let refused_before = self.log.refused.len();
-            if self.deliver_control_event(id, Change, payload, record, writes) != Verdict::Accepted
-            {
+            if self.deliver_action_args(id, Change, &args, writes) != Verdict::Accepted {
                 self.log.refused.truncate(refused_before);
             }
         }
@@ -438,7 +423,7 @@ where
                     && props.flag(PropId::Editable as u16) != Some(false)
             },
             files,
-            input_record(&Value::str(""), false, 0, "", None),
+            input_record(&Value::str(""), false, [0, 0], "none", "", None),
             writes,
         )
     }
@@ -570,7 +555,7 @@ where
             || props.flag(PropId::Checked as u16) != Some(true);
         let raw = props.owned(StringProperty::Value).ok().flatten();
         let value = Value::str(raw.as_deref().unwrap_or("on"));
-        let record = input_record(&value, next, 0, "", None);
+        let record = input_record(&value, next, [0, 0], "none", "", None);
         Some(self.deliver_input_then_change(
             id,
             events,

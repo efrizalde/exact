@@ -96,14 +96,19 @@ impl Plan {
         })
     }
 
-    /// An action prop can forward a press through several component uses.
-    /// Only the shortest bound prefix for each action can expose a trailing parameter.
+    /// Whether a press handler accepts the optional mouse record.
     pub fn takes_mouse_record(&self) -> bool {
+        self.takes_event_record(super::EventKind::Press, 0)
+    }
+
+    /// Follow action props through component uses, counting the event's scalar arguments.
+    /// Only the shortest bound prefix for each action can expose a trailing parameter.
+    pub fn takes_event_record(&self, event: super::EventKind, scalars: u32) -> bool {
         let mut pending: Vec<_> = self
             .handlers
             .iter()
-            .filter(|h| h.event == super::EventKind::Press)
-            .map(|h| (h.action, h.args.len))
+            .filter(|h| h.event == event)
+            .map(|h| (h.action, h.args.len.saturating_add(scalars)))
             .collect();
         let mut seen = BTreeMap::new();
         while let Some((action, bound)) = pending.pop() {

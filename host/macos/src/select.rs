@@ -412,37 +412,6 @@ pub(crate) fn handles_event(plan: &Plan, node: &NodesRow, event: EventKind) -> b
         .any(|id| plan.handler(id).event == event)
 }
 
-// An action prop can forward an event through several component uses.
-// Only the shortest bound prefix for each action can expose a trailing parameter.
-fn takes_event_record(plan: &Plan, event: EventKind, values: u32) -> bool {
-    let mut pending: Vec<_> = plan
-        .handlers
-        .iter()
-        .filter(|h| h.event == event)
-        .map(|h| (h.action, h.args.len + values))
-        .collect();
-    let mut seen = std::collections::BTreeMap::new();
-    while let Some((action, bound)) = pending.pop() {
-        if seen.get(&action.0).is_some_and(|&prior| prior <= bound) {
-            continue;
-        }
-        seen.insert(action.0, bound);
-        if let Some((def, slot)) = plan.component_action_prop(action) {
-            for frame in plan.component_use_frames.iter() {
-                if plan.component_use(frame.use_id).def == def {
-                    if let Some(id) = frame.action_args.iter().nth(slot as usize) {
-                        let arg = plan.component_use_action(id);
-                        pending.push((arg.target, bound.saturating_add(arg.curried.len)));
-                    }
-                }
-            }
-        } else if plan.action(action).params.len > bound {
-            return true;
-        }
-    }
-    false
-}
-
 /// Select the single staticlib archive, scene catalogue, and Swift feature flags for `plan`.
 pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> SelectedPlan {
     use exact_apple_tool::build::native_views::local;
@@ -591,7 +560,7 @@ pub(crate) fn select_with_modules(
         && (range_frame
             || exact_core_plan::any_command(plan, |name, _| name == "setSelectionRange")
             || listens(NodeType::TextInput, Selectionchange)
-            || (replace_text && takes_event_record(plan, Input, 1)));
+            || (replace_text && plan.takes_event_record(Input, 1)));
     let document_selection = text_selection
         && (range_frame
             || exact_core_plan::any_command(plan, |name, _| name == "removeAllRanges")

@@ -858,17 +858,10 @@ where
         let Some(p) = exact_scene::parse_reorder_drop_payload(payload) else {
             return Ok(());
         };
-        let Some((target, item, before, record)) = self.prepare_drop(node, generation, p) else {
+        let Some((target, args)) = self.prepare_drop(node, generation, p) else {
             return Ok(());
         };
-        let Some(session) = self.session.as_mut() else {
-            return Ok(());
-        };
-        let changed = session
-            .dispatch_reorder_drop(target, item, before, record, None)
-            .map_err(|e| format!("reorder dispatch failed: {e:?}"))?;
-        self.after_companion_event(&changed);
-        Ok(())
+        self.companion_dispatch_at(target, exact_plan::EventKind::Reorderdrop, None, &args)
     }
 
     pub fn terminal_gesture(
