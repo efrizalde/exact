@@ -52,12 +52,9 @@ fn viewport_project_covers_segments_preferences_overflow_fallback_and_refusals()
     let capped_ty = b.record("Capped", &[("segments", capped_segs_ty)]);
     let bad_field_ty = b.record("BadField", &[("unknownField", num)]);
     let bad_type_ty = b.record("BadType", &[("width", str_ty)]);
-    // > 26 fields exercises the heap-vector fallback path in `collect_record::<26>`.
-    let wide_fields: Vec<(&str, exact_plan::TypesId)> = (0..28).map(|_| ("width", num)).collect();
-    let wide_ty = b.record("WideViewport", &wide_fields);
+    let wide_ty = b.record("WideViewport", &[("width", num); 28]);
     let plan = b.finish().expect("plan");
 
-    // 0, 1, 2, 3, and 4 active segments round-trip identically.
     for count in 0..=4u8 {
         let mut fold = ViewportFold::continuous();
         fold.posture = u8::from(count > 0);
@@ -94,13 +91,16 @@ fn viewport_project_covers_segments_preferences_overflow_fallback_and_refusals()
             panic!("expected segments list");
         };
         assert_eq!(segs.len(), usize::from(count));
+        for (i, segment) in segs.iter().enumerate() {
+            let expected = [i as f64 * 200., 0., 190., 800.].map(Value::Number);
+            assert_eq!(segment, &Value::record(expected.to_vec()));
+        }
 
         // Capped list (max = 1) must refuse count >= 2 and accept count <= 1.
         let capped = viewport::project(&plan, capped_ty, &sample);
         assert_eq!(capped.is_some(), count <= 1, "count={count}");
     }
 
-    // Empty record, > 26-field fallback, and refusals.
     let base = viewport::Sample::from_points([320.0, 640.0]);
     assert_eq!(
         viewport::project(&plan, empty_ty, &base),
@@ -117,6 +117,10 @@ fn viewport_project_covers_segments_preferences_overflow_fallback_and_refusals()
 
     let nan_sample = viewport::Sample::from_points([f32::NAN, 640.0]);
     assert_eq!(viewport::project(&plan, full_ty, &nan_sample), None);
+    let mut bad_segment = base;
+    bad_segment.fold.segment_count = 1;
+    bad_segment.fold.segments[0].width = f32::NAN;
+    assert_eq!(viewport::project(&plan, full_ty, &bad_segment), None);
 }
 
 #[test]

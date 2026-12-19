@@ -5,7 +5,7 @@
 //! [`super`], with the locale's symbols, digits, grouping, templates and
 //! names.
 
-use super::{js_digits_shortest, rounded, CURRENCIES};
+use super::{compact_parts, day_index, Decimal, CURRENCIES};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -61,21 +61,6 @@ const FIELD_COUNT: usize = Field::Time2Digit23Periods as usize + 1;
 type Digits<'a> = [&'a str; 10];
 type Symbols<'a> = (&'a str, &'a str, &'a str);
 
-struct RawBuf([u8; 48], usize);
-
-impl core::fmt::Write for RawBuf {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let b = s.as_bytes();
-        if self.1 <= 48 && b.len() <= 48 - self.1 {
-            self.0[self.1..self.1 + b.len()].copy_from_slice(b);
-            self.1 += b.len();
-        } else {
-            self.1 = 49;
-        }
-        Ok(())
-    }
-}
-
 fn push_digits(table: &Digits<'_>, slice: &[u8], out: &mut String) {
     if table[0].is_empty() {
         out.push_str(core::str::from_utf8(slice).expect("ascii"));
@@ -87,8 +72,9 @@ fn push_digits(table: &Digits<'_>, slice: &[u8], out: &mut String) {
 }
 
 fn push_u32(table: &Digits<'_>, mut v: u32, width: usize, out: &mut String) {
-    let (mut buf, mut pos) = ([b'0'; 10], 10);
-    while pos > 0 {
+    let mut buf = [b'0'; 10];
+    let mut pos = buf.len();
+    loop {
         pos -= 1;
         buf[pos] = b'0' + (v % 10) as u8;
         v /= 10;
@@ -96,72 +82,11 @@ fn push_u32(table: &Digits<'_>, mut v: u32, width: usize, out: &mut String) {
             break;
         }
     }
-    push_digits(table, &buf[pos.min(10 - width.min(10))..], out);
-}
-
-#[inline]
-fn floor(x: f64) -> f64 {
-    #[cfg(not(exact_core_no_std))]
-    {
-        x.floor()
-    }
-    #[cfg(exact_core_no_std)]
-    {
-        libm::floor(x)
-    }
-}
-
-/// Stack-backed equivalent of [`super::rounded`] for finite values in `0 | 1e-6..1e21`
-/// with `< 16` shortest digits (where `exact_num::Shortest` matches `exact_num::push_js`).
-fn try_rounded_stack(
-    n: f64,
-    shift: usize,
-    min: usize,
-    max: usize,
-    buf: &mut [u8; 64],
-) -> Option<(usize, usize, usize)> {
-    let (x, cut) = (n.abs(), shift.checked_add(max)?);
-    if cut > 24 || max > 24 || (x != 0.0 && !(1e-6..1e21).contains(&x)) {
-        return None;
-    }
-    let mut raw = RawBuf([0; 48], 0);
-    let _ = write!(raw, "{}", exact_num::Shortest(x));
-    let s = (raw.1 <= 48).then(|| core::str::from_utf8(&raw.0[..raw.1]).ok())??;
-    let (a, b) = s.split_once('.').unwrap_or((s, ""));
-    let (ib, fb) = (a.as_bytes(), b.as_bytes());
-    let total = ib.len() + cut;
-    if ib.len() + fb.len() >= 16 || total >= 64 || !ib.iter().chain(fb).all(u8::is_ascii_digit) {
-        return None;
-    }
-    let up = fb.get(cut).is_some_and(|&d| d >= b'5');
-    let (mut start, end, nf) = (1usize, 1 + total, fb.len().min(cut));
-    buf[..end].fill(b'0');
-    buf[1..1 + ib.len()].copy_from_slice(ib);
-    buf[1 + ib.len()..1 + ib.len() + nf].copy_from_slice(&fb[..nf]);
-    if up {
-        if let Some(rel) = buf[1..end].iter().rposition(|&d| d != b'9') {
-            buf[1 + rel] += 1;
-            buf[2 + rel..end].fill(b'0');
-        } else {
-            buf[..end].fill(b'0');
-            (start, buf[0]) = (0, b'1');
-        }
-    }
-    let ie = end - max;
-    let lead = buf[start..ie]
-        .iter()
-        .position(|&d| d != b'0')
-        .unwrap_or(ie - start - 1);
-    let kept = buf[ie..end]
-        .iter()
-        .rposition(|&d| d != b'0')
-        .map_or(0, |i| i + 1);
-    Some((start + lead, ie, ie + kept.max(min)))
+    push_digits(table, &buf[pos.min(buf.len() - width)..], out);
 }
 
 struct Record<'a> {
-    rest: &'a str,
-    done: bool,
+    rest: core::str::Split<'a, char>,
     parsed: usize,
     fields: [&'a str; FIELD_COUNT],
 }
@@ -169,12 +94,8 @@ struct Record<'a> {
 impl<'a> Record<'a> {
     fn get(&mut self, f: Field) -> &'a str {
         let target = f as usize;
-        while self.parsed <= target && !self.done {
-            let (head, tail) = self.rest.split_once('\u{1e}').unwrap_or_else(|| {
-                self.done = true;
-                (self.rest, "")
-            });
-            (self.fields[self.parsed], self.rest) = (head, tail);
+        while self.parsed <= target {
+            self.fields[self.parsed] = self.rest.next().unwrap_or("");
             self.parsed += 1;
         }
         self.fields[target]
@@ -202,6 +123,8 @@ impl<'a> Record<'a> {
         table
     }
 
+    /// Group from the right with the primary size once, then the secondary
+    /// size. Compact notation needs at least two digits beyond the first group.
     fn write_body_in(
         digits: &Digits<'_>,
         int: &[u8],
@@ -268,8 +191,7 @@ pub(super) fn formatting(
 ) -> Option<Value> {
     use Field as F;
     let mut r = Record {
-        rest: data,
-        done: false,
+        rest: data.split('\u{1e}'),
         parsed: 0,
         fields: [""; FIELD_COUNT],
     };
@@ -289,20 +211,14 @@ pub(super) fn formatting(
         }
         Stdlib::FormatDate => {
             let pair = match style(2)? {
-                "medium" => Some((F::Medium, F::MediumNames)),
-                "month-year" => Some((F::MonthYear, F::MonthYearNames)),
-                "month-day" => Some((F::MonthDay, F::MonthDayNames)),
-                "iso" => None,
+                "medium" => (F::Medium, F::MediumNames),
+                "month-year" => (F::MonthYear, F::MonthYearNames),
+                "month-day" => (F::MonthDay, F::MonthDayNames),
+                "iso" => return super::format_date(args),
                 _ => return None,
             };
             if let Some(w) = super::date_wall(args.first()?, num(1)?) {
-                match pair {
-                    Some(p) => write_date(&mut r, w, p, &mut out),
-                    None => {
-                        let (y, m, d) = civil(floor(w / 86_400_000.0) as i64);
-                        let _ = write!(out, "{y:04}-{m:02}-{d:02}");
-                    }
-                }
+                write_date(&mut r, w, pair, &mut out);
             }
         }
         Stdlib::FormatDay => {
@@ -366,16 +282,9 @@ fn styled(
     }
     let (digit_map, tpl) = (r.digits(), Record::signed(pair, n.is_sign_negative()));
     let sym_tag = if symbol.is_some() { "{¤}" } else { "" };
-    let mut stack = [0u8; 64];
-    let owned;
-    let (int, frac) = match try_rounded_stack(n, shift, min, max, &mut stack) {
-        Some((is, ie, fe)) => (&stack[is..ie], &stack[ie..fe]),
-        None => {
-            owned = rounded(n, shift, min, max);
-            (&owned.0[..], &owned.1[..])
-        }
-    };
-    out.reserve(int.len() + frac.len() + 16);
+    let mut decimal = Decimal::EMPTY;
+    let (int, frac) = decimal.rounded(n, shift, min, max);
+    out.reserve((int.len() + frac.len()) * digit_map[0].len().max(1) + 16);
     write_pair(tpl, "{#}", sym_tag, out, |is_sym, out| {
         if is_sym {
             out.push_str(symbol.unwrap_or(""));
@@ -390,57 +299,21 @@ fn compact(r: &mut Record<'_>, n: f64, out: &mut String) {
     if !n.is_finite() {
         return;
     }
-    let (mut raw, mut spill) = (RawBuf([0; 48], 0), Vec::new());
-    let _ = write!(raw, "{}", exact_num::Shortest(n.abs()));
-    let (int_len, digits): (usize, &[u8]) = if raw.1 <= 48 {
-        let s = &mut raw.0[..raw.1];
-        if let Some(dot) = s.iter().position(|&b| b == b'.') {
-            s.copy_within(dot + 1.., dot);
-            if dot == 1 && s[0] == b'0' {
-                (0, &s[1..raw.1 - 1])
-            } else {
-                (dot, &s[..raw.1 - 1])
-            }
-        } else if s == b"0" {
-            (0, b"")
-        } else {
-            (s.len(), s)
-        }
-    } else {
-        let (ib, fb) = js_digits_shortest(n.abs());
-        spill.extend_from_slice(&ib);
-        spill.extend_from_slice(&fb);
-        (ib.len(), &spill)
-    };
-    let (magnitude, entry) = int_len.checked_sub(1).map_or((None, ""), |want| {
-        r.get(Field::Compact)
-            .split('\u{1f}')
-            .take(want + 1)
-            .enumerate()
-            .last()
-            .map_or((None, ""), |(i, e)| (Some(i), e))
-    });
+    let mut decimal = Decimal::EMPTY;
+    let (int_len, digits) = decimal.shortest(n);
+    // Magnitudes above the table use the last entry.
+    let (magnitude, entry) = r
+        .get(Field::Compact)
+        .split('\u{1f}')
+        .take(int_len)
+        .enumerate()
+        .last()
+        .unwrap_or((0, ""));
     let mut parts = entry.split('\u{1d}');
     let shown: Option<usize> = parts.next().and_then(|z| z.parse().ok());
-    let cut = match (shown, magnitude) {
-        (Some(z), Some(m)) => int_len - (m + 1).saturating_sub(z),
-        _ => int_len,
-    };
-    let (shown_int, frac) = digits.split_at(cut);
-    let kept = match shown_int.len() {
-        0 => {
-            &frac
-                [..(frac.iter().position(|&d| d != b'0').unwrap_or(frac.len()) + 2).min(frac.len())]
-        }
-        1 => &frac[..1.min(frac.len())],
-        _ => &[],
-    };
-    let kept = &kept[..kept.iter().rposition(|&d| d != b'0').map_or(0, |i| i + 1)];
-    let int = if shown_int.is_empty() {
-        &b"0"[..]
-    } else {
-        shown_int
-    };
+    let moved = shown.map_or(0, |z| (magnitude + 1).saturating_sub(z));
+    let cut = int_len - moved;
+    let (int, kept) = compact_parts(digits, cut);
     let template = match shown {
         Some(_) => {
             let (other, cat) = (parts.next().unwrap_or("{#}"), category(r, int, kept));
@@ -449,10 +322,12 @@ fn compact(r: &mut Record<'_>, n: f64, out: &mut String) {
         None => "{#}",
     };
     let (digit_map, symbols) = (r.digits(), r.symbols());
-    let outer = (n < 0.0)
-        .then(|| Record::signed(r.get(Field::DecimalStyle), true))
-        .unwrap_or("{#}");
-    out.reserve(int.len() + kept.len() + 16);
+    let outer = if n < 0.0 {
+        Record::signed(r.get(Field::DecimalStyle), true)
+    } else {
+        "{#}"
+    };
+    out.reserve((int.len() + kept.len()) * digit_map[0].len().max(1) + 16);
     write_pair(outer, "{#}", "", out, |_, out| {
         write_pair(template, "{#}", "", out, |_, out| {
             Record::write_body_in(&digit_map, int, kept, 2, symbols, out);
@@ -492,7 +367,7 @@ fn fill_into(
     periods: &str,
     out: &mut String,
 ) {
-    let days = floor(wall / 86_400_000.0) as i64;
+    let days = day_index(wall);
     let (year, month, day) = civil(days);
     #[cfg(not(exact_core_no_std))]
     let rem = wall.rem_euclid(86_400_000.0);
@@ -505,7 +380,11 @@ fn fill_into(
             r
         }
     };
-    let minutes = floor((if rem >= 86_400_000.0 { 0.0 } else { rem }) / 60_000.0) as u32;
+    let minutes = if rem >= 86_400_000.0 {
+        0
+    } else {
+        (rem / 60_000.0) as u32
+    };
     let (hour, minute) = (minutes / 60, minutes % 60);
     out.reserve(rest.len() + 16);
     while let Some(open) = rest.find('{') {
@@ -538,7 +417,7 @@ fn fill_into(
                     .last()
                     .map_or("", |(_, name)| name),
             ),
-            other => _ = write!(out, "{{{other}}}"),
+            other => write!(out, "{{{other}}}").unwrap(),
         }
     }
     out.push_str(rest);
@@ -575,8 +454,7 @@ fn day(
     let (Some(wall), Some(today)) = (wall_ms(then, offset), wall_ms(now, offset)) else {
         return Value::str("");
     };
-    let day_idx = |w: f64| floor(w / 86_400_000.0) as i64;
-    let (days, today_days) = (day_idx(wall), day_idx(today));
+    let (days, today_days) = (day_index(wall), day_index(today));
     let (apart, wd) = (days - today_days, (days + 4).rem_euclid(7) as usize);
     let mut out = String::new();
     if mode == "section" {

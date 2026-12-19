@@ -23,6 +23,11 @@ fn envelope_and_all_v2_messages_round_trip_exactly() {
     let bytes = env.encode().expect("encode envelope");
     let decoded = Envelope::decode(&bytes, &budget).expect("decode envelope");
     assert_eq!(decoded, env);
+    assert_eq!(bytes.capacity(), bytes.len());
+    let mut scratch = vec![0xab];
+    env.encode_into(&mut scratch).unwrap();
+    assert_eq!(&scratch[1..], bytes);
+    assert_eq!(scratch[0], 0xab);
 
     let messages = vec![
         Message::StreamDeltaMsg(StreamDeltaMsg {
@@ -66,6 +71,11 @@ fn envelope_and_all_v2_messages_round_trip_exactly() {
     ];
     for msg in messages {
         let encoded = msg.encode().expect("encode message");
+        assert_eq!(encoded.capacity(), encoded.len());
+        scratch.truncate(1);
+        msg.encode_into(&mut scratch).unwrap();
+        assert_eq!(&scratch[1..], encoded);
+        assert_eq!(scratch[0], 0xab);
         let back = Message::decode(&encoded, &budget).expect("decode message");
         assert_eq!(back, msg);
     }
@@ -152,6 +162,14 @@ fn generated_js_module_matches_rust_wire_bytes_byte_for_byte() {
     .encode()
     .unwrap();
 
+    let reply = Message::StatelessReply(StatelessReply {
+        correlation: 99,
+        ok: false,
+        value_bytes: vec![0, 255],
+        error_text: "échec".into(),
+    })
+    .encode()
+    .unwrap();
     let dir = std::env::temp_dir().join(format!("exact-wire-v2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -169,6 +187,10 @@ const env = decodeEnvelope(expectedEnv);
 if (env.version !== VERSION || env.ordering_key !== "notes" || env.seq !== 1n) {{
   throw new Error("env decode mismatch");
 }}
+const empty = decodeEnvelope(encodeEnvelope({{ ...env, ordering_key: "", payload: new Uint8Array(0) }}));
+if (empty.ordering_key !== "" || !(empty.payload instanceof Uint8Array) || empty.payload.length !== 0) {{
+  throw new Error("empty fields changed");
+}}
 const reEnv = encodeEnvelope(env);
 if (reEnv.length !== expectedEnv.length || reEnv.some((b, i) => b !== expectedEnv[i])) {{
   throw new Error("env re-encode mismatch");
@@ -180,6 +202,12 @@ if (msg.kind !== "GrantCredit" || msg.body.add_items !== 8) {{
 const reMsg = encodeMessage(msg.kind, msg.body);
 if (reMsg.length !== expectedMsg.length || reMsg.some((b, i) => b !== expectedMsg[i])) {{
   throw new Error("msg re-encode mismatch");
+}}
+const reply = new Uint8Array({reply:?});
+const {{ kind, body }} = decodeMessage(reply);
+const encoded = encodeMessage(kind, body);
+if (body.error_text !== "échec" || encoded.length !== reply.length || encoded.some((b, i) => b !== reply[i])) {{
+  throw new Error("reply payload or text changed");
 }}
 if (OwnerLife.Retired !== 4) throw new Error("OwnerLife mismatch");
 "#
@@ -304,6 +332,16 @@ fn encode_into_reuses_buffers_handles_empty_fields_and_keeps_buf_clean_on_budget
         Err(WireError::Budget(_))
     ));
     assert_eq!(untouched, vec![0xaa, 0xbb]);
+
+    let oversized_payload = Envelope {
+        payload: vec![0; budget.max_bytes + 1],
+        ..empty_env.clone()
+    };
+    assert!(matches!(
+        oversized_payload.encode_into(&mut untouched),
+        Err(WireError::Budget(_))
+    ));
+    assert_eq!(untouched, [0xaa, 0xbb]);
 
     // Malformed bool and UTF-8 bytes are refused cleanly.
     let mut bad_bool = Message::Ack(Ack {

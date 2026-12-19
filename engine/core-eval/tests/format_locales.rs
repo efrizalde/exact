@@ -261,3 +261,129 @@ fn tiny_negative_wall_times_wrap_to_midnight_not_hour_24() {
         Some(Value::str("00:00")),
     );
 }
+
+#[test]
+fn number_formats_preserve_carries_even_ties_and_extreme_exponents() {
+    let plan = plan(&["de", "ar-EG"]);
+    let number = |n, style: &str, extra: Value, tag: &str| {
+        let args = [Value::Number(n), Value::str(style), extra, Value::str(tag)];
+        formatting(Stdlib::FormatNumber, &args, &plan).unwrap()
+    };
+    for (tag, prefix, zero) in [("de", "123.456,789", "0"), ("ar-EG", "١٢٣٬٤٥٦٫٧٨٩", "٠")]
+    {
+        let want = format!("{prefix}{}", zero.repeat(97));
+        assert_eq!(
+            number(123_456.789, "decimal", Value::Number(100.0), tag),
+            Value::str(&want)
+        );
+    }
+    let de_cases: &[(f64, &str, Option<&str>, &str)] = &[
+        (999.9995, "decimal", None, "1.000"),
+        (-999.9995, "decimal", None, "-1.000"),
+        (-0.0, "decimal", None, "-0"),
+        (0.0, "decimal", None, "0"),
+        (9.995, "currency", Some("EUR"), "10,00\u{a0}€"),
+        (1.005, "currency", Some("EUR"), "1,01\u{a0}€"),
+        (0.995, "percent", None, "100\u{a0}%"),
+        (f64::NAN, "decimal", None, ""),
+        (f64::INFINITY, "currency", Some("EUR"), ""),
+        (f64::NEG_INFINITY, "compact", None, ""),
+    ];
+    for &(n, style, extra, want) in de_cases {
+        let got = number(n, style, Value::str(extra.unwrap_or("")), "de");
+        assert_eq!(got, Value::str(want), "de {style} {n}");
+    }
+    for tag in ["", "de"] {
+        let point = if tag.is_empty() { "." } else { "," };
+        let compact = format!("0{point}{}5", "0".repeat(323));
+        assert_eq!(
+            number(f64::from_bits(1), "compact", Value::NONE, tag),
+            Value::str(&compact)
+        );
+        let group = if tag.is_empty() { "," } else { "." };
+        let large = format!(
+            "179{group}769{group}313{group}486{group}231{group}570{}{}",
+            format!("{group}000").repeat(97),
+            point
+        );
+        assert_eq!(
+            number(f64::MAX, "decimal", Value::Number(100.), tag),
+            Value::str(&format!("{large}{}", "0".repeat(100)))
+        );
+    }
+    for (n, decimal, compact) in [
+        (1e-12, "0", "0,000000000001".to_owned()),
+        (1e-300, "0", format!("0,{}1", "0".repeat(299))),
+        (
+            1e21,
+            "1.000.000.000.000.000.000.000",
+            "1.000.000.000\u{a0}Bio.".to_owned(),
+        ),
+        (
+            1e25,
+            "10.000.000.000.000.000.000.000.000",
+            "10.000.000.000.000\u{a0}Bio.".to_owned(),
+        ),
+        (
+            1469358899709795.25,
+            "1.469.358.899.709.795,2",
+            "1469\u{a0}Bio.".to_owned(),
+        ),
+        (0.1 + 0.2, "0,3", "0,3".to_owned()),
+    ] {
+        for (style, want) in [("decimal", decimal), ("compact", compact.as_str())] {
+            assert_eq!(
+                number(n, style, Value::NONE, "de"),
+                Value::str(want),
+                "{style} {n}"
+            );
+        }
+    }
+}
+
+#[test]
+fn locale_formatting_refuses_unknown_styles_currencies_and_handles_empty_record() {
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let init = b.constant(&Value::str("empty"));
+    let locale = b.slot("#locale", string, init);
+    let init = b.constant(&Value::str("empty"));
+    let format = b.slot("#format", string, init);
+    b.locale("empty", false, "\u{1e}", &[]);
+    b.locale("de", false, &contract_lower::formats::record("de"), &[]);
+    b.set_locale(locale);
+    b.set_format(format);
+    let plan = b.finish().expect("plan");
+
+    let zero = Value::Number(0.);
+    let bad = Value::str("bogus");
+    let de = Value::str("de");
+    let empty = Value::str("empty");
+    use Stdlib::*;
+    let currency = [
+        zero.clone(),
+        Value::str("currency"),
+        Value::str("ZZZ"),
+        de.clone(),
+    ];
+    assert_eq!(formatting(FormatNumber, &currency, &plan), None);
+    for f in [FormatDate, FormatTime, FormatDay] {
+        let mut args = vec![zero.clone(); f.arity() - 2];
+        args.extend([bad.clone(), de.clone()]);
+        assert_eq!(formatting(f, &args, &plan), None);
+    }
+    for (style, want) in [("medium", ""), ("iso", "1970-01-01")] {
+        let args = [zero.clone(), zero.clone(), Value::str(style), empty.clone()];
+        assert_eq!(formatting(FormatDate, &args, &plan), Some(Value::str(want)));
+    }
+    let args = [
+        Value::Number(1234.),
+        Value::str("compact"),
+        Value::str(""),
+        empty,
+    ];
+    assert_eq!(
+        formatting(FormatNumber, &args, &plan),
+        Some(Value::str("1234"))
+    );
+}

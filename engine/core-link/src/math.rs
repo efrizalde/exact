@@ -10,7 +10,7 @@ use exact_kernel_style::style::{
     calc::{EnvTerm, Node, Unit},
     Dimension, Env, Rect,
 };
-use std::sync::{Arc, LazyLock, Mutex, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 #[derive(PartialEq)]
 pub(crate) enum Source {
@@ -23,7 +23,7 @@ impl Source {
         match self {
             Self::FontTemplate(tree) => lower_node(tree, ops),
             Self::Dimension(id, combine) => {
-                let root = lower_interned(*id, ops)?;
+                let root = lower_dimension(&entry(*id)?.dim, ops)?;
                 match combine {
                     Some(op) => op.apply(ops, root),
                     None => Some(root),
@@ -66,33 +66,44 @@ pub(super) fn link_segments() {
 
 struct Entry {
     dim: Dimension,
-    lowered: Option<(u16, Arc<[MathOp]>)>,
+    lowered: OnceLock<Option<(u16, Box<[MathOp]>)>>,
 }
 
-static TABLE: LazyLock<Mutex<Vec<Entry>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+impl Entry {
+    // Static emission writes into its own table with different indices.
+    // Only a dynamic read needs a standalone copy of the instructions.
+    fn ops(&self) -> Option<&(u16, Box<[MathOp]>)> {
+        self.lowered
+            .get_or_init(|| {
+                let mut ops = Vec::new();
+                let root = lower_dimension(&self.dim, &mut ops)?;
+                Some((root, ops.into_boxed_slice()))
+            })
+            .as_ref()
+    }
+}
+
+static TABLE: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
 
 pub(super) fn intern(dim: Dimension) -> u32 {
     let mut table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(pos) = table.iter().position(|existing| existing.dim == dim) {
         return (pos + 1) as u32;
     }
-    let mut ops = Vec::new();
-    let lowered = lower_dimension(&dim, &mut ops).map(|root| (root, Arc::from(ops)));
-    table.push(Entry { dim, lowered });
+    table.push(Arc::new(Entry {
+        dim,
+        lowered: OnceLock::new(),
+    }));
     table.len() as u32
 }
 
-pub fn dimension(id: u32) -> Option<Dimension> {
+fn entry(id: u32) -> Option<Arc<Entry>> {
     let table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
-    table
-        .get(id.checked_sub(1)? as usize)
-        .map(|entry| entry.dim.clone())
+    table.get(id.checked_sub(1)? as usize).cloned()
 }
 
-fn lower_interned(id: u32, ops: &mut Vec<MathOp>) -> Option<u16> {
-    let table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
-    let entry = table.get(id.checked_sub(1)? as usize)?;
-    lower_dimension(&entry.dim, ops)
+pub fn dimension(id: u32) -> Option<Dimension> {
+    Some(entry(id)?.dim.clone())
 }
 
 pub(crate) fn resolve_font(
@@ -102,13 +113,9 @@ pub(crate) fn resolve_font(
     root_font: f32,
     parent: f32,
 ) -> Option<exact_core::layout_seam::FontCalculation> {
-    let (root, ops) = {
-        let table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = table.get(id.checked_sub(1)? as usize)?;
-        let (root, ops) = entry.lowered.as_ref()?;
-        (*root, Arc::clone(ops))
-    };
-    exact_core_layout::math::eval_font_ops(&ops, root, input_px, viewport, root_font, parent)
+    let entry = entry(id)?;
+    let (root, ops) = entry.ops()?;
+    exact_core_layout::math::eval_font_ops(ops, *root, input_px, viewport, root_font, parent)
 }
 
 pub fn attach(driver: Box<dyn LayoutDriver>) -> Result<Box<dyn LayoutDriver>, String> {
@@ -162,19 +169,13 @@ fn resolve_at(
     signed: bool,
     intern_calc: &mut dyn FnMut(CalcValue) -> CalcId,
 ) -> Option<LengthValue> {
-    let dim = {
-        let table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = table.get(id.checked_sub(1)? as usize)?;
-        if let Some((root, ops)) = &entry.lowered {
-            let (root, ops) = (*root, Arc::clone(ops));
-            drop(table);
-            return exact_core_layout::math::eval_ops(&ops, root, env, signed, intern_calc);
-        }
-        entry.dim.clone()
-    };
+    let entry = entry(id)?;
+    if let Some((root, ops)) = entry.ops() {
+        return exact_core_layout::math::eval_ops(ops, *root, env, signed, intern_calc);
+    }
     // Dynamic-only fallback text (`env(var, fallback)`): substitute once and evaluate
     // through the same `lower_dimension` + `eval_ops` path.
-    let Dimension::Compare(comp) = &dim else {
+    let Dimension::Compare(comp) = &entry.dim else {
         return None;
     };
     if comp.node().is_some() {
@@ -252,14 +253,8 @@ fn lower_node_op(node: &Node, ops: &mut Vec<MathOp>) -> Option<MathOp> {
             let fallback = (f32::from_bits(*p), f32::from_bits(*px));
             Some(Op::TitleBar(*var as u8, Some(fallback)))
         }
-        Node::Negate(inner) => {
-            let child = lower_node(inner, ops)?;
-            Some(Op::Negate(child))
-        }
-        Node::Invert(inner) => {
-            let child = lower_node(inner, ops)?;
-            Some(Op::Invert(child))
-        }
+        Node::Negate(inner) => lower_node(inner, ops).map(Op::Negate),
+        Node::Invert(inner) => lower_node(inner, ops).map(Op::Invert),
         Node::Sum(children)
         | Node::Product(children)
         | Node::Min(children)
@@ -270,7 +265,7 @@ fn lower_node_op(node: &Node, ops: &mut Vec<MathOp>) -> Option<MathOp> {
             let len = u16::try_from(children.len()).ok()?;
             let mut direct_inline = [Op::Auto; 8];
             let mut direct_heap = Vec::new();
-            let direct: &mut [MathOp] = if children.len() <= 8 {
+            let direct: &mut [MathOp] = if children.len() <= direct_inline.len() {
                 &mut direct_inline[..children.len()]
             } else {
                 direct_heap.resize(children.len(), Op::Auto);

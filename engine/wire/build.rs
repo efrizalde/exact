@@ -36,103 +36,86 @@ fn rust_type(ty: &str) -> &'static str {
     }
 }
 
-fn encoded_len_expr(fields: &[(&str, &str)], prefix: &str, header_bytes: usize) -> String {
-    let (mut fixed, mut expr) = (header_bytes, String::new());
-    for &(name, ty) in fields {
-        fixed += match ty {
-            "u8" | "bool" => 1,
-            "u16" => 2,
-            "u32" => 4,
-            "u64" => 8,
-            _ => {
-                write!(expr, " + {prefix}{name}.len()").unwrap();
-                4
-            }
-        };
+fn field_width(ty: &str) -> usize {
+    match ty {
+        "u8" | "bool" => 1,
+        "u16" => 2,
+        "u32" | "text" | "bytes" => 4, // Variable fields start with a u32 byte count.
+        "u64" => 8,
+        other => panic!("unsupported actor_v2 field type {other}"),
     }
-    format!("{fixed}{expr}")
 }
 
-fn emit_rust_budget_checks(out: &mut String, indent: &str, prefix: &str, fields: &[(&str, &str)]) {
+fn emit_rust_reserve(out: &mut String, fields: &[(&str, &str)], prefix: &str, header: usize) {
+    let mut size = header;
+    let mut variable = String::new();
     for &(name, ty) in fields {
-        match ty {
-            "text" => writeln!(out, "{indent}budget.check_text({prefix}{name}.len())?;").unwrap(),
-            "bytes" => writeln!(out, "{indent}budget.check_bytes({prefix}{name}.len())?;").unwrap(),
-            _ => {}
+        size += field_width(ty);
+        if matches!(ty, "text" | "bytes") {
+            let len = format!("{prefix}.{name}.len()");
+            writeln!(out, "budget.check_{ty}({len})?;").unwrap();
+            write!(variable, " + {len}").unwrap();
         }
     }
+    writeln!(out, "buf.reserve({size}{variable});").unwrap();
 }
 
 fn emit_rust_encode_field(out: &mut String, prefix: &str, name: &str, ty: &str) {
     match ty {
-        "u8" => writeln!(out, "        buf.push({prefix}{name});").unwrap(),
-        "bool" => writeln!(out, "        buf.push(u8::from({prefix}{name}));").unwrap(),
+        "u8" => writeln!(out, "        buf.push({prefix}.{name});").unwrap(),
+        "bool" => writeln!(out, "        buf.push(u8::from({prefix}.{name}));").unwrap(),
         "u16" | "u32" | "u64" => writeln!(
             out,
-            "        buf.extend_from_slice(&{prefix}{name}.to_le_bytes());"
+            "        buf.extend_from_slice(&{prefix}.{name}.to_le_bytes());"
         )
         .unwrap(),
-        "text" | "bytes" => writeln!(
-            out,
-            "        let b: &[u8] = {prefix}{name}.as_ref();\n        buf.extend_from_slice(&(b.len() as u32).to_le_bytes());\n        buf.extend_from_slice(b);"
-        )
-        .unwrap(),
+        "text" | "bytes" => {
+            writeln!(out, "        let b: &[u8] = {prefix}.{name}.as_ref();").unwrap();
+            writeln!(
+                out,
+                "        buf.extend_from_slice(&(b.len() as u32).to_le_bytes());"
+            )
+            .unwrap();
+            writeln!(out, "        buf.extend_from_slice(b);").unwrap();
+        }
         other => panic!("unsupported encode type: {other}"),
     }
 }
 
 fn emit_rust_decode_field(out: &mut String, name: &str, ty: &str, check_version: bool) {
-    match ty {
-        "u8" => writeln!(out, "        let {name} = r.read_u8()?;").unwrap(),
-        "bool" => writeln!(out, "        let {name} = r.read_bool()?;").unwrap(),
-        "u16" => {
-            writeln!(out, "        let {name} = r.read_u16()?;").unwrap();
-            if check_version && name == "version" {
-                writeln!(
-                    out,
-                    "        if {name} != VERSION {{ return Err(WireError::VersionDisagreement {{ expected: VERSION, got: {name} }}); }}"
-                )
-                .unwrap();
-            }
-        }
-        "u32" => writeln!(out, "        let {name} = r.read_u32()?;").unwrap(),
-        "u64" => writeln!(out, "        let {name} = r.read_u64()?;").unwrap(),
-        "text" => writeln!(out, "        let {name} = r.read_text(budget)?;").unwrap(),
-        "bytes" => writeln!(out, "        let {name} = r.read_bytes(budget)?;").unwrap(),
-        other => panic!("unsupported decode type: {other}"),
+    let arg = if matches!(ty, "text" | "bytes") {
+        "budget"
+    } else {
+        ""
+    };
+    writeln!(out, "        let {name} = r.read_{ty}({arg})?;").unwrap();
+    if check_version && name == "version" {
+        writeln!(
+            out,
+            "        if version != VERSION {{ return Err(WireError::VersionDisagreement {{ expected: VERSION, got: version }}); }}"
+        )
+        .unwrap();
     }
 }
 
 fn emit_js_size_field(out: &mut String, expr: &str, ty: &str, idx: usize) {
-    match ty {
-        "u8" | "bool" => writeln!(out, "  size += 1;").unwrap(),
-        "u16" => writeln!(out, "  size += 2;").unwrap(),
-        "u32" => writeln!(out, "  size += 4;").unwrap(),
-        "u64" => writeln!(out, "  size += 8;").unwrap(),
-        "text" => {
-            writeln!(out, "  const _t{idx} = encoder.encode({expr});").unwrap();
-            writeln!(
-                out,
-                "  if (_t{idx}.length > MAX_TEXT) throw new Error('budget:max_text');"
-            )
-            .unwrap();
-            writeln!(out, "  size += 4 + _t{idx}.length;").unwrap();
-        }
-        "bytes" => {
-            writeln!(
-                out,
-                "  const _b{idx} = {expr} instanceof Uint8Array ? {expr} : new Uint8Array({expr});"
-            )
-            .unwrap();
-            writeln!(
-                out,
-                "  if (_b{idx}.length > MAX_PAYLOAD) throw new Error('budget:max_bytes');"
-            )
-            .unwrap();
-            writeln!(out, "  size += 4 + _b{idx}.length;").unwrap();
-        }
-        other => panic!("unsupported js size type: {other}"),
-    }
+    let width = field_width(ty);
+    let (value, limit, field) = match ty {
+        "text" => (format!("encoder.encode({expr})"), "MAX_TEXT", "max_text"),
+        "bytes" => (
+            format!("{expr} instanceof Uint8Array ? {expr} : new Uint8Array({expr})"),
+            "MAX_PAYLOAD",
+            "max_bytes",
+        ),
+        _ => return writeln!(out, "  size += {width};").unwrap(),
+    };
+    writeln!(out, "  const _d{idx} = {value};").unwrap();
+    writeln!(
+        out,
+        "  if (_d{idx}.length > {limit}) throw new Error('budget:{field}');"
+    )
+    .unwrap();
+    writeln!(out, "  size += {width} + _d{idx}.length;").unwrap();
 }
 
 fn emit_js_write_field(out: &mut String, expr: &str, ty: &str, idx: usize) {
@@ -146,21 +129,13 @@ fn emit_js_write_field(out: &mut String, expr: &str, ty: &str, idx: usize) {
             "  view.setBigUint64(off, BigInt({expr}), true); off += 8;"
         )
         .unwrap(),
-        "text" => {
+        "text" | "bytes" => {
             writeln!(
                 out,
-                "  view.setUint32(off, _t{idx}.length, true); off += 4;"
+                "  view.setUint32(off, _d{idx}.length, true); off += 4;"
             )
             .unwrap();
-            writeln!(out, "  out.set(_t{idx}, off); off += _t{idx}.length;").unwrap();
-        }
-        "bytes" => {
-            writeln!(
-                out,
-                "  view.setUint32(off, _b{idx}.length, true); off += 4;"
-            )
-            .unwrap();
-            writeln!(out, "  out.set(_b{idx}, off); off += _b{idx}.length;").unwrap();
+            writeln!(out, "  out.set(_d{idx}, off); off += _d{idx}.length;").unwrap();
         }
         other => panic!("unsupported js write type: {other}"),
     }
@@ -391,25 +366,23 @@ fn main() {
         writeln!(rs, "    pub {fname}: {},", rust_type(fty)).unwrap();
     }
     writeln!(rs, "}}").unwrap();
-    writeln!(rs, "impl Envelope {{").unwrap();
-    let env_len_expr = encoded_len_expr(&env_fields, "self.", 0);
-    writeln!(
-        rs,
-        "    pub fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), WireError> {{\n\
-             let budget = DecodeBudget::default();"
-    )
-    .unwrap();
-    emit_rust_budget_checks(&mut rs, "        ", "self.", &env_fields);
-    writeln!(rs, "        buf.reserve({env_len_expr});").unwrap();
-    for (fname, fty) in &env_fields {
-        emit_rust_encode_field(&mut rs, "self.", fname, fty);
+    let encoder = r#"
+    pub fn encode(&self) -> Result<Vec<u8>, WireError> {
+        let mut buf = Vec::new();
+        self.encode_into(&mut buf)?;
+        Ok(buf)
     }
-    writeln!(
-        rs,
-        "        Ok(())\n    }}\n\
-         pub fn encode(&self) -> Result<Vec<u8>, WireError> {{ let mut b = Vec::new(); self.encode_into(&mut b)?; Ok(b) }}"
-    )
-    .unwrap();
+
+    /// Append one frame. A budget refusal leaves the buffer unchanged.
+    pub fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), WireError> {
+        let budget = DecodeBudget::default();
+"#;
+    writeln!(rs, "impl Envelope {{{encoder}").unwrap();
+    emit_rust_reserve(&mut rs, &env_fields, "self", 0);
+    for (fname, fty) in &env_fields {
+        emit_rust_encode_field(&mut rs, "self", fname, fty);
+    }
+    writeln!(rs, "        Ok(())\n    }}").unwrap();
     writeln!(
         rs,
         "    pub fn decode(bytes: &[u8], budget: &DecodeBudget) -> Result<Self, WireError> {{\n\
@@ -482,36 +455,24 @@ fn main() {
     }
     writeln!(rs, "}}").unwrap();
 
-    writeln!(
-        rs,
-        "impl Message {{\n\
-         pub fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), WireError> {{\n\
-             let budget = DecodeBudget::default();\n\
-             match self {{"
-    )
-    .unwrap();
+    writeln!(rs, "impl Message {{{encoder}        match self {{").unwrap();
     for (mname, mval) in msgs {
         let id = mval["id"].as_integer().unwrap() as u8;
         let mfields = fields(&mval["fields"]);
-        let len_expr = encoded_len_expr(&mfields, "m.", 3);
         writeln!(rs, "            Self::{mname}(m) => {{").unwrap();
-        emit_rust_budget_checks(&mut rs, "                ", "m.", &mfields);
+        emit_rust_reserve(&mut rs, &mfields, "m", 3);
         writeln!(
             rs,
-            "                buf.reserve({len_expr}); buf.extend_from_slice(&VERSION.to_le_bytes()); buf.push({id});"
+            "                buf.extend_from_slice(&VERSION.to_le_bytes());"
         )
         .unwrap();
+        writeln!(rs, "                buf.push({id});").unwrap();
         for (fname, fty) in &mfields {
-            emit_rust_encode_field(&mut rs, "m.", fname, fty);
+            emit_rust_encode_field(&mut rs, "m", fname, fty);
         }
         writeln!(rs, "            }}").unwrap();
     }
-    writeln!(
-        rs,
-        "        }}\n        Ok(())\n    }}\n\
-         pub fn encode(&self) -> Result<Vec<u8>, WireError> {{ let mut b = Vec::new(); self.encode_into(&mut b)?; Ok(b) }}"
-    )
-    .unwrap();
+    writeln!(rs, "        }}\n        Ok(())\n    }}").unwrap();
 
     writeln!(
         rs,
