@@ -156,9 +156,6 @@ class BidiProbeInstrumentation : Instrumentation() {
                 errors.add("mixed-direction delivery mismatch: $stateAfterCommit")
             }
 
-            // Journey 3: Mid-string selection across RTL/LTR boundary stays preserved across
-            // authoritative engine update (draft = "مرحبا Exact 99 שלום").
-            val expectedUpdated = "\u0645\u0631\u062d\u0628\u0627 Exact 99 \u05e9\u05dc\u05d5\u05dd"
             fun expectSelection(start: Int, end: Int, reason: String) = runOnMainSync {
                 if (edit.selectionStart != start || edit.selectionEnd != end) {
                     errors.add("$reason: expected ($start,$end) got (${edit.selectionStart},${edit.selectionEnd})")
@@ -173,7 +170,12 @@ class BidiProbeInstrumentation : Instrumentation() {
             }
             expectSelection(9, 6, "restoring a backward selection collapsed it")
 
-            runOnMainSync { conn.setSelection(6, 11) }
+            // Journey 3: Mid-string selection across RTL/LTR boundary stays preserved across
+            // authoritative engine update (draft = "مرحبا Exact 99 שלום").
+            val expectedUpdated = "\u0645\u0631\u062d\u0628\u0627 Exact 99 \u05e9\u05dc\u05d5\u05dd"
+            runOnMainSync {
+                conn.setSelection(6, 11)
+            }
             expectSelection(6, 11, "pre-update BiDi selection failed")
             val clicked = clickVirtualButton(canvas, "${targetContext.packageName}:id/btn-update")
             if (!clicked) {
