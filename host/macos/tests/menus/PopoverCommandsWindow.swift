@@ -88,12 +88,13 @@ extension ExactMacAppDelegate {
     precondition(host.dispatchMacKeyEvent(escape))
     check("2/2/1", open: false)
     let box = find("layoutBox")
-    let (parent, frame, _) = host.placement(box, in: scene)
-    precondition(host.views[box] == nil && !frame.isEmpty)
+    let placement = host.placement(box, in: scene)
+    precondition(host.views[box] == nil && !placement.frame.isEmpty)
     press("layout")
     check("3/2/1", open: true)
     let overlay = host.views[popover]!.superview!.frame
-    precondition(overlay.minY == floor(parent.convert(frame, to: host).maxY + 6))
+    let boxRect = placement.parent.convert(placement.frame, to: host)
+    precondition(overlay.minY == floor(boxRect.maxY + 6))
     press("hide")
     check("3/3/1", open: false)
 

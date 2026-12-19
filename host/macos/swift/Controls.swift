@@ -168,7 +168,8 @@ class SceneBoxView: SceneIdentifiedView {
   override func updateLayer() {
     guard let layer else { return }
     let dark = macViewIsDark(self)
-    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    let scale = macRasterScale(
+      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
     let clips = layer.masksToBounds || clipMaskLayer != nil
     if !hasLayerExtras, let prev = painted, prev.dark == dark, prev.clips == clips,
       prev.header == headerFace, macPaintMatches(prev.paint, paint),
@@ -244,7 +245,8 @@ class SceneBoxView: SceneIdentifiedView {
 
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    if let scale = window?.backingScaleFactor {
+    if let window {
+      let scale = macRasterScale(self, window.backingScaleFactor)
       layer?.contentsScale = scale
       fillLayer?.contentsScale = scale
       for sub in borderLayers { sub.contentsScale = scale }
@@ -277,8 +279,9 @@ class SceneBoxView: SceneIdentifiedView {
       if clipMaskLayer == nil { painted = nil }
       if mask.frame != bounds { mask.frame = bounds }
       mask.path = Self.clipPath(c, paint: paint)
-      if let scale = window?.backingScaleFactor, mask.contentsScale != scale {
-        mask.contentsScale = scale
+      if let backing = window?.backingScaleFactor {
+        let scale = macRasterScale(self, backing)
+        if mask.contentsScale != scale { mask.contentsScale = scale }
       }
       if layer.mask !== mask { layer.mask = mask }
       clipMaskLayer = mask

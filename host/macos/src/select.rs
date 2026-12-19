@@ -192,6 +192,7 @@ selection_flags! {
         open_url: true,
         reveal: true,
         window_commands: true,
+        page_zoom: true,
         nav_chrome: true,
         navigation_scroll: true,
         header_search: true,
@@ -414,6 +415,10 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
     )
 }
 
+pub(crate) fn uses_page_zoom(plan: &Plan) -> bool {
+    exact_core_plan::any_command(plan, |name, _| name == exact_core_plan::PAGE_ZOOM_COMMAND)
+}
+
 pub(crate) fn select_with_modules(
     plan: &Plan,
     config: &MacosAppConfig,
@@ -489,11 +494,15 @@ pub(crate) fn select_with_modules(
     let webview = crate::reader::selected(plan);
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
     let video = exact_core_link::plan_uses_video(plan);
+    let page_zoom = uses_page_zoom(plan);
     let video_controls = video && exact_core_link::plan_uses_video_controls(plan);
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
     let system_scheme = selection::reads_resource(plan, "exactViewport", &["prefersColorScheme"]);
-    let viewport =
-        system_scheme || window_content_insets || screen_insets || selection::appkit_viewport(plan);
+    let viewport = page_zoom
+        || system_scheme
+        || window_content_insets
+        || screen_insets
+        || selection::appkit_viewport(plan);
     let mouse_press = plan.takes_mouse_record();
     let has_style = |id: StyleId| {
         plan.bindings
@@ -799,6 +808,7 @@ pub(crate) fn select_with_modules(
         share,
         open_url,
         reveal,
+        page_zoom,
         window_commands: exact_core_link::plan_uses_window_commands(plan),
         nav_chrome,
         navigation_scroll: nav_chrome && scroll && (viewport || has_prop(PropId::NavigationScroll)),
