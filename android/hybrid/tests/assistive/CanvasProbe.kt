@@ -155,6 +155,7 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     scene.nodes[2] = SceneNode(2).apply {
         kind = KIND_FIELD
         parentId = 1
+        text = "Editor"
         y = if (sheet) 4f else 240f
         width = 280f
         height = 48f
@@ -275,4 +276,16 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     }
     drag(32)
     check(abs(port.scrollY - 56f) < 1f) { "Focus overrode a later drag" }
+
+    edit.setSelection(6, 3)
+    port.flags = FLAG_SCROLLS or FLAG_COVERED
+    fields.sync(false)
+    check(edit.parent == null)
+    port.flags = FLAG_SCROLLS
+    fields.sync(false)
+    val restored = content.getChildAt(1) as EditText
+    check(restored !== edit && restored.isFocused)
+    check(restored.selectionStart == 6 && restored.selectionEnd == 3) {
+        "Remount collapsed the backward selection"
+    }
 }
