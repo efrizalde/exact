@@ -9,16 +9,25 @@ pub(in crate::state) struct Geometry {
     /// Only boxes whose visible bounds differ from layout need an entry.
     pub(super) transformed: BTreeMap<String, Rect>,
     editor_revision: u64,
-    selection: Option<Box<(String, [u32; 2], Rect)>>,
+    selection: Option<Box<(u32, String, [u32; 2], Rect)>>,
 }
 
 impl Geometry {
-    fn observe(&mut self, revision: u64, range: Option<(String, [u32; 2], Rect)>) -> bool {
+    fn observe(
+        &mut self,
+        revision: u64,
+        node: u32,
+        range: Option<(String, [u32; 2], Rect)>,
+    ) -> bool {
         if revision <= self.editor_revision {
             return false;
         }
         self.editor_revision = revision;
-        self.selection = range.map(Box::new);
+        if let Some((id, offsets, rect)) = range {
+            self.selection = Some(Box::new((node, id, offsets, rect)));
+        } else if self.selection.as_ref().is_some_and(|frame| frame.0 == node) {
+            self.selection = None;
+        }
         true
     }
 
@@ -41,7 +50,7 @@ impl Geometry {
             (Stdlib::RangeFrame, [id, Value::Number(a), Value::Number(b)]) => self
                 .selection
                 .as_deref()
-                .and_then(|(owner, [start, end], rect)| {
+                .and_then(|(_, owner, [start, end], rect)| {
                     (id.as_str()? == owner
                         && *a >= 0.
                         && *b >= 0.
@@ -65,11 +74,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn observe_selection(
         &mut self,
         revision: u64,
+        node: u32,
         range: Option<(String, [u32; 2], Rect)>,
     ) -> bool {
         self.state
             .as_mut()
-            .is_some_and(|state| state.geometry_frames.observe(revision, range))
+            .is_some_and(|state| state.geometry_frames.observe(revision, node, range))
     }
 
     pub fn forget_selection_frame(&mut self) {

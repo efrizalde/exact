@@ -385,6 +385,8 @@ fn selection_only_accepts_the_current_editor_and_measured_range() {
   state width = 0
   action report(e: InputEvent):
     width = rangeFrame("draft", e.selectionStart, e.selectionEnd).width
+  action inspect:
+    width = rangeFrame("draft", 1, 3).width
   action select:
     setSelectionRange("draft", 1, 3, "backward")
     setRangeText("draft", "é", 1, 3, "select")
@@ -395,7 +397,9 @@ fn selection_only_accepts_the_current_editor_and_measured_range() {
   view:
     column:
       input id="draft" testId="draft" value="a🌊" aria-label="Draft" selectionchange=report
+      input id="other" testId="other" value="ab" aria-label="Other"
       button "Select" testId="select" press=select
+      button "Inspect" testId="inspect" press=inspect
       text width
 "#,
     )
@@ -447,17 +451,34 @@ fn selection_only_accepts_the_current_editor_and_measured_range() {
         Verdict::Dropped
     );
     assert_eq!(send(&mut host, target, 3), Verdict::Accepted);
-    assert_eq!(
+    let width = |host: &Host| {
         host.engine
             .session
             .as_ref()
             .unwrap()
-            .slot(exact_plan::SlotsId(0)),
-        Some(&exact_plan::Value::Number(13.))
-    );
+            .slot_by_name("width")
+            .cloned()
+    };
+    assert_eq!(width(&host), Some(exact_plan::Value::Number(13.)));
     assert_eq!(send(&mut host, target, 2), Verdict::Dropped);
+    // An unfocused field reports saved offsets without any glyphs.
+    let other = host.node("other");
+    let saved = Event::Native {
+        target: Target::new(
+            target.revision,
+            other,
+            host.scene.item(other).unwrap().node.generation,
+        ),
+        kind: exact_scene::NativeEvent::SelectionChange,
+        request: 4,
+        value: "0 1 forward change\nab".into(),
+    };
+    assert_eq!(host.engine.post(saved), Verdict::Queued);
+    assert_eq!(host.engine.run(), Verdict::Accepted);
+    assert_eq!(host.apply(&Op::Press("inspect")), "(Queued, Accepted)");
+    assert_eq!(width(&host), Some(exact_plan::Value::Number(13.)));
     host.apply(&Op::Present);
-    assert_eq!(send(&mut host, target, 4), Verdict::Dropped);
+    assert_eq!(send(&mut host, target, 5), Verdict::Dropped);
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]

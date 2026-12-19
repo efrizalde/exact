@@ -525,7 +525,9 @@ pub unsafe extern "C" fn exact_worker_shortcut(
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
-pub struct WindowBatch(exact_engine_worker::RevisionHold<WorkerCapability>);
+pub struct WindowBatch {
+    _hold: exact_engine_worker::RevisionHold<WorkerCapability>,
+}
 
 /// # Safety
 /// Main owns the worker session. The receiver only copies updates during the call.
@@ -558,7 +560,11 @@ pub unsafe extern "C" fn exact_worker_take_window_updates(
         .filter(|u| matches!(u, WindowUpdate::Host((65, 0..=3))))
         .nth(1)
         .and(session.worker.as_ref())
-        .map(|worker| Box::new(WindowBatch(worker.hold_revisions())));
+        .map(|worker| {
+            Box::new(WindowBatch {
+                _hold: worker.hold_revisions(),
+            })
+        });
     for update in updates {
         match update {
             WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, false, 0, 0),

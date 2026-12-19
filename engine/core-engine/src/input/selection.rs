@@ -156,7 +156,7 @@ where
             Some((id, sample.offsets, rect))
         });
         let session = self.session.as_mut().unwrap();
-        if !session.observe_selection(revision, measurement) {
+        if !session.observe_selection(revision, target.node, measurement) {
             return Verdict::Dropped;
         }
         if replacing {
