@@ -2573,6 +2573,13 @@ dismissal against the picker window itself.
     decoder as [WM_CHAR](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-char).
     Ignore invalid scalars. Check the private field's input context
     on each UTF-16 unit.
+    Join a surrogate pair only if the text revision, selection, active end,
+    side of a wrap and composition range still match the first unit.
+    Preserve the revision in the private field's masked view. [Replace two
+    letters and reselect them](../host/windows/form/tests/desktop/actions.rs)
+    between units. The second unit must leave the new selection intact,
+    even when both masks look identical. [Check the same rule](../host/windows/editor/tests/tsf.rs)
+    when a text service reverses the selection or rolls back an edit.
   - Take the repeat count from the low word of the message flags.
     Treat zero as a single press. Apply repeats to the completed character
     in one typing edit, including when navigation has to wait for layout.

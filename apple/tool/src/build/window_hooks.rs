@@ -722,7 +722,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str(include_str!("../../../swift/SnapAreas.swift"));
     }
     let needs_credit = (hooks.gestures && hooks.owner.reorder_credit)
-        || (hooks.snap && hooks.owner.scroll_credit)
+        || ((hooks.snap || hooks.field) && hooks.owner.scroll_credit)
         || (hooks.owner.element_scroll && (hooks.owner.inset_padding || hooks.owner.scroll_credit));
     if needs_credit && hooks.scroll && hooks.viewport {
         out.push_str(
@@ -736,7 +736,11 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         if hooks.scroll && hooks.viewport {
             out.push_str("struct ReorderClearance: Equatable { @inline(__always) init(edges: UIEdgeInsets) {} }\n");
         }
-        if hooks.gestures || hooks.owner.element_scroll || hooks.snap {
+        if hooks.gestures
+            || hooks.owner.element_scroll
+            || hooks.snap
+            || (hooks.field && hooks.scroll)
+        {
             out.push_str("@inline(__always) func reorderCredit(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets { .zero }\n");
         }
     }

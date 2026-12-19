@@ -386,7 +386,7 @@ where
                 .session
                 .as_ref()
                 .and_then(|s| s.due_for_clock(true))
-                .is_some_and(|(_, due)| !matches!(due, Due::Then(_) | Due::Queue(_)));
+                .is_some_and(|(_, due)| !due.is_mutation());
             if is_timer {
                 return;
             }
@@ -406,11 +406,7 @@ where
     }
 
     fn due_action(&self, due: Due) -> Option<exact_plan::ActionsId> {
-        match due {
-            Due::Then(i) => self.plan.mutations[i].then,
-            Due::Timer(i) => Some(self.plan.timers[i].action),
-            _ => None,
-        }
+        due.action(&self.plan)
     }
 
     pub(super) fn run_firing(
@@ -712,9 +708,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .session
                 .as_ref()
                 .and_then(|s| s.due_for_clock(true))
-                .is_some_and(|(at, due)| {
-                    at <= cutoff && !matches!(due, Due::Then(_) | Due::Queue(_))
-                })
+                .is_some_and(|(at, due)| at <= cutoff && !due.is_mutation())
         };
         #[cfg(not(exact_core_no_std))]
         if let Some(now) = live_now {

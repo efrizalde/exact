@@ -345,6 +345,7 @@ pub(super) fn deployment_target(
 
 pub(super) struct SwiftLinkInputs<'a> {
     pub clipboard_writer: bool,
+    pub shared_host: bool,
     pub app: &'a str,
     pub app_dir: &'a Path,
     pub manifest: &'a contract::Manifest,
@@ -807,7 +808,7 @@ pub(super) fn compile_and_link(
         run_swift(&args, ctx.swift_cache_root)?;
         return Ok(None);
     }
-    link_and_finalize(ctx, piece, &names, args, action)
+    link_and_finalize(ctx, &package_build, piece, &names, args, action)
 }
 
 fn dsym_path(executable: &Path) -> PathBuf {
@@ -847,6 +848,7 @@ fn select_piece(ctx: &SwiftLinkInputs<'_>) -> &'static str {
 
 fn link_and_finalize(
     ctx: &SwiftLinkInputs<'_>,
+    package_build: &native_views::local::Build<'_>,
     piece: &str,
     names: &publication::ProductNames,
     mut args: Vec<String>,
@@ -1141,6 +1143,12 @@ fn link_and_finalize(
     opts.authentication_schemes = ctx.own.packages.callbacks.iter().cloned().collect();
     for scheme in ctx.own.packages.url_schemes() {
         opts.add_url_scheme(&scheme);
+    }
+    // The store archive compiles its own --icon before copying the linked files.
+    let archive_icon =
+        !simulator && std::env::var("EXACT_DEVICE_ICON_OWNER").as_deref() == Ok("xcode");
+    if !ctx.shared_host && !archive_icon {
+        module_pack::compile_icon(ctx.manifest, ctx.app_dir, package_build, &mut opts)?;
     }
     let plist = ctx
         .own

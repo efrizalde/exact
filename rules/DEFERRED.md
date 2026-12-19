@@ -114,6 +114,10 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-18)
 
+- **Mutation failure handlers** (LLP 1217.000 D4, LLP 1172.013 E11), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The waiver covers only `on failed(e)` on mutations. Answers keep `then`.
+  Cancellation arms and sending the same mutation from its handler remain deferred.
+
 - **Live decimal numbers on the web** (LLP 1172.011 E1 and E10). Granted
   on 2026-12-18 under the owner's delegation for the backlog run, pending
   the owner's ratification. A changing value may use `formatNumber(n, "decimal")`

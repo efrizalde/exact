@@ -113,19 +113,30 @@ impl CoreSession {
         &mut self,
         p: SlotId,
         id: SlotId,
-        before: Option<SlotId>,
+        before: Option<&mut InsertPoint>,
     ) -> Result<(), CoreFault> {
         self.scratch.journal.before_keyed(&self.keyed)?;
         let order = self.keyed.children(p);
-        let at = match before {
-            Some(anchor) => order.rank_logical(anchor)?,
+        let at = match before.as_deref() {
+            Some(InsertPoint::Before(anchor)) => order.rank_logical(*anchor)?,
+            Some(InsertPoint::Next { at, .. }) => *at,
             None => order.len(),
         };
         let index = order.insert_in_turn(at, id, 1)?;
         // Mount appended the physical box. Only a following rendered sibling
         // changes its placement; a trailing zero-width site is already in place.
-        if index + 1 < order.rendered_len() {
-            let next = order.select_rendered(index + 1)?.0;
+        let following = match before.as_deref() {
+            Some(InsertPoint::Next { following, .. }) => *following,
+            _ if index + 1 < order.rendered_len() => Some(order.select_rendered(index + 1)?.0),
+            _ => None,
+        };
+        if let Some(point) = before {
+            *point = InsertPoint::Next {
+                at: at + 1,
+                following,
+            };
+        }
+        if let Some(next) = following {
             self.layout.place_before(
                 id,
                 p,

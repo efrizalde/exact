@@ -78,13 +78,23 @@ final class KeyboardHost: NSObject {
       revealCaret(in: scroll, owner: owner)
     }
 
+    // A text view tracks the tap that selects a line. Only its enclosing
+    // scroll views can veto revealing that selection.
+    private static func isScrolling(_ input: UIView) -> Bool {
+      sequence(first: input, next: { $0.superview }).dropFirst().contains { view in
+        guard let scroll = view as? UIScrollView else { return false }
+        return scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+      }
+    }
+
     fileprivate static func revealCaret(in scroll: UIScrollView, owner: SessionView) {
       guard let window = scroll.window, window.isKeyWindow,
         !window.isHidden, let screen = window.rootViewController as? ScreenController,
         let input = attached(to: screen)?.activeEditor(in: window) as? (UIView & UITextInput),
-        input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input)
+        input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input),
+        !isScrolling(input)
       else { return }
-      reveal(input, in: scroll)
+      reveal(input, in: scroll, owner: owner)
     }
 
     static func revealInsertionPoint(_ input: UIView & UITextInput, in owner: SessionView) {
@@ -95,6 +105,7 @@ final class KeyboardHost: NSObject {
       else { return }
       if host.laidOutMinY != nil {
         #if VIEWPORT
+          guard !isScrolling(input) else { return }
           revealDockedCaret(input, in: owner)
         #endif
         return
@@ -118,8 +129,9 @@ final class KeyboardHost: NSObject {
         let port = view as? UIScrollView
         guard port != nil || view.clipsToBounds else { continue }
         let visible = view.bounds.inset(by: port?.adjustedContentInset ?? .zero)
+        let clear = visible.inset(by: credit(view, in: owner))
         let clip = view.convert(
-          view.clipsToBounds ? visible.intersection(view.bounds) : visible, to: window)
+          view.clipsToBounds ? clear.intersection(view.bounds) : clear, to: window)
         // Moving a parent carries this clip along with the caret.
         if !clip.contains(caret) { choice = nil }
         opening = opening.intersection(clip)
@@ -158,11 +170,17 @@ final class KeyboardHost: NSObject {
       if let (port, offset) = choice { port.setContentOffset(offset, animated: false) }
     }
 
-    fileprivate static func reveal(_ input: UIView & UITextInput, in scroll: UIScrollView) {
-      guard scroll.isScrollEnabled, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
-        let end = input.selectedTextRange?.end
-      else { return }
-      let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+    private static func credit(_ view: UIView, in owner: SessionView) -> UIEdgeInsets {
+      guard let id = UInt32(exactly: view.tag), owner.views[id] === view else { return .zero }
+      return reorderCredit(owner, id)
+    }
+
+    fileprivate static func reveal(
+      _ input: UIView & UITextInput, in scroll: UIScrollView, owner: SessionView
+    ) {
+      guard scroll.isScrollEnabled, let end = input.selectedTextRange?.end else { return }
+      let paid = credit(scroll, in: owner)
+      let visible = scroll.bounds.inset(by: scroll.adjustedContentInset).inset(by: paid)
       let caret = input.convert(input.caretRect(for: end), to: scroll)
       guard !visible.isEmpty, !caret.isEmpty, !visible.contains(caret) else { return }
       // Show as much of the editor as fits around the live insertion point.
@@ -170,7 +188,11 @@ final class KeyboardHost: NSObject {
       let field = input.convert(input.bounds, to: scroll)
       let height = min(visible.height, field.height)
       let top = min(max(field.minY, caret.midY - height / 2), field.maxY - height)
-      let target = CGRect(x: caret.minX, y: top, width: caret.width, height: height)
+      // The document already pays these edges. Extend the request so UIKit
+      // clears them without changing the native scroll range.
+      let target = CGRect(
+        x: caret.minX - paid.left, y: top - paid.top,
+        width: caret.width + paid.left + paid.right, height: height + paid.top + paid.bottom)
       scroll.scrollRectToVisible(target, animated: false)
     }
   #endif
@@ -426,7 +448,7 @@ final class KeyboardHost: NSObject {
         owner.views[id] === scroll,
         owner.scrollInsets.applied[id]?.keyboard == true || endsAtKeyboard(scroll)
       {
-        KeyboardHost.reveal(input, in: scroll)
+        KeyboardHost.reveal(input, in: scroll, owner: owner)
       }
       parent = view.superview
     }

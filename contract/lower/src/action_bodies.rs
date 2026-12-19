@@ -14,6 +14,7 @@ fn targets(plan: &mut Plan) -> impl Iterator<Item = &mut ActionsId> {
         .chain(plan.timers.iter_mut().map(|t| &mut t.action))
         .chain(plan.tools.iter_mut().map(|t| &mut t.action))
         .chain(plan.sequences.iter_mut().filter_map(|s| s.ended.as_mut()))
+        .chain(plan.mutation_failures.iter_mut().map(|m| &mut m.action))
         .chain(plan.mutations.iter_mut().filter_map(|m| m.then.as_mut()))
 }
 

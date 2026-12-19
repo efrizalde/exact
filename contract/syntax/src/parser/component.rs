@@ -431,7 +431,7 @@ impl Parser<'_> {
                 }
             }
             "resource" => c.resources.push(self.resource()?),
-            "mutation" => c.mutations.push(self.mutation()?),
+            "mutation" => c.mutations.push(self.mutation(&mut c.actions)?),
             "action" => c.actions.push(self.action(&c.name)?),
             "task" => c.tasks.push(self.task()?),
             "tool" => self.tool(c)?,

@@ -1,6 +1,14 @@
 pub(super) const RELEASE_CONFIG: &str = "toolchain/device/release.toml";
 pub(super) const REMAP_WRAPPER: &str = "toolchain/device/remap-rustc";
 
+pub(super) fn names(simulator: bool) -> (&'static str, &'static str, &'static str) {
+    if simulator {
+        ("simulator", "iphonesimulator", "cache:apple-simulator")
+    } else {
+        ("device", "iphoneos", "cache:apple-device")
+    }
+}
+
 pub(super) fn target(simulator: bool) -> &'static str {
     if simulator {
         "aarch64-apple-ios-sim"

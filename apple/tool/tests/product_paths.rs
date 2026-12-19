@@ -57,6 +57,154 @@ fn changed_bundle_byte_is_refused() {
         assert_eq!(compare(&original, &seed).len(), 1);
     }
 }
+
+#[cfg(target_os = "macos")]
+fn install_icon_link_tools(tools: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Run the direct linker and bundle ledger with stand-ins for the native tools.
+    let tool = |name: &str, body: &str| {
+        let path = tools.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    tool(
+        "cargo",
+        r#"
+touch "$EXACT_APPLE_TOOLS/session.a"
+printf '{"reason":"compiler-artifact","target":{"name":"exact_apple_session"},"filenames":["%s/session.a"]}\n' "$EXACT_APPLE_TOOLS"
+"#,
+    );
+    tool(
+        "codesign",
+        r#"
+if [ -f "$4/Assets.car" ]; then
+    name=$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw -o - "$4/Info.plist")
+    test "$name" = AppIcon
+fi
+"#,
+    );
+    tool(
+        "xcrun",
+        r#"
+case "$1" in
+  actool)
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --platform) platform=$2 ;;
+        --minimum-deployment-target) minimum=$2 ;;
+        --app-icon) name=$2 ;;
+        *.xcassets) catalog=$1 ;;
+        --compile) bundle=$2 ;;
+      esac
+      shift
+    done
+    cmp icon.png "$catalog/$name.appiconset/Icon.png"
+    touch "$bundle/StandaloneIcon.png"
+    if [ -f omit-catalog ]; then exit 0; fi
+    echo "$platform $minimum" > "$bundle/Assets.car" ;;
+  --sdk)
+    if [ "$3" = --show-sdk-path ]; then echo "$EXACT_APPLE_TOOLS"; exit 0; fi
+    sdk=$2
+    compiler=$3
+    while [ "$1" != -o ]; do shift; done
+    if [ "$sdk" = iphonesimulator ]; then echo org.exact.skeleton > "$2"; else touch "$2"; fi
+    if [ "$compiler" = swiftc ]; then touch "$(dirname "$2")/../link.map"; fi ;;
+  nm|strip|swiftc) ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn direct_links_publish_only_the_declared_app_icon() {
+    let temp = tempfile::tempdir().unwrap();
+    let tools = temp.path();
+    install_icon_link_tools(tools);
+    let app = tools.join("food");
+    fs::create_dir(&app).unwrap();
+    fs::copy(
+        root().join("apps/frame/assets/frame.png"),
+        app.join("icon.png"),
+    )
+    .unwrap();
+    let source = app.join("app.contract");
+    fs::write(&source, "component App:\n  view:\n    text \"Food\"\n").unwrap();
+
+    let write_icon = |size: &str| {
+        let json = serde_json::json!({
+            "app": {"name": "Food", "id": "io.example.food"},
+            "icons": [{"src": "icon.png", "sizes": size, "type": "image/png"}],
+            "host": {"ios": {"minimumOS": "17.0"}}
+        });
+        fs::write(app.join("app.json"), json.to_string()).unwrap();
+    };
+    let link = |target: &str, owner: &str| {
+        Command::new(env!("CARGO_BIN_EXE_exact-apple-tool"))
+            .current_dir(&app)
+            .args(["build", target, "core", "--app"])
+            .arg(if target == "device" {
+                Path::new("app.contract")
+            } else {
+                &source
+            })
+            .env(
+                "PATH",
+                std::env::join_paths([tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
+            )
+            .env("EXACT_APPLE_TOOLS", tools)
+            .env("EXACT_HOURLY_PRODUCTS", tools)
+            .env("EXACT_DEVICE_ICON_OWNER", owner)
+            .env_remove("EXACT_DEVICE_DSYM")
+            .env_remove("EXACT_HOURLY_SHARED_PRODUCTS")
+            .output()
+            .unwrap()
+    };
+    let build = |target: &str, owner: &str| {
+        let output = link(target, owner);
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        PathBuf::from(report["result"]["bundle"].as_str().unwrap())
+    };
+    let check = |target: &str, sdk: &str| {
+        let bundle = build(target, "linker");
+        let plist = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+        assert!(
+            plist.contains("<key>CFBundleIconName</key><string>AppIcon</string>"),
+            "{plist}"
+        );
+        let catalog = fs::read_to_string(bundle.join("Assets.car")).unwrap();
+        assert_eq!(catalog.trim(), format!("{sdk} 17.0"));
+        assert!(bundle.join("StandaloneIcon.png").is_file());
+        bundle
+    };
+
+    write_icon("1024x1024");
+    let simulator = check("simulator", "iphonesimulator");
+    let device = check("device", "iphoneos");
+
+    fs::write(app.join("omit-catalog"), "").unwrap();
+    let failure = link("device", "linker");
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stdout).contains("did not produce an app icon"));
+    assert!(!device.join("StandaloneIcon.png").exists());
+
+    let check_no_icon = |bundle: &Path| {
+        assert!(!bundle.join("Assets.car").exists());
+        assert!(!bundle.join("StandaloneIcon.png").exists());
+        assert!(!fs::read_to_string(bundle.join("Info.plist"))
+            .unwrap()
+            .contains("CFBundleIcons"));
+    };
+    assert_eq!(build("device", "xcode"), device);
+    check_no_icon(&device);
+    write_icon("512x512");
+    assert_eq!(build("simulator", "linker"), simulator);
+    check_no_icon(&simulator);
+}
+
 #[test]
 #[ignore = "builds the real device catalogues and captures complete unsigned bundles"]
 fn capture_device_products() -> Result<()> {

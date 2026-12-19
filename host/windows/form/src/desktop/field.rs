@@ -710,7 +710,7 @@ impl Control {
                 self.flush(window)?;
             }
             Some(Active::Secure(focus)) => {
-                let Some(ch) = focus.character(unit)? else {
+                let Some(ch) = focus.character(unit, &self.store())? else {
                     return Ok(false);
                 };
                 let private = self.private.as_ref().ok_or(E_UNEXPECTED)?;

@@ -244,7 +244,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       var indicators = UIEdgeInsets.zero
       var padding = UIEdgeInsets.zero
       var reorder = ReorderClearance(edges: .zero)
-      var keyboard = false
+      // Indicator adjustment can change without moving the keyboard.
+      var keyboardDepth: Float = 0
+      var keyboard: Bool { keyboardDepth > 0 }
 
       // Keep the obstruction itself available to accessibility, even when
       // the author positions the indicator tracks independently.
@@ -728,7 +730,8 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           remainder(scroll.automaticallyAdjustsScrollIndicatorInsets ? safe : .zero)
         let next = ViewportScrollInsets.Contribution(
           policy: policy, content: content, indicators: indicators, padding: padding,
-          reorder: ReorderClearance(edges: deducted), keyboard: bottom > overlap.bottom)
+          reorder: ReorderClearance(edges: deducted),
+          keyboardDepth: bottom > overlap.bottom ? bottom : 0)
         // Padding can trade places with native clearance without changing
         // the applied contribution. The pin still needs the credited amount.
         defer { setHeaderCredit(scroll, deducted.top) }
@@ -742,7 +745,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         defer {
           if next.keyboard {
             revealEditor(
-              self, scroll, old.keyboard ? old.indicators.bottom : nil, indicators.bottom)
+              self, scroll, old.keyboard ? CGFloat(old.keyboardDepth) : nil, CGFloat(bottom))
           }
         }
         guard next.content != old.content || padding != old.padding else { return }

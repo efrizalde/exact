@@ -224,7 +224,7 @@ impl<'a> Facts<'a> {
                 }
             }
             for m in &root.mutations {
-                if let Some((then, _)) = &m.then {
+                for (then, _) in m.continuations() {
                     facts.call(then, &[], &Env::new(), &mut params);
                 }
             }
