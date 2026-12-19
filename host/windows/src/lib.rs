@@ -133,24 +133,40 @@ impl Program {
 
     pub fn admit(plan: Plan, url: &str) -> Result<Self, String> {
         let admission = LINKS.admit_selected::<false>(&plan)?;
+        // Fork slice (koko-windows-host): EXACT_WINDOWS_DEGRADE=1 opens plans
+        // using preview-unsupported features, warning instead of refusing.
+        // Images render as empty boxes, fetches/modules/commands stay inert.
+        let degrade = std::env::var_os("EXACT_WINDOWS_DEGRADE").is_some();
+        let warn = |what: &str| {
+            if degrade {
+                eprintln!("exact-windows: degraded, {what} unavailable in preview");
+                true
+            } else {
+                false
+            }
+        };
         for node in plan.nodes.iter() {
             use NodeType::*;
             match NodeType::from_wire(node.node_type) {
                 Some(View | Text | ScrollView | List | Pressable | Control) => (),
+                Some(TextInput) if warn("text input") => (),
                 Some(TextInput) => return Err("Windows text services are unavailable".into()),
+                Some(kind) if warn(&format!("{kind:?} nodes")) => (),
                 Some(kind) => return Err(format!("Windows preview cannot display {kind:?}")),
                 None => return Err("unknown node type".into()),
             }
         }
-        if !plan.fetches.is_empty() {
+        if !plan.fetches.is_empty() && !warn("HTTP carrier") {
             return Err("Windows preview has no HTTP carrier".into());
         }
         if let Some(name) = exact_core_plan::app_source_names(&plan).next() {
-            return Err(format!(
-                "Windows preview has no application function for {name}"
-            ));
+            if !warn(&format!("application function {name}")) {
+                return Err(format!(
+                    "Windows preview has no application function for {name}"
+                ));
+            }
         }
-        if !plan.modules.is_empty() {
+        if !plan.modules.is_empty() && !warn("native modules") {
             return Err("Windows preview cannot load native modules".into());
         }
         let mut command = None;
@@ -159,9 +175,11 @@ impl Program {
             true
         });
         if let Some(command) = command {
-            return Err(format!(
-                "Windows preview cannot execute the host command {command}"
-            ));
+            if !warn(&format!("host command {command}")) {
+                return Err(format!(
+                    "Windows preview cannot execute the host command {command}"
+                ));
+            }
         }
         if plan.bindings.iter().any(|binding| {
             binding.kind == exact_plan::BindingKind::Prop
@@ -169,7 +187,11 @@ impl Program {
         }) {
             return Err("Windows preview does not support link targets".into());
         }
-        admission.require_supported()?;
+        if let Err(reason) = admission.require_supported() {
+            if !warn(&reason) {
+                return Err(reason);
+            }
+        }
         Ok(Self {
             app: ExactApp::new(plan),
             next: AtomicU64::new(1),
