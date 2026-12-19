@@ -408,6 +408,11 @@ fn ios_delivery_check_requires_signed_delivery_and_takes_no_origin() {
             [("app.contract", 3)]
         );
     }
+    let status = b"type Update = { checkStatus: string }\ncomponent App:\n  resource update = exactDelivery() as shape Update\n  view:\n    text update.checkStatus\n";
+    assert_eq!(check(status, Some(signed)).exit_code, 0);
+    let refused = check(status, None);
+    let error = super::finding(&refused, "resource.exactDelivery").unwrap();
+    assert!(error.message.contains("delivery.json"), "{error:?}");
     let argument = String::from_utf8_lossy(source)
         .replace("deliveryCheck()", "deliveryCheck(\"https://example.com/\")");
     assert_eq!(check(argument.as_bytes(), Some(signed)).exit_code, 1);

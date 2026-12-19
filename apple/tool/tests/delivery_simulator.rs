@@ -916,7 +916,7 @@ component App:
     );
     fs::write(&source, screen("Embedded")).unwrap();
     let app = build::build_app_core_from(OPTIONS, "scene-admission", &source).unwrap();
-    let device = Simulator::named("i4842-manual-delivery").unwrap();
+    let device = Simulator::fresh_named("i4842-manual-delivery").unwrap();
     device.install(&app).unwrap();
     let mut journey = Journey {
         device,

@@ -1,7 +1,7 @@
 check = "cargo test -p exact-apple-tool --test delivery_simulator -- --ignored --nocapture --test-threads=1"
 hourly_seconds = 435.0
 
-builds = "Builds the delivery unit's Rust archive through the device recipe's wrapper snapshot in the row's own compiler directory, and links Hello with a loopback delivery.json and plain Hello as Simulator release apps under private names, once for the journey and once per seed."
+builds = "Builds the delivery unit's Rust archive through the device recipe's wrapper snapshot in the row's own compiler directory, and links plain Hello, signed Hello and a signed Check Now screen as Simulator release apps."
 
 prebuilt = ["cache:apple-simulator"]
 exclusive = ["simulator"]
@@ -12,8 +12,8 @@ platform = "macos"
 
 package = "exact-apple-tool"
 
-paths = ["apple/delivery", "delivery", "apple/tool/src/build/delivery.rs", "apple/tool/src/build/swift_hooks.rs", "apple/tool/tests/delivery_simulator.rs", "apple/tool/tests/account_origin/link.rs", "apps/hello"]
+paths = ["apple/delivery", "delivery", "apple/tool/src/build/delivery.rs", "apple/tool/src/build/swift_hooks.rs", "apple/tool/tests/delivery_simulator.rs", "apple/tool/tests/scene_admission/Read.swift", "apple/tool/tests/account_origin/link.rs", "apps/hello"]
 
 requires = ["xcrun --sdk iphonesimulator --show-sdk-path", "xcrun --find simctl"]
 
-reason = "Runs six launches of Hello against a loopback origin on a fresh iOS Simulator with the real 30-second stability window. The embedded release checks after first pixel and outlives its window. The next launch stages sequence 2. It runs by digest and becomes healthy. Forged targets and a signed rollback to sequence 1 are refused. The first launch that selects an undecodable sequence 3 quarantines it, runs sequence 2, marks it healthy and refuses the same update without fetching its blob again. The test checks plain Hello's bundle and link map for delivery costs (P9). A dead origin and a valid sequence 3 each fail the corresponding step."
+reason = "Runs six launches of Hello against a loopback origin on a fresh iOS Simulator with the real 30-second stability window. The embedded release checks after first pixel and outlives its window. The next launch stages sequence 2. It runs by digest and becomes healthy. Forged targets and a signed rollback to sequence 1 are refused. The first launch that selects an undecodable sequence 3 quarantines it, runs sequence 2, marks it healthy and refuses the same update without fetching its blob again. The test checks plain Hello's bundle and link map for delivery costs (P9). A dead origin and a valid sequence 3 each fail the corresponding step. The Check Now screen joins overlapping checks, reports a refused signature and runs the verified successor on relaunch."

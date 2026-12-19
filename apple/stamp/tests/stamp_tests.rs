@@ -495,6 +495,15 @@ fn delivery_bootstrap_selects_per_app_link() {
         }),
     };
     assert!(classify(&request).unwrap().stampable);
+    fs::write(app.path().join("delivery.json"), b"{}").unwrap();
+    let classified = classify(&request).unwrap();
+    assert!(!classified.stampable);
+    assert!(classified
+        .native_reasons
+        .iter()
+        .any(|r| r.kind == "ota_store_requires_native_binary"));
+
+    fs::remove_file(app.path().join("delivery.json")).unwrap();
     fs::write(
         app.path().join("app.contract"),
         "component App:\n  action check:\n    deliveryCheck()\n  view:\n    button \"Check\" press=check\n",
@@ -505,13 +514,6 @@ fn delivery_bootstrap_selects_per_app_link() {
         .native_reasons
         .iter()
         .any(|r| r.kind == "delivery_check_unlinked"));
-    fs::write(app.path().join("delivery.json"), b"{}").unwrap();
-    let classified = classify(&request).unwrap();
-    assert!(!classified.stampable);
-    assert!(classified
-        .native_reasons
-        .iter()
-        .any(|r| r.kind == "ota_store_requires_native_binary"));
 }
 
 #[test]
