@@ -166,7 +166,9 @@ class BidiProbeInstrumentation : Instrumentation() {
                 val shorter = ExactFieldHost.ExactEditText(activity)
                 shorter.setText("a\uD83D\uDE03")
                 shorter.restoreSelection(9, 2)
-                check(shorter.selectionStart == 3 && shorter.selectionEnd == 1)
+                if (shorter.selectionStart != 3 || shorter.selectionEnd != 1) {
+                    errors.add("shortened UTF-16 range: expected (3,1) got (${shorter.selectionStart},${shorter.selectionEnd})")
+                }
             }
             expectSelection(9, 6, "restoring a backward selection collapsed it")
 
