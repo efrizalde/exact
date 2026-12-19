@@ -759,6 +759,7 @@ fn emit_for_with_sites(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
             || android_url
+            || host == AdmissionHost::AndroidCanvas && plan::list_seek_required(p)
             || apple
                 && (plan_uses_element_scroll(p) || has("command.share") || has("command.openURL")),
     );

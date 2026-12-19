@@ -68,6 +68,7 @@ object AndroidHybridRegressionTest {
         requireHybridEquals(null, exactProtocolRoute(raw, template, true), "restoration cannot replay a launch")
         testNativeButtonCaption()
         testPickerButtons { emptyScene().bytes() }
+        testListReveals { emptyScene() }
         testRecycledNodeDropsText()
         testTruncatedEntriesTailThrowsFailClosed()
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()

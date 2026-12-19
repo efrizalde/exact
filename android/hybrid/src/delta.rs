@@ -137,27 +137,16 @@ impl Session {
         node_ids
     }
 
-    pub(crate) fn encode_whole_from_snapshot(&mut self, revision: u64, generation: u32) {
+    pub(crate) fn encode_whole_from_snapshot(&mut self, rev: u64, generation: u32) {
         self.cover_roots = self.snapshot.cover_roots().collect();
         let mut gestures = Vec::new();
-        let node_ids = self.whole_entries(&mut gestures);
+        let ids = self.whole_entries(&mut gestures);
         #[cfg(all(exact_native, exact_dialogs))]
         let _ = self.dialogs.update_hidden_roots(&self.snapshot, None, true);
-        self.encode_nodes(
-            revision,
-            generation,
-            true,
-            None,
-            &[],
-            &[],
-            &node_ids,
-            &gestures,
-            &[],
-        );
+        self.encode_nodes(rev, generation, true, None, &[], &[], &ids, &gestures, &[]);
     }
 
-    #[cfg(all(exact_native, exact_dialogs))]
-    pub(crate) fn encode_dialog_tail_only(&mut self, revision: u64, generation: u32) {
+    pub(crate) fn encode_tail_only(&mut self, revision: u64, generation: u32) {
         self.encode_nodes(revision, generation, false, None, &[], &[], &[], &[], &[]);
     }
 
@@ -1281,17 +1270,37 @@ impl Session {
             &mut self.live_transforms,
         );
         #[cfg(all(exact_native, exact_dialogs))]
-        {
-            let force_emit = self.dialogs.pending_tail_sync;
-            self.dialogs.pending_tail_sync = false;
-            crate::dialogs::encode_dialog_tail(
-                &mut buf,
-                whole,
-                force_emit,
-                &self.snapshot,
-                &self.test_ids,
-                &mut self.dialogs,
-            );
+        crate::dialogs::encode_dialog_tail(
+            &mut buf,
+            whole,
+            &self.snapshot,
+            &self.test_ids,
+            &mut self.dialogs,
+        );
+        #[cfg(exact_list_reveals)]
+        if !self.reveals.is_empty() {
+            use exact_core_engine::{HostCommand as Command, RevealPosition::*};
+            push_u32(&mut buf, 0x4558_5256); // EXRV
+            push_u32(&mut buf, self.reveals.len() as u32);
+            for command in self.reveals.drain(..) {
+                let words = match command {
+                    Command::RevealInsets(id, edges) => {
+                        let [t, r, b, l] = edges.map(|v| v as u32);
+                        [id, 0, t, r, b, l]
+                    }
+                    Command::Reveal(
+                        id,
+                        Align {
+                            block,
+                            inline,
+                            smooth,
+                        },
+                    ) => [id, 1, block.into(), inline.into(), smooth.into(), 0],
+                    Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
+                    _ => unreachable!("only list reveals enter this tail"),
+                };
+                buf.extend(words.into_iter().flat_map(u32::to_le_bytes));
+            }
         }
         #[cfg(all(exact_native, exact_native_views))]
         {

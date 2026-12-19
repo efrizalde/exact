@@ -655,8 +655,11 @@ fn seeded_candidate_location_follows_composing_fields_through_scroll() {
         let other = Button::new();
         scroll.content.put(&native.widget, 84., 112.);
         scroll.content.put(&other, 0., 140.);
-        let window = Window::builder().child(&scroll.window).build();
-        window.set_default_size(360, 228);
+        // A tiling compositor can make the window wider than the document.
+        scroll.window.set_size_request(360, 228);
+        let fixed = Fixed::new();
+        fixed.put(&scroll.window, 0., 0.);
+        let window = Window::builder().child(&fixed).build();
         window.present();
         field.grab_focus();
         settle_composition();
@@ -671,12 +674,11 @@ fn seeded_candidate_location_follows_composing_fields_through_scroll() {
         let probe = glib::Object::new::<CandidateContext>();
         key.set_im_context(Some(&probe));
         let log = probe.imp();
-        let clock = window.frame_clock().unwrap();
+        wait_for_editor_frame(&window);
         let place = |x, y| {
             scroll.window.hadjustment().set_value(x);
             scroll.window.vadjustment().set_value(y);
-            scroll.window.allocate(360, 228, -1, None);
-            clock.emit_by_name::<()>("after-paint", &[]);
+            wait_for_editor_frame(&window);
         };
         let composing = |text: &str| {
             field.emit_by_name::<()>("preedit-changed", &[&text]);
@@ -726,7 +728,7 @@ fn seeded_candidate_location_follows_composing_fields_through_scroll() {
             settle_composition();
             place(0., 0.);
             composing("draft");
-            scroll.window.allocate(360, 228, -1, None);
+            wait_for_editor_frame(&window);
             let (end, _) = text.compute_cursor_extents(5);
             let point = text
                 .compute_point(&scroll.window, &graphene::Point::new(end.x(), 0.))

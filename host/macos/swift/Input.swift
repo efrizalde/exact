@@ -383,11 +383,13 @@ final class ExactWindow: NSWindow {
   }
 
   override func selectKeyView(following view: NSView) {
+    defer { revealMacKeyView(sessionView, from: view) }
     if sessionView?.traverseContent(from: view, forward: true) == true { return }
     super.selectKeyView(following: view)
   }
 
   override func selectKeyView(preceding view: NSView) {
+    defer { revealMacKeyView(sessionView, from: view) }
     if sessionView?.traverseContent(from: view, forward: false) == true { return }
     super.selectKeyView(preceding: view)
   }

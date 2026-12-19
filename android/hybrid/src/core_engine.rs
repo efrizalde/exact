@@ -92,6 +92,14 @@ fn from_plan(
     if exact_core_plan::needs_date_picker(plan) {
         return Err("date inputs require --cfg exact_native --cfg exact_date_input".into());
     }
+    #[cfg(not(exact_core_product))]
+    if exact_core_plan::any_command(plan, |name, n| {
+        name == "scrollIntoView" && (n != 7 || !cfg!(exact_list_reveals))
+    }) {
+        return Err(
+            "Android supports only keyed scrollIntoView with --cfg exact_list_reveals".into(),
+        );
+    }
     #[cfg(all(not(exact_core_product), not(exact_dialogs)))]
     if exact_core_link::plan_uses_dialogs(plan) {
         return Err(

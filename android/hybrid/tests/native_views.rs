@@ -1023,6 +1023,8 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
     fun dispatchNativeViewHandoffTouch(event: android.view.MotionEvent): Boolean = false
     internal fun handleNativeGenericMotion(event: android.view.MotionEvent): Boolean = false
     companion object {
+        fun isUnboundedQuiet(quietLo: Float, quietHi: Float): Boolean =
+            quietLo == Float.NEGATIVE_INFINITY && quietHi == Float.POSITIVE_INFINITY
         const val PUNCH_SKIP_HIDDEN = -2
         const val SCROLL_AXIS_NONE = 0
         const val SCROLL_AXIS_Y = 1
@@ -1058,6 +1060,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/CanvasMotion.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactTransformsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/LayoutMotionStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/ListRevealsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ParagraphStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/LiveRegionTracker.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasAccessibility.kt"))
