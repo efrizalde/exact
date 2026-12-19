@@ -27,13 +27,14 @@ pub enum AdmissionHost {
     UIKit,
     AppKit,
     AndroidCanvas,
+    Windows,
 }
 
 impl AdmissionHost {
     pub(crate) fn supports_clipboard(self) -> bool {
         matches!(
             self,
-            Self::UIKit | Self::AppKit | Self::AndroidCanvas | Self::Gtk
+            Self::UIKit | Self::AppKit | Self::AndroidCanvas | Self::Gtk | Self::Windows
         )
     }
 
@@ -48,6 +49,8 @@ impl AdmissionHost {
         Self::AndroidCanvas
     } else if cfg!(target_os = "ios") {
         Self::UIKit
+    } else if cfg!(target_os = "windows") {
+        Self::Windows
     } else {
         Self::Portable
     };

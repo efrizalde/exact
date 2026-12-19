@@ -105,12 +105,16 @@ impl<C: display::Calls, H: display::Http> Animation<C, H> {
     }
 }
 
-// Fork slices (images, fields): image rows admit and the picture
-// provider in images.rs decodes data:/symbol: sources; data links
-// stay linked now that the module carrier answers app sources, so
-// routed plans with resources admit without degrade. Declared
+// Fork slices (images, fields, commands): image rows admit and
+// the picture provider in images.rs decodes data:/symbol:
+// sources and rasterizes inline svg subtrees; data links stay
+// linked now that the module carrier answers app sources, so
+// routed plans with resources admit without degrade. The host
+// writes the clipboard, so copyText admits as a writer. Declared
 // fetches still have no HTTP executor behind them (Http = ()).
-const LINKS: Links = exact_core_link::dynamic_images(StyleColumn::Neutral);
+const LINKS: Links = exact_core_link::dynamic_images(StyleColumn::Neutral)
+    .with_clipboard_writer(true)
+    .with_windows_host();
 
 /// Only checked plans can reach CreateWindowExW. The loose-plan runner has
 /// no application functions, network, picture loader or native editor.
@@ -155,8 +159,11 @@ impl Program {
 
     fn admit_with(plan: Plan, url: &str, degrade: bool, has_module: bool) -> Result<Self, String> {
         // The display host boots with its data path (Host DATA=true)
-        // and the module carrier answers it; admit as such.
-        let admission = LINKS.admit_selected::<true>(&plan)?;
+        // and the module carrier answers it; admit as the Windows
+        // presenter, whose clipboard, editor commands, and file
+        // picker this host executes.
+        let admission =
+            LINKS.admit_on(exact_core_plan::AdmissionHost::Windows, &plan, |_, _| {})?;
         let warn = |what: &str| {
             if degrade {
                 eprintln!("exact-windows: degraded, {what} unavailable in preview");
@@ -172,9 +179,16 @@ impl Program {
                 // display host types into the focused field, paints
                 // its value and caret, and posts Event::Text, which
                 // runs the plan's input handler (module mutation).
-                Some(View | Text | ScrollView | List | Pressable | Control | Image | TextInput) => {
-                    ()
-                }
+                // Fork slice (svg): inline drawings rasterize from
+                // the plan catalogue in images.rs and blit in the
+                // shared painter.
+                Some(
+                    View | Text | ScrollView | List | Pressable | Control | Image | TextInput | Svg
+                    | SvgPath | SvgCircle,
+                ) => (),
+                // Other svg parts (rect/line/…) lower into the same
+                // catalogue; admit the family the lowering knows.
+                Some(kind) if format!("{kind:?}").starts_with("Svg") => (),
                 Some(kind) if warn(&format!("{kind:?} nodes")) => (),
                 Some(kind) => return Err(format!("Windows preview cannot display {kind:?}")),
                 None => return Err("unknown node type".into()),
@@ -193,9 +207,28 @@ impl Program {
         if !plan.modules.is_empty() && !has_module && !warn("native modules") {
             return Err("Windows preview cannot load native modules".into());
         }
+        // Host commands this host executes: the display host's own
+        // (focus/blur/scroll/reveal/close), the editor commands
+        // (selectText/setSelectionRange/setRangeText), copyText via
+        // the clipboard writer, and the open-file picker.
         let mut command = None;
         exact_core_plan::any_command(&plan, |name, _| {
-            command.get_or_insert_with(|| name.to_owned());
+            let known = matches!(
+                name,
+                "focus"
+                    | "blur"
+                    | "close"
+                    | "preventDefault"
+                    | "scrollIntoView"
+                    | "scrollBy"
+                    | "openURL"
+                    | "setScheme"
+                    | "copyText"
+                    | "showOpenFilePicker"
+            ) || exact_core_plan::text_method(name).is_some();
+            if !known {
+                command.get_or_insert_with(|| name.to_owned());
+            }
             true
         });
         if let Some(command) = command {
@@ -410,6 +443,9 @@ impl Display {
         // for the shared CPU painter, cached per source.
         let mut pictures = images::Images::default();
         host.pictures_with(Box::new(move |source| pictures.picture(source)));
+        // Fork slice (svg): inline drawings, rasterized per site.
+        let vectors = images::inline_vectors(program.app.plan());
+        host.vectors_with(Box::new(move |site| vectors.get(&site).cloned()));
         Ok(Self {
             host,
             view: Viewport {
@@ -657,9 +693,7 @@ fn dispatch_frame<
                     .item(node)
                     .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
             }) {
-                let mut value = host.field_text(field).to_string();
-                value.push_str(&text);
-                host.enter(field, value)?;
+                host.insert_text(field, &text)?;
             }
         }
         Input::Close => return Ok(false),
@@ -964,5 +998,151 @@ mod fields_tests {
             Some("hi?"),
             "module received the typed draft"
         );
+    }
+}
+
+#[cfg(test)]
+mod commands_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    fn plan() -> Plan {
+        contract::compile(
+            "component App\n\
+             \x20 state draft = \"abcd\"\n\
+             \x20 state picked = \"none\"\n\
+             \x20 action copy\n\
+             \x20   copyText(\"hello clipboard\")\n\
+             \x20 action pick\n\
+             \x20   showOpenFilePicker(\"attach-input\", true)\n\
+             \x20 action pickedFile(value: string)\n\
+             \x20   picked = value\n\
+             \x20 action caret\n\
+             \x20   setSelectionRange(\"composer\", 1, 3)\n\
+             \x20 action editDraft(v: string)\n\
+             \x20   draft = v\n\
+             \x20 view\n\
+             \x20   column\n\
+             \x20     svg width=\"40px\" height=\"40px\" viewBox=\"0 0 120 120\" testId=\"logo\"\n\
+             \x20       path d=\"M28 27V93 M28 60L60 27 M28 60L60 93\" fill=\"none\" \
+             stroke=\"#111111\" stroke-width=9 stroke-linecap=\"round\"\n\
+             \x20       circle cx=60 cy=60 r=20 fill=\"none\" stroke=\"#2255ff\" stroke-width=6\n\
+             \x20     button press=copy testId=\"copy\" height=32\n\
+             \x20       text \"Copy\"\n\
+             \x20     button press=pick testId=\"pick\" height=32\n\
+             \x20       text \"Pick\"\n\
+             \x20     button press=caret testId=\"caret\" height=32\n\
+             \x20       text \"Caret\"\n\
+             \x20     input id=\"attach-input\" display=\"none\" aria-label=\"Attach\" change=pickedFile\n\
+             \x20     textarea id=\"composer\" value=draft input=editDraft testId=\"composer\" \
+             aria-label=\"Message\" height=60\n\
+             \x20     text picked testId=\"picked\"\n",
+        )
+        .unwrap()
+    }
+
+    fn press(display: &mut Display, test_id: &str) {
+        let node = display.host.find(test_id).expect("control exists");
+        let rect = display
+            .host
+            .presented()
+            .and_then(|painted| {
+                painted
+                    .controls
+                    .iter()
+                    .find(|control| control.node == node)
+                    .map(|control| control.rect)
+            })
+            .expect("control is painted");
+        let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
+        display
+            .dispatch(Input::Down(rect.x + 4, rect.y + 4), &mut show)
+            .unwrap();
+        display
+            .dispatch(Input::Up(rect.x + 4, rect.y + 4), &mut show)
+            .unwrap();
+    }
+
+    #[test]
+    fn svg_and_host_commands_run_without_degrade() {
+        let plan = plan();
+        // Svg nodes, copyText, showOpenFilePicker, and
+        // setSelectionRange all admit with no degrade and no module.
+        let program = Program::admit_with(plan, "/", false, false)
+            .expect("svg + commands plan admits without degrade");
+        let clipboard = Arc::new(Mutex::new(Vec::new()));
+        let calls = ModuleCalls::none()
+            .with_clipboard_sink(clipboard.clone())
+            .with_picker(Arc::new(|id, multiple| {
+                assert_eq!(id, "attach-input");
+                assert!(multiple);
+                Some(vec!["C:\\tmp\\note.txt".to_string()])
+            }));
+        let mut display = Display::start(
+            &program,
+            (640, 480),
+            96,
+            Targets::default(),
+            || {},
+            Some(calls),
+        )
+        .unwrap();
+        let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
+        display.dispatch(Input::Expose, &mut show).unwrap();
+
+        // The inline drawing painted: some pixel in the logo's box
+        // differs from the frame's corner background.
+        let frame = &display.host.presented().expect("frame presented").frame;
+        let background = frame.pixels[0];
+        let inked = frame
+            .pixels
+            .iter()
+            .take(frame.width as usize * 60)
+            .filter(|&&pixel| pixel != background)
+            .count();
+        assert!(inked > 20, "svg strokes painted ({inked} inked pixels)");
+
+        press(&mut display, "copy");
+        assert_eq!(
+            clipboard.lock().unwrap().as_slice(),
+            ["hello clipboard"],
+            "copyText wrote the clipboard"
+        );
+
+        press(&mut display, "pick");
+        assert_eq!(
+            display.host.text("picked").as_deref(),
+            Some("C:\\tmp\\note.txt"),
+            "picker path reached the change handler"
+        );
+
+        // setSelectionRange(1, 3) then typing replaces "bc".
+        press(&mut display, "caret");
+        let field = display.host.find("composer").expect("composer field");
+        assert_eq!(display.host.selection(field), Some([1, 3]));
+        display.dispatch(Input::Char('X'), &mut show).unwrap();
+        assert_eq!(display.host.field_text(field), "aXd");
+    }
+}
+
+#[cfg(test)]
+mod koko_plan_tests {
+    use super::*;
+
+    /// Admit a real app plan from KOKO_PLAN, with and without
+    /// degrade, printing the exact refusal either way.
+    #[test]
+    #[ignore = "needs KOKO_PLAN pointing at a compiled app.plan"]
+    fn koko_plan_admission() {
+        let path = std::env::var("KOKO_PLAN").expect("KOKO_PLAN set");
+        let bytes = std::fs::read(&path).expect("plan readable");
+        let plan = Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(&bytes)
+            .expect("plan decodes");
+        for degrade in [false, true] {
+            match Program::admit_with(plan.clone(), "/", degrade, true) {
+                Ok(_) => eprintln!("degrade={degrade}: admitted"),
+                Err(reason) => eprintln!("degrade={degrade}: refused: {reason}"),
+            }
+        }
     }
 }

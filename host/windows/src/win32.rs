@@ -15,7 +15,7 @@ use windows_sys::{
         Graphics::Gdi::*,
         System::{DataExchange::*, Memory::*},
         System::{LibraryLoader::GetModuleHandleW, Ole::*},
-        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
 
@@ -586,4 +586,75 @@ fn blit(hwnd: HWND, frame: &Frame, (w, h): (u32, u32)) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Write text to the clipboard for a committed `copyText`.
+pub(crate) fn set_clipboard_text(text: &str) {
+    unsafe {
+        let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let block = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2);
+        if block.is_null() {
+            return;
+        }
+        let data = GlobalLock(block) as *mut u16;
+        if data.is_null() {
+            GlobalFree(block);
+            return;
+        }
+        std::ptr::copy_nonoverlapping(units.as_ptr(), data, units.len());
+        GlobalUnlock(block);
+        if OpenClipboard(null_mut()) == 0 {
+            GlobalFree(block);
+            return;
+        }
+        EmptyClipboard();
+        if SetClipboardData(CF_UNICODETEXT as u32, block).is_null() {
+            GlobalFree(block);
+        }
+        CloseClipboard();
+    }
+}
+
+/// The system open-file picker for `showOpenFilePicker`: chosen
+/// paths, or None when cancelled. Multi-select returns the
+/// directory followed by each name, NUL-separated.
+pub(crate) fn open_file_picker(multiple: bool) -> Option<Vec<String>> {
+    unsafe {
+        let mut buffer = vec![0u16; 32768];
+        let mut dialog: OPENFILENAMEW = std::mem::zeroed();
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.lpstrFile = buffer.as_mut_ptr();
+        dialog.nMaxFile = buffer.len() as u32;
+        dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if multiple {
+            dialog.Flags |= OFN_ALLOWMULTISELECT;
+        }
+        if GetOpenFileNameW(&mut dialog) == 0 {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        let mut start = 0;
+        for (i, &unit) in buffer.iter().enumerate() {
+            if unit == 0 {
+                if i == start {
+                    break;
+                }
+                parts.push(String::from_utf16_lossy(&buffer[start..i]));
+                start = i + 1;
+            }
+        }
+        match parts.len() {
+            0 => None,
+            1 => Some(parts),
+            _ => {
+                let dir = parts.remove(0);
+                Some(
+                    parts
+                        .into_iter()
+                        .map(|name| format!("{dir}\\{name}"))
+                        .collect(),
+                )
+            }
+        }
+    }
 }

@@ -59,8 +59,15 @@ pub trait Calls {
         None
     }
 
-    #[cfg(feature = "clipboard")]
+    /// Write text to the system clipboard (a committed `copyText`).
     fn write_text(&self, _text: &str) {}
+
+    /// Show the system open-file picker for the field `id`; the
+    /// chosen paths, or `None` when this host has no picker (the
+    /// command then does nothing, as a cancelled picker does).
+    fn open_file_picker(&mut self, _id: &str, _multiple: bool) -> Option<Vec<String>> {
+        None
+    }
 
     /// Answer the call, here or by moving `answer` to the thread that does the work. A
     /// function that would wait (for a device, a child process, the network) answers
@@ -175,11 +182,9 @@ struct Editing {
 pub enum Aimed {
     Focus,
     Reveal,
-    #[cfg(feature = "commands")]
     Edit(exact_core_engine::EditorCommand),
 }
 
-#[cfg(feature = "commands")]
 pub(crate) fn editor_node(scene: &TerminalCompanion, id: &str) -> Option<u32> {
     let mut nodes = scene
         .nodes
@@ -268,6 +273,14 @@ pub struct Host<
     /// The app's pictures, and the one it last gave for each image source.
     pictures: Option<Pictures>,
     given: HashMap<String, Picture>,
+    /// Inline vector drawings: the provider rasterizes a plan site,
+    /// and the picture last given for each mounted Svg root node.
+    vectors: Option<Box<dyn FnMut(u32) -> Option<Picture>>>,
+    given_vectors: HashMap<u32, Picture>,
+    /// Each field's selection as character offsets, where a host
+    /// command set one; typing replaces it and the caret sits at
+    /// its end. Absent means the caret is at the text's end.
+    selection: HashMap<u32, [u32; 2]>,
     /// The system's keyboard, where the system has one.
     keyboard: Option<Keyboard>,
     /// The field the system's keyboard is up for.
@@ -486,7 +499,6 @@ where
                     });
                 }
             }
-            #[cfg(feature = "clipboard")]
             if press && turn == 0 {
                 self.engine
                     .take_clipboard_writes(|text| self.calls.write_text(text));
@@ -631,7 +643,6 @@ where
         }
         for (name, target) in std::mem::take(&mut self.aimed) {
             let node = match name {
-                #[cfg(feature = "commands")]
                 Aimed::Edit(_) => editor_node(&self.companion, &target),
                 _ => self.find(&target),
             };
@@ -647,8 +658,7 @@ where
                     self.stale = true;
                 }
                 Aimed::Reveal => self.reveal(node),
-                #[cfg(feature = "commands")]
-                Aimed::Edit(_) => (),
+                Aimed::Edit(edit) => self.apply_edit(node, edit),
             }
         }
         Ok(())
@@ -721,7 +731,6 @@ where
     /// A command a committed action gave the host. One that names a node waits until the
     /// revision that may hold the node is applied ([`Host::take`]).
     fn command(&mut self, name: &str, arguments: &[Value]) {
-        #[cfg(feature = "commands")]
         if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
             self.aimed.push((Aimed::Edit(edit), id));
             return;
@@ -746,6 +755,20 @@ where
             ("focus", Some(target)) => self.aimed.push((Aimed::Focus, target.to_string())),
             ("scrollIntoView", Some(target)) => {
                 self.aimed.push((Aimed::Reveal, target.to_string()));
+            }
+            ("showOpenFilePicker", Some(target)) => {
+                let multiple = matches!(arguments.get(1), Some(Value::Bool(true)));
+                if let Some(paths) = self.calls.open_file_picker(target, multiple) {
+                    if let Some(node) = editor_node(&self.companion, target) {
+                        for path in &paths {
+                            // The field's change handler hears each
+                            // chosen path, as the web picker delivers
+                            // the file to the input it names.
+                            let _ = self.engine.terminal_change(node, path);
+                        }
+                        self.posted = true;
+                    }
+                }
             }
             _ => {}
         }
@@ -1049,6 +1072,62 @@ where
         field_value(&self.snapshot, &self.companion, &self.typed, node)
     }
 
+    /// A field's selection as character offsets, where one was set.
+    pub fn selection(&self, node: u32) -> Option<[u32; 2]> {
+        self.selection.get(&node).copied()
+    }
+
+    /// Apply an editor command a committed action gave the host:
+    /// select the field's text, set its selection range, or replace
+    /// a range of it. Offsets are characters, clamped to the text.
+    fn apply_edit(&mut self, node: u32, edit: exact_core_engine::EditorCommand) {
+        use exact_core_engine::EditorCommand;
+        let text = self.field_text(node).to_string();
+        let chars = text.chars().count() as u32;
+        match edit {
+            EditorCommand::Select => {
+                self.focus = Some(node);
+                self.selection.insert(node, [0, chars]);
+            }
+            EditorCommand::Range { offsets, .. } => {
+                self.focus = Some(node);
+                self.selection
+                    .insert(node, [offsets[0].min(chars), offsets[1].min(chars)]);
+            }
+            EditorCommand::Replace(replacement) => {
+                let (start, end) = match replacement.range {
+                    Some([a, b]) => (a.min(chars), b.min(chars)),
+                    None => self
+                        .selection
+                        .get(&node)
+                        .map_or((chars, chars), |&[a, b]| (a, b)),
+                };
+                let mut next: String = text.chars().take(start as usize).collect();
+                next.push_str(&replacement.text);
+                next.extend(text.chars().skip(end as usize));
+                let caret = start + replacement.text.chars().count() as u32;
+                self.selection.insert(node, [caret, caret]);
+                self.type_text(node, next);
+            }
+        }
+        self.stale = true;
+    }
+
+    /// Insert `text` into the field at its selection, replacing it,
+    /// as a paste does; the caret lands after the inserted text.
+    pub fn insert_text(&mut self, node: u32, text: &str) -> Result<(), String> {
+        let current = self.field_text(node).to_string();
+        let chars = current.chars().count() as u32;
+        let [start, end] = self.selection.get(&node).copied().unwrap_or([chars, chars]);
+        let (start, end) = (start.min(chars), end.min(chars).max(start.min(chars)));
+        let mut next: String = current.chars().take(start as usize).collect();
+        next.push_str(text);
+        next.extend(current.chars().skip(end as usize));
+        let caret = start + text.chars().count() as u32;
+        self.selection.insert(node, [caret, caret]);
+        self.enter(node, next)
+    }
+
     /// Give the field `node` the text `text`, as typing it would.
     pub fn enter(&mut self, node: u32, text: String) -> Result<(), String> {
         self.type_text(node, text);
@@ -1104,9 +1183,54 @@ where
         self.refresh();
     }
 
+    /// Use `vectors` for inline Svg drawings: asked with a plan
+    /// site, it gives the rasterized picture for that drawing.
+    pub fn vectors_with(&mut self, vectors: Box<dyn FnMut(u32) -> Option<Picture>>) {
+        self.vectors = Some(vectors);
+        self.refresh();
+    }
+
+    /// Ask the provider for each mounted Svg root's drawing, keyed
+    /// by the plan site the engine reports for it, and forget the
+    /// drawings of roots no longer mounted.
+    fn refresh_vectors(&mut self) {
+        if self.vectors.is_none() {
+            return;
+        }
+        let Ok((_, rows)) = self.engine.image_and_vector_rows() else {
+            return;
+        };
+        let mut roots: Vec<(u32, u32)> = Vec::new();
+        for row in rows {
+            if self
+                .snapshot
+                .item(row.node)
+                .is_some_and(|item| Kind::of(item.node.kind) == Some(Kind::Svg))
+            {
+                roots.push((row.node, row.site));
+            }
+        }
+        let before = self.given_vectors.len();
+        self.given_vectors
+            .retain(|node, _| roots.iter().any(|(root, _)| root == node));
+        self.stale |= self.given_vectors.len() != before;
+        let Some(vectors) = self.vectors.as_mut() else {
+            return;
+        };
+        for (node, site) in roots {
+            if let Some(picture) =
+                vectors(site).filter(|p| self.given_vectors.get(&node) != Some(p))
+            {
+                self.given_vectors.insert(node, picture);
+                self.stale = true;
+            }
+        }
+    }
+
     /// Ask the app for the picture of each image source the scene holds, and forget the
     /// pictures of sources it no longer holds.
     fn refresh(&mut self) {
+        self.refresh_vectors();
         let Some(pictures) = self.pictures.as_mut() else {
             return;
         };

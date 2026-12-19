@@ -63,6 +63,25 @@ impl Images {
     }
 }
 
+/// Inline `svg` subtrees, lowered from the plan the way the
+/// packager lowers them (`exact_vector::lower::lower_catalogue`)
+/// and rasterized once per site. A subtree the lowering refuses
+/// (bound geometry it cannot bake) is absent: its box stays empty,
+/// named in the fork plan rather than faked.
+pub fn inline_vectors(plan: &exact_plan::Plan) -> HashMap<u32, Picture> {
+    let (lowered, _refused) = exact_vector::lower::lower_catalogue(plan, None, true);
+    lowered
+        .into_iter()
+        .map(|drawing| {
+            let size = drawing
+                .size
+                .or_else(|| drawing.record.view_box.map(|[_, _, w, h]| (w, h)))
+                .unwrap_or((24., 24.));
+            (drawing.site, rasterize(&drawing.record, size))
+        })
+        .collect()
+}
+
 fn decode(source: &str) -> Option<Picture> {
     if let Some(role) = source.strip_prefix("symbol:") {
         return symbol(role);
@@ -540,11 +559,15 @@ fn distance(p: (f32, f32), (a, b): ((f32, f32), (f32, f32))) -> f32 {
 
 /// A paint as straight RGBA with `opacity` folded into alpha. The
 /// light-scheme colour is used: the provider does not know the
-/// scene's scheme. Bound (`Row`) paint cannot resolve here.
+/// scene's scheme. Bound (`Row`) paint — a theme role or a value
+/// the module owns — draws in the same neutral ink as
+/// `currentColor`: the provider sees the site, not the row's
+/// resolved colour, so themed inline drawings read mid-tone on
+/// both schemes rather than vanishing.
 fn paint(paint: Paint, opacity: f32) -> Option<[f32; 4]> {
     let rgba = match paint {
-        Paint::None | Paint::Row(_) => return None,
-        Paint::Current => NEUTRAL_INK,
+        Paint::None => return None,
+        Paint::Current | Paint::Row(_) => NEUTRAL_INK,
         Paint::Color { light, .. } => light,
     };
     let channel = |shift: u32| ((rgba >> shift) & 0xff) as f32 / 255.;

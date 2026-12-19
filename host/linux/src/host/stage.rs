@@ -214,6 +214,11 @@ where
             caret,
             typed: &self.typed,
             pictures: &self.given,
+            vectors: &self.given_vectors,
+            caret_at: self
+                .painted_focus()
+                .1
+                .and_then(|node| self.selection.get(&node).map(|&[_, end]| end as usize)),
             size: self.size,
         }
     }

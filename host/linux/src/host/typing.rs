@@ -208,13 +208,31 @@ where
     /// Type a key into `field`, at the end of its text: a key that types a character adds
     /// it, and Backspace takes the last away.
     fn edit(&mut self, field: u32, name: &str) {
-        let mut text = field_value(&self.snapshot, &self.companion, &self.typed, field).to_string();
+        let text = field_value(&self.snapshot, &self.companion, &self.typed, field).to_string();
+        let chars = text.chars().count() as u32;
+        let [start, end] = self
+            .selection
+            .get(&field)
+            .copied()
+            .unwrap_or([chars, chars]);
+        let (start, end) = (start.min(chars), end.min(chars).max(start.min(chars)));
         let mut characters = name.chars();
-        match (characters.next(), characters.next()) {
-            (Some(character), None) => text.push(character),
-            _ if name == "Backspace" && text.pop().is_some() => {}
+        let (next, caret) = match (characters.next(), characters.next()) {
+            (Some(character), None) => {
+                let mut next: String = text.chars().take(start as usize).collect();
+                next.push(character);
+                next.extend(text.chars().skip(end as usize));
+                (next, start + 1)
+            }
+            _ if name == "Backspace" && (start < end || start > 0) => {
+                let from = if start < end { start } else { start - 1 };
+                let mut next: String = text.chars().take(from as usize).collect();
+                next.extend(text.chars().skip(end as usize));
+                (next, from)
+            }
             _ => return,
-        }
-        self.type_text(field, text);
+        };
+        self.selection.insert(field, [caret, caret]);
+        self.type_text(field, next);
     }
 }

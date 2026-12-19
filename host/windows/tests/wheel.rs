@@ -73,7 +73,7 @@ fn seeded_jump_shows_the_settled_window_and_cancels_the_queued_press() {
     );
     for event in [Down(20, 10), Up(20, 10)] {
         window
-            .deliver(targets.capture(event), |f, _| Ok(f))
+            .deliver(targets.capture(event.clone()), |f, _| Ok(f))
             .unwrap();
         reference.dispatch(event, |f, _| Ok(f)).unwrap();
     }

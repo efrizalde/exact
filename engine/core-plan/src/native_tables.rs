@@ -240,6 +240,13 @@ impl NativeTables {
         ..Self::select::<{ u8::MAX }>()
     };
 
+    /// The Windows presenter admits its own host commands.
+    pub const WINDOWS: Self = Self {
+        #[cfg(any(not(exact_native), target_os = "linux"))]
+        host: crate::AdmissionHost::Windows,
+        ..Self::select::<{ u8::MAX }>()
+    };
+
     /// Only a GTK presenter with a signed update store can check for a replacement.
     #[cfg(feature = "gtk-live")]
     pub const GTK_LIVE: Self = Self {

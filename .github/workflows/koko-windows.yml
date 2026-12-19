@@ -39,6 +39,8 @@ jobs:
         run: "cargo test --locked -p exact-windows --lib fields_tests"
       - name: Image sources decode and rasterize (SVG data URL frame)
         run: "cargo test --locked -p exact-windows --lib images::"
+      - name: Inline svg and host commands without degrade
+        run: "cargo test --locked -p exact-windows --lib commands_tests"
       - name: Announced topics cross the logic ABI
         run: "cargo test --locked -p exact-logic-abi an_announced_topic"
       - name: Build preview host and forms runner

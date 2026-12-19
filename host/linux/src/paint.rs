@@ -185,6 +185,10 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
     painted
 }
 
+/// No inline drawings, for presenters that draw vectors themselves.
+pub static EMPTY_VECTORS: std::sync::LazyLock<HashMap<u32, Picture>> =
+    std::sync::LazyLock::new(HashMap::new);
+
 /// What a frame is painted from: one applied revision and the host's presentation state.
 pub struct View<'a> {
     pub snapshot: &'a Snapshot,
@@ -200,6 +204,11 @@ pub struct View<'a> {
     pub typed: &'a HashMap<u32, String>,
     /// The picture the app last gave for each image source.
     pub pictures: &'a HashMap<String, Picture>,
+    /// The rasterized drawing for each mounted inline Svg root.
+    pub vectors: &'a HashMap<u32, Picture>,
+    /// The caret's character offset in the caret field, where a
+    /// selection was set; absent puts it at the text's end.
+    pub caret_at: Option<usize>,
     pub size: (u32, u32),
 }
 
@@ -612,6 +621,16 @@ fn node<'scene, const HARDWARE: bool>(
         let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
         let clip = grid.clip(from.clip.within(rect));
         out.frame.paint_picture(picture, dest, clip, alpha);
+    }
+    if kind == Kind::Svg && alpha != 0 {
+        if let Some(picture) = view.vectors.get(&id) {
+            finish::<HARDWARE>(&mut out.frame, batch, native);
+            let (iw, ih) = (picture.width.into(), picture.height.into());
+            let [x, y, w, h] = crate::frame::image_box(0, rect.w, rect.h, iw, ih).map(|n| n as f32);
+            let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
+            let clip = grid.clip(from.clip.within(rect));
+            out.frame.paint_picture(picture, dest, clip, alpha);
+        }
     }
     if !HARDWARE && (kind.drawn_by_role() || kind == Kind::Text) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
@@ -1047,11 +1066,19 @@ fn face<const HARDWARE: bool>(
             };
             let within = rect.inset([1, 1 + FIELD_PAD, 1, 1 + FIELD_PAD]);
             let inside = clip.within(within);
-            // The caret is at the text's end, which a text too long for the field is
-            // moved left to show.
+            // The caret sits at the selection's end, or the text's
+            // end where no selection was set; a text too long for
+            // the field is moved left to show it.
             let end = match value.is_empty() {
                 true => 0,
-                false => font::width(&shown) as i32 + 1,
+                false => {
+                    let at = view
+                        .caret_at
+                        .filter(|_| view.caret == Some(id))
+                        .map_or(shown.chars().count(), |at| at.min(shown.chars().count()));
+                    let head: String = shown.chars().take(at).collect();
+                    font::width(&head) as i32 + 1
+                }
             };
             let caret = view.caret == Some(id);
             let left = within.x - (end + 1 - within.w).max(0) * i32::from(caret);

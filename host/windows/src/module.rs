@@ -576,6 +576,11 @@ pub struct ModuleCalls {
     app_id: Option<String>,
     /// Sources an announce asked to re-ask, until the next settle.
     refresh: Arc<Mutex<Vec<String>>>,
+    /// Test seams for the host commands: where `copyText` writes
+    /// and what the file picker returns, instead of the system
+    /// clipboard and dialog.
+    clipboard_sink: Option<Arc<Mutex<Vec<String>>>>,
+    picker: Option<Arc<dyn Fn(&str, bool) -> Option<Vec<String>> + Send + Sync>>,
 }
 
 impl ModuleCalls {
@@ -584,6 +589,8 @@ impl ModuleCalls {
             jobs: None,
             app_id: None,
             refresh: Arc::default(),
+            clipboard_sink: None,
+            picker: None,
         }
     }
 
@@ -654,6 +661,8 @@ impl ModuleCalls {
             jobs: Some(tx),
             app_id: Some(app_id),
             refresh,
+            clipboard_sink: None,
+            picker: None,
         })
     }
 
@@ -672,6 +681,21 @@ impl ModuleCalls {
 
     pub fn app_id(&self) -> Option<&str> {
         self.app_id.as_deref()
+    }
+
+    /// Capture `copyText` writes instead of the system clipboard.
+    pub fn with_clipboard_sink(mut self, sink: Arc<Mutex<Vec<String>>>) -> Self {
+        self.clipboard_sink = Some(sink);
+        self
+    }
+
+    /// Answer the file picker from `picker` instead of the dialog.
+    pub fn with_picker(
+        mut self,
+        picker: Arc<dyn Fn(&str, bool) -> Option<Vec<String>> + Send + Sync>,
+    ) -> Self {
+        self.picker = Some(picker);
+        self
     }
 }
 
@@ -693,6 +717,27 @@ impl Calls for ModuleCalls {
                  (set EXACT_WINDOWS_MODULE to the logic dll)"
             ))),
         }
+    }
+
+    fn write_text(&self, text: &str) {
+        if let Some(sink) = &self.clipboard_sink {
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(text.to_string());
+            return;
+        }
+        #[cfg(windows)]
+        crate::win32::set_clipboard_text(text);
+    }
+
+    fn open_file_picker(&mut self, id: &str, multiple: bool) -> Option<Vec<String>> {
+        if let Some(picker) = &self.picker {
+            return picker(id, multiple);
+        }
+        #[cfg(windows)]
+        return crate::win32::open_file_picker(multiple);
+        #[cfg(not(windows))]
+        None
     }
 
     fn take_refresh(&mut self) -> Option<Vec<String>> {

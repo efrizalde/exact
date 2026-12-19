@@ -290,6 +290,14 @@ impl Links {
         self.with_provider(CLIPBOARD_WRITER, linked)
     }
 
+    /// Admit and boot as the Windows presenter: its clipboard,
+    /// editor commands, and file picker are the host's to execute,
+    /// on any build machine.
+    pub const fn with_windows_host(mut self) -> Self {
+        self.native = Some(&native_tables::NativeTables::WINDOWS);
+        self
+    }
+
     pub const fn with_orientationlock(self, linked: bool) -> Self {
         self.with_provider(ORIENTATIONLOCK, linked)
     }
@@ -430,7 +438,8 @@ impl Links {
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
-                .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
+                .or_else(|| metadata(matches!(host, AdmissionHost::Gtk | AdmissionHost::Windows) && key.strip_prefix("command.").and_then(text_method).is_some()))
+                .or_else(|| metadata(host == AdmissionHost::Windows && key == "command.showOpenFilePicker"))
                 .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))

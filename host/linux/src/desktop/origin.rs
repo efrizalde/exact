@@ -1,6 +1,11 @@
 //! The writer owns the directory. Only the worker drives the collection engine.
 use super::*;
-use crate::{host::viewport, navigation::Navigation, paint::View, Painted};
+use crate::{
+    host::viewport,
+    navigation::Navigation,
+    paint::{View, EMPTY_VECTORS},
+    Painted,
+};
 use backend::{Backend, Surface};
 use exact_collection_door::{CollectionReply, CollectionWork, Collections};
 use exact_core_engine::TerminalCompanion;
@@ -371,6 +376,8 @@ impl Display {
                 scroll: &self.scroll,
                 typed: &self.typed,
                 pictures: &self.pictures,
+                vectors: &EMPTY_VECTORS,
+                caret_at: None,
                 focus: None,
                 caret: None,
                 size,
