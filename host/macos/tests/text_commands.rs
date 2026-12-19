@@ -134,15 +134,23 @@ fn macos_replacement_input_links_only_for_a_trailing_record() {
 
 #[test]
 fn only_replacement_workers_link_the_publication_hold() {
-    check_worker(
-        include_str!("../../../apple/inputs/scroll_generation.contract"),
-        false,
-        false,
-    );
     check_worker(include_str!("mail/replacement.contract"), true, true);
-    for (command, selection) in [
-        (r#"setSelectionRange("draft", 0, 1, "forward")"#, true),
-        (r#"setRangeText("draft", "x", 0, 1, "select")"#, false),
+    let field = r#"input id="draft" aria-label="Draft""#;
+    let dialog = "dialog id=\"details\":\n        text \"Details\"";
+    for (command, target, selection, replacements) in [
+        (r#"showModal("details")"#, dialog, false, false),
+        (
+            r#"setSelectionRange("draft", 0, 1, "forward")"#,
+            field,
+            true,
+            false,
+        ),
+        (
+            r#"setRangeText("draft", "x", 0, 1, "select")"#,
+            field,
+            false,
+            true,
+        ),
     ] {
         let source = format!(
             r#"component App:
@@ -151,13 +159,13 @@ fn only_replacement_workers_link_the_publication_hold() {
   view:
     column:
       button "Apply" press=apply
-      input id="draft" aria-label="Draft"
+      {target}
       list virtualized=true width="100%" height=240 estimated-item-height=48:
         for i in range(12) key=i:
           text `Row ${{i}}` height=48
 "#
         );
-        check_worker(&source, selection, !selection);
+        check_worker(&source, selection, replacements);
     }
 }
 
