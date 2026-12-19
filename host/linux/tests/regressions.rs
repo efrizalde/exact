@@ -296,3 +296,244 @@ fn seeded_text_alignment_places_ink_in_the_requested_third() {
         assert_eq!(ink.map(|x| x / 40), Some(third), "{align}");
     }
 }
+
+#[test]
+fn seeded_backdrop_follows_the_visible_node_before_tint_and_ink() {
+    use exact_linux::paint::{paint, paint_native, Surface};
+
+    let size = (16, 10);
+    let host = support::boot(
+        r##"component App:
+  view:
+    column width=16 height=10 background-color="#101820":
+      column position="absolute" left=3 top=2 width=10 height=6 overflow="hidden" border-radius=2:
+        column position="absolute" left=-3 top=-2 width=16 height=10 testId="material" pointer-events="none"
+        column position="absolute" left=0 top=0 width=10 height=5 background-color="light-dark(#804020, #204080)" opacity=0.5
+        column position="absolute" left=2 top=1 width=2 height=3 background-color="#00ff00" tabindex=0
+        column position="absolute" left=5 top=1 width=2 height=3 background-color="#400000" opacity=0.5
+"##,
+        size,
+    );
+    let view = host.view();
+    let opaque = paint(&view);
+    let marker = host.find("material").unwrap();
+    let draw =
+        |backdrop, dark| paint_native(&view, Surface { backdrop, dark }, &mut |_, _, _| false);
+    assert_eq!(draw(None, false).frame, opaque.frame);
+    assert_eq!(draw(Some(u32::MAX), false).frame, opaque.frame);
+    assert!(opaque.frame.pixels.iter().all(|p| p >> 24 == 255));
+    let light = draw(Some(marker), false);
+    assert_eq!(light.visited, opaque.visited);
+    assert_eq!(light.controls, opaque.controls);
+    assert_eq!(light.controls.len(), 1);
+    assert_eq!(light.frame.pixel(2, 4), Some(0xff10_1820));
+    assert_eq!(light.frame.pixel(3, 2), Some(0xff10_1820));
+    assert_eq!(light.frame.pixel(6, 7), Some(0));
+    assert_eq!(light.frame.pixel(4, 4), Some(0x8040_2010));
+    assert_eq!(light.frame.pixel(8, 4), Some(0xc040_1008));
+    assert_eq!(light.frame.pixel(5, 4), Some(0xff00_ff00));
+    assert_eq!(
+        draw(Some(marker), true).frame.pixel(4, 4),
+        Some(0x8010_2040)
+    );
+}
+
+#[test]
+fn seeded_backdrop_can_cover_the_whole_window_and_preserves_premultiplied_focus() {
+    use exact_linux::paint::{paint_native, Surface, View};
+
+    let size = (8, 4);
+    let host = support::boot(
+        r##"component App:
+  view:
+    column width=8 height=4 testId="material":
+      column width=4 height=4 opacity=0.5 background-color="#804020" testId="focused"
+"##,
+        size,
+    );
+    let view = View {
+        focus: host.find("focused"),
+        ..host.view()
+    };
+    let painted = paint_native(
+        &view,
+        Surface {
+            backdrop: host.find("material"),
+            dark: false,
+        },
+        &mut |_, _, _| false,
+    );
+    assert_eq!(painted.frame.pixel(7, 3), Some(0));
+    assert_eq!(painted.frame.pixel(0, 0), Some(0x8040_6070));
+    let tile = Frame {
+        width: 1,
+        height: 1,
+        pixels: vec![0x8040_6070],
+    };
+    assert_eq!(tile.scaled(2).pixels, [0x8040_6070; 4]);
+}
+
+#[test]
+fn seeded_backdrop_matches_two_opaque_mattes_for_text_and_translucent_layers() {
+    use exact_linux::paint::{paint_native, Surface, View};
+    use std::collections::HashMap;
+
+    let size = (80, 36);
+    let host = support::boot(
+        r##"component App:
+  view:
+    column width=80 height=36 background-color="#ff00ff":
+      column position="absolute" inset=0 testId="material"
+      column position="absolute" inset=0 opacity=0.5 background-color="light-dark(#eaeaea,#303030)"
+      text "AB" position="absolute" left=4 top=4 color="light-dark(#181818,#eeeeee)"
+      column position="absolute" left=50 top=4 width=25 height=24 background-color="#cc0022"
+"##,
+        size,
+    );
+    let marker = host.find("material").unwrap();
+    let mut companion = host.companion().clone();
+    companion.nodes.entry(marker).or_default().image_source = Some("matte".into());
+    for dark in [false, true] {
+        let render = |backdrop, pictures: &HashMap<String, Picture>| {
+            paint_native(
+                &View {
+                    companion: &companion,
+                    pictures,
+                    ..host.view()
+                },
+                Surface { backdrop, dark },
+                &mut |_, _, _| false,
+            )
+        };
+        let matte = |rgba| {
+            render(
+                None,
+                &HashMap::from([(
+                    "matte".into(),
+                    Picture {
+                        width: 1,
+                        height: 1,
+                        pixels: vec![rgba],
+                    },
+                )]),
+            )
+        };
+        let black = matte(0x0000_00ff);
+        let white = matte(0xffff_ffff);
+        let one = render(Some(marker), &HashMap::new());
+        assert_eq!(one.visited, black.visited);
+        assert_eq!(one.frame.pixel(54, 7), Some(0xffcc_0022));
+        assert!(one
+            .frame
+            .pixels
+            .contains(&if dark { 0xffee_eeee } else { 0xff18_1818 }));
+        for ((actual, low), high) in one
+            .frame
+            .pixels
+            .iter()
+            .zip(black.frame.pixels)
+            .zip(white.frame.pixels)
+        {
+            assert_eq!(actual & 0x00ff_ffff, low & 0x00ff_ffff);
+            let missing = 255 - (actual >> 24);
+            for shift in [0, 8, 16] {
+                let delta = ((high >> shift) & 255) - ((low >> shift) & 255);
+                assert!(missing.abs_diff(delta) <= 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_native_labels_see_the_scaled_backdrop_and_dark_role_colours() {
+    use exact_linux::frame::Grid;
+    use exact_linux::paint::{paint_native, Label, Native, Quad, Surface, View};
+
+    struct Labels(usize);
+    impl Native for Labels {
+        fn grid(&self) -> Grid {
+            Grid::new((4, 4), (5, 5))
+        }
+
+        fn label(
+            &mut self,
+            _: &View<'_>,
+            frame: &mut Frame,
+            label: Label<'_>,
+            batch: &mut Option<&mut Vec<Quad>>,
+        ) -> bool {
+            self.0 += 1;
+            assert!(batch.is_none());
+            assert_eq!(label.ink, 0xffff_ffff);
+            assert_eq!(frame.pixel(9, 10), Some(0xff12_1212));
+            assert_eq!(frame.pixel(10, 10), Some(0));
+            frame.fill(
+                self.grid().rect(label.rect),
+                SQUARE,
+                Clip::to(frame.bounds()),
+                label.ink,
+            );
+            true
+        }
+    }
+    let size = (80, 32);
+    let host = support::boot(
+        r##"component App:
+  view:
+    column width=80 height=32 background-color="Canvas":
+      column position="absolute" left=8 top=0 height=32 width=72 testId="background"
+      text "Title" color="CanvasText" position="absolute" left=12 top=0 width=44 height=32
+      column position="absolute" left=20 top=0 width=4 height=32 background-color="light-dark(#abcdef,#123456)"
+"##,
+        size,
+    );
+    let mut labels = Labels(0);
+    let result = paint_native(
+        &host.view(),
+        Surface {
+            backdrop: host.find("background"),
+            dark: true,
+        },
+        &mut labels,
+    );
+    assert_eq!(labels.0, 1);
+    assert_eq!(result.frame.pixel(15, 10), Some(0xffff_ffff));
+    assert_eq!(result.frame.pixel(25, 10), Some(0xff12_3456));
+}
+
+#[test]
+fn seeded_dark_panel_keeps_ink_and_targets_visible_over_the_backdrop() {
+    use exact_linux::paint::{paint_native, Surface};
+
+    let host = support::boot(
+        r##"component App:
+  view:
+    column width=16 height=20 testId="material":
+      column position="relative" width=16 height=10:
+        box width=8 height=10 background-color="#ff0000" tabindex=0
+        box position="absolute" inset=0 z-index=2 background-color="light-dark(#0000ff,#0000ff80)"
+      column position="relative" width=16 height=10 color-scheme="light":
+        box width=8 height=10 background-color="#ff0000" tabindex=0
+        box position="absolute" inset=0 z-index=2 background-color="light-dark(#0000ff,#0000ff80)"
+"##,
+        (16, 20),
+    );
+    let draw = |dark| {
+        let surface = Surface {
+            backdrop: host.find("material"),
+            dark,
+        };
+        paint_native(&host.view(), surface, &mut |_, _, _| false)
+    };
+    let light = draw(false);
+    assert_eq!(light.frame.pixel(4, 4), Some(0xff00_00ff));
+    assert!(light.controls.is_empty());
+    let dark = draw(true);
+    assert_eq!(dark.frame.pixel(12, 4), Some(0x8000_0080));
+    assert_eq!(dark.frame.pixel(4, 14), Some(0xff00_00ff));
+    assert_eq!(
+        (dark.frame.pixel(4, 4), dark.controls.len()),
+        (Some(0xff7f_0080), 1)
+    );
+    assert_eq!(dark.controls[0].rect.y, 0);
+}

@@ -1,23 +1,14 @@
-//! A grouped list (LLP 1084): `list listStyle="inset-grouped"`. Its children are `section`s; a
-//! section's leading `header` and trailing `footer` are its texts and everything between them
-//! its rows. Contract checks that shape and writes the list's look as a user-agent sheet:
-//! rows prepended to the author's, so a class or an attribute of the author's replaces any of
-//! them. The web, macOS and Linux draw that sheet; iOS draws the platform's own list over the
-//! same nodes (`GroupedListIOS.swift`). The sheet holds no number of a platform's look (LLP
-//! 1115.002 D6, D8.4): each is a metric of the kernel's schema (`metrics`, a column a
-//! platform), named here and read by the kernel as its value on the platform the plan runs
-//! on. So one plan is UIKit's measured list where a host paints it as iOS has it (52-point
-//! rows in 26-point cards) and grouped `Form` on the Mac (36-point rows in 10-point cards, at
-//! most 704 points wide). What stays written here is the sheet's structure: which box is a
-//! flex row, which part grows, which row is separated. A row spans its card and is
-//! `border-box`, the platform's insets its padding (LLP 1084 D7), so a row as wide as its
-//! card stays inside it. The separator under a row is no border but the platform's
-//! decoration, which the sheet asks for (`groupedRowSeparator`) and each host draws
-//! (`Kernel::grouped_separator`, the web's page sheet).
+//! Contract expands a grouped list into sections with a header, a card of rows and a
+//! footer (LLP 1084). The sheet precedes classes and authored attributes so either
+//! can override its defaults. Each host supplies the metric values (LLP 1115.002 D6).
+//! Rows span the card. Their padding is inside that width and the host draws the
+//! separator as decoration without adding a layout box.
 
 pub(crate) mod actions;
 mod cell;
 mod inputs;
+mod inset;
+pub(crate) use inset::{sheet, CARD_INSET};
 mod lines;
 mod messages;
 pub(crate) use messages::folds;
@@ -259,7 +250,9 @@ pub(crate) fn list_rows(style: &'static str, span: Span, cover: bool, attrs: &[A
     if cover {
         sheet.extend(side_rows(attrs, &[], span));
     }
-    split(&sheet).0
+    let mut rows = split(&sheet).0;
+    rows.extend(attrs.iter().filter(|a| a.name != CARD_INSET).cloned());
+    rows
 }
 
 /// A direct projection wins. Otherwise a class choice supplies a
@@ -369,7 +362,7 @@ impl ClassRows<'_> {
 /// group the web draws; UIKit's section). `class` finds the rows a section's
 /// `class` gives it.
 pub(crate) fn sections(
-    style: &'static str,
+    list: inset::Sheet,
     children: &[Node],
     class: ClassRows<'_>,
     declaration_arms: &HashSet<(u32, u8)>,
@@ -382,7 +375,7 @@ pub(crate) fn sections(
             // share its body with others, or come after nothing.
             let first = i == 0 && matches!(child, Node::Element { .. });
             over(child, &mut |node| {
-                section(style, node, first, class, declaration_arms)
+                section(list, node, first, class, declaration_arms)
             })
         })
         .collect()
@@ -410,7 +403,7 @@ fn shown_or_hidden(value: &Expr) -> bool {
 }
 
 fn section(
-    style: &'static str,
+    list: inset::Sheet,
     node: &Node,
     first: bool,
     class: ClassRows<'_>,
@@ -428,6 +421,7 @@ fn section(
         unreachable!("`over` passes elements")
     };
     let span = *span;
+    let style = list.style;
     if tag != "section" {
         return err(
             "lower-grouped-list",
@@ -610,15 +604,10 @@ fn section(
             unreachable!("a header or footer is an element")
         };
         let span = *span;
-        let edge = match style {
-            "inset-grouped" => "label-inset",
-            "grouped" => "label-inset-edge",
-            _ => "label-inset-plain",
-        };
         let mut rows = vec![
             s("box-sizing", "border-box", span),
-            m("padding-left", edge, span),
-            m("padding-right", edge, span),
+            list.padding("padding-left", span),
+            list.padding("padding-right", span),
         ];
         rows.extend(if footer {
             [
@@ -685,7 +674,10 @@ fn section(
         _ => (None, None),
     };
     if let Some(edge) = edge {
-        group.extend([m("margin-left", edge, span), m("margin-right", edge, span)]);
+        group.extend([
+            list.margin("margin-left", edge, span),
+            list.margin("margin-right", edge, span),
+        ]);
     }
     // No card, no card corners to clip a header image to; their curve is the platform's (the Mac's continuous).
     if let Some(corner) = corner.filter(|_| !cardless) {

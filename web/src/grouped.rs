@@ -25,8 +25,8 @@ pub(crate) const SYMBOL: &str = "data-exact-grouped-symbol";
 const LOOK_PAST: usize = 2;
 
 fn metric(text: &str) -> Option<MetricValue> {
-    let metric = metrics::named(text).filter(|m| m.name.starts_with("grouped-"))?;
-    Some(metrics::value(metric, Column::Neutral))
+    let metric = metrics::sheet(text).filter(|m| m.row.name.starts_with("grouped-"))?;
+    Some(metric.value(Column::Neutral))
 }
 
 /// Specialize only the compiler's style operands. Shared bytecode and

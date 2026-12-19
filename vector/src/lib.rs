@@ -2,21 +2,33 @@
 pub mod lower;
 pub mod record;
 
-/// Android and AppKit can update only the colour rows of a baked drawing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Catalogue {
+    Desktop,
+    Android,
+    Uikit,
+}
+
+/// AppKit and GTK need a literal name and fixed geometry.
 pub fn bake(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
-    bake_catalogue(plan, false)
+    bake_catalogue(plan, Catalogue::Desktop)
+}
+
+/// Android reads the name from the scene and draws fixed geometry.
+pub fn bake_android(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
+    bake_catalogue(plan, Catalogue::Android)
 }
 
 /// UIKit also reads bound names and updates retained shape layers from the scene.
 pub fn bake_uikit(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
-    bake_catalogue(plan, true)
+    bake_catalogue(plan, Catalogue::Uikit)
 }
 
 /// App-owned catalogue: entry count, then (site, byte count, bytes).
 /// A zero byte count names an earlier site instead. Paint row sites are relative to the root.
 /// Refusals are collected before any bytes are published.
-fn bake_catalogue(plan: &exact_plan::Plan, uikit: bool) -> Result<Vec<u8>, String> {
-    let (records, refused) = lower::lower_catalogue(plan, None, uikit);
+fn bake_catalogue(plan: &exact_plan::Plan, catalogue: Catalogue) -> Result<Vec<u8>, String> {
+    let (records, refused) = lower::lower_catalogue(plan, None, catalogue);
     if !refused.is_empty() {
         return Err(refused
             .iter()
