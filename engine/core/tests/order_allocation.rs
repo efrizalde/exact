@@ -1047,3 +1047,33 @@ fn a_new_keyed_style_run_reserves_its_declarations_once() {
     assert_eq!(style.height, StyleValue::Length(4));
     assert_eq!(requests.get(), 1);
 }
+
+#[test]
+fn a_run_of_unchanged_choices_needs_no_copy() {
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session
+        .turn(|t| {
+            let id = t.create_text("row")?;
+            t.set_style_choice(id, 4, 7)?;
+            t.set_style_choice_pair(id, 1, [2, 3])?;
+            Ok(id)
+        })
+        .unwrap();
+    common::settle(&mut session);
+    let mut requests = |pair| {
+        REQUEST.set(Some((0, usize::MAX)));
+        let result = session.turn(|t| {
+            t.set_style_choice(id, 4, 7)?;
+            if pair {
+                t.set_style_choice_pair(id, 1, [2, 3])?;
+            }
+            Ok(())
+        });
+        let (_, left) = REQUEST.replace(None).unwrap();
+        result.unwrap();
+        assert!(session.take_revision().is_none());
+        usize::MAX - left
+    };
+    requests(true);
+    assert_eq!(requests(true), requests(false));
+}

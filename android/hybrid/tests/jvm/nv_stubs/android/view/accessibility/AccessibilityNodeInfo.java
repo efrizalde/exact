@@ -97,6 +97,7 @@ public class AccessibilityNodeInfo {
     public AccessibilityNodeInfo() {}
     public static AccessibilityNodeInfo obtain() { return new AccessibilityNodeInfo(); }
     public static AccessibilityNodeInfo obtain(View source) { return new AccessibilityNodeInfo(); }
+    public static AccessibilityNodeInfo obtain(View source, int virtualDescendantId) { return new AccessibilityNodeInfo(); }
 
     public List<AccessibilityAction> getActionList() { return new ArrayList<>(actions); }
     public void addAction(AccessibilityAction action) { if (action != null && !actions.contains(action)) actions.add(action); }

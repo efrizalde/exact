@@ -117,6 +117,7 @@ fn compiler_attributes_answer_in_text_json_and_listings() {
     for (name, accepts, rule) in [
         ("class", "class=(cond ? A : B)", "node's own attributes win"),
         ("part", "string literal", "parts"),
+        ("cardInset", "cardInset=8", "inset-grouped"),
         ("-exact-row-look", "platform", "grouped list"),
     ] {
         let text = stdout(&vocab(&[name]));

@@ -58,6 +58,26 @@ component App:
 }
 
 #[test]
+fn android_check_and_build_accept_a_bound_svg_name_with_the_packager() {
+    let source = r#"component App:
+  state label = "Food"
+  view:
+    svg width=30 height=30 viewBox="0 0 30 30" aria-label=label:
+      circle cx=15 cy=15 r=10 fill="red"
+"#;
+    let manifest = br#"{"app":{"name":"Chart","id":"org.example.chart"},"host":{"android":{}}}"#;
+    let files = [("app.contract", source.as_bytes()), ("app.json", manifest)];
+    for command in [
+        "exact check android",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let (out, _) = run(command, &files);
+        assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
+    }
+    exact_vector::bake_android(&contract::compile(source).unwrap()).unwrap();
+}
+
+#[test]
 fn android_flags_a_bound_svg_path_at_its_d_before_packaging() {
     let app = |paths: &str| {
         format!(
@@ -85,7 +105,7 @@ fn android_flags_a_bound_svg_path_at_its_d_before_packaging() {
         .0
     };
     let plan = contract::compile(&source).unwrap();
-    let refusal = exact_vector::bake(&plan).unwrap_err();
+    let refusal = exact_vector::bake_android(&plan).unwrap_err();
     let key = "host.android.vector";
     for command in [
         "exact check android",
@@ -110,7 +130,7 @@ fn android_flags_a_bound_svg_path_at_its_d_before_packaging() {
     }
     let literal = r##"path d="M10 90 L90 10" stroke=(up ? "#2255CC" : "red")"##;
     let repaired = app(literal);
-    exact_vector::bake(&contract::compile(&repaired).unwrap()).unwrap();
+    exact_vector::bake_android(&contract::compile(&repaired).unwrap()).unwrap();
     let out = check("exact check android", &repaired);
     assert_eq!(out.exit_code, 0, "{:?}", out.findings);
     let mixed = app(&format!("{literal}\n        {bound}"));

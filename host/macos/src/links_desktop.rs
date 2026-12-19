@@ -142,6 +142,7 @@ struct MacFades {
         selected.transform,
         "Transform",
         r#"
+extension Revision { var macTransformNodes: EmptyCollection<UInt32> { .init() } }
 @MainActor @inline(__always) func restoreMacScaleVisibility(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
 @inline(__always) func macRouteCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {

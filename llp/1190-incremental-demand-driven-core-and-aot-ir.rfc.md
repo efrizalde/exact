@@ -443,6 +443,13 @@ First touch appends a slot to a turn-local list for its column. Settlement compa
 
 A format-6 mounted node keeps its authored role, test identifier, semantic tag, navigation key, back action, bar mode, named scroll target, element identifier, accessibility label, heading level and input value with its committed text. A bound property subscribes to the cells read by its expression. The node delta carries the settled properties with the node. A property-bearing edit sets the high bit of the node tag and appends a 16-bit little-endian field mask and the present fields in mask order after layout and before the splice. Role and level are unsigned 32-bit integers. Strings are length-prefixed UTF-8. The role also retains its authored token list for host selection and exact heading semantics. A subsequent edit replaces the property set on that node.
 
+Settle consecutive property writes for the same slot and generation
+in one private record. Equal style choices need no copy
+(`a_run_of_unchanged_choices_needs_no_copy`). Apply each write in order, including clears and
+column refusals. Publish only the final fields. A text or lifecycle
+write, another node or a yield boundary ends the run
+(`adjacent_properties_keep_one_record_per_node`).
+
 A node with only optional sections stores their list in its pooled record.
 Ordinary properties need a separate allocation only from the first role,
 heading or string. Clearing the last such field restores the same record

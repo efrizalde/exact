@@ -100,7 +100,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// The host offset at which to settle the list's window before publication:
     /// its end, while the planner holds the end and the window there is unsettled.
     pub fn list_end_pending(&self, id: SlotId) -> Option<f64> {
-        if const { !PLACES } {
+        if !PLACES && !self.hostless_lists() {
             return None;
         }
         let list = self.list(id)?;

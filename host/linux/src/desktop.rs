@@ -458,14 +458,10 @@ impl WindowState {
                 }
                 if popup {
                     self.layers.root.add_overlay(&new.widget);
-                } else {
-                    pending = scroll::NewRow::put(
-                        self.container(c.parent, c.modal),
-                        &new.widget,
-                        &c,
-                        controls.as_slice().first(),
-                        &old,
-                    );
+                } else if ready.is_none() {
+                    let parent = self.container(c.parent, c.modal);
+                    let next = controls.as_slice().first();
+                    pending = scroll::NewRow::put(parent, &new.widget, &c, next, &old);
                 }
                 new
             };
@@ -517,17 +513,16 @@ impl WindowState {
                 });
             }
             let container = self.container(c.parent, c.modal);
-            native::record(&mut siblings, container, &native.widget);
-            if let Some(rest) = &native.pose {
+            if let Some(row) = ready {
+                row.show(container, &native.widget, c.rect);
+            } else if let Some(rest) = &native.pose {
                 let pose = photo::Pose::from_control(&c)?;
                 rest.set(pose);
                 pose.apply(container, &native.widget);
             } else if pending.is_none() {
                 place(container, &native.widget, c.rect);
             }
-            if let Some(row) = ready {
-                row.show();
-            }
+            native::record(&mut siblings, container, &native.widget);
             if let Some(sticky) = c.sticky {
                 if let Some(port) = self
                     .widgets

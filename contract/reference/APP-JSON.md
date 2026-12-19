@@ -302,6 +302,15 @@ Per-platform host settings, how people install the app and where its updates com
 
 Do not edit the four `toolchain` keys by hand.
 
+### macOS window size
+
+All four dimensions in `host.macos.window` measure the content area in points. A standard title bar takes additional space above it.
+
+- `width` and `height` set the main window's opening size. They default to 900 by 640.
+- `minWidth` and `minHeight` set the minimum size for the main window and windows opened by name, including Settings. They default to 320 by 240.
+
+Each dimension must be positive. The minimum width and height cannot exceed the corresponding opening dimensions.
+
 ## Static web build
 
 Switches for `exact --static-web build`. See the [web reference](../../web/README.md) for the build itself.
