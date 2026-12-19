@@ -2,6 +2,7 @@
 use display::host::ExactApp;
 pub use display::paint::{Effect, Quad};
 pub use display::{Frame, Held, Host};
+mod carrier;
 mod module;
 use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
 use exact_plan::Plan;
@@ -367,15 +368,20 @@ impl Display {
             Some(path) => ModuleCalls::load(path, &program.app.plan().encode())?,
             None => ModuleCalls::none(),
         };
+        // One wake for the engine and the answer mailbox: an
+        // async module answer posts the tick that delivers it.
+        let wake = Arc::new(wake);
+        let engine_wake = wake.clone();
         let host = Host::boot_window_measured(
             &program.app,
             (id, &program.url),
             (calls, ()),
             size,
             LINKS,
-            wake,
+            move || engine_wake(),
             platform,
         )?;
+        host.wake_with(Box::new(move || wake()));
         Ok(Self {
             host,
             view: Viewport {
@@ -608,7 +614,10 @@ fn dispatch_frame<
             }
         }
         Input::Close => return Ok(false),
-        Input::Expose | Input::Tick => (),
+        // A tick is the mailbox wake: settle delivers async
+        // answers (the module worker) into the session.
+        Input::Tick => host.settle()?,
+        Input::Expose => (),
     }
     let mut due = animation
         .as_ref()

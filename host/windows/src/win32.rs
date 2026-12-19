@@ -200,7 +200,7 @@ unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
     let port = Box::new(Port {
         hwnd,
         targets: targets.clone(),
-        tx,
+        tx: tx.clone(),
     });
     SetLastError(0);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*port as *const Port as isize);
@@ -212,7 +212,7 @@ unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
         .stack_size(8 << 20)
         .spawn(move || {
             let result =
-                std::panic::catch_unwind(move || engine(handle, app, size, dpi, targets, rx));
+                std::panic::catch_unwind(move || engine(handle, app, size, dpi, targets, tx, rx));
             PostMessageW(handle as HWND, STOPPED, 0, 0);
             result.map_err(|_| "engine panicked".to_string())?
         })
@@ -369,9 +369,16 @@ fn engine(
     size: (u32, u32),
     dpi: u32,
     targets: Targets,
+    tx: Sender<Message>,
     rx: Receiver<Message>,
 ) -> Result<(), String> {
-    let mut display = Display::start(&app.program, size, dpi, targets.clone(), || {})?;
+    // Async answers wake the loop with a tick, which settles
+    // the mailbox into the session.
+    let wake_targets = targets.clone();
+    let wake = move || {
+        let _ = tx.try_send(wake_targets.capture(Input::Tick));
+    };
+    let mut display = Display::start(&app.program, size, dpi, targets.clone(), wake)?;
     #[cfg(feature = "quads")]
     if app.animation.is_none() {
         app.animation = Animation::from_contract(&mut display.host);
