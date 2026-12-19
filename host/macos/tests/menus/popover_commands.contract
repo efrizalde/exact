@@ -60,8 +60,8 @@ component App:
         text "Sheet"
       button press=showSearch testId="search":
         text "Search"
-      column id="search" popover="auto" toggle=searchChanged width=200 height=100:
-        input autofocus=true aria-label="Search" focus=hideSearch
+      column id="search" popover="auto" toggle=searchChanged autofocus=true width=200 height=100:
+        input autofocus=true readonly=false aria-label="Search" focus=hideSearch
       text focusPair testId="focusPair"
       button id="invoker" testId="anchor" popovertarget="options" width=120:
         text "Toggle"

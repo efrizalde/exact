@@ -24,6 +24,10 @@ extension WindowSource {
   // An application override hides the system value until it is cleared.
   // Exact's own overrides apply only to windows and their descendants.
   func followSystem(_ view: SessionView) {
+    if let macLaunchAppearance {
+      scheme.reading.dark = macLaunchAppearance.name == .darkAqua
+      return
+    }
     scheme.observation = NSApp.observe(\.effectiveAppearance, options: .initial) {
       [weak self, weak view] app, _ in
       MainActor.assumeIsolated {

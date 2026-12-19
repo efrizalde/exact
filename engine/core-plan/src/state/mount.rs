@@ -586,7 +586,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     let mut region = if let Some((parent, cut)) = marker {
         let link = links.regions.ok_or("link the declared region")?;
         let columns = links.selected_columns::<SELECT>();
-        let template = if links.selects_list_shape::<SELECT>(p) {
+        let has_lists = used.contains_key("node.List");
+        let select_lists = has_lists && SELECT & links.property_mask & crate::LISTS != 0;
+        let template = if select_lists {
             Some(crate::regions::shape::<true, SELECT> as crate::regions::RegionTemplate)
         } else if SELECT & links.property_mask & crate::IMAGES != 0 {
             Some(crate::regions::shape::<false, SELECT> as crate::regions::RegionTemplate)
@@ -594,19 +596,19 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             None
         };
         let program = (link.lower)(p, lower, links.styles, columns, template)?;
-        let (mut link, program) =
-            if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-                crate::lists::cells::select(p, &links, link, program)
-            } else {
-                (link, program)
-            };
+        let (mut link, program) = if select_lists {
+            crate::lists::cells::select(p, &links, link, program)
+        } else {
+            (link, program)
+        };
         let window_link = if const { SELECT & crate::WINDOWS != 0 } {
             crate::tabs::window_link(crate::lists::cells::authored(program.as_ref()))
         } else {
             None
         };
         let contextual = crate::theme::contextual(links);
-        let windowed = windowed_parent::<SELECT>(p, parent)
+        let windowed = has_lists
+            && windowed_parent::<SELECT>(p, parent)
             && !(contextual && crate::lists::fallback_eager(p, parent, &links));
         let direct = windowed && window_link.is_none();
         if direct {
@@ -619,7 +621,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             .kept
             .and_then(|k| (k.rows)(program.as_ref()))
             .filter(|_| !windowed || direct);
-        let regions = if const { SELECT & crate::WINDOWS != 0 } && !direct {
+        let regions = if const { SELECT & crate::WINDOWS != 0 } && has_lists && !direct {
             crate::lists::window_regions(p, &links)
                 .map(|(i, _)| i)
                 .collect()

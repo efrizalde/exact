@@ -23,6 +23,8 @@ paths = [
   "contract/tests/fixtures/account/app.json",
   "engine/core-engine/tests/support/pages.rs",
   "kernel/tables/schema.json",
+  "modules/packages",
+  "modules/web",
   "plan/tables/format.json",
 ]
 

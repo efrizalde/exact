@@ -1,4 +1,4 @@
-use crate::{expr::Scope, plan::Plan};
+use crate::{expr::Scope, mode::dom_parent, plan::Plan};
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{Code, NodesId, Opcode, RegionKind, RegionsId, Stdlib};
 
@@ -210,16 +210,24 @@ pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
         .collect()
 }
 
-pub(super) fn dom_parent(
+pub(crate) fn capture_nodes(
     plan: &Plan,
-    mut parent: Option<NodesId>,
-    mut arm: Option<exact_plan::ArmsId>,
-) -> Option<NodesId> {
-    while parent.is_none() {
-        let region = plan.region(plan.arm(arm?).region);
-        (parent, arm) = (region.parent, region.arm);
+    kinds: &[usize],
+    query: &str,
+    node: &str,
+    direct: bool,
+) -> String {
+    let overlay = kinds.iter().any(|&site| {
+        crate::mode::ancestry(plan, Some(NodesId(site as u32)))
+            .any(|id| crate::routes::dialog_or_popover(plan, id.0 as usize))
+    });
+    if overlay {
+        format!("Array.from({query}).filter(n=>n.scrollLeft||n.scrollTop||!n.closest('dialog,[popover]')).map(n=>{node})")
+    } else if direct {
+        format!("{query}.map(n=>{node})")
+    } else {
+        format!("Array.from({query},n=>{node})")
     }
-    parent
 }
 
 fn shared_paths(plan: &Plan, kinds: &[usize]) -> bool {
@@ -291,7 +299,17 @@ pub(crate) fn scroll_session(
     let split = crate::routes::split::selected(plan);
     let columns = !plan.route_splits.is_empty();
     const SAVE: &str = "/*private-rows{*/savePaths/*}else{*/writeRecord/*}private-rows*/";
-    const SCROLL: &str = "(fields??={}).scroll={visit:routeTop()[0],window:[scrollX,scrollY],nodes:/*direct-scroll{*/routeScrollers().map(/*}else{*/Array.from(routeScrollers(),/*}direct-scroll*/n=>/*control.capture-node*/)};";
+    let svg = plan.nodes.iter().enumerate().any(|(site, node)| {
+        crate::routes::split::pane(plan, site)
+            && exact_kernel_style::NodeType::from_wire(node.node_type)
+                .is_some_and(|kind| matches!(disposition(kind), Element(_, SVG)))
+    });
+    let single = matches!(kinds, [id] if !split && !retained && !svg
+        && crate::control::unconditional(plan, &plan.node(NodesId(*id as u32)))
+        && !crate::projection::props::has_prop(plan, *id, exact_kernel_style::PropId::Markup));
+    // A second pass corrects the placement made in the traversal task.
+    // Resetting the saved owner first would publish a second scroll event.
+    let direct = single && task && !keep_rows && !document_window;
     const NODE: &str = "[routePath(n),n.scrollLeft,n.scrollTop,/*frame-record{*/routeOwner(n)/*}else{*/null/*}frame-record*/]";
     let node = if keep_rows {
         format!(
@@ -300,7 +318,10 @@ pub(crate) fn scroll_session(
     } else {
         NODE.into()
     };
-    let scroll = crate::control_emission::parts(SCROLL, &[("capture-node", &node)])?;
+    let nodes = capture_nodes(plan, kinds, "routeScrollers()", &node, direct);
+    let scroll = format!(
+        "(fields??={{}}).scroll={{visit:routeTop()[0],window:[scrollX,scrollY],nodes:{nodes}}};"
+    );
     let (runtime, capture, restore, commit) = if kinds.is_empty() {
         (
             String::new(),
@@ -343,23 +364,11 @@ pub(crate) fn scroll_session(
     let carry = split && task && carry;
     let runtime = select_template(&runtime, "split-placement", carry);
     let runtime = select_template(&runtime, "scroll-task", task);
-    let svg = plan.nodes.iter().enumerate().any(|(site, node)| {
-        crate::routes::split::pane(plan, site)
-            && exact_kernel_style::NodeType::from_wire(node.node_type)
-                .is_some_and(|kind| matches!(disposition(kind), Element(_, SVG)))
-    });
     let runtime = select_template(&runtime, "split-decl", columns);
     let runtime = select_template(&runtime, "split-top", split);
     let runtime = select_template(&runtime, "svg-scroll", svg);
-    let single = matches!(kinds, [id] if !split && !retained && !svg
-        && crate::control::unconditional(plan, &plan.node(NodesId(*id as u32)))
-        && !crate::projection::props::has_prop(plan, *id, exact_kernel_style::PropId::Markup));
     let runtime = select_template(&runtime, "single-scroller", single);
     let runtime = select_template(&runtime, "retained-scroll", retained);
-    // A second pass corrects the placement made in the traversal task.
-    // Resetting the saved owner first would publish a second scroll event.
-    let direct = single && task && !keep_rows && !document_window;
-    let capture = select_template(&capture, "direct-scroll", direct);
     let mut runtime = select_template(&runtime, "direct-scroll", direct);
     if retained {
         runtime.push_str(include_str!("route-retained-scroll.js"));

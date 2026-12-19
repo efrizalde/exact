@@ -64,31 +64,8 @@ pub fn evaluate_scripted(
         }
     }
 
-    let resolve_target = |t: &ElementRef| -> Result<usize, String> {
-        match t {
-            ElementRef::Index(index) => Ok(*index),
-            ElementRef::FirstClass(class) => doc
-                .elements
-                .iter()
-                .position(|el| {
-                    el.attrs.get("class").is_some_and(|names| {
-                        names.split(crate::css::space).any(|name| name == class)
-                    })
-                })
-                .ok_or_else(|| "script".to_owned()),
-            ElementRef::Body => doc
-                .elements
-                .iter()
-                .position(|el| el.name == "body")
-                .ok_or_else(|| "script".to_owned()),
-            ElementRef::Id(id) => doc
-                .elements
-                .iter()
-                .position(|el| el.attrs.get("id").map(String::as_str) == Some(id.as_str()))
-                .ok_or_else(|| "script".to_owned()),
-        }
-    };
-
+    let resolve_target =
+        |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
     let mut dirty = false;
     let mut total = Reading {
         calls: doc.calls,
@@ -243,10 +220,21 @@ pub fn evaluate_scripted(
                 value,
             } => {
                 let idx = resolve_target(target)?;
+                // CSSOM leaves the previous inline value intact on a parse error.
+                if prop == "grid-auto-flow" && crate::css::invalid_auto_flow(value) {
+                    continue;
+                }
                 inline_overrides
                     .entry(idx)
                     .or_default()
                     .insert(prop.clone(), value.clone());
+                dirty = true;
+            }
+            ScriptAction::WidthClass { index, width, .. } => {
+                inline_overrides
+                    .entry(*index)
+                    .or_default()
+                    .insert("width".into(), width.clone());
                 dirty = true;
             }
             ScriptAction::SetDataAttr {

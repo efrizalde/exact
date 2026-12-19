@@ -23,3 +23,4 @@ component App:
       input value="" placeholder="Hint" aria-label="Tinted" testId="tinted":
         ::placeholder:
           color=(stage == 0 ? "#ff000080" : stage == 1 ? "#0000ffff" : none)
+      input type=(stage == 1 ? "search" : "text") aria-label="Draft" width=200 height=44

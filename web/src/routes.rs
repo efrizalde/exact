@@ -936,6 +936,12 @@ pub(crate) fn repeat_page_gates(plan: &Plan) -> bool {
         && crate::mutation::can_cycle_gates(plan)
 }
 
+pub(crate) fn dialog_or_popover(plan: &Plan, site: usize) -> bool {
+    props::has_prop(plan, site, exact_kernel_style::PropId::Popover)
+        || nodes::plan_element(plan, &plan.node(exact_plan::NodesId(site as u32)))
+            .is_ok_and(|(tag, _)| tag == "dialog")
+}
+
 pub(crate) fn session(
     plan: &Plan,
     deferred_local: bool,
@@ -970,9 +976,8 @@ pub(crate) fn session(
             frames.join(",")
         ),
     };
-    let overlay = plan.nodes.iter().enumerate().any(|(id, node)| {
-        nodes::plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "dialog")
-            || props::has_prop(plan, id, PropId::Popover)
+    let overlay = (0..plan.nodes.len()).any(|id| {
+        dialog_or_popover(plan, id)
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
     let blur = if commit_blurs(plan) {

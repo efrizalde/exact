@@ -6,7 +6,9 @@ func watchDocumentEdge(_ host: SessionView) -> (() -> Void)? {
   return FoldHost.observeBarEdge(host) { [weak host] in host?.scheduleViewportUpdate() }
 }
 
-// Only the first band carries chrome. A chrome-only reader needs no frame conversion.
+@inline(__always) private func readKeyboardGuide<T: UIView>(_: T, _: inout ExactNativeBand) {}
+
+// The allocation alone carries chrome and keyboard readings.
 @MainActor
 func ownerBand(_ view: UIView?, kinds: UInt16 = 0, sidebar: UInt8 = 0) -> ExactNativeBand {
   var band = readsNativeHierarchy ? nativeBand(view, kinds: kinds) : ExactNativeBand()
@@ -18,6 +20,7 @@ func ownerBand(_ view: UIView?, kinds: UInt16 = 0, sidebar: UInt8 = 0) -> ExactN
     band.available = 1
     band.vertical_bar_edge = FoldHost.verticalBarEdgeCode(of: view)
   }
+  if let view { readKeyboardGuide(view, &band) }
   return band
 }
 
@@ -88,6 +91,7 @@ func documentBands(_ host: SessionView, matching previous: [ExactNativeBand]?) -
   let bands = SessionBands(host, window: host.window)
   var owner = bands.session
   owner.relation = 0
+  readKeyboardGuide(host, &owner)
   if readsVerticalBarEdge && owner.available != 0 {
     owner.vertical_bar_edge = FoldHost.verticalBarEdgeCode(of: host)
   }
@@ -100,6 +104,11 @@ func documentBands(_ host: SessionView, matching previous: [ExactNativeBand]?) -
 private func sameBand(_ a: ExactNativeBand, _ b: ExactNativeBand) -> Bool {
   a.relation == b.relation && a.available == b.available && a.kinds == b.kinds
     && a.vertical_bar_edge == b.vertical_bar_edge && a.sidebar_available == b.sidebar_available
+    && a.keyboard_kind == b.keyboard_kind && a.keyboard_tracking == b.keyboard_tracking
+    && a.keyboard_near == b.keyboard_near && a.keyboard_away == b.keyboard_away
+    && a.keyboard_frame.x == b.keyboard_frame.x && a.keyboard_frame.y == b.keyboard_frame.y
+    && a.keyboard_frame.width == b.keyboard_frame.width
+    && a.keyboard_frame.height == b.keyboard_frame.height
     && a.frame.x == b.frame.x && a.frame.y == b.frame.y
     && a.frame.width == b.frame.width && a.frame.height == b.frame.height
     && a.insets.top == b.insets.top && a.insets.right == b.insets.right

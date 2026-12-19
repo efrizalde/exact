@@ -704,19 +704,13 @@ fn with_sends(
     let (sender, notices) = unbounded();
     options.drain_on_close = true;
     options.notices = Some(notices);
-    window(app.name.clone(), options, move |font, channels| {
+    let name = app.name.clone();
+    let start = worker::work::<false, _, _>(plan, false, catalogue, move |plan| {
         let path = data_dir(&app)?.join("submissions");
-        let http = crate::sends::Sends::open(&path, &plan, sender)?;
-        worker::work::<false, _>(
-            plan,
-            false,
-            (calls, http),
-            catalogue,
-            app.images,
-            font,
-            channels,
-        )
-    })
+        let http = crate::sends::Sends::open(&path, plan, sender)?;
+        Ok((app.images, calls, http))
+    });
+    window(name, options, start)
 }
 
 #[cfg(feature = "queries")]
@@ -797,30 +791,20 @@ pub fn run_providers(
         ..Default::default()
     };
     match api::providers::transport(&app, &plan) {
-        Transport::Offline => window(app.name, options, move |font, channels| {
-            worker::work::<false, _>(
-                plan,
-                false,
-                (calls, ()),
-                catalogue,
-                app.images,
-                font,
-                channels,
-            )
-        }),
+        Transport::Offline => {
+            let start = worker::work::<false, _, _>(plan, false, catalogue, move |_| {
+                Ok((app.images, calls, ()))
+            });
+            window(app.name, options, start)
+        }
         #[cfg(feature = "reads")]
-        Transport::Reads => window(app.name, options, move |font, channels| {
-            let reads = crate::reads::Reads::open()?;
-            worker::work::<false, _>(
-                plan,
-                false,
-                (calls, reads),
-                catalogue,
-                app.images,
-                font,
-                channels,
-            )
-        }),
+        Transport::Reads => {
+            let start = worker::work::<false, _, _>(plan, false, catalogue, move |_| {
+                let reads = crate::reads::Reads::open()?;
+                Ok((app.images, calls, reads))
+            });
+            window(app.name, options, start)
+        }
         #[cfg(feature = "sends")]
         Transport::Sends => with_sends(app, plan, calls, catalogue, options),
         #[cfg(not(feature = "sends"))]
@@ -864,19 +848,12 @@ fn show<const MOTION: bool, H: Http + 'static>(
     let catalogue = vector::decode(&app)?;
     let mut options = Options::single(&app, &plan, entry, dev);
     options.motion::<MOTION>(&plan);
-    let reorder = options.reorder;
-    window(app.name.clone(), options, move |font, channels| {
+    let name = app.name.clone();
+    let start = worker::work::<MOTION, _, H>(plan, options.reorder, catalogue, move |_| {
         let http = open(&app)?;
-        worker::work::<MOTION, H>(
-            plan,
-            reorder,
-            ((), http),
-            catalogue,
-            app.images,
-            font,
-            channels,
-        )
-    })
+        Ok((app.images, (), http))
+    });
+    window(name, options, start)
 }
 
 #[derive(Default)]
@@ -885,7 +862,7 @@ struct Options {
     photos: api::photos::Photos,
     entry: LaunchUrl,
     system_titlebar: bool,
-    boxes_only: bool,
+    skip_theme_row: bool,
     #[cfg(feature = "signed-updates")]
     witness: Option<updates::Witness>,
     #[cfg(feature = "signed-live")]
@@ -936,6 +913,18 @@ impl Options {
     }
 
     fn single(app: &api::App, plan: &exact_plan::Plan, entry: LaunchUrl, dev: bool) -> Self {
+        use exact_schema::NodeType::{self, Image, ScrollView, Svg, SvgGroup, View};
+        let visual = |n: exact_plan::NodesRow| match NodeType::from_wire(n.node_type) {
+            Some(View | ScrollView | Svg | SvgGroup) => true,
+            Some(Image) => n.bindings.iter().all(|id| {
+                let b = plan.binding(id);
+                b.kind != exact_plan::BindingKind::Prop
+                    || b.id != exact_schema::PropId::ImageSource as u16
+                    || exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
+                        .is_some_and(|id| !plan.str(exact_plan::StrId(id)).starts_with("symbol:"))
+            }),
+            ty => ty.is_some_and(NodeType::is_svg_shape),
+        };
         #[cfg(feature = "commands")]
         let provider = app.provider(plan);
         Self {
@@ -944,13 +933,7 @@ impl Options {
             #[cfg(feature = "transfers")]
             photos: app.images.photos.clone(),
             system_titlebar: entry::system_titlebar(plan),
-            boxes_only: plan.nodes.iter().all(|node| {
-                use exact_schema::NodeType;
-                matches!(
-                    NodeType::from_wire(node.node_type),
-                    Some(NodeType::View | NodeType::ScrollView)
-                )
-            }),
+            skip_theme_row: plan.nodes.iter().all(visual),
             drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
             #[cfg(feature = "commands")]
             commands: (provider.base() == api::Provider::Commands || provider.data_commands())
@@ -971,59 +954,15 @@ fn window(
 
 async fn session(
     name: String,
-    Options {
-        #[cfg(feature = "transfers")]
-        photos,
-        entry,
-        system_titlebar,
-        boxes_only,
-        #[cfg(feature = "signed-updates")]
-        witness,
-        #[cfg(feature = "signed-live")]
-        live,
-        #[cfg(all(
-            feature = "signed-network",
-            feature = "signed-live",
-            feature = "vulkan-canvas"
-        ))]
-        live_queries,
-        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-        canvas_exit,
-        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-        follow_canvas_scale,
-        #[cfg(feature = "activities")]
-        activities,
-        #[cfg(feature = "providers")]
-        views,
-        #[cfg(feature = "providers")]
-            editors: presentations,
-        #[cfg(feature = "commands")]
-        member,
-        #[cfg(feature = "origin")]
-        collection,
-        dev,
-        gesture,
-        reorder,
-        drain_on_close,
-        #[cfg(feature = "showcase")]
-        sample_failure,
-        #[cfg(feature = "sends")]
-        notices,
-        #[cfg(feature = "world-trial")]
-        game,
-        #[cfg(feature = "commands")]
-        commands,
-    }: Options,
+    options: Options,
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
+    let dev = options.dev;
+    #[cfg(feature = "world-trial")]
+    let game = options.game;
     #[cfg(feature = "commands")]
-    let (window, input, events, port) = match member {
-        Some(windows::Member {
-            window,
-            input,
-            events,
-            port,
-        }) => (window, input, events, Some(port)),
+    let (window, input, events, port) = match options.member {
+        Some(group) => (group.window, group.input, group.events, Some(group.port)),
         None => {
             let (input, events) = mpsc::channel();
             (new_window(&name), input, events, None)
@@ -1052,10 +991,12 @@ async fn session(
     let root = gtk4::Overlay::new();
     root.set_child(Some(&scroll));
     #[cfg(feature = "origin")]
-    ground.imp().start_collection(collection, &window, &root);
+    ground
+        .imp()
+        .start_collection(options.collection, &window, &root);
     let card = Rc::new(native::DialogSlot::new(&root));
     #[cfg(feature = "showcase")]
-    if let Some(signal) = sample_failure {
+    if let Some(signal) = options.sample_failure {
         regions::warn(&root, signal);
     }
     #[cfg(not(feature = "commands"))]
@@ -1067,7 +1008,7 @@ async fn session(
         .and_then(|p| p.workspace.as_ref())
         .map(|spec| workspace::Workspace::new(&window, &fixed, input.clone(), spec));
     #[cfg(feature = "commands")]
-    let commands = commands.map(|policy| {
+    let commands = options.commands.map(|policy| {
         commands::Menus::attach(
             &window,
             &root,
@@ -1081,7 +1022,12 @@ async fn session(
         window.set_child(Some(&root));
     }
     let visit = Rc::new(Cell::new(None));
-    let back = entry::back_button(&window, system_titlebar, input.clone(), visit.clone());
+    let back = entry::back_button(
+        &window,
+        options.system_titlebar,
+        input.clone(),
+        visit.clone(),
+    );
     let keys = gtk4::EventControllerKey::new();
     let tx = input.clone();
     let visible = visit.clone();
@@ -1104,6 +1050,8 @@ async fn session(
         glib::Propagation::Proceed
     });
     window.add_controller(keys);
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    let follow_canvas_scale = options.follow_canvas_scale;
     #[cfg(not(all(feature = "canvas-trial", exact_canvas_draw)))]
     let follow_canvas_scale = false;
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -1118,19 +1066,21 @@ async fn session(
     }
     let (close, mut closed) = unbounded();
     #[cfg(feature = "signed-live")]
-    let display = live.map(|cancelled| updates::live::Display::new(cancelled, close.clone()));
+    let display = options
+        .live
+        .map(|cancelled| updates::live::Display::new(cancelled, close.clone()));
     #[cfg(all(
         feature = "signed-network",
         feature = "signed-live",
         feature = "vulkan-canvas"
     ))]
-    if let Some(probe) = live_queries {
+    if let Some(probe) = options.live_queries {
         probe.arm(close.clone());
     }
     #[cfg(feature = "signed-updates")]
-    let first = Cell::new(witness.map(|w| (w, close.clone())));
+    let first = Cell::new(options.witness.map(|w| (w, close.clone())));
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    let projected = canvas::Display::new(close.clone(), canvas_exit.is_some());
+    let projected = canvas::Display::new(close.clone(), options.canvas_exit.is_some());
     #[cfg(feature = "commands")]
     let grouped = port.is_some();
     #[cfg(not(feature = "commands"))]
@@ -1154,7 +1104,7 @@ async fn session(
         glib::Propagation::Stop
     });
     let font = text::Font {
-        row: text::theme_row(boxes_only),
+        row: text::theme_row(options.skip_theme_row),
         round: window.pango_context().is_round_glyph_positions(),
         description: window
             .pango_context()
@@ -1163,8 +1113,9 @@ async fn session(
             .to_string(),
     };
     #[cfg(feature = "activities")]
-    let companion =
-        activities.map(|display| glib::spawn_future_local(display.serve(input.clone())));
+    let companion = options
+        .activities
+        .map(|display| glib::spawn_future_local(display.serve(input.clone())));
     let (send, mut frames) = unbounded();
     let system = appearance::current(&window);
     let observer = std::cell::OnceCell::new();
@@ -1172,9 +1123,9 @@ async fn session(
     let ticket = windows::Ticket::for_port(port.as_ref());
     let channels = worker::Channels {
         scale: window.scale_factor(),
-        drain_on_close,
+        drain_on_close: options.drain_on_close,
         system,
-        entry,
+        entry: options.entry,
         #[cfg(feature = "commands")]
         commands: commands.is_some(),
         #[cfg(feature = "commands")]
@@ -1195,11 +1146,13 @@ async fn session(
         #[cfg(feature = "commands")]
         workspace,
         #[cfg(feature = "transfers")]
-        transfers: drag::Controller::new(&root, input.clone(), photos),
+        transfers: drag::Controller::new(&root, input.clone(), options.photos),
         #[cfg(feature = "commands")]
         commands,
-        gesture,
-        reorder: reorder.then(|| reorder::install(&root, input.clone())),
+        gesture: options.gesture,
+        reorder: options
+            .reorder
+            .then(|| reorder::install(&root, input.clone())),
         receipt: Rc::default(),
         url: String::new(),
         name,
@@ -1222,7 +1175,7 @@ async fn session(
         spare: None,
         sources: raster::Sources::default(),
         #[cfg(feature = "providers")]
-        views,
+        views: options.views,
         input,
     };
     #[cfg(feature = "world-trial")]
@@ -1242,9 +1195,9 @@ async fn session(
         );
     }
     #[cfg(feature = "sends")]
-    let submitting = notices.is_some();
+    let submitting = options.notices.is_some();
     #[cfg(feature = "sends")]
-    let warning = notices.map(|mut notices| {
+    let warning = options.notices.map(|mut notices| {
         let parent = window.clone();
         let input = state.input.clone();
         glib::MainContext::default().spawn_local(async move {
@@ -1263,7 +1216,7 @@ async fn session(
         })
     });
     #[cfg(feature = "providers")]
-    let mut presentation = Box::pin(editor::serve(presentations, &window, state.card.clone()));
+    let mut presentation = Box::pin(editor::serve(options.editors, &window, state.card.clone()));
     window.present();
     let receipt_tx = state.input.clone();
     #[cfg(feature = "signed-live")]
@@ -1339,7 +1292,7 @@ async fn session(
             Either::Left((reason, _)) => break reason.unwrap_or(Ok(())),
             #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
             Either::Right((Some(Ok(frame)), _)) if frame.reload => {
-                if let Some(exit) = &canvas_exit {
+                if let Some(exit) = &options.canvas_exit {
                     exit.set(canvas::Exit::Reload);
                 }
                 break Ok(());
@@ -1384,7 +1337,7 @@ async fn session(
     let _ = state.input.send(Action::End);
     state.ground.imp().pending.take();
     gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&Widget>);
-    if drain_on_close {
+    if options.drain_on_close {
         window.set_sensitive(false);
         // The sender lives until the writer has drained, regardless of display receipts.
         while let Some(page) = frames.next().await {

@@ -476,6 +476,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         .nth(1)
         .is_some()
         || field_insets(plan)
+        || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
         || window_keys(plan)
@@ -592,7 +593,7 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 
 mod fields;
 pub use exact_origin_state::time::reads_wall_clock;
-pub use fields::{date_picker, growing_textarea, textarea};
+pub use fields::{date_picker, growing_textarea, search_field, textarea};
 pub(crate) use fields::{
     field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
     DatePickers,

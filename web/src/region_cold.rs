@@ -280,11 +280,18 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     if let Some(pattern) = &private {
         script.push_str(&format!("const privateKey={pattern};"));
     }
-    let capture = select_template(
-        include_str!("region-capture.js"),
-        "scroll",
-        !kinds.is_empty(),
+    let nodes = crate::route_scroll::capture_nodes(
+        plan,
+        &kinds,
+        "r.inert||r.hidden?[]:r.querySelectorAll(regionScrollers)",
+        "[routePath(n),n.scrollLeft,n.scrollTop,null]",
+        false,
     );
+    let capture = crate::control_emission::parts(
+        include_str!("region-capture.js"),
+        &[("capture-nodes", &nodes)],
+    )?;
+    let capture = select_template(&capture, "scroll", !kinds.is_empty());
     let capture = select_template(&capture, "private", private.is_some());
     let capture = crate::events::replace_once(
         &capture,

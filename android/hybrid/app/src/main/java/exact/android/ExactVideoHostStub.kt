@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import android.widget.FrameLayout
 import java.nio.ByteBuffer
 
+internal const val EXACT_VIDEO_CONTROLS_ENABLED = false
+
 /**
  * Zero-cost video host stub compiled into Android APKs that declare no `<video>` nodes (`P9`).
  */

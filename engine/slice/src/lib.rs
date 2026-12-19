@@ -3,7 +3,7 @@
 use exact_engine_api::*;
 use exact_scene::Snapshot;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::path::Path;
 type Checked<T> = Result<T, String>;
 type Tokens = Vec<(String, String)>;
@@ -156,6 +156,7 @@ fn run_steps<E: Engine>(
     }
     let mut labels: BTreeMap<String, E::Capability> = BTreeMap::new();
     let mut outcomes = vec![];
+    let mut sources = (Vec::new(), BTreeMap::new());
     let (mut snapshot, mut presented) = (Snapshot::default(), None);
     for step in steps {
         let mut failed = vec![];
@@ -252,14 +253,12 @@ fn run_steps<E: Engine>(
             }
         }
         if let Some((width, height, font)) = step.resize {
-            verdicts.push(format!(
-                "{:?}",
-                engine.resize(Viewport {
-                    width,
-                    height,
-                    font
-                })
-            ));
+            let v = engine.resize(Viewport {
+                width,
+                height,
+                font,
+            });
+            verdicts.push(format!("{v:?}"));
         }
         if step.acknowledge || step.refuse {
             let h = snapshot.header;
@@ -292,7 +291,9 @@ fn run_steps<E: Engine>(
         if let (Some(id), Some((file, text, tokens))) = (&step.inspect, &step.site) {
             let site = find(engine, id).and_then(|node| ask(engine, Question::Site { node }));
             let seen = match &site {
-                Ok(Answered::Site(s)) if s.tokens == *tokens => at(engine, app, s.source),
+                Ok(Answered::Site(s)) if s.tokens == *tokens => {
+                    at(engine, app, s.source, &mut sources)
+                }
                 _ => None,
             };
             match seen {
@@ -305,6 +306,7 @@ fn run_steps<E: Engine>(
             }
         }
         if let Some((name, value)) = &step.set_token {
+            sources = Default::default();
             let diff = ask(
                 engine,
                 Question::SetToken {
@@ -386,20 +388,24 @@ fn run_steps<E: Engine>(
                 fail("writes", format!("{seen:?}"));
             }
             if context.0 == Construction::Source {
-                let range = |w: &&Write| Some(at(engine, app, w.source?)?.1);
-                let seen: Vec<_> = writes.iter().map(range).collect();
+                let seen: Vec<_> = writes
+                    .iter()
+                    .map(|w| Some(at(engine, app, w.source?, &mut sources)?.1))
+                    .collect();
                 if seen != want.iter().map(|w| w.source.clone()).collect::<Vec<_>>() {
                     fail("source", format!("{seen:?}"));
                 }
             }
         }
-        let seen: Vec<_> = turns
-            .iter()
-            .flat_map(|t| &t.reads)
-            .map(|r| format!("{} {}", format!("{:?}", r.kind).to_lowercase(), r.name))
-            .collect();
-        if !step.reads.iter().all(|r| seen.contains(r)) {
-            fail("reads", format!("{seen:?}"));
+        if !step.reads.is_empty() {
+            let seen: Vec<_> = turns
+                .iter()
+                .flat_map(|t| &t.reads)
+                .map(|r| format!("{} {}", format!("{:?}", r.kind).to_lowercase(), r.name))
+                .collect();
+            if !step.reads.iter().all(|r| seen.contains(r)) {
+                fail("reads", format!("{seen:?}"));
+            }
         }
         if step
             .restored
@@ -440,16 +446,26 @@ fn run_steps<E: Engine>(
     }
     Ok(Report(outcomes))
 }
-fn at<E: Engine>(engine: &mut E, app: &Path, s: Source) -> Option<(String, String)> {
-    let Ok(Answered::Texts(files)) = engine.sync(Question::Sources) else {
-        return None;
+fn at<E: Engine>(
+    engine: &mut E,
+    app: &Path,
+    s: Source,
+    (files, texts): &mut (Vec<String>, BTreeMap<usize, String>),
+) -> Option<(String, String)> {
+    if files.is_empty() {
+        let Ok(Answered::Texts(f)) = engine.sync(Question::Sources) else {
+            return None;
+        };
+        *files = f;
+    }
+    let idx = s.file as usize;
+    let file = files.get(idx)?;
+    let contents = match texts.entry(idx) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(std::fs::read_to_string(app.join(file)).ok()?),
     };
-    let file = files.get(s.file as usize)?;
-    let text = std::fs::read_to_string(app.join(file)).ok()?;
-    Some((
-        file.clone(),
-        text.get(s.start as usize..s.end as usize)?.to_string(),
-    ))
+    let text = contents.get(s.start as usize..s.end as usize)?;
+    Some((file.clone(), text.into()))
 }
 fn ask<E: Engine>(engine: &mut E, question: Question) -> Checked<Answered> {
     engine

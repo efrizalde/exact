@@ -114,10 +114,11 @@ pub use exact_scroll_placement::{
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, geometry_chrome, geometry_keyboard,
-    geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
-    types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
-    TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
+    geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
+    is_carryable_root_slot, mouse_record, needs_session, plain_text_root, types_compatible,
+    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
+    TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -164,13 +165,13 @@ pub fn unmounted_geometry(
 /// Maximum number of due items a single clock advance may fire.
 pub const TIMER_FIRE_LIMIT: usize = 4096;
 
-/// A single observation of a mounted list, shared by direct and worker presentation.
+/// A mounted list's logical row count and end tolerance, shared by direct and worker
+/// presentation. Its placement reaches a host as scene requests (LLP 1172.002.001).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ListPlacement {
+pub struct ListRows {
     pub count: usize,
-    /// Cumulative displacement of the reading row across keyed edits and measurements.
-    pub shift: f64,
-    /// Exclusive distance from the native end that follows growth. Zero disables following.
+    /// Exclusive distance from the native end within which a reader follows it. Zero for
+    /// a list that does not follow its end.
     pub end_slack: f64,
 }
 

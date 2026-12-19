@@ -142,7 +142,7 @@ final class SessionView: SessionViewBase {
     shortcutInput.cancel()
     pointerInput.cancel()
     retireMacStatusItems(self)
-    cancelAppScrollReports(self)
+    scrollReports.cancel()
     fieldStorage = nil
     retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
@@ -277,6 +277,7 @@ final class SessionView: SessionViewBase {
     guard let raw else { return presentRefusal("exact_session_create returned null") }
     session = raw
     updateWindowTextScale()
+    enableAppListPlacement(self, raw)
     guard startMacCalls(self, planData) else { return }
     applyAppFixturesIfRequested(raw)
     guard installAppInputs(raw) else { return presentRefusal(sessionError()) }
@@ -485,8 +486,8 @@ final class SessionView: SessionViewBase {
     }
   }
 
-  private func applyWindowScheme(_ scheme: UInt32) {
-    let next = macSchemeAppearance(scheme)
+  func applyWindowScheme(_ scheme: UInt32) {
+    let next = macSchemeAppearance(scheme) ?? macLaunchAppearance
     window?.appearance = next
     appearance = next
     refreshAllAppearances()
@@ -530,8 +531,7 @@ final class SessionView: SessionViewBase {
   }
 
   func activeFocusedMacNodeId() -> UInt32? {
-    guard let responder = macInputWindow(self)?.firstResponder as? NSView else { return nil }
-    var cur: NSView? = responder
+    var cur = macInputWindow(self)?.firstResponder as? NSView
     while let v = cur {
       if let fid = macFieldNodeId(v) { return fid }
       if let cid = macFormControlNodeId(v) { return cid }
@@ -548,28 +548,26 @@ final class SessionView: SessionViewBase {
     return node.kind == SceneKind.field.rawValue && appSearchField(self, node.node) != nil
   }
 
-  /// Focuses `nodeId` in AppKit (and optionally dispatches `NativeEvent.focus (4)` to the engine).
   @discardableResult func focusMacNodeById(_ nodeId: UInt32, notifyEngine: Bool) -> Bool {
     if let focused = focusAppSearchField(self, nodeId, notifyEngine) { return focused }
     guard let snapshot, let node = snapshot.node(nodeId),
       acceptsMacEditor(node, snapshot), let v = views[nodeId]
     else { return false }
     let responderView = macTabKeyView(v.superview) ?? macFocusTargetView(v)
-    guard !responderView.isHiddenOrHasHiddenAncestor,
+    guard responderView.acceptsFirstResponder, !responderView.isHiddenOrHasHiddenAncestor,
       let owner = responderView.window, owner === macInputWindow(self)
+    else { return false }
+    if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
+    // AppKit can return true and focus the window after a refusal. A field can use its editor.
+    guard owner.makeFirstResponder(responderView), let focused = owner.firstResponder as? NSView,
+      focused.isDescendant(of: responderView)
     else { return false }
     if owner !== window && owner.initialFirstResponder == nil {
       owner.initialFirstResponder = responderView
     }
-    if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
-    let ok = owner.makeFirstResponder(responderView)
-    if ok, node.kind == SceneKind.field.rawValue {
-      revealMacKeyView(self, expecting: v)
-    }
-    if notifyEngine && (ok || ProcessInfo.processInfo.arguments.contains("--exact-background")) {
-      deliverMacNodeFocus(nodeId, focused: true)
-    }
-    return ok
+    if node.kind == SceneKind.field.rawValue { revealMacKeyView(self, expecting: v) }
+    if notifyEngine { deliverMacNodeFocus(nodeId, focused: true) }
+    return true
   }
 
   func deliverMacNodeFocus(_ nodeId: UInt32, focused: Bool) {
@@ -703,7 +701,7 @@ final class SessionView: SessionViewBase {
     var payload: [String: Any] = [
       "launch_ms": launchMs, "node_count": snapshot?.all.count ?? 0, "view_count": views.count,
       "created_views": createdViewCount, "recycled_views": recycledViewCount,
-      "scroll_quiet_hits": appScrollQuietHits(self), "scroll_posted": appScrollPostedCount(self),
+      "scroll_quiet_hits": scrollReports.quietHitCount, "scroll_posted": scrollReports.postedCount,
       "dialogs_presented": appDialogsPresentedCount(self),
       "dialogs_open": appOpenDialogsCount(self),
       "tracking_areas": appOwnedTrackingAreas, "total_tracking_areas": trackingAreas,

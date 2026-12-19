@@ -262,6 +262,19 @@ pub fn physical(name: &str, writing: exact_layout::Writing) -> Option<String> {
     Some(format!("{prefix}{physical}"))
 }
 
+fn grid_placement(name: &str) -> bool {
+    matches!(
+        name,
+        "grid-area"
+            | "grid-column"
+            | "grid-row"
+            | "grid-column-start"
+            | "grid-column-end"
+            | "grid-row-start"
+            | "grid-row-end"
+    )
+}
+
 fn grid_line(value: &str) -> bool {
     let max = exact_layout_grid::MAX_GRID_TRACKS as u32;
     let parts = words(value);
@@ -370,8 +383,7 @@ fn canonical_value(name: &str, value: &str) -> String {
                 })
                 .collect()
         }
-        "grid-area" | "grid-column" | "grid-row" | "grid-column-start" | "grid-column-end"
-        | "grid-row-start" | "grid-row-end" => value
+        _ if grid_placement(name) => value
             .split('/')
             .map(|edge| {
                 edge.split_ascii_whitespace()
@@ -394,6 +406,17 @@ fn canonical_value(name: &str, value: &str) -> String {
 }
 
 pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+    if grid_placement(name) {
+        // A bare span invalidates the entire declaration before the cascade.
+        // An unresolved substitution on another edge still needs validation.
+        let mut edges = value.split('/').map(|edge| edge.trim_matches(space));
+        let bare = |edge: &str| edge.eq_ignore_ascii_case("span");
+        if edges.clone().any(bare)
+            && edges.all(|edge| bare(edge) || grid_line(&edge.to_ascii_lowercase()))
+        {
+            return Ok(Vec::new());
+        }
+    }
     let dimension = name
         .strip_prefix("min-")
         .or_else(|| name.strip_prefix("max-"))
@@ -782,6 +805,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "overflow-wrap" => one_of(value, "normal anywhere break-word"),
         "text-align" => one_of(value, "start end left right center justify"),
         "text-orientation" => one_of(value, "mixed sideways"),
+        "caption-side" => one_of(value, "top bottom"),
         "vertical-align" => one_of(value, "baseline top bottom"),
         "background" | "background-color" | "color" => color(value),
         "content" => matches!(value, "''" | "\"\"" | "none" | "normal"),

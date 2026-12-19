@@ -377,9 +377,7 @@ const FNS: rows::Fns = rows::Fns {
         let (nodes, list) = List::new(site, program, p, scope, previous, writes, live, MAX_STRING)?;
         Ok((nodes, Box::new(list)))
     },
-    placed: |stored, turn, parent| {
-        list_mut(stored).prime(turn, parent);
-    },
+    placed: |stored, turn, parent| list_mut(stored).prime(turn, parent),
     turn: |stored, program, p, turn, parent, scope, changed, previous, writes| {
         let patch = list(stored).stage(
             None, program, p, turn, parent, scope, changed, previous, writes,
@@ -387,13 +385,9 @@ const FNS: rows::Fns = rows::Fns {
         Ok(Some(Box::new(patch)))
     },
     install: |stored, patch, live| {
-        let patch = *patch.downcast::<Patch>().expect("window patch");
-        patch.install(list_mut(stored), live);
+        (*patch.downcast::<Patch>().expect("window patch")).install(list_mut(stored), live);
     },
-    reads_any: |stored, cells| {
-        let list = list(stored);
-        list.reads_any(cells)
-    },
+    reads_any: |stored, cells| list(stored).reads_any(cells),
     reads_index: rows::reads_index,
     #[cfg(test)]
     rendered: |patch| {
@@ -1179,6 +1173,7 @@ impl List {
         #[cfg(debug_assertions)]
         let mut item_comparisons = 0;
         let mut children = Vec::with_capacity(window.len());
+        let mut scratch = exact_core_eval::Scratch::default();
         for child in window {
             let prior = prior_mount(child);
             let held = prior.map(|at| &old.mounted[at]);
@@ -1206,8 +1201,9 @@ impl List {
                         })
                         || enclosing_changed
                         || self.row_written(b, writes)
-                        || held
-                            .is_some_and(|m| m.facts.changed(self, b, program, p, scope, changed))
+                        || held.is_some_and(|m| {
+                            m.facts.changed(self, b, p, scope, &mut scratch, changed)
+                        })
                 }
                 (a, b) => a != Some(b),
             };

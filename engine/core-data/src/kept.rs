@@ -8,7 +8,7 @@
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use alloc::collections::BTreeMap;
-use exact_plan::{Plan, Value};
+use exact_plan::{Plan, ResourcesRow, Value};
 
 /// Magic header for `CoreEngine` kept-answer images (`LLP 1240.002` D4).
 const MAGIC: &[u8; 4] = b"EXKP";
@@ -26,15 +26,16 @@ pub const KEPT_IMAGE_BYTES: usize = 512 * 1024;
 /// Maximum UTF-8 bytes for an `ETag` or `Last-Modified` validator stored in `EXKP` (`LLP 1240.004` D2).
 pub const KEPT_VALIDATOR_BYTES: usize = 512;
 
+fn eligible(row: &ResourcesRow) -> bool {
+    row.keep && !row.transient && row.each.len == 0
+}
+
 /// Whether resource `i` is a root declared-source resource eligible for `keep`.
 #[inline]
 pub fn kept_declared(plan: &Plan, i: usize) -> bool {
-    plan.resources.get(i).is_some_and(|row| {
-        row.keep
-            && !row.transient
-            && row.each.len == 0
-            && plan.fetch_named(plan.str(row.source)).is_some()
-    })
+    plan.resources
+        .get(i)
+        .is_some_and(|row| eligible(row) && plan.fetch_named(plan.str(row.source)).is_some())
 }
 
 /// Whether `plan` declares any `keep` declared-source resource.
@@ -43,16 +44,18 @@ pub fn has_kept_declared(plan: &Plan) -> bool {
     (0..plan.resources.len()).any(|i| kept_declared(plan, i))
 }
 
-/// Whether resource `i`'s declared HTTP source interpolates a `{secret:...}` token in any header.
-pub fn fetch_uses_secret(plan: &Plan, i: usize) -> bool {
-    let Some(row) = plan.resources.get(i) else {
-        return false;
-    };
-    let Some(fetch) = plan.fetch_named(plan.str(row.source)) else {
-        return false;
-    };
+/// Whether `fetch` interpolates a `{secret:...}` token in any header.
+fn fetch_row_uses_secret(plan: &Plan, fetch: &exact_plan::FetchesRow) -> bool {
     plan.fetch_parts(fetch.headers)
         .any(|(_, value)| value.contains("{secret:"))
+}
+
+/// Whether resource `i`'s declared HTTP source interpolates a `{secret:...}` token in any header.
+pub fn fetch_uses_secret(plan: &Plan, i: usize) -> bool {
+    plan.resources
+        .get(i)
+        .and_then(|r| plan.fetch_named(plan.str(r.source)))
+        .is_some_and(|f| fetch_row_uses_secret(plan, f))
 }
 
 /// Canonical SHA-256 identity key for an unauthenticated kept declared resource's request.
@@ -60,6 +63,18 @@ pub fn fetch_uses_secret(plan: &Plan, i: usize) -> bool {
 /// with a non-empty `account_key` (`LLP 1172.009` step 3).
 pub fn request_key(plan: &Plan, i: usize, args: &[Value]) -> Option<[u8; 32]> {
     request_key_scoped(plan, i, args, None)
+}
+
+#[inline]
+fn write_str(w: &mut exact_plan::bytes::Writer, s: &str) {
+    w.u8(2);
+    w.string(s);
+}
+
+#[inline]
+fn write_num(w: &mut exact_plan::bytes::Writer, n: f64) {
+    w.u8(0);
+    w.f64(n);
 }
 
 /// Canonical SHA-256 identity key for a kept declared resource's request, optionally scoped to
@@ -71,50 +86,52 @@ pub fn request_key_scoped(
     args: &[Value],
     account_key: Option<&str>,
 ) -> Option<[u8; 32]> {
-    if fetch_uses_secret(plan, i) && account_key.is_none_or(str::is_empty) {
-        return None;
-    }
     let row = plan.resources.get(i)?;
     let fetch = plan.fetch_named(plan.str(row.source))?;
-    let text = |s| Value::str(plan.str(s));
+    let account = account_key.filter(|k| !k.is_empty());
+    if fetch_row_uses_secret(plan, fetch) && account.is_none() {
+        return None;
+    }
     let mut places = vec![0u32; plan.types.len()];
-    let mut types = Vec::new();
+    let (mut tw, mut type_count) = (exact_plan::bytes::Writer::default(), 0u32);
     for p in plan.sources[fetch.source.0 as usize].params.iter() {
         type_print(
             plan,
             plan.source_params[p.0 as usize].ty,
             &mut places,
-            &mut types,
+            &mut tw,
+            &mut type_count,
         )?;
     }
-    type_print(plan, row.ty, &mut places, &mut types)?;
-    let pairs = |range| {
-        let parts = plan.fetch_parts(range);
-        Value::list(
-            parts
-                .flat_map(|(n, v)| [Value::str(n), Value::str(v)])
-                .collect(),
-        )
-    };
-    let mut items = vec![
-        text(row.source),
-        text(fetch.method),
-        text(fetch.url),
-        text(fetch.origin),
-        pairs(fetch.params),
-        pairs(fetch.headers),
-        text(fetch.body),
-        text(fetch.document),
-        text(fetch.pointer),
-        Value::list(types),
-        Value::list(args.to_vec()),
-    ];
-    if let Some(account) = account_key.filter(|k| !k.is_empty()) {
-        items.push(Value::str(account));
-    }
-    let declaration = Value::list(items);
+    type_print(plan, row.ty, &mut places, &mut tw, &mut type_count)?;
     let mut w = exact_plan::bytes::Writer::default();
-    declaration.encode(&mut w);
+    w.u8(6);
+    w.u32(if account.is_some() { 12 } else { 11 });
+    for s in [row.source, fetch.method, fetch.url, fetch.origin] {
+        write_str(&mut w, plan.str(s));
+    }
+    for range in [fetch.params, fetch.headers] {
+        w.u8(6);
+        w.u32(range.len * 2);
+        for (n, v) in plan.fetch_parts(range) {
+            write_str(&mut w, n);
+            write_str(&mut w, v);
+        }
+    }
+    for s in [fetch.body, fetch.document, fetch.pointer] {
+        write_str(&mut w, plan.str(s));
+    }
+    w.u8(6);
+    w.u32(type_count);
+    w.bytes(&tw.into_vec());
+    w.u8(6);
+    w.u32(args.len() as u32);
+    for a in args {
+        a.encode(&mut w);
+    }
+    if let Some(account) = account {
+        write_str(&mut w, account);
+    }
     Some(exact_core::sha256(&w.into_vec()))
 }
 
@@ -122,30 +139,55 @@ fn type_print(
     plan: &Plan,
     ty: exact_plan::TypesId,
     places: &mut [u32],
-    out: &mut Vec<Value>,
+    w: &mut exact_plan::bytes::Writer,
+    count: &mut u32,
 ) -> Option<()> {
     let place = places.get_mut(ty.0 as usize)?;
     if *place != 0 {
-        out.push(Value::Number(-f64::from(*place)));
+        write_num(w, -f64::from(*place));
+        *count += 1;
         return Some(());
     }
-    *place = out.len() as u32 + 1;
+    *place = *count + 1;
     let row = plan.type_(ty);
-    out.push(Value::Number(row.kind as u8 as f64));
-    out.push(Value::str(plan.str(row.name)));
-    let maximum = plan.list_maximum(ty).map_or(0, |m| m.get());
-    out.push(Value::Number(f64::from(maximum)));
-    out.push(Value::Bool(row.elem.is_some()));
+    write_num(w, row.kind as u8 as f64);
+    write_str(w, plan.str(row.name));
+    write_num(w, f64::from(plan.list_maximum(ty).map_or(0, |m| m.get())));
+    w.u8(1);
+    w.u8(u8::from(row.elem.is_some()));
+    *count += 4;
     if let Some(elem) = row.elem {
-        type_print(plan, elem, places, out)?;
+        type_print(plan, elem, places, w, count)?;
     }
-    out.push(Value::Number(row.fields.len as f64));
+    write_num(w, row.fields.len as f64);
+    *count += 1;
     for f in row.fields.iter() {
         let f = plan.field(f);
-        out.push(Value::str(plan.str(f.name)));
-        type_print(plan, f.ty, places, out)?;
+        write_str(w, plan.str(f.name));
+        *count += 1;
+        type_print(plan, f.ty, places, w, count)?;
     }
     Some(())
+}
+
+fn encoded_len_fits(value: &Value, used: &mut usize, limit: usize) -> bool {
+    *used = used.saturating_add(match value {
+        Value::Number(_) => 9,
+        Value::Bool(_) => 2,
+        Value::HeapStr(_) | Value::InlineStr(_) => 5 + value.text_len(),
+        Value::Unit | Value::Option(_) => 1,
+        Value::List(_) | Value::Record(_) => 5,
+    });
+    if *used > limit {
+        return false;
+    }
+    match value {
+        Value::Option(Some(inner)) => encoded_len_fits(inner, used, limit),
+        Value::List(items) | Value::Record(items) => {
+            items.iter().all(|v| encoded_len_fits(v, used, limit))
+        }
+        _ => true,
+    }
 }
 
 /// One kept resource entry: canonical request identity, typed value, and optional HTTP
@@ -170,14 +212,9 @@ pub struct KeptImage {
 /// Validate a single HTTP validator header value (`ETag` / `Last-Modified`) fail-closed (`P13`):
 /// non-empty, `<= KEPT_VALIDATOR_BYTES`, and free of ASCII control characters (`CR`/`LF`/`NUL`/CTL).
 pub fn valid_validator(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > KEPT_VALIDATOR_BYTES
-        || !trimmed.bytes().all(|b| b >= 0x20 && b != 0x7f)
-    {
-        return None;
-    }
-    Some(trimmed.to_owned())
+    let s = raw.trim();
+    (!s.is_empty() && s.len() <= KEPT_VALIDATOR_BYTES && s.bytes().all(|b| b >= 0x20 && b != 0x7f))
+        .then(|| s.to_owned())
 }
 
 /// Extract validated `(etag, last_modified)` headers from an HTTP response.
@@ -211,17 +248,10 @@ impl KeptImage {
 
     /// Look up the full `KeptEntry` for resource `i` whose evaluated arguments match `args`.
     pub fn match_entry(&self, plan: &Plan, i: usize, args: &[Value]) -> Option<&KeptEntry> {
-        if !kept_declared(plan, i) {
-            return None;
-        }
-        let name = plan.str(plan.resources[i].name);
-        let entry = self.entries.get(name)?;
+        let row = plan.resources.get(i).filter(|r| eligible(r))?;
+        let entry = self.entries.get(plan.str(row.name))?;
         let expected_key = request_key_scoped(plan, i, args, self.account_key.as_deref())?;
-        if entry.key == expected_key && entry.value.conforms(plan, plan.resources[i].ty) {
-            Some(entry)
-        } else {
-            None
-        }
+        (entry.key == expected_key && entry.value.conforms(plan, row.ty)).then_some(entry)
     }
 
     /// Look up a kept entry for resource `i` directly by its precomputed `request_key`.
@@ -231,21 +261,17 @@ impl KeptImage {
         i: usize,
         expected_key: [u8; 32],
     ) -> Option<&KeptEntry> {
-        if !kept_declared(plan, i) {
-            return None;
-        }
-        let name = plan.str(plan.resources[i].name);
-        let entry = self.entries.get(name)?;
-        (entry.key == expected_key && entry.value.conforms(plan, plan.resources[i].ty))
-            .then_some(entry)
+        let row = kept_declared(plan, i).then(|| &plan.resources[i])?;
+        self.entries
+            .get(plan.str(row.name))
+            .filter(|e| e.key == expected_key && e.value.conforms(plan, row.ty))
     }
 
     /// Remove any stored entry for resource `i`. Returns `true` iff an entry was removed.
     pub fn remove_resource(&mut self, plan: &Plan, i: usize) -> bool {
-        let Some(row) = plan.resources.get(i) else {
-            return false;
-        };
-        self.entries.remove(plan.str(row.name)).is_some()
+        plan.resources
+            .get(i)
+            .is_some_and(|r| self.entries.remove(plan.str(r.name)).is_some())
     }
 
     /// Update validators on an existing kept entry after a `304 Not Modified`.
@@ -257,26 +283,22 @@ impl KeptImage {
         expected_key: [u8; 32],
         headers: &[(String, String)],
     ) -> bool {
-        let Some(row) = plan.resources.get(i) else {
+        let Some(entry) = plan
+            .resources
+            .get(i)
+            .and_then(|r| self.entries.get_mut(plan.str(r.name)))
+            .filter(|e| e.key == expected_key)
+        else {
             return false;
         };
-        let Some(entry) = self.entries.get_mut(plan.str(row.name)) else {
-            return false;
-        };
-        if entry.key != expected_key {
-            return false;
-        }
         let (new_etag, new_lm) = extract_validators(headers);
         let mut changed = false;
-        if let Some(etag) = new_etag {
-            if entry.etag.as_deref() != Some(etag.as_str()) {
-                entry.etag = Some(etag);
-                changed = true;
-            }
-        }
-        if let Some(lm) = new_lm {
-            if entry.last_modified.as_deref() != Some(lm.as_str()) {
-                entry.last_modified = Some(lm);
+        for (slot, next) in [
+            (&mut entry.etag, new_etag),
+            (&mut entry.last_modified, new_lm),
+        ] {
+            if let Some(val) = next.filter(|v| slot.as_deref() != Some(v.as_str())) {
+                *slot = Some(val);
                 changed = true;
             }
         }
@@ -299,29 +321,29 @@ impl KeptImage {
         etag: Option<String>,
         last_modified: Option<String>,
     ) -> bool {
-        if !kept_declared(plan, i) {
+        let Some(row) = plan.resources.get(i).filter(|r| eligible(r)) else {
+            return false;
+        };
+        let Some(fetch) = plan.fetch_named(plan.str(row.source)) else {
+            return false;
+        };
+        if fetch_row_uses_secret(plan, fetch)
+            && self.account_key.as_deref().is_none_or(str::is_empty)
+            || !encoded_len_fits(&value, &mut 0, KEPT_ENTRY_BYTES)
+        {
             return false;
         }
-        if fetch_uses_secret(plan, i) && self.account_key.as_deref().is_none_or(str::is_empty) {
-            return false;
-        }
-        let encoded_len = value.to_bytes().len();
-        if encoded_len > KEPT_ENTRY_BYTES {
-            return false;
-        }
-        let etag = etag.and_then(|v| valid_validator(&v));
-        let last_modified = last_modified.and_then(|v| valid_validator(&v));
-        let name = plan.str(plan.resources[i].name).to_owned();
         let next = KeptEntry {
             key,
             value,
-            etag,
-            last_modified,
+            etag: etag.and_then(|v| valid_validator(&v)),
+            last_modified: last_modified.and_then(|v| valid_validator(&v)),
         };
-        if self.entries.get(&name) == Some(&next) {
+        let name = plan.str(row.name);
+        if self.entries.get(name) == Some(&next) {
             return false;
         }
-        self.entries.insert(name, next);
+        self.entries.insert(name.to_owned(), next);
         true
     }
 
@@ -331,13 +353,16 @@ impl KeptImage {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
+        let push_u16 = |out: &mut Vec<u8>, s: &str| {
+            out.extend_from_slice(&(s.len() as u16).to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+        };
         if let Some(account) = self.account_key.as_deref().filter(|k| !k.is_empty()) {
-            let Ok(alen) = u16::try_from(account.len()) else {
+            if u16::try_from(account.len()).is_err() {
                 return Vec::new();
-            };
+            }
             out.extend_from_slice(&VERSION_SCOPED_VALIDATORS.to_le_bytes());
-            out.extend_from_slice(&alen.to_le_bytes());
-            out.extend_from_slice(account.as_bytes());
+            push_u16(&mut out, account);
         } else {
             out.extend_from_slice(&VERSION_VALIDATORS.to_le_bytes());
         }
@@ -345,36 +370,26 @@ impl KeptImage {
         out.extend_from_slice(&0u16.to_le_bytes());
         let mut written = 0u16;
         for (name, entry) in &self.entries {
-            let Ok(name_len) = u16::try_from(name.len()) else {
-                continue;
-            };
-            let val_bytes = entry.value.to_bytes();
-            if val_bytes.len() > KEPT_ENTRY_BYTES {
-                continue;
-            }
-            let Ok(val_len) = u32::try_from(val_bytes.len()) else {
-                continue;
-            };
             let etag = entry.etag.as_deref().unwrap_or("");
             let lm = entry.last_modified.as_deref().unwrap_or("");
-            let (Ok(etag_len), Ok(lm_len)) = (u16::try_from(etag.len()), u16::try_from(lm.len()))
-            else {
+            let mut val_len = 0;
+            if u16::try_from(name.len()).is_err()
+                || u16::try_from(etag.len()).is_err()
+                || u16::try_from(lm.len()).is_err()
+                || !encoded_len_fits(&entry.value, &mut val_len, KEPT_ENTRY_BYTES)
+            {
                 continue;
-            };
-            let entry_size =
-                2 + name.len() + 32 + 2 + etag.len() + 2 + lm.len() + 4 + val_bytes.len();
+            }
+            let entry_size = 2 + name.len() + 32 + 2 + etag.len() + 2 + lm.len() + 4 + val_len;
             if out.len().saturating_add(entry_size) > KEPT_IMAGE_BYTES {
                 continue;
             }
-            out.extend_from_slice(&name_len.to_le_bytes());
-            out.extend_from_slice(name.as_bytes());
+            push_u16(&mut out, name);
             out.extend_from_slice(&entry.key);
-            out.extend_from_slice(&etag_len.to_le_bytes());
-            out.extend_from_slice(etag.as_bytes());
-            out.extend_from_slice(&lm_len.to_le_bytes());
-            out.extend_from_slice(lm.as_bytes());
-            out.extend_from_slice(&val_len.to_le_bytes());
-            out.extend_from_slice(&val_bytes);
+            push_u16(&mut out, etag);
+            push_u16(&mut out, lm);
+            out.extend_from_slice(&(val_len as u32).to_le_bytes());
+            out.extend_from_slice(&entry.value.to_bytes());
             written = written.saturating_add(1);
         }
         out[count_pos..count_pos + 2].copy_from_slice(&written.to_le_bytes());
@@ -399,89 +414,96 @@ impl KeptImage {
         if bytes.len() < 8 || bytes.len() > KEPT_IMAGE_BYTES || &bytes[0..4] != MAGIC {
             return None;
         }
+        let read_str = |pos: &mut usize| -> Option<&str> {
+            let len = u16::from_le_bytes(bytes.get(*pos..*pos + 2)?.try_into().ok()?) as usize;
+            *pos += 2;
+            let s = core::str::from_utf8(bytes.get(*pos..*pos + len)?).ok()?;
+            *pos += len;
+            Some(s)
+        };
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        let (account_key, has_validators, mut pos) = match (version, expected_account) {
-            (VERSION, None) => (None, false, 6usize),
-            (VERSION_VALIDATORS, None) => (None, true, 6usize),
+        let mut pos = 6usize;
+        let (account_key, has_validators) = match (version, expected_account) {
+            (VERSION, None) => (None, false),
+            (VERSION_VALIDATORS, None) => (None, true),
             (VERSION_SCOPED | VERSION_SCOPED_VALIDATORS, Some(expected))
-                if !expected.is_empty() =>
+                if !expected.is_empty() && read_str(&mut pos)? == expected =>
             {
-                let alen = u16::from_le_bytes(bytes.get(6..8)?.try_into().ok()?) as usize;
-                let encoded_account = core::str::from_utf8(bytes.get(8..8 + alen)?).ok()?;
-                if encoded_account != expected {
-                    return None;
-                }
                 (
                     Some(expected.to_owned()),
                     version == VERSION_SCOPED_VALIDATORS,
-                    8 + alen,
                 )
             }
             _ => return None,
         };
         let count = u16::from_le_bytes(bytes.get(pos..pos + 2)?.try_into().ok()?) as usize;
         pos += 2;
+        let fetches_by_source: crate::FastMap<&str, _> = plan
+            .fetches
+            .iter()
+            .rev()
+            .map(|f| (plan.str(plan.sources[f.source.0 as usize].name), f))
+            .collect();
+        let kept_by_name: crate::FastMap<&str, _> = plan
+            .resources
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, r)| eligible(r))
+            .filter_map(|(i, r)| {
+                Some((
+                    plan.str(r.name),
+                    (i, *fetches_by_source.get(plan.str(r.source))?),
+                ))
+            })
+            .collect();
         let mut entries = BTreeMap::new();
         for _ in 0..count {
-            let nlen = u16::from_le_bytes(bytes.get(pos..pos + 2)?.try_into().ok()?) as usize;
-            pos += 2;
-            let name = core::str::from_utf8(bytes.get(pos..pos + nlen)?).ok()?;
-            pos += nlen;
+            let name = read_str(&mut pos)?;
             let key: [u8; 32] = bytes.get(pos..pos + 32)?.try_into().ok()?;
             pos += 32;
             let (etag, last_modified) = if has_validators {
-                let elen = u16::from_le_bytes(bytes.get(pos..pos + 2)?.try_into().ok()?) as usize;
-                pos += 2;
-                let etag_raw = core::str::from_utf8(bytes.get(pos..pos + elen)?).ok()?;
-                pos += elen;
-                let etag = if elen == 0 {
-                    None
-                } else {
-                    Some(valid_validator(etag_raw)?)
+                let next_val = |pos: &mut usize| -> Option<Option<String>> {
+                    let s = read_str(pos)?;
+                    if s.is_empty() {
+                        Some(None)
+                    } else {
+                        valid_validator(s).map(Some)
+                    }
                 };
-                let llen = u16::from_le_bytes(bytes.get(pos..pos + 2)?.try_into().ok()?) as usize;
-                pos += 2;
-                let lm_raw = core::str::from_utf8(bytes.get(pos..pos + llen)?).ok()?;
-                pos += llen;
-                let last_modified = if llen == 0 {
-                    None
-                } else {
-                    Some(valid_validator(lm_raw)?)
-                };
-                (etag, last_modified)
+                (next_val(&mut pos)?, next_val(&mut pos)?)
             } else {
                 (None, None)
             };
             let vlen = u32::from_le_bytes(bytes.get(pos..pos + 4)?.try_into().ok()?) as usize;
             pos += 4;
-            if vlen > KEPT_ENTRY_BYTES {
-                return None;
-            }
-            let vbytes = bytes.get(pos..pos + vlen)?;
+            let vbytes = (vlen <= KEPT_ENTRY_BYTES)
+                .then(|| bytes.get(pos..pos + vlen))
+                .flatten()?;
             pos += vlen;
-            let res_idx = (0..plan.resources.len())
-                .find(|&i| kept_declared(plan, i) && plan.str(plan.resources[i].name) == name)?;
-            if account_key.is_none() && fetch_uses_secret(plan, res_idx) {
+            let &(res_idx, fetch) = kept_by_name.get(name)?;
+            if account_key.is_none() && fetch_row_uses_secret(plan, fetch) {
                 return None;
             }
-            let value = Value::from_bytes(vbytes).ok()?;
-            if !value.conforms(plan, plan.resources[res_idx].ty) {
-                return None;
-            }
-            let entry = KeptEntry {
-                key,
-                value,
-                etag,
-                last_modified,
-            };
-            if entries.insert(name.to_owned(), entry).is_some() {
+            let value = Value::from_bytes(vbytes)
+                .ok()
+                .filter(|v| v.conforms(plan, plan.resources[res_idx].ty))?;
+            if entries
+                .insert(
+                    name.to_owned(),
+                    KeptEntry {
+                        key,
+                        value,
+                        etag,
+                        last_modified,
+                    },
+                )
+                .is_some()
+            {
                 return None;
             }
         }
-        if pos != bytes.len() {
-            return None;
-        }
-        Some(Self {
+        (pos == bytes.len()).then_some(Self {
             account_key,
             entries,
         })

@@ -108,7 +108,7 @@ impl WorkerCore {
         };
         let engine = &mut self.loaded.engine;
         let pending = &mut self.modules.pending;
-        let verdict = match answer {
+        match answer {
             Answer::Sample(id) => match value {
                 Ok(bytes) => pending.publish(engine, id, &bytes),
                 Err(_) => Verdict::Dropped,
@@ -116,11 +116,7 @@ impl WorkerCore {
             Answer::Finish(id) => {
                 pending.complete(engine, id, value.is_ok(), &value.unwrap_or_default())
             }
-        };
-        self.loaded.settle(self.loaded.now());
-        self.loaded.forget_turns(self.loaded.next_turn_index());
-        self.refresh_meta();
-        verdict
+        }
     }
 }
 

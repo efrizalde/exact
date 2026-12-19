@@ -396,9 +396,9 @@ extension SessionView {
     captureFoldPaint(self, enabled: prevAnim && !whole)
     #if COLOUR_SCOPES
       var created: [UInt32] = []
-      let trackViews = appliesScopes || trackReadouts
+      let trackViews = appliesScopes || trackReadouts || tracksFieldSwaps(self)
     #else
-      let trackViews = trackReadouts
+      let trackViews = trackReadouts || tracksFieldSwaps(self)
     #endif
     for id in touched {
       let gated = gates.contains(id)
@@ -408,6 +408,7 @@ extension SessionView {
       let prev = trackViews ? views[id] : nil
       update(id, skipAccess: gated)
       guard trackViews, views[id] !== prev else { continue }
+      finishFieldSwap(self, prev, id, &gates, &geometry, &replaced)
       #if COLOUR_SCOPES
         if appliesScopes && views[id] != nil { created.append(id) }
       #endif
@@ -1380,6 +1381,10 @@ private func applyTextSelection(_: some UIView, _: UInt32, _: UIView, _: Bool) {
 private func retireTextSelection(_: some UIView, _: UIView) {}
 private func refreshTextSelection(_: some UIView) {}
 private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
+private func tracksFieldSwaps(_: some UIView) -> Bool { false }
+private func finishFieldSwap(
+  _: some UIView, _: UIView?, _: UInt32, _: inout Set<UInt32>, _: inout [UInt32], _: inout [UInt32]
+) {}
 @MainActor @inline(__always)
 private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {
   view.accessibilityTraits = traits

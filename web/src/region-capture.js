@@ -43,7 +43,7 @@ function regionCapture(event){
   const active=compatible&&priorRouter(router)||initial;
   const visit=active.stack.at(-1)[0];
   const path=routePath(document.activeElement),fields=path.length?{focus:path,focusVisit:visit,focusFrame:null}:{};
-  /*scroll{*/fields.scroll={visit,window:[scrollX,scrollY],nodes:Array.from(r.inert||r.hidden?[]:r.querySelectorAll(regionScrollers),n=>[routePath(n),n.scrollLeft,n.scrollTop,null])};/*}else{*//*}scroll*/
+  /*scroll{*/fields.scroll={visit,window:[scrollX,scrollY],nodes:/*control.capture-nodes*/};/*}else{*//*}scroll*/
   /*private{*/depart.paths={...fields};
   const allowed=path=>!path.some(k=>privateKey.test(k));
   if(!allowed(path))Object.assign(fields,{focus:[],focusVisit:null,focusFrame:null});

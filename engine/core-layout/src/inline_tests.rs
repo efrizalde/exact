@@ -1016,46 +1016,18 @@ fn tier2_multi_run_survives_display_none_clears_on_set_text_and_set_kind_and_syn
     use exact_core::style_ir::{StyleIr, StyleOperand, StylePropId, StyleRule, StyleValue};
     let shaper_rc = Rc::new(RefCell::new(DeterministicShaper::default()));
     let mut driver = driver_all_with_inline(shaper_rc);
-    let root = SlotId {
-        slot: 1,
-        generation: 1,
-    };
-    let text = SlotId {
-        slot: 2,
-        generation: 1,
-    };
+    let root = SlotId::initial(1);
+    let text = SlotId::initial(2);
     let mut base = ComputedStyle::default();
     base.font_size = 16 * 64;
-    let space = Constraints {
-        width: 120 * 64,
-        height: 400 * 64,
-    };
-    let make_runs = || -> alloc::boxed::Box<[OwnedTextRun]> {
-        vec![
-            OwnedTextRun {
-                whitespace: 0,
-                text: String::from("Hello "),
-                size: 16.,
-                weight: 400,
-                face: Default::default(),
-                leading: None,
-                letter_spacing: 0.,
-                color_rgba: 0,
-                decorations: 0,
-            },
-            OwnedTextRun {
-                whitespace: 0,
-                text: String::from("beautiful world"),
-                size: 16.,
-                weight: 700,
-                face: Default::default(),
-                leading: None,
-                letter_spacing: 0.,
-                color_rgba: 0,
-                decorations: 0,
-            },
-        ]
-        .into_boxed_slice()
+    let space = Constraints::new(120 * 64, 400 * 64);
+    let make_runs = || {
+        [("Hello ", 400), ("beautiful world", 700)].map(|(text, weight)| OwnedTextRun {
+            text: text.into(),
+            size: 16.,
+            weight,
+            ..Default::default()
+        })
     };
     let source = TextSource::default();
     let flush = |d: &mut Box<dyn LayoutDriver>| -> Vec<LayoutDelta> {
@@ -1071,10 +1043,6 @@ fn tier2_multi_run_survives_display_none_clears_on_set_text_and_set_kind_and_syn
     let commit = |d: &mut Box<dyn LayoutDriver>| {
         while !d.commit() {}
     };
-    let rollback = |d: &mut Box<dyn LayoutDriver>| {
-        while d.rollback().is_none() {}
-    };
-    let _ = rollback;
 
     driver.begin();
     assert!(driver
@@ -1083,7 +1051,9 @@ fn tier2_multi_run_survives_display_none_clears_on_set_text_and_set_kind_and_syn
     assert!(driver
         .mount(text, Some(root), LayoutKind::Text, &base, "", None)
         .unwrap());
-    driver.set_text_runs(text, Some(make_runs())).unwrap();
+    driver
+        .set_text_runs(text, Some(Box::new(make_runs())))
+        .unwrap();
     let deltas = flush(&mut driver);
     commit(&mut driver);
     let shown_h = deltas
@@ -1093,6 +1063,33 @@ fn tier2_multi_run_survives_display_none_clears_on_set_text_and_set_kind_and_syn
         .rect
         .height;
     assert!(shown_h > 0, "multi-run text must have non-zero height");
+
+    let keys = |driver: &dyn LayoutDriver| {
+        let any = driver as &dyn core::any::Any;
+        let layout = any.downcast_ref::<CoreLayoutDriver>().unwrap();
+        let (job, key) = layout.solver_box(text).unwrap();
+        job.tree().children(key).to_vec()
+    };
+    let original = keys(&*driver);
+    assert_eq!(original.len(), 2);
+    let wire = driver.glyph_lines(text).unwrap();
+    driver.begin();
+    let mut edited = make_runs();
+    edited[0].text = "World ".into();
+    driver.set_text_runs(text, Some(Box::new(edited))).unwrap();
+    flush(&mut driver);
+    assert_eq!(keys(&*driver), original);
+    assert_ne!(driver.glyph_lines(text).unwrap(), wire);
+    let [first, last] = make_runs();
+    driver.set_text_runs(text, Some(Box::new([first]))).unwrap();
+    assert_eq!(keys(&*driver), original[..1]);
+    driver
+        .set_text_runs(text, Some(Box::new([last.clone(), last])))
+        .unwrap();
+    flush(&mut driver);
+    while driver.rollback().is_none() {}
+    assert_eq!(keys(&*driver), original);
+    assert_eq!(driver.glyph_lines(text).unwrap(), wire);
 
     // 1. Toggle display: none -> display: block and confirm multi-run text returns intact.
     let mut hidden = base.clone();
@@ -1197,7 +1194,9 @@ fn tier2_multi_run_survives_display_none_clears_on_set_text_and_set_kind_and_syn
 
     // 4. `set_kind(Container)` tears down synthetic run children cleanly.
     driver.begin();
-    driver.set_text_runs(text, Some(make_runs())).unwrap();
+    driver
+        .set_text_runs(text, Some(Box::new(make_runs())))
+        .unwrap();
     let _ = flush(&mut driver);
     commit(&mut driver);
     driver.begin();

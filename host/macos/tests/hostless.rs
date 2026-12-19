@@ -836,8 +836,9 @@ component Detail:
     assert!(video.contains("$0 == \"..\""));
     assert!(video.contains("queuePlayer.observe(\\.currentItem"));
     assert!(!video.contains("natural.width / scale"));
-    assert!(scroll.contains("pendingBeganDecision"));
-    assert!(scroll.contains("momentumChained"));
+    assert!(scroll.contains("wheelState.unsentBegan != nil"));
+    assert!(scroll.contains("momentum.isEmpty && wheelState.parentIncarnation != nil"));
+    assert!(scroll.contains("target.incarnation == incarnation"));
     assert!(scroll.contains("horizontalScroller?.hitPart == .knob"));
     assert!(scroll.contains("verticalScroller?.hitPart == .knob"));
     assert!(scroll.contains("axis == .horizontal && range.width > 0"));
@@ -1147,7 +1148,7 @@ fn macos_wave5_dogfood_regressions_hold() {
 
     // 4. Horizontal scroll-snap (`SnapPort`/`SnapArea`), scroll extent clamp/resync, and
     //    stale hover-leave cleanup before scrolling or RowRecycle view reuse.
-    assert!(scroll.contains("func finishScrollSettle()"));
+    assert!(scroll.contains("func finishScrollSettle(scripted: Bool = true)"));
     assert!(scroll.contains("let snapped = snapMacScrollTarget(host, nodeId, self, cur)"));
     assert!(
         scroll.contains("let clamped = contentView.constrainBoundsRect(contentView.bounds).origin")

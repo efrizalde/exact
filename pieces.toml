@@ -1374,6 +1374,10 @@ grow = [
   [16, "Keep the outgoing tab visible during a native crossfade of the shared navigation stack (LLP 1172.007 E7)."],
   [53, "Pin requested scroll identities and prior clip readings to the displayed AppKit worker frame (LLP 1263.000 D5)."],
   [64, "Observe native scroll guides, ignore motion for size reads and request layout for a tab bar covering its container (LLP 1263.000 D5)."],
+  [15, "Constrain a stale editor reveal to a fitting document during a fold (LLP 1263.002 D2)."],
+  [97, "Measure the visible navigation beside a UIKit controller for bar readers (LLP 1263.000 D5)."],
+  [95, "Track the keyboard guide’s physical edges and retain confirmed floating frames through a pinch (LLP 1263.000 D5)."],
+  [92, "Report the keyboard guide in each UIKit allocation and follow undocked movement without resizing (LLP 1263.000 D5)."],
   [79, "Read the preferred vertical bar edge with its UIKit owner and omit the hierarchy walk for edge-only readers (LLP 1263.000 D5)."],
   [40, "Read sidebar availability on request and coalesce changes with the mounted UIKit page report (LLP 1263.000 D5)."],
   [131, "Read requested margin regions and guide frames from mounted UIKit views (LLP 1263.000 D5)."],
@@ -2188,6 +2192,9 @@ grow = [
   [15, "Share the validated pre-mount reading across admission, fixed answers and web publication (LLP 1263.000 D5)."],
   [30, "Project scroll readings with the frame and admit revision-bound updates through the existing worker queue (LLP 1263.000 D5)."],
   [74, "Share one mounted measurement of the native scroll adjustment and guide rectangles across readers (LLP 1263.000 D5)."],
+  [34, "Carry the adjacent physical bar in the existing allocation sample (LLP 1263.000 D5)."],
+  [25, "Validate and project independent near and away states with the measured keyboard (LLP 1263.000 D5)."],
+  [84, "Separate keyboard docking, occupancy, guide and local floating overlap in geometry readers (LLP 1263.000 D5)."],
   [39, "Keep the measured controller edge separate from document preference and physical layout (LLP 1263.000 D5)."],
   [30, "Keep sidebar availability independent of the bar edge and omit unmeasured chrome fields (LLP 1263.000 D5)."],
   [190, "Share native view measurements across geometry readers and retire stale mounts (LLP 1263.000 D5)."],
@@ -4429,6 +4436,7 @@ grow = [
   [66, "Use the lines from the Apple snapshot reader to draw Markdown runs alone and inside paragraphs (LLP 1186.005 D1)."],
   [91, "Select a standalone AppKit wake reader and share one display assertion across visible windows (LLP 1172.008.001 D2)."],
   [5, "Preserve inspector reading distance across local changes to either vertical inset (LLP 1263.001 D1)."],
+  [53, "Apply AppKit list placements from the scene and send gesture notices and answers before scroll reports (LLP 1172.002.001 D2, D3)."],
 ]
 
 [[piece]]

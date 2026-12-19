@@ -29,7 +29,7 @@ impl Send {
 /// assembled) and its number among all sends.
 #[derive(Clone)]
 #[cfg_attr(debug_assertions, derive(Debug))]
-struct Pending {
+pub(crate) struct Pending {
     source: exact_plan::StrId,
     fetch: Option<usize>,
     work: Result<Work, Failure>,
@@ -69,7 +69,7 @@ fn host_call(target: &str, source: &str, args: Vec<Value>) -> Work {
         forced: false,
         target: target.into(),
         source: source.into(),
-        args: Value::list(args).to_bytes(),
+        args: encode_list(&args),
     })
 }
 
@@ -96,12 +96,12 @@ impl<const F: usize> Default for Completions<F> {
 #[derive(Clone, Default)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub(crate) struct Mutation<const F: usize> {
-    active: Vec<(Capability, u64)>,
-    waiting: VecDeque<Rc<Pending>>,
-    follow: bool,
+    pub(crate) active: Vec<(Capability, u64)>,
+    pub(crate) waiting: VecDeque<Rc<Pending>>,
+    pub(crate) follow: bool,
     completions: Completions<F>,
-    armed: Option<(u64, Due)>,
-    deferred: bool,
+    pub(crate) armed: Option<(u64, Due)>,
+    pub(crate) deferred: bool,
     concluded: u64,
     failure: Option<Failure>,
 }
@@ -144,9 +144,7 @@ impl<const F: usize> Mutation<F> {
     pub(crate) fn canonical_encode(&self, ticket_map: &mut BTreeMap<u64, u64>, out: &mut Vec<u8>) {
         out.extend_from_slice(&(self.active.len() as u64).to_le_bytes());
         for (cap, _) in &self.active {
-            let next = ticket_map.len() as u64;
-            let mapped = *ticket_map.entry(cap.ticket()).or_insert(next);
-            out.extend_from_slice(&mapped.to_le_bytes());
+            push_ticket(ticket_map, cap.ticket(), out);
         }
         out.extend_from_slice(&(self.waiting.len() as u64).to_le_bytes());
         for pending in &self.waiting {
@@ -165,15 +163,13 @@ impl<const F: usize> Mutation<F> {
         }
         out.push(u8::from(self.armed.is_some()));
         out.push(u8::from(self.deferred));
-        match &self.failure {
-            None => out.push(0),
-            Some(f) => {
-                out.push(1);
-                let bytes = f.report().to_bytes();
-                out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-                out.extend_from_slice(&bytes);
-            }
-        }
+        push_opt_bytes(
+            out,
+            self.failure
+                .as_ref()
+                .map(|f| f.report().to_bytes())
+                .as_deref(),
+        );
     }
 }
 
@@ -250,36 +246,6 @@ impl<
         self.refresh_writers[resource]
     }
 
-    /// Removes a spent send and returns its number.
-    pub(crate) fn remove_mutation(&mut self, index: usize, cap: Capability) -> u64 {
-        let active = &mut self.mutations[index].active;
-        let seq = active
-            .iter()
-            .find(|(live, _)| *live == cap)
-            .map_or(0, |a| a.1);
-        active.retain(|(live, _)| *live != cap);
-        seq
-    }
-
-    pub(crate) fn due(&self) -> Option<(f64, Due)> {
-        let (at, due) = self.due.first()?;
-        Some((f64::from_bits(at), due))
-    }
-
-    pub(crate) fn defer(&mut self, index: usize, deferred: bool) -> bool {
-        let row = &mut self.mutations[index];
-        if row.deferred == deferred || (deferred && row.armed.is_none()) {
-            return false;
-        }
-        row.deferred = deferred;
-        self.due.set(index, if deferred { None } else { row.armed });
-        true
-    }
-
-    pub(crate) fn waiting(&self, index: usize) -> usize {
-        self.mutations[index].waiting.len()
-    }
-
     pub(crate) fn finish_follow(&mut self, index: usize, now: f64) {
         let row = &mut self.mutations[index];
         if let Some(queue) = row.completions.0.first_mut() {
@@ -287,12 +253,6 @@ impl<
             let more = !queue.is_empty();
             self.set_follow(index, more, now);
         }
-    }
-
-    pub(crate) fn set_follow(&mut self, index: usize, armed: bool, now: f64) {
-        let mut row = core::mem::take(&mut self.mutations[index]);
-        row.follow = armed;
-        self.install_row(index, row, now);
     }
 
     pub(crate) fn install_row(&mut self, index: usize, mut row: Mutation<F>, now: f64) {
@@ -329,7 +289,7 @@ impl<
             sent: self.sent,
             ..MutationChanges::default()
         };
-        for &(target, seq, ref cause) in self.pending_failures() {
+        for &(target, seq, ref cause) in &self.pending_failures {
             let Target::Mutation { index, .. } = target else {
                 continue;
             };
@@ -487,35 +447,26 @@ impl<
         &mut self,
         plan: &Plan,
         turn: &mut Turn<'_>,
-        changes: MutationChanges<F>,
+        mut changes: MutationChanges<F>,
         prepared: &mut Prepared<F>,
     ) -> Result<(), CoreFault> {
-        let MutationChanges {
-            mut rows,
-            assigned,
-            opens,
-            drops,
-            refresh_writers,
-            sent: changes_sent,
-            ..
-        } = changes;
-        let changes_sent = changes_sent.max(prepared.sent);
-        prepared.cancelled.try_reserve(drops.len() + opens.len())?;
-        prepared.sends.try_reserve(opens.len())?;
-        for cap in drops {
+        prepared
+            .cancelled
+            .try_reserve(changes.drops.len() + changes.opens.len())?;
+        prepared.sends.try_reserve(changes.opens.len())?;
+        for cap in changes.drops {
             prepared.retire(turn, cap)?;
         }
-        for (index, pending) in opens {
+        for (index, pending) in changes.opens {
             let work = pending.work.map_err(|_| CoreFault::InvalidPlan)?;
-            let row = &plan.mutations[index];
-            let candidate = rows.get_mut(&index).ok_or(CoreFault::InvalidPlan)?;
-            if row.mode == MutationMode::Newest {
+            let candidate = changes.rows.get_mut(&index).ok_or(CoreFault::InvalidPlan)?;
+            if plan.mutations[index].mode == MutationMode::Newest {
                 for (old, _) in candidate.active.drain(..) {
                     prepared.retire(turn, old)?;
                 }
             }
             let capability = prepared.issue(turn)?;
-            if assigned.contains(&index) {
+            if changes.assigned.contains(&index) {
                 prepared.retire(turn, capability)?;
             } else {
                 candidate.active.push((capability, pending.seq));
@@ -528,9 +479,9 @@ impl<
             prepared.sends.push((capability, target, work));
         }
         prepared.cancelled.sort_unstable();
-        prepared.mutations = rows;
-        prepared.refresh_writers = refresh_writers;
-        prepared.sent = changes_sent;
+        prepared.mutations = changes.rows;
+        prepared.refresh_writers = changes.refresh_writers;
+        prepared.sent = changes.sent.max(prepared.sent);
         Ok(())
     }
 }

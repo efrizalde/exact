@@ -1,7 +1,10 @@
 //! Cross-axis observations of unbreakable lines (CSS Align 3 §9).
 use super::{css_whitespace, Build, Child, Family, LineHeight};
 use exact_layout::*;
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 fn independent_axes(style: &BoxStyle) -> bool {
     style.aspect_ratio.is_none()
@@ -102,21 +105,50 @@ fn shares_vertical_baseline(container: &BoxStyle, item: &BoxStyle) -> bool {
     )
 }
 
+fn single_baseline_row(container: &BoxStyle) -> bool {
+    match container.display {
+        Display::Flex => {
+            container.flex_direction == FlexDirection::Row
+                && container.flex_wrap == FlexWrap::Nowrap
+                && matches!(
+                    container.align_items,
+                    AlignItems::Baseline | AlignItems::LastBaseline
+                )
+        }
+        Display::Grid => {
+            container.grid_container.auto_flow.axis == GridFlowAxis::Column
+                && simple_tracks(container)
+                && container.grid.rows.is_empty()
+                && container.grid.columns.is_empty()
+                && matches!(
+                    container.grid_container.align_items,
+                    GridAlignment::Standard(AlignSelf::Baseline | AlignSelf::LastBaseline)
+                )
+        }
+        _ => false,
+    }
+}
+
 impl Build<'_, '_, '_> {
-    fn blocks(&self, parent: usize) -> Option<Vec<usize>> {
+    fn blocks(&self, parent: usize, tables: bool) -> Option<Vec<usize>> {
         let mut blocks = Vec::new();
         for child in &self.doc.elements[parent].children {
             match child {
                 Child::Text(t) if css_whitespace(t) => (),
                 Child::Element(id) if self.styles[*id].hidden => (),
-                Child::Element(id) if self.doc.elements[*id].name == "div" => blocks.push(*id),
+                Child::Element(id)
+                    if self.doc.elements[*id].name == "div"
+                        || tables && self.doc.elements[*id].name == "table" =>
+                {
+                    blocks.push(*id)
+                }
                 _ => return None,
             }
         }
         Some(blocks)
     }
 
-    fn text_block(&self, item: usize) -> Option<usize> {
+    fn text_block(&self, item: usize, container: &BoxStyle) -> Option<usize> {
         let style = &self.computed[item].style;
         if !independent_axes(style)
             || style.position != Position::Static
@@ -127,6 +159,16 @@ impl Build<'_, '_, '_> {
         }
         match style.display {
             Display::Block => return Some(item),
+            Display::Table
+                if self.doc.stable_when_logging()
+                    && container.display == Display::Flex
+                    && container.flex_direction == FlexDirection::Column
+                    && container.flex_wrap == FlexWrap::Nowrap
+                    && style.writing.mode.is_vertical() != container.writing.mode.is_vertical()
+                    && style.alignment_in(container) == AlignItems::Baseline =>
+            {
+                return self.table_text_block(item);
+            }
             Display::Flex
                 if style.flex_direction == FlexDirection::Row
                     && style.flex_wrap == FlexWrap::Nowrap
@@ -137,7 +179,7 @@ impl Build<'_, '_, '_> {
             Display::Grid if single_cell(style) => (),
             _ => return None,
         }
-        let [child] = self.blocks(item)?[..] else {
+        let [child] = self.blocks(item, false)?[..] else {
             return None;
         };
         let inner = &self.styles[child];
@@ -171,9 +213,7 @@ impl Build<'_, '_, '_> {
         has_word.then_some(height)
     }
 
-    // A single flex line or grid with no axis coupling cannot use the
-    // words' inline advances to place an item along its block axis.
-    pub(super) fn baseline_lines(&self) -> Option<BTreeMap<usize, LeafMetrics>> {
+    fn baseline_containers(&self) -> Option<Vec<usize>> {
         let body = self.doc.elements.iter().position(|e| e.name == "body")?;
         if [0, body]
             .iter()
@@ -183,12 +223,18 @@ impl Build<'_, '_, '_> {
         {
             return None;
         }
-        let [parent] = self.blocks(body)?[..] else {
+        self.blocks(body, false)
+    }
+
+    // A single flex line or grid with no axis coupling cannot use the
+    // words' inline advances to place an item along its block axis.
+    pub(super) fn baseline_lines(&self) -> Option<BTreeMap<usize, LeafMetrics>> {
+        let [parent] = self.baseline_containers()?[..] else {
             return None;
         };
         let container = &self.computed[parent].style;
         let axis = offset_axis(container)?;
-        if !crate::compare::only_item_offsets(self.doc, parent, axis)
+        if !crate::compare::only_item_offsets(self.doc, |p, a| p == parent && a == axis)
             || !independent_axes(container)
             || !matches!(container.position, Position::Static | Position::Relative)
             || self.computed[parent].text.white_space != WhiteSpace::Normal
@@ -197,9 +243,9 @@ impl Build<'_, '_, '_> {
         }
         let mut lines = BTreeMap::new();
         let mut common = None;
-        for item in self.blocks(parent)? {
+        for item in self.blocks(parent, true)? {
             let style = &self.computed[item].style;
-            let block = self.text_block(item)?;
+            let block = self.text_block(item, container)?;
             let height = self.fixed_height(block)?;
             let mut line = LeafMetrics::fixed([LayoutUnit::ZERO, height]);
             line.baseline = Some(if axis == 0 {
@@ -230,6 +276,81 @@ impl Build<'_, '_, '_> {
             lines.insert(block, line);
         }
         Some(lines)
+    }
+
+    // Fixed caption heights and one atom per forced line isolate the
+    // block offsets from the caption text's unknown inline advance.
+    pub(super) fn atomic_table_offsets(&self) -> Option<BTreeSet<usize>> {
+        let needs_proof = self.styles.iter().enumerate().any(|(id, s)| {
+            s.table.baseline
+                || s.table.minimum
+                || self.doc.elements[id].name == "caption"
+                || s.display == Display::Table && s.writing.mode.is_vertical()
+        });
+        if !needs_proof || !self.doc.stable_when_logging() {
+            return None;
+        }
+        let parents = self.baseline_containers()?;
+        if !crate::compare::only_item_offsets(self.doc, |p, axis| {
+            parents.binary_search(&p).is_ok()
+                && axis == usize::from(!self.styles[p].writing.mode.is_vertical())
+        }) {
+            return None;
+        }
+        let mut tables = BTreeSet::new();
+        for parent in parents {
+            let container = &self.computed[parent].style;
+            if !single_baseline_row(container)
+                || !independent_axes(container)
+                || container.position != Position::Relative
+                || container.size != [LengthValue::Auto; 2]
+                || self.computed[parent].text.white_space != WhiteSpace::Normal
+            {
+                return None;
+            }
+            for item in self.blocks(parent, true)? {
+                let style = &self.computed[item].style;
+                if !independent_axes(style)
+                    || style.position != Position::Static
+                    || style.size != [LengthValue::Auto; 2]
+                    || style.writing != container.writing
+                    || style.align_self != AlignSelf::Auto
+                    || style.grid_item != GridItemStyle::default()
+                    || self.computed[item].text.white_space != WhiteSpace::Normal
+                {
+                    return None;
+                }
+                match style.display {
+                    Display::Table
+                        if self.doc.elements[item].name == "table"
+                            && self.styles[item].table.spacing == [0.; 2]
+                            && style.padding.iter().all(|v| v.is_zero_px())
+                            && style.border == LayoutSides::default() =>
+                    {
+                        tables.insert(item);
+                    }
+                    Display::Block if self.baseline_atoms(item) => (),
+                    _ => return None,
+                }
+            }
+        }
+        Some(tables)
+    }
+
+    pub(super) fn baseline_atoms(&self, item: usize) -> bool {
+        let children = &self.doc.elements[item].children;
+        self.atomic_lines(item, children)
+            && self.computed[item].text.white_space == WhiteSpace::Normal
+            && children.iter().all(|child| match child {
+                Child::Element(id) if self.doc.elements[*id].name != "br" => {
+                    let style = &self.computed[*id].style;
+                    self.styles[*id].vertical_align == VerticalAlign::Baseline
+                        && style.position == Position::Static
+                        && independent_axes(style)
+                        && style.size.iter().all(|length| length.is_nonneg_finite_px())
+                }
+                _ => true,
+            })
     }
 
     pub(super) fn add_lines(

@@ -418,14 +418,9 @@ final class MacDialogHost {
     }
 
     func focusInitialField() {
-      if let initial = snapshot.subtree([dialogId]).first(where: { id in
-        guard let node = snapshot.node(id) else { return false }
-        return node.flags & (SceneFlag.autofocus | SceneFlag.disabled) == SceneFlag.autofocus
-          && !snapshot.inert(id)
-      }) {
-        // An offscreen popover can accept focus without a field delegate callback.
-        host.focusMacNodeById(initial, notifyEngine: spec.kind == 3)
-      }
+      // An offscreen popover can accept focus without a field delegate callback.
+      host.applyMacAutofocus(
+        snapshot.subtree([dialogId]), in: snapshot, notifyEngine: spec.kind == 3)
     }
 
     let surface = presenter?.contentView ?? host

@@ -117,6 +117,15 @@ fn appending_a_page_keys_only_its_items_and_keeps_the_mounted_window() {
             }
             if page == 4 || page == 9 {
                 assert_eq!(s.derive(exact_plan::DerivesId(0)), Some(&numbers(0..start)));
+                #[cfg(debug_assertions)]
+                {
+                    let book = s.state.as_ref().unwrap().data.as_ref().unwrap();
+                    assert_eq!(
+                        book.page_materialized(0),
+                        Some(false),
+                        "{subject}, page {page}"
+                    );
+                }
             }
         }
         settle(&mut s, id, f64::from(start * 24));

@@ -26,6 +26,17 @@ pub struct NativeBand {
     pub available: u32,
     pub frame: [f32; 4],
     pub insets: [f32; 4],
+    /// Only the allocation carries a keyboard. Zero is unreported, then resting,
+    /// docked or floating. The rectangle is in allocation points before clipping.
+    pub keyboard_kind: u8,
+    /// UIKit tracks proximity and distance independently in physical edge order.
+    pub keyboard_tracking: u8,
+    pub keyboard_near: u8,
+    pub keyboard_away: u8,
+    pub keyboard_frame: [f32; 4],
+    /// Unreported, clear, physical left or physical right on the allocation.
+    pub bar_side: u32,
+    pub bar_width: f32,
 }
 
 impl NativeBand {
@@ -45,10 +56,36 @@ impl NativeBand {
                 }
                 seen |= 1 << e.relation;
             }
-            if e.available > 1
+            let frame = e.keyboard_frame;
+            let valid_keyboard = match e.keyboard_kind {
+                0 | 1 => frame == [0.; 4],
+                2 | 3 => frame.iter().all(|n| n.is_finite()) && frame[2] > 0. && frame[3] > 0.,
+                _ => false,
+            };
+            let valid_tracking = match e.keyboard_tracking {
+                0 => e.keyboard_near == 0 && e.keyboard_away == 0,
+                1 => e.keyboard_kind != 0 && e.keyboard_near < 16 && e.keyboard_away < 16,
+                _ => false,
+            };
+            let valid_bar = match e.bar_side {
+                0 | 1 => e.bar_width == 0.,
+                2 | 3 => {
+                    e.bar_width.is_finite()
+                        && e.bar_width > 0.
+                        && e.bar_width * 64. < i32::MAX as f32
+                }
+                _ => false,
+            };
+            if !valid_bar
+                || !valid_tracking
+                || !valid_keyboard
+                || e.available > 1
                 || e.vertical_bar_edge > 3
                 || e.sidebar_available > 2
-                || ((e.vertical_bar_edge != 0 || e.sidebar_available != 0)
+                || ((e.bar_side != 0
+                    || e.vertical_bar_edge != 0
+                    || e.sidebar_available != 0
+                    || e.keyboard_kind != 0)
                     && (index != 0 || e.available == 0))
                 || e.kinds >= 1 << KINDS.len()
                 || !e.frame.iter().all(|n| n.is_finite())

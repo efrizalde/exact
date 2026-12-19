@@ -133,6 +133,12 @@ mod seeds {
                 ),
             )
         };
+        let auto_repeat = page(
+            "",
+            "",
+            crate::findings::track_resizing::AUTO_REPEAT,
+            crate::findings::track_resizing::RESIZE,
+        );
         let static_position = page(
             "",
             AHEM,
@@ -187,6 +193,14 @@ mod seeds {
                         r#"<style>.box::before {content:'';display:block;width:10px;height:20px}</style>"#,
                         r#"<div style="width:40px;height:40px;position:relative"><div id="t" class="box" style="display:table;position:absolute;inset:5px;justify-self:stretch" data-expected-width="30" data-expected-height="20"></div></div>"#,
                     ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("caption-side:bottom;", "caption-side:top;")),
+                ..same(
+                    "caption-before-first-baseline",
+                    simple("", crate::findings::TABLE_CAPTION),
                     "reading-differs",
                 )
             },
@@ -322,6 +336,11 @@ mod seeds {
                 edit: None,
                 status: "reading-differs",
             },
+            same("resize-grid", auto_repeat.clone(), "pass"),
+            Seed {
+                edit: Some(("#sheet.narrow{width:min-content!important}", "")),
+                ..same("frozen-grid-width", auto_repeat, "reading-differs")
+            },
             same("one-call", page("", "", pair, "checkLayout('.t')"), "pass"),
             same(
                 "inline-image-baselines",
@@ -353,6 +372,33 @@ mod seeds {
                 ),
                 "pass",
             ),
+            same(
+                "stretched-column-text-overflow",
+                simple(
+                    "",
+                    &format!(
+                        r#"<div style="display:flex;flex-direction:column;width:200px">
+                            <div id="t" style="max-width:60%" data-expected-width="120">{}</div>
+                        </div>"#,
+                        "W".repeat(200)
+                    ),
+                ),
+                "fails",
+            ),
+            Seed {
+                edit: Some(("max-height:stretch;", "max-height:none;")),
+                ..same(
+                    "row-text-stretch-limit",
+                    simple(
+                        "",
+                        r#"<div style="display:flex;width:150px;height:80px">
+                            <div id="t" style="height:140px;max-height:stretch"
+                                data-expected-height="80">A line of text</div>
+                        </div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             same(
                 "anonymous-line-overflow",
                 simple(
@@ -448,6 +494,31 @@ mod seeds {
                 ),
                 "pass",
             ),
+            // Pinning the row agrees with the first check but prevents the
+            // item from moving down when the script switches to column flow.
+            Seed {
+                edit: Some(("grid-row-start:auto;", "grid-row-start:1;")),
+                ..same(
+                    "grid-flow-change",
+                    format!(
+                        "<!doctype html>{HARNESS}{}",
+                        crate::findings::auto_placement::FLOW
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("grid-column-start:2;", "grid-column-start:auto;")),
+                ..same(
+                    "bare-grid-span",
+                    simple(
+                        "",
+                        r#"<div id="t" style="display:grid;grid-template-columns:30px 40px">
+                        <div style="grid-column:2;grid-column:span / auto" data-expected-width="40"></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             Seed {
                 name: "invalid-auto-repeat",
                 original: grid("repeat(auto-fill, minmax(1fr, 20px))"),

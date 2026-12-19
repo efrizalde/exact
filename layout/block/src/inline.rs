@@ -430,7 +430,9 @@ impl Paragraph {
                     let base = match baseline {
                         Some(v) => logical::line_offset(mode, h, lm.block_start + v),
                         None if parent.text_orientation.uses_central_baseline(mode) => {
-                            U::from_raw(h.raw() / 2)
+                            // The midpoint truncates from the left. Line-over
+                            // is on the right in both vertical writing modes.
+                            h - U::from_raw(h.raw() / 2)
                         }
                         None => h,
                     };

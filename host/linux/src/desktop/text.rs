@@ -105,17 +105,16 @@ pub(super) struct Measurer {
     row: f32,
 }
 
-pub(super) fn theme_row(boxes_only: bool) -> f32 {
+pub(super) fn theme_row(skip: bool) -> f32 {
     // Only text, fields and symbols use the theme's row height.
-    if boxes_only {
+    if skip {
         return 0.;
     }
     let vertical = gtk4::Orientation::Vertical;
-    let row = Button::with_label("M")
+    Button::with_label("M")
         .measure(vertical, -1)
         .0
-        .max(Entry::new().measure(vertical, -1).0);
-    row as f32
+        .max(Entry::new().measure(vertical, -1).0) as f32
 }
 
 impl Font {

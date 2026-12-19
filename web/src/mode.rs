@@ -55,7 +55,14 @@ pub(crate) fn retained(plan: &Plan) -> bool {
 }
 
 pub(crate) fn parent(plan: &Plan, node: &exact_plan::NodesRow) -> Option<NodesId> {
-    let (mut at, mut arm) = (node.parent, node.arm);
+    dom_parent(plan, node.parent, node.arm)
+}
+
+pub(crate) fn dom_parent(
+    plan: &Plan,
+    mut at: Option<NodesId>,
+    mut arm: Option<ArmsId>,
+) -> Option<NodesId> {
     while let (None, Some(id)) = (at, arm) {
         let region = plan.region(plan.arm(id).region);
         (at, arm) = (region.parent, region.arm);
@@ -64,7 +71,10 @@ pub(crate) fn parent(plan: &Plan, node: &exact_plan::NodesRow) -> Option<NodesId
 }
 
 /// Walk plan parents, crossing an arm through its region's parent.
-fn ancestry<'a>(plan: &'a Plan, site: Option<NodesId>) -> impl Iterator<Item = NodesId> + 'a {
+pub(crate) fn ancestry<'a>(
+    plan: &'a Plan,
+    site: Option<NodesId>,
+) -> impl Iterator<Item = NodesId> + 'a {
     std::iter::successors(site, |id| parent(plan, &plan.node(*id)))
 }
 
