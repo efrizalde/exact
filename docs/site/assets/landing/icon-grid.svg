@@ -1,17 +1,27 @@
-<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="522" height="524.411" viewBox="0 0 522 524.411" fill="none" xmlns="http://www.w3.org/2000/svg">
-<g id="Frame 1430102667" opacity="0.5">
-<g clip-path="url(#clip0_0_84)">
-<rect id="Rect" x="0.25" y="0.25" width="522.5" height="523.5" rx="151.75" stroke-width="0.5" stroke="black"/>
-<rect id="Oval" x="23.1551" y="24.3612" width="475.545" height="475.545" rx="237.773" stroke-width="0.5" stroke="black"/>
-<rect id="Oval_2" x="124.42" y="125.626" width="274.357" height="274.357" rx="137.178" stroke-width="0.5" stroke="black"/>
-<rect id="Oval_3" x="162.998" y="164.205" width="195.345" height="195.345" rx="97.6723" stroke-width="0.5" stroke="black"/>
-<path id="Grid" d="M-1.70546 -1.49999L539.795 541M527.5 -5.18644L-10.8497 535.163M163.7 -9.64421V535.163M359.408 -9.64421V535.163M-10.8497 164.906H533.958M-10.8497 360.613H533.958M261.554 -9.64421V535.163M-10.8497 262.759H533.958" stroke-width="0.5" stroke="black"/>
-</g>
-<rect x="0.25" y="0.25" width="521.5" height="523.911" stroke="black" stroke-width="0.5"/>
-</g>
-<defs>
-<clipPath id="clip0_0_84">
-<rect width="522" height="524.411" fill="white"/>
-</clipPath>
-</defs>
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="522" height="524.411" viewBox="0 0 522 524.411" fill="none" shape-rendering="geometricPrecision" xmlns="http://www.w3.org/2000/svg">
+  <g opacity="0.5" stroke="black" stroke-width="0.5">
+    <rect vector-effect="non-scaling-stroke" data-trace-phase="0" x="0.25" y="0.25" width="521.5" height="523.911"/>
+    <g clip-path="url(#grid-clip)">
+      <g data-trace-phase="1">
+        <path vector-effect="non-scaling-stroke" d="M-1.70546 -1.49999L539.795 541"/>
+        <path vector-effect="non-scaling-stroke" d="M527.5 -5.18644L-10.8497 535.163"/>
+      </g>
+      <g data-trace-phase="2">
+        <path vector-effect="non-scaling-stroke" d="M163.7 -9.64421V535.163"/>
+        <path vector-effect="non-scaling-stroke" d="M359.408 -9.64421V535.163"/>
+        <path vector-effect="non-scaling-stroke" d="M-10.8497 164.906H533.958"/>
+        <path vector-effect="non-scaling-stroke" d="M-10.8497 360.613H533.958"/>
+        <path vector-effect="non-scaling-stroke" d="M261.554 -9.64421V535.163"/>
+        <path vector-effect="non-scaling-stroke" d="M-10.8497 262.759H533.958"/>
+      </g>
+      <rect vector-effect="non-scaling-stroke" data-trace-phase="3" x="0.25" y="0.25" width="522.5" height="523.5" rx="151.75"/>
+      <rect vector-effect="non-scaling-stroke" data-trace-phase="4" x="23.1551" y="24.3612" width="475.545" height="475.545" rx="237.773"/>
+      <rect vector-effect="non-scaling-stroke" data-trace-phase="5" x="124.42" y="125.626" width="274.357" height="274.357" rx="137.178"/>
+    </g>
+  </g>
+  <defs>
+    <clipPath id="grid-clip">
+      <rect width="522" height="524.411" fill="white"/>
+    </clipPath>
+  </defs>
 </svg>

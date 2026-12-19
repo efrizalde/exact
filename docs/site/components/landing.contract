@@ -34,21 +34,26 @@ component Landing:
                 text "Copy trial prompt"
                 image "/assets/landing/copy.svg" aria-hidden=true width=16 height=16
               text prompt.text testId="agent-prompt-text" display="none"
-      view id="landing-icon-stage" data-markdown-ignore="true":
-        image "/assets/landing/icon-grid.svg" id="landing-grid" aria-hidden=true
-        view id="landing-art" tabindex=0 role="img" aria-label="Flower. Drag or use arrow keys to rotate."
-      row id="landing-platforms" align-items="center" gap=12:
-        text "Build for"
-        image "/assets/landing/apple.svg" alt="iOS" title="iOS" width=16 height=16
-        image "/assets/landing/macos.svg" alt="macOS" title="macOS" width=16 height=16
-        image "/assets/landing/android.svg" alt="Android" title="Android" width=16 height=16
-        image "/assets/landing/windows.svg" alt="Windows" title="Windows" width=12.8 height=12.8
-        image "/assets/landing/linux.svg" alt="Linux" title="Linux" width=13.641 height=16
-      footer id="landing-footer":
-        text:
-          text "See a bug? "
-          text "File an issue" href="https://github.com/expo/exact/issues" color="inherit"
-        row align-items="center" gap=4:
-          text "Maintained by"
-          link href="https://expo.dev" color="inherit":
-            image "/assets/landing/expo.svg" alt="Expo" width=39.078 height=11
+          row id="landing-platforms" align-items="center" gap=12 role="group" aria-label="Build for":
+            image "/assets/landing/apple.svg" alt="iOS" tabindex=0 aria-controls="platform-ios-hint" width=16 height=16
+            image "/assets/landing/macos.svg" alt="macOS" tabindex=0 aria-controls="platform-macos-hint" width=16 height=16
+            image "/assets/landing/android.svg" alt="Android" tabindex=0 aria-controls="platform-android-hint" width=16 height=16
+            image "/assets/landing/windows.svg" alt="Windows" tabindex=0 aria-controls="platform-windows-hint" width=12.8 height=12.8
+            image "/assets/landing/linux.svg" alt="Linux" tabindex=0 aria-controls="platform-linux-hint" width=13.641 height=16
+            text "iOS" id="platform-ios-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
+            text "macOS" id="platform-macos-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
+            text "Android" id="platform-android-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
+            text "Windows" id="platform-windows-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
+            text "Linux" id="platform-linux-hint" role="tooltip" popover="manual" data-markdown-ignore="true"
+      view id="landing-showcase":
+        view id="landing-icon-stage" data-markdown-ignore="true":
+          image "/assets/landing/icon-grid.svg" id="landing-grid" aria-hidden=true
+          view id="landing-art" tabindex=0 role="img" aria-label="Sphere. Drag or use arrow keys to rotate. Press Space or Enter to change style."
+        footer id="landing-footer":
+          text:
+            text "See a bug? "
+            text "File an issue" href="https://github.com/expo/exact/issues" color="inherit"
+          row align-items="center" gap=4:
+            text "Maintained by"
+            link href="https://expo.dev" color="inherit":
+              image "/assets/landing/expo.svg" alt="Expo" width=39.078 height=11

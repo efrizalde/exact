@@ -72,7 +72,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
 
   test('the landing page remembers its theme', () => withPage({ reducedMotion: 'reduce', colorScheme: 'light' }, async page => {
     await visit(page, '/');
-    expect(await page.locator('#landing > :last-child').getAttribute('id')).toBe('landing-footer');
+    expect(await page.locator('#landing-showcase > :last-child').getAttribute('id')).toBe('landing-footer');
     const toggle = page.getByRole('switch', { name: 'Dark mode' });
     expect(await toggle.getAttribute('aria-checked')).toBe('false');
     await toggle.click();
@@ -125,18 +125,41 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     expect(await page.locator('#landing-header, #landing-platforms, #landing-footer').evaluateAll(elements =>
       elements.map(element => getComputedStyle(element).fontSize)
     )).toEqual(['12px', '12px', '12px']);
+    expect(await page.getByRole('group', { name: 'Build for', exact: true }).count()).toBe(1);
+    expect(await page.getByText('Build for', { exact: true }).isVisible()).toBe(false);
     const viewport = page.viewportSize();
     for (const width of [viewport.width, 320]) {
       await page.setViewportSize({ width, height: viewport.height });
       const layout = await page.evaluate(() => {
-        const stage = document.getElementById('landing-icon-stage').getBoundingClientRect();
-        const intro = document.getElementById('landing-intro').getBoundingClientRect();
-        return { width: stage.width, height: stage.height, introWidth: intro.width, belowIntro: stage.top >= intro.bottom, overflows: document.documentElement.scrollWidth > innerWidth };
+        const box = selector => document.querySelector(selector).getBoundingClientRect();
+        const header = box('#landing-header'), intro = box('#landing-intro'), copy = box('#landing-copy');
+        const stage = box('#landing-icon-stage'), panel = box('#landing-showcase'), footer = box('#landing-footer');
+        const start = box('[data-testid="placeholder-start-link"]'), trial = box('[data-testid="agent-prompt-copy"]');
+        const platforms = box('#landing-platforms'), viewport = document.documentElement.clientWidth;
+        return {
+          viewport, width: stage.width, height: stage.height, copyWidth: copy.width,
+          insets: [header.left, viewport - header.right, intro.left, footer.left, viewport - footer.right],
+          panelInsets: [panel.left, viewport - panel.right],
+          centered: stage.left + stage.width / 2 - viewport / 2,
+          lift: panel.top + panel.height / 2 - stage.top - stage.height / 2,
+          footerBottom: panel.bottom - footer.bottom,
+          belowIntro: panel.top >= intro.bottom,
+          platformsInline: Math.abs(platforms.top + platforms.height / 2 - start.top - start.height / 2) < 1,
+          platformsBelow: platforms.top >= Math.max(start.bottom, trial.bottom),
+          overflows: document.documentElement.scrollWidth > innerWidth,
+        };
       });
-      expect(layout.width).toBeGreaterThan(0);
+      const inset = width === 320 ? 24 : 36;
+      expect(layout.insets).toEqual([inset, inset, inset, inset, inset]);
+      expect(layout.panelInsets).toEqual([0, 0]);
+      expect(Math.abs(layout.width - Math.min(522, layout.viewport - inset * 2))).toBeLessThan(1);
       expect(Math.abs(layout.width / layout.height - 1)).toBeLessThan(0.01);
-      expect(Math.abs(layout.width - layout.introWidth)).toBeLessThan(1);
+      expect(Math.abs(layout.copyWidth - Math.min(522, layout.viewport - inset * 2))).toBeLessThan(1);
+      expect(Math.abs(layout.centered)).toBeLessThan(1);
+      expect(Math.abs(layout.lift - 20)).toBeLessThan(1);
+      expect(Math.abs(layout.footerBottom - 11)).toBeLessThan(1);
       expect(layout.belowIntro).toBe(true);
+      expect(width === 320 ? layout.platformsBelow : layout.platformsInline).toBe(true);
       expect(layout.overflows).toBe(false);
     }
     await page.setViewportSize(viewport);
@@ -145,6 +168,31 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       return images.map(image => ({ name: image.alt, loaded: image.naturalWidth > 0, local: new URL(image.currentSrc).origin === location.origin }));
     });
     expect(icons).toEqual(['iOS', 'macOS', 'Android', 'Windows', 'Linux', 'Expo'].map(name => ({ name, loaded: true, local: true })));
+    for (const name of ['iOS', 'macOS', 'Android', 'Windows', 'Linux']) {
+      const icon = page.getByRole('img', { name, exact: true });
+      const target = await icon.getAttribute('aria-controls');
+      expect(await page.locator(`#${target}`).getAttribute('role')).toBe('tooltip');
+      expect(await page.locator(`#${target}`).textContent()).toBe(name);
+    }
+    const platforms = page.locator('#landing-platforms');
+    for (const [name, trigger] of [['iOS', 'hover'], ['macOS', 'focus']]) {
+      const icon = page.getByRole('img', { name, exact: true });
+      const tooltip = page.locator(`#${await icon.getAttribute('aria-controls')}`);
+      const boxes = [await icon.boundingBox(), await platforms.boundingBox()];
+      if (trigger === 'hover') await icon.hover();
+      else {
+        await page.getByRole('img', { name: 'iOS', exact: true }).focus();
+        await page.keyboard.press('Tab');
+        expect(await icon.evaluate(element => element === document.activeElement)).toBe(true);
+      }
+      await tooltip.waitFor({ state: 'visible' });
+      expect(await tooltip.innerText()).toBe(name);
+      expect([await icon.boundingBox(), await platforms.boundingBox()]).toEqual(boxes);
+      await page.keyboard.press('Escape');
+      await tooltip.waitFor({ state: 'hidden' });
+      await page.mouse.move(0, 0);
+    }
+
 
     const markdown = await Bun.file(new URL('../pages/root.md', import.meta.url)).text();
     const prompt = markdown.match(/^```prompt [^\n]*\n([\s\S]*?)\n```$/m)[1];
