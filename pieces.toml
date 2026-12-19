@@ -1402,6 +1402,7 @@ grow = [
   [24, "Keep full-height UIKit strips on the mounted pixel grid and retain the last visible card through rotation (LLP 1245.000 S3)."],
   [10, "Preserve a compact UIKit gallery position while the fitted span excludes trailing padding (LLP 1245.000 S3)."],
   [76, "Reveal an inline UIKit caret beside a floating keyboard within existing scroll ranges (LLP 1263.002 D2)."],
+  [8, "Keep the active UIKit caret inside nested clipping views and adjusted scroll bounds (LLP 1263.002 D2)."],
 ]
 
 [[piece]]

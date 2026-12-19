@@ -65,22 +65,32 @@ final class KeyboardHost: NSObject {
         let id = UInt32(exactly: input.tag), owner.views[id] === input,
         !nativeSearchField(input), let end = input.selectedTextRange?.end
       else { return }
-      let caret = input.caretRect(for: end)
-      guard !caret.isEmpty,
-        !input.convert(caret, to: window.screen.coordinateSpace).intersection(rect).isEmpty
-      else { return }
-      var parent = input.superview
-      while let view = parent, view !== owner {
-        parent = view.superview
-        guard let scroll = view as? UIScrollView, let key = UInt32(exactly: view.tag),
+      let caret = input.convert(input.caretRect(for: end), to: window)
+      let keyboard = window.convert(rect, from: window.screen.coordinateSpace)
+      guard !caret.isEmpty, !caret.intersection(keyboard).isEmpty else { return }
+
+      // Only a scroll view's own insets determine its range. Intersect the
+      // visible openings from the window inward, keeping the innermost move.
+      var opening = window.bounds
+      var choice: (UIScrollView, CGPoint)?
+      let path = sequence(first: input as UIView, next: { $0.superview })
+      for view in path.dropFirst().reversed() {
+        let port = view as? UIScrollView
+        guard port != nil || view.clipsToBounds else { continue }
+        let visible = view.bounds.inset(by: port?.adjustedContentInset ?? .zero)
+        let clip = view.convert(
+          view.clipsToBounds ? visible.intersection(view.bounds) : visible, to: window)
+        // Moving a parent carries this clip along with the caret.
+        if !clip.contains(caret) { choice = nil }
+        opening = opening.intersection(clip)
+        guard let scroll = port else { continue }
+        guard !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+        guard !opening.isEmpty, scroll.isScrollEnabled, let key = UInt32(exactly: view.tag),
           owner.views[key] === scroll
         else { continue }
-        guard !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
-        guard scroll.isScrollEnabled else { continue }
-        let cursor = input.convert(caret, to: scroll)
-        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
-        guard visible.contains(cursor) else { continue }
-        let keys = scroll.convert(rect, from: window.screen.coordinateSpace)
+        let cursor = scroll.convert(caret, from: window)
+        let exposed = scroll.convert(opening, from: window)
+        let keys = scroll.convert(keyboard, from: window)
         let scale = max(1, scroll.traitCollection.displayScale)
         var best: CGFloat = .infinity
         var target = scroll.contentOffset
@@ -90,7 +100,7 @@ final class KeyboardHost: NSObject {
           let dx = horizontal ? step : 0
           let dy = horizontal ? 0 : step
           let next = visible.offsetBy(dx: dx, dy: dy)
-          guard next.contains(cursor) else { return }
+          guard exposed.contains(cursor.offsetBy(dx: -dx, dy: -dy)) else { return }
           if horizontal {
             guard next.minX >= 0, next.maxX <= scroll.contentSize.width else { return }
           } else {
@@ -103,11 +113,9 @@ final class KeyboardHost: NSObject {
         tryMove(cursor.minY - keys.maxY, horizontal: false)
         tryMove(cursor.maxX - keys.minX, horizontal: true)
         tryMove(cursor.minX - keys.maxX, horizontal: true)
-        if best.isFinite {
-          scroll.setContentOffset(target, animated: false)
-          return
-        }
+        if best.isFinite { choice = (scroll, target) }
       }
+      if let (port, offset) = choice { port.setContentOffset(offset, animated: false) }
     }
 
     fileprivate static func reveal(_ input: UIView & UITextInput, in scroll: UIScrollView) {
