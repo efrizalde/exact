@@ -285,19 +285,8 @@ impl<C> Mailbox<C> {
 
     /// Drain all availability and rearm the coalesced wake atomically.
     pub fn drain(&self) -> Published<C> {
-        let (published, wake) = {
-            let mut s = self.shared.state.lock().unwrap();
-            s.notified = false;
-            #[cfg(test)]
-            tests::after_drain(&mut s);
-            let occupied = !matches!(s.published.revision, Ok(None));
-            let published = std::mem::take(&mut s.published);
-            let wake = occupied && s.pending_revision && s.queue.is_empty() && s.worker_sleeping;
-            (published, wake)
-        };
-        if wake {
-            self.shared.ready.notify_one();
-        }
+        let mut published = Published::default();
+        self.drain_into(&mut published);
         published
     }
 

@@ -522,6 +522,7 @@ pub unsafe extern "C" fn exact_snapshot_node_table_mask(raw: *const c_void, node
     impl exact_scene::Visit for Mask<'_> {
         fn side<R: exact_scene::Side>(&mut self) {
             // `RowTemplate` is an SDUI/catalogue metadata row with no visual effect on rasterization.
+            #[cfg(all(not(target_os = "ios"), not(exact_no_scene_colours)))]
             if R::TABLE == Table::RowTemplate {
                 return;
             }
