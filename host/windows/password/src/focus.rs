@@ -1,6 +1,6 @@
 //! Secure focus never gives TSF a document containing the password.
 use super::Password;
-use exact_windows_editor::tsf::{character, Line, Store};
+use exact_windows_editor::tsf::{character, Line, PendingChar, Store};
 use std::cell::Cell;
 use windows::Win32::{
     Foundation::*,
@@ -51,7 +51,7 @@ pub struct Focus {
     empty: ITfDocumentMgr,
     context: ITfContext,
     active: Active,
-    high: Cell<Option<u16>>,
+    high: PendingChar,
 }
 
 impl Focus {
@@ -127,12 +127,12 @@ impl Focus {
         Ok(())
     }
 
-    pub fn character(&self, unit: u16) -> Result<Option<char>> {
+    pub fn character(&self, unit: u16, mask: &Store) -> Result<Option<char>> {
         if let Err(error) = self.check() {
             self.high.set(None);
             return Err(error);
         }
-        Ok(character(&self.high, unit))
+        Ok(character(&self.high, unit, mask))
     }
 
     pub fn paint(&self, password: &Password, line: &Line, rect: RECT, dpi: u32) -> Result<()> {

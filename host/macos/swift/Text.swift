@@ -570,13 +570,6 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface {
   private var boxPaint: LabelPaint?
   private var paintedBox = false
 
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    translatesAutoresizingMaskIntoConstraints = false
-  }
-
-  required init?(coder: NSCoder) { preconditionFailure("create SceneTextView programmatically") }
-
   func resetForRecycle() {
     MacParagraph.reader(self)?.removeFromSuperview()
     backgroundTransition.reset()
@@ -900,11 +893,12 @@ func macOutputColorSpace(_ window: NSWindow?) -> CGColorSpace {
 class SceneTextLayerView: SceneIdentifiedView {
   private(set) var bitmap: (image: CGImage, size: CGSize, scale: CGFloat, appearance: NSAppearance)?
   private var backingScale: CGFloat {
-    window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    macRasterScale(self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
   }
 
   override init(frame: NSRect) {
     super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
     layerContentsRedrawPolicy = .onSetNeedsDisplay
   }

@@ -2,9 +2,7 @@ import AppKit
 import Foundation
 import QuartzCore
 
-/// Non-interactive layer-backed AppKit carrier for one outer `box-shadow` layer (`LLP 1258.003` D2).
-/// Hosted as a sibling `NSView` directly behind its target view so both AppKit's live compositor
-/// and `cacheDisplay` snapshots render multi-layer outer shadows unclipped by `overflow="hidden"`.
+/// Sibling layer-backed outer box-shadow carrier, unclipped by target masks (`LLP 1258.003` D2).
 @MainActor
 private final class MacOuterShadowView: NSView {
   var shadowColor: CGColor?
@@ -18,6 +16,7 @@ private final class MacOuterShadowView: NSView {
     super.init(frame: frame)
     wantsLayer = true
     layerContentsRedrawPolicy = .onSetNeedsDisplay
+    layer?.actions = macNoAnimActions
     layer?.masksToBounds = false
   }
 
@@ -35,8 +34,7 @@ private final class MacOuterShadowView: NSView {
     else { return }
     ctx.saveGState()
     let drawColor = color.copy(alpha: shadowOpacity) ?? color
-    // In a flipped AppKit `NSGraphicsContext`, `CGContext.setShadow` offset Y is in
-    // default user-space (+Y upward), so `-shadowOffset.height` shifts downward cleanly.
+    // Flipped AppKit contexts still use +Y upward for CGContext.setShadow.
     ctx.setShadow(
       offset: CGSize(width: shadowOffset.width, height: -shadowOffset.height),
       blur: shadowRadius * 2.0,
@@ -44,9 +42,7 @@ private final class MacOuterShadowView: NSView {
     let path = CGPath(
       roundedRect: shadowRect, cornerWidth: shadowCorner, cornerHeight: shadowCorner,
       transform: nil)
-    // Fill with an opaque caster inside `shadowRect` while clipping strictly OUTSIDE the box
-    // (`outerClip` with even-odd rule) so CoreGraphics casts the full `shadowOpacity` outer shadow
-    // (instead of multiplying `alpha * alpha`), and never paints over translucent targets.
+    // Clip outside the box so an opaque caster applies shadowOpacity once.
     let outerClip = CGMutablePath()
     outerClip.addRect(bounds)
     outerClip.addPath(path)
@@ -70,9 +66,7 @@ final class MacBoxShadowHost {
   private var entries: [UInt32: Carriers] = [:]
 
   /// Returns the ordered outer shadow carrier views owned by `id`, if any (`Applier` z-ordering).
-  func outerCarriers(for id: UInt32) -> [NSView] {
-    entries[id]?.outer ?? []
-  }
+  func outerCarriers(for id: UInt32) -> [NSView] { entries[id]?.outer ?? [] }
 
   func sync(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView) {
     guard snapshot.row(id, .boxshadow) as ExactSceneBoxShadow? != nil else { return retire(id) }
@@ -80,7 +74,7 @@ final class MacBoxShadowHost {
       exact_snapshot_side_text(snapshot.raw, SceneTable.boxshadow.rawValue, UInt64(id), $0)
     }
     guard let parsed = ShadowWire.decode(wire), !parsed.isEmpty else { return retire(id) }
-    let outerSpecs = parsed.filter { !$0.inset }
+    let outerSpecs = view.isHidden ? [] : parsed.filter { !$0.inset }
     let insetSpecs = parsed.filter { $0.inset }
 
     var entry = entries[id] ?? Carriers()
@@ -92,6 +86,9 @@ final class MacBoxShadowHost {
     while entry.inset.count < insetSpecs.count {
       let l = CAShapeLayer()
       l.actions = macNoAnimActions
+      l.masksToBounds = true
+      l.cornerCurve = .continuous
+      l.fillRule = .evenOdd
       entry.inset.append(l)
     }
 
@@ -100,8 +97,7 @@ final class MacBoxShadowHost {
     let targetLayer = view.layer
     let parentView = view.superview
 
-    // Outer shadow carriers live as sibling `NSView`s directly behind `view` inside `parentView`
-    // so `overflow="hidden"` (`masksToBounds = true`) on `view` never clips outer shadows.
+    // Sibling outer shadow views sit behind `view` so `masksToBounds` does not clip them.
     if let targetLayer, let parentView, !outerSpecs.isEmpty {
       let frame = view.frame
       for (idx, spec) in outerSpecs.reversed().enumerated() {
@@ -109,26 +105,19 @@ final class MacBoxShadowHost {
         if carrier.alphaValue != view.alphaValue { carrier.alphaValue = view.alphaValue }
         let spread = CGFloat(spec.spread)
         let blur = CGFloat(max(0, spec.blur))
-        let ox = CGFloat(spec.offsetX)
-        let oy = CGFloat(spec.offsetY)
-        let pad = ceil(blur * 2.0 + max(0, spread) + max(abs(ox), abs(oy)) + 4.0)
+        let offset = CGSize(width: CGFloat(spec.offsetX), height: CGFloat(spec.offsetY))
+        let pad = ceil(
+          blur * 2.0 + max(0, spread) + max(abs(offset.width), abs(offset.height)) + 4.0)
         carrier.frame = frame.insetBy(dx: -pad, dy: -pad)
         let shadowRect = CGRect(x: pad, y: pad, width: frame.width, height: frame.height)
           .insetBy(dx: -spread, dy: -spread)
         (carrier.shadowColor, carrier.shadowOpacity) = shadowInk(
           isDark ? spec.darkRgba : spec.lightRgba)
-        carrier.shadowOffset = CGSize(width: ox, height: oy)
+        carrier.shadowOffset = offset
         carrier.shadowRadius = blur * 0.5
         carrier.shadowRect = shadowRect
-        carrier.shadowCorner = maxCornerRadius(paint, for: shadowRect.size, spread: spread)
-        if let layer = carrier.layer {
-          layer.actions = macNoAnimActions
-          layer.zPosition = targetLayer.zPosition
-          layer.backgroundColor = nil
-          layer.masksToBounds = false
-          layer.shadowOpacity = 0
-          layer.shadowPath = nil
-        }
+        carrier.shadowCorner = cornerRadius(paint, for: shadowRect.size, spread: spread)
+        carrier.layer?.zPosition = targetLayer.zPosition
         carrier.needsDisplay = true
         if carrier.superview !== parentView {
           parentView.addSubview(carrier, positioned: .below, relativeTo: view)
@@ -151,16 +140,12 @@ final class MacBoxShadowHost {
     // Inset shadow carriers live inside `view.layer`, clipped to the inner rounded rect.
     if let targetLayer, !insetSpecs.isEmpty {
       let localBounds = CGRect(origin: .zero, size: view.bounds.size)
-      let baseCorner = maxCornerRadius(paint, for: localBounds.size, spread: 0)
+      let baseCorner = cornerRadius(paint, for: localBounds.size, spread: 0)
       for (idx, spec) in insetSpecs.reversed().enumerated() {
         let shape = entry.inset[idx]
         shape.frame = localBounds
-        shape.backgroundColor = nil
-        shape.masksToBounds = true
         shape.cornerRadius = baseCorner
-        shape.cornerCurve = .continuous
         let (opaqueColor, opacity) = shadowInk(isDark ? spec.darkRgba : spec.lightRgba)
-        shape.fillRule = .evenOdd
         shape.fillColor = opaqueColor
         shape.shadowColor = opaqueColor
         shape.shadowOpacity = Float(opacity)
@@ -169,22 +154,20 @@ final class MacBoxShadowHost {
         shape.shadowRadius = CGFloat(max(0, spec.blur)) * 0.5
         let spread = CGFloat(spec.spread)
         let pad = max(CGFloat(spec.blur) * 2 + abs(spread) + 16, 32)
-        let outerRect = localBounds.insetBy(dx: -pad, dy: -pad)
         let cutoutRect = localBounds.insetBy(dx: spread, dy: spread)
         let cutoutCorner = max(
           0, min(baseCorner - spread, min(cutoutRect.width, cutoutRect.height) * 0.5))
         let path = CGMutablePath()
-        path.addRect(outerRect)
+        path.addRect(localBounds.insetBy(dx: -pad, dy: -pad))
         if cutoutRect.width > 0 && cutoutRect.height > 0 {
           path.addRoundedRect(
             in: cutoutRect, cornerWidth: cutoutCorner, cornerHeight: cutoutCorner)
         }
         shape.path = path
-        shape.shadowPath = nil
         if shape.superlayer !== targetLayer {
           let insertAt: UInt32 = (view is SceneBoxView) ? 1 : 0
-          let count = UInt32(targetLayer.sublayers?.count ?? 0)
-          targetLayer.insertSublayer(shape, at: min(insertAt, count))
+          targetLayer.insertSublayer(
+            shape, at: min(insertAt, UInt32(targetLayer.sublayers?.count ?? 0)))
         }
       }
     } else {
@@ -200,8 +183,7 @@ final class MacBoxShadowHost {
     for l in entry.inset { l.removeFromSuperlayer() }
   }
 
-  private func maxCornerRadius(_ p: ExactScenePaint?, for size: CGSize, spread: CGFloat) -> CGFloat
-  {
+  private func cornerRadius(_ p: ExactScenePaint?, for size: CGSize, spread: CGFloat) -> CGFloat {
     guard let p else { return 0 }
     let base = CGFloat(max(0, p.top_left_x, p.top_right_x, p.bottom_right_x, p.bottom_left_x))
     return base <= 0 ? 0 : min(max(0, base + spread), min(size.width, size.height) * 0.5)

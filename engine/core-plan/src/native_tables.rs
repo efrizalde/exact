@@ -218,8 +218,8 @@ macro_rules! native_readers {
             pub selectable_paragraphs: bool,
             /// Transitions can link the presentation reader without the UIKit interaction.
             pub selection_groups: bool,
-            #[cfg(any(not(exact_native), target_os = "linux"))]
-            pub(crate) host: crate::AdmissionHost,
+            #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
+            pub(crate) host: Option<crate::AdmissionHost>,
             #[cfg(exact_native)]
             check: Option<fn(&Plan, bool, &mut crate::Admission)>,
             $(
@@ -239,11 +239,11 @@ macro_rules! native_readers {
                     style_snapshot: false,
                     selectable_paragraphs: false,
                     selection_groups: false,
-                    #[cfg(any(not(exact_native), target_os = "linux"))]
-                    host: crate::AdmissionHost::CURRENT,
+                    #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
+                    host: None,
                     #[cfg(exact_native)]
                     check: if MASK & (FIELD | VIEWPORT | DIALOG | DIALOG_PART) != 0 {
-                        Some(rows::check::<MASK>)
+                        Some(rows::check::<MASK, false>)
                     } else {
                         None
                     },
@@ -311,8 +311,8 @@ impl NativeTables {
 
     /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
     pub const GTK: Self = Self {
-        #[cfg(any(not(exact_native), target_os = "linux"))]
-        host: crate::AdmissionHost::Gtk,
+        #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
+        host: Some(crate::AdmissionHost::Gtk),
         ..Self::select::<{ u8::MAX }>()
     };
 
@@ -324,16 +324,18 @@ impl NativeTables {
     };
 
     /// The test runner can admit a native scene without installing a presenter.
-    #[cfg(not(exact_native))]
+    #[cfg(any(not(exact_native), not(exact_core_product)))]
     pub const UIKIT_TEST: Self = Self {
-        host: crate::AdmissionHost::UIKit,
+        host: Some(crate::AdmissionHost::UIKit),
+        #[cfg(exact_native)]
+        check: Some(rows::check::<{ u8::MAX }, true>),
         ..Self::DYNAMIC
     };
 
     #[cfg(exact_native)]
-    pub(crate) fn admit(self, plan: &Plan, apple: bool, admission: &mut crate::Admission) {
+    pub(crate) fn admit(self, plan: &Plan, sheet_host: bool, admission: &mut crate::Admission) {
         if let Some(check) = self.check {
-            check(plan, apple, admission);
+            check(plan, sheet_host, admission);
         }
     }
 }
@@ -369,13 +371,33 @@ pub(crate) fn sheet_dialog(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
         })
 }
 
-/// The build tool checks the same closed choices as the mounted Apple readers.
+/// A build without native tables still checks the sheet bindings for the target host.
+#[cfg(not(any(exact_native, exact_core_no_std)))]
+pub(crate) fn check_sheet_bindings(
+    plan: &Plan,
+    sheet_host: bool,
+    admission: &mut crate::Admission,
+) {
+    if !admission.used.contains_key("prop.navigationDetent")
+        && !admission.used.contains_key("prop.navigationGrabber")
+    {
+        return;
+    }
+    for node in plan.nodes.iter() {
+        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+            if binding.kind == BindingKind::Prop {
+                check_sheet(plan, &node, &binding, sheet_host, admission);
+            }
+        }
+    }
+}
+
 #[cfg(not(exact_core_no_std))]
-pub(crate) fn check_sheet(
+fn check_sheet(
     plan: &Plan,
     node: &exact_plan::NodesRow,
     binding: &exact_plan::BindingsRow,
-    apple: bool,
+    sheet_host: bool,
     admission: &mut crate::Admission,
 ) {
     use exact_schema::PropId;
@@ -384,11 +406,9 @@ pub(crate) fn check_sheet(
         Some(PropId::NavigationGrabber) => |s| grabber(s).is_some(),
         _ => return,
     };
-    if !apple || !sheet_dialog(plan, node) {
-        *admission
-            .missing
-            .entry(crate::binding_name(binding))
-            .or_default() += 1;
+    if !sheet_host || !sheet_dialog(plan, node) {
+        let key = crate::binding_name(binding);
+        *admission.missing.entry(key).or_default() += 1;
     } else if crate::code::binding_closed_values(plan, binding, |v| {
         valid(v.as_str()?).then_some(())
     })
@@ -429,9 +449,9 @@ mod rows {
     use exact_scene::{FieldHints, Side, Sides};
     use exact_schema::{NodeType, PropId};
 
-    pub(super) fn check<const MASK: u8>(
+    pub(super) fn check<const MASK: u8, const AUTHORED: bool>(
         plan: &super::Plan,
-        apple: bool,
+        sheet_host: bool,
         admission: &mut crate::Admission,
     ) {
         let mut targets = None;
@@ -445,7 +465,7 @@ mod rows {
                 let validate: fn(&str) -> bool = match PropId::from_wire(binding.id) {
                     Some(PropId::Command) if MASK & super::DIALOG_PART != 0 => {
                         let ok = crate::code::word_domain::<true>(plan, &binding, |s| {
-                            (cfg!(exact_host_appkit) || !super::is_popover_command(s))
+                            (AUTHORED || cfg!(exact_host_appkit) || !super::is_popover_command(s))
                                 && exact_scene::native_command(s).is_ok()
                         });
                         if !ok {
@@ -481,7 +501,7 @@ mod rows {
                     Some(PropId::NavigationDetent | PropId::NavigationGrabber)
                         if MASK & super::DIALOG != 0 =>
                     {
-                        super::check_sheet(plan, &node, &binding, apple, admission);
+                        super::check_sheet(plan, &node, &binding, sheet_host, admission);
                         continue;
                     }
                     Some(PropId::Closedby) if MASK & super::DIALOG != 0 => {
@@ -995,6 +1015,12 @@ pub fn uses_audio(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| is_audio(plan, &node))
 }
 
+pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {
+    binding.kind == BindingKind::Prop
+        && binding.id == crate::vocab::PropId::Controls as u16
+        && crate::literal_value(plan, binding) != Some(exact_plan::Value::Bool(false))
+}
+
 /// Only a per-app UIKit archive can carry the foreground player.
 pub fn foreground_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     use crate::vocab::PropId::*;
@@ -1008,9 +1034,7 @@ pub fn foreground_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
                         SemanticTag | Src | Paused | Autoplay | Loop | Muted | Volume
                         | PlaybackRate | Id | TestId | AccessibilityLabel,
                     ) => true,
-                    Some(Controls) => {
-                        crate::literal_value(plan, &b) == Some(exact_plan::Value::Bool(false))
-                    }
+                    Some(Controls) => !requests_playback_controls(plan, &b),
                     _ => false,
                 }
         })

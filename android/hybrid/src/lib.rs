@@ -11,7 +11,7 @@ use exact_engine_api::{
 };
 use exact_loader::Loader;
 #[cfg(exact_native)]
-use exact_scene::{FieldHints, Gesture};
+use exact_scene::{FieldHints, Gesture, NativeEvent};
 use exact_scene::{Snapshot, Target};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -27,6 +27,8 @@ pub mod entries_delta;
 pub mod fields;
 pub mod flight;
 pub mod gestures;
+#[cfg(all(exact_native, exact_gradients))]
+mod gradients;
 pub mod http;
 #[cfg(any(target_os = "android", exact_android_open_url))]
 mod jni;
@@ -40,6 +42,8 @@ mod material;
 mod measure;
 #[cfg(all(exact_native, exact_native_views))]
 pub mod native_views;
+#[cfg(all(exact_native, exact_android_placement))]
+mod placement;
 #[cfg(exact_canvas_images)]
 pub mod symbols;
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
@@ -199,10 +203,14 @@ pub struct Session {
     local_calls: local_calls::LocalCalls,
     #[cfg(all(exact_native, exact_transforms))]
     pub(crate) live_transforms: BTreeSet<u32>,
+    #[cfg(all(exact_native, exact_gradients))]
+    pub(crate) gradient_schemes: BTreeMap<u32, bool>,
     #[cfg(all(exact_native, exact_hrefs))]
     pub(crate) snapshot_auth_epoch: u64,
     #[cfg(all(exact_native, exact_dialogs))]
     pub(crate) dialogs: dialogs::DialogHostState,
+    #[cfg(any(exact_list_reveals, exact_field_commands))]
+    host_commands: Vec<exact_core_engine::HostCommand>,
     #[cfg(all(exact_native, exact_native_views))]
     pub(crate) live_native_views: BTreeSet<u32>,
     #[cfg(all(exact_native, exact_native_views))]
@@ -449,8 +457,12 @@ impl Session {
             local_calls: Default::default(),
             #[cfg(all(exact_native, exact_transforms))]
             live_transforms: BTreeSet::new(),
+            #[cfg(all(exact_native, exact_gradients))]
+            gradient_schemes: BTreeMap::new(),
             #[cfg(all(exact_native, exact_hrefs))]
             snapshot_auth_epoch,
+            #[cfg(any(exact_list_reveals, exact_field_commands))]
+            host_commands: Vec::new(),
             #[cfg(all(exact_native, exact_dialogs))]
             dialogs: dialogs::DialogHostState {
                 dialog_commands_enabled,
@@ -756,9 +768,21 @@ impl Session {
         #[cfg(exact_native)]
         {
             let target = Target::new(revision, node, generation);
-            let Some(kind) = exact_scene::NativeEvent::of(wire_kind) else {
+            let Some(kind) = NativeEvent::of(wire_kind) else {
                 return false;
             };
+            // A source can change in place without renewing the node generation.
+            // Other captured inputs may legitimately refer to an older revision.
+            #[cfg(exact_canvas_images)]
+            if matches!(kind, NativeEvent::ImageError | NativeEvent::Load)
+                && (revision != self.snapshot.header.revision || self.has_pending_revision())
+                && self
+                    .snapshot
+                    .item(node)
+                    .is_some_and(|item| item.node.kind == exact_scene::Kind::Image as u32)
+            {
+                return false;
+            }
             let ev = Event::Native {
                 target,
                 kind,

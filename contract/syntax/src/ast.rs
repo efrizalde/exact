@@ -686,9 +686,18 @@ pub struct MutationDecl {
     pub refreshes: Vec<(String, Span)>,
     /// `then action`: run after each answer lands (LLP 1016.001), and where.
     pub then: Option<(String, Span)>,
+    /// Private action with the accepted failure as its only argument.
+    pub failed: Option<(String, Span)>,
     /// Where.
     pub span: Span,
 }
+impl MutationDecl {
+    /// Actions reachable from a send, whichever way it settles.
+    pub fn continuations(&self) -> impl Iterator<Item = &(String, Span)> {
+        self.then.iter().chain(&self.failed)
+    }
+}
+
 /// How a mutation's sends overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MutationMode {

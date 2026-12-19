@@ -236,6 +236,9 @@ final class SceneRangeView: MacFormView {
     let upper = max(lower, Double(row?.max ?? 100))
     slider.minValue = lower
     slider.maxValue = upper
+    // AppKit uses this increment for accessibility and arrow keys. Zero selects its default.
+    let step = Double(row?.step ?? 0)
+    slider.altIncrementValue = step.isFinite && step > 0 ? step : 0
     slider.doubleValue = min(upper, max(lower, Double(row?.value ?? 50)))
   }
 

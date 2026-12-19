@@ -28,8 +28,8 @@ final class SceneBoxView: NSView {
 
 @MainActor final class SessionView {
   var views: [UInt32: NSView] = [:]
-  func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint) {
-    (views[id]!, .zero, CGPoint(x: 20, y: 46.25))
+  func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint, PixelGrid) {
+    (views[id]!, .zero, CGPoint(x: 20, y: 46.25), PixelGrid(scale: 2))
   }
 }
 
@@ -61,9 +61,8 @@ MainActor.assumeIsolated {
   host.views[1] = card
   let layer = CALayer()
   layer.bounds = card.bounds
-  let grid = PixelGrid(scale: 2)
   @MainActor func paint(_ ids: [UInt32], _ dark: Bool) {
-    applyMacGroupedLines(host, scene, ids, grid)
+    applyMacGroupedLines(host, scene, ids)
     card.groupedLines.paint(layer, nil, dark)
   }
   paint([1, 2, 3, 4, 5], false)

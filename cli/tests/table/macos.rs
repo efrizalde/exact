@@ -171,3 +171,25 @@ fn macos_window_dimensions_are_manifest_findings() {
         }
     }
 }
+
+#[test]
+fn check_admits_video_controls_and_refuses_audio() {
+    let app = br#"component App:
+  state shown = false
+  view:
+    column:
+      video src="https://media.example/clip.mp4" controls=shown width=320 height=180
+      video src="https://media.example/clip.mp4" controls=false width=320 height=180
+"#;
+    let files: Files = &[("app.contract", app)];
+    let (mac, _) = run("exact check macos", files);
+    assert_eq!(mac.verdict, Verdict::Pass, "{:?}", mac.findings);
+    let audio =
+        b"component App:\n  view:\n    audio \"https://media.example/clip.mp3\" controls=true\n";
+    let (refused, _) = run("exact check macos", &[("app.contract", audio)]);
+    assert!(
+        finding(&refused, "node.Audio").is_some(),
+        "{:?}",
+        refused.findings
+    );
+}

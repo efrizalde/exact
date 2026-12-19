@@ -211,10 +211,16 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
 }
 
 #[test]
-fn vertical_bar_read_selects_a_controller_even_without_a_chain_reader() {
-    for (field, enabled) in [
-        ("verticalBarEdge: string?", true),
-        ("overscan: string?", false),
+fn chrome_read_selects_only_requested_controller_measurements() {
+    for (field, edge, sidebar) in [
+        ("verticalBarEdge: string?", true, false),
+        ("sidebarAvailable: bool?", false, true),
+        (
+            "verticalBarEdge: string?, sidebarAvailable: bool?",
+            true,
+            true,
+        ),
+        ("overscan: string?", false, false),
     ] {
         let plan = contract::compile(
             &r#"
@@ -229,8 +235,9 @@ component App
         )
         .unwrap();
         let policy = owner_policy(&plan);
-        assert_eq!(policy.enabled, enabled, "{field}");
-        assert_eq!(policy.vertical_bar, enabled);
+        assert_eq!(policy.enabled, edge || sidebar, "{field}");
+        assert_eq!(policy.vertical_bar, edge);
+        assert_eq!(policy.sidebar, sidebar);
         assert!(!policy.chain);
         assert!(!policy.owner_keyboard && !policy.regions && !policy.inset_padding);
         assert!(!selection::native_chain(&plan));
@@ -452,5 +459,32 @@ fn mounted_owner_refresh_includes_each_native_pane() {
             refresh.contains("for pane in state.roots.values { pane.report() }"),
             scroll
         );
+    }
+}
+
+#[test]
+fn inline_editor_uses_only_selected_scroll_credit() {
+    for attr in [
+        "",
+        r#" padding-top="env(safe-area-inset-top)""#,
+        r#" -exact-scroll-content-inset="0 0 -12px""#,
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    scroll height=140{attr}\n      input aria-label=\"Notes\"\n"
+        ))
+        .unwrap();
+        for field in [false, true] {
+            let mut out = String::new();
+            crate::build::swift_hooks::SwiftHooks {
+                owner: owner_policy(&plan),
+                field,
+                scroll: true,
+                viewport: true,
+                ..Default::default()
+            }
+            .emit(&mut out);
+            assert_eq!(out.contains("func reorderCredit("), field);
+            assert_eq!(out.contains("?.reorder.edges"), field && !attr.is_empty());
+        }
     }
 }

@@ -79,7 +79,7 @@ fn appkit_and_android_rotation_keep_their_planar_boundaries() {
             }
         }
         assert!(exact_core_link::emit_appkit(plan, false, false, false, false).is_err());
-        if AdmissionHost::CURRENT == AndroidCanvas && cfg!(exact_native) {
+        if AdmissionHost::CURRENT.presenter() == AndroidCanvas && cfg!(exact_native) {
             let emitted = exact_core_link::emit(plan);
             assert_eq!(emitted.is_ok(), canvas, "{node} {emitted:?}");
             assert!(exact_core_link::emit_terminal(plan).is_err());

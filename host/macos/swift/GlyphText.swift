@@ -89,9 +89,7 @@ final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
     guard let anchor = selectionAnchor,
       let cur = document.hitTestCharacter(at: convert(event.locationInWindow, from: nil))
     else { return }
-    let lo = min(anchor, cur)
-    let hi = max(anchor, cur)
-    selectedRange = hi > lo ? lo..<hi : nil
+    selectedRange = anchor == cur ? nil : min(anchor, cur)..<max(anchor, cur)
   }
 
   @objc func copy(_ sender: Any?) {

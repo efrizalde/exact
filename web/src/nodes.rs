@@ -401,11 +401,7 @@ pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
 }
 
 /// Specialise the live DOM projection from the plan's selected operations.
-pub(crate) fn runtime(
-    plan: &crate::plan::Plan,
-    html: &mut String,
-    development: bool,
-) -> Result<usize, String> {
+pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usize, String> {
     let mut prefix = 0;
     let image_values = plan.view_bindings().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
@@ -425,29 +421,6 @@ pub(crate) fn runtime(
             && !crate::expr::lower(plan, b.expr, &Default::default())
                 .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
     });
-    if plan.view_nodes().any(|(i, n)| {
-        if plan.facts.cold_region.is_some()
-            && !crate::control::admission::outside(plan)
-            && !crate::regions::included(plan, n.parent, n.arm)
-        {
-            return false;
-        }
-        (n.node_type == NodeType::Control as u8
-            && plan_element(plan, &n).is_ok_and(|(tag, _)| tag == "input"))
-            || n.node_type == NodeType::TextInput as u8
-                && super::props::literal(plan, i, PropId::Type).is_some_and(|t| {
-                    !["text", "search", "url", "tel", "password"].contains(&t.as_str())
-                })
-    }) && (development
-        || crate::resource::transactional(plan)
-        || crate::routes::enabled(plan) && crate::routes::stateful(plan))
-    {
-        *html = crate::active::events::replace_once(
-            html,
-            "if(fresh&&row.tag==='input')node.setSelectionRange",
-            "if(fresh&&row.tag==='input'&&node.selectionStart!==null)node.setSelectionRange",
-        )?;
-    }
     let mut helpers = String::new();
     let dynamic_icons = html.contains("$symbolRow(");
     if dynamic_icons {

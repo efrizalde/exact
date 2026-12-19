@@ -508,17 +508,20 @@ A<br>AB<br>B
     fn seeded_viewport_propagation_requires_room_on_both_axes() {
         let page = r#"<style>body{overflow:auto}</style>
             <div id="t" style="width:20px;height:40px" data-expected-height="40"></div>"#;
-        admit(page, CHECK);
-        for (small, large) in [
-            ("width:20px", "width:900px"),
-            ("height:40px", "height:700px"),
-        ] {
-            refuse(&page.replace(small, large), CHECK, "scrollbar geometry");
+        for overflow in ["auto", "scroll"] {
+            let page = page.replace("auto", overflow);
+            admit(&page, CHECK);
+            for (small, large) in [
+                ("width:20px", "width:900px"),
+                ("height:40px", "height:700px"),
+            ] {
+                refuse(&page.replace(small, large), CHECK, "scrollbar geometry");
+            }
         }
         refuse(
-            &page.replace("overflow:auto", "overflow:scroll"),
+            &page.replace("overflow:auto", "overflow:scroll;display:none"),
             CHECK,
-            "value overflow-x",
+            "scrollbar geometry",
         );
     }
 

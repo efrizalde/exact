@@ -26,10 +26,8 @@ impl App {
 
 #[test]
 fn feedback_before_open_bounds_the_first_commit_and_avoids_a_pending_report() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("app.contract");
-    std::fs::write(&path, PLAYER).unwrap();
-    let mut engine = crate::CoreEngine::from_app(&path, 1).unwrap();
+    let mut app = App::unopened(PLAYER);
+    let engine = &mut app.engine;
     assert!(engine.observe_orientation(12, 13, 1, 4).is_none());
     engine.open("/").unwrap();
     let first = engine.orientationlock();
@@ -301,9 +299,9 @@ fn a_composed_dialog_excludes_its_nested_request_once_per_activation() {
   view:
     column orientationlock="portrait":
       button "Open" press=show testId="show"
-      button "Close" press=hide testId="hide"
       dialog id="box":
         column:
+          button "Close" press=hide testId="hide"
           Player()
 component Player:
   view:

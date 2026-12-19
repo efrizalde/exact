@@ -8,14 +8,18 @@ pub(crate) struct App {
 }
 
 impl App {
-    pub(crate) fn new(source: &str) -> Self {
+    pub(crate) fn unopened(source: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("app.contract");
         std::fs::write(&entry, source).unwrap();
         let app = Compiled::new(&entry).unwrap();
-        let mut engine = CoreEngine::compiled(&app, 1).unwrap();
-        engine.open("/").unwrap();
-        let mut app = Self { _dir: dir, engine };
+        let engine = CoreEngine::compiled_for_test(&app, 1, false).unwrap();
+        Self { _dir: dir, engine }
+    }
+
+    pub(crate) fn new(source: &str) -> Self {
+        let mut app = Self::unopened(source);
+        app.engine.open("/").unwrap();
         app.present();
         app
     }

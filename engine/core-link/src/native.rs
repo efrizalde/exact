@@ -1,5 +1,5 @@
 use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
-use exact_plan::{BindingsId, Plan};
+use exact_plan::{BindingsId, EventKind::Scrolldragstart, Plan};
 use std::{collections::BTreeSet, fmt::Write};
 
 /// Emit product-scoped links for a target native archive whose `exact_native` /
@@ -329,6 +329,21 @@ pub(super) fn emit_for(
     )
 }
 
+pub(super) fn supports_open_paint(
+    host: AdmissionHost,
+    id: exact_kernel_style::StyleId,
+    field: Option<exact_core_plan::paint::PaintField>,
+) -> bool {
+    use exact_core_plan::paint::PaintField as F;
+    field.is_some_and(F::supports_open_scalar)
+        || host == AdmissionHost::AppKit
+            && (id == exact_kernel_style::StyleId::PlaceholderColor
+                || matches!(
+                    field,
+                    Some(F::Fill | F::Stroke | F::CaretColor | F::ColorScheme)
+                ))
+}
+
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
 
 pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {
@@ -417,41 +432,37 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
 }
 
 /// Check that the selected native target can present every admitted style and control.
-pub(super) fn require_presenters(
-    p: &Plan,
-    native_target: Option<NativeTarget>,
-) -> Result<(), String> {
-    let scene = native_target.and_then(|target| target.scene_admission);
-    if scene.is_none()
-        && p.handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Scrolldragstart)
-    {
+pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Result<(), String> {
+    use exact_core_plan::presentation::rotates;
+
+    let scene = target.and_then(|t| t.scene_admission);
+    if scene.is_none() && p.handlers.iter().any(|h| h.event == Scrolldragstart) {
         return Err("scrolldragstart requires the native UIKit scroll delegate".into());
     }
     if scene.is_none() && exact_core_plan::uses_text_selection(p) {
         return Err("selectable paragraphs require a native Apple text presenter".into());
     }
-    if scene.is_none() && super::plan_uses_gradient(p) {
+    let host = target.map(|t| t.host.presenter());
+    let android = host == Some(AdmissionHost::AndroidCanvas);
+    let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
+    // The Apple metric column alone does not select a scene presenter.
+    let presents_gradients_and_rotation = android || (apple && scene.is_some());
+    if !presents_gradients_and_rotation && super::plan_uses_gradient(p) {
         return Err("linear backgrounds require a native LinearGradient presenter".into());
     }
-    let host = native_target.map(|t| t.host);
-    if host == Some(AdmissionHost::AndroidCanvas) {
+    if android {
         if let Some(issue) = android_style_refusals(p).next() {
             return Err(format!("{} {}", issue.message, issue.repair));
         }
+        let wrong = |cmd, n| exact_core_plan::any_command(p, |name, argc| name == cmd && argc != n);
+        if wrong("scrollIntoView", 7) {
+            return Err("Android supports only keyed scrollIntoView on a virtualized list".into());
+        }
+        if wrong("focus", 1) || wrong("blur", 0) {
+            return Err("Android field commands require focus(id) or blur()".into());
+        }
     }
-    // The metric column alone cannot supply a transform presenter.
-    let presents_rotation = match host {
-        Some(AdmissionHost::UIKit | AdmissionHost::AppKit) => scene.is_some(),
-        Some(AdmissionHost::AndroidCanvas) => true,
-        _ => false,
-    };
-    if !presents_rotation
-        && p.bindings
-            .iter()
-            .any(|b| exact_core_plan::presentation::rotates(&b))
-    {
+    if !presents_gradients_and_rotation && p.bindings.iter().any(|b| rotates(&b)) {
         return Err("Select the native UIKit transform presenter, use a literal z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
     }
     if scene.is_none() && host != Some(AdmissionHost::UIKit) {

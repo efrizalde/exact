@@ -704,6 +704,9 @@ pub(super) fn restack<'a>(
             .filter_map(|w| w.downcast::<Fixed>().ok())
             .find(|parent| siblings.contains_key(parent))
         {
+            if flags.contains(Flags::ACTIVE) && gone.is::<Button>() && gone.is_focus() {
+                scroll::retire_press(gone, &parent);
+            }
             *pending.entry(parent).or_insert(Flags::empty()) |= flags;
         }
     }

@@ -37,9 +37,7 @@ fn fixed_card_insets_survive_controller_reports_and_withdrawal() {
         for fixed in [None, Some(0.), Some(8.5)] {
             let attr = fixed.map_or(String::new(), |n| format!("cardInset={n}"));
             let plan = panel(style, &attr);
-            let mut inputs = host(sample_at(669., 600.).viewport());
-            inputs.column = Column::Ios;
-            let mut engine = CoreEngine::product(&plan, 1, inputs, uikit_links()).unwrap();
+            let mut engine = uikit(&plan, host(sample_at(669., 600.).viewport()));
             engine.open("/").unwrap();
             let mut scene = Snapshot::default();
             sync_snapshot(&mut engine, &mut scene);

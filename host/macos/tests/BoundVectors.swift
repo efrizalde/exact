@@ -172,10 +172,13 @@ precondition(near(recycledLayers[0].lineWidth, 2.0))
 precondition(near(recycledLayers[0].strokeColor!.alpha, 0.4))
 
 // Two views share a baked record but update their layers independently.
-let peer = SceneVectorView(nodeId: 200, frame: CGRect(x: 0, y: 0, width: 24, height: 24))
+let peer = SceneVectorView(nodeId: 200)
 let peerSnap = makeSnapshot(dWire: wire2, strokeWidth: 5.0, strokeOpacity: 0.8, radius: 3.0)
 precondition(configureMacVectorView(peer, 1, peerSnap, host, "peer"))
+peer.frame = view.frame
+peer.updateLayer()
 let peerLayers = shapeLayers(of: peer)
+precondition(peerLayers.count == 2 && peer.layer?.contents == nil)
 precondition(
   nearRect(peerLayers[0].path!.boundingBoxOfPath, CGRect(x: 2, y: 4, width: 18, height: 14)))
 precondition(near(peerLayers[0].lineWidth, 5.0))

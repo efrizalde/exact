@@ -468,8 +468,7 @@ private func checkIdleLayerParity() {
   precondition(label.layer?.contents == nil && label.bitmap == nil, "hidden label kept bitmap")
   precondition(glyph.layer?.contents == nil && glyph.bitmap == nil, "hidden glyph kept bitmap")
   precondition(
-    icon.layer?.sublayers?.first?.contents == nil
-      && icon.layer?.sublayers?.first?.sublayers?.isEmpty != false,
+    icon.layer?.contents == nil && icon.layer?.sublayers?.isEmpty != false,
     "hidden vector kept backing")
   precondition(!panel.canBecomeKeyView, "hidden box remained focusable")
   precondition(
@@ -508,7 +507,8 @@ private func checkIdleLayerParity() {
         text.layer?.contents == nil && text.bitmap == nil, "collapsed text kept bitmap")
     } else {
       precondition(
-        icon.layer?.sublayers?.first?.sublayers?.isEmpty != false, "collapsed vector kept shapes")
+        icon.layer?.contents == nil && icon.layer?.sublayers?.isEmpty != false,
+        "collapsed vector kept shapes")
     }
     view.setFrameSize(size)
     view.layout()

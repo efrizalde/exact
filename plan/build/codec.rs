@@ -13,6 +13,7 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
     let mut base_mask: u128 = 0;
     let mut comp_mask: u128 = 0;
     let mut frames_mask: u128 = 0;
+    let mut failure_mask: u128 = 0;
     let mut paginated_mask: u128 = 0;
     let mut core_mask: u128 = 0;
     let mut opt_mask: u128 = 0;
@@ -53,6 +54,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             frames_mask |= bit;
         } else if t.component_extension {
             comp_mask |= bit;
+        } else if t.failure_extension {
+            failure_mask |= bit;
         } else if t.paginated_extension {
             paginated_mask |= bit;
         } else {
@@ -64,7 +67,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             core_mask |= bit;
         }
     }
-    let all_mask = base_mask | comp_mask | frames_mask | paginated_mask;
+    let all_mask = base_mask | comp_mask | frames_mask | paginated_mask | failure_mask;
+    let _ = writeln!(w, "    /// Mask admitting mutation failure handlers.\n    pub const FAILURE_MASK: u128 = {failure_mask:#034x};");
     let _ = writeln!(
         w,
         "    /// Mask admitting core tables and `list_maxima`.\n    pub const BASE_MASK: u128 = {base_mask:#034x};"
@@ -1024,6 +1028,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(w, "        self.validate_rows_in::<ADMITTED>(code)?;");
     let _ = writeln!(w, "        self.validate_base_semantics_in(code)?;");
+    let _ = writeln!(w, "        if (ADMITTED & table_id::FAILURE_MASK) != 0 {{ self.validate_mutation_failures()?; }}");
     let _ = writeln!(
         w,
         "        if (ADMITTED & table_id::PAGINATED_MASK) != 0 {{ self.validate_resource_pages_in(code)?; }}"

@@ -11,6 +11,19 @@ pub fn plan_uses_images(p: &Plan) -> bool {
         .any(|n| n.node_type == exact_kernel_style::generated::NodeType::Image as u8)
 }
 
+/// Only image listeners select the canvas result queue. Native views have their own load events.
+pub fn plan_uses_image_events(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| {
+        n.node_type == exact_kernel_style::generated::NodeType::Image as u8
+            && n.handlers.iter().any(|id| {
+                matches!(
+                    p.handler(id).event,
+                    exact_plan::EventKind::Load | exact_plan::EventKind::Error
+                )
+            })
+    })
+}
+
 /// Whether `p` declares >= 2 `tab` routes and may mount a native root `role="tablist"`
 /// without `appearance="none"` whose `role="tab"` children carry symbols or bundled PNGs
 /// (`LLP 1059` / `LLP 1212` native `UITabBarController` projection).
@@ -509,12 +522,31 @@ pub fn plan_uses_dialogs(p: &Plan) -> bool {
     exact_core_plan::dialog_commands_required(p) || exact_core_plan::needs_dialogs(p)
 }
 
-/// Whether `p` declares any `Video` node (excluding `<audio>`, which carries `SemanticTag = "audio"`).
-pub fn plan_uses_video(p: &Plan) -> bool {
-    let video_type = exact_kernel_style::generated::NodeType::Video as u8;
+fn video_nodes(p: &Plan) -> impl Iterator<Item = exact_plan::NodesRow> + '_ {
+    let video = exact_kernel_style::generated::NodeType::Video as u8;
     p.nodes
         .iter()
-        .any(|n| n.node_type == video_type && !exact_core_plan::native_tables::is_audio(p, &n))
+        .filter(move |n| n.node_type == video && !exact_core_plan::native_tables::is_audio(p, n))
+}
+
+/// Whether `p` declares a video. Audio uses the same node with a different semantic tag.
+pub fn plan_uses_video(p: &Plan) -> bool {
+    video_nodes(p).next().is_some()
+}
+
+/// Whether a video in `p` can ask a host for native playback controls (`P9`).
+pub fn plan_uses_video_controls(p: &Plan) -> bool {
+    video_control_sites(p).next().is_some()
+}
+
+/// The video `controls` bindings that are not the literal `false`.
+pub fn video_control_sites(p: &Plan) -> impl Iterator<Item = exact_core_plan::AdmissionSite> + '_ {
+    video_nodes(p)
+        .flat_map(|n| n.bindings.iter())
+        .filter(move |&id| {
+            exact_core_plan::native_tables::requests_playback_controls(p, &p.binding(id))
+        })
+        .map(exact_core_plan::AdmissionSite::Binding)
 }
 
 /// Whether `p` declares any `textarea` with literal `field-sizing="content"` (`LLP 1245.001`, `P9`).

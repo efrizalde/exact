@@ -570,3 +570,64 @@ fn seeded_prose_before_a_fence_keeps_its_own_styles() {
     source.replace_range(cut..end, "## Visit\n");
     check_styles(&doc, &source, "remove opener");
 }
+
+#[test]
+fn seeded_table_rows_keep_cell_styles_until_the_table_ends() {
+    let row = "| *Report* | 🦊 [link](url) |\r\n";
+    let prefix = format!("Title | Notes\r\n:-- | --:\r\n{}", row.repeat(80));
+    let mut source = format!("{prefix}# Name | **bold**\r\n~~~ | *plain*\n{row}## End\n");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let original = doc.markdown().unwrap();
+    let at = prefix.encode_utf16().count();
+    let mut prior = "# Name | **bold**";
+    for (text, table) in [
+        ("# Name | **bold**", true),
+        ("# *one | two*", true),
+        ("| *one\\|two* | [^a]", true),
+        ("- [x] 東京 | ~~past~~\n| next | `now`", true),
+        ("# Name", false),
+        ("# Name | **bold**", true),
+        ("", false),
+        ("- [ ] *a\\|b*", true),
+        ("| end |", true),
+    ] {
+        doc.replace(at..at + prior.encode_utf16().count(), text)
+            .unwrap();
+        source.replace_range(prefix.len()..prefix.len() + prior.len(), text);
+        prior = text;
+        check_styles(&doc, &source, text);
+        let mut view = doc.markdown().unwrap();
+        assert_eq!(view.context(81), 81..82);
+        if table {
+            assert_eq!(view.context(82), 82..83);
+        }
+        let following = 84 + text.matches('\n').count();
+        assert_eq!(view.line(following).iter().any(|s| s.italic), table);
+    }
+    let rule = "Title | Notes\r\n".len();
+    doc.replace(rule..rule + 1, "X").unwrap();
+    source.replace_range(rule..rule + 1, "X");
+    check_styles(&doc, &source, "break the table rule");
+    assert_eq!(original.context(82), 82..83);
+}
+
+#[test]
+fn seeded_literal_pipes_allow_local_edits_until_a_table_forms() {
+    let line = "*Report* | Visits\n";
+    let mut source = line.repeat(160);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let at = 64 * line.len();
+    let rule = "|--|--|\n";
+    for add in [rule, ""] {
+        let end = if add.is_empty() { at + rule.len() } else { at };
+        doc.replace(at..end, add).unwrap();
+        source.replace_range(at..end, add);
+        check_styles(&doc, &source, add);
+        let view = doc.markdown().unwrap();
+        if add.is_empty() {
+            assert!(view.context(96).len() <= 64);
+        } else {
+            assert_eq!(view.context(96), 96..97);
+        }
+    }
+}

@@ -1336,7 +1336,7 @@ impl List {
             self.body_reads.extend(facts.reads());
             mounted.push(Mounted { child, slot, facts });
         }
-        tree::place(
+        let inserted = tree::place(
             turn,
             parent,
             edits,
@@ -1346,9 +1346,7 @@ impl List {
             crate::held,
             program.publish,
         )?;
-        self.mounted = Rc::new(mounted);
-        self.placed(turn, parent);
-        if rank != self.mounted.len() || !dropped.is_empty() || !updated.is_empty() {
+        if !inserted.is_empty() || !dropped.is_empty() || !updated.is_empty() {
             let mounts = Rc::make_mut(&mut self.mounts);
             for (root, before) in updated {
                 let mut after = BTreeSet::new();
@@ -1358,8 +1356,9 @@ impl List {
                 }
                 dropped.extend(before.into_iter().filter(|id| !after.contains(id)));
             }
-            mounts.exchange(&self.mounted, &dropped, &mut walk, turn);
+            mounts.exchange(&mut mounted, inserted, &dropped, &mut walk, turn);
         }
+        self.mounted = Rc::new(mounted);
         Ok(Patch {
             index_turn: None,
             #[cfg(test)]

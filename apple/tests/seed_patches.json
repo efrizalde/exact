@@ -2406,8 +2406,8 @@
         "viewport-loses-scroll-origin"
       ],
       "infrastructure": false,
-      "find": "let previous = rebase ?",
-      "replace": "let previous = rebase && !seeded(\"viewport-loses-scroll-origin\") ?"
+      "find": "        scroll.contentOffset = restored\n",
+      "replace": "        scroll.contentOffset = rebase && seeded(\"viewport-loses-scroll-origin\")\n          ? CGPoint(x: restored.x, y: restored.y + 1) : restored\n"
     },
     {
       "file": "Viewport.swift",

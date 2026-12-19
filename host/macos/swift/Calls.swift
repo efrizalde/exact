@@ -26,10 +26,10 @@ final class MacCalls {
   static func start(_ host: SessionView, plan: Data, bytes: Data, library: String?) -> Bool {
     let wake = CallWake()
     wake.host = host
-    let handle = plan.withUnsafeBytes { p in
+    let handle = withDecodedPlanBytes(plan) { p in
       bytes.withUnsafeBytes { b in
         exact_mac_calls_start(
-          p.bindMemory(to: UInt8.self).baseAddress, p.count,
+          p.baseAddress, p.count,
           b.bindMemory(to: UInt8.self).baseAddress, b.count, library,
           Unmanaged.passRetained(wake).toOpaque(),
           { context, refused in

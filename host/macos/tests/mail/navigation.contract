@@ -38,6 +38,10 @@ component App:
       focus("message")
     else:
       keys = keys + "E" + k
+  action focusDraft:
+    focus("draft")
+  action selectDraft:
+    selectText("draft")
   action messageKey(k: string):
     if k == "Escape":
       blur()
@@ -205,8 +209,14 @@ component App:
               text "All"
             button press=switchSource tabindex=(ranked ? 1 : 0) testId="recent-first":
               text "Choose"
-            button press=previous tabindex=0 testId="recent-last":
-              text "Done"
+            scroll width=180 height=40 testId="sheet-list":
+              column height=100 flex-shrink=0:
+                column height=60
+                scroll width=180 height=40 overflow-x="auto" overflow-y="hidden" testId="sheet-strip":
+                  row width=300 height=36 flex-shrink=0:
+                    column width=220
+                    button press=previous tabindex=0 testId="recent-last" width=80 height=32:
+                      text "Done"
             column position="absolute" left=40 top=150 width=90 height=30 background-color="red" testId="sheet-pad" hover=overSheet pointerdown=sheetDown pointerup=sheetUp cursor="col-resize"
             text pointerLog testId="sheet-pointer"
         if e.name == "address" && !recent:
@@ -256,10 +266,10 @@ component App:
             scroll id="conversation" testId="contents" width=320 height=200 padding-inline=0 padding-top=(fixed ? "32px" : minimum ? "max(140px, env(safe-area-inset-top))" : "env(safe-area-inset-top)"):
               column height=600:
                 text "Message body" testId="body"
-                textarea(value=draft, input=compose, aria-label="Draft", testId="draft", width=220, height=50)
-                button press=pause testId="pause":
+                textarea(id="draft", value=draft, input=compose, aria-label="Draft", testId="draft", width=220, height=50)
+                button press=pause tabindex=0 testId="pause":
                   text "Pause"
-                button press=edit testId="edit":
+                button press=edit tabindex=0 testId="edit":
                   text (editing ? "Done" : "Edit")
                 button press=toggle testId="toggle":
                   text "Change padding"
@@ -275,3 +285,7 @@ component App:
               button press=edit tabindex=(ranked ? 2 : 0) testId="last":
                 text "Edit"
             text (ranked ? "Ranked" : "Natural") testId="order"
+            button press=focusDraft tabindex=-1 testId="focus-draft":
+              text "Write"
+            button press=selectDraft tabindex=-1 testId="select-draft":
+              text "Select draft"

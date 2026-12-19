@@ -267,6 +267,7 @@ enum Reply {
     Correct,
     Select,
     ReadOnly,
+    Insert(&'static [u16]),
 }
 
 #[implement(ITextStoreACPSink)]
@@ -281,6 +282,23 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
         unsafe {
             let end = self.text.GetEndACP()?;
             self.calls.borrow_mut().push(Call::Grant(flags.0, end));
+            if let Reply::Insert(units) = self.reply.get() {
+                let query = flags == TS_LF_READ;
+                let mut start = -1;
+                let mut last = -1;
+                let mut change = TS_TEXTCHANGE::default();
+                self.text.InsertTextAtSelection(
+                    if query { TS_IAS_QUERYONLY } else { 0 },
+                    units,
+                    &mut start,
+                    &mut last,
+                    if query { null_mut() } else { &mut change },
+                )?;
+                check(start == 1 && last == 1 + units.len() as i32)?;
+                return check(
+                    query || (change.acpStart, change.acpOldEnd, change.acpNewEnd) == (1, 2, last),
+                );
+            }
             if self.reply.get() == Reply::Correct {
                 self.text.SetText(0, 0, 1, &[0x41])?;
                 self.text.SetText(0, 1, 2, &[0x42])?;
@@ -344,7 +362,7 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
                     check(result.is_ok() == (self.reply.get() == Reply::Read))
                 }
                 Reply::Reject | Reply::ReadOnly => Err(E_FAIL.into()),
-                Reply::Normal | Reply::Correct | Reply::Select => Ok(()),
+                Reply::Normal | Reply::Correct | Reply::Select | Reply::Insert(_) => Ok(()),
             }
         }
     }
@@ -384,6 +402,84 @@ fn listen(text: &ITextStoreACP) -> Result<ComObject<Listener>> {
         )?;
     }
     Ok(sink)
+}
+
+#[test]
+fn seeded_service_can_redirect_a_split_character_without_moving_the_range() -> Result<()> {
+    let store = Store::new(HWND::default(), field());
+    store.select_span(2..2)?;
+    store.navigate(Motion::Home, true)?;
+    let text = store.to_interface::<ITextStoreACP>();
+    let sink = listen(&text)?;
+    sink.reply.set(Reply::Select);
+    let pending = Default::default();
+    let decode = |unit| exact_windows_editor::tsf::character(&pending, unit, &store);
+    // The first write reverses the active end. The second repeats it.
+    for expected in [None, Some('🦊')] {
+        assert_eq!(store.selection(), 0..2);
+        assert_eq!(decode(0xd83e), None);
+        unsafe { text.RequestLock(TS_LF_READWRITE.0)?.ok()? };
+        assert_eq!(store.selection(), 0..2);
+        assert_eq!(decode(0xdd8a), expected);
+    }
+    unsafe { text.UnadviseSink(&sink.to_interface::<ITextStoreACPSink>()) }
+}
+
+#[test]
+fn seeded_service_insertion_queries_agree_with_writes() -> Result<()> {
+    for (units, replacement, multiline) in [
+        (&[13][..], None, false),
+        (&[10], None, false),
+        (&[0xd83e], None, true),
+        (&[0xdd8a], None, false),
+        (&[13, 10], Some("\r\n"), true),
+        (&[0xd83e, 0xdd8a], Some("🦊"), false),
+        (&[], Some(""), false),
+    ] {
+        let mut doc = field().with_limit(3);
+        doc.select(1..2).unwrap();
+        let store = Store::open(HWND::default(), doc, multiline, None);
+        store.enable_history();
+        store.insert("Z")?;
+        assert!(store.undo()?);
+        assert_eq!(store.take_edits().len(), 2);
+        let text = store.to_interface::<ITextStoreACP>();
+        let sink = listen(&text)?;
+        sink.reply.set(Reply::Insert(units));
+        let expected = if replacement.is_some() {
+            S_OK
+        } else {
+            E_INVALIDARG
+        };
+        unsafe {
+            assert_eq!(text.RequestLock(TS_LF_READ.0)?, expected, "query {units:?}");
+            assert_eq!(store.value()?, "ab");
+            assert_eq!(store.selection(), 1..2);
+            assert_eq!(store.history_steps(), (false, true));
+            assert!(store.take_edits().is_empty());
+            assert_eq!(
+                text.RequestLock(TS_LF_READWRITE.0)?,
+                expected,
+                "write {units:?}"
+            );
+            text.UnadviseSink(&sink.to_interface::<ITextStoreACPSink>())?;
+        }
+        if let Some(inserted) = replacement {
+            assert_eq!(store.value()?, format!("a{inserted}"));
+            let end = 1 + units.len();
+            assert_eq!(store.selection(), end..end);
+            assert_eq!(store.take_edits().len(), 1);
+            assert!(store.undo()?);
+        } else {
+            assert!(store.take_edits().is_empty());
+        }
+        assert_eq!(store.value()?, "ab");
+        assert_eq!(store.selection(), 1..2);
+        assert!(!store.undo()?);
+        assert!(store.redo()?);
+        assert_eq!(store.value()?, format!("a{}", replacement.unwrap_or("Z")));
+    }
+    Ok(())
 }
 
 #[test]
@@ -856,6 +952,10 @@ impl ITfEditSession_Impl for Session_Impl {
             let composition = owner.StartComposition(cookie, &range, &sink)?;
             range.SetText(cookie, 0, &[0x6771, 0x4eac])?;
             check(self.store.value()?.starts_with("東京"))?;
+            let service: ITfInsertAtSelection = self.context.cast()?;
+            let query = |units| service.InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, units);
+            query(&[0xd83e, 0xdd8a])?;
+            check(query(&[13]).is_err())?;
             composition.EndComposition(cookie)?;
             let mut out = [0; 2];
             let mut read = 0;
@@ -1016,6 +1116,7 @@ fn windows_text_services_edit_and_read_the_same_store() -> Result<()> {
                     .RequestEditSession(binding.client(), &session, TF_ES_SYNC | TF_ES_READWRITE)?
                     .ok()
             };
+            assert!(!binding.character(0xd83e)?);
             store.set_limit(2);
             write()?;
             assert!(read_back.replace(false));
@@ -1027,6 +1128,7 @@ fn windows_text_services_edit_and_read_the_same_store() -> Result<()> {
             assert_eq!(rejected[1].replaced, 0..2);
             assert!(rejected[1].inserted.is_empty());
             store.set_limit(4);
+            assert!(!binding.character(0xdd8a)?);
             write()?;
             assert_eq!(store.selection(), 2..2);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);

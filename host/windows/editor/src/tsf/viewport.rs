@@ -1019,6 +1019,10 @@ impl Layout {
         Ok((rect, clipped.into()))
     }
 
+    pub fn scrolled_from(&self, old: &Self) -> bool {
+        self.revision == old.revision && self.repaint_pair(old, true).is_some()
+    }
+
     // Navigation can borrow free history slots for long paragraphs.
     // Keep the original size during a resize drag.
     pub fn can_save(&self, next: &Self, saved: Option<&Self>) -> bool {
@@ -1032,6 +1036,9 @@ impl Layout {
             });
             if self.target != next.target || !available {
                 return false;
+            }
+            if next.scrolled_from(self) {
+                return self.fits_with(None);
             }
         }
         let retained = next.paragraphs[0].number..=next.paragraphs.back().unwrap().number;
@@ -1094,7 +1101,7 @@ impl Layout {
         let tall = self.wrap_width.is_some()
             && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32;
         if scrolling {
-            return (tall && a.x == b.x && a.layout == b.layout).then_some((a, b));
+            return (tall && a.x == b.x && a.y != b.y && a.layout == b.layout).then_some((a, b));
         }
         let fixed = || a.y == b.y && a.text.may_have_pictures() && b.text.may_have_pictures();
         (colored && a.x == b.x && (tall || fixed())).then_some((a, b))

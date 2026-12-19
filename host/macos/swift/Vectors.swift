@@ -61,17 +61,20 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   // The view can receive new geometry while its layers are absent.
   private struct BoundShape {
     var wire: String?
-    var radius: CGFloat?
+    var radius, strokeWidth, strokeOpacity: CGFloat?
     var path: CGPath?
-    var strokeWidth: CGFloat?
-    var strokeOpacity: CGFloat?
   }
+
+  private static let noActions: NSDictionary = [
+    "transform": NSNull(), "sublayerTransform": NSNull(),
+    "fillColor": NSNull(), "strokeColor": NSNull(), "path": NSNull(), "lineWidth": NSNull(),
+  ]
 
   var nodeId: UInt32
   var incarnation: UInt64 = 1
   private var store: MacVectorStore?
   private var drawing: VectorDrawing?
-  private let rootLayer = CALayer()
+  private var rootLayer: CALayer?
   private var shapeLayers: [CALayer] = []
   private var rowColors: [(UInt32, UInt32)?] = []
   private var bindings: [Int: BoundShape] = [:]
@@ -83,25 +86,30 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
     super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
     layerContentsRedrawPolicy = .onSetNeedsDisplay
-    rootLayer.anchorPoint = .zero
-    rootLayer.actions = ["transform": NSNull(), "sublayerTransform": NSNull()]
-    layer?.addSublayer(rootLayer)
-    layer?.masksToBounds = true
   }
 
-  required init?(coder: NSCoder) {
-    preconditionFailure("create SceneVectorView programmatically")
-  }
+  required init?(coder: NSCoder) { preconditionFailure("create SceneVectorView programmatically") }
 
   override var isFlipped: Bool { true }
   override var isOpaque: Bool { false }
+  override var wantsUpdateLayer: Bool { true }
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-  private func resetDrawing() {
-    display(nil)
-    bindings.removeAll()
+  private func clearLayers() {
+    guard let rootLayer else { return }
+    rootLayer.removeFromSuperlayer()
+    self.rootLayer = nil
+    shapeLayers.removeAll(keepingCapacity: true)
+  }
+
+  private func clearDisplay(resetBindings: Bool = false) {
+    drawing = nil
+    layer?.contents = nil
+    clearLayers()
+    if resetBindings { bindings.removeAll() }
   }
 
   func resetForRecycle(newId: UInt32) {
@@ -114,7 +122,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
     if appearance != nil { appearance = nil }
     rowColors.removeAll(keepingCapacity: true)
-    resetDrawing()
+    clearDisplay(resetBindings: true)
   }
 
   func configure(
@@ -125,8 +133,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     if self.store !== store || self.site != id {
       self.store = store
       self.site = id
-      resetDrawing()
-      setAccessibilityRole(.image)
+      clearDisplay(resetBindings: true)
     }
     current = hasCurrent ? (currentLight, currentDark) : nil
     rowColors = rec.rows.enumerated().map { index, row in
@@ -137,7 +144,11 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       self.label = ax
       setAccessibilityLabel(ax.isEmpty ? nil : ax)
     }
-    repaint()
+    if !bounds.isEmpty && (window != nil || !rec.boundShapes.isEmpty) {
+      repaint()
+    } else {
+      needsDisplay = true
+    }
   }
 
   private func setOutline(_ node: Int, _ path: CGPath) {
@@ -182,7 +193,10 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     drawing = nil
   }
 
-  private func rebuildLayers(for rec: VectorRecord) {
+  private func makeLayers(for rec: VectorRecord) -> CALayer {
+    let root = CALayer()
+    root.anchorPoint = .zero
+    root.setValue(Self.noActions, forKey: #keyPath(CALayer.actions))
     for (index, node) in rec.nodes.enumerated() {
       let l: CALayer =
         node.shape.map { s in
@@ -194,34 +208,35 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
           shape.lineCap = s.cap == .round ? .round : (s.cap == .square ? .square : .butt)
           shape.lineJoin = s.join == .round ? .round : (s.join == .bevel ? .bevel : .miter)
           shape.miterLimit = s.miter
-          if !s.dashes.isEmpty {
-            shape.lineDashPattern = s.dashes.map { NSNumber(value: Double($0)) }
-            shape.lineDashPhase = s.dashOffset
-          }
-          shape.actions = [
-            "fillColor": NSNull(), "strokeColor": NSNull(), "path": NSNull(), "lineWidth": NSNull(),
-          ]
+          shape.lineDashPattern =
+            s.dashes.isEmpty ? nil : s.dashes.map { NSNumber(value: Double($0)) }
+          shape.lineDashPhase = s.dashOffset
+          shape.setValue(Self.noActions, forKey: #keyPath(CALayer.actions))
           return shape
         } ?? CALayer()
       l.anchorPoint = .zero
       l.opacity = node.opacity
       if let t = node.transform { l.setAffineTransform(t) }
-      (node.parent.map { shapeLayers[$0] } ?? rootLayer).addSublayer(l)
+      (node.parent.map { shapeLayers[$0] } ?? root).addSublayer(l)
       shapeLayers.append(l)
     }
+    return root
   }
 
+  private var rasterScale: CGFloat {
+    window.map { macRasterScale(self, $0.backingScaleFactor) } ?? layer?.contentsScale ?? 1
+  }
+
+  override func updateLayer() { repaint() }
+
   func repaint() {
-    guard let store, !isHiddenOrHasHiddenAncestor else { return }
-    guard !bounds.isEmpty else {
-      if drawing != nil || !shapeLayers.isEmpty { display(nil) }
-      return
-    }
+    guard let store, !isHiddenOrHasHiddenAncestor, let layer else { return }
+    guard !bounds.isEmpty else { return clearDisplay() }
     let appearance = macViewAppearance(self)
     let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    let scale = window?.backingScaleFactor ?? rootLayer.contentsScale
+    let scale = rasterScale
     let tint = current.map { dark ? $0.1 : $0.0 }
-    let rows = rowColors.map { pair in pair.map { dark ? $0.1 : $0.0 } }
+    let rows = rowColors.isEmpty ? [] : rowColors.map { pair in pair.map { dark ? $0.1 : $0.0 } }
     let key = VectorDrawing(
       site: site, size: bounds.size, scale: scale, dark: dark, tint: tint,
       system: tint == nil || rows.contains(nil) ? macLabelInk(appearance) : nil, rows: rows)
@@ -230,16 +245,22 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
-    rootLayer.bounds = CGRect(origin: .zero, size: key.size)
-    rootLayer.contentsScale = scale
+    layer.contentsScale = scale
     guard let rec = store.records[key.site]?.record else { return }
     if rec.boundShapes.isEmpty, let image = store.images[key] {
-      display(image)
+      display(image, on: layer)
       return
     }
-    rootLayer.contents = nil
-    rootLayer.sublayerTransform = CATransform3DMakeAffineTransform(rec.viewBoxTransform(key.size))
-    if shapeLayers.isEmpty { rebuildLayers(for: rec) }
+    layer.contents = nil
+    let root = rootLayer ?? makeLayers(for: rec)
+    if root.superlayer !== layer {
+      rootLayer = root
+      layer.addSublayer(root)
+      layer.masksToBounds = true
+    }
+    root.bounds = CGRect(origin: .zero, size: key.size)
+    root.contentsScale = scale
+    root.sublayerTransform = CATransform3DMakeAffineTransform(rec.viewBoxTransform(key.size))
     func resolve(_ paint: VectorPaint, opacity: CGFloat) -> CGColor? {
       let rgba: UInt32?
       switch paint {
@@ -270,22 +291,21 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     else { return }
     ctx.translateBy(x: 0, y: CGFloat(h))
     ctx.scaleBy(x: scale, y: -scale)
-    rootLayer.render(in: ctx)
+    root.render(in: ctx)
     guard let image = ctx.makeImage() else { return }
     store.remember(image, for: key)
-    display(image)
+    display(image, on: layer)
   }
 
-  private func display(_ image: CGImage?) {
-    if image == nil { drawing = nil }
-    rootLayer.contents = image
-    rootLayer.sublayers = nil
-    shapeLayers.removeAll(keepingCapacity: image != nil)
+  private func display(_ image: CGImage, on layer: CALayer) {
+    layer.contentsGravity = .resize
+    layer.contents = image
+    clearLayers()
   }
 
   override func viewDidHide() {
     super.viewDidHide()
-    display(nil)
+    clearDisplay()
   }
 
   override func viewDidUnhide() {
@@ -295,25 +315,24 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    repaint()
+    if window != nil { needsDisplay = true }
   }
-
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    repaint()
+    if window != nil { needsDisplay = true }
   }
-
   override func layout() {
     super.layout()
-    if drawing?.size != bounds.size { repaint() }
+    if bounds.isEmpty {
+      clearDisplay()
+    } else if drawing?.size != bounds.size || drawing?.scale != rasterScale {
+      if !bindings.isEmpty { repaint() } else { needsDisplay = true }
+    }
   }
-
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
-    repaint()
+    if !bounds.isEmpty { needsDisplay = true }
   }
-
-  override func isAccessibilityElement() -> Bool {
-    !axHidden && !(accessibilityLabel() ?? "").isEmpty
-  }
+  override func accessibilityRole() -> NSAccessibility.Role? { .image }
+  override func isAccessibilityElement() -> Bool { !axHidden && !label.isEmpty }
 }

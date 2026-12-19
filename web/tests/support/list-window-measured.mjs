@@ -957,9 +957,9 @@ async function retryNextGesture(page, port, frames) {
   await page.setViewportSize({ width: 420, height: port === 'document' ? 100 : 160 });
   await frames(page);
   const initial = await portGeometry(page, port);
+  expect(initial.rail, 'the tall row is still at its estimate').toBe(1100);
   const sample = () => portGeometry(page, port);
   await refusalAttempts(page);
-  await page.evaluate(() => { window.holdRowMeasurements = 'row-20'; });
   await goTo(page, port, initial.railStart + 750, true);
   await frames(page);
   await page.evaluate(() => { window.holdScrollEnd = true; });
@@ -1156,6 +1156,8 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     }));
 
   const heldMeasurements = [pauseRowMeasurements, holdScrollEnd];
+  // A first paint can measure the tall row before the refused crossing begins.
+  const heldTail = [...heldMeasurements, () => { window.holdRowMeasurements = 'row-20'; }];
   function sequence(port, mode, scenario, change = html => html, suffix = '', settlesInside = false) {
     const short = ['S1', 'S2', 'S3', 'S6', 'S7', 'S8', 'return'].includes(scenario);
     const fixture = settlesInside ? '-edge-short-settled' : short ? '-edge-short-page' : '-edge-long-page';
@@ -1167,7 +1169,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     test(`scroll before append ${port} ${mode}`, () =>
       withPage(port, mode, page => scrollBeforeAppend(page, port, frames), '-scroll-before-append'));
     test(`retry next gesture ${port} ${mode}`, () =>
-      withPage(port, mode, page => retryNextGesture(page, port, frames), '-retry-next-gesture', heldMeasurements));
+      withPage(port, mode, page => retryNextGesture(page, port, frames), '-retry-next-gesture', heldTail));
     for (const kind of ['stepped', 'not-fit']) test(`width ${kind} crossing ${port} ${mode}`, () =>
       withPage(port, mode, page => widthApproach(page, port, frames, kind), '-approach-tall', holdScrollEnd));
   }
@@ -1298,7 +1300,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     ]) {
       const suffix = '-' + control + '-' + name.replaceAll(' ', '-');
       changeDocument('element-release' + fixture, suffix, html => change(probe(html)));
-      const result = withPage('element', 'release', run, fixture + suffix, heldMeasurements);
+      const result = withPage('element', 'release', run, fixture + suffix, name === 'new gesture' ? heldTail : heldMeasurements);
       if (reading) expect(await failure(result)).toMatch(new RegExp(reading));
       else await result;
     }

@@ -522,7 +522,8 @@ pub(super) fn split_drafts(
                 }
             } else if let Some((row, _)) = press {
                 code.push_str(&format!(
-                    "{}addEventListener('DOMContentLoaded',()=>import({}).then(m=>m.default(r,regionState,{row})));\n",
+                    // Let WebKit restore the window before the module request keeps the document loading.
+                    "{}addEventListener('DOMContentLoaded',()=>setTimeout(()=>import({}).then(m=>m.default(r,regionState,{row}))));\n",
                     GUARD[usize::from(literal_build)],
                     cold::PRESS,
                 ));

@@ -42,6 +42,14 @@ use scene_delta::{
 };
 use shared::Pool;
 pub use slot::SlotId;
+
+/// The role a live element must have when a dialog command settles.
+#[derive(Clone, Copy)]
+pub enum DialogTarget {
+    Modal,
+    Popover,
+    Anchor,
+}
 use slot::{PagedColumn, SlotAllocator};
 use vm::{MiniPlan, OpcodeTable, PlanLoader, VmBudget};
 
@@ -936,95 +944,112 @@ impl Turn<'_> {
     pub fn is_live(&self, id: SlotId) -> bool {
         self.session.arena.contains(id) && self.session.staged_text.get(id) != Some(&REMOVED_TEXT)
     }
-    /// Whether any live, staged node carries `id` and is a `<dialog>` or alertdialog popover.
-    pub fn has_dialog_target(&self, target_id: &str, popover_prop: u16) -> bool {
+    /// Resolve against this turn's writes, including removals and changes of role.
+    pub fn has_dialog_target(
+        &self,
+        target_id: &str,
+        popover_prop: u16,
+        kind: DialogTarget,
+    ) -> bool {
         use alloc::collections::{BTreeMap, BTreeSet};
         use scene_delta::{PropertyWrite, StringProperty};
-        let mut ids = BTreeMap::<SlotId, alloc::string::String>::new();
-        let mut dialog_tags = BTreeSet::<SlotId>::new();
-        let mut popovers = BTreeSet::<SlotId>::new();
-        let mut alerts = BTreeSet::<SlotId>::new();
+        if target_id.is_empty() {
+            return false;
+        }
+        let mut ids = BTreeMap::new();
+        let (mut dialog_tags, mut popovers, mut alerts) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let set_flag = |set: &mut BTreeSet<SlotId>, slot: SlotId, on: bool| {
+            if on {
+                set.insert(slot);
+            } else {
+                set.remove(&slot);
+            }
+        };
         let reader = &self.session.scene.reader;
         for index in 0..reader.len() {
             let Some(node) = reader.node_at(index) else {
                 continue;
             };
-            if let Ok(Some(id)) = node.properties.owned(StringProperty::Id) {
+            let props = &node.properties;
+            if let Ok(Some(id)) = props.owned(StringProperty::Id) {
                 ids.insert(node.id, id);
             }
-            if node
-                .properties
-                .string(StringProperty::SemanticTag)
-                .is_some_and(|s| s == "dialog")
-            {
-                dialog_tags.insert(node.id);
-            }
-            if node
-                .properties
-                .string(StringProperty::RoleTokens)
-                .is_some_and(|s| s == "alertdialog")
-            {
-                alerts.insert(node.id);
-            }
-            if node
-                .properties
-                .carried()
-                .is_some_and(|set| set.get(popover_prop).is_some())
-            {
-                popovers.insert(node.id);
-            }
+            set_flag(
+                &mut dialog_tags,
+                node.id,
+                props
+                    .string(StringProperty::SemanticTag)
+                    .is_some_and(|s| s == "dialog"),
+            );
+            set_flag(
+                &mut alerts,
+                node.id,
+                props
+                    .string(StringProperty::RoleTokens)
+                    .is_some_and(|s| s == "alertdialog"),
+            );
+            set_flag(
+                &mut popovers,
+                node.id,
+                props
+                    .carried()
+                    .is_some_and(|set| set.get(popover_prop).is_some()),
+            );
         }
         for write in &self.session.scratch.writes {
             match write {
                 Write::Remove(slot) => {
                     ids.remove(slot);
-                    dialog_tags.remove(slot);
-                    popovers.remove(slot);
-                    alerts.remove(slot);
+                    for set in [&mut dialog_tags, &mut popovers, &mut alerts] {
+                        set.remove(slot);
+                    }
                 }
                 Write::Property(slot, PropertyWrite::String(StringProperty::Id, text)) => {
-                    match text.as_ref().and_then(|t| t.try_string().ok()) {
-                        Some(id) => {
-                            ids.insert(*slot, id);
-                        }
-                        None => {
-                            ids.remove(slot);
-                        }
+                    if let Some(id) = text.as_ref().and_then(|t| t.try_string().ok()) {
+                        ids.insert(*slot, id);
+                    } else {
+                        ids.remove(slot);
                     }
                 }
                 Write::Property(slot, PropertyWrite::String(StringProperty::SemanticTag, text)) => {
-                    if text.as_ref().is_some_and(|t| *t == "dialog") {
-                        dialog_tags.insert(*slot);
-                    } else {
-                        dialog_tags.remove(slot);
-                    }
+                    set_flag(
+                        &mut dialog_tags,
+                        *slot,
+                        text.as_ref().is_some_and(|t| *t == "dialog"),
+                    );
                 }
                 Write::Property(slot, PropertyWrite::String(StringProperty::RoleTokens, text)) => {
-                    if text.as_ref().is_some_and(|t| *t == "alertdialog") {
-                        alerts.insert(*slot);
-                    } else {
-                        alerts.remove(slot);
-                    }
+                    set_flag(
+                        &mut alerts,
+                        *slot,
+                        text.as_ref().is_some_and(|t| *t == "alertdialog"),
+                    );
                 }
                 Write::Property(slot, PropertyWrite::Section(change)) => {
                     if let Some((col, value)) = change.column() {
                         if col == popover_prop {
-                            if value.is_some() {
-                                popovers.insert(*slot);
-                            } else {
-                                popovers.remove(slot);
-                            }
+                            set_flag(&mut popovers, *slot, value.is_some());
                         }
                     }
                 }
                 _ => {}
             }
         }
-        ids.iter().any(|(slot, name)| {
-            name == target_id
-                && (dialog_tags.contains(slot)
-                    || (popovers.contains(slot) && alerts.contains(slot)))
-        })
+        let Some((slot, _)) = ids
+            .iter()
+            .filter(|(_, name)| *name == target_id)
+            .min_by_key(|(slot, _)| self.document_order(**slot).ok())
+        else {
+            return false;
+        };
+        match kind {
+            DialogTarget::Modal => {
+                dialog_tags.contains(slot) || (popovers.contains(slot) && alerts.contains(slot))
+            }
+            DialogTarget::Popover => popovers.contains(slot) && !alerts.contains(slot),
+            DialogTarget::Anchor => true,
+        }
     }
     /// Inspect staged time and interval bindings before publishing the turn.
     pub fn for_each_time_write(
@@ -1369,83 +1394,4 @@ mod release_observation;
 mod turn_laws;
 
 #[cfg(test)]
-mod text_write_tests {
-    extern crate std;
-
-    use super::*;
-
-    fn distinct_writes(count: usize, scan: bool) -> (usize, usize) {
-        let mut session = CoreSession::new(1);
-        let slots = session
-            .turn(|turn| {
-                (0..count)
-                    .map(|_| turn.create_text("a"))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap();
-        session.seeds.scan_text_writes = scan;
-        session.seeds.text_write_probes.set(0);
-        let start = std::time::Instant::now();
-        session
-            .turn(|turn| {
-                for &id in &slots {
-                    turn.set_text(id, "b")?;
-                    let before = turn.session.scratch.writes.len();
-                    turn.set_text(id, "b")?;
-                    assert_eq!(
-                        turn.session.scratch.writes.len(),
-                        before,
-                        "equal draft writes must be quiet"
-                    );
-                }
-                Ok(())
-            })
-            .unwrap();
-        assert!(slots
-            .iter()
-            .all(|id| session.nodes.get(*id).unwrap().0 == "b"));
-        let probes = session.seeds.text_write_probes.get();
-        std::println!(
-            "{count} slots, {probes} text write probes, {} ns",
-            start.elapsed().as_nanos()
-        );
-        (probes, 4 * count)
-    }
-
-    #[test]
-    fn public_text_writes_lookup_only_the_target_slot() {
-        for count in [128, 1024, 8192] {
-            let (probes, bound) = distinct_writes(count, false);
-            assert!(
-                probes <= bound,
-                "{probes} text write probes exceeds {bound}"
-            );
-        }
-        let (probes, bound) = distinct_writes(128, true);
-        assert!(
-            probes > bound,
-            "the bound accepted the scan of earlier writes"
-        );
-    }
-    #[test]
-    fn text_write_index_clears_after_a_refusal() {
-        let mut session = CoreSession::new(1);
-        let id = session.turn(|turn| turn.create_text("first")).unwrap();
-        let refused = session.turn(|turn| {
-            turn.set_text(id, "second")?;
-            assert!(turn.session.current_text(id).unwrap() == &"second");
-            turn.remove(id)?;
-            assert!(turn.session.current_text(id).is_none());
-            Err::<(), _>(CoreFault::InvalidPlan)
-        });
-        assert_eq!(
-            refused,
-            Err(CoreVerdict::Refused(RefusalCause::Fault(
-                CoreFault::InvalidPlan
-            )))
-        );
-        assert!(session.current_text(id).unwrap() == &"first");
-        session.turn(|turn| turn.set_text(id, "second")).unwrap();
-        assert!(session.current_text(id).unwrap() == &"second");
-    }
-}
+mod text_write_tests;

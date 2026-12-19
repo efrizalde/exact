@@ -821,6 +821,133 @@ component App
             "imperative close() in press handler must keep dialog closed instead of re-opening via stale show-modal"
         );
     }
+
+    #[cfg(exact_android_canvas)]
+    #[test]
+    fn sheet_detents_and_grabber_encode_in_exdg_and_update_dynamically_while_open() {
+        const DETENT_SHEET_APP: &str = r##"
+component App
+  state mode = 0
+  state pageClicks = 0
+  action nextMode
+    mode = (mode + 1) % 4
+  action incPage
+    pageClicks = pageClicks + 1
+  view
+    column width="100%" height="100%"
+      text `Page: ${pageClicks}` testId="page-count"
+      button press=incPage testId="inc-page"
+        text "Page +1"
+      button commandfor="sheet" command="show-modal" testId="open-sheet"
+        text "Open Sheet"
+      dialog id="sheet" closedby="any" testId="detent-sheet" navigationDetent=(mode == 0 ? "medium large" : (mode == 1 ? "240" : (mode == 2 ? "45% large" : ""))) navigationGrabber=(mode == 1 ? "visible" : (mode == 2 ? "hidden" : "auto"))
+        column padding=16
+          text `Mode: ${mode}` testId="sheet-mode"
+          button press=nextMode testId="cycle-mode"
+            text "Next Mode"
+          button commandfor="sheet" command="close" testId="close-sheet"
+            text "Done"
+"##;
+        let plan_bytes = compile_plan(DETENT_SHEET_APP);
+        let plan = exact_plan::Plan::decode(&plan_bytes).unwrap();
+        assert!(exact_core_link::plan_uses_dialogs(&plan));
+
+        let mut session = Session::boot(
+            &plan_bytes,
+            9,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let mut mirror = Mirror::default();
+        assert!(!pump_all(&mut session, &mut mirror).is_empty());
+
+        let dlg_id = mirror.any_by_test_id("detent-sheet")[0];
+        let row = mirror
+            .dialogs
+            .as_ref()
+            .expect("initial EXDG tail")
+            .dialogs
+            .iter()
+            .find(|r| r.node == dlg_id)
+            .expect("detent sheet row");
+        assert_eq!(row.kind, 1);
+        assert!(!row.open);
+        assert_eq!(row.grabber, 0);
+        assert_eq!(row.detents, "medium large");
+        assert_eq!(row.title, "");
+
+        // Open sheet via declarative invoker.
+        let open_btn = mirror.by_test_id("open-sheet").unwrap();
+        assert!(session.press(
+            mirror.revision,
+            open_btn,
+            mirror.nodes[&open_btn].generation,
+            10
+        ));
+        pump_all(&mut session, &mut mirror);
+        assert_eq!(mirror.dialogs.as_ref().unwrap().open_stack, vec![dlg_id]);
+
+        // P1: An unrelated edit on the page emits zero EXDG bytes while the sheet is open.
+        let inc_page = mirror.by_test_id("inc-page").unwrap();
+        assert!(session.press(
+            mirror.revision,
+            inc_page,
+            mirror.nodes[&inc_page].generation,
+            15
+        ));
+        let quiet_deltas = pump_all(&mut session, &mut mirror);
+        assert_eq!(quiet_deltas.len(), 1);
+        let magic = DIALOG_TAIL_MAGIC.to_le_bytes();
+        assert!(
+            !quiet_deltas[0].windows(4).any(|w| w == magic),
+            "P1: unrelated edit must emit zero EXDG tail bytes"
+        );
+
+        // Dynamically update navigationDetent and navigationGrabber while the sheet stays open.
+        let cycle_btn = mirror.any_by_test_id("cycle-mode")[0];
+        let mut last_exdg_delta = Vec::new();
+        for (tick, want_detents, want_grabber, want_title) in [
+            (20u64, "240", 1u8, ""),
+            (30u64, "45% large", 2u8, ""),
+            (40u64, "", 0u8, "Mode: 3"),
+        ] {
+            assert!(session.press(
+                mirror.revision,
+                cycle_btn,
+                mirror.nodes[&cycle_btn].generation,
+                tick
+            ));
+            let deltas = pump_all(&mut session, &mut mirror);
+            assert!(!deltas.is_empty());
+            last_exdg_delta = deltas.last().unwrap().clone();
+            let tail = mirror.dialogs.as_ref().unwrap();
+            assert_eq!(tail.open_stack, vec![dlg_id], "sheet stays open");
+            let updated = tail
+                .dialogs
+                .iter()
+                .find(|r| r.node == dlg_id)
+                .expect("sheet row");
+            assert!(updated.open);
+            assert_eq!(updated.detents, want_detents);
+            assert_eq!(updated.grabber, want_grabber);
+            assert_eq!(updated.title, want_title);
+        }
+
+        // P13 negative control: corrupting the grabber byte to 3 is refused by EXDG decode.
+        let pos = last_exdg_delta
+            .windows(4)
+            .position(|w| w == magic)
+            .expect("EXDG tail in delta");
+        let mut corrupt = last_exdg_delta[pos..].to_vec();
+        // Header: magic (4) + count (4) + node (4) + gen (4) + kind (1) + commanded (1) + closedby (1) + open (1) = 20
+        corrupt[20] = 3;
+        assert!(
+            exact_android::dialogs::decode_dialog_tail_prefix(&corrupt).is_none(),
+            "EXDG decoder must fail closed on invalid grabber mode"
+        );
+    }
 }
 
 #[cfg(not(exact_dialogs))]
@@ -861,6 +988,8 @@ fn android_dialog_source_contracts_p9_selection_and_line_caps_hold() {
     let read = |name: &str| std::fs::read_to_string(kotlin.join(name)).unwrap();
     let stub = read("ExactDialogHostStub.kt");
     let real = read("dialogs/ExactDialogHost.kt");
+    let detent_kt = read("dialogs/SheetDetentState.kt");
+    let pb_kt = read("dialogs/SheetPredictiveBackState.kt");
     let build_sh = std::fs::read_to_string(root.join("build.sh")).unwrap();
     let canvas_kt = read("ExactCanvasView.kt");
     let ax_kt = read("CanvasAccessibility.kt");
@@ -870,10 +999,14 @@ fn android_dialog_source_contracts_p9_selection_and_line_caps_hold() {
     let native_kt = read("Native.kt");
     let lib_rs = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
 
-    // P9 zero-cost stub and core Native bridge have no dialog / AlertDialog references.
+    // P9 zero-cost stub and core Native bridge have no dialog / AlertDialog / detent references.
     assert!(!stub.contains("AlertDialog"));
     assert!(!stub.contains("android.app.Dialog"));
     assert!(!stub.contains("DialogNative"));
+    assert!(!stub.contains("SheetDetent"));
+    assert!(!stub.contains("SheetCardLayout"));
+    assert!(!stub.contains("parseSheetDetents"));
+    assert!(!stub.contains("GRABBER_VISIBLE"));
     assert!(!native_kt.contains("activateDialogAction"));
     assert!(!native_kt.contains("dismissDialog"));
     for needle in [
@@ -887,6 +1020,9 @@ fn android_dialog_source_contracts_p9_selection_and_line_caps_hold() {
         "onCreateSheetFieldHost",
         "installOutsideTouchInterceptor",
         "hasEditableDescendant",
+        "resolveSheetAvailableHeightPx",
+        "addOnLayoutChangeListener",
+        "cancelHeightAnimator",
     ] {
         assert!(
             real.contains(needle),
@@ -899,6 +1035,7 @@ fn android_dialog_source_contracts_p9_selection_and_line_caps_hold() {
     assert!(build_sh.contains("jni-dialogs.map"));
     assert!(build_sh.contains("ExactDialogHostStub.kt"));
     assert!(build_sh.contains("dialogs/ExactDialogHost.kt"));
+    assert!(build_sh.contains("dialogs/SheetDetentState.kt"));
 
     // AlertDialog fixes:
     // 1. No auto-dismissing Builder button lambdas; bind click listeners after dialog.show().
@@ -937,12 +1074,22 @@ fn android_dialog_source_contracts_p9_selection_and_line_caps_hold() {
     assert!(ax_kt.contains("renderRootOverride"));
     assert!(field_kt.contains("renderRootOverride"));
 
+    // Sheet setup runs before the row command. Finishing the canvas there would
+    // report an intermediate scrollTop and could unmount the requested row.
+    let update_sheet = real.split_once("private fun updateSheet(").unwrap().1;
+    let update_sheet = update_sheet.split_once("private fun ").unwrap().0;
+    assert!(!update_sheet.contains(".onSceneUpdated()"));
+    let after_reveal = activity_kt.split_once("canvas?.revealRows(").unwrap().1;
+    assert!(after_reveal.contains("dialogHost.onSceneUpdated()"));
+
     // 1,500-line source cap invariant across touched files.
     for (name, src) in [
         ("src/lib.rs", &lib_rs),
         ("ExactActivity.kt", &activity_kt),
         ("ExactCanvasView.kt", &canvas_kt),
         ("dialogs/ExactDialogHost.kt", &real),
+        ("dialogs/SheetDetentState.kt", &detent_kt),
+        ("dialogs/SheetPredictiveBackState.kt", &pb_kt),
     ] {
         let lines = src.lines().count();
         assert!(lines <= 1500, "{name} has {lines} lines (cap 1500)");
