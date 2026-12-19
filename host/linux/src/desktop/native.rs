@@ -661,13 +661,6 @@ pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
 
-// Rebuilding a full list from zero moves the retained widgets at each growth.
-// Covered descendants need no native entry, and the next screen may be smaller.
-pub(super) fn refill(map: &mut HashMap<Target, Native>, count: usize) -> HashMap<Target, Native> {
-    let next = HashMap::with_capacity(map.len().min(count));
-    std::mem::replace(map, next)
-}
-
 pub(super) type Siblings = HashMap<Fixed, (Widget, Vec<Widget>)>;
 
 // A lone bare button has no projected descendants to retire. If a later

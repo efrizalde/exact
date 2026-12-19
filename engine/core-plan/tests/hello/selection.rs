@@ -39,14 +39,8 @@ fn passive_box_excludes_text_without_selecting_a_presenter() {
         let err = exact_core_link::admit_ios(&invalid, false).err().unwrap();
         assert!(err.contains("value.style.user_select"), "{other}: {err}");
     }
-    let outline = compile(&CAPTION.replace("user-select", "outline-style"));
-    assert_eq!(
-        admit(&outline)
-            .unwrap()
-            .missing
-            .get("value.style.outline_style"),
-        Some(&1)
-    );
+    let both = compile(&CAPTION.replace("column", r#"column outline="none""#));
+    assert!(admit(&both).unwrap().missing.is_empty());
 }
 
 #[test]

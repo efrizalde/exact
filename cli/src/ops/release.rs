@@ -7,7 +7,7 @@ mod sets;
 mod store;
 pub use store::publish;
 
-use super::check_admit as admit;
+use super::check_admit::{self as admit, check_source_fix, source_finding};
 use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
 use exact_apple_stamp::plist::BundleOverrides;
@@ -236,20 +236,6 @@ fn resolve_host_pack_for_stamp(
         t.elapsed().as_millis() as u64,
     ));
     Ok((entry.directory.clone(), Some(core.commit), pin))
-}
-
-fn check_source_fix(host: &str) -> Fix {
-    Fix::command(
-        "Check the source for this host",
-        Applicability::None,
-        ["exact", "check", host, "--json"],
-    )
-}
-
-fn source_finding(host: &str, message: String) -> Outcome {
-    Outcome::refused(vec![
-        Diagnostic::new(ids::CHECK_FINDING, message).fix(check_source_fix(host))
-    ])
 }
 
 fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> Outcome {
@@ -556,6 +542,18 @@ fn profile_refusal(raw: &str, refusal: exact_toolchain_api::Refusal) -> Outcome 
 
 /// `exact build [host] [--release] [--plan] [--unsigned] ...`: classifies or builds a target artifact.
 pub fn build(request: &Request) -> Outcome {
+    let Some(warning) = super::check::build_grant_warning(request) else {
+        return build_target(request);
+    };
+    if request.flag("strict") {
+        return Outcome::refused(vec![warning]);
+    }
+    let mut outcome = build_target(request);
+    outcome.findings.push(warning);
+    outcome
+}
+
+fn build_target(request: &Request) -> Outcome {
     let host_str = request.host.as_deref().unwrap_or("web");
     let platform = match host_str {
         "web" => ReleasePlatform::Web,
@@ -724,15 +722,14 @@ fn build_mobile(
     };
     if local_apk && blockers.is_empty() {
         if !request.flag("plan") {
-            return build_android(request, release, profile, json!(mode)).unwrap_or_else(
-                |message| {
+            return build_android(request, release, profile, json!(mode), check.findings)
+                .unwrap_or_else(|message| {
                     Outcome::refused(vec![Diagnostic::new(
                         ids::BUILD_PRODUCER_UNAVAILABLE,
                         message,
                     )
                     .lost("No new Android APK was published.")])
-                },
-            );
+                });
         }
         outcome.text = "Android local APK builder detected. Signing uses a test key.".into();
         outcome.result["state"] = json!("prepared");
@@ -818,6 +815,7 @@ fn build_android(
     release: bool,
     profile: DistributionProfile,
     mode: serde_json::Value,
+    findings: Vec<Diagnostic>,
 ) -> Result<Outcome, String> {
     let app = &request.cwd;
     if !app.join("app.contract").is_file() {
@@ -876,6 +874,7 @@ fn build_android(
             dest.display()
         ),
     );
+    result.findings = findings;
     result.artifacts.push(exact_op::Artifact {
         path: dest.display().to_string(),
         revision: exact_toolchain::digest(&bytes),

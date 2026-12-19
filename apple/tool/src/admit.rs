@@ -297,8 +297,8 @@ pub fn check_ios_plan(
     }
     for r in crate::selection::kind_refusals(plan, canvas || has_world) {
         refusals.push(IosAdmissionRefusal {
+            message: r.message(),
             key: Some(r.key),
-            message: format!("UIKit cannot present {}. {}", r.description, r.guidance),
             guidance: Some(r.guidance),
             nodes: r.nodes,
             binding: None,

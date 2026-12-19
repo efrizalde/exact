@@ -155,6 +155,20 @@ type Gesture = fn(
     Rc<Cell<Receipt>>,
 ) -> Result<Rc<Cell<photo::Pose>>, String>;
 
+type Widgets = HashMap<Target, Native>;
+
+fn refill(map: &mut Widgets, spare: Option<Widgets>, count: usize) -> Widgets {
+    let n = map.len().min(count);
+    let next = spare.filter(|s| (n..=n * 2).contains(&s.capacity()));
+    std::mem::replace(map, next.unwrap_or_else(|| Widgets::with_capacity(n)))
+}
+
+fn recycle(mut old: Widgets, live: usize) -> Option<Widgets> {
+    let retired = !old.is_empty();
+    old.clear();
+    (retired && old.capacity() <= live * 2).then_some(old)
+}
+
 struct WindowState {
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     projected: canvas::Display,
@@ -184,7 +198,8 @@ struct WindowState {
     back: Option<Button>,
     visit: Rc<Cell<Option<u64>>>,
     serial: Rc<Cell<u64>>,
-    widgets: HashMap<Target, Native>,
+    widgets: Widgets,
+    spare: Option<Widgets>,
     sources: raster::Sources,
     #[cfg(feature = "providers")]
     views: views::Registry,
@@ -281,15 +296,11 @@ impl Ground {
 fn place(container: &Fixed, widget: &Widget, rect: crate::Rect) {
     // A gesture or sticky header can have moved the child since its last layout.
     let at = (rect.x as f32, rect.y as f32);
-    let placed = match container.child_transform(widget) {
-        None => at == (0., 0.),
-        Some(t) => {
-            matches!(
-                t.category(),
-                gsk::TransformCategory::_2dTranslate | gsk::TransformCategory::Identity
-            ) && t.to_translate() == at
-        }
-    };
+    use gsk::TransformCategory::{_2dTranslate, Identity};
+    let transform = container.child_transform(widget);
+    let placed = transform.map_or(at == (0., 0.), |t| {
+        matches!(t.category(), _2dTranslate | Identity) && t.to_translate() == at
+    });
     if !placed {
         container.move_(widget, f64::from(rect.x), f64::from(rect.y));
     }
@@ -384,7 +395,7 @@ impl WindowState {
         self.transfers.reset(frame.receipt.id);
         let ordering = !frame.parts.is_empty();
         let mut parts = frame.parts;
-        let mut old = native::refill(&mut self.widgets, frame.controls.len());
+        let mut old = refill(&mut self.widgets, self.spare.take(), frame.controls.len());
         let focused = old
             .iter()
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
@@ -589,13 +600,9 @@ impl WindowState {
                 }
             }
         }
-        native::restack(
-            siblings,
-            old.values().map(|n| &n.widget),
-            &self.layers.root,
-            &self.editors,
-        );
-        drop(old);
+        let retiring = old.values().map(|n| &n.widget);
+        native::restack(siblings, retiring, &self.layers.root, &self.editors);
+        self.spare = recycle(old, self.widgets.len());
         self.sources.retire();
         for header in headers {
             if let Some(parent) = header.parent() {
@@ -1237,6 +1244,7 @@ async fn session(
         visit,
         serial: Rc::default(),
         widgets: HashMap::new(),
+        spare: None,
         sources: raster::Sources::default(),
         #[cfg(feature = "providers")]
         views,

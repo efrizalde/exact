@@ -77,6 +77,7 @@ fn examples(property: &str) -> Option<(&'static str, &'static str)> {
         "-exact-scroll-edge-effect" | "-exact-scroll-edge-effect-style" => ("soft", "hard"),
         "content-visibility" => ("visible", "auto"),
         "rotate" => ("x 20deg", "y 30deg"),
+        "user-select" => ("none", "text"),
         "contain-intrinsic-height" => ("auto 32px", "auto 48px"),
         "resize" => ("none", "vertical"),
         "-exact-mode" => ("density=compact", "density=roomy"),
@@ -160,6 +161,7 @@ fn portable_runner_preserves_style_refusals() {
       view scale=2 transform-origin="left top"
       text "Label" rotate="x 20deg"
       text "Label" visibility="visible"
+      text "Label" user-select="text"
 "#,
     )
     .unwrap();
@@ -168,6 +170,7 @@ fn portable_runner_preserves_style_refusals() {
         "value.style.transform_origin",
         "style.rotate_axis",
         "value.style.visibility",
+        "value.style.user_select",
     ] {
         assert!(error.contains(key), "{key} missing from {error}");
     }
@@ -249,17 +252,18 @@ fn generated_prop_fed_styles_have_inline_plan_and_scene_semantics() {
             if let (Outcome::Accepted(compiled), Outcome::Accepted(inline)) = &pair {
                 let settled = |plan: &exact_plan::Plan| -> Result<_, String> {
                     let plan = plan.redecode().unwrap();
-                    let runner = if matches!(property, "transform-origin" | "rotate") {
-                        Runner::boot_native(
-                            plan,
-                            StubData,
-                            Default::default(),
-                            "/",
-                            &NativeTables::UIKIT_TEST,
-                        )?
-                    } else {
-                        boot(plan)?
-                    };
+                    let runner =
+                        if matches!(property, "transform-origin" | "rotate" | "user-select") {
+                            Runner::boot_native(
+                                plan,
+                                StubData,
+                                Default::default(),
+                                "/",
+                                &NativeTables::UIKIT_TEST,
+                            )?
+                        } else {
+                            boot(plan)?
+                        };
                     let rows = ["a", "b"]
                         .map(|id| {
                             let view = find_by_test_id(&runner, id)?;
