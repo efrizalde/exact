@@ -6,11 +6,14 @@ func watchDocumentEdge(_ host: SessionView) -> (() -> Void)? {
   return FoldHost.observeBarEdge(host) { [weak host] in host?.scheduleViewportUpdate() }
 }
 
-// The first band carries the preferred edge of the measured view. An
-// edge-only reader needs neither coordinate conversion nor an ancestor walk.
+// Only the first band carries chrome. A chrome-only reader needs no frame conversion.
 @MainActor
-func ownerBand(_ view: UIView?, kinds: UInt16 = 0) -> ExactNativeBand {
+func ownerBand(_ view: UIView?, kinds: UInt16 = 0, sidebar: UInt8 = 0) -> ExactNativeBand {
   var band = readsNativeHierarchy ? nativeBand(view, kinds: kinds) : ExactNativeBand()
+  if sidebar != 0 {
+    band.available = 1
+    band.sidebar_available = sidebar
+  }
   if readsVerticalBarEdge, let view, view.window != nil {
     band.available = 1
     band.vertical_bar_edge = FoldHost.verticalBarEdgeCode(of: view)
@@ -96,7 +99,7 @@ func documentBands(_ host: SessionView, matching previous: [ExactNativeBand]?) -
 
 private func sameBand(_ a: ExactNativeBand, _ b: ExactNativeBand) -> Bool {
   a.relation == b.relation && a.available == b.available && a.kinds == b.kinds
-    && a.vertical_bar_edge == b.vertical_bar_edge
+    && a.vertical_bar_edge == b.vertical_bar_edge && a.sidebar_available == b.sidebar_available
     && a.frame.x == b.frame.x && a.frame.y == b.frame.y
     && a.frame.width == b.frame.width && a.frame.height == b.frame.height
     && a.insets.top == b.insets.top && a.insets.right == b.insets.right

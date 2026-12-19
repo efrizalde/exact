@@ -128,11 +128,13 @@ final class NotesDrive {
     let a11y = external.filter { $0["node"] != nil }.map {
       ["label": $0["label"]!, "traits": $0["traits"]!]
     }
-    let expected = snapshot.order.filter { snapshot.role($0) != .none }.map {
-      [
-        "label": snapshot.name($0),
-        "traits": snapshot.role($0).traits(for: snapshot.node($0)?.kind).union(
-          snapshot.node($0)?.kind == SceneKind.field.rawValue
+    let elements = sceneObservation(snapshot)["accessibility"] as! [[String: Any]]
+    let expected = elements.map { element in
+      let id = (element["node"] as! NSNumber).uint32Value
+      return [
+        "label": element["label"]!,
+        "traits": snapshot.role(id).traits(for: snapshot.node(id)?.kind).union(
+          snapshot.node(id)?.kind == SceneKind.field.rawValue
             ? UITextField().accessibilityTraits : []
         ).rawValue,
       ] as [String: Any]

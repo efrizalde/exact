@@ -310,7 +310,7 @@ impl crate::ConstraintSpace {
             || self.orthogonal_flow
             || matches!(
                 style.display,
-                Display::InlineGrid | Display::InlineFlex | Display::InlineBlock
+                Display::InlineGrid | Display::InlineFlex | Display::InlineBlock | Display::Table
             );
         let automatic = match self.available[0] {
             Available::MinContent => sizes.min_content,

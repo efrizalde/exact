@@ -10,3 +10,5 @@ component Unnamed:
     column:
       button press=clear testId="clear":
         text label
+      if label == "":
+        image "symbol:home" width=24 height=16 aria-label="Station"

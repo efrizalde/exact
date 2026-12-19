@@ -375,7 +375,7 @@ pub(crate) fn check_component_expanded(
     ));
     // A mutation runs its completion in the root scope, even when the
     // action takes no captures and needs no wrapper (LLP 1191).
-    for (target, _) in c.mutations.iter().filter_map(|m| m.then.as_ref()) {
+    for (target, _) in c.mutations.iter().flat_map(|m| m.continuations()) {
         if let Some(&ai) = handlers.actions.get(target.as_str()) {
             handlers.refine_siblings(ai, &c.actions[ai].body, &scope, shapes, &mut ct);
         }

@@ -262,7 +262,7 @@ where
             );
         }
         let (did_reset, opened) =
-            Self::collect_window_commit(session, &mut self.view, &self.window);
+            Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
         self.view.status.changed(routed);
         self.apply_window_commit(routed, did_reset, opened);
         Ok(())
@@ -338,8 +338,12 @@ where
                         &self.view.covered,
                     );
                 }
-                let (did_reset, opened) =
-                    Self::collect_window_commit(session, &mut self.view, &self.window);
+                let (did_reset, opened) = Self::collect_window_commit(
+                    session,
+                    &mut self.view,
+                    &mut self.window,
+                    &self.plan,
+                );
                 self.view.status.changed(routed);
                 let recorded: Vec<Write> = changed
                     .into_iter()
@@ -497,14 +501,7 @@ where
         self.mounted_slots(&reader)
             .filter_map(|slot| {
                 let (_, site) = self.view.sites.site(session.core(), slot)?;
-                if site.declaration == exact_core_plan::lists::VIEW {
-                    return None;
-                }
-                let kind = self
-                    .plan
-                    .node(exact_plan::NodesId(site.declaration))
-                    .node_type;
-                if kinds.contains(&kind) {
+                if kinds.contains(&site.node_type) {
                     reader.number(slot)
                 } else {
                     None
@@ -587,25 +584,16 @@ where
     #[doc(hidden)]
     pub fn finish_journal_replay(&mut self) -> bool {
         #[cfg(exact_native)]
-        {
-            if self.view.dialogs.discard_replay() {
-                if let Ok(fresh) = self
-                    .receiver
-                    .epoch
-                    .construction(self.view.scene.session())
-                    .stamp
-                    .scene_generation()
-                {
-                    self.view.generation = fresh;
-                    if let Ok(scene) = Scene::new(self.view.scene.session(), fresh) {
-                        self.view.scene = scene;
-                    }
-                }
-                return true;
+        if self.view.dialogs.selected {
+            let presentation = self.receiver.epoch.construction(self.view.scene.session());
+            if let Ok(fresh) = presentation.stamp.scene_generation() {
+                self.restore_scene_generation(fresh);
             }
-            return false;
+            self.view.dialogs.clear_open();
+            self.view.status.restart_presentation();
+            self.view.last = None;
+            return true;
         }
-        #[cfg(not(exact_native))]
         false
     }
 

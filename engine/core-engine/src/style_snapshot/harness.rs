@@ -1,8 +1,8 @@
 //! Dispatch, navigation, and explicit-landing hooks on [`CoreEngine`] for SSR and test harnesses
 //! (compiled only under the opt-in `ssr` feature; 0 B in native/mobile products).
 use crate::{input::WindowCommit, Capability, CoreEngine, DataPath};
-use exact_core_plan::Session;
-use exact_engine_api::{Cause, Event, Node, Reply, Verdict};
+use exact_core_plan::{Session, WorkTarget};
+use exact_engine_api::{Call, Cause, Event, Node, Reply, Verdict};
 use exact_plan::Value;
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -18,26 +18,16 @@ where
         kind: exact_plan::EventKind,
         payload: Option<Value>,
     ) -> Result<(), String> {
-        let slot = {
-            let session = self.session.as_ref().ok_or("session ended")?;
-            self.view
-                .numbers
-                .resolve(&session.reader(), node)
-                .ok_or_else(|| format!("unknown node {node}"))?
-        };
-        let mut writes = Vec::new();
-        let verdict = self.deliver_action(slot, kind, payload, &mut writes);
-        if verdict == Verdict::Accepted {
-            Ok(())
-        } else {
-            let detail = self
-                .log
-                .refused
-                .last()
-                .map(|(_, r)| format!("{r:?}"))
-                .unwrap_or_else(|| format!("{verdict:?}"));
-            Err(detail)
-        }
+        let slot = self.node_slot(node)?;
+        self.dispatch_slot(slot, kind, payload)
+    }
+
+    fn node_slot(&self, node: Node) -> Result<exact_core::SlotId, String> {
+        let session = self.session.as_ref().ok_or("session ended")?;
+        self.view
+            .numbers
+            .resolve(&session.reader(), node)
+            .ok_or_else(|| format!("unknown node {node}"))
     }
 
     /// Dispatch an authored event directly to a mounted node resolved by `testId`.
@@ -47,14 +37,20 @@ where
         kind: exact_plan::EventKind,
         payload: Option<Value>,
     ) -> Result<(), String> {
-        let slot = {
-            let session = self.session.as_ref().ok_or("session ended")?;
-            session
-                .target(test_id)
-                .ok_or_else(|| format!("unknown testId `{test_id}`"))?
-        };
-        let mut writes = Vec::new();
-        let verdict = self.deliver_action(slot, kind, payload, &mut writes);
+        let session = self.session.as_ref().ok_or("session ended")?;
+        let slot = session
+            .target(test_id)
+            .ok_or_else(|| format!("unknown testId `{test_id}`"))?;
+        self.dispatch_slot(slot, kind, payload)
+    }
+
+    fn dispatch_slot(
+        &mut self,
+        slot: exact_core::SlotId,
+        kind: exact_plan::EventKind,
+        payload: Option<Value>,
+    ) -> Result<(), String> {
+        let verdict = self.deliver_action(slot, kind, payload, &mut Vec::new());
         if verdict == Verdict::Accepted {
             Ok(())
         } else {
@@ -75,13 +71,7 @@ where
         kind: exact_plan::EventKind,
         args: &[Value],
     ) -> Result<(), String> {
-        let slot = {
-            let session = self.session.as_ref().ok_or("session ended")?;
-            self.view
-                .numbers
-                .resolve(&session.reader(), node)
-                .ok_or_else(|| format!("unknown node {node}"))?
-        };
+        let slot = self.node_slot(node)?;
         let sample = self.sample_turn_clock();
         let session = self.session.as_mut().ok_or("session ended")?;
         let changed = session
@@ -90,6 +80,11 @@ where
         let windows = self.project_changes(&changed, false);
         self.apply_changes(windows);
         Ok(())
+    }
+
+    /// Journal entries kept by the session across style snapshots.
+    pub fn session_journal(&self) -> &[String] {
+        self.session.as_ref().map_or(&[], Session::journal)
     }
 
     /// Drain pending host commands emitted by committed actions.
@@ -113,7 +108,26 @@ where
         self.record(Cause::Event(Event::Back), verdict, writes)
     }
 
-    /// Set the committed router directly (used by reload/carry test harnesses).
+    /// Seed a fresh session with the visits retained across a development reload.
+    pub fn open_carrying_router(
+        &mut self,
+        url: &str,
+        router: exact_route::Router,
+    ) -> Result<String, exact_engine_api::Refusal> {
+        if self.session.is_some() {
+            return Err(exact_engine_api::Refusal {
+                reason: exact_location::Reason::Table,
+                detail: "session is already open".into(),
+                fix: "reload into a fresh session",
+            });
+        }
+        self.admitted.reload_router = Some(Box::new(router));
+        let opened = self.open_with_seed(url, None);
+        self.admitted.reload_router = None;
+        opened
+    }
+
+    /// Commit the host's next router through the session's route checks.
     pub fn set_committed_router(&mut self, router: exact_route::Router) -> Verdict {
         let mut writes = Vec::new();
         let verdict = self.set_router_value(router, &mut writes);
@@ -151,12 +165,7 @@ where
         let mut result = Verdict::Accepted;
         let mut stalled_queue = None;
         while let Some((at, due)) = self.session.as_ref().and_then(Session::due) {
-            if at > now
-                || !matches!(
-                    due,
-                    exact_core_plan::Due::Then(_) | exact_core_plan::Due::Queue(_)
-                )
-            {
+            if at > now || !due.is_mutation() {
                 break;
             }
             let (verdict, writes) = self.run_firing(due, false, now, &mut windows);
@@ -179,8 +188,40 @@ where
         self.deliver_reply_unlanded(capability, reply)
     }
 
+    pub fn visit_baked(&mut self, adopt: impl FnMut(&str, &[Value], &Value)) {
+        if let Some(session) = &mut self.session {
+            session.visit_baked(adopt);
+        }
+    }
+
     /// Return the canonical asked arguments held for root resource `name`, if any.
     pub fn resource_args_by_name(&self, name: &str) -> Option<&[Value]> {
         self.session.as_ref()?.resource_asked_by_name(name)
+    }
+}
+
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<true, EDITS, ROUTES, SELECT>
+{
+    /// Publish optimistic values through the same graph as the answers they cover.
+    pub fn overlay_resources(&mut self, values: Vec<(usize, Value)>) -> Result<(), String> {
+        let session = self.session.as_mut().ok_or("session ended")?;
+        let changed = session
+            .overlay_resources(values)
+            .map_err(|e| format!("{e:?}"))?;
+        let windows = self.project_changes(&changed, false);
+        self.apply_changes(windows);
+        Ok(())
+    }
+
+    /// An app source can decide which HTTP request to send only after the call is released.
+    pub fn take_source_calls(&mut self) -> Vec<(Call<Capability>, bool, Option<WorkTarget>)> {
+        self.map_calls(|engine, call, forced| {
+            let target = engine
+                .session
+                .as_ref()
+                .and_then(|s| s.work_target(call.capability.record));
+            (call, forced, target)
+        })
     }
 }

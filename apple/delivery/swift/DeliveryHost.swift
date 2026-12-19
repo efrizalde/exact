@@ -1,6 +1,9 @@
 import Dispatch
 import Foundation
 
+// Products with a synchronous session constructor supply the concrete hook in Links.swift.
+@inline(__always) private func deliverySessionRefusal<T>(_ plan: T) -> String? { nil }
+
 /// Coordinates cancellation from `DeliveryHost.close()` into any active `BoundedDeliveryFetcher`.
 private final class DeliveryCancelGate: @unchecked Sendable {
   private let lock = NSLock()
@@ -251,6 +254,7 @@ public final class DeliveryHost: @unchecked Sendable {
   private let marker: UnsafeMutableRawPointer?
   /// The configured update origin, checked once after first pixel.
   public let origin: URL?
+  private var checkedLaunch = false
   private var firstPixelRequested = false
   private var healthTimer: DispatchWorkItem?
   public var onError: ((Error) -> Void)?
@@ -420,22 +424,48 @@ public final class DeliveryHost: @unchecked Sendable {
     }
   }
 
-  private var runsStaged: Bool {
-    guard let status = try? statusJSON(),
-      let object = try? JSONSerialization.jsonObject(with: status) as? [String: Any]
-    else { return false }
-    return object["kind"] as? String == "staged"
+  var runsStaged: Bool {
+    queue.sync { exact_delivery_is_staged(raw) }
   }
 
   private static let key = unsafeBitCast(DeliveryHost.self, to: UnsafeRawPointer.self)
 
-  /// Reads `name` from the active release of the host `owner` holds. On a refusal it logs,
-  /// abandons the boot attempt so the next launch counts it, closes and detaches the host; the
-  /// app runs its embedded plan.
   public static func loadPlan(attachedTo owner: AnyObject, name: String = "hello.plan") -> Data? {
+    launchAssets(owner, plan: name, names: [name])?[name]
+  }
+
+  /// Read both files from the same pin, including after a session refusal.
+  public static func loadPlanAndAsset(
+    attachedTo owner: AnyObject,
+    planName: String = "hello.plan",
+    assetName: String
+  ) -> (plan: Data, asset: Data)? {
+    guard let files = launchAssets(owner, plan: planName, names: [planName, assetName]),
+      let plan = files[planName], let asset = files[assetName]
+    else { return nil }
+    return (plan, asset)
+  }
+
+  private static func launchAssets(
+    _ owner: AnyObject, plan: String, names: [String]
+  ) -> [String: Data]? {
     guard let host = attached(to: owner) else { return nil }
     do {
-      return try host.openAsset(name)
+      return try host.queue.sync {
+        guard let h = host.raw else { throw Self.err("delivery host is closed") }
+        var files = try readAssets(h, names)
+        // Transport, the view and the carrier can all request this launch.
+        if host.checkedLaunch { return files }
+        while exact_delivery_is_staged(h), let data = files[plan],
+          let refusal = deliverySessionRefusal(data)
+        {
+          NSLog("ExactDelivery: session refused the update: %@", refusal)
+          guard exact_delivery_reject_launch(h) else { throw Self.lastErr(h) }
+          files = try readAssets(h, names)
+        }
+        host.checkedLaunch = true
+        return files
+      }
     } catch {
       NSLog("ExactDelivery: running the embedded release: %@", error.localizedDescription)
       do { try host.abandon() } catch {
@@ -462,41 +492,24 @@ public final class DeliveryHost: @unchecked Sendable {
   public func openAssets(_ names: [String]) throws -> [String: Data] {
     try queue.sync {
       guard let h = raw else { throw Self.err("delivery host is closed") }
-      var out: [String: Data] = [:]
-      out.reserveCapacity(names.count)
-      for name in names {
-        var s = name
-        var ptr: UnsafePointer<UInt8>?
-        var len = 0
-        let ok = s.withUTF8 { exact_delivery_open_asset(h, $0.baseAddress, $0.count, &ptr, &len) }
-        guard ok else { throw Self.lastErr(h) }
-        out[name] = (ptr != nil && len > 0) ? Data(bytes: ptr!, count: len) : Data()
-      }
-      return out
+      return try Self.readAssets(h, names)
     }
   }
 
-  /// Reads `planName` and `assetName` atomically from the single pinned generation of `owner`'s
-  /// delivery host so a staged OTA plan is never paired with an embedded `Bundle.main` asset.
-  /// On any refusal, abandons and detaches the host so the caller falls back cleanly to embedded.
-  public static func loadPlanAndAsset(
-    attachedTo owner: AnyObject,
-    planName: String = "hello.plan",
-    assetName: String
-  ) -> (plan: Data, asset: Data)? {
-    guard let host = attached(to: owner) else { return nil }
-    do {
-      let pair = try host.openAssets([planName, assetName])
-      guard let plan = pair[planName], let asset = pair[assetName] else { return nil }
-      return (plan, asset)
-    } catch {
-      NSLog("ExactDelivery: running the embedded release: %@", error.localizedDescription)
-      do { try host.abandon() } catch {
-        NSLog("ExactDelivery: abandon failed: %@", error.localizedDescription)
-      }
-      detach(from: owner)
-      return nil
+  private static func readAssets(
+    _ h: UnsafeMutableRawPointer, _ names: [String]
+  ) throws -> [String: Data] {
+    var out: [String: Data] = [:]
+    out.reserveCapacity(names.count)
+    for name in names {
+      var s = name
+      var ptr: UnsafePointer<UInt8>?
+      var len = 0
+      let ok = s.withUTF8 { exact_delivery_open_asset(h, $0.baseAddress, $0.count, &ptr, &len) }
+      guard ok else { throw Self.lastErr(h) }
+      out[name] = (ptr != nil && len > 0) ? Data(bytes: ptr!, count: len) : Data()
     }
+    return out
   }
 
   public func markFirstPixel(nowMs: UInt64) throws {

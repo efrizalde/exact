@@ -348,6 +348,9 @@ pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, B
 
 /// Compile an admitted [`BuiltBundle`] into verified `ibex3` `.ibc` bytecode (`LLP 1208` S1).
 pub fn compile_to_ibc(built: &BuiltBundle) -> Result<Vec<u8>, BuildError> {
+    if let Some(err) = &built.bundle_mjs.native_error {
+        return Err(err.clone());
+    }
     let compiled = if let Some(export) = built.bundle_mjs.export() {
         let input = exact_js_ibex_compile::BundleInput::admit(
             &built.bundle_mjs,

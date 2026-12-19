@@ -54,7 +54,6 @@ extension ExactMacAppDelegate: NSWindowDelegate {
   func windowWillClose(_ notification: Notification) {
     guard let window = notification.object as? ExactWindow, let host = window.sessionView
     else { return }
-    deactivateAppWindowMenus(host)
     host.retireWindow()
     releasePrimaryWindow(window)
   }

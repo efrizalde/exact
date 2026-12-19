@@ -26,6 +26,10 @@ ibex-seam.workspace = true
 ibex-value.workspace = true
 ibex-vm = { workspace = true, features = ["web-apis"] }
 
+[target.'cfg(any(target_vendor = "apple", target_os = "android", target_os = "linux"))'.dependencies]
+ibex-vm = { workspace = true, features = ["host-time-zone"] }
+libc = "0.2"
+
 [target.'cfg(not(unix))'.dependencies]
 getrandom = "0.4"
 

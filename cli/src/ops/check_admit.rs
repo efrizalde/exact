@@ -1,7 +1,8 @@
 //! Target-host plan-admission diagnostics with source ranges for native checks and builds.
 
 use exact_core_plan::AdmissionSite;
-use exact_diag::{ids, Diagnostic, Range};
+use exact_diag::{ids, Applicability, Diagnostic, Fix, Range};
+use exact_op::Outcome;
 use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
 use exact_schema::{NodeType, PropId, StyleId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,16 @@ pub(super) struct AdmissionContext<'a> {
 }
 
 pub(super) type Sites = BTreeMap<String, BTreeSet<AdmissionSite>>;
+
+pub(super) fn read_entry(root: &Path) -> std::io::Result<String> {
+    let path = root.join("app.ts").canonicalize()?;
+    if !path.starts_with(root) || !path.is_file() {
+        return Err(std::io::Error::other(
+            "keep app.ts inside the app directory",
+        ));
+    }
+    std::fs::read_to_string(path)
+}
 
 /// Desktop checks already compile the module. Mobile and preview checks need
 /// only the entry declaration, even on a machine without TypeScript tools.
@@ -30,14 +41,7 @@ pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
         return None;
     }
     let file = rel_display(ctx.cwd, &entry.to_string_lossy());
-    let source = match entry.canonicalize().and_then(|path| {
-        if !path.starts_with(root) {
-            return Err(std::io::Error::other(
-                "keep app.ts inside the app directory",
-            ));
-        }
-        std::fs::read_to_string(path)
-    }) {
+    let source = match read_entry(root) {
         Ok(source) => source,
         Err(e) => return Some(Diagnostic::new(ids::CHECK_FINDING, format!("{file}: {e}"))),
     };
@@ -48,6 +52,20 @@ pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
             .actual("contract-ts-grants")
             .range(range),
     )
+}
+
+pub(super) fn check_source_fix(host: &str) -> Fix {
+    Fix::command(
+        "Check the source for this host",
+        Applicability::None,
+        ["exact", "check", host, "--json"],
+    )
+}
+
+pub(super) fn source_finding(host: &str, message: String) -> Outcome {
+    Outcome::refused(vec![
+        Diagnostic::new(ids::CHECK_FINDING, message).fix(check_source_fix(host))
+    ])
 }
 
 /// A target may supply a more specific repair for the same binding.
@@ -62,6 +80,80 @@ fn binding_repair(key: &str) -> Option<&'static str> {
     })
 }
 
+/// Remove only the computed bindings for which UIKit gives a specific repair.
+pub(super) fn prefer_style_refusals(
+    missing: &mut BTreeMap<String, usize>,
+    sites: &mut Sites,
+    refusals: &[exact_apple_tool::IosAdmissionRefusal],
+) {
+    const KEY: &str = "style-binding.computed";
+    let (Some(count), Some(ids)) = (missing.get_mut(KEY), sites.get_mut(KEY)) else {
+        return;
+    };
+    let bindings = refusals
+        .iter()
+        .filter(|r| r.key.as_deref().and_then(host_style).is_some())
+        .filter_map(|r| r.binding);
+    for id in bindings {
+        if ids.remove(&AdmissionSite::Binding(id)) {
+            *count -= 1;
+        }
+    }
+    if *count == 0 {
+        missing.remove(KEY);
+    }
+}
+
+fn ios_module_refusal(
+    plan: &Plan,
+    ids: &BTreeSet<AdmissionSite>,
+    ranges: Vec<Range>,
+) -> Diagnostic {
+    let mut calls = BTreeSet::new();
+    for row in &plan.modules {
+        let source = plan.sources[row.source.0 as usize].name;
+        if ids.contains(&AdmissionSite::ModuleSource(source)) {
+            let (name, package) = (plan.str(row.declared), plan.str(row.package));
+            calls.insert(format!("`{name}` from `{package}`"));
+        }
+    }
+    let calls = calls.into_iter().collect::<Vec<_>>().join(", ");
+    let repair = "Create an app-owned module with `exact module new <slug>`. Implement the operation in `modules/<slug>/ios/` and import it from `local/<slug>`.";
+    let message = format!(
+        "The iOS host has no linked provider for {calls}. Grants cannot add a provider. {repair}"
+    );
+    host_finding(
+        message,
+        Some("modules.send".into()),
+        Some(repair.into()),
+        ranges,
+    )
+    .fix(Fix::command(
+        "Show how to create an app-owned module",
+        Applicability::None,
+        ["exact", "help", "module"],
+    ))
+}
+
+fn module_consequence(
+    plan: &Plan,
+    key: &str,
+    sites: &Sites,
+    refused: &BTreeSet<AdmissionSite>,
+) -> bool {
+    let missing = |name| refused.contains(&AdmissionSite::ModuleSource(name));
+    // A completion can also belong to a resource. Keep mixed findings independent.
+    if matches!(key, "send.modules" | "completion.modules") {
+        return sites.get(key).is_some_and(|uses| {
+            uses.iter()
+                .all(|site| matches!(site, AdmissionSite::Send(name) if missing(*name)))
+        });
+    }
+    key.strip_prefix("command.")
+        .and_then(|name| plan.module_named(name))
+        .is_some_and(|row| missing(plan.sources[row.source.0 as usize].name))
+}
+
 /// Emit ranged per-construct diagnostics for a `core-plan` admission refusal.
 pub(super) fn push_admission_missing(
     ctx: &AdmissionContext<'_>,
@@ -72,8 +164,18 @@ pub(super) fn push_admission_missing(
     error_count: &mut usize,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
+    let first = findings.len();
+    let mut module = admission_sites
+        .get("modules.send")
+        .filter(|_| ctx.host == "ios" && missing.contains_key("modules.send"))
+        .map(|ids| {
+            let ranges = mapped_ranges(ctx, &sources, ids);
+            (ids, ios_module_refusal(ctx.plan, ids, ranges))
+        });
     for (key, &count) in missing {
-        *error_count += 1;
+        if key == "modules.send" && module.is_some() {
+            continue;
+        }
         let ranges = match admission_sites.get(key) {
             Some(ids) => mapped_ranges(ctx, &sources, ids),
             None => ranges_for_key(ctx, &sources, key),
@@ -93,8 +195,19 @@ pub(super) fn push_admission_missing(
             msg.push_str("; fix: ");
             msg.push_str(h);
         }
-        findings.push(host_finding(msg, Some(key.clone()), hint, ranges));
+        let finding = host_finding(msg, Some(key.clone()), hint, ranges);
+        if let Some((ids, root)) = &mut module {
+            if module_consequence(ctx.plan, key, admission_sites, ids) {
+                root.consequences.push(finding);
+                continue;
+            }
+        }
+        findings.push(finding);
     }
+    if let Some((_, root)) = module {
+        findings.push(root);
+    }
+    *error_count += findings.len() - first;
 }
 
 pub(super) fn host_finding(
@@ -122,26 +235,6 @@ pub(super) fn host_finding(
 
 pub(super) fn element_reveal(name: &str, argc: u64) -> bool {
     name == "scrollIntoView" && argc == 4
-}
-
-// The Android catalogue can update paint, but only UIKit can replace the outline.
-pub(super) fn bound_path_sites(plan: &Plan) -> BTreeSet<AdmissionSite> {
-    let mut sites = BTreeSet::new();
-    for (i, node) in plan.nodes.iter().enumerate() {
-        let site = exact_plan::NodesId(i as u32);
-        if node.node_type != NodeType::SvgPath as u8
-            || !exact_vector::lower::has_bound_path(plan, site.0)
-        {
-            continue;
-        }
-        for id in node.bindings.iter() {
-            let b = plan.binding(id);
-            if b.kind == BindingKind::Prop && b.id == PropId::D as u16 {
-                sites.insert(AdmissionSite::NodeBinding(site, id));
-            }
-        }
-    }
-    sites
 }
 
 pub(super) fn refusal_ranges(

@@ -1,6 +1,372 @@
 use super::*;
 
 #[test]
+fn sideways_lines_size_the_shared_column_from_the_alphabetic_baseline() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:grid;height:120px;
+            justify-items:baseline;align-items:baseline;place-content:start;
+            text-orientation:sideways;width:max-content" data-expected-width="40">
+            <div style="writing-mode:{mode};font:20px/1 Ahem" data-offset-x="4">X</div>
+            <div style="writing-mode:{mode};font:40px/1 Ahem" data-offset-x="0">X</div></div>"#
+        );
+        admit(&page, READY);
+        let central = page.replace("sideways", "mixed");
+        let run = fixture(&central, READY, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(d)
+            if d.attribute == "data-offset-x" && d.got == "10"));
+        refuse(
+            &page.replace("sideways", "upright"),
+            READY,
+            "value text-orientation",
+        );
+        refuse(&page, CHECK, "font");
+    }
+}
+
+#[test]
+fn anonymous_items_supply_the_sideways_baseline_in_grid_and_flex() {
+    for display in ["grid", "flex"] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:{display};writing-mode:vertical-lr;
+            text-orientation:sideways;align-items:baseline;place-content:start;
+            grid-auto-flow:column;width:120px;height:100px;font:40px/1 Ahem">A<div
+            style="font:20px/1 Ahem" data-offset-x="4">B</div></div>"#
+        );
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn sideways_alignment_rounds_the_face_before_adding_leading() {
+    for (mode, a, b) in [("vertical-lr", 1, 0), ("vertical-rl", 101, 100)] {
+        for display in ["grid", "flex"] {
+            let page = format!(
+                r#"{AHEM}<div id="t" style="position:relative;display:{display};writing-mode:{mode};
+                text-orientation:sideways;align-items:baseline;place-content:start;
+                grid-auto-flow:column;width:120px;height:100px">
+                <div style="font:17px/19px Ahem" data-offset-x="{a}">A</div>
+                <div style="font:18px/20px Ahem" data-offset-x="{b}">B</div></div>"#
+            );
+            admit(&page, READY);
+        }
+    }
+}
+
+#[test]
+fn a_sideways_line_includes_the_inline_containers_outer_size() {
+    for display in ["inline-block", "inline-flex", "inline-grid"] {
+        for size in [
+            "height:13px",
+            "height:6px;min-height:13px",
+            "height:20px;max-height:8px;margin-bottom:5px",
+        ] {
+            let page = format!(
+                r#"{AHEM}<div id="t" style="display:grid;position:relative;writing-mode:vertical-rl;
+                text-orientation:sideways;align-items:baseline;place-content:start;
+                grid-auto-flow:column;width:220px;height:max-content" data-expected-height="100">
+                <div style="font:17px/19px Ahem" data-expected-width="28" data-offset-x="185">A<span
+                    style="display:{display};width:24px;{size}" data-offset-y="17"></span></div>
+                <div style="font:35px/41px Ahem" data-offset-y="30">AB</div></div>"#
+            );
+            admit(&page, READY);
+        }
+    }
+}
+
+#[test]
+fn a_sideways_grid_synthesizes_the_perpendicular_baseline_at_the_bottom() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        let page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:grid;width:120px;
+            writing-mode:{mode};justify-items:baseline;align-items:baseline;place-content:start;
+            text-orientation:sideways;height:max-content" data-expected-height="44">
+            <div style="writing-mode:horizontal-tb;font:20px/1 Ahem" data-offset-y="24">X</div>
+            <div style="font:40px/1 Ahem" data-offset-y="0">X</div></div>"#
+        );
+        admit(&page, READY);
+        let central = page.replace("sideways", "mixed");
+        let run = fixture(&central, READY, crate::seeds::HARNESS);
+        assert!(matches!(run.outcome, Outcome::Differs(d)
+            if d.attribute == "data-expected-height" && d.got == "40"));
+    }
+}
+
+#[test]
+fn sideways_baselines_share_only_the_matching_edge_of_a_grid_line() {
+    for (rows, offsets) in [
+        (["1", "1", "2", "2"], [34, 30, 73, 67]),
+        (["1 / 3", "2", "1 / 3", "1"], [101, 97, 6, 0]),
+    ] {
+        let mut page = format!(
+            r#"{AHEM}<div id="t" style="position:relative;display:grid;writing-mode:vertical-lr;
+            text-orientation:sideways;width:190px;height:190px;gap:7px;place-content:start;
+            grid-template-rows:60px 60px;grid-template-columns:repeat(4,40px)">"#
+        );
+        for (i, font) in [10, 30, 10, 40].into_iter().enumerate() {
+            let align = if i < 2 { "last baseline" } else { "baseline" };
+            page.push_str(&format!(
+                r#"<div data-offset-x="{}" style="grid-row:{};grid-column:{};
+                align-self:{align};font:{font}px/1 Ahem">X</div>"#,
+                offsets[i],
+                rows[i],
+                i + 1
+            ));
+        }
+        page.push_str("</div>");
+        admit(&page, READY);
+    }
+}
+
+#[test]
+fn changing_the_inherited_orientation_realigns_the_column() {
+    let page = format!(
+        r#"{AHEM}<div id="t" style="position:relative;display:grid;justify-items:baseline;
+        grid-template-rows:50px 50px;width:max-content" data-expected-width="40">
+        <div id="small" style="writing-mode:vertical-lr;font:20px/1 Ahem" data-offset-x="10">X</div>
+        <div style="writing-mode:vertical-lr;font:40px/1 Ahem" data-offset-x="0">X</div></div>"#
+    );
+    let script = r#"<script>setup({explicit_done:true});
+        document.fonts.ready.then(() => {
+            checkLayout('#t', false);
+            t.style.textOrientation = 'sideways';
+            small.setAttribute('data-offset-x', '4');
+            checkLayout('#t', true);
+        });</script>"#;
+    let run = fixture(&page, script, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    assert_eq!((run.reading.calls, run.reading.expectations), (2, 6));
+}
+
+#[test]
+fn fieldsets_align_the_content_lines_even_when_the_legend_comes_last() {
+    for layout in ["flex", "grid;grid-auto-flow:column;width:min-content"] {
+        for (mode, axis, first, last, start, legend) in [
+            ("horizontal-tb", "y", 20, 40, 30, 0),
+            ("vertical-rl", "x", 35, 15, 40, 70),
+            ("vertical-lr", "x", 25, 45, 30, 0),
+        ] {
+            for (edge, offset) in [("first", first), ("last", last)] {
+                let page = format!(
+                    r#"<style>
+                    #t {{ display:{layout};writing-mode:{mode};align-items:{edge} baseline;
+                          position:relative;line-height:0 }}
+                    fieldset {{ margin:0;padding:10px;border:10px solid;font-size:20px }}
+                    span {{ display:inline-block;width:1em;height:1em }}
+                    </style><div id="t">
+                    <div style="font-size:30px" data-offset-{axis}="{offset}"><span></span></div>
+                    <fieldset data-offset-{axis}="0">
+                        <span data-offset-{axis}="{start}"></span><br><span></span>
+                        <legend data-offset-{axis}="{legend}"><span></span></legend>
+                    </fieldset></div>"#
+                );
+                admit(&page, CHECK);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_legend_is_centered_in_the_border_without_adding_a_line() {
+    let page = r#"<style>
+        #t {display:flex;align-items:baseline;position:relative;line-height:0}
+        fieldset {margin:0;padding:4px;border:24px solid;font-size:20px}
+        span {display:inline-block;width:1em;height:1em}
+        </style><div id="t">
+        <div style="font-size:30px" data-offset-y="18"><span></span></div>
+        <fieldset data-expected-width="76" data-expected-height="96">
+            <legend style="font-size:12px" data-expected-width="16" data-offset-y="6"><span></span></legend>
+            <span data-offset-y="28"></span><br><span data-offset-y="48"></span>
+        </fieldset></div>"#;
+    admit(page, CHECK);
+    let wrong = page.replace("data-offset-y=\"18\"", "data-offset-y=\"6\"");
+    assert!(matches!(
+        fixture(&wrong, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "18"
+    ));
+}
+
+#[test]
+fn stretched_fieldsets_reserve_the_legend_before_sizing_the_content() {
+    for layout in ["flex", "grid"] {
+        for (mode, size, axis, room, outer, offset, inner) in [
+            ("horizontal-tb", "height", "y", 10, 50, 0, 16),
+            ("horizontal-tb", "height", "y", 82, 82, 0, 32),
+            ("vertical-rl", "width", "x", 10, 50, -40, 16),
+            ("vertical-rl", "width", "x", 82, 82, 0, 32),
+        ] {
+            let page = format!(
+                r#"<style>
+                #t {{position:relative;display:{layout};line-height:0;align-items:stretch;
+                     writing-mode:{mode};inline-size:200px;block-size:{room}px;grid-template-rows:{room}px}}
+                fieldset {{font-size:16px;margin:0;padding:5px;border:8px solid}}
+                legend {{font-size:32px}}
+                span {{display:inline-block;width:1em;height:1em}}
+                fieldset > span {{min-block-size:100%}}
+                </style><div id="t">
+                <fieldset data-expected-{size}="{outer}" data-offset-{axis}="{offset}">
+                    <legend><span></span></legend><span data-expected-{size}="{inner}"></span>
+                </fieldset></div>"#
+            );
+            admit(&page, CHECK);
+        }
+    }
+}
+
+#[test]
+fn fieldset_intrinsic_size_compares_the_padded_legend_with_the_content() {
+    for layout in ["flex", "grid;justify-items:start"] {
+        for (mode, axis) in [("horizontal-tb", "width"), ("vertical-rl", "height")] {
+            for (padding, line, expected) in [
+                ("10%", 20, 66),
+                ("10%", 80, 90),
+                ("calc(10% + 4px)", 20, 74),
+                ("calc(10% + 4px)", 80, 98),
+            ] {
+                let page = format!(
+                    r#"<style>
+                    #t {{display:{layout};writing-mode:{mode};inline-size:200px;line-height:0}}
+                    fieldset {{font-size:16px;margin:0;padding-inline:{padding};border:5px solid}}
+                    legend {{padding:0}}
+                    span {{display:inline-block;inline-size:16px;block-size:20px}}
+                    fieldset > span {{inline-size:{line}px}}
+                    </style><div id="t"><fieldset data-expected-{axis}="{expected}">
+                    <legend><span></span></legend><span></span></fieldset></div>"#
+                );
+                admit(&page, CHECK);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_legend_keeps_its_selector_position_and_logical_padding() {
+    let page = r#"<style>
+        #t {display:flex;align-items:baseline;position:relative;line-height:0;writing-mode:vertical-rl}
+        fieldset {font-size:20px}
+        legend:first-child {padding-inline:9px}
+        span {display:inline-block;width:1em;height:1em}
+        </style><div id="t">
+        <div style="font-size:30px"><span></span></div>
+        <fieldset data-expected-width="82" data-offset-y="32">CHILDREN</fieldset></div>"#;
+    let lines = "<span></span><br><span></span>";
+    for (first, height, padding) in [(true, 38, 9), (false, 24, 2)] {
+        let legend = format!(
+            r#"<legend data-expected-height="{height}" data-offset-x="62" data-offset-y="49"
+                data-expected-padding-top="{padding}"><span></span></legend>"#
+        );
+        let children = if first {
+            format!("{legend}{lines}")
+        } else {
+            format!("{lines}{legend}")
+        };
+        admit(&page.replace("CHILDREN", &children), CHECK);
+    }
+}
+
+#[test]
+fn rendered_legend_alignment_uses_its_text_alignment() {
+    for (align, x) in [("start", 50), ("center", 60), ("right", 70), ("end", 50)] {
+        let page = format!(
+            r#"<style>
+            #t {{display:flex;align-items:baseline;position:relative;line-height:0}}
+            fieldset {{margin:0;padding:10px;border:10px solid;font-size:44px;text-align:{align}}}
+            span {{display:inline-block;width:1em;height:1em}}
+            </style><div id="t">
+            <div style="font-size:30px"><span></span></div>
+            <fieldset><legend data-offset-x="{x}" style="font-size:20px;justify-self:end">
+                <span></span></legend><span></span></fieldset></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn a_legend_wider_than_the_fieldset_content_keeps_its_inline_start_edge() {
+    for (direction, align, x) in [
+        ("ltr", "center", 0),
+        ("ltr", "right", 0),
+        ("rtl", "center", -24),
+        ("rtl", "left", -24),
+    ] {
+        let page = format!(
+            r#"<style>
+            #t {{display:flex;position:relative;width:40px;direction:{direction};
+                 align-items:baseline;line-height:0}}
+            fieldset {{margin:0;padding:0;border:0;min-inline-size:0;flex:auto}}
+            legend {{font-size:60px;text-align:{align}}}
+            span {{display:inline-block;width:1em;height:1em}}
+            </style><div id="t"><fieldset data-expected-width="40">
+            <legend data-expected-width="64" data-offset-x="{x}"><span></span></legend>
+            <span data-offset-y="60"></span></fieldset></div>"#
+        );
+        admit(&page, CHECK);
+    }
+}
+
+#[test]
+fn fieldset_admission_requires_a_single_in_flow_legend_and_independent_lines() {
+    let page = r#"<style>
+        #t {display:flex;align-items:baseline;line-height:0}
+        fieldset {font-size:20px}
+        span {display:inline-block;width:1em;height:1em}
+        </style><div id="t"><fieldset data-expected-width="58">
+        <legend><span></span></legend><span></span></fieldset></div>"#;
+    admit(page, CHECK);
+    admit(
+        &page.replace("<style>", "<style>html {font-size:1px}"),
+        CHECK,
+    );
+    refuse(
+        r#"<div id="t" style="display:flex" data-expected-height="20">
+        <fieldset style="display:table"></fieldset></div>"#,
+        CHECK,
+        "fieldset box",
+    );
+    for (from, to, reason) in [
+        (
+            "<fieldset ",
+            "<fieldset style='width:min-content' ",
+            "fieldset context",
+        ),
+        ("<legend><span></span></legend>", "", "fieldset legend"),
+        ("<legend>", "<legend></legend><legend>", "multiple legends"),
+        ("<legend>", "<legend style='float:left'>", "fieldset box"),
+        (
+            "<legend>",
+            "<legend style='position:absolute'>",
+            "fieldset box",
+        ),
+        (
+            "<legend>",
+            "<legend style='font-size:1px'>",
+            "rendered legend",
+        ),
+        ("<legend>", "<legend style='margin:2px'>", "rendered legend"),
+        ("</legend>", "</legend>text", "fieldset content"),
+        (
+            "</legend><span>",
+            "</legend><span style='vertical-align:top'>",
+            "fieldset content",
+        ),
+        (
+            "<legend><span>",
+            "<legend><span style='vertical-align:bottom'>",
+            "rendered legend",
+        ),
+        ("</legend>", "<br></legend>", "rendered legend"),
+    ] {
+        refuse(&page.replace(from, to), CHECK, reason);
+    }
+    refuse(
+        page,
+        r#"<script>document.body.offsetTop;
+        document.getElementById('t').style.display='grid';checkLayout('#t');</script>"#,
+        "fieldset context",
+    );
+}
+
+#[test]
 fn seeded_revealed_atomic_lines_keep_the_forced_break() {
     let page = r#"<style>
         #t {display:none;position:relative;font-size:20px;line-height:0}
@@ -53,6 +419,15 @@ fn seeded_forced_breaks_between_atomic_inlines_preserve_lines() {
         <span data-offset-y="0"></span><br><span data-offset-y="20"></span>
         </div>"#;
     admit(page, CHECK);
+    for alignment in ["top", "bottom"] {
+        admit(
+            &page.replace(
+                "width:20px",
+                &format!("width:20px;vertical-align:{alignment}"),
+            ),
+            CHECK,
+        );
+    }
     for replacement in ["<br><br>", "<br clear=both>", "X<br>"] {
         refuse(&page.replace("<br>", replacement), CHECK, "br context");
     }
@@ -583,6 +958,7 @@ fn unmeasured_vertical_text_requires_independent_offsets() {
         page.replace("monospace", "serif, monospace"),
         page.replace("monospace", "sans-serif"),
         page.replace("monospace", "monospace;font-weight:bold"),
+        page.replace("monospace", "monospace;text-orientation:sideways"),
         page.replace("monospace", "monospace;flex-basis:0"),
         page.replace("monospace", "monospace;overflow-wrap:anywhere"),
         page.replace("monospace", "monospace;aspect-ratio:1"),

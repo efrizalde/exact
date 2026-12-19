@@ -58,7 +58,7 @@ pub(crate) struct Block {
 }
 
 impl Block {
-    fn new(kind: BlockKind, range: B) -> Self {
+    pub(crate) fn new(kind: BlockKind, range: B) -> Self {
         Self {
             kind,
             group: range.clone(),
@@ -100,21 +100,27 @@ pub(crate) struct ListMarker {
 
 /// Leading `>` markers: their count, their ranges, and where the rest begins.
 pub(crate) fn quote_prefix(line: &str) -> (u8, Vec<B>, usize) {
+    let mut markers = Vec::new();
+    let (depth, offset) = scan_quotes(line, |range| markers.push(range));
+    (depth, markers, offset)
+}
+
+fn scan_quotes(line: &str, mut marker: impl FnMut(B)) -> (u8, usize) {
     let b = line.as_bytes();
-    let (mut depth, mut markers, mut i) = (0u8, Vec::new(), 0);
+    let (mut depth, mut i) = (0u8, 0);
     loop {
         let mut j = i;
         while j < b.len() && b[j] == b' ' && j - i < 3 {
             j += 1;
         }
         if j >= b.len() || b[j] != b'>' || depth == u8::MAX {
-            return (depth, markers, i);
+            return (depth, i);
         }
         let mut end = j + 1;
         if end < b.len() && b[end] == b' ' {
             end += 1;
         }
-        markers.push(j..end);
+        marker(j..end);
         depth += 1;
         i = end;
     }
@@ -144,18 +150,41 @@ fn rule(s: &str) -> bool {
         && t.chars().filter(|&c| c == first).count() >= 3
 }
 
+fn after_quotes(line: &str) -> &str {
+    let (_, offset) = scan_quotes(line, |_| {});
+    &line[offset..]
+}
+
+/// Whether a line ends a paragraph outside fenced code, including
+/// a line containing only quote prefixes and whitespace.
+pub fn is_blank_line(line: &str) -> bool {
+    after_quotes(line).trim().is_empty()
+}
+
 /// Whether a single source line starts a list item outside tables
 /// and fenced code. Pass the line without its line ending.
 pub fn starts_list_item(line: &str) -> bool {
-    let (_, _, offset) = quote_prefix(line);
-    let rest = &line[offset..];
+    let rest = after_quotes(line);
     !rule(rest) && list_marker(rest).is_some()
 }
 
+/// Whether a marker starts a fresh block outside tables and fenced code.
+/// Pass a single line without its line ending.
+pub fn starts_marked_block(line: &str) -> bool {
+    let rest = after_quotes(line);
+    heading(rest).is_some()
+        || rule(rest)
+        || footnote_def(rest).is_some()
+        || list_marker(rest).is_some()
+}
+
 #[test]
-fn seeded_list_starts_agree_with_block_parsing() {
+fn seeded_marked_starts_agree_with_block_parsing() {
     for prefix in ["", "  ", "\t", "> ", " > > "] {
         for body in [
+            "",
+            " \t\u{2003}",
+            "\u{200b}",
             "- ",
             "+ [ ] todo",
             "* [X] done",
@@ -167,17 +196,32 @@ fn seeded_list_starts_agree_with_block_parsing() {
             "1234567890) b",
             "1.b",
             "## title",
+            "#nospace",
+            "######",
+            "####### title",
+            "---",
+            "--",
             "[^note]: text",
+            "[^two words]: text",
             "plain",
         ] {
             let line = format!("{prefix}{body}");
-            let list = scan(&line).first().is_some_and(|b| {
+            let blocks = scan(&line);
+            assert_eq!(is_blank_line(&line), blocks.is_empty(), "{line:?}");
+            let list = blocks.first().is_some_and(|b| {
                 matches!(
                     b.kind,
                     BlockKind::Bullet | BlockKind::Ordered | BlockKind::Task(_)
                 )
             });
             assert_eq!(starts_list_item(&line), list, "{line:?}");
+            let marked = blocks.first().is_some_and(|b| {
+                matches!(
+                    b.kind,
+                    BlockKind::Heading(_) | BlockKind::Rule | BlockKind::FootnoteDef
+                )
+            });
+            assert_eq!(starts_marked_block(&line), list || marked, "{line:?}");
         }
     }
 }
@@ -229,6 +273,110 @@ pub(crate) fn list_marker(s: &str) -> Option<ListMarker> {
         }
     }
     Some(marker)
+}
+
+/// Whether any line could open a fence outside a table or code block.
+pub fn has_fence_marker(source: &str) -> bool {
+    source.lines().any(|line| fence(line).is_some())
+}
+
+/// Whether a line continues an existing table. Even an escaped pipe
+/// keeps the line in the table. The cell pass handles escapes.
+pub fn continues_table(line: &str) -> bool {
+    line.contains('|')
+}
+
+/// Whether a line could separate a table header from its rows.
+pub fn has_table_rule(source: &str) -> bool {
+    source.contains('|') && source.lines().any(table_rule)
+}
+
+/// The context an editor needs to style a hard line in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceLine {
+    /// A line that can need other lines for inline styling.
+    Text,
+    /// A blank separator outside code.
+    Blank,
+    /// An opening code fence.
+    OpenFence,
+    /// A line between fences, including an empty one.
+    Code,
+    /// A closing code fence.
+    CloseFence,
+    /// The alignment line belongs with its table header.
+    TableRule,
+    /// A data row. Each cell has its own inline scope.
+    TableRow,
+}
+
+/// Classify lines without scanning inline markup. Include the empty
+/// line after a final newline. A table can consume apparent fences.
+pub fn source_lines(source: &str) -> impl Iterator<Item = SourceLine> + '_ {
+    use SourceLine::*;
+
+    let blocks = if has_fence_marker(source) || has_table_rule(source) {
+        scan(source)
+    } else {
+        Vec::new()
+    };
+    let mut blocks = blocks.into_iter().peekable();
+    let mut inside = false;
+    let mut offset = 0;
+    source.split('\n').map(move |line| {
+        let start = offset;
+        offset += line.len() + 1;
+        while blocks.peek().is_some_and(|b| b.range.end < start) {
+            blocks.next();
+        }
+        if let Some(block) = blocks.peek() {
+            match block.kind {
+                BlockKind::Fence if block.range.start == start => {
+                    inside = !inside;
+                    return if inside { OpenFence } else { CloseFence };
+                }
+                BlockKind::Table if start >= block.content[1].start => {
+                    return if start == block.content[1].start {
+                        TableRule
+                    } else {
+                        TableRow
+                    };
+                }
+                _ => {}
+            }
+        }
+        if inside {
+            Code
+        } else if is_blank_line(line) {
+            Blank
+        } else {
+            Text
+        }
+    })
+}
+
+#[test]
+fn seeded_table_rows_and_code_are_not_fences() {
+    for line in ["    ~~~", "> ~~~", "```a`b", "## ```code```"] {
+        assert!(!has_fence_marker(line), "{line}");
+    }
+    let table = "City | Visits\r\n--- | ---\r\n~~~ | 東京\r\n";
+    assert!(has_fence_marker(table));
+    let code = "   ````rust\r\n```\r\n~~~\r\n````more\r\n";
+    let source = format!("{table}{code}  `````");
+    use SourceLine::*;
+    assert_eq!(
+        source_lines(&source).collect::<Vec<_>>(),
+        [Text, TableRule, TableRow, OpenFence, Code, Code, Code, CloseFence]
+    );
+    assert_eq!(
+        source_lines("~~~\n\n").collect::<Vec<_>>(),
+        [OpenFence, Code, Code]
+    );
+    assert_eq!(
+        source_lines("--- | ---\n").collect::<Vec<_>>(),
+        [Text, Blank]
+    );
 }
 
 /// An opening or closing fence: (character, length, info string).
@@ -363,10 +511,7 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
         {
             block.kind = BlockKind::Table;
             let mut last = i + 1;
-            while lines
-                .get(last + 1)
-                .is_some_and(|l| l.text.contains('|') && !l.text.trim().is_empty())
-            {
+            while lines.get(last + 1).is_some_and(|l| continues_table(l.text)) {
                 last += 1;
             }
             block.range = start..lines[last].start + lines[last].text.len();

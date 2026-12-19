@@ -2,6 +2,26 @@ use exact_layout::*;
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
 use ttf_parser::Face;
 
+pub const DEFAULT_SERIF: FontId = FontId::generic(1, false);
+
+pub fn line_metrics(font: FontId) -> FontMetrics {
+    // The font key includes size. For regular 16 px serif, the pinned
+    // browser's measureText("x") gives the face metrics. Subtracting
+    // ascent and descent from the normal 18 px line gives the gap.
+    if font == DEFAULT_SERIF {
+        return FontMetrics {
+            ascent: 14.,
+            descent: 3.,
+            line_gap: 1.,
+            x_height: 7.15625,
+            alphabetic_baseline: 0.,
+            ideographic_baseline: -3.,
+            hanging_baseline: 11.2,
+        };
+    }
+    DeterministicShaper { em: font.size() }.metrics(font)
+}
+
 #[derive(Clone, Copy)]
 pub struct GlyphMetric {
     id: u32,
@@ -111,7 +131,7 @@ impl Shaper for Ahem {
     }
 
     fn metrics(&mut self, font: FontId) -> FontMetrics {
-        DeterministicShaper { em: font.size() }.metrics(font)
+        line_metrics(font)
     }
 
     fn fallback(&mut self, text: &str, style: &FontStyle, _: Lang) -> Vec<(Range<usize>, FontId)> {

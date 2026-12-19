@@ -46,6 +46,10 @@ pub(super) trait Backend {
         Err("Guarded windows require a desktop session".into())
     }
     #[cfg(feature = "account")]
+    fn recovery(&mut self) -> Option<origin::startup::Prompt> {
+        None
+    }
+    #[cfg(feature = "account")]
     fn screen(&self) -> account::Screen {
         account::Screen::Fixed
     }
@@ -311,7 +315,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         let due = activity::next_deadline(self.activities.as_deref_mut(), due);
         #[cfg(feature = "wall-clock")]
         if let Some(clock) = &self.wall {
-            return Some(due.map_or(clock.next, |at| at.min(clock.next)));
+            return clock.poll.deadline(due);
         }
         due
     }

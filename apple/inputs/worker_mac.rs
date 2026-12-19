@@ -1,5 +1,6 @@
 //! AppKit projections and queued input for the Apple engine owner (LLP 1252 §8).
 use super::*;
+use exact_apple_session::host_viewport;
 #[path = "worker_identifiers.rs"]
 mod names;
 pub use names::exact_worker_identifiers;
@@ -48,11 +49,7 @@ pub unsafe extern "C" fn exact_worker_create_mac_fonts(
         bytes,
         len,
         id,
-        Viewport {
-            width,
-            height,
-            font,
-        },
+        host_viewport(width, height, font),
         links,
         move || seed.into_platform(),
     )
@@ -99,11 +96,7 @@ pub unsafe extern "C" fn exact_worker_create_mac_window(
                 id,
                 primary,
                 rooted,
-                Viewport {
-                    width,
-                    height,
-                    font,
-                },
+                host_viewport(width, height, font),
                 platform,
                 move || mailbox.request_revision(),
             )
@@ -537,27 +530,28 @@ pub unsafe extern "C" fn exact_worker_take_window_updates(
     raw: *mut c_void,
     shown: *const Acknowledgement,
     ctx: *mut c_void,
-    receive: extern "C" fn(*mut c_void, u32, u32, bool, u64, u32),
+    receive: extern "C" fn(*mut c_void, u32, u32, u32, u64, u32, u32, u32),
 ) {
     let session = &*raw.cast::<WorkerSession>();
     if let Some(ack) = shown.as_ref() {
         let wire = session.meta.0.lock().unwrap().appkit.take_reveals(*ack);
         for (kind, arg) in wire {
-            receive(ctx, kind, arg, false, 0, 0);
+            receive(ctx, kind, arg, 0, 0, 0, 0, 0);
         }
         return;
     }
     let updates = std::mem::take(&mut session.meta.0.lock().unwrap().appkit.updates);
     for update in updates {
         match update {
-            WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, false, 0, 0),
-            WindowUpdate::Menu(request) => receive(ctx, 4, 0, false, request, 0),
-            WindowUpdate::Shortcut(request) => receive(ctx, 9, 0, false, request, 0),
+            WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0),
+            WindowUpdate::Menu(request) => receive(ctx, 4, 0, 0, request, 0, 0, 0),
+            WindowUpdate::Shortcut(request) => receive(ctx, 9, 0, 0, request, 0, 0, 0),
             WindowUpdate::Dialog(c) => {
-                receive(ctx, 0, c.target, c.action == DialogAction::ShowModal, 0, 0)
+                let (action, generation, source, mount) = c.native_arguments();
+                receive(ctx, 0, c.target, action, 0, generation, source, mount)
             }
             WindowUpdate::Decision(d) => {
-                receive(ctx, 0, d.node, d.allowed != 0, d.request, d.generation)
+                receive(ctx, 0, d.node, d.allowed, d.request, d.generation, 0, 0)
             }
         }
     }
@@ -1254,59 +1248,30 @@ pub unsafe extern "C" fn exact_worker_resize_with_insets(
     font: f32,
     insets: SafeAreaInsets,
 ) -> i32 {
-    post_viewport(raw, width, height, font, insets, None)
+    post_viewport(raw, host_viewport(width, height, font), insets, None)
 }
 
-/// # Safety
-/// The caller owns this live worker session on the main thread.
 #[cfg(exact_native)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_resize_with_window_insets(
-    raw: *mut c_void,
-    width: f32,
-    height: f32,
-    font: f32,
-    insets: SafeAreaInsets,
-    has_content: bool,
-    content: SafeAreaInsets,
-    has_screen: bool,
-    screen: SafeAreaInsets,
-    frames: *const exact_engine_api::WindowFrames,
-) -> i32 {
-    post_viewport(
-        raw,
-        width,
-        height,
-        font,
-        insets,
-        Some(exact_engine_api::WindowInsets {
-            content: has_content.then_some(content),
-            screen: has_screen.then_some(screen),
-            frames: frames.as_ref().copied(),
-        }),
-    )
-}
+exact_apple_session::appkit_window_entries!(
+    "exact_worker_",
+    exact_worker_resize_with_window_insets,
+    exact_worker_resize_with_window_insets_and_scheme,
+    post_viewport
+);
 
 #[cfg(exact_native)]
 unsafe fn post_viewport(
     raw: *mut c_void,
-    width: f32,
-    height: f32,
-    font: f32,
+    viewport: Viewport,
     insets: SafeAreaInsets,
-    window: Option<exact_engine_api::WindowInsets>,
+    window: impl Into<Option<WindowInsets>>,
 ) -> i32 {
     let session = &mut *raw.cast::<WorkerSession>();
-    let viewport = Viewport {
-        width,
-        height,
-        font,
-    };
     let status = session.post_window("viewport update", (-1, -2), |worker| {
-        worker.resize_with_window_insets(viewport, insets, window)
+        worker.resize_with_window_insets(viewport, insets, window.into())
     });
     if status == 1 {
-        session.viewport_height = f64::from(height).max(200.);
+        session.viewport_height = f64::from(viewport.height).max(200.);
     }
     status
 }

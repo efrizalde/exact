@@ -617,6 +617,21 @@ fn a_template_location_names_its_path() {
         contract::compile(&unconverted).unwrap_err().id,
         "type-argument"
     );
+    let typed = src.replace(":key", ":key: bool");
+    let error = contract::compile(&typed).unwrap_err();
+    assert_eq!(error.id, "route-template");
+    assert!(
+        error.message.ends_with("write `path(\"day\", k)`"),
+        "{error}"
+    );
+    let fixed = typed.replace("`/day/${k}`", "path(\"day\", k)");
+    contract::compile(&fixed).unwrap();
+    assert_eq!(
+        contract::compile(&fixed.replace(":key: bool", ":key: string"))
+            .unwrap_err()
+            .id,
+        "type-argument"
+    );
     // No route, or text a repair could not write back as it reads: the hint alone.
     for location in [
         "`/elsewhere/${k}`",

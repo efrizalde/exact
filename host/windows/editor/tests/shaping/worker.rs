@@ -156,3 +156,45 @@ fn seeded_decorated_worker_keeps_native_font_runs() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn seeded_shared_paragraph_still_checks_its_styles() -> Result<()> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let target = exact_windows_editor::tsf::Line::software_target()?;
+    let brush = unsafe { target.CreateSolidColorBrush(&Default::default(), None)? };
+    let source = Rope::from_str(&"Latin עברית كتب ".repeat(4096));
+    let request = Request {
+        key: Key {
+            revision: 1,
+            dpi: 96,
+            font_epoch: 1,
+            wrap_width: Some(406.),
+        },
+        number: 0,
+        text: source.line(0).into(),
+        format: super::field_format(&factory)?,
+        effects: None,
+    };
+    let mut next = request.clone();
+    next.text = source.line(0).into();
+    assert!(request.text.is_instance(&next.text));
+    assert!(request.matches(&next));
+    next.effects = Some(Arc::from([(
+        Decoration {
+            range: 0..5,
+            bold: true,
+            ..Default::default()
+        },
+        brush,
+    )]));
+    assert!(!request.matches(&next));
+    next.effects = None;
+    next.text = Rope::from_str(&source.to_string());
+    assert!(!request.text.is_instance(&next.text));
+    assert!(request.matches(&next));
+    let last = next.text.len_chars() - 1;
+    next.text.remove(last..);
+    next.text.insert(last, "X");
+    assert!(!request.matches(&next));
+    Ok(())
+}

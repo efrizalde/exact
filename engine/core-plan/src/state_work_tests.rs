@@ -495,11 +495,13 @@ pub(super) fn count_install(install: impl FnOnce()) {
 #[cfg(target_pointer_width = "64")]
 fn the_window_payload_keeps_the_region_and_prepared_sizes() {
     use std::mem::size_of;
+    // Shape checks, interval lookup and lowering finish at mount. The hostless
+    // list flag fits beside the other mounted flags.
     // `Prepared` boxes optional host commands and timer updates behind an 8-byte pointer.
     let (region, prepared) = if cfg!(debug_assertions) {
-        (344, 328)
+        (320, 328)
     } else {
-        (328, 312)
+        (304, 312)
     };
     assert_eq!(size_of::<MountedRegion>(), region);
     assert_eq!(size_of::<Prepared>(), prepared);

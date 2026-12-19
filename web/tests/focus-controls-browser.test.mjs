@@ -76,7 +76,8 @@ const built = new Map();
 beforeAll(async () => {
   temp = mkdtempSync(resolve(tmpdir(), 'exact-focus-controls-'));
   publisher = webPublisher(process.env.EXACT_FOCUS_BIN);
-  browser = await cdpBrowser();
+  // Both the retirement and draft tests require the browser to discard the old document.
+  browser = await cdpBrowser({args:['--disable-back-forward-cache']});
 }, 120000);
 
 afterAll(async () => {
@@ -588,7 +589,6 @@ for (const mode of modes) {
     await page(mode, focusSource('mounted'), async p => {
       await p.evaluate(`(() => {
         const door=document.querySelector('[data-testid=move]').onclick;
-        addEventListener('unload',()=>{});
         addEventListener('pagehide',event=>{
           door({stopPropagation(){}});
           sessionStorage.setItem('retired',JSON.stringify({
@@ -889,8 +889,8 @@ test('publications without focus helpers match the base publisher digests', asyn
     ['apps/hello', helloPublication.hello],
     // This dialog has no mutations. Its release page omits the write queue.
     ['apps/web-fixture/dialog-command', {
-      release: 'af4897f1a9231d562a14c3a0dfde3ab450363caed244ab805a07b15158e5daf5',
-      development: '119fb69a01b5025bace59ce9bd64befda519cf01a785451ccdbfbe37e8499cc6',
+      release: 'bd4482712ca304b5805614f76e9f98796e2acbbaa06ed6be685ec39fd8db28c6',
+      development: 'fd3c274e65f9fc4022e7fac9110515cc22bda4bd3cc4789ccc1adf84129b47e4',
     }],
   ];
   for (const [fixture, expected] of fixtures) {
@@ -1101,7 +1101,7 @@ for (const mode of modes) {
       await press(p, '#entry');
       await p.send('Input.insertText', {text:'B'});
       expect((await read(p)).draft).toContain('B');
-      await p.evaluate("window.oldDocument=true;addEventListener('unload',()=>{})");
+      await p.evaluate("window.oldDocument=true");
       const history = await p.send('Page.getNavigationHistory');
       await p.send('Page.navigate', {url:await p.evaluate("new URL('/away',location.href).href")});
       await fixtureReady(p, 'away', "location.pathname==='/away'&&document.readyState==='complete'");
@@ -1339,18 +1339,16 @@ for (const mode of modes) {
       for (let visit = 1; visit <= 2; visit++) {
         await press(p, byTestId('push-visit'));
         await fixtureReady(p, `pushed visit ${visit} is mounted`, `document.querySelectorAll('[data-testid=pushed-workspace-dialog]').length===${visit}`);
-        const [id, index] = await p.evaluate(`(() => {
-          const dialogs = [...document.querySelectorAll('[data-testid=pushed-workspace-dialog]')];
+        const [id, point] = await p.evaluate(`(() => {
+          const dialogs = document.querySelectorAll('[data-testid=pushed-workspace-dialog]');
           const buttons = [...document.querySelectorAll('[data-testid=pushed-workspace-open]')];
           const index = buttons.findLastIndex(b => b.checkVisibility() && !b.closest('[inert]'));
-          return [dialogs[index]?.id, index];
+          if (index < 0) throw Error('No visible dialog opener');
+          buttons[index].scrollIntoView();
+          const {x, y, width, height} = buttons[index].getBoundingClientRect();
+          return [dialogs[index]?.id, {x:x+width/2, y:y+height/2}];
         })()`);
         expect(id, 'the shown visit has a dialog').toEqual(expect.any(String));
-        await p.evaluate(`document.querySelectorAll('[data-testid=pushed-workspace-open]')[${index}].scrollIntoView()`);
-        const point = await p.evaluate(`(() => {
-          const {x, y, width, height} = document.querySelectorAll('[data-testid=pushed-workspace-open]')[${index}].getBoundingClientRect();
-          return {x:x+width/2, y:y+height/2};
-        })()`);
         await pointer(p, point, 'mouse');
         expect(await openDialogs(p), 'the shown visit opens its keyed dialog').toEqual([id]);
         await key(p, 'Escape', 'Escape', 27);
@@ -1360,6 +1358,7 @@ for (const mode of modes) {
       expect(new Set(ids).size, 'two visits resolve to different DOM ids').toBe(2);
       expect((await frameOfDialogs(p)).filter(([name]) => name === 'pushed-workspace-dialog')
         .map(([, id, open]) => [id, open])).toEqual(ids.map(id => [id, false]));
+      await p.evaluate("document.querySelector('[data-testid=pop-visit]').scrollIntoView({block:'nearest'})");
       await press(p, byTestId('pop-visit'));
       await fixtureReady(p, 'Back shows the retained visit', "document.querySelectorAll('[data-testid=pushed-workspace-open]').length===1");
       await checkOwnDialog(p, 'pushed-workspace');

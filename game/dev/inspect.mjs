@@ -2,8 +2,8 @@
 // native binary once, captures one or more `--held --screenshot` frames, decodes
 // each PNG directly in JS, and reports objective luminance, clipping, contrast,
 // color dominance, and frame-to-frame pixel deltas alongside exact PNG paths.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { cargoEnv, Refusal } from './line.mjs';
 
@@ -444,35 +444,41 @@ export function binaryName(game, override = null) {
 
 /** Builds the game's native binary once via Cargo and returns its executable path. */
 async function defaultBuildBin(game, binName, env, target) {
-  const cargoOf = game.own
+  const manifest = game.own
     ? ['--locked', '--manifest-path', game.file]
     : ['--manifest-path', join(game.engine, 'game/Cargo.toml'), '-p', game.name];
-  const proc = Bun.spawn(
-    ['cargo', 'build', ...cargoOf, target, binName, '--message-format=json-render-diagnostics'],
-    {
-      cwd: game.dir,
-      stdout: 'pipe',
-      stderr: 'inherit',
-      env: { ...env, CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? '4' },
-    },
-  );
+  const command = ['cargo', 'build', ...manifest, target, binName, '--message-format=json-render-diagnostics'];
+  const proc = Bun.spawn(command, {
+    cwd: game.dir,
+    stdout: 'pipe',
+    stderr: 'inherit',
+    env: { ...env, CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? '4' },
+  });
   const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   if (code !== 0) {
     throw new Refusal(`cargo build ${target} ${binName} failed`, 'read the compiler output above');
   }
-  let executable = null;
-  for (const line of stdout.split('\n')) {
+  for (const line of stdout.split('\n').reverse()) {
     if (!line.startsWith('{')) continue;
     let msg;
     try { msg = JSON.parse(line); } catch { continue; }
     if (msg.reason === 'compiler-artifact' && msg.target?.name === binName && msg.target.kind?.includes(target.slice(2)) && msg.executable) {
-      executable = msg.executable;
+      return msg.executable;
     }
   }
-  if (!executable) {
-    throw new Refusal(`cargo build produced no executable for ${target} ${binName}`, 'check the target name in Cargo.toml or the game directory');
+  throw new Refusal(`cargo build produced no executable for ${target} ${binName}`, 'check the target name in Cargo.toml or the game directory');
+}
+
+// Cargo can replace the binary between launches. Keep one copy beside its assets.
+function copyExecutable(built) {
+  const copy = join(dirname(built), `.inspect-${crypto.randomUUID()}${extname(built)}`);
+  try {
+    copyFileSync(built, copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+  } catch (err) {
+    throw new Refusal(`cannot copy ${built} for inspection (${err.code})`,
+      err.code === 'ENOENT' ? 'rerun inspect after other builds finish' : 'check free space and write access in the build directory');
   }
-  return executable;
+  return { path: copy, [Symbol.dispose]: () => rmSync(copy, { force: true }) };
 }
 
 /** Keep a failed shot's cause and fix together on the CLI's single refusal line. */
@@ -594,16 +600,16 @@ export async function inspect(game, argv = [], seams = {}) {
   rmSync(reportPath, { force: true });
   const binName = opts.example ?? binaryName(game, opts.bin);
   const cargo = cargoEnv(game, [], env);
-  const executable = await buildBin(game, binName, cargo, opts.example ? '--example' : '--bin');
+  const built = await buildBin(game, binName, cargo, opts.example ? '--example' : '--bin');
 
   mkdirSync(opts.out, { recursive: true });
   const results = [];
   let previous = null;
   const key = shot => opts.grouped && !shot.save ? shot.input : shot;
   const groups = Map.groupBy(opts.shots, key);
-  const stage = mkdtempSync(join(opts.out, '.inspect-'));
   const pending = new Map();
   const keep = (source, target) => {
+    if (!opts.grouped) return renameSync(source, target);
     // Two names at one tick own independent files, even if one is edited later.
     if (pending.has(source)) {
       const copy = `${source}.copy${pending.size}`;
@@ -612,20 +618,19 @@ export async function inspect(game, argv = [], seams = {}) {
     }
     pending.set(source, target);
   };
-  const publish = () => {
-    for (const [source, target] of pending) renameSync(source, target);
-    pending.clear();
-  };
-  try {
+  {
+    using stage = mkdtempDisposableSync(join(opts.out, '.inspect-'));
     for (const shot of opts.shots) {
       shot.png = join(opts.out, `${shot.name}.png`);
       shot.report = join(opts.out, `${shot.name}.report.json`);
       rmSync(shot.png, { force: true });
       if (opts.report) rmSync(shot.report, { force: true });
     }
+    using copy = groups.size > 1 ? copyExecutable(built) : null;
+    const executable = copy?.path ?? built;
     for (const shot of opts.shots) {
       if (!shot.capture) {
-        await captureGroup(groups.get(key(shot)), opts, stage, args => runShot(executable, args, game.dir, env));
+        await captureGroup(groups.get(key(shot)), opts, stage.path, args => runShot(executable, args, game.dir, env));
       }
       // Playtest saves and expected hashes stay out of the published summary.
       const { name, ticks, input, png, capture } = shot;
@@ -668,11 +673,8 @@ export async function inspect(game, argv = [], seams = {}) {
       previous = decoded;
       results.push(result);
       keep(capture.png, png);
-      if (!opts.grouped) publish();
     }
-    publish();
-  } finally {
-    rmSync(stage, { force: true, recursive: true });
+    for (const [source, target] of pending) renameSync(source, target);
   }
 
   const report = { game: game.name, ...(opts.example ? { example: opts.example } : {}), out: opts.out, reportPath, shots: results };

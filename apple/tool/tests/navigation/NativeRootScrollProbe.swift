@@ -256,6 +256,26 @@ struct NativeRootScrollProbeMain {
     routeVC.onSelection = { $0.band = 42 }
     host.applyNavigationChrome(changed: true, coverage: [])
     check(explicit.contentOffset.y == -88, "nomination interrupted tracking")
+    explicit.fingerDown = false
+    explicit.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+    explicit.contentSize.height = 776
+    explicit.contentOffset = CGPoint(x: 24, y: -42)
+    routeVC.onSelection = {
+      $0.band = 150
+      $0.contentOffset.y = -120
+    }
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(explicit.contentOffset.y == -120, "nomination overwrote a controller scroll")
+    explicit.band = 42
+    explicit.contentOffset.y = -42
+    routeVC.onSelection = {
+      $0.band = 150
+      $0.contentOffset.y = -98
+    }
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(
+      explicit.contentOffset == CGPoint(x: 24, y: -150),
+      "nomination pinned a previously fitting document to its end")
     routeVC.onSelection = nil
 
     // 4. Two native scroll containers -> ambiguous, returns nil.

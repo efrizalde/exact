@@ -91,6 +91,8 @@ pub enum Payload {
     Script(Vec<u8>),
     #[cfg(feature = "script")]
     Documents(Box<documents::Binding>, Vec<u8>),
+    #[cfg(feature = "script")]
+    DeviceScript(Vec<u8>, Vec<u8>),
     Device(Vec<u8>),
     #[cfg(feature = "account")]
     Account(Box<account::Account>),
@@ -118,6 +120,8 @@ pub enum Provider {
     TimedQueries,
     #[cfg(feature = "account")]
     Account,
+    #[cfg(all(feature = "account", feature = "script"))]
+    AccountScript,
     #[cfg(feature = "account")]
     AccountCommands,
     #[cfg(feature = "script")]
@@ -131,6 +135,8 @@ pub enum Provider {
     Commands,
     World(World),
     Origin,
+    #[cfg(feature = "script")]
+    OriginScript,
     OriginCommands,
     Motion,
     MotionWindow(MotionWindow),
@@ -284,12 +290,9 @@ fn describe_inner(
         local = Some(Binding { version, url, rows });
     }
     let mut vectors = std::collections::BTreeMap::new();
-    if plan
-        .nodes
-        .iter()
-        .any(|n| n.node_type == NodeType::Svg as u8)
-    {
-        let (records, errors) = exact_vector::lower::lower_plan(plan, None);
+    if exact_core_link::plan_uses_vectors(plan) {
+        let (records, errors) =
+            exact_vector::lower::lower_catalogue(plan, None, exact_vector::Catalogue::Desktop);
         if let Some(error) = errors.first() {
             return Err(format!(
                 "SVG site {}: {}. {}",
@@ -1414,6 +1417,8 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         }
         #[cfg(feature = "queries")]
         Some(Payload::Queries(r)) => live::encode(&mut body, r, plan)?,
+        #[cfg(feature = "script")]
+        Some(Payload::DeviceScript(bytes, code)) => script::pack(&mut body, bytes, code),
         Some(Payload::Device(bytes)) => body.extend_from_slice(bytes),
         #[cfg(feature = "account")]
         Some(Payload::Account(account)) => account.encode(&mut body)?,

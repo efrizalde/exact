@@ -71,6 +71,40 @@ fn engine_retire_step_releases_open_session_incrementally() {
     assert_eq!(engine.live_clock(Box::new(|| 200.)), Verdict::Ended);
 }
 
+#[cfg(exact_host_appkit)]
+#[test]
+fn opening_follow_end_clamps_before_testing_the_measured_gap() {
+    use super::failure_tests::grid_engine;
+    use exact_engine_api::Engine;
+
+    for (top, height, expected) in [
+        (-1., 359.5, 0.5),
+        (0., 359.5, 0.5),
+        (90., 180., 90.),
+        (179.5, 180., 180.),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=90 width=240 height={height} scrollFollowEnd=true scrollTop={top}:
+      for i in range(4) key=i:
+        row height=90
+"#
+        ))
+        .unwrap();
+        let mut engine = grid_engine(&plan, 1, 640.);
+        engine.open("/").unwrap();
+        engine.prepare_list_viewports().unwrap();
+        let session = engine.session.as_ref().unwrap();
+        let list = session.virtualized_list_slots()[0];
+        assert_eq!(
+            session.window_position(list),
+            Some((expected, 360. - height))
+        );
+        assert!(engine.take_revision().unwrap().is_some());
+    }
+}
+
 #[test]
 fn a_list_populated_and_revealed_in_one_turn_publishes_the_requested_row() {
     use super::*;
@@ -105,7 +139,11 @@ fn a_list_populated_and_revealed_in_one_turn_publishes_the_requested_row() {
     let item = host.node("item-199");
     let row = host.scene.parent(item).unwrap();
     let commands = host.engine.take_acknowledged_host_commands(ack);
-    if !cfg!(any(exact_host_appkit, target_os = "ios")) {
+    if !cfg!(any(
+        exact_host_appkit,
+        exact_list_reveals,
+        target_os = "ios"
+    )) {
         assert!(commands.is_empty());
         return;
     }

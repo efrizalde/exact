@@ -140,6 +140,44 @@ const cases = {
     const page = await devicePage({ mutate, keyTarget: () => element('section') });
     assert.equal(page.sent.find(m => m.type === 'start').options.keyTarget, undefined);
   },
+  async typing(mutate) {
+    const page = await devicePage({ devices: false, keys: { KeyD: 'act' }, bridge: true, mutate });
+    page.clear();
+    page.canvas.dispatch('keydown', { code: 'KeyD', target: element('input') });
+    assert.equal(page.sent.length, 0, 'editing is not a game press');
+  },
+  async editor(mutate) {
+    for (const devices of [false, true]) {
+      const keys = { KeyD: 'act', ArrowRight: 'act' };
+      const world = element('main');
+      const page = await devicePage({ devices, keys, mutate, bridge: true, keyTarget: () => world });
+      const inputs = () => devices ? page.events().filter(e => e.name === 'Key') : page.sent.filter(m => m.type === 'input').map(m => m.kind);
+      const edges = devices
+        ? [true, false].flatMap(down => Object.keys(keys).map(code => ({ name: 'Key', 0: code, 1: down })))
+        : [{ name: 'Pressed', 0: 'act' }, { name: 'Released', 0: 'act' }];
+      for (const target of [element('input', world), element('select', world), element('textarea', world), { isContentEditable: true }]) {
+        page.clear();
+        for (const code of Object.keys(keys)) world.dispatch('keydown', { code });
+        world.dispatch('focusin', { target });
+        assert.deepEqual(inputs(), edges, 'the field releases held keys once on entry');
+        for (const code of Object.keys(keys)) {
+          assert(!world.dispatch('keyup', { code, target }).defaultPrevented);
+          assert(!world.dispatch('keydown', { code, target }).defaultPrevented);
+          world.dispatch('keydown', { code, repeat: true });
+        }
+        assert.deepEqual(inputs(), edges, 'typing and repeats do not press game keys');
+      }
+      if (!devices) {
+        page.clear();
+        await page.game.press('act');
+        world.dispatch('keydown', { code: 'KeyD' });
+        world.dispatch('focusin', { target: element('input', world) });
+        assert.deepEqual(inputs(), edges.slice(0, 1), 'the page button still holds the action');
+        await page.game.release('act');
+        assert.deepEqual(inputs(), edges);
+      }
+    }
+  },
   // Space on a focused button keeps its default (it activates on the up) and is not sent; a key down on the canvas is still
   // owed its up after focus moves to the button.
   async control(mutate) {
@@ -165,7 +203,9 @@ const seeds = {
   emptyPointerType: ["listen(canvas, 'pointerdown', e => { pressedBy = e.pointerType || ''; });", "listen(canvas, 'pointerdown', e => { pressedBy = e.pointerType || 'mouse'; });"],
   oneContact: ['    if (contacts.size && !contacts.has(e.pointerId)) return;\n', ''],
   keyTarget: ['const { onError: _, keyTarget: __, ...workerOptions } = options;', 'const { onError: _, ...workerOptions } = options;'],
-  control: ["    if (ours(event)) event.preventDefault();\n    if (owed.delete(", "    if (!event.ctrlKey) event.preventDefault();\n    if (owed.delete("],
+  typing: ['if (BRIDGE && outside(event))', 'if (false)'],
+  editor: ["'focusin'", "'ignored'"],
+  control: ["    if (ours(event)) event.preventDefault();\n    if (!down) return releaseKey(", "    if (!event.ctrlKey) event.preventDefault();\n    if (!down) return releaseKey("],
 };
 
 describe('a device page sends the worker what its page events mean', () => {
@@ -289,11 +329,11 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: '99a9b0421ac44f7962fbf939f6f4f8ac2cf20ae618b08d53f19d445122b359d2',
+    host: '52288cf9e08fd1c06e3d8f30ad31162185ca7e03fbfffae7e251854182fe9a88',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: '4e69e398ff716dd91712e08175c0995532cede608e0b72dc9a60a4400edc85b3',
+    host: 'dd62fc8f1a31e11ea25a9baf7f392677c0372e65716b4fbdab37436ff1385a74',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {

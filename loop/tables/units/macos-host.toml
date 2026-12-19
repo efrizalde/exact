@@ -1,7 +1,24 @@
-check = "cargo test -p exact-macos"
-measured_ms = 3431
-budget_ms = 6900
-readings_ms = [3431, 3128, 3117, 3338, 3279]
+check = """cargo test -p exact-macos --tests -- seeded_ tests:: package:: mail menus \
+    origin_does_not native_typing markdown_editor glass_link fieldbook_ picking_the_current \
+    failed_checkpoint reopens_utf8 embedded_pictures window_focus simultaneous_creates \
+    an_open_delete only_abandoned storage:: revert_acknowledges autosave_preserves \
+    writing_stats edit_save_recover thousand_notes \
+    scene_swift llp_1258 macos_ single_archive tab_selection:: \
+    authored_scroll named_scroll navigation_scroll_insets navigation_toolbar image_extension_links \
+    popover_commands invoker_toggle reader_ a_reader local_drop mac_layout mac_mounts mac_inline mac_scale image_results \
+    linear_background pickup_choices selectable_paragraph transform_and_hover wall_clock \
+    sharing_requires spring_link_destination only_an_inspector sheet_drag standalone_appkit \
+    session_view_samples shared_archives only_bound \
+    focus_ring:: focus_observers editor_accessibility editor_keys layout_pan caret_paint element_reveal \
+    mac_capture mac_editor appkit_date_picker_links multi_window adjusted_scroll \
+    only_a_callable only_controlled network_list only_grouped pointer_drag open_url \
+    only_a_press idle_editor only_marked retain_focus return_presses stopping_a_key \
+    video_list tab_ranks viewport:: only_routed window_commands only_virtualized \
+    worker_windows routed_lists worker_opens inset_reads shop_shapes \
+    accessory_launch only_workspace window_flags"""
+measured_ms = 2692
+budget_ms = 5400
+readings_ms = [2345, 2375, 2596, 2665, 2692]
 
 gate = true
 package = "exact-macos"
@@ -14,12 +31,18 @@ paths = [
     "apple/transform/TransitionTiming.swift",
     "apple/motion/KeyframeTracks.swift",
     "layout/corpus/data/flow-square.ttf",
+    "apps/apple-navigation",
     "apps/fieldbook",
+    "apps/hello",
+    "apps/shop",
     "apps/web-fixture/data",
+    "modules/packages/webview/swift",
     "apple/src/mac_calls.rs",
     "apple/tool/src/build/delivery.rs",
     "apple/tool/tests/native_views/fixture.rs",
     "apple/tool/src/selection.rs",
+    "apple/kinds.rs",
+    "engine/core-link/src/reader.rs",
     "apple/scene/SceneReads.swift",
     "scene/build.rs",
     "scene/tables/scene.json",
@@ -33,6 +56,7 @@ paths = [
     "apple/scene/PickerValue.swift",
     "apple/selection/GlyphLayout.swift",
     "apple/vectors/swift/VectorRecord.swift",
+    "apple/swift/ScrollPositionAxes.swift",
     "apple/swift/ShareRequest.swift",
     "apple/swift/SnapAreas.swift",
     "apple/swift/Clock.c",
@@ -41,4 +65,5 @@ paths = [
     "apple/tool/src/build/swift_hooks.rs",
     "apple/tool/src/build/captured_inputs.rs",
 ]
-reason = "Native macOS AppKit host (LLP 1252): Scene.swift/Rust ABI parity across catalogues, Swift source-contract performance and P12/W1 checks (zero resetCursorRects, single root NSTrackingArea, lazy key-view loop), manifest/plist validation, and single-archive Core-product selector."
+
+reason = "The gate checks host selection, scene and wire formats, Swift ownership rules, packaging and isolated Fieldbook windows. The full suite compiles the native probes hourly."

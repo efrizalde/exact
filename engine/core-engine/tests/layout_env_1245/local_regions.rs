@@ -218,7 +218,7 @@ fn panes() -> (CoreEngine, Snapshot) {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
     let plan = contract::compile_path(&path).unwrap();
     let viewport = sample_at(951., 669.);
-    let mut engine = CoreEngine::new(&plan, 1, host(viewport.viewport())).unwrap();
+    let mut engine = grouped::uikit(&plan, host(viewport.viewport()));
     engine.open("/panes").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -375,13 +375,19 @@ fn duo_measured_panes_take_and_release_only_their_own_allocation() {
     );
     let other = mounted(&mut e, &s, "panes-workspace-heading");
     assert_eq!(e.update_owner(other, Some(report)), Verdict::AppRefused);
-    assert_eq!(e.update_owner(first, Some(report)), Verdict::Accepted);
+    assert_eq!(
+        e.update_owner_with_keyboard(first, Some(report), 0.),
+        Verdict::Accepted
+    );
     sync_snapshot(&mut e, &mut s);
     let mut peer = report;
     peer.width = 631.;
     peer.safe_area.left = 0.;
     peer.safe_area.right = 84.;
-    assert_eq!(e.update_owner(second, Some(peer)), Verdict::Accepted);
+    assert_eq!(
+        e.update_owner_with_keyboard(second, Some(peer), 0.),
+        Verdict::Accepted
+    );
     sync_snapshot(&mut e, &mut s);
     assert_eq!(
         node_frame(&mut e, &s, "panes-workspace-pane"),
@@ -393,6 +399,20 @@ fn duo_measured_panes_take_and_release_only_their_own_allocation() {
     );
     assert_eq!(e.local_safe_area(first).unwrap().left, 22.);
     assert_eq!(e.local_safe_area(second).unwrap().right, 84.);
+    // A docked keyboard reaches only the lower of two stacked panes.
+    for (overlap, height) in [(160., 320.), (0., 480.)] {
+        assert_eq!(
+            e.update_owner_with_keyboard(first, Some(report), 0.),
+            Verdict::Idle
+        );
+        assert_eq!(
+            e.update_owner_with_keyboard(second, Some(peer), overlap),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut e, &mut s);
+        assert_eq!(node_frame(&mut e, &s, "panes-workspace-pane").3, 480.);
+        assert_eq!(node_frame(&mut e, &s, "panes-activity-pane").3, height);
+    }
     for (name, mode) in [("panes-overlay", Some("overlay")), ("panes-css", None)] {
         let node = node_id(&mut e, name);
         assert_eq!(
@@ -423,7 +443,7 @@ fn duo_arrange_options_follow_the_visit_and_release_with_the_capability() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
     let plan = contract::compile_path(&path).unwrap();
     let mut viewport = sample_at(951., 669.);
-    let mut engine = CoreEngine::new(&plan, 1, host(viewport.viewport())).unwrap();
+    let mut engine = grouped::uikit(&plan, host(viewport.viewport()));
     engine.open("/arrangement").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -647,7 +667,7 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
     let plan = contract::compile_path(&path).unwrap();
-    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+    let mut engine = grouped::uikit(&plan, host(sample_at(466., 678.).viewport()));
     engine.open("/safe-areas/scroll-policies").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -662,6 +682,10 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         edge(&mut engine, &scene),
         "Preferred vertical bar edge  unavailable"
     );
+    assert_eq!(
+        node_text(&mut engine, &scene, "sa-scroll-sidebar"),
+        "Sidebar  No reading"
+    );
     let top = 82.;
     let bottom = 34.;
     let safe_area = SafeAreaInsets {
@@ -674,6 +698,7 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         frame: [0., 0., 466., 678.],
         insets: [top, 84., bottom, 0.],
         vertical_bar_edge: 2,
+        sidebar_available: 1,
         available: 1,
         ..Default::default()
     };
@@ -699,6 +724,10 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     assert_eq!(
         edge(&mut engine, &scene),
         "Preferred vertical bar edge  leading"
+    );
+    assert_eq!(
+        node_text(&mut engine, &scene, "sa-scroll-sidebar"),
+        "Sidebar  Unavailable"
     );
     let read = |engine: &mut CoreEngine, scene: &Snapshot| {
         node_text(engine, scene, "sa-scroll-adjusted-verdict")
@@ -934,5 +963,75 @@ component App
             (0., 0., width, height)
         );
         assert_eq!(node_text(&mut engine, &scene, "insets"), expected);
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn measured_pane_starts_in_its_own_controller_below_a_toolbar() {
+    let plan = compile(
+        r#"
+routes nav:
+  home "/"
+component App:
+  action goBack:
+    nav = back(nav)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="goBack" viewport-fit="cover" interactive-widget="resizes-visual" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0 padding-left=24:
+          column height=138
+          column hatch="arranged-panes" data-pane-layout="split" testId="pair" flex=1 min-height=0 display="flex" flex-direction="row":
+            scroll testId="pane" flex=1 min-width=0:
+              text "First"
+            scroll testId="peer" position="absolute" top=0 left=0 width=464 height=531 box-sizing="border-box":
+              text "Second"
+"#,
+    );
+    let window = sample_at(951., 669.);
+    let mut e = CoreEngine::new(&plan, 1, host(window.viewport())).unwrap();
+    e.open("/").unwrap();
+    let mut s = Snapshot::default();
+    sync_snapshot(&mut e, &mut s);
+    let pane = mounted(&mut e, &s, "pane");
+    let before = node_frame(&mut e, &s, "pane");
+    let report = OwnerSample {
+        width: 464.,
+        height: 531.,
+        cover: 1,
+        safe_area: SafeAreaInsets {
+            left: 16.,
+            bottom: 34.,
+            ..Default::default()
+        },
+    };
+    for (overlap, expected) in [
+        (0., Verdict::Accepted),
+        (264., Verdict::Idle),
+        (0., Verdict::Idle),
+    ] {
+        assert_eq!(
+            e.update_owner_with_keyboard(pane, Some(report), overlap),
+            expected
+        );
+        sync_snapshot(&mut e, &mut s);
+        assert_eq!(node_frame(&mut e, &s, "pair"), (24., 138., 927., 531.));
+        assert_eq!(node_frame(&mut e, &s, "pane"), (0., 0., 464., 531.));
+        assert_eq!(e.local_safe_area(pane).unwrap().bottom, 34.);
+        let terms = e.scroll_terms(s.header.revision, pane.node).unwrap();
+        assert_eq!(terms.keyboard.bottom, overlap);
+    }
+    assert_eq!(e.update_owner(pane, None), Verdict::Accepted);
+    sync_snapshot(&mut e, &mut s);
+    assert_eq!(node_frame(&mut e, &s, "pane"), before);
+
+    // The solver can reuse the peer's entire box when only its owner changes.
+    let peer = mounted(&mut e, &s, "peer");
+    let authored = (-24., -138., 464., 531.);
+    assert_eq!(node_frame(&mut e, &s, "peer"), authored);
+    for (sample, frame) in [(Some(report), (0., 0., 464., 531.)), (None, authored)] {
+        assert_eq!(e.update_owner(peer, sample), Verdict::Accepted);
+        sync_snapshot(&mut e, &mut s);
+        assert_eq!(node_frame(&mut e, &s, "peer"), frame);
     }
 }

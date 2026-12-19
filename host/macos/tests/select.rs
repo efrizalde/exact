@@ -84,6 +84,10 @@ fn pickup_choices_keep_distinct_values_and_follow_the_hours() {
 
 #[test]
 fn spring_link_destination_and_source_are_independently_opt_in() {
+    let controls = include_str!("../swift/Controls.swift");
+    let spring = include_str!("../swift/SpringLinks.swift");
+    assert!(controls.contains("wasPressed && acceptsPointerPress(at: event.locationInWindow)"));
+    assert!(spring.contains("acceptsPointerPress(at: point)"));
     let config = MacosAppConfig::defaults_for("apple-navigation");
     let drag = r#"draggable=true dataTransfer=DataTransfer(text="Landmark")"#;
     for (attr, dwell, lift) in [
@@ -210,6 +214,35 @@ fn sheet_drag_registration_requires_a_destination_and_a_sheet() {
         assert_eq!(
             links.contains("host.registeredDraggedTypes"),
             sheet && destination
+        );
+    }
+}
+
+#[test]
+fn transform_and_hover_reads_follow_the_selected_scene() {
+    let config = MacosAppConfig::defaults_for("hello");
+    let common = [
+        include_str!("../swift/Applier.swift"),
+        include_str!("../swift/Input.swift"),
+    ];
+    for (attrs, transform, hover) in [
+        ("", false, false),
+        ("scale=0.5", true, false),
+        ("hover=point", false, true),
+        ("scale=0.5 hover=point", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state over = false\n  action point(inside: bool):\n    over = inside\n  view:\n    view width=40 height=40 {attrs}\n"
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.native_hints, transform || hover, "{attrs}");
+        let (_, links) = emit_links(&selected);
+        let reads = |name: &str| links.contains(name) || common.iter().any(|s| s.contains(name));
+        assert_eq!(
+            (reads("transforms"), reads("SceneNativeEvent")),
+            (transform, hover),
+            "{attrs}"
         );
     }
 }
@@ -474,6 +507,11 @@ fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
     for (view, expected) in [
         ("column:\n      text \"A\"\n      text \"B\"", false),
         ("text:\n      text \"A\"\n      text \"B\"", true),
+        (r#"text "A" href="https://example.test/""#, false),
+        (
+            "text:\n      text \"A\" href=\"https://example.test/\"\n      text \"B\"",
+            true,
+        ),
         (r#"text "**Updated**" markup="markdown""#, true),
         (r#"text "Today" markup="none""#, false),
     ] {
@@ -490,6 +528,11 @@ fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
             assert_eq!(
                 links.contains(include_str!("../swift/MarkdownRuns.swift")),
                 reader
+            );
+            assert_eq!(
+                links.contains(include_str!("../swift/InlineLinks.swift")),
+                expected && view.contains("href="),
+                "{view}"
             );
             assert_eq!(
                 links.contains(include_str!("../swift/InlineRuns.swift")),
@@ -540,6 +583,120 @@ fn image_results_link_only_the_events_the_image_reads() {
 }
 
 #[test]
+fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
+    let vectors = include_str!("../swift/Vectors.swift");
+    assert!(vectors.contains("guard key != drawing else { return }"));
+    let path = vectors.split_once("func setPath(").unwrap().1;
+    assert!(path
+        .split("func setRadius(")
+        .next()
+        .unwrap()
+        .contains("layer.path = CGMutablePath()"));
+    let cfg = MacosAppConfig::defaults_for("Icons");
+    let dir = tempfile::tempdir().unwrap();
+
+    let owned = contract::compile(include_str!("bound_vectors.contract")).unwrap();
+    let mapped = exact_plan::input::PlanInput::decode_mapped::<{ exact_plan::table_id::ALL_MASK }>(
+        owned.encode().leak(),
+    )
+    .unwrap();
+    let bound_plan = mapped.plan();
+    assert_eq!(
+        exact_vector::bake_uikit(bound_plan).unwrap(),
+        exact_vector::bake_uikit(&owned).unwrap()
+    );
+    admit_plan(bound_plan, dir.path(), false).unwrap();
+    for release in [false, true] {
+        let (selected, args) =
+            exact_macos::build::preview_recipe_args(bound_plan, &cfg, release).unwrap();
+        assert!(selected.vectors);
+        assert!(selected.archive_plan.bound_path);
+        assert!(
+            args.iter().any(|a| a.contains("exact_bound_path")),
+            "bound vector path must enable --cfg exact_bound_path: {args:?}"
+        );
+        let emit = if release {
+            exact_core_link::emit_appkit
+        } else {
+            exact_core_link::emit_appkit_development
+        };
+        emit(
+            bound_plan,
+            selected.archive_plan.images,
+            selected.archive_plan.tier2,
+            selected.native_hints,
+            selected.scene_admission,
+        )
+        .unwrap();
+        let (_, links) = emit_links(&selected);
+        assert!(links.contains("SceneTable.vectorpaint.rawValue"));
+        assert!(links.contains("val.stroke_width"));
+        assert!(links.contains("val.stroke_opacity"));
+        assert!(links.contains("val.radius"));
+    }
+    assert!(exact_vector::bake_android(bound_plan).is_err());
+    assert!(exact_vector::bake(bound_plan).is_err());
+
+    let static_plan = contract::compile(
+        r#"component App:
+  view:
+    svg width=24 height=24 viewBox="0 0 24 24":
+      path d="M0 0 L24 24" stroke-width=2 stroke="currentColor" fill="none"
+"#,
+    )
+    .unwrap();
+    let (sel_static, args_static) =
+        exact_macos::build::preview_recipe_args(&static_plan, &cfg, true).unwrap();
+    assert!(sel_static.vectors);
+    let (_, links) = emit_links(&sel_static);
+    assert!(!links.contains("SceneTable.vectorpaint.rawValue"));
+    assert!(!links.contains("val.radius"));
+    assert!(!sel_static.archive_plan.bound_path);
+    assert!(
+        !args_static.iter().any(|a| a.contains("exact_bound_path")),
+        "static svg must not pass exact_bound_path: {args_static:?}"
+    );
+    assert_eq!(
+        exact_vector::bake_uikit(&static_plan).unwrap(),
+        exact_vector::bake(&static_plan).unwrap()
+    );
+
+    let metric_plan = contract::compile(
+        r#"component App:
+  state w = 2
+  state rad = 5
+  view:
+    svg width=24 height=24 viewBox="0 0 24 24":
+      circle cx=12 cy=12 r=rad stroke-width=w stroke="currentColor" fill="none"
+"#,
+    )
+    .unwrap();
+    let (sel_metric, args_metric) =
+        exact_macos::build::preview_recipe_args(&metric_plan, &cfg, true).unwrap();
+    assert!(sel_metric.vectors);
+    let (_, links) = emit_links(&sel_metric);
+    assert!(!links.contains("SceneTable.vectorpaint.rawValue"));
+    assert!(links.contains("val.radius"));
+    assert!(!sel_metric.archive_plan.bound_path);
+    assert!(!args_metric.iter().any(|a| a.contains("exact_bound_path")));
+    assert!(exact_vector::bake_uikit(&metric_plan).is_ok());
+    exact_core_link::emit_appkit(
+        &metric_plan,
+        sel_metric.archive_plan.images,
+        sel_metric.archive_plan.tier2,
+        sel_metric.native_hints,
+        sel_metric.scene_admission,
+    )
+    .unwrap();
+
+    let hello = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let sel_hello = select_for_plan(&hello, &cfg, true);
+    assert!(!sel_hello.vectors && !sel_hello.archive_plan.bound_path);
+    let (_, links_hello) = emit_links(&sel_hello);
+    assert!(!links_hello.contains("SceneTable.vectorpaint"));
+}
+
+#[test]
 fn seeded_appkit_sheet_check_and_build_agree_on_every_branch() {
     let app = tempfile::tempdir().unwrap();
     let config = MacosAppConfig::defaults_for("Sheets");
@@ -582,4 +739,56 @@ fn seeded_appkit_sheet_check_and_build_agree_on_every_branch() {
     let (_, swift) = emit_links(&selected);
     assert!(!swift.contains("dialogAttributes("));
     assert!(!swift.contains("MacSheetHeight"));
+}
+
+#[test]
+fn wall_clock_follows_the_resource_even_without_a_timer() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
+    let config = MacosAppConfig::load(&app).unwrap();
+    for source in [
+        "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n",
+        "component App:\n  view:\n    text \"Hello\"\n",
+    ] {
+        let plan = contract::compile(source).unwrap();
+        admit_plan(&plan, &app, false).unwrap();
+        for release in [true, false] {
+            let mut selected = select_for_plan(&plan, &config, release);
+            let enabled = !plan.resources.is_empty();
+            let (header, links) = emit_links(&selected);
+            assert_eq!(selected.archive_plan.wall_clock, enabled);
+            assert_eq!(header.contains("exact_session_refresh_wall_clock"), enabled);
+            for event in [
+                "didWakeNotification",
+                "NSSystemTimeZoneDidChange",
+                "NSSystemClockDidChange",
+            ] {
+                assert_eq!(links.contains(event), enabled);
+            }
+            assert_eq!(links.contains("observeWallClock(host)"), enabled);
+            for path in [None, Some("links.rs")] {
+                let recipe = exact_apple_tool::build::core_archive_recipe(
+                    "target",
+                    &selected.archive_plan,
+                    path,
+                )
+                .unwrap();
+                assert_eq!(
+                    recipe.iter().any(|a| a.contains("exact_wall_clock")),
+                    enabled
+                );
+            }
+            selected.worker_engine = true;
+            let (header, _) = emit_links(&selected);
+            assert_eq!(header.contains("exact_worker_refresh_wall_clock"), enabled);
+            assert!(!header.contains("exact_session_refresh_wall_clock"));
+            selected.worker_engine = false;
+            selected.origin = true;
+            let (header, _) = emit_links(&selected);
+            assert_eq!(
+                header.contains("exact_origin_view_refresh_wall_clock"),
+                enabled
+            );
+            assert!(!header.contains("exact_session_refresh_wall_clock"));
+        }
+    }
 }

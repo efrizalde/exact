@@ -1,9 +1,9 @@
 use super::{DeliveryHooks, SwiftHooks, DELIVERY_HOOKS, ORIGIN_DELIVERY_HOOKS};
 
-fn keeps(hooks: SwiftHooks) -> bool {
+fn host_hooks(hooks: SwiftHooks) -> String {
     let mut out = String::new();
     hooks.emit_host_hooks(&mut out);
-    out.contains("exact_session_keep_turns(session)")
+    out
 }
 
 #[test]
@@ -16,9 +16,8 @@ fn a_resident_session_is_not_asked_to_keep_turn_records() {
 #[test]
 fn a_label_defers_only_to_the_controls_a_product_selects() {
     let hook = |hooks: SwiftHooks| {
-        let mut out = String::new();
-        hooks.emit_host_hooks(&mut out);
-        out.lines()
+        host_hooks(hooks)
+            .lines()
             .find(|line| line.contains("func drawsItsOwnText"))
             .map(str::to_owned)
     };
@@ -70,6 +69,7 @@ fn a_label_defers_only_to_the_controls_a_product_selects() {
 
 #[test]
 fn only_a_product_with_a_drive_caller_keeps_turn_records() {
+    let keeps = |hooks| host_hooks(hooks).contains("exact_session_keep_turns(session)");
     let default = SwiftHooks::default;
     assert!(!keeps(default()));
     assert!(keeps(SwiftHooks {
@@ -411,15 +411,14 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
 #[test]
 fn view_types_follow_the_linked_hosts() {
     for (images, vectors) in [(true, false), (false, true), (false, false), (true, true)] {
-        let mut links = String::new();
-        SwiftHooks {
+        let links = host_hooks(SwiftHooks {
             images,
             vectors,
             ..SwiftHooks::default()
-        }
-        .emit_host_hooks(&mut links);
+        });
         assert_eq!(links.contains("return SceneImageView.self"), images);
         assert_eq!(links.contains("return SceneVectorView.self"), vectors);
+        assert_eq!(links.contains("func isVectorViewHook"), vectors);
         assert!(!links.contains("func installEditor"));
     }
 }
@@ -457,10 +456,10 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     assert!(wired.contains("SceneFlag.fieldMultiline"));
     assert!(wired.contains("return SceneTextArea.self"));
     assert!(wired.contains("view.installTextArea(area)"));
-    assert!(wired.contains("func retireTextArea(_ view: SessionView"));
-    assert!(wired.contains("func disposeTextArea(_ view: SessionView"));
     assert!(wired.contains("func applyTextAreaGate(_ view: SessionView"));
     for editor in [&plain, &wired] {
+        assert!(!editor.contains("func retireTextArea("));
+        assert!(!editor.contains("func disposeTextArea("));
         assert!(editor.contains("func applyTextInputHints(_ id: UInt32"));
         assert!(editor.contains("func textInputAlignmentFor(_ id: UInt32"));
         assert!(editor.contains("func applyTextInputDirection(_ id: UInt32"));
@@ -1476,10 +1475,14 @@ fn viewport_scroll_keeps_the_selected_gesture_base() {
         SwiftHooks {
             scroll,
             viewport,
+            button: true,
             scroll_touch: touch,
             ..Default::default()
         }
         .emit(&mut links);
+        for alias in ["SceneControlBase = UIControl", "SceneButtonBase = UIButton"] {
+            assert_eq!(links.contains(alias), !touch, "{alias}");
+        }
         let base = if touch {
             "SceneTapScroll"
         } else {

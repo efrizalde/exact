@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {registerMountTests} from './delivery-mount-probe.mjs';
 import {fixtureReady} from './support/browser.mjs';
+import {routeScripts} from './support/route-scripts.mjs';
 import {functionEntries, installProbes, readCounts} from './turn-journey-probe.mjs';
 import './delivery-startup-browser.mjs';
 
@@ -18,12 +19,15 @@ const profile = bar.profiles.mobile_lab;
 let browser, output, temp;
 
 async function withDeliveryPage(directory, run, mutate) {
+  const root = join(output, directory), scripts = routeScripts();
   const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
-    const document = path.endsWith('/') ? path + 'index.html' : path + '/index.html';
-    const file = Bun.file(join(output, directory, document));
+    if (path.startsWith('/regions/')) return scripts.region(root, path);
+    const file = Bun.file(join(root, path, 'index.html'));
     if (!await file.exists()) return new Response(null, {status: 404});
-    return new Response(mutate ? mutate(await file.text()) : file, {headers: {'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8'}});
+    const html = scripts.edit(root, await file.text(), mutate);
+    if (path === '/') page.scriptURL = new URL(scripts.reference(html)?.path ?? path, url).href;
+    return new Response(html, {headers: {'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8'}});
   }});
   const {targetId, sessionId} = await browser.page();
   const call = (method, params = {}) => browser.cdp.send(method, params, sessionId);
@@ -177,7 +181,7 @@ function check(readings) {
 function omitInput(seed) {
   const nativeKept = kept;
   kept = (id, key, inputs, ...args) => {
-    const old = bindingCache.get(id + '|' + key);
+    const old = (typeof $c === 'undefined' ? bindingCache : $c.bindingCache).get(id + '|' + key);
     const target = seed.catalogue
       ? old?.value?.children?.some(row => row.attrs?.['data-testid'] === 'catalogue')
       : String(id).startsWith('binding:') && old?.value === seed.before;
@@ -212,7 +216,7 @@ const coveredCases = [
     id: 'home-value', before: 'Empty', input: 'Home payload', after: 'Home payload'},
   {name: 'shows the first detail reply after Back from a second visit of the same name', path: 'stack',
     id: 'detail-a', before: 'Awaiting A', input: 'Payload A', after: 'Payload A'},
-  {name: 'shows the new name’s reply after replacing a visit in place', path: 'replace',
+  {name: 'shows the new visit’s reply after replacing the route', path: 'replace',
     id: 'replacement-value', before: 'Empty', input: 'Replacement payload', after: 'Replacement payload'},
   {name: 'shows pending cleared by a reply while the visit was covered', path: 'tab',
     id: 'home-pending', before: 'Waiting', input: false, after: 'Settled'},
@@ -267,11 +271,11 @@ async function coveredDelivery(mode, journey, seeded) {
       await visible('detail-a');
       await held('/a');
       const nearestPane = id => `${get(id)}.closest('[data-testid^="pane-"]')`;
-      const pane = await page.evaluate(`(globalThis.oldPane = ${nearestPane('detail-a')}).dataset.testid`);
+      await page.evaluate(`globalThis.oldPane = ${nearestPane('detail-a')}; true`);
       await click('replace');
       await visible(id);
-      expect(await page.evaluate(`[location.pathname, ${nearestPane(id)}.dataset.testid, oldPane === ${nearestPane(id)}]`))
-        .toEqual(['/alternate', pane, true]);
+      expect(await page.evaluate(`[location.pathname, oldPane.isConnected, oldPane.dataset.testid === ${nearestPane(id)}.dataset.testid]`))
+        .toEqual(['/alternate', false, false]);
       expect(await read(id)).toBe(before);
       await deliver(await held('/replacement'), 'Replacement payload', 1);
       expectedRequests = ['/home', '/a', '/replacement'];

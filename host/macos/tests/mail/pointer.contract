@@ -64,7 +64,14 @@ component App:
           button "Inbox" cursor="crosshair" pointerdown=edge("B") pointerup=edge("E") press=edge("P") width=140 height=120 testId="inbox"
         column width=(7 + ends) height=120 hover=hoverDivider pointerdown=start pointermove=move pointerup=finish cursor="col-resize" touch-action="none" testId="divider"
         column width=200 height=120:
-          text "Messages"
+          column width=200 height=30 cursor="pointer" testId="box"
+          text "Messages" href="https://example.test/" testId="link"
+          text testId="paragraph":
+            text (replaced ? "Read " : "")
+            text "More details" href="https://example.test/details" testId="inline"
+            text " available"
+          text width=75 testId="wrapped":
+            text "Messages Today" href="https://example.test/today"
       text(sample, testId="sample")
       text((starts.toString() + "/" + moves.toString() + "/" + ends.toString()), testId="counts")
       text((edges + "/" + clicks.toString()), testId="edges")

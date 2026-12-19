@@ -72,3 +72,42 @@ fn declaration_ranges_fit_the_existing_match_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn if_and_elif_ranges_reach_the_last_else_at_the_view_depth_limit() {
+    let mut text = String::from(
+        "component App:\n  view:\n    column:\n      if false:\n        text \"a\"\n      elif false:\n        text \"b\"\n      else:\n",
+    );
+    // The column, if and elif take three sites. The leaf takes the last.
+    let mut indent = " ".repeat(8);
+    for _ in 0..252 {
+        text.push_str(&format!(
+            "{indent}if false:\n{indent}  text \"x\"\n{indent}else:\n"
+        ));
+        indent.push_str("  ");
+    }
+    text.push_str(&format!("{indent}column\n"));
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let file = parser::parse(&text).unwrap();
+            let Node::Element { children, .. } = &file.components[0].view[0] else {
+                panic!()
+            };
+            let Node::When {
+                otherwise, span, ..
+            } = &children[0]
+            else {
+                panic!()
+            };
+            let end = file.names.extents[span];
+            assert_eq!(end.line as usize, text.lines().count());
+            assert_eq!(file.names.extents[&otherwise[0].span()], end);
+
+            text.push_str(&format!("{indent}  text \"too deep\"\n"));
+            assert_eq!(parser::parse(&text).unwrap_err().id, "syntax-view-depth");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

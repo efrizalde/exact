@@ -2,7 +2,17 @@
 use super::*;
 use exact_plan::collection::{Admission, CollectionPlan, ORIGIN};
 
+pub fn has_datetime(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Datetime as u16)
+}
+
 pub fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
+    validated(bytes, false)
+}
+
+fn validated(bytes: &[u8], scripted: bool) -> Result<CollectionPlan, String> {
     let envelope =
         CollectionPlan::decode_with_account(bytes, Admission::Open, CollectionPlan::decode)
             .map_err(|e| format!("unsupported Linux collection: {e}"))?;
@@ -11,7 +21,12 @@ pub fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
         || p.account_call().is_some()
         || envelope.declaration().authority != ORIGIN
         || p.app_id.is_empty()
-        || p.sources.iter().any(|s| p.str(s.name) != "exactTime")
+        || (scripted && !exact_core_plan::has_app_sources(p))
+        || !p.modules.is_empty()
+        || p.sources.iter().any(|s| {
+            let name = p.str(s.name);
+            name != "exactTime" && (!scripted || exact_plan::host_owned_source(name))
+        })
         || !p.fetches.is_empty()
     {
         return Err("Linux requires a device-local origin with its own app id".into());
@@ -144,6 +159,37 @@ pub fn decode(bytes: &[u8]) -> Result<(App, CollectionPlan), String> {
     header.app.payload = Some(Payload::Device(payload.to_vec()));
     Ok((
         // plan() checked every collection source and excluded other data providers.
+        validate_header::<false, false>(header, envelope.plan())?,
+        envelope,
+    ))
+}
+
+#[cfg(feature = "script")]
+fn script_plan(bytes: &[u8], module: &[u8]) -> Result<CollectionPlan, String> {
+    let envelope = validated(bytes, true)?;
+    script::IbexAppCarrier::verify_plan_exports(envelope.plan(), module)?;
+    Ok(envelope)
+}
+
+#[cfg(feature = "script")]
+pub fn describe_script(
+    root: &Path,
+    bytes: Vec<u8>,
+    dev: bool,
+    module: Vec<u8>,
+) -> Result<(App, Plan), String> {
+    let p = script_plan(&bytes, &module)?.into_plan();
+    let payload = Payload::DeviceScript(bytes, module);
+    Ok((describe_inner(root, &p, dev, Some(payload))?, p))
+}
+
+#[cfg(feature = "script")]
+pub fn decode_script(bytes: &[u8]) -> Result<(App, CollectionPlan), String> {
+    let (mut header, payload) = unpack(bytes)?;
+    let (bytes, module) = script::split_module(payload)?;
+    let envelope = script_plan(bytes, module)?;
+    header.app.payload = Some(Payload::DeviceScript(bytes.to_vec(), module.to_vec()));
+    Ok((
         validate_header::<false, false>(header, envelope.plan())?,
         envelope,
     ))

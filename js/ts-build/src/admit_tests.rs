@@ -1,9 +1,11 @@
 #[test]
 fn seeded_intl_static_global_member_is_a_reference() {
-    assert!(super::detect_uses_intl(
-        "globalThis.Intl.DateTimeFormat().format(1)"
-    ));
-    assert!(!super::detect_uses_intl("const obj = {}; obj.Intl;"));
+    assert!(
+        super::Bundle::new("globalThis.Intl.DateTimeFormat().format(1)")
+            .intl()
+            .0
+    );
+    assert!(!super::Bundle::new("const obj = {}; obj.Intl;").intl().0);
 }
 
 #[test]

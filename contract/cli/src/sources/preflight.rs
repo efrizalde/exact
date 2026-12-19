@@ -5,7 +5,7 @@ use crate::preflight::{
     check_packages, source_diagnostic, Issues, PackageUse, PreflightDiagnostic,
 };
 use crate::{CompileError, Manifest, MODULE_TARGETS};
-use contract_syntax::{Expr, Node};
+use contract_syntax::{BinOp, Expr, Node, TemplatePart};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{read_entry_source, uses::ImportScopes, EntrySource};
@@ -260,6 +260,60 @@ fn check_android_image(src: &Expr, errors: &mut Vec<CompileError>) {
         Expr::Let { body, .. } => check_android_image(body, errors),
         _ => {}
     }
+}
+
+// Only the header needs to be known. The payload may depend on the current row.
+fn refused_data_header(prefix: &str) -> bool {
+    use contract_types::url::{admit_url_scheme, UrlRefusal, UrlSink};
+    prefix.find(',').is_some_and(|end| {
+        admit_url_scheme(&prefix[..=end], UrlSink::ImageSrc, &[])
+            == Err(UrlRefusal::DisallowedDataUrl)
+    })
+}
+
+// Follow possible prefixes of the result, skipping conditions and payloads.
+// Preflight runs before type checking, so a cycle of calls must terminate.
+fn refused_image_data_url<'a>(
+    unit: usize,
+    src: &'a Expr,
+    imports: Option<&ImportScopes>,
+    body: impl Fn(&str) -> Option<(usize, &'a Expr)>,
+) -> bool {
+    let mut pending = vec![(unit, src)];
+    let mut called = BTreeSet::new();
+    while let Some((unit, expr)) = pending.pop() {
+        match expr {
+            Expr::Str(text, _) if refused_data_header(text) => return true,
+            Expr::Template(parts, _) => match parts.first() {
+                Some(TemplatePart::Text(text)) if refused_data_header(text) => return true,
+                Some(TemplatePart::Expr(first)) => pending.push((unit, first)),
+                _ => {}
+            },
+            Expr::Binary(BinOp::Add, first, _, _) | Expr::Let { body: first, .. } => {
+                pending.push((unit, first));
+            }
+            Expr::Ternary(_, yes, no, _)
+            | Expr::Match {
+                some: yes,
+                none: no,
+                ..
+            } => {
+                pending.push((unit, yes));
+                pending.push((unit, no));
+            }
+            Expr::EnumMatch { arms, .. } => {
+                pending.extend(arms.iter().map(|arm| (unit, &arm.body)));
+            }
+            Expr::Call(name, _, _) => {
+                let key = scoped(imports, unit, super::Kind::Call, name);
+                if called.insert(key) {
+                    pending.extend(body(key));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 impl Loader<'_, '_> {
@@ -611,6 +665,16 @@ impl Loader<'_, '_> {
         let mut imports = self.admission_scopes();
         let (roots, reached) = self.reached(imports.as_ref(), primary, &names);
         let mut tags = BTreeSet::new();
+        let functions = std::cell::LazyCell::new(|| {
+            let mut bodies = HashMap::new();
+            for (unit, source) in self.units.iter().enumerate() {
+                for f in &source.file.fns {
+                    let key = scoped(imports.as_ref(), unit, super::Kind::Call, &f.name);
+                    bodies.insert(key, (unit, &f.body));
+                }
+            }
+            bodies
+        });
         for &(unit, index) in &reached {
             for node in Node::walk(&self.units[unit].file.components[index].view) {
                 let Node::Element {
@@ -624,10 +688,26 @@ impl Loader<'_, '_> {
                         scoped(imports.as_ref(), unit, super::Kind::Component, tag).to_owned(),
                     );
                 }
-                if primary && target == Some("android") && tag == "image" {
-                    if let Some(src) = positional.first() {
-                        check_android_image(src, &mut self.edge_errors);
+                if !primary || tag != "image" {
+                    continue;
+                }
+                let Some(src) = positional.first() else {
+                    continue;
+                };
+                match target {
+                    Some("android") => check_android_image(src, &mut self.edge_errors),
+                    Some("ios")
+                        if refused_image_data_url(unit, src, imports.as_ref(), |name| {
+                            functions.get(name).copied()
+                        }) =>
+                    {
+                        self.edge_errors.push(super::name_error(
+                            "ios-image-data-url",
+                            "iOS cannot load this image data URL. For SVG, bind `d` and `fill` on a `path` inside an inline `svg`. For raster images, use a PNG asset.".into(),
+                            src.span(),
+                        ));
                     }
+                    _ => {}
                 }
             }
         }

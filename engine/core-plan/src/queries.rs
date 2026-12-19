@@ -10,8 +10,8 @@ pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool
         if hit {
             return;
         }
-        let (bytes, _) = plan.read_code(plan.code(code));
-        scan.walk(bytes, |ins| {
+        let (bytes, _) = plan.read_code_at(code);
+        scan.walk(&bytes, |ins| {
             if ins.op == Opcode::Command {
                 let name = ins.string.map_or("", |id| plan.str(id));
                 hit |= pred(name, ins.second);
@@ -19,6 +19,10 @@ pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool
         });
     });
     hit
+}
+
+pub fn open_url_required(plan: &Plan) -> bool {
+    any_command(plan, |name, n| name == "openURL" && n == 1)
 }
 
 /// Whether `plan` declares any native dialog / alertdialog / popover / commandfor bindings.
@@ -56,21 +60,14 @@ pub fn root_font_command_required(plan: &Plan) -> bool {
 /// Select the native dialog action carrier from executable plan rows.
 pub fn dialog_commands_required(plan: &Plan) -> bool {
     any_command(plan, |name, argc| {
-        name == "showModal" || (name == "close" && argc != 0)
+        matches!(name, "showModal" | "showPopover" | "hidePopover")
+            || (name == "close" && argc != 0)
     })
 }
 
 /// Select the native feedback carrier only for executable `haptic(kind)` calls.
 pub fn haptic_commands_required(plan: &Plan) -> bool {
     any_command(plan, |name, _| name == "haptic")
-}
-
-/// Select the wake reducer and its host consumer only for a plan that binds `wakelock`
-/// (LLP 1172.008.001 D1).
-pub fn wakelock_required(plan: &Plan) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Wakelock as u16)
 }
 
 /// Whether `plan` declares a virtualized list seek (`scrollIntoView` with 7 arguments).
@@ -84,13 +81,11 @@ pub fn back_guards_required(plan: &Plan) -> bool {
         && plan.bindings.iter().any(|b| {
             b.kind == BindingKind::Prop
                 && b.id == PropId::NavigationBack as u16
-                && match plan.read_code(plan.code(b.expr)).0 {
+                && match *plan.read_code_at(b.expr).0 {
                     [op, a, b, c, d, ret]
-                        if *op == Opcode::Str as u8 && *ret == Opcode::Return as u8 =>
+                        if op == Opcode::Str as u8 && ret == Opcode::Return as u8 =>
                     {
-                        !plan
-                            .str(StrId(u32::from_le_bytes([*a, *b, *c, *d])))
-                            .is_empty()
+                        !plan.str(StrId(u32::from_le_bytes([a, b, c, d]))).is_empty()
                     }
                     _ => true,
                 }
@@ -140,7 +135,7 @@ pub fn never_wakes(plan: &Plan) -> bool {
         |name| fetched(name) || (exact_plan::runner_owned_source(name) && !activity(name));
     let actions_quiet = plan.actions.iter().all(|row| {
         let mut ok = true;
-        Scan::default().walk(plan.code(row.body), |ins| {
+        Scan::default().walk(&plan.code_at(row.body), |ins| {
             if ins.op == Opcode::Send {
                 let name = ins.string.map_or("", |id| plan.str(id));
                 ok &= fetched(name) || activity(name);
@@ -149,6 +144,7 @@ pub fn never_wakes(plan: &Plan) -> bool {
         ok
     });
     plan.timers.is_empty()
+        && plan.mutation_failures.is_empty()
         && plan
             .mutations
             .iter()
@@ -189,8 +185,8 @@ pub fn surface_resource_reads(plan: &Plan, codes: impl Iterator<Item = Code>) ->
     let mut bodies: Vec<_> = codes.collect();
     let mut scan = Scan::default();
     while let Some(code) = bodies.pop() {
-        let (bytes, _) = plan.read_code(plan.code(code));
-        scan.walk(bytes, |ins| {
+        let (bytes, _) = plan.read_code_at(code);
+        scan.walk(&bytes, |ins| {
             let at = ins.operand as usize;
             match ins.op {
                 Opcode::LoadDerive if derives.insert(at) => {

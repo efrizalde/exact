@@ -31,7 +31,7 @@ pub struct RegionTree {
         Vec<Node<Value>>,
         &Instances<Value>,
         &mut Instances<Value>,
-        Option<&exact_core::keyed::tree::Siblings>,
+        Option<&exact_core::keyed::tree::Siblings<Value>>,
         &crate::Repeated<'_>,
     ) -> Result<(), CoreFault>,
 }
@@ -39,6 +39,9 @@ pub struct RegionTree {
 /// Keyed renderer operations selected by products with regions.
 #[derive(Clone, Copy)]
 pub struct RegionLinks {
+    /// An authored test has no presenter to place the list or retain its initial rows.
+    #[cfg(not(exact_core_product))]
+    pub hostless_lists: bool,
     pub shape: crate::RegionShape,
     /// The child interval the plan's outer regions share, which places the marker.
     pub interval: fn(&Plan) -> Option<Interval<NodesId>>,
@@ -96,7 +99,7 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
     if const { ROWS & crate::HIDDEN_TEXT != 0 } && crate::visibility::declaration(b) {
         return Ok(None);
     }
-    let scalar = crate::code::Scan::scalar(p.code(b.expr)).is_some();
+    let scalar = crate::code::Scan::scalar(&p.code_at(b.expr)).is_some();
     if unread::<ROWS>(b) {
         return scalar
             .then_some(None)
@@ -164,7 +167,10 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
             Ok(None)
         }
         None if LISTS && crate::lists::owned_option(b) => Ok(None),
-        None if const { ROWS & crate::CONTROLS != 0 } && !crate::visibility::declaration(b) => {
+        None if const { ROWS & crate::CONTROLS != 0 }
+            && !crate::visibility::declaration(b)
+            && !crate::style_selection::outline_binding(b) =>
+        {
             Ok(None)
         }
         None => Err("regions.arm-bindings"),
@@ -230,6 +236,13 @@ pub(super) fn lower<const ROWS: u32>(
 }
 
 impl crate::RegionLinks {
+    pub(crate) fn hostless_lists(&self) -> bool {
+        #[cfg(not(exact_core_product))]
+        return self.hostless_lists;
+        #[cfg(exact_core_product)]
+        false
+    }
+
     /// Install the implied margins of fixed description tags on each region mount.
     pub const fn with_descriptions(mut self) -> Self {
         self.descriptions = Some(&DescriptionMargins {
@@ -251,23 +264,21 @@ impl crate::RegionLinks {
 }
 
 impl crate::Links {
-    pub(super) fn selects_list_shape<const SELECT: u32>(self, p: &Plan) -> bool {
+    pub(super) fn selects_list_shape<const SELECT: u32>(&self, p: &Plan) -> bool {
         SELECT & self.property_mask & crate::LISTS != 0
             && p.nodes
                 .iter()
                 .any(|n| n.node_type == crate::vocab::NodeType::List as u8)
     }
 
-    pub(super) fn selected_regions<const SELECT: u32>(
-        self,
-        p: &Plan,
-    ) -> Option<crate::RegionLinks> {
-        let mut region = self.regions?;
-        if self.selects_list_shape::<SELECT>(p) {
-            region.shape = check::<true, SELECT>;
+    pub(super) fn region_shape<const SELECT: u32>(&self, p: &Plan) -> Option<crate::RegionShape> {
+        let region = self.regions.as_ref()?;
+        Some(if self.selects_list_shape::<SELECT>(p) {
+            check::<true, SELECT>
         } else if SELECT & self.property_mask & crate::IMAGES != 0 {
-            region.shape = check::<false, SELECT>;
-        }
-        Some(region)
+            check::<false, SELECT>
+        } else {
+            region.shape
+        })
     }
 }

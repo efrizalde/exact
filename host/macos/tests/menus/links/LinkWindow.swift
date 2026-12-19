@@ -68,11 +68,22 @@ extension ExactMacAppDelegate {
         panel.order.contains(where: { panel.text($0) == "Name \(name)." })
       else { fatalError("wrong window identity for \(name)") }
     }
+    let minimum = NSSize(width: 820, height: 540)
+    func checkMinimum(_ win: ExactWindow) {
+      win.setFrame(NSRect(origin: win.frame.origin, size: win.minSize), display: false)
+      let content = win.contentView!.bounds.size
+      guard content == minimum else {
+        fatalError("\(win.title) has \(content) at its minimum, expected \(minimum)")
+      }
+    }
     checkName(window, "main")
+    precondition(host.bounds.size == NSSize(width: 900, height: 640))
+    checkMinimum(window)
     let initialPin = dockPin()
     click("preferences")
     let second = preferences(2)
     checkName(second, "settings")
+    checkMinimum(second)
     guard second.title == "General" else { fatalError("Settings title is \(second.title)") }
     click("privacy")
     guard preferences(2) === second, second.title == "Privacy"
@@ -111,28 +122,73 @@ extension ExactMacAppDelegate {
     precondition(host.performKeyEquivalent(with: key))
     let fromKey = preferences(3)
     precondition(fromKey.title == "Privacy" && fromKey.frame == savedFrame)
+    checkMinimum(fromKey)
+    // A programmatic frame change can leave a saved window shorter than its minimum.
+    fromKey.setFrame(NSRect(x: 80, y: 90, width: 860, height: 400), display: false)
     fromKey.close()
     guard let item = app.items.first(where: { $0.keyEquivalent == "," }) else {
       fatalError("no Settings command on the main window")
     }
     precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
     let fromMenu = preferences(4)
+    precondition(fromMenu.contentView?.bounds.size == NSSize(width: 860, height: 540))
     click("preferences")
     precondition(preferences(4) === fromMenu)
     click("fresh")
     precondition(registry.liveCount == 3)
     checkName(registry.findWindow(sessionId: 5, targetId: nil)!, "")
+    window.setFrame(NSRect(x: 80, y: 90, width: 600, height: 400), display: false)
     click("compose")
     guard registry.liveCount == 4, let compose = registry.findWindow(sessionId: 6, targetId: nil)
     else { fatalError("expected a distinct named window at the same URL") }
     checkName(compose, "compose")
+    precondition(compose.contentView?.bounds.size == minimum)
     precondition(compose.styleMask.contains(.miniaturizable))
     click("compose")
     precondition(registry.liveCount == 4)
     precondition(registry.findWindow(sessionId: 6, targetId: nil) === compose)
-    let beforeClose = dockPin()
+    checkMinimum(compose)
+    compose.styleMask = [.borderless, .resizable]
+    checkMinimum(compose)
+    let settingsBefore = app.items.first { $0.keyEquivalent == "," }!
+    let center = NotificationCenter.default
+    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
     window.resignKey()
+    window.becomeKey()
+    center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    guard app.items.first(where: { $0.keyEquivalent == "," }) === settingsBefore
+    else { fatalError("single-window reactivation rebuilt link window menus") }
+
+    // Offscreen orderOut has no key callback. Supply it after the actual close request.
+    window.performClose(nil)
+    precondition(keptWindow.active && !host.retired)
+    window.resignKey()
+    precondition(applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) == false)
+    window.becomeKey()
+    precondition(app.items.first(where: { $0.keyEquivalent == "," }) === settingsBefore)
+
+    // A different window can take over a retained menu bar.
+    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+    window.resignKey()
+    compose.becomeKey()
+    center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    precondition(!app.items.contains { $0.keyEquivalent == "," })
+    checkStandardItems()
+    compose.resignKey()
+    window.becomeKey()
+    guard app.items.contains(where: { $0.keyEquivalent == "," }) else {
+      fatalError("returning from second window did not reinstall Settings")
+    }
+    let beforeClose = dockPin()
+    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+    window.resignKey()
+    checkStandardItems()
+    precondition(app.items.contains { $0.keyEquivalent == "," })
     window.close()
+    precondition(close.keyEquivalent == "w" && close.keyEquivalentModifierMask == .command)
+    precondition(
+      windows.items.contains(where: { $0.action == #selector(NSWindow.performMiniaturize(_:)) }))
+    precondition(!app.items.contains { $0.keyEquivalent == "," })
     precondition(host.retired)
     precondition(NSApp.delegate?.applicationDockMenu?(NSApp) == nil)
     choose(beforeClose, pinned: true)

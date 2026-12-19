@@ -10,6 +10,7 @@ protocol TextInputView: UIView, UITextInput {
   var textInputIsEnabled: Bool { get }
   var textInputHost: SessionView? { get }
   var textInputIsSecure: Bool { get }
+  func textInputRetireDelegate()
   func textInputResetRecycled()
   func textInputApplyStyle(
     font: UIFont, adjustsFont: Bool, color: UIColor, alignment: NSTextAlignment?
@@ -39,6 +40,7 @@ extension UITextField: TextInputView {
   var textInputIsEnabled: Bool { isEnabled }
   var textInputHost: SessionView? { delegate as? SessionView ?? searchFieldOwner(self) }
   var textInputIsSecure: Bool { isSecureTextEntry }
+  func textInputRetireDelegate() { delegate = nil }
   func textInputResetRecycled() {}
   func textInputApplyStyle(
     font: UIFont, adjustsFont: Bool, color: UIColor, alignment: NSTextAlignment?
@@ -90,11 +92,8 @@ enum FieldCompletionBoundary {
 extension SessionView {
   @discardableResult @inline(__always)
   func fieldCompletion<T>(_ field: T, _ boundary: FieldCompletionBoundary) -> Bool { false }
-  @inline(__always)
   func cancelFieldCompletion<T>(_ id: T) -> Bool { false }
-  @inline(__always)
   func fieldCompletionInputsDrained<T>(_ remaining: T) {}
-  @inline(__always)
   func fieldCompletionInputSettled<T>(_ id: T) {}
   @inline(__always) func textInputReadsValue<T>(_ flags: T) -> Bool { true }
   @inline(__always) private func permitsEdit<T>(_ flags: T) -> Bool { true }
@@ -151,12 +150,10 @@ extension SessionView: UITextFieldDelegate {
       finishTextInputChange(UInt32(clamping: field.tag), field)
     }
     func cancelFieldChange(_ id: UInt32) {
-      if cancelFieldCompletion(id) {
-        changeDrafts[id] = nil
-        clearCompositionCapture(id)
-        return
+      let cancelled = cancelFieldCompletion(id)
+      if changeDrafts.removeValue(forKey: id)?.owner != nil && !cancelled {
+        dirtyFields[id] = .some(nil)
       }
-      if changeDrafts.removeValue(forKey: id)?.owner != nil { dirtyFields[id] = .some(nil) }
       clearCompositionCapture(id)
     }
     private func discardFieldDraft(_ id: UInt32, retainingCapture: Bool) {
@@ -252,33 +249,21 @@ extension SessionView: UITextFieldDelegate {
       permitsFieldEdit(field, continuingComposition: true)
     }
   #endif
-  func retireField(_ id: UInt32, _ field: UITextField) {
-    clearUnpostedFieldCapture(field)
-    clearEditorState(id, field)
-    if field.isSecureTextEntry { field.text = nil }
-  }
   func resetRecycledInput(_ id: UInt32, _ view: UIView) {
-    if let field = view as? UITextField {
-      let composing = field.markedTextRange != nil
-      retireField(id, field)
-      if !composing { field.text = nil }
-    } else if let input = view as? TextInputView {
-      let composing = input.markedTextRange != nil
-      retireTextInput(id, input)
-      input.textInputResetRecycled()
-      if !composing { input.textInputText = "" }
-    }
+    guard let input = view as? TextInputView else { return }
+    let composing = input.markedTextRange != nil
+    retireField(id, input)
+    input.textInputResetRecycled()
+    if !composing { input.textInputText = "" }
   }
-  private func clearEditorState(_ id: UInt32, _ input: TextInputView) {
+  func retireField(_ id: UInt32, _ input: TextInputView) {
+    if let field = input as? UITextField { clearUnpostedFieldCapture(field) }
     (fieldValues[id], dirtyFields[id], composingFields[id]) = (nil, nil, nil)
     fieldCompletion(input, .cancel)
     clearTextInputChange(id)
     clearTextInputHeldKeys(id)
     clearTextInputPrivateCapture(id)
-  }
-  func retireTextInput(_ id: UInt32, _ input: TextInputView) {
-    clearEditorState(id, input)
-    if input.isSecureTextEntry == true { input.textInputText = "" }
+    if input.textInputIsSecure { input.textInputText = "" }
   }
   func readTextInput(_ id: UInt32, _ input: TextInputView) -> String {
     worked("field-read", id)
@@ -288,7 +273,31 @@ extension SessionView: UITextFieldDelegate {
     guard live != value else { return }
     worked("field-write", id)
     if fieldCompletion(input, .cancel) { discardFieldDraft(id, retainingCapture: false) }
-    input.textInputText = value
+    if let field = input as? UITextField, field.isFirstResponder, field.delegate === self,
+      listensToFieldEdits(),
+      let range = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
+    {
+      // Assigning text can drop pending keys. Suppress the live replacement's echo.
+      field.removeTarget(self, action: #selector(edit(_:)), for: .editingChanged)
+      field.replace(range, withText: value)
+      field.addTarget(self, action: #selector(edit(_:)), for: .editingChanged)
+      // Clearing the selection to reveal a wider reply can send pending keys to the start.
+      let canvas = field.textInputView
+      let caret = field.caretRect(for: field.selectedTextRange?.end ?? field.endOfDocument)
+      if !field.bounds.intersects(field.convert(caret, from: canvas)) {
+        field.layoutIfNeeded()
+        var ancestor: UIView? = canvas
+        while let view = ancestor, view !== field {
+          if let scroll = view as? UIScrollView {
+            scroll.scrollRectToVisible(scroll.convert(caret, from: canvas), animated: false)
+            break
+          }
+          ancestor = view.superview
+        }
+      }
+    } else {
+      input.textInputText = value
+    }
     if let field = input as? UITextField { clearUnpostedFieldCapture(field) }
     clearTextInputPrivateCapture(id)
   }
@@ -301,7 +310,13 @@ extension SessionView: UITextFieldDelegate {
     return (continuingComposition && input.markedTextRange != nil)
       || permitsEdit(node.flags)
   }
+  func revealInputCaret(_ input: TextInputView) {
+    #if SCROLL
+      KeyboardHost.revealInsertionPoint(input, in: self)
+    #endif
+  }
   func textInputDidBegin(_ input: TextInputView) {
+    revealInputCaret(input)
     beginTextInputChange(UInt32(clamping: input.tag), input)
     #if FIELD_KEYS
       (input.window as? KeyWindow)?.editing = input
@@ -363,6 +378,7 @@ extension SessionView: UITextFieldDelegate {
     textInputDidChangeSelection(field)
   }
   func textInputDidChangeSelection(_ field: TextInputView) {
+    revealInputCaret(field)
     let id = UInt32(clamping: field.tag)
     fieldCompletion(field, .selection)
     guard composingFields[id] != nil, views[id] === field, field.markedTextRange == nil else {

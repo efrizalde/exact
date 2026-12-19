@@ -84,6 +84,7 @@ macro_rules! leaves {
     )* };
 }
 leaves!(
+    FetchCheck,
     String,
     Box<str>,
     bool,
@@ -202,6 +203,7 @@ macro_rules! structs {
     )* };
 }
 structs! {
+    FetchAssertion { prefix, method, check }
     NameSpans { extents, names, sources, margin_values, expressions, collections, vnext }
     CollectionSyntax { declarations, writes, reads }
     CollectionDecl { name, shape, shape_span, key, key_kw_span, second_key, order, descending, order_served, order_span, span, origin_span, served, partition, key_span, field_paths }
@@ -267,7 +269,7 @@ structs! {
     ResourcePages { cursor, cursor_ty, page, params, prev, next, max_pages, span }
     ResourceEach { item, list, key, span }
     Placeholder { source, args, span }
-    MutationDecl { name, shape, mode, refreshes, then, span }
+    MutationDecl { name, shape, mode, refreshes, then, failed, span }
     Param { name, ty, span }
     Action { name, params, requires, body, span }
     Task { name, kind, gate, key, timer, options, span }
@@ -314,11 +316,13 @@ record_variants! {
         Fold { degrees, span }, Rotate { orientation, span }, KeyboardHeight { points, span }, AwaitKeyboard { overlap, span },
         ExpectLayout { target, dimension, comparison, value, tolerance, span },
         ExpectDrag { target, kind, present, value, name, span },
+        ExpectName { target, value, span },
         ExpectText { target, value, span }, ExpectState { name, comparison, value, span },
         ExpectSound { src, present, at, gain, ends, playback_rate, pan, by, span },
         ExpectMediaSession { field, value, span }, ExpectMediaSessionAction { action, present, span },
         Midi { step, span }, ExpectWakelock { held, span },
-        Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectRequest { method, url, body, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
+        Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectFetch { assertion, span },
+        ExpectRequest { method, url, body, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
     }
 }
 impl VisitSpans for crate::FetchFailure {
@@ -626,6 +630,7 @@ impl Step {
             | Step::ExpectFocused { span, .. }
             | Step::ExpectDrag { span, .. }
             | Step::ExpectText { span, .. }
+            | Step::ExpectName { span, .. }
             | Step::ExpectState { span, .. }
             | Step::ExpectWakelock { span, .. }
             | Step::ExpectSound { span, .. }
@@ -634,6 +639,7 @@ impl Step {
             | Step::ExpectMediaSessionAction { span, .. }
             | Step::Perf { span, .. }
             | Step::ExpectPerf { span, .. }
+            | Step::ExpectFetch { span, .. }
             | Step::ExpectRequest { span, .. }
             | Step::ExpectNoRequests { span }
             | Step::ExpectNoFailures { span } => *span,

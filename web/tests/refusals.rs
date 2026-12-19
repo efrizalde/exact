@@ -68,7 +68,12 @@ fn seeded_carrier_without_the_startup_script_refuses_the_routed_case() {
         .find(|case| case.name == "routed-press-trap")
         .unwrap();
     let mut payloads = refusals::payloads(std::slice::from_ref(case));
-    assert!(differences(&refusals::hostless(&payloads)).is_empty());
+    let frames = &payloads[0]["expected"];
+    assert_eq!(frames[2]["verdict"], "CommitRefused");
+    assert_eq!(frames[2]["texts"]["k"], "0");
+    assert_eq!(frames[3]["texts"]["k"], "1");
+    let baseline = refusals::hostless(&payloads);
+    assert!(differences(&baseline).is_empty(), "{baseline}");
 
     let launch = "<script data-exact-route-requests>";
     for build in ["html", "release"] {
@@ -106,11 +111,9 @@ fn seeded_split_carrier_without_its_parse_event_refuses_the_handoff() {
     let mut payloads = refusals::payloads(std::slice::from_ref(case));
     assert!(differences(&refusals::hostless(&payloads)).is_empty());
     let release = payloads[0]["release"].as_str().unwrap();
-    let anchor = "addEventListener('DOMContentLoaded',()=>import(";
+    let anchor = "addEventListener('DOMContentLoaded',";
     assert_eq!(release.matches(anchor).count(), 1);
-    payloads[0]["release"] = release
-        .replace(anchor, "addEventListener('load',()=>import(")
-        .into();
+    payloads[0]["release"] = release.replace(anchor, "addEventListener('load',").into();
     let record = refusals::hostless(&payloads);
     assert!(
         differences(&record).iter().any(|difference| {
@@ -141,7 +144,7 @@ fn repeated_write_snapshot_is_a_declared_compile_refusal() {
 }
 
 #[test]
-fn release_refuses_navigation_with_a_windowed_row_without_a_site() {
+fn release_reports_navigation_and_windowed_row_errors_at_their_sources() {
     let source = r#"routes nav
   home "/"
   notfound render=build
@@ -157,7 +160,7 @@ component App
             list virtualized=true height=120
               for i in [0] key=draft
                 button press=depart
-                  text "Open detail"
+                  text "Open detail" disabled=true
 "#;
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
@@ -167,35 +170,38 @@ component App
         r#"{"name":"Check","app":{"id":"dev.exact.web.check","name":"Check"}}"#,
     )
     .unwrap();
-    std::fs::write(app.join("app.contract"), source).unwrap();
     let mut request = support::options(&app, &temp.path().join("release"));
-    let release = exact_static_web::build(&request);
-    assert_eq!(release.exit_code, 1, "{:?}", release.findings);
-    assert!(
-        release.findings.iter().any(|finding| finding
-            .message
-            .contains("property navigationKey needs its structural projection")),
-        "{:?}",
-        release.findings
-    );
-    let row = release
-        .findings
-        .iter()
-        .find(|finding| {
-            finding
-                .message
-                .ends_with("A windowed list row needs its live web projection")
-        })
-        .unwrap_or_else(|| panic!("missing windowed list refusal: {:?}", release.findings));
-    assert_eq!(row.id, "web.static-required");
-    let range = row.range.as_ref().expect("the list has an authored range");
-    assert_eq!(range.file, "app/app.contract");
-    assert_eq!(range.line, 13);
-    assert!(row
-        .fixes
-        .iter()
-        .any(|fix| fix.title.contains("Remove virtualized=true")));
-    assert!(!request.out.exists(), "a refusal must leave no publication");
+    let entry = app.join("app.contract");
+    let navigation = ("property navigationKey needs its structural projection", 8);
+    let row = ("property disabled is not supported on div", 16);
+    let check = |input: &str, expected: &[(&str, usize)]| {
+        std::fs::write(&entry, input).unwrap();
+        let release = exact_static_web::build(&request);
+        assert_eq!(release.exit_code, 1, "{:?}", release.findings);
+        assert!(!request.out.exists(), "a refusal must leave no publication");
+        assert_eq!(
+            release.findings.len(),
+            expected.len(),
+            "{:?}",
+            release.findings
+        );
+        for &(message, line) in expected {
+            let finding = release
+                .findings
+                .iter()
+                .find(|f| f.message.starts_with(message))
+                .unwrap_or_else(|| panic!("missing {message}: {:?}", release.findings));
+            assert_eq!(finding.id, "web.static-required");
+            let range = finding.range.as_ref().unwrap();
+            assert_eq!(range.file, "app/app.contract");
+            assert_eq!(range.line, line);
+            assert!(!finding.fixes.is_empty());
+        }
+    };
+
+    // The snapshot projects the authored row directly (LLP 1230, Wave 5C).
+    check(source, &[navigation, row]);
+    check(&source.replace(" disabled=true", ""), &[navigation]);
 
     request.development = true;
     request.out = temp.path().join("development");

@@ -540,7 +540,7 @@ where
     }
 
     /// Bind the launch name before the root can read its page or start tasks.
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     pub fn set_window_name(&mut self, name: String) {
         debug_assert!(self.session.is_none());
         self.host
@@ -604,6 +604,28 @@ where
         }
     }
 
+    // A window can cross the fence before collection, behind an older
+    // publication or while the host applies this one. Keep other commands.
+    pub(super) fn discard_android_urls(
+        session: Option<&mut exact_core_plan::Session<DATA, SELECT>>,
+        window: &mut crate::WindowState,
+    ) {
+        fn kept<Id, Target>(command: &crate::HostCommand<Id, Target>) -> bool {
+            !matches!(command, crate::HostCommand::OpenUrl(_))
+        }
+        if const { !exact_core_plan::ANDROID_URL_BRIDGE } {
+            return;
+        }
+        if let Some(session) = session {
+            session.drain_command_overloads(|name, n| name == "openURL" && n == 1);
+        }
+        window.pending_host_commands.retain(kept);
+        window.resolved_host_commands.retain(kept);
+        if let Some((_, commands)) = &mut window.in_flight_host_commands {
+            commands.retain(kept);
+        }
+    }
+
     pub(crate) fn broadcast_auth_fence_if_attached(&mut self) {
         if let Some(app) = &self.window.app {
             let next = app.broadcast_fence(self.view.scene.session(), self.url.clone());
@@ -626,6 +648,7 @@ where
             return false;
         }
         self.window.seen_auth_epoch = epoch;
+        Self::discard_android_urls(self.session.as_mut(), &mut self.window);
         // Drop all pre-fence queued inputs and rotate async reply authority (`P14`).
         // `self.view.generation` stays bound to `self.view.scene`'s immutable consumer generation;
         // `apply_local_fence_reset` mints disjoint VisitIds and fresh mounted node ids.

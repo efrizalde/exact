@@ -259,6 +259,66 @@ fn regional_paint_rows_share_choices_across_repeated_declarations() {
 }
 
 #[test]
+fn regional_paint_keeps_key_ranges_and_exact_spellings() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, RegionKind};
+    let mut b = PlanBuilder::new(1, 1);
+    let flag = b.primitive(exact_plan::TypeKind::Bool);
+    let yes = b.constant(&Value::Bool(true));
+    let slot = b.slot("enabled", flag, yes);
+    let unit = b.constant(&Value::Unit);
+    b.region(RegionKind::When, None, None, 0, yes, unit, 2);
+    b.theme_entry("ink", "", "#001122");
+    b.theme_entry("accent", "", "#334455");
+    let field = StyleId::BackgroundColor as u16;
+    for (i, pair) in [["ink", "#001122"], ["accent", "é"], ["", "ink"]]
+        .iter()
+        .enumerate()
+    {
+        let mut asm = Asm::new();
+        let no = asm.label();
+        let end = asm.label();
+        asm.load_slot(slot)
+            .jump_if_false(no)
+            .str(b.str(pair[0]))
+            .jump(end)
+            .place(no)
+            .str(b.str(pair[1]))
+            .place(end);
+        let binding = BindingsRow {
+            kind: BindingKind::Style,
+            id: field,
+            expr: b.code(asm),
+            written: true,
+        };
+        b.node(0, None, None, i as u32 + 1, &[binding], &[], None);
+    }
+    let p = b.finish().unwrap();
+    let rows = (paint::BOUND.prepare)(
+        &p,
+        |_, _, v| {
+            let color = match v.as_str()? {
+                "ink" => 1,
+                "accent" | "é" => 2,
+                _ => 3,
+            };
+            Some(Declaration::Paint(paint::PaintOp::background([color; 2])))
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let find = |node, s: &str| rows.choice_index(&p, node, field, &Value::str(s));
+    assert_eq!(find(0, "#001122"), Some(0));
+    assert_eq!(find(0, "ink"), Some(1));
+    assert_eq!(find(1, "#334455"), Some(0));
+    assert_eq!(find(1, "é"), Some(0));
+    assert_eq!(find(1, "ink"), None);
+    assert_eq!(find(2, ""), Some(0));
+    assert_eq!(find(2, "#001122"), Some(1));
+    assert_eq!(find(3, "ink"), None);
+}
+
+#[test]
 fn a_paint_choice_can_call_a_helper_in_just_its_last_arm() {
     let choice = r#"tone == "ok" ? "-exact-secondary-label" : hue(tone)"#;
     let alternatives = |expression: &str, fallback: &str| {

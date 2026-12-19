@@ -1,7 +1,7 @@
 //! Apple build admission for a compiled collection envelope.
 
 use super::{Failure, Result};
-use crate::selection::OriginCollection;
+use crate::selection::OriginArchive;
 use contract::{CompileError, CompiledCollection, PortCompiled, SourceMap};
 use exact_diag::{Applicability, Diagnostic, Fix, Range};
 use exact_plan::{
@@ -20,7 +20,7 @@ pub(super) struct Origin {
     pub(super) envelope: Vec<u8>,
     range: Option<Range>,
     /// The collection entries the product's archive compiles.
-    pub(super) collection: OriginCollection,
+    pub(super) archive: OriginArchive,
     /// The sign-in record of an account product (`account_origin.rs`).
     pub(super) account: Option<String>,
 }
@@ -80,18 +80,18 @@ pub(super) fn compile_for_build_in(
     }
 }
 
-/// Resolve fixed app queries before both iOS admission and product selection.
+/// Resolve the sources an ordinary iOS product can answer before checking or building it.
 pub fn fixed_answers(app: &Path, plan: Plan) -> std::result::Result<Plan, String> {
     use exact_static_web::rust_snapshot;
-    if !app.join("rust").is_dir() {
-        return Ok(plan);
+
+    if let Some(source) = plan.account_call() {
+        return Err(format!(
+            "On iOS, `{source}()` requires an origin collection with `partition account keep-sealed`. Display its rows in a virtualized list and build the standalone app, or remove the account calls."
+        ));
     }
-    let Some(package) = rust_snapshot::package(app).map_err(|e| e.detail)? else {
+    let Some(package) = rust_snapshot::fixed_package(app).map_err(|e| e.detail)? else {
         return Ok(plan);
     };
-    if app.join("app.ibc").exists() || app.join("logic").exists() {
-        return Err("A Rust snapshot cannot supply calls alongside app.ibc or live logic".into());
-    }
     rust_snapshot::apply(app, &package, &plan).map_err(|error| {
         format!(
             "Rust snapshot failed. {}. Prepare rust/answers.json with exact-web-bake snapshot APP.",
@@ -100,14 +100,27 @@ pub fn fixed_answers(app: &Path, plan: Plan) -> std::result::Result<Plan, String
     })
 }
 
+pub(super) fn admit_engine(
+    plan: &Plan,
+    origin: Option<&Origin>,
+) -> std::result::Result<(), String> {
+    if origin.is_some_and(|o| o.account.is_some()) {
+        return exact_core_link::admit_ios_account(plan).map(drop);
+    }
+    let images = exact_core_link::plan_uses_images(plan) || crate::selection::native(plan, "Image");
+    exact_core_link::admit_ios(plan, images).map(drop)
+}
+
 /// Apply the ordinary standalone iOS build's collection selection to the editor's compiled source.
 pub fn admit_ios_collection(
     source: &Path,
     compiled: CompiledCollection,
 ) -> Result<(Plan, SourceMap)> {
     let app = source.parent().unwrap_or(Path::new("."));
-    select_collection(source, Target::Standalone(app, false), compiled, false)
-        .map(|(mapped, _)| mapped)
+    let (mapped, origin) =
+        select_collection(source, Target::Standalone(app, false), compiled, false)?;
+    admit_engine(&mapped.0, Some(&origin)).map_err(|why| refusal(source, origin.range, why))?;
+    Ok(mapped)
 }
 
 fn select_collection(
@@ -117,17 +130,8 @@ fn select_collection(
     qualify: bool,
 ) -> Result<((Plan, SourceMap), Origin)> {
     let app = source.parent().unwrap_or(Path::new("."));
-    let (manifest, kept) = (
-        contract::Manifest::read(app),
-        contract::kept_secret_names(app),
-    );
-    let account = super::account_origin::select_in(
-        manifest,
-        &kept,
-        &compiled.plan,
-        app.join("app.ibc").is_file(),
-    )
-    .map_err(|why| refusal(source, collection_declaration_range(&compiled.map), why))?;
+    let account = super::account_origin::select(app, &compiled.plan)
+        .map_err(|why| refusal(source, collection_declaration_range(&compiled.map), why))?;
     let (plan, mut origin) =
         Origin::select(source, target, compiled, collection_declaration_range)?;
     origin.account = account;
@@ -139,6 +143,17 @@ fn select_collection(
 }
 
 impl Origin {
+    pub(super) fn check_view(&self, styled: bool, scrolling: bool) -> Result<()> {
+        if !scrolling {
+            return Err("An origin collection requires scroll reports.".into());
+        }
+        // AccountOriginStartup passes measureText. OriginStartup needs measureStyledText.
+        if self.account.is_none() && !styled {
+            return Err("Origin qualification requires styled text.".into());
+        }
+        Ok(())
+    }
+
     /// The prefix of the view entries the product's session view, fields included, calls.
     pub(super) fn view_prefix(&self) -> &'static str {
         match self.account {
@@ -179,14 +194,14 @@ impl Origin {
             Target::Standalone(app_dir, compile_only) => {
                 let plan = compiled.plan.plan();
                 if !crate::selection::app_drawers_requested(plan, app_dir, compile_only) {
-                    let collection = OriginCollection::for_envelope(&compiled.envelope)
+                    let archive = OriginArchive::for_envelope(&compiled.envelope)
                         .map_err(|reason| refusal(source, range.clone(), reason.to_string()))?;
                     return Ok((
                         (plan.clone(), compiled.map),
                         Self {
                             envelope: compiled.envelope,
                             range,
-                            collection,
+                            archive,
                             account: None,
                         },
                     ));

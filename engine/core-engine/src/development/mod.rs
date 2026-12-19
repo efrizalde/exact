@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 mod authored_scroll;
+mod focus;
 mod menus;
 mod named;
 mod offline_images;
@@ -104,7 +105,7 @@ impl Locations {
 pub struct Compiled {
     manifest: PathBuf,
     plan: exact_core_plan::PlanRef,
-    portable: std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>,
+    portable: [std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>; 2],
     dev: DevState,
 }
 
@@ -187,7 +188,8 @@ impl Compiled {
 #[derive(Clone)]
 pub(super) struct DevState {
     pub(super) authored: bool,
-    pub(super) focused_field: Option<(exact_core::SlotId, u32)>,
+    focused: Option<focus::Mount>,
+    autofocus: Option<Box<focus::Autofocus>>,
     pub(super) tracks_context: bool,
     pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
     directory: PathBuf,
@@ -198,6 +200,7 @@ pub(super) struct DevState {
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
+    list_error: Option<String>,
     offline_images: Option<Box<offline_images::Images>>,
     sizes: Option<Box<viewport::Sizes>>,
     #[cfg(debug_assertions)]
@@ -208,7 +211,8 @@ impl DevState {
     fn new(locations: Locations, viewport: Viewport) -> Self {
         Self {
             authored: false,
-            focused_field: None,
+            focused: None,
+            autofocus: None,
             tracks_context: false,
             open_menu: None,
             directory: PathBuf::from("."),
@@ -218,6 +222,7 @@ impl DevState {
             details: BTreeMap::new(),
             viewport,
             scroll_requests: None,
+            list_error: None,
             offline_images: None,
             sizes: None,
             #[cfg(debug_assertions)]
@@ -226,7 +231,10 @@ impl DevState {
     }
 
     pub(super) fn opened(&mut self) {
-        self.focused_field = None;
+        self.focused = None;
+        if let Some(autofocus) = self.autofocus.as_mut() {
+            **autofocus = Default::default();
+        }
         self.tracks_context = false;
         self.open_menu = None;
         if let Some(images) = self.offline_images.as_mut() {
@@ -428,9 +436,16 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        // A hostless test reads the wake result, so it admits `wakelock`.
-        let links =
-            |column| exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
+        let plan = &app.plan;
+        let hostless = test && exact_core_plan::lists::uses_window(plan);
+        let links = |column| {
+            let mut links =
+                exact_core_link::development(plan, column, accounts).with_wakelock(true);
+            if let Some(regions) = &mut links.regions {
+                regions.hostless_lists = hostless;
+            }
+            links.with_orientationlock(!accounts)
+        };
         let start = |column, links| {
             let host = HostInputs {
                 viewport: DEFAULT_VIEWPORT,
@@ -438,19 +453,18 @@ impl CoreEngine {
                 column,
             };
             if accounts || !matches!(column, StyleColumn::Web) {
-                return Self::selected(&app.plan, session, host, links);
+                return Self::selected(plan, session, host, links);
             }
             Self::product_with(app.plan.clone(), session, host, links, |plan, links| {
-                app.portable
+                app.portable[usize::from(hostless)]
                     .get_or_init(|| Admitted::new(plan, links))
                     .clone()
             })
         };
         let portable = start(StyleColumn::Web, links(StyleColumn::Web));
         let mut engine = match (portable, test) {
-            #[cfg(not(exact_native))]
             (Err(_), true) => {
-                let writer = exact_core_link::app_clipboard_writer(&app.plan, &app.manifest)?;
+                let writer = exact_core_link::app_clipboard_writer(plan, &app.manifest)?;
                 let ios = Links {
                     native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
                     ..links(StyleColumn::Ios)
@@ -462,13 +476,17 @@ impl CoreEngine {
         let mut dev = app.dev.clone();
         dev.authored = test;
         if test {
-            dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);
-            if app
-                .plan
-                .handlers
-                .iter()
-                .any(|h| h.event == EventKind::Resize)
+            if engine.admitted.used().contains_key("prop.autofocus") {
+                dev.autofocus = Some(Box::default());
+            }
+            dev.scroll_requests = authored_scroll::bound(plan).then(BTreeMap::new);
+            #[cfg(exact_native)]
             {
+                engine.select_declared_back_guards();
+                // The authored menu driver owns popovers, even without a UIKit presenter.
+                engine.view.sites.dialogs = false;
+            }
+            if plan.handlers.iter().any(|h| h.event == EventKind::Resize) {
                 dev.sizes = Some(Box::default());
             }
         }
@@ -609,14 +627,15 @@ where
         if listens(kind) {
             return kind;
         }
-        let authored = self.inspect.dev.as_ref().is_some_and(|dev| dev.authored);
+        let authored = self.authored_test();
         let root = self.view.sites.roots.first() == Some(&id);
         let control = self.view.sites.site(session.core(), id).map(|(k, _)| k);
         match (kind, control) {
             (Input, _) if authored && root && listens(Navigate) => Navigate,
             (Press, Some(Kind::Field)) if authored => Focus,
-            #[cfg(not(exact_native))]
-            (Press, Some(Kind::Checkbox | Kind::Switch)) => self.edit_kind(id).unwrap_or(kind),
+            (Press, Some(Kind::Checkbox | Kind::Switch)) if self.hostless_input() => {
+                self.edit_kind(id).unwrap_or(kind)
+            }
             _ => kind,
         }
     }
@@ -634,6 +653,7 @@ where
                 match kind {
                     exact_scene::NativeEvent::Activate => EventKind::Press,
                     exact_scene::NativeEvent::Close => EventKind::Close,
+                    exact_scene::NativeEvent::Toggle => EventKind::Toggle,
                     exact_scene::NativeEvent::RequestClose => EventKind::Cancel,
                     exact_scene::NativeEvent::Navigate => EventKind::Navigate,
                     exact_scene::NativeEvent::Key => EventKind::Key,
@@ -673,6 +693,7 @@ where
                     exact_scene::NativeEvent::IntrinsicSize => return None,
                     exact_scene::NativeEvent::Submit => EventKind::Submit,
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
+                    exact_scene::NativeEvent::ScrollDragStart => EventKind::Scrolldragstart,
                 },
             ),
             Event::KeyboardHeight { points }
@@ -817,6 +838,9 @@ where
         view: &PublicationState<SELECT>,
         dev: Option<&DevState>,
     ) -> Result<exact_scene::Tables, String> {
+        if let Some(error) = dev.and_then(|d| d.list_error.as_ref()) {
+            return Err(error.clone());
+        }
         let mut numbers = view.numbers.clone();
         let projection =
             view.sites
@@ -826,29 +850,31 @@ where
             dev.visits
                 .set(dev.visits.get() + projection.tables.items.len());
         }
-        #[cfg(not(debug_assertions))]
-        let _ = dev;
         #[cfg(not(exact_native))]
         view.scene.mark_input_stamp();
         Ok(projection.tables)
     }
 
-    /// The active screen's text, in the scene's reading order, for development sessions.
-    pub fn screen(&self) -> Result<Vec<String>, String> {
-        let tables = self
-            .walk()?
+    fn read_scene(&self) -> Result<(&Session<DATA, SELECT>, exact_scene::Producer), String> {
+        let session = self
+            .session
+            .as_ref()
             .ok_or("open the app before reading the screen")?;
+        let tables = Self::walked(session, &self.view, self.inspect.dev.as_deref())?;
         let mut producer = exact_scene::Producer::new(1, 1)?;
         producer.walked(tables)?;
+        Ok((session, producer))
+    }
+
+    /// The active screen's text, in the scene's reading order, for development sessions.
+    pub fn screen(&self) -> Result<Vec<String>, String> {
+        let (_, producer) = self.read_scene()?;
         let scene = producer.snapshot();
         Ok(scene
             .reading_order()
             .into_iter()
-            .filter_map(|node| {
-                scene
-                    .row::<exact_scene::Text>(node)
-                    .map(|(_, text)| text.clone())
-            })
+            .filter_map(|node| scene.row::<exact_scene::Text>(node))
+            .map(|(_, text)| text.clone())
             .collect())
     }
 
@@ -1157,6 +1183,10 @@ where
         let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), self.links)?;
         let mut sites = publication::Sites::new(shared.clone(), admitted.used(), self.links)?;
         sites.back_guards = self.view.sites.back_guards;
+        #[cfg(exact_native)]
+        if self.authored_test() {
+            sites.dialogs = false;
+        }
         sites.drawn_bars = self.view.sites.drawn_bars;
         #[cfg(exact_canvas_images)]
         {
@@ -1287,7 +1317,7 @@ fn subject_reads(
         (BTreeSet::new(), BTreeSet::new(), vec![(code, frames.len())]);
     while let Some((code, depth)) = todo.pop() {
         let Ok(code) =
-            exact_plan::bytecode::instructions(plan.code(code)).collect::<Result<Vec<_>, _>>()
+            exact_plan::bytecode::instructions(&plan.code_at(code)).collect::<Result<Vec<_>, _>>()
         else {
             continue;
         };

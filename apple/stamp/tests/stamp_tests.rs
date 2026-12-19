@@ -19,8 +19,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+#[path = "stamp_tests/fields.rs"]
+mod fields;
 #[path = "stamp_tests/fresh_entry.rs"]
 mod fresh_entry;
+#[path = "stamp_tests/popovers.rs"]
+mod popovers;
 #[path = "stamp_tests/rotation.rs"]
 mod rotation;
 
@@ -318,6 +322,11 @@ fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
             ("end", "", Some("list_placement_unlinked")),
             (
                 "start",
+                r#"orientationlock="current""#,
+                Some("orientationlock_unlinked"),
+            ),
+            (
+                "start",
                 r#"-exact-respects-system-minimum-layout-margins="false""#,
                 Some("view_margins_unlinked"),
             ),
@@ -369,6 +378,17 @@ fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
                 );
             }
         }
+        fs::write(
+            app.path().join("app.contract"),
+            "component App\n  view\n    audio \"app:/assets/song.mp3\" paused=true\n",
+        )
+        .unwrap();
+        let audio = classify(&request).unwrap();
+        assert!(!audio.stampable);
+        assert!(audio
+            .native_reasons
+            .iter()
+            .any(|r| r.kind == "audio_unlinked"));
     }
 }
 

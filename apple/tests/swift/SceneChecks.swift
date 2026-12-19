@@ -33,7 +33,7 @@ func sceneChecks(_ host: SessionView, _ expected: Snapshot) -> [String] {
     ["node": $0["node"]!, "label": $0["label"]!]
   }
   if NSArray(array: ax) != oracle["accessibility"] as? NSArray {
-    failures.append("accessibility: public sequence or joined names differ from scene")
+    failures.append("window accessibility: public sequence or joined names differ from scene")
   }
   let sides = oracle["sides"] as! [String: Any]
   func row(_ table: String, _ id: UInt32) -> [String: Any]? {

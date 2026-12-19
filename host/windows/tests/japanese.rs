@@ -5,6 +5,8 @@
 mod desktop;
 #[path = "field/geometry.rs"]
 mod geometry;
+#[path = "field/layout.rs"]
+mod layout;
 use desktop::*;
 use exact_windows_editor::{
     tsf::{Binding, Line, Motion, Store},
@@ -88,6 +90,12 @@ fn seeded_japanese_clauses_move_the_target_underline() -> Result<()> {
     exercise(Case::Clauses).map(|_| ())
 }
 
+#[test]
+#[ignore = "requires a loaded Japanese IME and exclusive use of an unlocked Windows desktop"]
+fn seeded_japanese_ime_reuses_the_previous_candidate() -> Result<()> {
+    exercise(Case::LongCandidates).map(|_| ())
+}
+
 fn underlines(hwnd: HWND, binding: &Binding, units: usize) -> Result<Vec<usize>> {
     use windows::Win32::Graphics::Gdi::*;
     let mut strokes = Vec::new();
@@ -121,6 +129,7 @@ enum Case {
     Reconvert,
     Scrolled,
     Candidates(POINT),
+    LongCandidates,
     Leave { limit: usize },
 }
 
@@ -128,7 +137,9 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
     let scrolled = matches!(case, Case::Scrolled);
     let multiline = matches!(case, Case::Reconvert);
     let reconvert = multiline || scrolled;
+    let long = matches!(case, Case::LongCandidates);
     let popup = match case {
+        Case::LongCandidates => Some(POINT { x: 16, y: 16 }),
         Case::Candidates(at) => Some(at),
         _ => None,
     };
@@ -159,13 +170,18 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
         ("🦊\r\nFirst\nSecond\n".to_owned(), "\nLast")
     };
     let offset = prefix.encode_utf16().count();
-    let initial = if reconvert {
+    let initial = if long {
+        "Latin עברית كتب ".repeat(512)
+    } else if reconvert {
         format!("{prefix}カ{suffix}")
     } else {
         String::new()
     };
     let mut doc = Document::new(field, 1, &initial).unwrap();
-    let store = if scrolled {
+    let store = if long {
+        doc.select(0..0).unwrap();
+        Store::new(hwnd, doc)
+    } else if scrolled {
         let end = doc.units();
         doc.select(end..end).unwrap();
         Store::new(hwnd, doc)
@@ -182,7 +198,11 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
     };
     store.enable_history();
     let binding = Binding::focus(&store)?;
-    let line = Line::new()?;
+    let line = if long {
+        Line::interactive(hwnd)?
+    } else {
+        Line::new()?
+    };
     let top = popup.map_or(16, |p| p.y);
     let rect = RECT {
         left: popup.map_or(16, |p| p.x),
@@ -190,7 +210,14 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
         right: 464,
         bottom: top + if multiline { 66 } else { 38 },
     };
-    line.paint(&store, rect, 96)?;
+    let paint = || {
+        if long {
+            layout::draw_at(hwnd, &line, &store, rect, 96)
+        } else {
+            line.draw(&store, rect, 96, 0)
+        }
+    };
+    paint()?;
     let stationary = if scrolled {
         let before = geometry::query(&binding, offset as i32 - 2)?;
         assert_eq!(before.2, Some(offset as i32 - 2));
@@ -244,7 +271,7 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
     let mut marked = Vec::new();
     let mut committed = Vec::new();
     let mut corrections = 0;
-    let mut observed = None;
+    let mut observed: Option<(RECT, RECT)> = None;
     let mut candidate = Vec::new();
     let mut spaces = 0;
     let mut initial_strokes = Vec::new();
@@ -316,6 +343,7 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
         );
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut released = false;
+        let mut layouts = 0;
         unsafe {
             loop {
                 assert!(
@@ -348,7 +376,7 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
                     || was_composing != store.is_composing()
                     || target != previous
                 {
-                    line.paint(&store, rect, 96)?;
+                    layouts += paint()?;
                 }
                 for edit in edits {
                     if reconvert {
@@ -380,12 +408,21 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
                 }
             }
         }
+        if long && matches!(key, VK_UP | VK_RETURN) {
+            assert_eq!(layouts, 0, "measured the whole field after {key:?}");
+            if key == VK_UP {
+                let (glyph, _) = observed.unwrap();
+                assert_eq!(geometry::query(&binding, 0)?, (glyph, false, Some(0)));
+            }
+        }
         if composing {
             store.undo()?;
             assert!(store.take_edits().is_empty());
         }
         if let Some(value) = expected {
-            let value = if reconvert {
+            let value = if long {
+                format!("{value}{initial}")
+            } else if reconvert {
                 format!("{prefix}{value}{suffix}")
             } else {
                 value.into()
@@ -478,7 +515,10 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
             text.splice(edit.replaced, edit.inserted.encode_utf16());
         }
         assert_eq!(store.selection(), limit..limit);
-        assert_eq!(private.character('x' as u16)?, Some('x'));
+        let mask = exact_windows_password::Password::new(field, 1, "", 1)
+            .unwrap()
+            .display(next.0)?;
+        assert_eq!(private.character('x' as u16, &mask)?, Some('x'));
         assert!(store.take_edits().is_empty());
         drop(private);
         show(hwnd)?;
@@ -509,6 +549,13 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
             store.redo()?;
         } else {
             store.undo()?;
+        }
+        if long {
+            assert_eq!(
+                paint()?,
+                0,
+                "replaying the composition measured the whole field"
+            );
         }
         let edits = store.take_edits();
         assert_eq!(edits.len(), 1);

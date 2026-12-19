@@ -1247,7 +1247,7 @@ fn duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen() {
     let mut corners = [[0.; 4]; 5];
     corners[0] = [17.333334, 84., 34., 2.3333333];
     closed.regions = LayoutRegions::some(corners);
-    let mut engine = CoreEngine::new(&plan, 1, host(flat.viewport())).unwrap();
+    let mut engine = grouped::uikit(&plan, host(flat.viewport()));
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);

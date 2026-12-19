@@ -1,7 +1,9 @@
 //! The abstract syntax tree.
 pub use crate::colours::{ColorProfileDecl, DesignSource, ThemeDecl};
 pub use crate::tap::{DragOffer, TapForm};
-pub use crate::test_steps::{DragLeg, DuringOp, LayoutOperand, StateComparison, Step, TestDecl};
+pub use crate::test_steps::{
+    DragLeg, DuringOp, FetchAssertion, FetchCheck, LayoutOperand, StateComparison, Step, TestDecl,
+};
 use crate::Span;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
@@ -19,7 +21,7 @@ pub use collections::{
 #[cfg(test)]
 mod extent_tests;
 mod spelling;
-pub use spelling::{one_spelling_edit, suggestion};
+pub use spelling::{edit_distance, one_spelling_edit, suggestion};
 /// Authored source ranges beside the AST's diagnostic spans.
 /// Compiler tooling consumes these; they never enter an executable plan.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -684,9 +686,18 @@ pub struct MutationDecl {
     pub refreshes: Vec<(String, Span)>,
     /// `then action`: run after each answer lands (LLP 1016.001), and where.
     pub then: Option<(String, Span)>,
+    /// Private action with the accepted failure as its only argument.
+    pub failed: Option<(String, Span)>,
     /// Where.
     pub span: Span,
 }
+impl MutationDecl {
+    /// Actions reachable from a send, whichever way it settles.
+    pub fn continuations(&self) -> impl Iterator<Item = &(String, Span)> {
+        self.then.iter().chain(&self.failed)
+    }
+}
+
 /// How a mutation's sends overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MutationMode {

@@ -113,14 +113,15 @@ pub(crate) fn script(
             crate::routes::expanded,
         );
     let instance_slots = crate::routes::InstanceSlots::select(plan, development, instances)?;
-    let flat = plan.facts.cold_region.is_none()
+    let flat = !cold
         && !crate::regions::eligible(plan)
         && ((plan.facts.tx_split && !plan.regions.is_empty())
-            || plan.regions.iter().any(|r| {
+            || plan.regions.iter().enumerate().any(|(id, r)| {
                 crate::regions::included(plan, r.parent, r.arm)
                     && (r.kind != exact_plan::RegionKind::When
                         || crate::routes::joined(plan)
-                        || plan.facts.binding_graph.get())
+                        || plan.facts.binding_graph.get()
+                        || census.data_regions && crate::regions::route_test(plan, id).is_some())
             }));
     plan.facts.flat_view.set(flat);
     let reached = slots(plan);
@@ -481,12 +482,13 @@ pub(crate) fn script(
         Vec::new()
     };
     let has_kept = !kept_indices.is_empty();
-    let runtime = if plan.facts.cold_region.is_some() {
+    let runtime = if cold {
         include_str!("region-turn.js").to_owned()
     } else {
+        let read_only = crate::resource::sources::read_only(plan);
         let template = host::request_template(
             include_str!("mutation.js"),
-            !local && !crate::resource::sources::read_only(plan),
+            !local && !read_only,
             // Keep the scheduler for host-managed pages and work that can land later.
             development
                 || routed
@@ -496,6 +498,11 @@ pub(crate) fn script(
                     .iter()
                     .any(|m| m.mode == exact_plan::MutationMode::Queue || m.then.is_some()),
         );
+        let template = if !development && read_only {
+            events::replace_once(&template, "function schedule(){}", "")?
+        } else {
+            template
+        };
         let template = crate::admission::auth::reply_fields(plan, &template)?;
         let template = reply_recovery(&template, reply_source, reply_cause)?;
         let template = crate::resource::request_mount(&template, plan)?;
@@ -723,7 +730,11 @@ pub(crate) fn script(
         }
         let bindings =
             crate::shapes::kept(plan, crate::bindings::runtime(scoped)?, scoped, root_only)?;
-        let bindings = crate::bindings::cache_runtime(plan, bindings)?;
+        let bindings = crate::bindings::cache_runtime(
+            plan,
+            bindings,
+            census.split_regions || plan.facts.tx_split,
+        )?;
         js.push_str(&crate::leaf_updates::runtime(plan, bindings)?);
         crate::bindings::rollback(&runtime, plan.facts.cold_region.is_some())?
     } else {
@@ -750,17 +761,27 @@ pub(crate) fn script(
     crate::live_replies::emit(plan, census, &mut js);
     let has_derives = !plan.facts.derive_functions.borrow().is_empty()
         || (plan.facts.tx_split && !plan.derives.is_empty());
-    let runtime = if has_derives && plan.facts.cold_region.is_none() {
-        events::replace_once(&runtime, crate::derive::equality(), "")?
+    // A derive can run before the transaction body. Define its helpers beside it.
+    let equality = if (!cold || has_derives) && crate::expr::Helper::Equal.needed(plan) {
+        crate::derive::equality()
     } else {
+        ""
+    };
+    let runtime = if cold {
         runtime
+    } else {
+        events::replace_once(
+            &runtime,
+            "/*turn.equality*/",
+            if has_derives { "" } else { equality },
+        )?
     };
     let definitions = if !has_derives {
         String::new()
     } else {
         format!(
             "{}{}{}",
-            crate::derive::equality(),
+            equality,
             crate::derive::runtime(scoped, plan.facts.covered_regions.get(), root_only)?,
             plan.facts
                 .derive_functions
@@ -845,28 +866,7 @@ pub(crate) fn script(
     row_hooks.window_margin = (census.list_windows.edge_margin, census.list_windows.margin);
     row_hooks.contained_reach =
         !row_hooks.window_reach || crate::list_window::unwindowed_reach(plan);
-    if row_hooks.window_rows
-        && row_hooks.control_dispatch.is_none()
-        && !plan.nodes.iter().any(|n| {
-            crate::projection::nodes::plan_element(plan, &n).is_ok_and(|(tag, _)| {
-                matches!(tag.as_str(), "input" | "select" | "textarea" | "option")
-            })
-        })
-    {
-        row_hooks.row_input = false;
-        row_hooks.attrs.clear();
-    }
-    if cold
-        && !plan.view_nodes().any(|(_, node)| {
-            controls.ordinary
-                || crate::regions::included(plan, node.parent, node.arm)
-                    && crate::projection::nodes::plan_element(plan, &node)
-                        .is_ok_and(|(tag, _)| tag == "input")
-        })
-    {
-        row_hooks.row_input = false;
-        row_hooks.click = "";
-    }
+    controls.select_inputs(plan, &mut row_hooks);
     row_hooks.retain_events = crate::viewport_list::retain_events(plan)
         && !(development && crate::window_mode::bare(plan).is_some());
     if development {
@@ -1395,8 +1395,6 @@ pub(crate) fn script(
             head.push_str(&crate::routes::href_helper(plan)?);
         }
     }
-    let equality =
-        plan.facts.cold_region.is_none() || !plan.facts.derive_functions.borrow().is_empty();
     // A launch script shares its encoder (`attach_launch`); a URL prelude has one where it reads.
     let encodes = launch
         || (routed
@@ -1405,7 +1403,7 @@ pub(crate) fn script(
                 .is_some_and(|cold| cold.has_url || plan.facts.route_href.get()))
             && crate::routes::prelude_encodes(plan);
     let head_length = head.len();
-    let mut activation = crate::expr::script(plan, head, equality, encodes, census)?;
+    let mut activation = crate::expr::script(plan, head, !equality.is_empty(), encodes, census)?;
     for edit in &mut page.region_edits {
         edit.shift(0, activation.len() - head_length);
     }

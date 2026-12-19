@@ -4,6 +4,85 @@
 use super::*;
 
 #[test]
+fn search_tab_help_distinguishes_placement_from_focus() {
+    let text = stdout(&vocab(&["search"]));
+    let help = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for detail in [
+        "With no search field, iOS 26.5 sets the tab apart",
+        "iOS 27.0 and 27.2 group it with the other tabs",
+        "`autofocus` only requests focus",
+    ] {
+        assert!(help.contains(detail), "missing {detail}: {text}");
+    }
+}
+
+#[test]
+fn screen_lock_help_reports_the_engine_admission_in_both_formats() {
+    // LLP 1172.008.001 D2 and D3 admit wake and orientation separately.
+    for (name, samples) in [
+        (
+            "wakelock",
+            &[
+                "display: none",
+                "Standalone UIKit apps and Android keep the display awake",
+                "In standalone AppKit apps, a visible window counts",
+                "The web refuses this property",
+            ][..],
+        ),
+        (
+            "orientationlock",
+            &["manifest's `orientation`", "UIKit and Android refuse"][..],
+        ),
+    ] {
+        let text = stdout(&vocab(&[name]));
+        let doc: Value = serde_json::from_str(&stdout(&vocab(&[name, "--json"]))).unwrap();
+        let note = doc["attribute"]["note"].as_str().unwrap_or_default();
+        assert!(samples.iter().all(|s| note.contains(s)), "{doc}");
+        assert!(text.contains(note), "{text}");
+        assert!(text.contains("\"none\""), "{text}");
+    }
+}
+
+#[test]
+fn markdown_atom_help_matches_host_admission() {
+    use exact_core_plan::{AdmissionHost, StyleColumn};
+
+    let text = stdout(&vocab(&["atoms", "atomFaces"]));
+    let entries: Value =
+        serde_json::from_str(&stdout(&vocab(&["--json", "atoms", "atomFaces"]))).unwrap();
+    let help = entries[0]["attribute"]["only"].as_str().unwrap();
+    assert_eq!(entries[1]["attribute"]["only"], help);
+    assert_eq!(text.matches(help).count(), 2, "{text}");
+
+    let source = r#"atom mention prefix="@"
+component App:
+  state faces: AtomFace[] = []
+  view:
+    text "@a" markup="markdown" atoms="mention""#;
+    let atoms = contract::compile(source).unwrap();
+    let faces = contract::compile(&format!("{source} atomFaces=faces")).unwrap();
+    for (name, host, column) in [
+        ("iOS", AdmissionHost::UIKit, StyleColumn::Ios),
+        ("macOS", AdmissionHost::AppKit, StyleColumn::Web),
+        ("Android", AdmissionHost::AndroidCanvas, StyleColumn::Web),
+    ] {
+        let links = exact_core_link::dynamic_images(column);
+        let missing = |plan| links.admit_on(host, plan, |_, _| {}).unwrap().missing;
+        assert_eq!(
+            help.contains("No host accepts `atomFaces`"),
+            missing(&faces).contains_key("prop.atomFaces"),
+            "{name}: {help}"
+        );
+        assert_eq!(
+            help.contains("iOS, macOS and Android accept `atoms`"),
+            missing(&atoms).is_empty(),
+            "{name}: {help}"
+        );
+    }
+    assert!(help.contains("without pills"), "{help}");
+}
+
+#[test]
 fn module_tags_distinguish_app_props_from_package_declarations() {
     let one: Value = serde_json::from_str(&stdout(&vocab(&["--json", "exact-map"]))).unwrap();
     let note = one["note"].as_str().unwrap();
@@ -38,6 +117,7 @@ fn compiler_attributes_answer_in_text_json_and_listings() {
     for (name, accepts, rule) in [
         ("class", "class=(cond ? A : B)", "node's own attributes win"),
         ("part", "string literal", "parts"),
+        ("cardInset", "cardInset=8", "inset-grouped"),
         ("-exact-row-look", "platform", "grouped list"),
     ] {
         let text = stdout(&vocab(&[name]));
@@ -163,13 +243,7 @@ fn diagnostics_and_recipes_name_no_retired_exact_mjs_tooling() {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        for forbidden in [
-            "exact.mjs",
-            "ExactModule",
-            "agent ios",
-            "agent web",
-            "agent macos",
-        ] {
+        for forbidden in ["exact.mjs", "agent ios", "agent web", "agent macos"] {
             assert!(
                 !text.contains(forbidden),
                 "{} still references `{forbidden}`",

@@ -62,6 +62,119 @@ fn wrong_manifest_value_refuses_before_compilation() {
     );
 }
 
+fn prepare_simulator(source: &Path) -> Failure {
+    build_preparing(Options::release(true), source, |_| {
+        Err("reached prebuild".into())
+    })
+    .unwrap_err()
+}
+
+fn assert_missing_extension(source: &Path, key: &str, extension: &str) {
+    let refusal = prepare_simulator(source);
+    assert_eq!(refusal.class(), exact_diag::Class::Finding, "{refusal}");
+    let message = refusal.to_string();
+    assert!(message.contains(extension), "{message}");
+    assert!(
+        message.contains(&format!("Remove `{key}` from app.json")),
+        "{message}"
+    );
+    let core = build_app_core_from(Options::release(true), "sample", source).unwrap_err();
+    assert_eq!(core.class(), exact_diag::Class::Finding, "{core}");
+    assert_eq!(core.to_string(), message);
+}
+
+#[test]
+fn seeded_widgets_stop_standalone_ios_builds_before_prebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    fs::write(
+        &source,
+        r#"component App:
+  view:
+    text "Ready"
+
+type SummaryProps = { note: string }
+component Summary:
+  props:
+    note: string
+  view:
+    text note
+"#,
+    )
+    .unwrap();
+    let write_widgets = |widgets: serde_json::Value| {
+        let app =
+            json!({"app": {"id": "org.example.sample", "name": "Sample"}, "widgets": widgets});
+        fs::write(dir.path().join("app.json"), app.to_string()).unwrap();
+    };
+    write_widgets(json!([]));
+    assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
+
+    let mut widget = json!({
+        "kind": "sample", "families": ["systemSmall"], "component": "Summary",
+        "props": "SummaryProps", "refresh": "refreshSummary", "preview": {"note": "Sample"}
+    });
+    write_widgets(json!([widget]));
+    assert_missing_extension(&source, "widgets", "WidgetKit extension");
+
+    widget.as_object_mut().unwrap().remove("refresh");
+    write_widgets(json!([widget]));
+    let invalid = build_app_core_from(Options::release(true), "sample", &source).unwrap_err();
+    assert_eq!(invalid.class(), exact_diag::Class::Finding, "{invalid}");
+    assert!(
+        invalid.to_string().contains("/widgets/0/refresh"),
+        "{invalid}"
+    );
+}
+
+#[test]
+fn seeded_share_target_stops_standalone_ios_builds_before_prebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    fs::write(
+        &source,
+        r#"routes nav:
+  home "/" Home
+  share "/share" Share
+component App:
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    text "Ready"
+component Share:
+  view:
+    text "Shared"
+"#,
+    )
+    .unwrap();
+    let path = dir.path().join("app.json");
+    let mut app =
+        json!({"app": {"id": "com.example.sample", "name": "Sample"}, "host": {"ios": {}}});
+    fs::write(&path, app.to_string()).unwrap();
+    assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
+
+    app["share_target"] = json!({
+        "action": "/share", "method": "POST", "enctype": "multipart/form-data",
+        "params": {"text": "text"}
+    });
+    fs::write(&path, app.to_string()).unwrap();
+    assert_missing_extension(&source, "share_target", "share extension");
+
+    app["share_target"]
+        .as_object_mut()
+        .unwrap()
+        .remove("params");
+    fs::write(path, app.to_string()).unwrap();
+    let invalid = build_app_core_from(Options::release(true), "sample", &source).unwrap_err();
+    assert_eq!(invalid.class(), exact_diag::Class::Finding, "{invalid}");
+    assert!(
+        invalid.to_string().contains("/share_target/params"),
+        "{invalid}"
+    );
+}
+
 #[test]
 fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
     // Missing or empty worlds map succeeds with empty map.
@@ -166,7 +279,8 @@ fn declared_ios_url_schemes_open_the_app_after_its_own() {
             false,
             Vec::new(),
             &manifest,
-        );
+        )
+        .unwrap();
         exact_apple_stamp::plist::render_info_plist(&opts)
     };
     // An app that declares no scheme of its own keeps exactly the Info.plist it had.

@@ -517,7 +517,7 @@ impl Begun {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
         if let Some(faults) = &test_faults {
-            state.enable_test_work(faults.lock().watch_failures);
+            state.enable_test_work(&faults.lock());
         }
         state.board_config = Some(board_config);
         let closing = serve(state, (hosts, verifier), inbox, carried, test_faults);
@@ -869,6 +869,7 @@ fn serve<E: Carries + Resolved + Provenance>(
             .chain(handles.deadline())
             .min();
         let before = (state.turns(), hosts.sent);
+        let mut response = None;
         let msg = match soonest {
             Some(by) => inbox.recv_timeout(by.saturating_duration_since(Instant::now())),
             None => inbox.recv().map_err(|_| Woke::Disconnected),
@@ -970,14 +971,19 @@ fn serve<E: Carries + Resolved + Provenance>(
                         let result = Err(unheld.expect("refused"));
                         let _ = tell.send(reply(state.checkpoint(), seq, result));
                     }
-                    Some(by) => waiting.push(Waiting {
-                        seq,
-                        host,
-                        asked: false,
-                        until,
-                        by,
-                        tell,
-                    }),
+                    Some(by) => {
+                        if let Some(faults) = &test_faults {
+                            state.release_data(&until, faults);
+                        }
+                        waiting.push(Waiting {
+                            seq,
+                            host,
+                            asked: false,
+                            until,
+                            by,
+                            tell,
+                        })
+                    }
                     None => {
                         let longest = api::LONGEST_WAIT_MS;
                         let message = format!("a bound of {within_ms} ms is over {longest} ms");
@@ -1036,25 +1042,7 @@ fn serve<E: Carries + Resolved + Provenance>(
                     }
                     op => (op.and_then(|op| state.handle(op)), None),
                 };
-                ask(
-                    &mut state,
-                    &mut carried,
-                    &mut carrier_key,
-                    test_faults.as_ref(),
-                );
-                if host.is_none() && state.calling() {
-                    let by = Instant::now() + HOLD;
-                    held.push(Held {
-                        seq,
-                        result,
-                        by,
-                        tell,
-                    });
-                } else {
-                    let checkpoint = (host.as_deref())
-                        .map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
-                    let _ = tell.send(reply(checkpoint, seq, result));
-                }
+                response = Some((seq, result, host, tell));
             }
             Err(Woke::Timeout) => {}
             Err(Woke::Disconnected) => break,
@@ -1065,7 +1053,22 @@ fn serve<E: Carries + Resolved + Provenance>(
             &mut carrier_key,
             test_faults.as_ref(),
         );
-        let quiet = !state.calling();
+        let quiet = !state.waiting_for_calls();
+        if let Some((seq, result, host, tell)) = response {
+            if host.is_none() && !quiet {
+                let by = Instant::now() + HOLD;
+                held.push(Held {
+                    seq,
+                    result,
+                    by,
+                    tell,
+                });
+            } else {
+                let checkpoint =
+                    (host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
+                let _ = tell.send(reply(checkpoint, seq, result));
+            }
+        }
         let now = Instant::now();
         for h in held.extract_if(.., |h| quiet || h.by <= now) {
             let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
@@ -1180,26 +1183,9 @@ fn ask<E: Carries + Resolved + Provenance>(
     key: &mut u64,
     faults: Option<&test_faults::Faults>,
 ) {
+    use test_faults::Release;
     loop {
-        let mut fetched = false;
-        if let Some(faults) = faults {
-            for work in state.take_test_work() {
-                let ticket = work.capability.ticket;
-                if !state.test_live(ticket) {
-                    continue;
-                }
-                if faults
-                    .lock()
-                    .deliver(&work.url, Some(&work.method), |reply| {
-                        state.test_delivery(ticket, reply)
-                    })
-                {
-                    fetched = true;
-                } else {
-                    state.release_test_work(work);
-                }
-            }
-        }
+        let fetched = faults.is_some_and(|f| state.serve_fetches(f));
         let asked = state.take_asked();
         if asked.is_empty() && !fetched {
             return;
@@ -1216,7 +1202,7 @@ fn ask<E: Carries + Resolved + Provenance>(
                         return vec![];
                     }
                     let mut table = faults.lock();
-                    if table.deliver(&asked.source, None, |reply| {
+                    if table.deliver(Release::Call(&asked.source), |reply| {
                         state.test_delivery(asked.ticket, reply)
                     }) {
                         return vec![];

@@ -15,6 +15,12 @@ component App:
   resource chain = exactNativeChain("inspector-probe") as shape Chain
   state rows = range(80)
   state selection = "Map"
+  state horizontal = 0
+  action shift:
+    horizontal = 14
+  state target = 0
+  action jump:
+    target = target == 0 ? 69 : 0
   state spacing = 0
   action trade:
     spacing = spacing == 2 ? 0 : spacing + 1
@@ -29,6 +35,8 @@ component App:
     nav = back(nav)
   action extend:
     lines = max(20, lines + 1)
+  action showMap:
+    selection = "Map"
   action change:
     selection = "Activities"
   view:
@@ -57,12 +65,20 @@ component App:
             column id="inspector-probe" width=4 height=8
             text `${round(firstTop(chain))},${round(relationTop(chain, "window"))}` testId="reported"
             button "Trade" press=trade testId="trade" position="absolute" top=0 right=0
-            list id="info-list" padding-bottom=(spacing == 2 ? 84 : 0) -exact-scroll-content-inset=(spacing == 1 ? "0px 0px 84px" : "unset") listStyle="none" flex=1 min-height=0 testId="reader":
+            button "Jump" press=jump testId="jump" position="absolute" top=30 right=0
+            button "Shift" press=shift testId="shift" position="absolute" top=60 right=0
+            list id="info-list" padding-bottom=(spacing == 2 ? 84 : 0) -exact-scroll-content-inset=(spacing == 1 ? "0px 0px 84px" : "unset") listStyle="none" flex=1 min-height=0 testId="reader" scrollTop=target scrollLeft=horizontal:
               for i in range(lines) key=`row${i}`:
                 row height=40:
                   if i == 0:
                     textarea(bind=draft, aria-label="Notes", testId="draft", width=124, height=34)
                   if i == 1:
                     input(bind=title, aria-label="Title", testId="title", width=124, height=30)
-                  if i > 1:
+                  if i == 2:
+                    row role="radiogroup" aria-label="View Mode" width=200 testId="mode":
+                      button role="radio" aria-checked=(selection == "Map") press=showMap flex=2 height=32:
+                        text "Map"
+                      button role="radio" aria-checked=(selection == "Activities") press=change flex=3 height=32:
+                        text "Activities"
+                  if i > 2:
                     text `Line ${i}`

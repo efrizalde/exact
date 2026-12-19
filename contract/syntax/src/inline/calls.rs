@@ -621,6 +621,61 @@ impl<'a> Cx<'a> {
         }
     }
 
+    // Search the checked graph once, even if many routes reach the same action.
+    // A direct site count is evidence of cost, not a claim that calls can be removed.
+    fn nested_repeat(
+        &self,
+        root: usize,
+        total: usize,
+        unit: &str,
+        per_call: impl Fn(usize) -> usize,
+    ) -> Option<String> {
+        if total == usize::MAX {
+            return None;
+        }
+        let mut parents = vec![None; self.actions.len()];
+        parents[root] = Some(root);
+        let mut pending = vec![root];
+        let mut best = None;
+        while let Some(caller) = pending.pop() {
+            let mut sites = BTreeMap::<usize, usize>::new();
+            for &(target, _) in &self.budgets[caller].calls {
+                if parents[target].is_none() {
+                    parents[target] = Some(caller);
+                    pending.push(target);
+                }
+                *sites.entry(target).or_default() += 1;
+            }
+            for (target, count) in sites {
+                let score = (count - 1).saturating_mul(per_call(target));
+                if score >= total - LIMIT {
+                    best = best.max(Some((score, caller, target, count)));
+                }
+            }
+        }
+        let (_, mut caller, target, count) = best?;
+        let mut route = Vec::new();
+        loop {
+            route.push(format!("`{}`", shown(&self.actions[caller].name)));
+            if caller == root {
+                break;
+            }
+            caller = parents[caller]?;
+        }
+        route.reverse();
+        let name = shown(&self.actions[target].name);
+        let each = per_call(target);
+        let unit = if each == 1 {
+            unit.trim_end_matches('s')
+        } else {
+            unit
+        };
+        Some(format!(
+            "On {}, the {count} calls to `{name}` add {each} {unit} each.",
+            route.join(" → ")
+        ))
+    }
+
     fn size_error(&self, root: usize, span: Span, statements: bool) -> SyntaxError {
         let action = &self.actions[root];
         let budget = &self.budgets[root];
@@ -669,6 +724,8 @@ impl<'a> Cx<'a> {
             } else {
                 message += &format!("Call `{name}` from fewer places or pass fewer arguments.");
             }
+        } else if let Some(detail) = self.nested_repeat(root, total, unit, per_call) {
+            message += &detail;
         } else {
             message += "Shorten the call chain or reduce the work in its actions.";
         }

@@ -28,7 +28,7 @@ exact-scene = { path = "../../scene" }
 libm = "=0.2.16"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_button_metrics)', 'cfg(exact_core_no_std)', 'cfg(exact_native)', 'cfg(exact_canvas_field_events)', 'cfg(exact_canvas_images)', 'cfg(exact_vectors)', 'cfg(exact_vector_images)', 'cfg(exact_tier2_text)', 'cfg(exact_no_scene_colours)', 'cfg(exact_host_appkit)', 'cfg(exact_key_routes)', 'cfg(exact_android_canvas)', 'cfg(exact_wakelock)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_button_metrics)', 'cfg(exact_core_no_std)', 'cfg(exact_native)', 'cfg(exact_canvas_field_events)', 'cfg(exact_canvas_images)', 'cfg(exact_vectors)', 'cfg(exact_vector_images)', 'cfg(exact_tier2_text)', 'cfg(exact_no_scene_colours)', 'cfg(exact_host_appkit)', 'cfg(exact_key_routes)', 'cfg(exact_android_canvas)', 'cfg(exact_android_placement)', 'cfg(exact_wakelock)', 'cfg(exact_orientationlock)', 'cfg(exact_audio)', 'cfg(exact_android_open_url)'] }
 
 [build-dependencies]
 exact-schema = { path = "../../kernel/schema" }

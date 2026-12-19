@@ -419,7 +419,7 @@ pub fn place_with<V: Clone>(
 ) -> Result<Vec<SlotId>, CoreFault> {
     turn.table_work()
         .count(|c| c.rows_reconciled += edits.len() as u64);
-    let mut inserted = Vec::new();
+    let mut slots = Vec::new();
     if !apply_labels(turn, parent, &mut edits, text)? {
         let mut keyed = Vec::with_capacity(edits.len());
         // Take only receipt fields. Keep the bindings and children in the
@@ -436,7 +436,6 @@ pub fn place_with<V: Clone>(
                         at: *at,
                         fields: take_fields(node, text),
                     });
-                    inserted.push(*at);
                 }
                 Placed::Update { id, node } => {
                     let fields = take_fields(node, text);
@@ -455,17 +454,7 @@ pub fn place_with<V: Clone>(
                 .collection(parent)
                 .ok_or(CoreFault::InvalidPlan)?
                 .base();
-            turn.apply_keyed(KeyedReceipt { base, edits: keyed })?;
-        }
-    }
-    let mut slots = Vec::with_capacity(inserted.len());
-    if !inserted.is_empty() {
-        let order = turn
-            .collection(parent)
-            .ok_or(CoreFault::InvalidPlan)?
-            .order();
-        for at in inserted {
-            slots.push(order.select_logical(at)?);
+            turn.apply_batch(base, &mut keyed, Some(&mut slots))?;
         }
     }
     let mut fresh = slots.iter();
@@ -548,7 +537,7 @@ fn publish_from<V: Clone>(
             Ok(())
         };
         if run.len() > 1 {
-            turn.with_style_run(id, peer, apply)?;
+            turn.with_style_run(id, peer, run.len(), apply)?;
         } else {
             apply(turn)?;
             if style(run[0].0) {
@@ -577,7 +566,7 @@ pub fn reconcile<V: Clone>(
 }
 
 pub fn reconcile_siblings<V: Clone>(
-    siblings: Option<&Siblings>,
+    siblings: Option<&Siblings<V>>,
     turn: &mut Turn<'_>,
     parent: SlotId,
     nodes: Vec<Node<V>>,
@@ -603,7 +592,7 @@ pub fn reconcile_siblings<V: Clone>(
 /// Reconcile the enclosing forest, leaving the children of independently
 /// managed occurrences to their owner. The owner sees the placed slot.
 pub fn reconcile_with<V: Clone>(
-    siblings: Option<&Siblings>,
+    siblings: Option<&Siblings<V>>,
     turn: &mut Turn<'_>,
     parent: SlotId,
     nodes: Vec<Node<V>>,
@@ -642,11 +631,64 @@ fn matches_row<V>(held: &KeyedRow, node: &Node<V>, text: fn(&V) -> &str) -> Opti
     )
 }
 
+/// A single typed child of a just-attached parent is already a complete
+/// receipt. Borrow its strings until the scene owns the text.
+fn populate_one<V>(
+    turn: &mut Turn<'_>,
+    base: ReceiptBase,
+    node: &mut Node<V>,
+    text: fn(&V) -> &str,
+    ids: &mut Vec<SlotId>,
+) -> Result<(), CoreFault> {
+    let parent = base.parent;
+    let row = &mut node.row;
+    let label = row.text.as_ref().map_or("", text);
+    let name = row.test_id.as_ref().map(text);
+    turn.table_work().count(|c| c.keys_compared += 2);
+    turn.stage(|s| {
+        if [row.key.len(), label.len(), name.map_or(0, str::len)]
+            .into_iter()
+            .any(|n| n > u32::MAX as usize)
+        {
+            return Err(CoreFault::TypeMismatch);
+        }
+        s.begin_keyed(base)
+    })?;
+    let id = turn.mount_row(
+        parent,
+        &mut InsertPoint::Before(parent),
+        label,
+        node.kind,
+        None,
+    )?;
+    turn.body_paint(id, Some(node.declaration))?;
+    turn.text_present(id, row.text.is_some())?;
+    if let Some(name) = name {
+        turn.set_string_property(id, crate::scene_delta::StringProperty::TestId, name)?;
+    }
+    let fields = RowFields::Declared(Rc::new(DeclaredRow {
+        key: Scalar::Utf8(core::mem::take(&mut row.key)),
+        text: (!label.is_empty())
+            .then(|| turn.session.current_text(id).expect("mounted text").clone()),
+        test_id: name.filter(|n| !n.is_empty()).map(Box::from),
+        declaration: node.declaration,
+        kind: node.kind as u32,
+        flags: (u8::from(name.is_some()) * ROW_HAS_TEST_ID)
+            | (u8::from(row.text.is_some()) * ROW_HAS_TEXT),
+        expanded: Default::default(),
+    }));
+    let result = turn.install_row(parent, id, 0, fields, Some(ids));
+    if let Err(fault) = result {
+        turn.fault = Some(fault);
+    }
+    result
+}
+
 /// Reconcile each parent's complete children, then theirs. Rows at `region` are counted
 /// as the region's rows.
 fn descend<V: Clone>(
     turn: &mut Turn<'_>,
-    mut pending: Vec<(SlotId, Vec<Node<V>>, &[siblings::Part])>,
+    mut pending: Vec<(SlotId, Vec<Node<V>>, &[siblings::Part<V>])>,
     region: Option<SlotId>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
@@ -658,6 +700,7 @@ fn descend<V: Clone>(
     // One recent slot per bucket for this walk only. A collision costs a miss.
     let mut peers = [None; 32];
     let mut ids = Vec::new();
+    let mut inserts = Vec::new();
     let mut replaced = siblings::Replaced::default();
     let partial = pending
         .first()
@@ -680,21 +723,37 @@ fn descend<V: Clone>(
         } else {
             let compare = |held: &KeyedRow, node: &Node<V>, _| matches_row(held, node, text);
             let take = |node: &mut Node<V>| take_fields(node, text);
-            if fresh || !turn.update_matching(parent, &mut nodes, compare, take)? {
-                let rows = nodes.iter_mut().map(take).collect();
-                turn.replace_order(parent, rows)?;
-            }
             ids.clear();
-            ids.extend(
-                turn.collection(parent)
+            if fresh {
+                let base = turn
+                    .collection(parent)
                     .ok_or(CoreFault::InvalidPlan)?
-                    .iter(),
-            );
+                    .base();
+                if let [node] = nodes.as_mut_slice() {
+                    populate_one(turn, base, node, text, &mut ids)?;
+                } else {
+                    turn.populate(
+                        base,
+                        nodes.iter_mut().map(take),
+                        &mut inserts,
+                        Some(&mut ids),
+                    )?;
+                }
+            } else {
+                if !turn.update_matching(parent, &mut nodes, compare, take)? {
+                    let rows = nodes.iter_mut().map(take).collect();
+                    turn.replace_order(parent, rows)?;
+                }
+                ids.extend(
+                    turn.collection(parent)
+                        .ok_or(CoreFault::InvalidPlan)?
+                        .iter(),
+                );
+            }
         }
-        let mut below = parts
-            .iter()
+        let mut below = siblings::spans(parts)
             .filter(|part| !part.reuse)
-            .flat_map(|part| core::iter::repeat_n(&*part.children, part.rows));
+            .flat_map(|part| core::iter::repeat_n(part.below(), part.rows));
         for (&id, node) in ids.iter().zip(nodes) {
             let nested = below.next().unwrap_or_default();
             let Node {

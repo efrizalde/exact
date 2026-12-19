@@ -372,3 +372,40 @@ fn status_popover_follows_its_button() {
         true,
     );
 }
+
+#[test]
+#[ignore = "runs a release AppKit window with a direct session"]
+fn popover_commands_on_main() {
+    popover_window(false);
+}
+
+#[test]
+#[ignore = "runs a release AppKit window with a worker session"]
+fn popover_commands_on_worker() {
+    popover_window(true);
+}
+
+fn popover_window(worker: bool) {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        include_str!("popover_commands.contract"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        serde_json::json!({
+            "app":{"name":"Popover","id":"org.example.popover"},
+            "host":{"macos":{"workerEngine":worker}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join(format!("target/macos-popover-{worker}")),
+        "Popover",
+        &include_str!("PopoverCommandsWindow.swift").replace("expectsWorker", &worker.to_string()),
+        false,
+    );
+}

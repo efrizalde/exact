@@ -38,6 +38,13 @@ pub enum StyleOp {
         /// Property value.
         value: PropValue,
     },
+    /// Remove an authored property that the committed presentation cleared.
+    ClearProp {
+        /// Wire node id.
+        id: u32,
+        /// Property to remove.
+        prop: PropId,
+    },
     /// Apply a style patch onto `id`.
     SetStyle {
         /// Wire node id.
@@ -292,12 +299,16 @@ impl StyleTree {
                         self.by_id.insert(*id, idx);
                     }
                 }
-                StyleOp::SetProp { id, prop, value } => {
+                StyleOp::SetProp { id, prop, .. } | StyleOp::ClearProp { id, prop } => {
                     let idx = *self
                         .by_id
                         .get(id)
                         .ok_or_else(|| format!("unknown style node {id}"))?;
-                    self.nodes[idx].props.set(*prop, value.clone());
+                    if let StyleOp::SetProp { value, .. } = op {
+                        self.nodes[idx].props.set(*prop, value.clone());
+                    } else {
+                        self.nodes[idx].props.remove(*prop);
+                    }
                 }
                 StyleOp::SetStyle { id, patch } => {
                     let idx = *self
@@ -529,18 +540,13 @@ impl StyleTree {
         choices
     }
 
-    /// The chosen `<option>` of a `<select>` node, matching HTML `<select>` selection rules.
+    /// Choose the first enabled option by default. An unmatched explicit value stays blank.
     pub fn select_chosen(&self, view: u32) -> Option<Choice> {
         let idx = *self.by_id.get(&view)?;
         let n = &self.nodes[idx];
         let choices = self.select_choices(view);
-        if choices.is_empty() {
-            return None;
-        }
-        if let Some(val) = n.props.str(PropId::Value) {
-            if let Some(found) = choices.iter().find(|c| c.value == val) {
-                return Some(found.clone());
-            }
+        if let Some(value) = n.props.str(PropId::Value) {
+            return choices.into_iter().find(|c| c.value == value);
         }
         choices
             .iter()

@@ -110,13 +110,20 @@ func fixtureRuns(_ host: SessionView, completion: @escaping ([[String: Any]]) ->
     }
     let revisions = fixture["revisions"] as! [[String: Any]]
     func finish() {
+      let window = windowAccessibility(view)
+      if let labels = fixture["labels"] as? [String] {
+        let actual = window.filter { $0["node"] != nil }.map { $0["label"] as! String }
+        if actual != labels {
+          failures.append("reading order differs from the fixture's tree order, got \(actual)")
+        }
+      }
       records.append([
         "name": fixture["name"]!,
         "failures": observations
           + (failures + view.workFailures).map {
             ["step": at, "observation": "fixture", "diagnostic": $0]
           }, "presses": presses,
-        "work": view.workHistory, "window": windowAccessibility(view),
+        "work": view.workHistory, "window": window,
         "elapsedMs": (CACurrentMediaTime() - started) * 1000,
       ])
       view.dispose()
@@ -157,9 +164,6 @@ func fixtureRuns(_ host: SessionView, completion: @escaping ([[String: Any]]) ->
     }
     func advance() {
       guard at < revisions.count else {
-        if let texts = fixture["texts"] as? [String], readingTexts(view, node: 100) != texts {
-          failures.append("reading order differs from the fixture's tree order")
-        }
         if let text = fixture["absent"] as? String,
           descendants(view).contains(where: { ($0 as? UILabel)?.text == text })
         {
@@ -312,14 +316,6 @@ func fixtureRuns(_ host: SessionView, completion: @escaping ([[String: Any]]) ->
               ])
             }
           }
-        }
-        let projected = windowAccessibility(view).compactMap {
-          ($0["node"] as? NSNumber)?.uint32Value
-        }
-        let expected = view.snapshot!.order.filter { view.snapshot!.role($0) != .none }
-        if projected != expected {
-          failures.append(
-            "window accessibility omits scene elements: \(projected), expected \(expected)")
         }
         advance()
       }

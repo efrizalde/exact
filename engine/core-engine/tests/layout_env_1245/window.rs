@@ -37,7 +37,7 @@ component App
         let extra = WindowInsets {
             content: content.map(insets),
             screen: screen.map(insets),
-            frames: None,
+            ..Default::default()
         };
         assert_eq!(
             engine.resize_with_window_insets(viewport, insets(view), extra),
@@ -828,6 +828,7 @@ component App
             content: Some(insets(44.)),
             screen: screen.map(insets),
             frames: Some(frames),
+            ..Default::default()
         };
         assert_eq!(
             engine.resize_with_window_insets(viewport, insets(88.), extra),
@@ -984,23 +985,33 @@ fn native_chain_document_precedes_open_and_yields_to_the_mounted_owner() {
 }
 
 #[test]
-fn vertical_bar_edge_uses_the_nearest_mounted_trait_even_at_fixed_insets() {
+fn chrome_uses_the_nearest_mounted_controller_even_at_fixed_insets() {
     use exact_core_plan::NativeBand;
     let plan = compile(
         r#"
 type Chrome = { verticalBarEdge: string?, sidebarAvailable: bool? }
 type Box = { chrome: Chrome? }
+type Edge = { verticalBarEdge: string? }
+type EdgeBox = { chrome: Edge? }
+type Sidebar = { sidebarAvailable: bool? }
+type SidebarBox = { chrome: Sidebar? }
 fn edge(b: Box) -> string = match b.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unknown" }, case none => "absent" }
+fn sidebar(b: Box) -> string = match b.chrome { case some(c) => match c.sidebarAvailable { case some(v) => (v ? "yes" : "no"), case none => "unknown" }, case none => "absent" }
 routes nav
   home "/"
 component App
   resource box = exactGeometry("target") as shape Box
+  resource edgeOnly = exactGeometry("target") as shape EdgeBox
+  resource sidebarOnly = exactGeometry("target") as shape SidebarBox
   view
     main width="100%" height="100%"
       for page in stack(nav) key=page.id
         column position="absolute" inset=0 testId="owner" navigationKey=`${page.id}`
           column id="target" height=12 width=20
           text edge(box) testId="answer"
+          text sidebar(box) testId="sidebar"
+          text (match edgeOnly.chrome { case some(_) => "yes", case none => "no" }) testId="edgeOnly"
+          text (match sidebarOnly.chrome { case some(_) => "yes", case none => "no" }) testId="sidebarOnly"
 "#,
     );
     let sample = sample_at(402., 874.);
@@ -1025,11 +1036,17 @@ component App
         cover: 1,
         safe_area: insets(27.),
     };
-    for (edge, expected) in [
-        (0, "absent"),
-        (1, "unspecified"),
-        (3, "trailing"),
-        (2, "leading"),
+    let chrome = |edge, sidebar_available| NativeBand {
+        sidebar_available,
+        ..band(edge)
+    };
+    for (edge, sidebar, expected, availability) in [
+        (0, 0, "absent", "absent"),
+        (0, 1, "unknown", "no"),
+        (0, 2, "unknown", "yes"),
+        (1, 0, "unspecified", "unknown"),
+        (3, 2, "trailing", "yes"),
+        (2, 0, "leading", "unknown"),
     ] {
         let pass = engine.viewport_layout_pass();
         assert_eq!(
@@ -1039,15 +1056,22 @@ component App
                 None,
                 [0.; 2],
                 Default::default(),
-                &[band(edge)]
+                &[chrome(edge, sidebar)]
             ),
             Verdict::Accepted
         );
-        if edge != 0 {
+        if edge != 0 || sidebar != 0 {
             assert_eq!(engine.viewport_layout_pass(), pass);
         }
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "answer"), expected);
+        assert_eq!(node_text(&mut engine, &scene, "sidebar"), availability);
+        for (id, code) in [("edgeOnly", edge), ("sidebarOnly", sidebar)] {
+            assert_eq!(
+                node_text(&mut engine, &scene, id),
+                if code == 0 { "no" } else { "yes" }
+            );
+        }
         assert_eq!(
             engine.update_controller_chain(
                 owner,
@@ -1055,13 +1079,19 @@ component App
                 None,
                 [0.; 2],
                 Default::default(),
-                &[band(edge)]
+                &[chrome(edge, sidebar)]
             ),
             Verdict::Idle
         );
     }
     for invalid in [
         vec![band(4)],
+        vec![chrome(0, 3)],
+        vec![band(0), chrome(0, 1)],
+        vec![NativeBand {
+            available: 0,
+            ..chrome(0, 2)
+        }],
         vec![band(0), band(1)],
         vec![NativeBand {
             available: 0,
@@ -1249,6 +1279,71 @@ component App
         assert_eq!(node_text(&mut engine, &scene, "insets"), expected);
         assert_eq!(
             engine.update_controller(owner, sample, None, minimum),
+            Verdict::Idle
+        );
+        assert!(engine.take_revision().unwrap().is_none());
+    }
+}
+
+#[test]
+fn system_scheme_and_window_edges_commit_together() {
+    let plan = compile(
+        r#"type Sample = { prefersColorScheme: string, safeAreaTop: number, prefersReducedMotion: bool }
+component App:
+  resource vp = exactViewport() as shape Sample
+  view:
+    column height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content":
+      text `${vp.prefersColorScheme}:${vp.safeAreaTop}:${vp.prefersReducedMotion}` testId="facts"
+"#,
+    );
+    let mut sample = sample_at(951., 669.);
+    let viewport = sample.viewport();
+    let mut engine = CoreEngine::new(&plan, 1, host(viewport)).unwrap();
+    sample.preferences = (1 << 17) | 1;
+    sample.keyboard_height = 75.;
+    sample.fold = duo_fold();
+    assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+    let mut window = WindowInsets {
+        content: Some(insets(60.)),
+        system_dark: Some(true),
+        ..Default::default()
+    };
+    sample.safe_area = insets(12.);
+    assert_eq!(
+        engine.resize_with_window_insets(viewport, sample.safe_area, window),
+        Verdict::Accepted
+    );
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "facts"), "dark:12:true");
+    sample.preferences |= 16;
+    assert_eq!(engine.viewport_sample(), sample);
+    window.system_dark = Some(false);
+    let bad = WindowInsets {
+        content: Some(insets(f32::NAN)),
+        ..window
+    };
+    assert_eq!(
+        engine.resize_with_window_insets(viewport, sample.safe_area, bad),
+        Verdict::AppRefused
+    );
+    assert_eq!(engine.viewport_sample(), sample);
+    for (dark, top, expected) in [
+        (Some(false), 12., "light:12:true"),
+        (Some(true), 19., "dark:19:true"),
+        (None, 22., "dark:22:true"),
+    ] {
+        window.system_dark = dark;
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, insets(top), window),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "facts"), expected);
+        assert_eq!(node_frame(&mut engine, &scene, "content").3, 60.);
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, insets(top), window),
             Verdict::Idle
         );
         assert!(engine.take_revision().unwrap().is_none());

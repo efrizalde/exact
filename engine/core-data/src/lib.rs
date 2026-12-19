@@ -113,22 +113,35 @@ pub type DataLink = fn(
     Option<terminal_surface::Project>,
     Option<host_facts::Project>,
 ) -> Result<Box<dyn Book>, String>;
-pub const SOURCES: DataLink = lower::<true, true, false, false>;
-pub const MEMBER_SOURCES: DataLink = lower::<true, true, true, false>;
-pub const READS: DataLink = lower::<false, false, false, false>;
-pub const MEMBER_READS: DataLink = lower::<false, false, true, false>;
-pub const HTTP_SENDS: DataLink = lower::<true, false, false, false>;
-pub const MEMBER_HTTP_SENDS: DataLink = lower::<true, false, true, false>;
+pub const SOURCES: DataLink = lower::<true, true, false, false, 0>;
+pub const READS: DataLink = lower::<false, false, false, false, 0>;
+pub const MEMBER_READS: DataLink = lower::<false, false, true, false, 0>;
+pub const HTTP_SENDS: DataLink = lower::<true, false, false, false, 0>;
 
-/// Select the page implementation independently of keyed members and writes.
+/// Dynamic hosts choose once at mount. Generated products link a single book.
+pub const DYNAMIC: DataLink = |plan, code, fetch, readers, joins, viewport, terminal, host| {
+    let link: DataLink = if plan.mutation_failures.is_empty() {
+        lower::<true, true, true, true, 0>
+    } else {
+        lower::<true, true, true, true, 1>
+    };
+    link(plan, code, fetch, readers, joins, viewport, terminal, host)
+};
+
 pub const fn paginated(sends: bool, calls: bool, members: bool) -> DataLink {
-    match (sends, calls, members) {
-        (false, _, false) => lower::<false, false, false, true>,
-        (false, _, true) => lower::<false, false, true, true>,
-        (true, false, false) => lower::<true, false, false, true>,
-        (true, false, true) => lower::<true, false, true, true>,
-        (true, true, false) => lower::<true, true, false, true>,
-        (true, true, true) => lower::<true, true, true, true>,
+    match (sends, members) {
+        (false, false) => lower::<false, false, false, true, 0>,
+        (false, true) => lower::<false, false, true, true, 0>,
+        (true, _) => sends_link::<true, 0>(calls, members),
+    }
+}
+
+pub const fn sends_link<const P: bool, const F: usize>(calls: bool, members: bool) -> DataLink {
+    match (calls, members) {
+        (false, false) => lower::<true, false, false, P, F>,
+        (false, true) => lower::<true, false, true, P, F>,
+        (true, false) => lower::<true, true, false, P, F>,
+        (true, true) => lower::<true, true, true, P, F>,
     }
 }
 
@@ -206,6 +219,7 @@ pub enum Target {
 #[derive(Clone)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub struct Call {
+    pub forced: bool,
     pub target: String,
     pub source: String,
     pub args: Vec<u8>,
@@ -222,7 +236,7 @@ struct Resource {
     pub ty: TypesId,
     pub context: usize,
     pub placeholder: Value,
-    baked: Option<(Vec<Value>, Value)>,
+    baked: Option<Baked>,
     args: Vec<Vec<Step>>,
     gate: Option<Vec<Step>>,
     /// A component-owned resource's second gate entry: whether its instance
@@ -234,6 +248,12 @@ struct Resource {
     pub binding: usize,
     fetch: Option<(FetchesRow, FetchLink)>,
 }
+struct Baked {
+    args: Vec<Value>,
+    bytes: exact_plan::Bytes,
+    ready: core::cell::Cell<bool>,
+}
+
 #[derive(Clone, Default)]
 struct Asked {
     asked: Option<Vec<Value>>,
@@ -332,12 +352,12 @@ impl Resource {
             return Ok(None);
         }
         if !force && held.asked.is_none() {
-            if let Some((baked_args, baked_val)) = &self.baked {
-                if baked_args == &args {
-                    return Ok(Some(Question::Baked {
-                        args,
-                        value: baked_val.clone(),
-                    }));
+            if let Some(baked) = self.baked.as_ref().filter(|b| b.args == args) {
+                if let Some(value) = Value::from_bytes(plan.bytes(baked.bytes))
+                    .ok()
+                    .filter(|v| v.conforms(plan, self.ty))
+                {
+                    return Ok(Some(Question::Baked { args, value }));
                 }
             }
         }
@@ -401,6 +421,7 @@ impl Resource {
             })
         } else {
             Work::Call(Call {
+                forced,
                 target: self.name.clone(),
                 source: self.source.clone(),
                 args: Value::list(args.clone()).to_bytes(),
@@ -536,6 +557,7 @@ struct Data<
     const CALLS: bool = true,
     const MEMBERS: bool = true,
     const PAGINATED: bool = false,
+    const F: usize = 0,
 > {
     pub resources: Vec<Resource>,
     viewport: Option<Box<viewport::Samples>>,
@@ -557,7 +579,7 @@ struct Data<
     live: HashMap<u64, (Capability, Target)>,
     pending_failures: Vec<(Target, u64, Failure)>,
     events: Events,
-    mutations: Vec<mutations::Mutation>,
+    mutations: Vec<mutations::Mutation<F>>,
     due: mutations::Deadlines,
     // Sends are numbered when sent, so a concluded failure orders against replies.
     sent: u64,
@@ -608,7 +630,7 @@ struct PreparedQuestion {
     early: Vec<(Capability, Work)>,
 }
 
-struct Prepared {
+struct Prepared<const F: usize> {
     lists: Vec<(usize, Box<dyn core::any::Any>)>,
     changes: Vec<PreparedQuestion>,
     cancelled: Vec<u64>,
@@ -617,11 +639,11 @@ struct Prepared {
     member_rows: usize,
     sent: u64,
     sends: Vec<(Capability, Target, Work)>,
-    mutations: BTreeMap<usize, mutations::Mutation>,
+    mutations: BTreeMap<usize, mutations::Mutation<F>>,
     refresh_writers: BTreeMap<usize, usize>,
 }
 
-impl Prepared {
+impl<const F: usize> Prepared<F> {
     fn issue(&mut self, turn: &mut Turn<'_>) -> Result<Capability, CoreFault> {
         let cap = Capability {
             ticket: self.next,
@@ -643,8 +665,13 @@ impl Prepared {
     }
 }
 
-impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED: bool>
-    Data<SENDS, CALLS, MEMBERS, PAGINATED>
+impl<
+        const SENDS: bool,
+        const CALLS: bool,
+        const MEMBERS: bool,
+        const PAGINATED: bool,
+        const F: usize,
+    > Data<SENDS, CALLS, MEMBERS, PAGINATED, F>
 {
     pub fn cell(&self, resource: usize, part: ResourcePart) -> usize {
         if PAGINATED && part as usize >= 4 {
@@ -708,9 +735,9 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
         plan: &Plan,
         turn: &mut Turn<'_>,
         questions: BTreeMap<usize, Question>,
-        mutations: MutationChanges,
+        mutations: MutationChanges<F>,
         reads: &dyn Fn(usize) -> Option<RootReads<'a>>,
-    ) -> Result<Prepared, CoreFault> {
+    ) -> Result<Prepared<F>, CoreFault> {
         let mut changes = Vec::new();
         let mut cancelled = Vec::new();
         changes.try_reserve(questions.len())?;
@@ -837,7 +864,7 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
         Ok(prepared)
     }
 
-    pub fn install(&mut self, prepared: Prepared, now: f64) {
+    pub fn install(&mut self, prepared: Prepared<F>, now: f64) {
         self.next = prepared.next;
         self.member_rows = prepared.member_rows;
         self.sent = prepared.sent;
@@ -865,6 +892,9 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
                 row.held.answered = Some(Vec::new());
             } else if let Question::Baked { args, .. } = &question {
                 row.held.answered = Some(args.clone());
+            }
+            if let Some(baked) = &row.baked {
+                baked.ready.set(matches!(question, Question::Baked { .. }));
             }
             #[cfg(not(exact_core_no_std))]
             {
@@ -1028,7 +1058,13 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
 }
 
 #[inline(never)]
-fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED: bool>(
+fn lower<
+    const SENDS: bool,
+    const CALLS: bool,
+    const MEMBERS: bool,
+    const PAGINATED: bool,
+    const F: usize,
+>(
     plan: &Plan,
     lower: Lower,
     fetch: Option<FetchLink>,
@@ -1176,20 +1212,18 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
         .filter(|value| value.conforms(plan, row.ty))
         .ok_or_else(|| format!("declare a stand-in of the resource's type for {name}"))?;
         let baked = if !sampled && row.initial.len != 0 && row.initial_args.len != 0 {
-            let val = Value::from_bytes(plan.bytes(row.initial))
-                .ok()
-                .filter(|v| v.conforms(plan, row.ty));
-            let args = match Value::from_bytes(plan.bytes(row.initial_args)).ok() {
-                Some(Value::List(items)) if items.len() == row.args.len as usize => {
-                    Some(items.to_vec())
-                }
+            match Value::from_bytes(plan.bytes(row.initial_args)) {
+                Ok(Value::List(items)) if items.len() == row.args.len as usize => Some(Baked {
+                    args: items.to_vec(),
+                    bytes: row.initial,
+                    ready: Default::default(),
+                }),
                 _ => None,
-            };
-            val.zip(args).map(|(v, a)| (a, v))
+            }
         } else {
             None
         };
-        let body = |i| lower(plan.code(plan.arg(i).expr));
+        let body = |i| lower(&plan.code_at(plan.arg(i).expr));
         resources.push(Resource {
             name: name.into(),
             source: source.into(),
@@ -1209,8 +1243,8 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
                 each.map(|(list, key)| {
                     Ok::<Box<dyn core::any::Any>, String>(Box::new(members::Family {
                         dependent_join: dependent_joins.binary_search(&index).is_ok(),
-                        list: lower(plan.code(list))?,
-                        key: lower(plan.code(key))?,
+                        list: lower(&plan.code_at(list))?,
+                        key: lower(&plan.code_at(key))?,
                         initial: zero(plan, ty).ok_or("bound the member stand-in")?,
                         live: Default::default(),
                     }))
@@ -1228,7 +1262,7 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
                 .transpose()?,
         });
     }
-    Ok(Box::new(Data::<SENDS, CALLS, MEMBERS, PAGINATED> {
+    Ok(Box::new(Data::<SENDS, CALLS, MEMBERS, PAGINATED, F> {
         viewport: samples,
         terminal_surface: term_samples,
         host_facts: host_samples,
@@ -1261,10 +1295,11 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
             Vec::new()
         },
         due: if SENDS
-            && plan
-                .mutations
-                .iter()
-                .any(|r| r.mode == exact_plan::MutationMode::Queue || r.then.is_some())
+            && (F != 0 && !plan.mutation_failures.is_empty()
+                || plan
+                    .mutations
+                    .iter()
+                    .any(|r| r.mode == exact_plan::MutationMode::Queue || r.then.is_some()))
         {
             mutations::Deadlines::new(plan.mutations.len())
         } else {

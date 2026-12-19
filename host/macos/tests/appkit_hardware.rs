@@ -1172,28 +1172,32 @@ mod package;
 
 #[test]
 fn appkit_reports_title_and_toolbar_bands_at_fixed_size() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    fs::write(
-        &source,
-        concat!(
-            include_str!("../swift/ViewInsets.swift"),
-            include_str!("../swift/Viewport.swift"),
-            "\n",
-            include_str!("Viewport.swift")
-        ),
-    )
-    .unwrap();
-    let output = Command::new("xcrun")
-        .arg("swift")
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    check_viewport(&[
+        include_str!("../swift/ViewInsets.swift"),
+        include_str!("Viewport.swift"),
+    ]);
+}
+
+#[test]
+fn appkit_reports_the_system_scheme_under_window_overrides() {
+    check_viewport(&[
+        include_str!("../swift/WindowInsets.swift"),
+        include_str!("../swift/SystemScheme.swift"),
+        include_str!("SystemScheme.swift"),
+    ]);
+}
+
+fn check_viewport(parts: &[&str]) {
+    let shared = concat!(
+        include_str!("../swift/PageZoom.swift"),
+        include_str!("../swift/Viewport.swift"),
+        include_str!("ViewportSession.swift")
     );
+    assert!(Command::new("xcrun")
+        .args(["swift", "-e", &format!("{shared}\n{}", parts.join("\n"))])
+        .status()
+        .unwrap()
+        .success());
 }
 
 #[test]
@@ -1340,6 +1344,7 @@ fn build_window_fixture(
         };
         compile.arg(path);
     }
+    compile.args([work.join("Links.swift"), work.join("Scene.swift")]);
     let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
     let chrome = selected.nav_chrome
         || selected.material
@@ -1374,6 +1379,7 @@ fn build_window_fixture(
         (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
         (selected.transport, "TransportHost"),
+        (selected.video_controls, "VideoControls"),
     ] {
         if enabled {
             compile.arg(host.join(format!("{file}.swift")));
@@ -1416,8 +1422,6 @@ fn build_window_fixture(
     let target = exact_macos::select::macos_target_triple();
     let library = format!("release/libexact_apple_{}.a", product.piece);
     let status = compile
-        .arg(work.join("Scene.swift"))
-        .arg(work.join("Links.swift"))
         .arg(work.join("Clock.o"))
         .arg(work.join(core).join(target).join(library))
         .arg("-o")
@@ -1446,6 +1450,9 @@ fn run_window(home: &tempfile::TempDir, name: &str, argument: Option<&str>) {
         panic!("{name} window {}: {stderr}\n{report}", result.status);
     }
 }
+
+#[path = "mail/field_input.rs"]
+mod field_input;
 
 mod mail;
 

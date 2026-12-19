@@ -284,6 +284,7 @@ mod tests {
     }
 
     include!("border_tests.rs");
+    include!("literal_tests.rs");
 
     #[test]
     fn bitmask_cascade_and_mount_memo_match_fresh_styles_and_invalidate() {
@@ -484,10 +485,13 @@ mod tests {
 impl ComputedStyle {
     /// A single scrolling axis takes precedence over the layout of the children.
     pub fn horizontal_scroll(&self) -> bool {
-        // Overflow codes 2 and 3 mean scroll and auto, 1 and 4 mean hidden and clip.
-        let row = self.display == Display::Flex && self.flex_direction == super::FlexDirection::Row;
-        matches!(self.overflow, [2 | 3, 0 | 1 | 4])
-            || (row && !matches!(self.overflow, [1 | 4, 2 | 3]))
+        // Layout computes visible (0) opposite hidden (1) as auto (3).
+        // Clip (4) leaves it visible. Scroll (2) is always explicit.
+        match self.overflow {
+            [2 | 3, 0 | 1 | 4] | [0, 1] => true,
+            [1 | 4, 2 | 3] | [1, 0] => false,
+            _ => self.display == Display::Flex && self.flex_direction == super::FlexDirection::Row,
+        }
     }
 
     pub fn justify_items(&self) -> Option<u16> {

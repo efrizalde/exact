@@ -356,6 +356,7 @@ fn with_reads(kept: &Kept, reads: BTreeSet<usize>, bytes: usize) -> Kept {
         identity: kept.identity.clone(),
         key: kept.key.clone(),
         item: kept.item.clone(),
+        first_else: kept.first_else,
         key_bytes: kept.key_bytes,
         own: kept.own,
         bytes,
@@ -395,11 +396,11 @@ pub(super) struct Projection {
 }
 
 fn constant_list(p: &Plan, subject: exact_plan::Code) -> bool {
-    let body = p.code(subject);
-    let bytes = crate::direct(body, Opcode::LoadDerive)
-        .map(|d| p.code(p.derive(DerivesId(d)).body))
+    let body = p.code_at(subject);
+    let bytes = crate::direct(&body, Opcode::LoadDerive)
+        .map(|d| p.code_at(p.derive(DerivesId(d)).body))
         .unwrap_or(body);
-    let mut r = exact_plan::bytes::Reader::new(bytes);
+    let mut r = exact_plan::bytes::Reader::new(&bytes);
     while let Ok((op, _)) = exact_core_eval::instruction(&mut r) {
         match op {
             Opcode::Number | Opcode::Str | Opcode::Neg | Opcode::Record | Opcode::List => (),
@@ -413,7 +414,8 @@ fn constant_list(p: &Plan, subject: exact_plan::Code) -> bool {
 fn observes_geometry(p: &Plan) -> bool {
     let mut found = false;
     p.each_code(&mut |code| {
-        let mut r = exact_plan::bytes::Reader::new(p.code(code));
+        let bytes = p.code_at(code);
+        let mut r = exact_plan::bytes::Reader::new(&bytes);
         while !r.is_empty() && !found {
             let Ok((op, arg)) = exact_core_eval::instruction(&mut r) else {
                 found = true;
@@ -470,7 +472,7 @@ fn eligible(p: &Plan) -> Option<()> {
             let literal = || crate::literal_value(p, &b);
             let keyword = |k| literal().and_then(|v| v.as_str().map(|s| s == k)) == Some(true);
             let style = StyleId::from_bit(b.id.into())?;
-            if child && !matches!(style, Top | Left) && !Forest::invariant(p.code(b.expr)) {
+            if child && !matches!(style, Top | Left) && !Forest::invariant(&p.code_at(b.expr)) {
                 return None;
             }
             match style {

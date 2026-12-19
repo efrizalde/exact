@@ -324,18 +324,17 @@ impl Prelude {
                 .collect()
         });
         let mut entry = format!("const coldParams=Array({}).fill('');", parameters.len());
-        for param in &spec.routes[index].path_params {
+        for name in spec.routes[index].path_params() {
             entry.push_str(&format!(
                 "coldParams[{}]=d.params[{}];",
-                parameters[&param.name],
-                resource::quote(&param.name)
+                parameters[name],
+                resource::quote(name)
             ));
         }
         if spec.routes.len() > 1 {
             let name = plan.str(plan.routes[index].name);
             spec.routes.retain(|r| r.name == name);
             spec.redirects.clear();
-            spec.guards.clear();
         }
         codec::emit_codec(&spec)
             + OPEN_URL
@@ -465,7 +464,7 @@ pub(super) fn dynamic(
     page.deferred_href = document.deferred_href;
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     crate::control::activate(&cold_plan, &mut page)?;
-    projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
+    projection::nodes::runtime(&cold_plan, &mut page.activation)?;
     crate::markup::row::finish(&mut local, &mut page);
     if census.literal_regions && !local.refusals.is_empty() {
         return Err("A literal cold region did not emit".into());

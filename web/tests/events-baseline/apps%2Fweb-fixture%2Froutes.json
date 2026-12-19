@@ -1,13 +1,13 @@
 {
   "apps/web-fixture/routes": {
     "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-    "about/index.html": "fd4f145efad35f2c4b47875a50f720ec75ebc3036024609106d600e912cea85a",
-    "index.html": "114bd0caeb1f30633e3fee8da9231096befb37c39b4be1ec4143e0472150deb9",
-    "regions/IoxdQRwzxhqD-Yw56FW6bJOovMnq1NjsstRIamQXqYs.js": "228c5d411c33c61a83f98c39e855ba6c93a8bcc9ead4d8ecb2d4486a6417a98b",
-    "regions/em5dO7ueUQAHeBqO63UXPMbPQ8uGvV3av4qJkXWpaJo.js": "7a6e5d3bbb9e510007781a8eeb75173cc6cf43cb86bd5ddabf8a899175a9689a",
-    "regions/l8Qzv53mN7gkft3SDtTM8Q5KRRrwOuAweY3UoDlqw0g.js": "97c433bf9de637b8247eddd20ed4ccf10e4a451af03ae030798dd4a0396ac348",
+    "about/index.html": "463fd5b272bd9c7e21eec92077c2183a5bd4bf09e344296f5337a7c718cfa48a",
+    "index.html": "d822a02f461182b742212d075538071a4f1e2f954239a076e381eb2fbab2b3f3",
+    "regions/KwJFwe9n4Y2xukL4oyY2oALDpKqsSfDGC57Mf700mNI.js": "2b0245c1ef67e18db1ba42f8a32636a002c3a4aaac49f0c60b9ecc7fbd3498d2",
+    "regions/RxGtX51j1UUvimL7gmeBA00VlqsthRopFv60HaaHVwk.js": "4711ad5f9d63d5452f8a62fb826781034d1596ab2d851a2916feb41da6875709",
+    "regions/eG56FlacFu16PG26hsbiHMu34FzriUGJAHViL7xreZk.js": "786e7a16569c16ed7a3c6dba86c6e21ccbb7e05ceb8941890075622fbc6b7999",
     "routes.json": "9d68374dcd343ec9e500c5158797cc832c9cdaf87246f729ff20d045bb173420",
-    "routes/2.html": "87eb69f81cdb2eff2ce5bf2fbfa675c35961a17052a25184dbdd8b69ccb5e9cb",
-    "routes/3.html": "0f298b054f7ee571d601ee1789580a22a2c9cc2aabf8d7d649b19b8b868d3d45"
+    "routes/2.html": "f3a0e74cfb657cad43e96d8aea1463af6ac2d6bfd35edc98c3ccb0b5d1d077cc",
+    "routes/3.html": "e683dd73340387cba04417a23230526e4c992d38248776b9484af76d1d39b48f"
   }
 }

@@ -40,6 +40,35 @@ fn order_walk_selects_the_row_from_the_leaf_it_reached() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn a_removal_that_keeps_its_leaf_full_enough_walks_only_the_rank_path() {
+    for n in [33, 80, 529] {
+        let mut tree = CountedOrderTree::default();
+        for i in 0..n {
+            tree.insert_at(i, SlotId::initial(i), i % 3).unwrap();
+        }
+        let id = SlotId::initial(n);
+        let width = tree.rendered_len();
+        tree.insert_at(0, id, 3).unwrap();
+        let before = tree.counters();
+        let start = tree.rank_rendered(id).unwrap();
+        let depth = tree.counters().tree_steps - before.tree_steps;
+        assert_eq!(tree.remove(id), Ok((start, 3)));
+        let after = tree.counters();
+        assert_eq!(after.nodes_split_or_merged, before.nodes_split_or_merged);
+        assert_eq!(
+            after.tree_steps - before.tree_steps,
+            2 * depth,
+            "length {n}"
+        );
+        assert_eq!(tree.rendered_len(), width);
+        let last = SlotId::initial(n - 1);
+        assert_eq!(tree.select_logical(n - 1), Ok(last));
+        assert_eq!(tree.rank_rendered(last), Ok(width - (n - 1) % 3));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn order_walk_inserts_directly_in_a_single_leaf() {
     let mut tree = CountedOrderTree::default();
     let mut widths = Vec::new();
@@ -153,6 +182,43 @@ fn duplicate_handles_and_transactional_refusal() {
     assert_eq!(c.base(), old);
     assert_eq!(c.order().select_logical(48).unwrap(), ids[1]);
     assert_eq!(c.row(ids[1]).unwrap().local_count, 81);
+}
+
+#[test]
+fn adjacent_deletions_share_the_rank_path_in_both_orders() {
+    let (mut s, p) = mount(false);
+    // Give the first leaf space to lose twelve rows without merging.
+    let edits = (0..34)
+        .map(|i| insert(i, i))
+        .chain((34..46).map(|i| insert(0, i)));
+    apply(&mut s, p, edits.collect());
+    settle(&mut s);
+    let mut ids: Vec<_> = s.collection(p).unwrap().iter().collect();
+    let held = s.reader();
+    #[cfg(debug_assertions)]
+    let before = s.order_counters(p);
+    let gone: Vec<_> = ids.drain(2..14).collect();
+    apply(
+        &mut s,
+        p,
+        gone.iter().copied().map(KeyedEdit::Delete).collect(),
+    );
+    #[cfg(debug_assertions)]
+    assert_eq!(s.order_counters(p).tree_steps - before.tree_steps, 4);
+    let c = s.collection(p).unwrap();
+    let order = s.reader().child_order(p);
+    assert!(c.iter().eq(ids.iter().copied()));
+    assert_eq!(order.len() as usize, ids.len());
+    for (at, id) in ids.into_iter().enumerate() {
+        assert_eq!(order.get(at as u32), Some(id));
+        assert_eq!(c.order().rank_logical(id), Ok(at as u32));
+        assert_eq!(c.order().rank_rendered(id), Ok(at as u32));
+    }
+    for id in gone {
+        assert!(held.get(id).is_some());
+        assert!(s.reader().get(id).is_none());
+        assert!(c.row(id).is_none());
+    }
 }
 
 #[test]
@@ -590,5 +656,101 @@ fn a_replacement_counts_the_rows_it_reads_before_its_order_breaks() {
             "{reads} reads after {repeated} repeated"
         );
         println!("{n} rows: repeated {repeated} reads and {} keys; last key changed {reads} reads and {keys} keys", 3 * n);
+    }
+}
+
+#[test]
+fn whole_replacement_forgets_unacknowledged_moves() {
+    use exact_core::splices::*;
+    let parent = SlotId::initial(30);
+    let base = |head| SceneBase {
+        acknowledged: 1,
+        frozen: Some(2),
+        head,
+    };
+    let apply = |p: &PendingSplices, head, edits: &[SpliceEdit]| {
+        coalesce_splices(
+            p,
+            TurnSplices {
+                base: base(head),
+                parent,
+                anchors: &[],
+                edits,
+                head: head + 1,
+            },
+        )
+    };
+    let replace = |index, remove, slots: &[u32]| SpliceEdit::Replace {
+        index,
+        remove,
+        insert: slots.iter().copied().map(SlotId::initial).collect(),
+    };
+    let swap = || SpliceEdit::Move {
+        index: 0,
+        count: 1,
+        dest_after_removal: 1,
+    };
+    let empty = PendingSplices::new(base(2), parent, ChildOrder::default());
+    let start = apply(&empty, 2, &[replace(0, 0, &[1, 2])]).unwrap();
+    let input = PendingSplices::new(base(3), parent, start.order().clone());
+    let staged = apply(&input, 3, &[swap(), replace(2, 0, &[3])]).unwrap();
+    assert!(matches!(
+        apply(&staged, 4, &[replace(0, 4, &[])]),
+        Err(CoreFault::StaleBase)
+    ));
+    let replaced = apply(&staged, 4, &[replace(0, 3, &[4, 5])]).unwrap();
+    let after = apply(&replaced, 5, &[swap()]).unwrap();
+    assert_eq!(
+        after.records(),
+        [D2Splice {
+            parent,
+            index: 0,
+            remove_count: 2,
+            inserted_slice: vec![SlotId::initial(5), SlotId::initial(4)]
+        }]
+    );
+    assert_eq!(after.encoded_len(), 37);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn exchanging_a_row_compares_the_nodes_without_replaying_the_order() {
+    let (mut s, parent) = mount(false);
+    apply(&mut s, parent, vec![insert(0, 1), insert(1, 2)]);
+    settle(&mut s);
+    let removed = s.collection(parent).unwrap().iter().next().unwrap();
+    let base = s.scene_base();
+    let before = s.table_work().read().orders_recomposed;
+    apply(
+        &mut s,
+        parent,
+        vec![KeyedEdit::Delete(removed), insert(1, 3)],
+    );
+    assert_ne!(s.scene_base().head, base.head);
+    assert_eq!(s.table_work().read().orders_recomposed, before);
+}
+
+#[test]
+fn adjacent_insertions_find_their_following_sibling_once() {
+    let (mut s, p) = mount(false);
+    apply(&mut s, p, (0..40).map(|i| insert(i, i)).collect());
+    settle(&mut s);
+    let held = s.reader();
+    let ids: Vec<_> = s.collection(p).unwrap().iter().collect();
+    #[cfg(debug_assertions)]
+    let before = s.order_counters(p).tree_steps;
+    apply(&mut s, p, (0..12).map(|i| insert(2 + i, 40 + i)).collect());
+    // Two levels in each order, plus the three walks to find the anchor.
+    #[cfg(debug_assertions)]
+    assert_eq!(s.order_counters(p).tree_steps - before, 12 * 4 + 6);
+    let order = s.reader().child_order(p);
+    assert_eq!(order.len(), 52);
+    for (i, id) in s.collection(p).unwrap().iter().enumerate() {
+        assert_eq!(order.get(i as u32), Some(id));
+        if (2..14).contains(&i) {
+            assert!(held.get(id).is_none());
+        } else {
+            assert_eq!(id, ids[if i < 2 { i } else { i - 12 }]);
+        }
     }
 }

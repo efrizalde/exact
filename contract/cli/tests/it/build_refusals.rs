@@ -8,7 +8,7 @@ const BUILD: &[&str] = &["app.contract", "--json", "-o", "out.plan", "--map"];
 const MAP: &str = "out.plan.map.json";
 
 #[test]
-fn typescript_requires_tools_and_widget_entries_refuse_the_module() {
+fn typescript_requires_tools_and_names_the_entry_that_refuses_the_module() {
     let app = App::new("typescript-unsupported");
     app.write(
         "app.contract",
@@ -33,18 +33,14 @@ fn typescript_requires_tools_and_widget_entries_refuse_the_module() {
     let msg = errors[0]["message"].as_str().unwrap();
     assert!(msg.contains("EXACT_TS_TOOLS_DIR") && msg.contains("bin/exact-ts-build"));
     assert!(!msg.contains("toolchain install"));
-    let widget = app.run(&[
-        "app.contract",
-        "--json",
-        "--entry",
-        "widget",
-        "-o",
-        "out.plan",
-    ]);
-    assert_eq!(
-        diagnostics(&widget, 1)[0]["id"],
-        "contract-typescript-unsupported"
-    );
+    for kind in ["watch", "widget"] {
+        let output = app.run(&["app.contract", "--json", "--entry", kind, "-o", "out.plan"]);
+        let errors = diagnostics(&output, 1);
+        assert_eq!(errors[0]["id"], "contract-typescript-unsupported");
+        let message = errors[0]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("{kind} entry")), "{message}");
+        assert!(!app.0.join("out.plan").exists());
+    }
     assert_eq!(
         fs::read(app.0.join("app.contract.d.ts")).unwrap(),
         b"original"
@@ -145,19 +141,9 @@ fn a_missing_standard_module_has_a_named_refusal_and_a_fix() {
 }
 
 #[cfg(unix)]
-#[test]
-fn typescript_driver_publishes_and_rolls_back_app_ibc_atomically() {
+fn install_driver(app: &App) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
-    let app = App::new("typescript-ibc-publication");
-    app.write(
-        "app.contract",
-        include_str!("../../../../apps/web-fixture/data/app.contract"),
-    );
-    app.write(
-        "app.ts",
-        "export function countLetters(text: string): number { return text.length; }\n",
-    );
     let tools = app.0.join("tools");
     let driver = tools.join("bin/exact-ts-build");
     fs::create_dir_all(driver.parent().unwrap()).unwrap();
@@ -170,6 +156,78 @@ fn typescript_driver_publishes_and_rolls_back_app_ibc_atomically() {
     let mut perms = fs::metadata(&driver).unwrap().permissions();
     perms.set_mode(0o755);
     fs::set_permissions(&driver, perms).unwrap();
+    tools
+}
+
+#[cfg(unix)]
+#[test]
+fn stateless_fetch_grant_warns_on_check_and_build() {
+    let app = App::new("stateless-fetch");
+    let tools = install_driver(&app);
+    app.write(
+        "app.contract",
+        include_str!("../../../../apps/web-fixture/data/app.contract"),
+    );
+    app.write(
+        "app.ts",
+        r#"// net.fetch in a comment is not a grant.
+export const grants = "clock\nnet.fetch https://api.example.test";
+export function countLetters(text: string) { return text.length; }
+"#,
+    );
+    for verb in ["check", "build"] {
+        let run = |json: bool| {
+            let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_contract"));
+            cmd.args([verb, "app.contract"]).current_dir(&app.0);
+            if verb == "build" {
+                cmd.args(["--target", "ios", "-o", "out.plan"])
+                    .env("EXACT_TS_TOOLS_DIR", &tools);
+            }
+            if json {
+                cmd.arg("--json");
+            }
+            let output = cmd.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            output
+        };
+        let output = run(true);
+        assert!(output.stderr.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let warnings = report
+            .get("diagnostics")
+            .unwrap_or(&report)
+            .as_array()
+            .unwrap();
+        assert_eq!(warnings.len(), 1, "{verb}: {report}");
+        let w = &warnings[0];
+        assert_eq!(w["id"], "grant-stateless-fetch");
+        assert_eq!(w["severity"], "warning");
+        assert!(w["file"].as_str().unwrap().ends_with("app.ts"));
+        assert_eq!(w["line"], 2);
+        let message = w["message"].as_str().unwrap();
+        for phrase in ["net.fetch", "no effect", "stateless", "declare", "source"] {
+            assert!(message.contains(phrase), "{message}");
+        }
+        let human = String::from_utf8(run(false).stderr).unwrap();
+        assert_eq!(human.matches(message).count(), 1, "{human}");
+    }
+    assert!(app.0.join("app.ibc").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_driver_publishes_and_rolls_back_app_ibc_atomically() {
+    let app = App::new("typescript-ibc-publication");
+    app.write(
+        "app.contract",
+        include_str!("../../../../apps/web-fixture/data/app.contract"),
+    );
+    app.write(
+        "app.ts",
+        "export function countLetters(text: string): number { return text.length; }\n",
+    );
+    let tools = install_driver(&app);
+    let driver = tools.join("bin/exact-ts-build");
 
     let run = || {
         std::process::Command::new(env!("CARGO_BIN_EXE_contract"))

@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 mod entries;
 
-fn vocab(args: &[&str]) -> Output {
+pub(super) fn vocab(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_contract"))
         .arg("vocab")
         .args(args)
@@ -14,7 +14,7 @@ fn vocab(args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn stdout(output: &Output) -> String {
+pub(super) fn stdout(output: &Output) -> String {
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stdout.clone()).unwrap()
 }
@@ -475,6 +475,16 @@ fn contextual_attributes_are_refused_elsewhere() {
         ("beforeinput", "view", "beforeinput=done"),
         ("name", "view", "name=\"station\""),
         ("markup", "view", "markup=\"markdown\""),
+        (
+            "-exact-lift-shape",
+            "view",
+            r#"-exact-lift-shape="inset(0)""#,
+        ),
+        (
+            "-exact-lift-background",
+            "view",
+            r#"-exact-lift-background="auto""#,
+        ),
         ("draggable", "view", "draggable=true"),
         (
             "dataTransfer",
@@ -569,9 +579,14 @@ fn collection_edges_name_the_required_shape_and_the_plain_feed_alternative() {
 
 #[test]
 fn a_hyphenated_name_no_built_in_has_says_so_before_the_module_note() {
-    let out = stdout(&vocab(&["outline-width"]));
+    let style = stdout(&vocab(&["outline-width"]));
     assert!(
-        out.starts_with("outline-width: not a built-in tag or attribute, so a built-in tag refuses an attribute of that name; a hyphenated tag"),
+        style.starts_with("outline-width: style attribute"),
+        "{style}"
+    );
+    let out = stdout(&vocab(&["sample-panel"]));
+    assert!(
+        out.starts_with("sample-panel: not a built-in tag or attribute, so a built-in tag refuses an attribute of that name; a hyphenated tag"),
         "{out}"
     );
     let data = stdout(&vocab(&["data-row"]));
@@ -1120,6 +1135,7 @@ fn every_concepts_code_compiles_and_its_names_are_its_own() {
         "action",
         "stepper",
         "menu",
+        "search",
         "menubar",
         "::placeholder",
         "glass",
@@ -1226,32 +1242,6 @@ fn text_width_vocabulary_names_the_accessibility_warning_and_rem_repair() {
             .as_str()
             .unwrap()
             .contains("lower-text-px-width"));
-    }
-}
-
-#[test]
-fn screen_lock_help_reports_the_engine_admission_in_both_formats() {
-    // UIKit reads the wake result (LLP 1172.008.001 D2); orientation stays refused (D3).
-    for (name, samples) in [
-        (
-            "wakelock",
-            &[
-                "display: none",
-                "UIKit keeps",
-                "AppKit, Android and the web refuse",
-            ][..],
-        ),
-        (
-            "orientationlock",
-            &["manifest's `orientation`", "UIKit and Android refuse"][..],
-        ),
-    ] {
-        let text = stdout(&vocab(&[name]));
-        let doc: Value = serde_json::from_str(&stdout(&vocab(&[name, "--json"]))).unwrap();
-        let note = doc["attribute"]["note"].as_str().unwrap_or_default();
-        assert!(samples.iter().all(|s| note.contains(s)), "{doc}");
-        assert!(text.contains(note), "{text}");
-        assert!(text.contains("\"none\""), "{text}");
     }
 }
 

@@ -131,6 +131,8 @@ mod lifecycle;
 pub use lifecycle::{CoreLifecycle, Lifecycle, LifecycleDialogs, LifecyclePublisher};
 #[cfg(exact_native)]
 mod native;
+#[cfg(any(exact_orientationlock, feature = "development"))]
+pub mod orientation;
 #[cfg(not(exact_core_no_std))]
 mod origin_hooks;
 mod publication;
@@ -146,6 +148,15 @@ mod transfer;
 pub use carried::Offered;
 #[cfg(not(exact_core_no_std))]
 pub use reorder::ReorderPart;
+#[cfg(any(exact_orientationlock, exact_wakelock, feature = "development"))]
+mod screen;
+#[cfg(all(
+    test,
+    feature = "development",
+    not(exact_core_no_std),
+    not(exact_core_product)
+))]
+mod screen_tests;
 #[cfg_attr(exact_core_no_std, path = "stacking_absent.rs")]
 mod stacking;
 mod state;
@@ -280,6 +291,8 @@ pub struct CoreEngine<
     /// The mounted wake holders and the result committed with them (LLP 1172.008.001).
     #[cfg(any(exact_wakelock, feature = "development"))]
     wake: wake::Holders,
+    #[cfg(any(exact_orientationlock, feature = "development"))]
+    orientation: orientation::Holders,
     #[cfg(not(exact_core_no_std))]
     calls: CallMetrics,
     #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -397,7 +410,7 @@ where
 {
     // A native reveal owns both the list window seek and the post-apply scroll.
     const HOST_REVEALS: bool = cfg!(all(
-        any(exact_host_appkit, target_os = "ios"),
+        any(exact_host_appkit, exact_list_reveals, target_os = "ios"),
         not(exact_core_no_std)
     )) && SELECT & exact_core_plan::HOST_COMMANDS != 0;
 
@@ -504,6 +517,8 @@ where
             kept: None,
             #[cfg(any(exact_wakelock, feature = "development"))]
             wake: wake::Holders::of(plan),
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            orientation: orientation::Holders::of(plan),
             #[cfg(not(exact_core_no_std))]
             calls: CallMetrics::default(),
             #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -611,6 +626,20 @@ where
         store: alloc::sync::Arc<dyn exact_core_plan::RootSettings>,
     ) {
         self.admitted.set_root_settings(store);
+    }
+
+    /// Install the platform's fitted switch frame before the first open.
+    #[cfg(exact_switch_control)]
+    pub fn set_switch_size(&mut self, width: f32, height: f32) -> Result<(), &'static str> {
+        use exact_core::layout_seam::point_units;
+        let dimension = |points| {
+            point_units(points)
+                .ok()
+                .filter(|&units| units > 0)
+                .ok_or("supply a positive, finite switch frame in points")
+        };
+        self.host.switch_size = Some([dimension(width)?, dimension(height)?]);
+        Ok(())
     }
 
     /// Opt-in native button caption sizing policy (`LLP 1258.003` D1).
@@ -868,6 +897,8 @@ where
         }
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        self.orientation.open();
         self.session = Some(session);
         #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
         {
@@ -896,7 +927,7 @@ where
             return Err(Refusal {
                 reason: Reason::Table,
                 detail: format!("opening viewport refused: {verdict:?}"),
-                fix: "check resize and scroll handlers",
+                fix: "check resize, scroll and focus handlers",
             });
         }
         Ok(canonical)
@@ -1235,6 +1266,8 @@ where
                     &mut numbers,
                 );
             }
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.refresh_orientation();
             // A turn can change the wake result and nothing the scene shows.
             #[cfg(any(exact_wakelock, feature = "development"))]
             {
@@ -1247,7 +1280,11 @@ where
             self.expire_inspector();
         }
         #[cfg(exact_native)]
-        let moved = self.place_lists();
+        let moved = self
+            .place_lists()
+            .map_err(|v| format!("list viewport measurement refused: {v:?}"))?;
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        self.refresh_orientation();
         // Include rows prepared by list placement before the walk consumes them.
         #[cfg(any(exact_wakelock, feature = "development"))]
         let wake = self.wake_change();
@@ -1261,6 +1298,10 @@ where
         };
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.refresh_wake(wake);
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        if next.is_some() {
+            self.orientation.seen.clear();
+        }
         Ok(next)
     }
 
@@ -1307,6 +1348,8 @@ where
             self.closed = retired;
             #[cfg(any(exact_wakelock, feature = "development"))]
             self.wake.close();
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.orientation.close();
         }
         if let Some(queue) = self.closed.as_mut() {
             if !queue() {
@@ -1322,17 +1365,28 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> Calls
     for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
+        self.map_calls(|_, call, _| call)
+    }
+}
+
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<true, EDITS, ROUTES, SELECT>
+{
+    fn map_calls<T>(&mut self, project: impl Fn(&Self, Call<Capability>, bool) -> T) -> Vec<T> {
         let calls = self
             .session
             .as_mut()
-            .map_or_else(Vec::new, |s| s.take_calls());
+            .map_or_else(Vec::new, Session::take_calls);
         calls
             .into_iter()
-            .map(|issued| Call {
-                capability: self.capability(issued.capability),
-                target: issued.call.target,
-                source: issued.call.source,
-                args: issued.call.args,
+            .map(|issued| {
+                let call = Call {
+                    capability: self.capability(issued.capability),
+                    target: issued.call.target,
+                    source: issued.call.source,
+                    args: issued.call.args,
+                };
+                project(self, call, issued.call.forced)
             })
             .collect()
     }
@@ -1385,53 +1439,6 @@ where
     }
 }
 
-impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> KeptAnswers
-    for CoreEngine<DATA, EDITS, ROUTES, SELECT>
-where
-    Self: DataPath,
-{
-    fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
-        if self.session.is_some() {
-            return Err(Refusal {
-                reason: Reason::Table,
-                detail: "session is already open".into(),
-                fix: "call open",
-            });
-        }
-        if !DATA || kept.is_empty() || !exact_core_plan::kept::has_kept_declared(&self.plan) {
-            return self.open_with_seed(url, None);
-        }
-        let Some(decoded) = exact_core_plan::kept::KeptImage::decode(&self.plan, kept) else {
-            return self.open_with_seed(url, None);
-        };
-        match self.open_with_seed(url, Some(&decoded)) {
-            Ok(canonical) => {
-                // Keep previously stored entries in memory so subsequent take_kept() preserves
-                // other kept resources when a single resource updates, without marking dirty now.
-                self.kept = Some(Box::new(KeptStore {
-                    image: decoded,
-                    dirty: false,
-                    conditional: alloc::collections::BTreeMap::new(),
-                }));
-                Ok(canonical)
-            }
-            Err(_) => self.open_with_seed(url, None),
-        }
-    }
-
-    fn take_kept(&mut self) -> Option<Vec<u8>> {
-        if !DATA {
-            return None;
-        }
-        let store = self.kept.as_mut()?;
-        if !store.dirty {
-            return None;
-        }
-        store.dirty = false;
-        Some(store.image.encode())
-    }
-}
-
 #[cfg(test)]
 mod seed_tests;
 #[cfg(test)]
@@ -1449,5 +1456,7 @@ mod kept_answers_tests;
 mod kept_tests;
 #[cfg(test)]
 mod routing_tests;
+#[cfg(all(test, exact_native))]
+mod selection_tests;
 #[cfg(all(test, debug_assertions))]
 mod work_tests;

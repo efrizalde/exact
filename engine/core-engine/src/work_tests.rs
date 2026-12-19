@@ -162,7 +162,7 @@ fn timed_list_reveal_publishes_its_row_before_the_host_command() {
     }
 }
 
-#[cfg(exact_host_appkit)]
+#[cfg(any(exact_host_appkit, target_os = "linux"))]
 #[test]
 fn repeated_controls_read_the_role_of_each_mounted_row() {
     use crate::failure_tests::{Host, Op};
@@ -215,6 +215,7 @@ fn frame_reveals_leave_ordered_commands_on_the_worker() {
         ack,
         vec![DialogCommand {
             target: 3,
+            popover: None,
             action: DialogAction::Close,
         }],
     ));

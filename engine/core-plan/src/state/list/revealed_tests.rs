@@ -1408,3 +1408,60 @@ fn scrolling_a_time_into_view_formats_it_and_retires_the_old_deadline() {
     s.run_due().unwrap();
     assert_eq!(s.reader().get(age).unwrap().text, "6 min. ago");
 }
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_nearest_reveals_reuse_the_opening_rows_in_both_directions() {
+    let mut s = boot(
+        r#"component App
+  view
+    list id="threads" listStyle="none" virtualized=true estimated-item-height=36 height=758 width=120 testId="window"
+      for i in range(200) key=i
+        view height=36
+"#,
+    );
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    // Finish the jump with a one-point movement to leave the opening
+    // reserve. Home then has only the ordinary edge slots to reuse.
+    let end = s.window_position(id).unwrap().1;
+    settle(&mut s, id, end - 1.);
+    settle(&mut s, id, end);
+    settle(&mut s, id, 0.);
+    let slots = mounted_rows(&s, id).len();
+    assert_eq!(slots, 43);
+    let mut offset: f64 = 0.;
+    let mut reports = 0;
+    for row in (1..=160).chain((0..160).rev()) {
+        let key = Value::Number(f64::from(row));
+        assert!(s
+            .reveal_row("threads", &key, "nearest", None)
+            .unwrap()
+            .is_some());
+        let next = offset.clamp(
+            (f64::from(row + 3) * 36. - 758.).max(0.),
+            (f64::from(row - 2) * 36.).max(0.),
+        );
+        if offset == next {
+            continue;
+        }
+        offset = next;
+        let live = mounted_rows(&s, id);
+        let lo = (offset / 36.).floor() as usize;
+        let hi = ((offset + 758.) / 36.).ceil() as usize;
+        assert!((lo..hi).all(|i| live.contains(&i)), "gap at {offset}");
+        if s.window_quiet_interval(id)
+            .is_some_and(|(lo, hi)| (lo..=hi).contains(&offset))
+        {
+            continue;
+        }
+        settle(&mut s, id, offset);
+        assert_eq!(mounted_rows(&s, id).len(), slots, "row {row}");
+        reports += 1;
+    }
+    assert!((1..140).contains(&reports), "{reports} reports");
+    // A gesture after the last reveal gets the ordinary acceleration buffer.
+    settle(&mut s, id, 0.);
+    settle(&mut s, id, 600.);
+    assert!(mounted_rows(&s, id).len() > slots);
+}

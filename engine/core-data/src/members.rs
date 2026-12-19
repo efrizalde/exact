@@ -429,12 +429,13 @@ impl Edit {
         const CALLS: bool,
         const MEMBERS: bool,
         const PAGINATED: bool,
+        const F: usize,
     >(
-        data: &Data<SENDS, CALLS, MEMBERS, PAGINATED>,
+        data: &Data<SENDS, CALLS, MEMBERS, PAGINATED, F>,
         plan: &Plan,
         changes: Vec<(usize, Box<dyn core::any::Any>)>,
         turn: &mut Turn<'_>,
-        prepared: &mut Prepared,
+        prepared: &mut Prepared<F>,
         repeats: &BTreeMap<usize, usize>,
         reads: &dyn Fn(usize) -> Option<RootReads<'a>>,
     ) -> Result<(), CoreFault> {
@@ -486,7 +487,8 @@ impl Edit {
 pub(super) fn indexed_family(plan: &Plan, region: u32) -> Option<usize> {
     use exact_plan::{bytes::Reader, Opcode};
     let read = |code, op| {
-        let mut wire = Reader::new(plan.code(code));
+        let bytes = plan.code_at(code);
+        let mut wire = Reader::new(&bytes);
         let (first, operands) = exact_core_eval::instruction(&mut wire).ok()?;
         let (last, _) = exact_core_eval::instruction(&mut wire).ok()?;
         (first == op && last == Opcode::Return && wire.is_empty()).then_some(operands[0] as usize)

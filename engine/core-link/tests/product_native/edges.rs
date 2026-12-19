@@ -2,6 +2,42 @@ use exact_core::layout_seam::Constraints;
 use exact_core_plan::StyleColumn;
 
 #[test]
+fn only_uikit_admits_unconditional_length_aliases_to_one_base_name() {
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, Gtk, UIKit};
+    let links = exact_core_link::dynamic(StyleColumn::Web);
+    let sample =
+        contract::compile("component App:\n  view:\n    view padding-left=\"4px\"\n").unwrap();
+    let slot = sample.strings.iter().position(|s| s == "4px").unwrap();
+    let plan = |value: &str, kind, role: &str, axis, slices: &[&str]| {
+        let mut p = sample.clone();
+        p.strings.set(slot, "card.inset");
+        let mut builder = exact_plan::builder::PlanBuilder::from_plan(p);
+        if axis {
+            builder.axis("mode", &["compact", "wide"]);
+        }
+        builder.theme_token("card.inset", role, value, kind, slices);
+        builder.finish().unwrap()
+    };
+    let missing = |host, p: &exact_plan::Plan| links.admit_on(host, p, |_, _| {}).unwrap().missing;
+    for bad in [
+        plan("calc(space.xs * 2)", 1, "", false, &[]),
+        plan("space.huge", 1, "", false, &[]),
+        plan("space.xs", 2, "", false, &[]),
+        plan("space.xs", 1, "AccentColor", false, &[]),
+        plan("space.xs", 1, "", true, &[]),
+        plan("space.xs", 1, "", false, &["space.xs", "space.md"]),
+    ] {
+        assert_eq!(missing(UIKit, &bad).get("theme.contextual"), Some(&1));
+    }
+    let alias = plan("space.xs", 1, "", false, &[]);
+    for host in [AppKit, AndroidCanvas, Gtk] {
+        assert_eq!(missing(host, &alias).get("theme.contextual"), Some(&1));
+    }
+    let gaps = missing(UIKit, &alias);
+    assert!(gaps.is_empty(), "{gaps:?}");
+}
+
+#[test]
 fn fractional_percent_literals_stay_exact_in_closed_choices() {
     use exact_kernel_style::StyleId;
     use exact_plan::{BindingKind, Value};
@@ -589,20 +625,104 @@ fn negative_and_unsupported_rem_box_bindings_fail_closed() {
 
 #[test]
 fn grouped_button_with_bound_disabled_links_both_ink_choices_on_ios() {
-    let source = r#"component App
+    for disabled in [
+        "busy",
+        r#"draft.trim() == """#,
+        "draft.trim().isEmpty()",
+        "draft.trim().length == 0",
+    ] {
+        let source = format!(
+            r#"component App
   state busy = true
+  state draft = ""
   action toggle
     busy = !busy
   view
     list listStyle="inset-grouped" flex=1
       section
-        button "Continue" press=toggle disabled=busy
-        button press=toggle disabled=busy
+        button "Continue" press=toggle disabled=({disabled})
+        button press=toggle disabled=({disabled})
           image "symbol:sf/star"
           text "Star"
+        button "Delete" press=toggle destructive=true disabled=({disabled})
         button "Toggle" press=toggle
-"#;
-    let plan = contract::compile(source).unwrap();
-    exact_core_link::admit_ios(&plan, false).unwrap();
-    exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        exact_core_link::admit_ios(&plan, false).unwrap();
+        let links = exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
+        assert!(!links.contains("parse_scalar_open"), "{disabled}");
+    }
+}
+
+#[test]
+fn a_class_choice_restores_the_separator_hairline() {
+    let plan = contract::compile(
+        r#"style Wide
+  border-width=2
+style Plain
+  opacity=1
+component App
+  state wide = false
+  action toggle
+    wide = !wide
+  view
+    hr class=(wide ? Wide : Plain)
+"#,
+    )
+    .unwrap();
+    let mut session = exact_core_link::boot(
+        plan.clone(),
+        1,
+        Constraints::new(320 * 64, 640 * 64),
+        StyleColumn::Ios,
+    )
+    .unwrap();
+    for width in [1., 2., 1.] {
+        let id = session.reader().node_at(0).unwrap().id;
+        let border = session.core().computed_style(id).unwrap().painted_border();
+        assert_eq!(border[0], width);
+        session.action(exact_plan::ActionsId(0), &[]).unwrap();
+    }
+    assert!(exact_core_link::emit(&plan).unwrap().contains("Hairline"));
+}
+
+#[test]
+fn switching_to_scale_clears_the_rotation() {
+    let plan = contract::compile(
+        r#"component App
+  state turned = true
+  action toggle
+    turned = !turned
+  view
+    view transform=(turned ? "rotate(90deg)" : "scale(0.8)")
+"#,
+    )
+    .unwrap();
+    #[cfg(not(exact_native))]
+    {
+        use exact_core_plan::paint::Rotation;
+        let mut links = exact_core_link::dynamic(StyleColumn::Ios);
+        links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+        let mut session =
+            exact_core_plan::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+        for turned in [true, false, true] {
+            let row = session.reader().node_at(0).unwrap();
+            let paint = session.style_reader().paint(0, &row, [40., 20.]).unwrap();
+            let rotation = paint.rotation.unwrap();
+            if turned {
+                assert_eq!(rotation.transform(), ([0., 0., 1.], 90.));
+            } else {
+                assert!(matches!(rotation, Rotation::Clear));
+            }
+            session.action(exact_plan::ActionsId(0), &[]).unwrap();
+        }
+    }
+    if cfg!(exact_native)
+        && exact_core_plan::AdmissionHost::CURRENT == exact_core_plan::AdmissionHost::AndroidCanvas
+    {
+        assert!(exact_core_link::emit(&plan).is_err());
+    }
+    let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    assert!(product.contains("PaintOp::clear_rotation()"));
 }

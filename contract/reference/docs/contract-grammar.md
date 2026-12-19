@@ -85,7 +85,7 @@ others are called as functions.
 | `sharedFiles(entry, name)` | `SharedFiles`: `{files: Picked[], dropped, pending}`, the files a received share carried, by the token in the entry's `name` parameter; `pending` counts those still being copied, and a token the host did not set this launch answers no files | `sharedFiles(top(nav), "files").files.length` is the count of shared files that have landed |
 | `t("key", name=value, …)` | Localized string; validates tables/placeholders | `t("greeting", name=user.name)` is the `greeting` string of the app's locale with `{name}` filled |
 | `frame(id)` | `Geometry`, actions only; last layout where the viewer sees it, as `getBoundingClientRect`: in the viewport, every scroll offset and transform applied | `frame("card").height`, in an action, is the card's height as drawn |
-| `rangeFrame(id, start, end)` | `Geometry`, actions only; a textarea's UTF-16 range as `Range.getBoundingClientRect()` (on a `text markup="markdown"`, the union of the atom pills the range meets; see `contract vocab atoms`): collapsed, the caret's rectangle; unavailable past the text, while composing, or with no host reader (see `contract vocab decorations`) | `rangeFrame("composer", caret, caret)`, in an action, is where a mention popover goes |
+| `rangeFrame(id, start, end)` | `Geometry` (actions only). The web host reads `start` and `end` as UTF-16 offsets in a text control such as a `textarea` and returns the range's bounding rectangle. Equal offsets give the caret's rectangle. A missing control or a range past the text sets `unavailable`. Browsers without `createValueRange` measure a temporary text node and set `provisional`. | `rangeFrame("composer", caret, caret)`, in an action, is where a mention popover goes |
 | `measure("id")` | `Geometry`, actions only; literal id, the border box as if `height` were `auto`, other styles kept (padding, border, `min-height`, `max-height`, insets): 0 for a bare box whose children are all absolutely positioned (a navigation root); `frame` is the laid-out box | `measure("note").height`, in an action, is the note's natural height |
 | `elementFromPoint(x, y)` | `option<string>`, actions only; the `id` of the front-most of `frame`'s boxes at the viewport point, or of its nearest ancestor with one (DOM's `elementFromPoint(x, y)?.closest("[id]")?.id`): a box reaches as far as its `-exact-hit-slop`, ancestors' overflow clips apply, `pointer-events: none` and hidden boxes are passed over. The front modal's host-reported backdrop also hits where it accepts input, beneath later top-layer content | `elementFromPoint(x, y)`, in a pointer action, is `some("card-3")` over that card |
 | `elementsFromPoint(x, y)` | `string[]`, actions only; own ids of every hit box, including hit ancestors, front to back; id-less boxes skipped, with `elementFromPoint`'s clips, transforms and skips. The front modal's host-reported backdrop includes its own id once where it accepts input, beneath later top-layer content | `elementsFromPoint(e.clientX, e.clientY)` sees through an Inspect overlay |
@@ -219,10 +219,13 @@ Exact 3 runtimes do not yet execute all of them:
   and `sharedFiles` are not yet wired into the core evaluator; geometry hooks
   currently implement `frame` and `measure` only, and `formatTime`, `formatDate`,
   `formatNumber`, and `formatDay` currently accept the default `en-US` locale only.
-- **Static web compiler (`web/`):** refuses `sin`, `cos`, `depth`, `params`,
-  `formatNumber`, `formatDecimal`, `formatDay`, `calendarDiff`, `t`, `frame`,
-  `measure`, `rangeFrame`, `elementFromPoint`, `elementsFromPoint`, and
-  `sharedFiles` at compile time.
+- **Static web compiler (`web/`)** — For expressions that run in the browser,
+  the compiler refuses `sin`, `cos`, `depth`, `params`,
+  `formatDecimal`, `calendarDiff`, `t`, `elementFromPoint`,
+  `elementsFromPoint`, and `sharedFiles`.
+  Live `formatNumber` calls support only `formatNumber(n, "decimal")` without
+  a digit count. This form requires the default `en-US` format locale, as do
+  `formatTime`, `formatDate`, and `formatDay`.
 
 ### Formatting by locale
 
@@ -269,3 +272,20 @@ plan; a host carries none.
 | Action path | An action can reach at most eight writes in one turn. A branch contributes the larger arm and an action call contributes its callee's bound. Split a turn that needs more. |
 | Write status | `pending(result)` lasts until settlement. `failed(result)` tests whether the latest attempt was refused, and `failure(result)` supplies its reason. Use `current` on the collection itself. |
 | Write continuation | Use a named result and its status reads to show the outcome of a collection write. |
+
+## Authored tests
+
+In `app.test.contract`, both `exact test` and `exact verify` match outgoing HTTP
+requests by a nonempty URL prefix. The optional `method` restricts matches to
+`GET`, `POST`, `PUT`, `PATCH` or `DELETE`. Matching starts at the test's first
+launch and continues through reloads. It includes requests that are still
+pending, requests the app cancelled and requests a fixture answered or failed.
+
+- `expect fetch "<prefix>" [method METHOD] times == N` counts all matches.
+  `N` is a whole number from 0 through 4294967295.
+- `expect fetch "<prefix>" [method METHOD] has header "<name>"` requires at
+  least one match. It checks the last matching request the app released,
+  regardless of reply order. Field names ignore ASCII case
+  ([RFC 9110 §5.1](https://www.rfc-editor.org/rfc/rfc9110#section-5.1)).
+  The check sees only the presence of the named field when the app releases
+  the request. It cannot compare or print the value.

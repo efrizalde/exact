@@ -139,6 +139,24 @@ mod seeds {
             r#"<div style="position:relative;width:100px;font:10px/1 Ahem">12345<span id="t" style="position:absolute" data-offset-y="0">span</span>54321</div>"#,
             READY,
         );
+        let gutter = page(
+            r#" style="overflow-y:scroll;scrollbar-gutter:stable both-edges""#,
+            "<style>body{margin:0}</style>",
+            r#"<div id="t" style="width:calc(100vw - 6px)"></div>
+               <div id="probe" style="overflow:scroll;width:200.5px;margin-left:0.5px;border-right:3px solid">
+                 <div style="min-height:100px">Scrolling text</div></div>"#,
+            "const gap = probe.offsetWidth - probe.clientWidth;
+             let box = document.getElementById('t');
+             box.setAttribute('data-expected-width', window.innerWidth - 2 * gap);
+             checkLayout('#t');",
+        );
+        let viewport_query = simple(
+            "<style>html{overflow-y:scroll}
+             @media (width = 100vw) { #t { width:40px } }
+             @media (height = 100vh) { #t { height:30px } }
+             @media (width = 100vh) { #t { height:10px } }</style>",
+            r#"<div id="t" data-expected-width="40" data-expected-height="30"></div>"#,
+        );
         let empty_inline = |family: &str| {
             page(
                 "",
@@ -161,6 +179,39 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            Seed {
+                edit: Some(("justify-self:stretch;", "justify-self:normal;")),
+                ..same(
+                    "positioned-table-fit",
+                    simple(
+                        r#"<style>.box::before {content:'';display:block;width:10px;height:20px}</style>"#,
+                        r#"<div style="width:40px;height:40px;position:relative"><div id="t" class="box" style="display:table;position:absolute;inset:5px;justify-self:stretch" data-expected-width="30" data-expected-height="20"></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("border-spacing:2px 2px;", "border-spacing:0;")),
+                ..same(
+                    "missing-outer-cell-spacing",
+                    simple(
+                        "",
+                        r#"<table id="t" data-expected-width="6"><tr><td data-offset-x="2"></td></tr></table>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("display:table;", "display:block;")),
+                ..same(
+                    "table-fills-parent",
+                    simple(
+                        "",
+                        r#"<div style="width:120px"><div id="t" style="display:table" data-expected-width="51"><div style="width:51px"></div></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             same(
                 "vertical-line-overflow",
                 simple(
@@ -168,6 +219,17 @@ mod seeds {
                     &format!(
                         r#"<div id="t" style="position:relative;display:flex;flex-direction:column;align-items:baseline;width:200px">
                         <div style="writing-mode:vertical-lr;font:10px/10px monospace" data-offset-x="0">{}</div></div>"#,
+                        "W".repeat(200)
+                    ),
+                ),
+                "fails",
+            ),
+            same(
+                "preformatted-viewport-overflow",
+                simple(
+                    "<style>body{overflow:scroll}</style>",
+                    &format!(
+                        r#"<pre>{}</pre><div id="t" style="position:relative"><div data-offset-y="0"></div></div>"#,
                         "W".repeat(200)
                     ),
                 ),
@@ -202,6 +264,49 @@ mod seeds {
                 ),
                 "pass",
             ),
+            same(
+                "forced-viewport-scrollbars",
+                page(
+                    r#" style="overflow:scroll;scrollbar-gutter:stable both-edges""#,
+                    "<style>body{margin:0}</style>",
+                    r#"<div id="t" style="width:100vw;height:100vh"
+                        data-expected-width="800" data-expected-height="600"></div>"#,
+                    "checkLayout('#t')",
+                ),
+                "pass",
+            ),
+            same(
+                "thin-overlay-scrollbars",
+                simple(
+                    "<style>html{scrollbar-width:thin}body{margin:0;overflow:scroll}</style>",
+                    r#"<div id="t" style="overflow:scroll;scrollbar-width:thin;width:100vw;height:50px"
+                        data-expected-client-width="800" data-expected-client-height="50">
+                        <div style="width:900px;height:80px"></div></div>"#,
+                ),
+                "pass",
+            ),
+            Seed {
+                name: "viewport-query-misses",
+                original: viewport_query.clone(),
+                believed: viewport_query.replace("100vw", "99vw"),
+                edit: None,
+                status: "reading-differs",
+            },
+            same("viewport-query", viewport_query, "pass"),
+            Seed {
+                name: "window-property-before-element",
+                original: gutter.replace("probe", "screen"),
+                believed: gutter.clone(),
+                edit: None,
+                status: "fails",
+            },
+            Seed {
+                name: "both-edge-deduction",
+                original: gutter.clone(),
+                believed: gutter,
+                edit: Some(("2 * gap", "gap")),
+                status: "reading-differs",
+            },
             Seed {
                 name: "viewport-expectation",
                 original: page(
@@ -218,6 +323,11 @@ mod seeds {
                 status: "reading-differs",
             },
             same("one-call", page("", "", pair, "checkLayout('.t')"), "pass"),
+            same(
+                "inline-image-baselines",
+                page("", AHEM, crate::findings::INLINE_IMAGES, READY),
+                "pass",
+            ),
             same(
                 "vertical-scrollport",
                 simple("", crate::findings::VERTICAL_SCROLLPORT),
@@ -268,6 +378,19 @@ mod seeds {
             Seed {
                 edit: Some(("display:inline;", "display:block;")),
                 ..same("static-position", static_position, "reading-differs")
+            },
+            Seed {
+                edit: Some(("Paragraph above the grid", "")),
+                ..same(
+                    "missing-paragraph",
+                    simple(
+                        "",
+                        r#"<p>Paragraph above the grid</p>
+                        <div id="t" style="position:absolute;display:grid;grid-template-columns:40px"
+                            data-expected-width="40"></div>"#,
+                    ),
+                    "reading-differs",
+                )
             },
             same(
                 "float-below-viewport",

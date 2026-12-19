@@ -2,12 +2,20 @@ package exact.android
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
+import android.widget.EditText
 import exact.android.images.ImageStore
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 // Run in a separate process so the test reads the tree through Android's accessibility service.
 class ProbeActivity : Activity() {
@@ -69,6 +77,14 @@ class CanvasProbe : Instrumentation() {
 
     override fun onStart() {
         val run = runCatching {
+            var fields: Result<Unit>? = null
+            runOnMainSync {
+                fields = runCatching {
+                    checkFieldScrolling(targetContext)
+                    checkFieldScrolling(targetContext, sheet = true)
+                }
+            }
+            checkNotNull(fields).getOrThrow()
             targetContext.startActivity(
                 Intent(targetContext, ProbeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
@@ -120,4 +136,143 @@ class CanvasProbe : Instrumentation() {
         }
         return null
     }
+}
+
+internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
+    val density = context.resources.displayMetrics.density
+    fun px(dp: Int) = (dp * density).roundToInt()
+    val scene = SceneState()
+    scene.roots = intArrayOf(1, 3)
+    val port = SceneNode(1).apply {
+        flags = FLAG_SCROLLS
+        width = 300f
+        height = 320f
+        contentHeight = 440f
+        children = intArrayOf(2)
+    }
+    scene.nodes[1] = port
+    scene.scrollableIds.add(1)
+    scene.nodes[2] = SceneNode(2).apply {
+        kind = KIND_FIELD
+        parentId = 1
+        y = if (sheet) 4f else 240f
+        width = 280f
+        height = 48f
+    }
+    scene.editableIds.add(2)
+    val footer = SceneNode(3).apply {
+        width = 300f
+        height = 96f
+        y = port.height
+        bgColor = android.graphics.Color.BLACK
+    }
+    scene.nodes[3] = footer
+    var dragged = 0
+    var dismissals = 0
+    val card = if (sheet) {
+        val detents = SheetDetentState()
+        detents.sync("medium large", GRABBER_AUTO)
+        SheetCardLayout(
+            context, detents, canDrag = { true }, canDismiss = { true },
+            isBlockedByPredictiveBack = { false },
+            resolveStopsPx = { intArrayOf(px(420), px(640)) },
+            availableHeightPx = { px(640) },
+            onApplyHeightPx = { dragged = it },
+            onDragDismiss = { dismissals++ },
+        )
+    } else null
+    val content = card?.content ?: FieldScrollLayout(context)
+    val root = card ?: content
+    lateinit var fields: ExactFieldHost
+    val canvas = ExactCanvasView(
+        context, scene, TextMeasurer(density),
+        ImageStore(context, context.assets, HttpTransport({ error("no requests") }, false), { it }, {}),
+        ExactVectorRenderer(context.assets), ExactThemeState(),
+        onPress = { _, _, _ -> error("unexpected press") },
+        onScrollReport = { _, _ -> },
+        onGestureCommit = { _, _, _, _, _ -> },
+        onLocalScroll = { fields.sync(false) },
+    )
+    content.addView(canvas)
+    fields = ExactFieldHost(
+        context, context.packageName, content, scene, canvas,
+        onDispatchText = { _, _, _, _, _, _ -> error("unexpected edit") },
+        onDispatchSubmit = { _, _, _, _, _, _ -> error("unexpected submit") },
+        onDispatchFocus = { _, _, _, _ -> },
+    )
+    fun layout() {
+        val size = View.MeasureSpec.makeMeasureSpec(px(420), View.MeasureSpec.EXACTLY)
+        root.measure(size, size)
+        root.layout(0, 0, px(420), px(420))
+    }
+    fields.sync(false)
+    layout()
+    val edit = content.getChildAt(1) as EditText
+    check(edit.requestFocus())
+    fun drag(
+        distance: Int,
+        delay: Long = 0,
+        across: Int = 0,
+        firstPx: Int = px(distance / 2),
+        holdBeforeRelease: Long? = null,
+    ): Int {
+        val start = SystemClock.uptimeMillis()
+        val y = (edit.top + edit.bottom) * 0.5f
+        fun send(action: Int, t: Long, dy: Int, dx: Int = 0) {
+            val event = MotionEvent.obtain(start, start + t, action, px(100 + dx).toFloat(), y + dy, 0)
+            try {
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                check(root.dispatchTouchEvent(event))
+            } finally {
+                event.recycle()
+            }
+            layout()
+        }
+        send(MotionEvent.ACTION_DOWN, 0, 0)
+        send(MotionEvent.ACTION_MOVE, delay + 20, firstPx, across / 2)
+        send(MotionEvent.ACTION_MOVE, delay + 40, px(distance), across)
+        val height = dragged
+        val end = if (holdBeforeRelease == null) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+        send(end, delay + 60 + (holdBeforeRelease ?: 0), px(distance), across)
+        card?.cancelDetentAnimation()
+        return height
+    }
+    if (sheet) {
+        // The sheet owns the top band even when a move lands exactly on the threshold.
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        for (first in listOf(slop, slop + px(8))) {
+            dragged = 0
+            val height = drag(-64, firstPx = -first)
+            check(port.scrollY == 0f && abs(height - px(484)) <= 1) {
+                "First move $first px scrolled the form by ${port.scrollY} and sized the sheet to $height"
+            }
+        }
+        // A quick pull dismisses the sheet only if the finger lifts while still moving.
+        check(abs(drag(48, holdBeforeRelease = 500) - px(372)) <= 1)
+        check(dismissals == 0)
+        drag(48, holdBeforeRelease = 0)
+        check(dismissals == 1)
+        scene.nodes[2]!!.y = 240f
+        scene.revision++
+        fields.sync(false)
+        layout()
+    }
+    drag(-64, delay = ViewConfiguration.getLongPressTimeout().toLong())
+    check(port.scrollY == 0f)
+    drag(-64, across = 96)
+    check(port.scrollY == 0f)
+    drag(-64)
+    check(abs(port.scrollY - 64f) < 1f) { "A drag from the field moved the form by ${port.scrollY}" }
+    drag(64)
+    check(abs(port.scrollY) < 1f)
+    port.height = 200f
+    footer.y = port.height
+    scene.revision++
+    fields.sync(false)
+    layout()
+    check(edit.parent === content && edit.isFocused && abs(edit.bottom - px(200)) <= 1) {
+        "The footer covered the focused field at offset ${port.scrollY}"
+    }
+    drag(32)
+    check(abs(port.scrollY - 56f) < 1f) { "Focus overrode a later drag" }
 }

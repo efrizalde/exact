@@ -487,7 +487,7 @@ fn mutated(mut source: String, edits: &[(&str, &str)]) -> String {
     source
 }
 
-const KOTLIN_TEST_COUNT: usize = 38;
+const KOTLIN_TEST_COUNT: usize = 39;
 
 #[test]
 #[ignore = "needs a JDK, a Kotlin compiler, Robolectric and Android 15's instrumented platform"]
@@ -817,14 +817,12 @@ const SEEDS: &[Seed] = &[
         tag: "background-restore",
         dir: "background",
         edits: &[(
-            "                    putPrior(restore, request.taskId, priorOwner, priorAccount)\n",
+            "                putPrior(restore, request.taskId, prior)\n",
             "",
         )],
-        test: "aFailedReplacementKeepsTheFirstOwnerAndItsWork",
+        test: "registerSyncIsIdempotentEnforcesInitialDelayAndSurvivesSceneDestroy",
         message: "a failed enqueue took ownership",
-        // Without the rollback a failed first enqueue keeps its owner too, and a takeover
-        // whose rollback commit fails no longer reads the first owner in memory.
-        failures: 3,
+        failures: 1,
     },
     // An interrupt ends the wait for WorkManager's result.
     Seed {
@@ -834,8 +832,8 @@ const SEEDS: &[Seed] = &[
             "            } catch (_: InterruptedException) {\n                interrupted = true\n            }\n",
             "            } catch (stop: InterruptedException) {\n                throw stop\n            }\n",
         )],
-        test: "anInterruptedEnqueueThatSucceedsKeepsTheNewOwner",
-        message: "an interrupted enqueue that succeeded was reported as failed",
+        test: "anInterruptedEnqueueThatSucceedsKeepsStateAndRestoresInterruptFlag",
+        message: "interrupted enqueue reported failure",
         failures: 1,
     },
     // The rollback's commit result is ignored.
@@ -843,88 +841,124 @@ const SEEDS: &[Seed] = &[
         tag: "background-commit",
         dir: "background",
         edits: &[(
-            "                    if (!restore.commit()) {\n",
-            "                    if (!restore.commit() && false) {\n",
+            "                if (!restore.commit()) {\n",
+            "                if (!restore.commit() && false) {\n",
         )],
-        test: "aRollbackThatCannotBeCommittedIsReportedAndRetried",
+        test: "aRollbackThatCannotBeCommittedIsReportedAndRetriedBeforeNextWrite",
         message: "a failed rollback went unreported",
-        // An unrecorded rollback leaves teardown nothing to retry either.
+        failures: 1,
+    },
+    // Idempotent registerSync re-enqueues on every repeat call instead of returning early.
+    Seed {
+        tag: "background-idempotent",
+        dir: "background",
+        edits: &[(
+            "            if (priorAccount == request.accountId && priorSpec == specString) {\n                if (!owners.getBoolean(pendingConfirmKey(request.taskId), false)) {\n                    return\n                }\n            }\n",
+            "",
+        )],
+        test: "registerSyncIsIdempotentEnforcesInitialDelayAndSurvivesSceneDestroy",
+        message: "expected:<1> but was:<2>",
+        // Both registerSyncIsIdempotent... and registrationTokenActiveAttempt... assert idempotency.
         failures: 2,
     },
-    // A rollback that fails again lets the owner change behind it proceed.
+    // Later longer one-shot delay overwrites an earlier pending one-shot due time.
     Seed {
-        tag: "background-pending",
+        tag: "background-min-due",
         dir: "background",
         edits: &[(
-            "        check(editor.commit()) { \"an earlier rollback of ${pendingRestores.keys} was not persisted\" }\n        pendingRestores.clear()\n",
-            "        if (editor.commit()) pendingRestores.clear()\n",
+            "            val effectiveDue = minOf(existingDue, desiredDue)\n",
+            "            val effectiveDue = desiredDue\n",
         )],
-        test: "aRegistrationIsRefusedWhileAnEarlierRollbackStillCannotBeCommitted",
-        message: "a registration ran behind an uncommitted rollback",
-        failures: 1,
+        test: "requestSyncPreservesEarliestDueSupportsNetworkAnyAndClearsInFlightOnProcessRestart",
+        message: "expected:<5000> but was:<60000>",
+        // Three tests assert earliest-due preservation via the same minOf line.
+        failures: 3,
     },
-    // A destroy after the first returns at once, though the first could not commit.
+    // Sign-out skips bumping durable accountPartitionEpoch.
     Seed {
-        tag: "background-destroy-retry",
+        tag: "background-signout-epoch",
         dir: "background",
         edits: &[(
-            "            if (destroyed && activeTasks.isEmpty() && pendingRestores.isEmpty()) return\n",
-            "            if (destroyed) return\n",
+            "        val nextEpoch = maxOf(owners.getLong(epochKey, 0L), inMemoryAccountEpochs[accountId] ?: 0L) + 1L\n",
+            "        val nextEpoch = maxOf(owners.getLong(epochKey, 0L), inMemoryAccountEpochs[accountId] ?: 0L)\n",
         )],
-        test: "aTeardownWhoseCommitFailsIsRetriedByTheNextDestroy",
-        message: "a second destroy did not retry the failed teardown",
-        failures: 1,
-    },
-    // A rollback whose failed commit already reads as done is no longer retried.
-    Seed {
-        tag: "background-owned-only",
-        dir: "background",
-        edits: &[(
-            "            (current == owner && owners.getString(",
-            "            (current == ownerToken && current == owner && owners.getString(",
-        )],
-        test: "aTeardownWhoseCommitFailsIsRetriedByTheNextDestroy",
-        message: "a second destroy did not retry the failed teardown",
-        // The registration path's retry relies on the same check.
+        test: "signOutBumpsDurableAccountPartitionEpochAndCancelsAccountTag",
+        message: "expected:<1> but was:<0>",
+        // Both signOutBumpsDurable... and aRollbackThatCannotBeCommitted... (soper callback-first) assert epoch bump.
         failures: 2,
     },
-    // A teardown drops the rollbacks it cannot see as its own before its commit succeeds.
+    // Scene destroy cancels app-owned WorkManager schedules.
     Seed {
-        tag: "background-drop-early",
+        tag: "background-destroy-wipes",
         dir: "background",
         edits: &[(
-            "            val tracked = synchronized(stateMonitor) { activeTasks.toList() }\n",
-            "            val tracked = synchronized(stateMonitor) { activeTasks.toList() }\n            pendingRestores.keys.retainAll { owners.getString(ownerKey(it), null) == ownerToken }\n",
+            "    fun destroy() {\n        rwLock.write { destroyed = true }\n    }\n",
+            "    fun destroy() {\n        rwLock.write { destroyed = true }\n        coordinator.unregisterSync(\"telemetry\")\n    }\n",
         )],
-        test: "aTeardownWhoseCommitFailsIsRetriedByTheNextDestroy",
-        message: "a second destroy did not retry the failed teardown",
+        test: "registerSyncIsIdempotentEnforcesInitialDelayAndSurvivesSceneDestroy",
+        message: "scene destroy canceled app-owned work",
         failures: 1,
     },
-    // A rollback is written over a record a third session took since.
+    // Successor keys are cleared before the follow-up WorkManager enqueue succeeds.
     Seed {
-        tag: "background-third-session",
+        tag: "background-successor-early-clear",
         dir: "background",
         edits: &[(
-            "        return current == ownerToken ||\n",
-            "        return taskId.isNotEmpty() || current == ownerToken ||\n",
+            "            scheduler.enqueueUniqueOneTimeWork(\n                ExactBackgroundSession.uniqueOneShotWorkName(taskId),\n                ExistingWorkPolicy.REPLACE,\n                next.work,\n            )\n",
+            "            clearSuccessorLocked(taskId)\n            scheduler.enqueueUniqueOneTimeWork(\n                ExactBackgroundSession.uniqueOneShotWorkName(taskId),\n                ExistingWorkPolicy.REPLACE,\n                next.work,\n            )\n",
         )],
-        test: "aTeardownLeavesATaskAThirdSessionTookAfterAFailedRollback",
-        message: "teardown overwrote a third session's record",
-        failures: 1,
-    },
-    // A claim whose commit fails leaves nothing to put the prior record back.
-    Seed {
-        tag: "background-claim",
-        dir: "background",
-        edits: &[(
-            "                    pendingRestores[request.taskId] = Pair(priorOwner, priorAccount)\n                    throw IllegalStateException(\"background schedule owners",
-            "                    throw IllegalStateException(\"background schedule owners",
-        )],
-        test: "aRegistrationIsRefusedWhileAnEarlierRollbackStillCannotBeCommitted",
-        message: "a claim whose commit failed stayed on record",
-        failures: 1,
+        test: "aFailedSuccessorEnqueuePreservesDurableSuccessorDemand",
+        message: "failed follow-up enqueue dropped durable successor demand",
+        // Both aFailedSuccessorEnqueue... and aRollbackThatCannotBeCommitted... assert pre-enqueue durability.
+        failures: 2,
     },
 ];
+
+/// Fast static guard verifying every Android seed anchor matches its Kotlin adapter once and
+/// every named test exists in `KOTLIN_TESTS` (so seed drift never hides when Robolectric is skipped).
+#[test]
+fn android_seed_anchors_and_test_count_stay_synchronized() {
+    let root = modules_root().join("packages");
+    let total_tests: usize = KOTLIN_TESTS
+        .iter()
+        .map(|(dir, rel, _)| {
+            let src = std::fs::read_to_string(root.join(dir).join(rel)).unwrap();
+            src.matches("@Test").count()
+        })
+        .sum();
+    assert_eq!(total_tests, KOTLIN_TEST_COUNT);
+    for seed in SEEDS {
+        let pkg_dir = root.join(seed.dir).join("android");
+        let kotlin_sources: Vec<String> = std::fs::read_dir(&pkg_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("kt"))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect();
+        let matching_files = kotlin_sources
+            .iter()
+            .filter(|src| seed.edits.iter().all(|(a, _)| src.matches(a).count() == 1))
+            .count();
+        assert_eq!(
+            matching_files, 1,
+            "seed `{}` anchor did not match exactly one Kotlin source file in `{}`",
+            seed.tag, seed.dir
+        );
+        let test_files: Vec<String> = KOTLIN_TESTS
+            .iter()
+            .filter(|(dir, _, _)| *dir == seed.dir)
+            .map(|(dir, rel, _)| std::fs::read_to_string(root.join(dir).join(rel)).unwrap())
+            .collect();
+        assert!(
+            test_files
+                .iter()
+                .any(|t| t.contains(&format!("fun {}()", seed.test))),
+            "seed `{}` names missing Kotlin test `{}()`",
+            seed.tag,
+            seed.test
+        );
+    }
+}
 
 /// Seeds: each fix removed fails the test written for it.
 #[test]

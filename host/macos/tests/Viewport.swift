@@ -1,91 +1,3 @@
-// The session boundary records samples from a real AppKit window.
-struct ExactSafeAreaInsets: Equatable {
-  let top, right, bottom, left: Float
-}
-
-struct Revision {
-  var header = Header()
-  struct Header { var whole = 0 }
-  var viewports: [Int] = []
-  var removals: [Removal] = []
-  struct Removal { var table = 0 }
-}
-
-enum SceneTable: Int { case viewportfit }
-
-@MainActor
-func openingViewportCover(_ raw: UnsafeMutableRawPointer) -> Bool {
-  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().openingCover
-}
-
-@MainActor
-func exact_session_viewport_cover(_ raw: UnsafeMutableRawPointer) -> Bool {
-  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().cover
-}
-
-@MainActor
-func exact_session_resize_with_insets(
-  _ raw: UnsafeMutableRawPointer, _ width: Float, _ height: Float, _ font: Float,
-  _ insets: ExactSafeAreaInsets
-) -> Int32 {
-  let view = Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue()
-  precondition(width == Float(view.bounds.width) && height == Float(view.bounds.height))
-  view.samples.append(insets)
-  return view.refused ? -1 : view.result
-}
-
-final class SessionView: NSView {
-  let viewport = AppViewport()
-  var routeSheets: SessionView { self }
-  var fitChanges = 0
-  func fitChanged() { fitChanges += 1 }
-  var samples: [ExactSafeAreaInsets] = []
-  var ready = false
-  var started = false
-  var openingCover = false
-  var openings = 0
-  func finishBoot(_ session: UnsafeMutableRawPointer) {
-    precondition(session == raw)
-    if openingCover {
-      precondition(!cover && safeAreaInsets.top > 0)
-      precondition(samples.count == 1 && samples.first?.top == Float(safeAreaInsets.top))
-    }
-    openings += 1
-    cover = true
-    viewport.applied(self, session, Revision(viewports: [1]))
-  }
-  var cover = false
-  var refused = false
-  var result: Int32 = 1
-  var refreshes = 0
-  var raw: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
-  override var isFlipped: Bool { true }
-
-  override func layout() {
-    super.layout()
-    guard ready else { return }
-    if !started {
-      started = true
-      viewport.start(self, raw)
-    }
-    _ = viewport.resize(self, raw)
-  }
-
-  func verify(_ count: Int) {
-    layoutSubtreeIfNeeded()
-    let i = safeAreaInsets
-    precondition(samples.count == count, "unexpected deliveries \(samples)")
-    precondition(
-      samples.last
-        == ExactSafeAreaInsets(
-          top: Float(i.top), right: Float(i.right), bottom: Float(i.bottom), left: Float(i.left)))
-  }
-}
-
-@MainActor func refreshNavigationInsets(_ view: SessionView) {
-  view.refreshes += 1
-}
-
 MainActor.assumeIsolated {
   NSApplication.shared.setActivationPolicy(.accessory)
   let frame = NSMakeRect(100, 100, 600, 400)
@@ -98,6 +10,9 @@ MainActor.assumeIsolated {
   workerView.needsLayout = true
   workerView.verify(1)
   precondition(workerView.openings == 1)
+  let point = workerView.convert(NSPoint(x: 150, y: workerView.safeAreaInsets.top / 2), to: nil)
+  precondition(point.y > window.contentLayoutRect.maxY)
+  precondition(workerView.superview?.hitTest(point) === workerView, "title bar blocked the page")
   window.contentView = nil
   window.styleMask.remove(.fullSizeContentView)
   let firstView = SessionView(frame: frame)
@@ -147,6 +62,7 @@ MainActor.assumeIsolated {
   view.viewport.applied(view, view.raw, Revision(viewports: [1]))
   precondition(view.fitChanges == 2)
   view.verify(5)
+  precondition(!window.titlebarAppearsTransparent)
   precondition(view.safeAreaInsets.top == 3)
   view.refused = true
   view.additionalSafeAreaInsets = NSEdgeInsets()
@@ -162,4 +78,17 @@ MainActor.assumeIsolated {
   precondition(view.viewport.resize(view, view.raw) == 0 && view.refreshes == 1)
   precondition(view.viewport.resize(view, view.raw) == 0 && view.refreshes == 1)
   precondition(view.openings == 1)
+
+  // A resize and a zoom can preserve every logical dimension in the same layout.
+  view.ready = false
+  view.additionalSafeAreaInsets = .init()
+  _ = view.viewport.resize(view, view.raw)
+  let size = view.bounds.size
+  let bits = Double(1.25).bitPattern
+  applyMacPageZoom(view, 74, UInt32(truncatingIfNeeded: bits))
+  applyMacPageZoom(view, 75, UInt32(bits >> 32))
+  window.setContentSize(NSSize(width: size.width * 1.25, height: size.height * 1.25))
+  _ = view.viewport.resize(view, view.raw)
+  precondition(view.bounds.size == size)
+  precondition(view.textScale == 1.25, "unchanged logical size skipped the new text scale")
 }

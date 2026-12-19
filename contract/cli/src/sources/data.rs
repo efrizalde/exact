@@ -60,7 +60,7 @@ impl Loader<'_, '_> {
         module: &Path,
     ) -> Result<(), Vec<crate::CompileError>> {
         let directory = module.parent().unwrap_or(self.app_root);
-        let names = imported(module, directory)?;
+        let names = imported(module, directory, &mut self.sources.fetch_grants)?;
         self.load_packages(names)
     }
 
@@ -395,6 +395,7 @@ impl Loader<'_, '_> {
 fn imported(
     module: &Path,
     app: &Path,
+    grants: &mut Option<Box<crate::grants::FetchGrants>>,
 ) -> Result<BTreeMap<(PathBuf, String), ImportedNames>, Vec<crate::CompileError>> {
     let mut names = BTreeMap::<_, ImportedNames>::new();
     let mut seen = BTreeSet::new();
@@ -408,7 +409,12 @@ fn imported(
             continue;
         };
         let dir = file.parent().unwrap_or(app);
-        for (spec, bindings) in imports_in_file(&file, &text) {
+        let imports = imports(&file, &text, |program| {
+            if file == module && file.ends_with("app.ts") {
+                *grants = crate::grants::FetchGrants::read(program, &text);
+            }
+        });
+        for (spec, bindings) in imports {
             if spec.starts_with('.') {
                 next.extend(ts_file(&lexical(&dir.join(&spec))));
             } else if !spec.starts_with("exact:") && !spec.starts_with("node:") {
@@ -426,6 +432,7 @@ fn imported(
 fn imported(
     module: &Path,
     _app: &Path,
+    _grants: &mut Option<Box<crate::grants::FetchGrants>>,
 ) -> Result<BTreeMap<(PathBuf, String), ImportedNames>, Vec<crate::CompileError>> {
     match std::fs::metadata(module) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -587,16 +594,16 @@ impl<'a> Visit<'a> for Imports {
 }
 
 #[cfg(feature = "ts-imports")]
-fn imports_in_file(file: &Path, code: &str) -> Vec<(String, ImportedNames)> {
+fn imports(
+    file: &Path,
+    code: &str,
+    inspect: impl FnOnce(&oxc_ast::ast::Program<'_>),
+) -> Vec<(String, ImportedNames)> {
     let source =
         oxc_span::SourceType::from_path(file).unwrap_or_else(|_| oxc_span::SourceType::ts());
-    imports(code, source)
-}
-
-#[cfg(feature = "ts-imports")]
-fn imports(code: &str, source: oxc_span::SourceType) -> Vec<(String, ImportedNames)> {
     let arena = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&arena, code, source).parse();
+    inspect(&parsed.program);
     let mut imports = Imports::default();
     imports.visit_program(&parsed.program);
     imports.0
@@ -635,7 +642,7 @@ mod tests {
     use super::*;
 
     fn specifiers(code: &str) -> Vec<String> {
-        imports(code, oxc_span::SourceType::ts())
+        imports(Path::new("app.ts"), code, |_| {})
             .into_iter()
             .map(|(spec, _)| spec)
             .collect()

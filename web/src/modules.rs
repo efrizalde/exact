@@ -323,7 +323,8 @@ impl Modules {
         if self.ops.is_empty() {
             return BTreeSet::new();
         }
-        let sends = exact_plan::bytecode::instructions(&plan.code)
+        let bytes = plan.code_bytes();
+        let sends = exact_plan::bytecode::instructions(&bytes)
             .filter_map(Result::ok)
             .filter(|i| i.op == Opcode::Send)
             .map(|i| StrId(i.args[1] as u32));

@@ -72,12 +72,12 @@ impl Paging {
 fn sends_from(plan: &Plan, source: &str) -> bool {
     let mut sends = false;
     plan.each_code(&mut |code| {
-        let bytes = plan.code(code);
-        let mut reader = Reader::new(bytes);
+        let bytes = plan.code_at(code);
+        let mut reader = Reader::new(&bytes);
         while !sends && !reader.is_empty() {
             let at = reader.position();
             sends = instruction(&mut reader, &mut 0).is_none_or(|(op, _)| {
-                op == Opcode::Send && plan.str(StrId(word(bytes, at + 5))) == source
+                op == Opcode::Send && plan.str(StrId(word(&bytes, at + 5))) == source
             });
         }
     });

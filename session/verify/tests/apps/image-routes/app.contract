@@ -11,6 +11,8 @@ component App:
       image "symbol:home" width=24 height=16 aria-label="Station"
       button press=increment testId="increment":
         text "Increment"
+      input type="file" aria-label="Photo" testId="photo"
+      input type="file" aria-label="Album" role="link" testId="album"
       text `${count}`
       if count > 0:
         view width=40 height=20 background-color="-exact-fill"

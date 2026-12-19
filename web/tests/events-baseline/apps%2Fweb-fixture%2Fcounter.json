@@ -1,7 +1,7 @@
 {
   "apps/web-fixture/counter": {
     "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-    "counter/index.html": "b74b85776f1d0f18c7d47bec766d1d6c57605e6819bafb7a9641641a2697711c",
+    "counter/index.html": "74513d1ee000805393440f8baf810a14e7068c70ab6e62ada23dbf23b75dc9e8",
     "index.html": "53f6d11b57fbbb301071320e5c009122f578b9e83057693477bea3654a7d1871"
   }
 }

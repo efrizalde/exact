@@ -251,18 +251,6 @@ func presentationChecks(_ host: SessionView, _ fresh: SessionView) -> [String] {
   return failures
 }
 
-func readingTexts(_ host: SessionView, node: UInt32) -> [String] {
-  guard let snapshot = host.snapshot else { return [] }
-  return windowAccessibility(host).compactMap { row -> String? in
-    guard let id = (row["node"] as? NSNumber)?.uint32Value else { return nil }
-    var at = Int64(id)
-    while at >= 0 && at != Int64(node) { at = snapshot.parent(at) }
-    guard at == Int64(node), let view = host.views[id] else { return nil }
-    return (view as? UILabel)?.text ?? (view as? UITextField)?.text
-  }
-
-}
-
 // The UIAccessibility client projection: enter at the window, respect ancestor gates and
 // element boundaries, then read each container's public enumeration. No scene row supplies it.
 func windowElements(_ host: SessionView, root: NSObject? = nil) -> [NSObject] {

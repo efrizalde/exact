@@ -102,7 +102,7 @@ impl LayoutSeam {
             };
             let next = row.next;
             if is_text_slot(row.kind) {
-                if row.first.is_some() {
+                if row.first.is_some() && !row.formatted_time {
                     self.collect_descendant_runs(child, para_color, out)?;
                 } else if row.kind == LayoutKind::Text {
                     let style = row.style.get();
@@ -188,7 +188,7 @@ impl LayoutSeam {
         }
         let para_color = prow.style.get().color;
         let mut runs = Vec::new();
-        if prow.first.is_some() {
+        if prow.first.is_some() && !prow.formatted_time {
             self.collect_descendant_runs(para, para_color, &mut runs)?;
         }
         let payload = (!runs.is_empty()).then(|| runs.into_boxed_slice());

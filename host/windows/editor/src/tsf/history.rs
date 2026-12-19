@@ -85,44 +85,37 @@ pub(super) struct History {
 }
 
 impl History {
+    // An earlier edit owns its slot. During a resize beside an undo
+    // view, the second slot protects the starting width.
+    pub fn reserved(&self, old: &Layout) -> Option<&Layout> {
+        let [first, second] = self.saved.each_ref().map(Option::as_deref);
+        second.filter(|l| {
+            l.revision != old.revision || first.is_some_and(|a| a.revision != old.revision)
+        })
+    }
+
     // Intermediate paints in a typing group must not evict its starting
     // layout. Replaying an edit saves the other side for the return trip.
     pub fn remember(&mut self, old: &Rc<Layout>, next: &Layout) {
         let edited = old.revision != next.revision;
-        // A jump or resize can use the spare slot beside an undo view.
-        if let Some(undo) = self.saved[0]
-            .as_deref()
-            .filter(|l| !edited && l.revision != old.revision)
-        {
-            if old.can_save(next, self.saved[1].as_deref()) && old.fits_with(Some(undo)) {
-                self.saved[1] = Some(old.clone());
-            }
-            return;
-        }
+        let [start, second] = self.saved.each_ref().map(Option::as_deref);
         if edited && old.revision != self.keep {
-            // A paste can still be waiting for layout when typing starts.
-            // Keep the previous keystroke even then, without evicting Undo.
-            let spare = self.saved[1]
-                .as_ref()
-                .is_none_or(|l| l.revision > self.keep);
-            if self.joining == Some(Kind::Typing)
+            // Backspace or a candidate change can return to the previous
+            // view. Keep it only when an earlier undo group has no claim.
+            if (self.joining == Some(Kind::Typing) || self.composition.is_some())
                 && old.revision > self.keep
-                && spare
+                && second.is_none_or(|l| l.revision > self.keep)
                 && old.can_save(next, None)
-                && self.saved[0]
-                    .as_deref()
-                    .is_none_or(|l| old.fits_with(Some(l)))
+                && old.fits_with(start)
             {
                 self.saved[1] = Some(old.clone());
             }
-            return;
-        }
-        if old.can_save(next, self.saved[0].as_deref()) {
+        } else if old.can_save(next, start) {
             // On undo the view we just restored can give up its slot.
             let mut views = self.saved.iter().flatten();
             let spare = views.find(|l| {
                 let useful = if edited {
-                    !l.same_ink(next)
+                    !l.same_ink(next) && !old.scrolled_from(l)
                 } else {
                     l.revision == old.revision && l.can_save(next, None)
                 };
@@ -133,15 +126,10 @@ impl History {
             // Short rows can move a distant paragraph without changing it.
             self.saved[0].take_if(|l| l.revision != old.revision);
             self.saved[1] = None;
-        } else if let Some(start) = self.saved[0].as_deref() {
+        } else if let Some(start) = start {
             // During a resize, keep the starting size and the last step.
             // A saved edit has priority over either end of the drag.
-            if self.saved[1]
-                .as_deref()
-                .is_none_or(|l| l.revision == old.revision)
-                && old.can_save(next, None)
-                && old.fits_with(Some(start))
-            {
+            if old.can_save(next, self.reserved(old)) && old.fits_with(Some(start)) {
                 self.saved[1] = Some(old.clone());
             }
         }
@@ -159,6 +147,7 @@ impl History {
 
     pub fn commit(&mut self, after: State, rejected: bool) {
         if let Some(change) = self.composition.take() {
+            self.saved[1].take_if(|view| view.revision > change.before.revision);
             if !rejected
                 && change.start + change.suffix <= change.before.units()
                 && change.slice(&change.before) != change.slice(&after)
@@ -306,11 +295,7 @@ impl Store {
             history.cursor = index + usize::from(redo);
             edit.map(|edit| {
                 self.record_edit(edit);
-                TS_TEXTCHANGE {
-                    acpStart: at.start as i32,
-                    acpOldEnd: at.end as i32,
-                    acpNewEnd: (target.units() - change.suffix) as i32,
-                }
+                super::text_change(&at, target.units() - change.suffix)
             })
         };
         self.notify(change, true)?;

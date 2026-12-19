@@ -13,10 +13,30 @@ fn resolving_a_reused_slot_leaves_the_text_pool_alone() {
     let current = session.reader();
     let new = current.number(next).unwrap();
     let scratch = session.texts.put(String::new()).unwrap();
+    let frame = current.get(next).unwrap().frame();
+    session.take_revision().unwrap();
     scratch.write(|_| {
+        assert_eq!(session.reader_frame(next), Some(frame));
+        assert_eq!(session.reader_frame(first), None);
+        assert!(session.scene.visible(next));
+        assert!(!session.scene.visible(first));
         assert_eq!(held.resolve(old), Some(first));
         assert_eq!(current.resolve(old), None);
         assert_eq!(current.resolve(new), Some(next));
+        assert_eq!(held.with_resolved(old, |row| row.id), Some(first));
+        assert_eq!(
+            current.with_resolved(old, |_| panic!("retired mount")),
+            None::<()>
+        );
+        assert_eq!(current.with_resolved(0, |_| ()), None);
+        #[cfg(debug_assertions)]
+        let before = current.nodes.row_reads.get();
+        assert_eq!(
+            current.with_resolved(new, |row| (row.id, row.number)),
+            Some((next, new))
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(current.nodes.row_reads.get() - before, 1);
     });
 }
 

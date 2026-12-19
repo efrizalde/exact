@@ -3,6 +3,9 @@
 #[cfg(all(exact_core_product, exact_apple_canvas))]
 compile_error!("exact_core_product does not admit exact_apple_canvas");
 extern crate alloc;
+mod boot_bytes;
+#[doc(hidden)]
+pub use boot_bytes::BootBytes;
 #[cfg(feature = "clipboard-writer")]
 extern crate exact_pkg_clipboard;
 #[cfg(exact_core_no_std)]
@@ -636,13 +639,6 @@ pub unsafe fn create<const INPUTS: bool>(
     Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
 }
 
-/// # Safety
-/// Session is live and exclusive; URL is readable for len.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_open(raw: *mut c_void, url: *const u8, len: usize) -> bool {
-    (*raw.cast::<Session>()).open_bytes(url, len)
-}
-
 unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
     if len == 0 {
         return Ok("");
@@ -651,20 +647,6 @@ unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
         return Err("missing UTF-8 bytes; supply a string".into());
     }
     core::str::from_utf8(slice::from_raw_parts(bytes, len)).map_err(|e| e.to_string())
-}
-
-/// # Safety
-/// Session is live and exclusive.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_resize(
-    raw: *mut c_void,
-    width: f32,
-    height: f32,
-    font: f32,
-) -> bool {
-    let s = &mut *raw.cast::<Session>();
-    let r = s.resize(width, height, font);
-    s.record(r)
 }
 
 /// # Safety
@@ -698,32 +680,6 @@ pub unsafe extern "C" fn exact_session_text(
         }),
         Err(error) => s.record(Err(error)),
     }
-}
-
-/// # Safety
-/// Session is live and exclusive. Called only after a completed platform pop.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_back(raw: *mut c_void) -> bool {
-    (*raw.cast::<Session>()).post(Event::Back)
-}
-
-/// # Safety
-/// Session is live and exclusive. Called after UIKit dismisses an entire modal controller stack
-/// (`modal_root_visit`), atomically dismissing the modal group in one turn (`LLP 1212.000` D3).
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_dismiss_modal(
-    raw: *mut c_void,
-    modal_root_visit: u64,
-    count: u32,
-) -> bool {
-    (*raw.cast::<Session>()).dismiss_modal(modal_root_visit, count)
-}
-
-/// # Safety
-/// Session is live and exclusive. The posted turn is separate from the control's action.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_run(raw: *mut c_void) -> bool {
-    (*raw.cast::<Session>()).run()
 }
 
 pub type ClipboardEmit = Option<extern "C" fn(*mut c_void, *const u8, usize)>;
@@ -782,6 +738,45 @@ pub unsafe extern "C" fn exact_session_wakelock(raw: *const Session, out: *mut W
     true
 }
 
+/// A scene supplies its allowed directions and actual interface orientation together.
+/// Zero is an unknown observation. All masks use the plan's orientation bit order.
+#[repr(C)]
+pub struct OrientationSample {
+    pub manifest: u8,
+    pub platform: u8,
+    pub natural: u8,
+    pub observed: u8,
+}
+
+#[cfg(any(exact_orientationlock, test))]
+pub use exact_core_engine::orientation::Orientation as OrientationRecord;
+
+/// # Safety
+/// The session is live and exclusive and `out` is writable. An invalid sample
+/// or an unopened session leaves the caller's record unchanged.
+#[cfg(all(any(exact_orientationlock, test), not(exact_apple_canvas)))]
+#[cfg_attr(not(feature = "captured-archive"), no_mangle)]
+pub unsafe extern "C" fn exact_session_orientationlock(
+    raw: *mut Session,
+    sample: OrientationSample,
+    out: *mut OrientationRecord,
+) -> bool {
+    let (Some(loaded), Some(out)) = (raw.as_mut().and_then(|s| s.engine.as_mut()), out.as_mut())
+    else {
+        return false;
+    };
+    let Some(state) = loaded.engine.observe_orientation(
+        sample.manifest,
+        sample.platform,
+        sample.natural,
+        sample.observed,
+    ) else {
+        return false;
+    };
+    *out = state;
+    true
+}
+
 /// A synchronous receiver for indices into `exact_plan::HAPTIC_KINDS`.
 pub type HapticEmit = Option<extern "C" fn(*mut c_void, u8)>;
 
@@ -802,65 +797,135 @@ pub unsafe extern "C" fn exact_session_take_haptics(
     }
 }
 
-/// # Safety
-/// Session is live and exclusive. Call before the first development drive.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_keep_turns(raw: *mut c_void) {
-    (*raw.cast::<Session>()).keep_turns();
+/// The captured archive exports these operations with its own prefix. Rust
+/// callers still use the plain entries. Canvas also needs the plain C symbols
+/// for its drawing session.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! session_entries {
+    ($prefix:literal, $session:ty, $export:meta) => {
+        /// # Safety
+        /// The session is live and exclusive. The URL is readable for `len` bytes.
+        #[cfg_attr($export, export_name = concat!($prefix, "open"))]
+        pub unsafe extern "C" fn exact_session_open(
+            raw: *mut c_void,
+            url: *const u8,
+            len: usize,
+        ) -> bool {
+            (*raw.cast::<$session>()).open_bytes(url, len)
+        }
+
+        /// # Safety
+        /// Session is live and exclusive.
+        #[cfg_attr($export, export_name = concat!($prefix, "resize"))]
+        pub unsafe extern "C" fn exact_session_resize(
+            raw: *mut c_void,
+            width: f32,
+            height: f32,
+            font: f32,
+        ) -> bool {
+            let s = &mut *raw.cast::<$session>();
+            let r = s.resize(width, height, font);
+            s.record(r)
+        }
+
+        /// # Safety
+        /// Session is live and exclusive. Called only after a completed platform pop.
+        #[cfg_attr($export, export_name = concat!($prefix, "back"))]
+        pub unsafe extern "C" fn exact_session_back(raw: *mut c_void) -> bool {
+            (*raw.cast::<$session>()).post(Event::Back)
+        }
+
+        /// # Safety
+        /// The session is live and exclusive. Call once for the entire dismissed
+        /// stack, starting at `modal_root_visit` (LLP 1212.000 D3).
+        #[cfg_attr($export, export_name = concat!($prefix, "dismiss_modal"))]
+        pub unsafe extern "C" fn exact_session_dismiss_modal(
+            raw: *mut c_void,
+            modal_root_visit: u64,
+            count: u32,
+        ) -> bool {
+            (*raw.cast::<$session>()).dismiss_modal(modal_root_visit, count)
+        }
+
+        /// # Safety
+        /// Session is live and exclusive. The posted turn is separate from the control's action.
+        #[cfg_attr($export, export_name = concat!($prefix, "run"))]
+        pub unsafe extern "C" fn exact_session_run(raw: *mut c_void) -> bool {
+            (*raw.cast::<$session>()).run()
+        }
+
+        /// # Safety
+        /// Session is live and exclusive. Call before the first development drive.
+        #[cfg_attr($export, export_name = concat!($prefix, "keep_turns"))]
+        pub unsafe extern "C" fn exact_session_keep_turns(raw: *mut c_void) {
+            (*raw.cast::<$session>()).keep_turns();
+        }
+
+        /// # Safety
+        /// The session is live and exclusive. The acknowledgement is readable.
+        #[cfg_attr($export, export_name = concat!($prefix, "acknowledge"))]
+        pub unsafe extern "C" fn exact_session_acknowledge(
+            raw: *mut c_void,
+            ack: *const Acknowledgement,
+        ) -> bool {
+            (*raw.cast::<$session>()).acknowledge_revision(*ack)
+        }
+
+        /// # Safety
+        /// The session is exclusive and `len` is writable. The returned refusal
+        /// is borrowed until the next output.
+        #[cfg_attr($export, export_name = concat!($prefix, "error"))]
+        pub unsafe extern "C" fn exact_session_error(
+            raw: *mut c_void,
+            len: *mut usize,
+        ) -> *const u8 {
+            let bytes = (*raw.cast::<$session>()).error_output();
+            *len = bytes.len();
+            bytes.as_ptr()
+        }
+
+        /// # Safety
+        /// Session is live and exclusive. Release each nonnull revision once.
+        #[cfg_attr($export, export_name = concat!($prefix, "take"))]
+        pub unsafe extern "C" fn exact_session_take(raw: *mut c_void) -> *mut c_void {
+            (*raw.cast::<$session>())
+                .take()
+                .map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
+        }
+
+        /// # Safety
+        /// Session is null or an unfreed pointer from create.
+        #[cfg_attr($export, export_name = concat!($prefix, "free"))]
+        pub unsafe extern "C" fn exact_session_free(raw: *mut c_void) {
+            if !raw.is_null() {
+                drop(Box::from_raw(raw.cast::<$session>()));
+            }
+        }
+
+        /// # Safety
+        /// The session is live and exclusive. The acknowledgement is readable.
+        #[cfg_attr($export, export_name = concat!($prefix, "refuse"))]
+        pub unsafe extern "C" fn exact_session_refuse(
+            raw: *mut c_void,
+            ack: *const Acknowledgement,
+        ) -> bool {
+            (*raw.cast::<$session>()).refuse_revision(*ack)
+        }
+    };
 }
 
-/// # Safety
-/// Session and acknowledgement are live; session is exclusive.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_acknowledge(
-    raw: *mut c_void,
-    ack: *const Acknowledgement,
-) -> bool {
-    (*raw.cast::<Session>()).acknowledge_revision(*ack)
-}
-
-/// # Safety
-/// Session is exclusive and len writable; drains the refusal, borrowed until the next output.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_error(raw: *mut c_void, len: *mut usize) -> *const u8 {
-    let bytes = (*raw.cast::<Session>()).error_output();
-    *len = bytes.len();
-    bytes.as_ptr()
-}
-
-/// # Safety
-/// Session is live and exclusive. Release each nonnull revision once.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_take(raw: *mut c_void) -> *mut c_void {
-    (*raw.cast::<Session>())
-        .take()
-        .map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
-}
-
-/// # Safety
-/// Session is null or an unfreed pointer from create.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_free(raw: *mut c_void) {
-    if !raw.is_null() {
-        drop(Box::from_raw(raw.cast::<Session>()));
-    }
-}
+session_entries!(
+    "exact_session_",
+    Session,
+    any(not(feature = "captured-archive"), exact_apple_canvas)
+);
 
 #[cfg(test)]
 mod snapshot_tests;
 // The current engine's sessions, made through its link registry.
 #[cfg(all(test, not(exact_core_product)))]
 mod tests;
-
-/// # Safety
-/// Session and acknowledgement are live; session is exclusive.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-pub unsafe extern "C" fn exact_session_refuse(
-    raw: *mut c_void,
-    ack: *const Acknowledgement,
-) -> bool {
-    (*raw.cast::<Session>()).refuse_revision(*ack)
-}
 
 #[cfg(not(exact_core_no_std))]
 mod observation;
@@ -904,6 +969,8 @@ pub mod button_metrics;
 mod core_product;
 #[cfg(not(exact_apple_canvas))]
 use core_product as exact_engine_selected;
+#[cfg(all(target_os = "macos", not(exact_core_product)))]
+pub use core_product::clock_place::device as device_place;
 #[cfg(exact_apple_canvas)]
 #[path = "../canvas/session.rs"]
 pub mod canvas;

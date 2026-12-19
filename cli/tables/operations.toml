@@ -15,11 +15,14 @@
 #   handler       the Rust path of a `fn(&exact_op::Request) -> exact_op::Outcome`;
 #                 a handler in another crate is named by that crate's path
 #   hosts         the hosts it runs on; empty means it takes no host, and a
-#                 verb with hosts needs one, unless `engine`
+#                 verb with hosts needs one, unless `engine` or `without_host`
 #   engine        optional, false by default: true for a session verb, whose
 #                 host is optional; with none it acts on the session's own
 #                 engine (LLP 1172.025 A2a). A host it does not list is
 #                 refused by name: the session holds no other host yet
+#   without_host  optional, for a verb that is not `engine`: makes its host
+#                 optional and says what it does with none, as `exact help`
+#                 prints it ("builds for the web")
 #   target        optional: name, required, help
 #   flags         its own flags (each a boolean switch): name, help
 #   args          its named arguments, each taking a value as `--name <value>`
@@ -1906,19 +1909,20 @@ refused = '{"type":"object","required":["checkpoint"],"additionalProperties":fal
 [[operation]]
 verb = "test"
 summary = "Run authored Contract tests in fresh hostless sessions."
-description = "Run the selected test file, or app.test.contract, one fresh session per test. Reports failures, injected replies and the journal checkpoint."
+description = "Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run."
 handler = "crate::ops::verify::test"
 target = { name = "file", required = false, help = "Test file or standalone component file." }
 hosts = []
 side_effects = ["writes-files", "spawns"]
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.refused", "verify.false"]
+refusals = ["session.no-app", "session.refused", "verify.false", "verify.incomplete"]
 output = """
 {"type":"object","required":["tests"],"additionalProperties":false,"properties":{
   "tests":{"type":"array","items":{"type":"object","additionalProperties":false,
     "required":["name","failures","injected","carrier_asks","inputs","checkpoint"],
     "properties":{"name":{"type":"string"},"failures":{"type":"array","items":{"type":"string"}},
+      "unknown":{"type":"string","description":"Why the test could not run."},
       "injected":{"type":"array","items":{"type":"object"}},"carrier_asks":{"type":"integer"},
       "inputs":{"type":"array","items":{"type":"string"}},"checkpoint":{"type":["string","null"]}}
   }}
@@ -1928,10 +1932,11 @@ output = """
 verb = "verify"
 summary = "Check hostless app facts and print a receipt."
 description = """
-Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. Authored tests in app.test.contract
-use `at`, `before data`, inputs, `expect no requests`, and `expect request`.
-Fresh sessions replay counterexamples. Long walks return a wait handle."""
+Walks check errors, controls, reachability, URLs and reply order.
+Exhaustive walks keep every path. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method M]`
+with `times == N` or `has header "name"`. Failures replay in fresh sessions.
+Long walks return a handle."""
 handler = "crate::ops::verify::verify"
 flags = [
     { name = "handle", help = "Return the walk's handle immediately; take its receipt with exact wait." },
@@ -2135,7 +2140,7 @@ Linux opens a native window and restarts it after a valid edit. Saved
 data uses a separate dev directory. Pass `--once` to build and return."""
 handler = "crate::ops::dev::run"
 hosts = ["web", "ios", "macos", "linux"]
-host_optional = true
+without_host = "serves the app interactively"
 flags = [
   { name = "pick", help = "Open an interactive iOS Simulator picker before launching iOS." },
   { name = "no-interactive", help = "Disable TTY single-key controls and interactive pickers." },
@@ -2224,7 +2229,7 @@ session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
 For one editor buffer, use `--stdin` with optional `--stdin-as <path>`."""
 handler = "crate::ops::check::run"
 hosts = ["web", "ios", "macos", "android", "linux"]
-host_optional = true
+without_host = "checks Contract and skips target admission"
 target = { name = "path", required = false, help = "Contract file to check (default app.contract)." }
 flags = [
   { name = "stdin", help = "Read the root Contract file from stdin." },
@@ -2335,7 +2340,7 @@ an unsigned Debian package for x86-64. Set its version with --version.
 Xcode links Swift modules. Use --profile app-drop for an IPA or APK."""
 handler = "crate::ops::release::build"
 hosts = ["web", "ios", "android", "macos", "windows", "linux"]
-host_optional = true
+without_host = "builds for the web"
 flags = [
   { name = "release", help = "Request release packaging." },
   { name = "plan", help = "Show the host and blockers without building or downloading." },
@@ -2367,6 +2372,7 @@ refusals = [
   "build.host-unavailable",
   "build.stamp-refused",
   "check.finding",
+  "check.warning",
 ]
 output = '''
 {
@@ -2420,16 +2426,16 @@ output = '''
 verb = "push"
 summary = "Check, stage or publish local updates."
 description = """
-Check before signing, then stage. Use --set with --check or --publish for a local origin."""
+Check before signing. Verify plan decoding separately for mobile pairs and release sets."""
 handler = "crate::ops::release::push"
 hosts = []
 flags = [
-  { name = "check", help = "Compare a pair or signed release set." },
-  { name = "publish", help = "Switch a checked local release set." },
-  { name = "stage", help = "Verify and stage a signed candidate locally." },
+  { name = "check", help = "Compare a pair or signed set." },
+  { name = "publish", help = "Switch to a checked set." },
+  { name = "stage", help = "Verify and stage a signed candidate." },
 ]
 args = [
-  { name = "set", type = "path", required = false, help = "Release set JSON." },
+  { name = "set", type = "path", required = false, help = "Release set JSON for --check or --publish." },
   { name = "fleet-sha256", type = "string", required = false, help = "Require this inventory digest and no exclusions." },
   { name = "profile", type = "string", required = false, help = "Policy-only distribution profile." },
   { name = "bootstrap", type = "path", required = false, help = "Binary delivery.json." },
@@ -2446,7 +2452,11 @@ output = '''
 {
   "type": "object",
   "additionalProperties": false,
-  "anyOf": [{"required":["state","target","bootstrap_sha256","bootstrap_provenance","recovery","release","manifest_sha256","manifest_bytes","comparison"]},{"required":["profile","admitted","published","verdict"]},{"required":["state","changed","excluded","fleet_sha256","comparison","bootstrap_provenance"]}],
+  "anyOf": [
+    {"required":["state","target","bootstrap_sha256","bootstrap_provenance","plan_decoding","recovery","release","manifest_sha256","manifest_bytes","comparison"]},
+    {"required":["profile","admitted","published","verdict"]},
+    {"required":["state","changed","excluded","fleet_sha256","comparison","bootstrap_provenance","plan_decoding"]}
+  ],
   "properties": {
     "profile": {"type":"string"}, "admitted": {"type":"boolean"}, "published": {"enum":[false]}, "verdict": {"type":"string"},
     "state": { "enum": ["checked", "staged", "published", "unchanged"] },
@@ -2454,6 +2464,7 @@ output = '''
     "target": { "type": "string" },
     "bootstrap_sha256": { "type": "string" },
     "bootstrap_provenance": { "enum": ["unverified"] },
+    "plan_decoding": { "enum": ["pending", "passed"] },
     "recovery": { "type": "object" },
     "release": { "type": ["object", "null"] },
     "manifest_sha256": { "type": "string" },

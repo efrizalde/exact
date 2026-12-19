@@ -43,7 +43,7 @@ pub const COLUMNS: ColumnLink = ColumnLink {
         line: unset_line,
         ..link(exact_num::push_js)
     },
-    kind: if support::WAKE_ROWS {
+    kind: if support::WAKE_ROWS || support::ORIENTATION_ROWS {
         support::held_kind
     } else {
         support::carried
@@ -76,13 +76,20 @@ fn publish(
         Value::Number(n) => Operand::Number(*n),
         other => other.as_str().map_or(Operand::Other, Operand::Text),
     });
-    // A computed wake request outside its two words is unset and journaled, as a value
-    // of another kind is; the compiler refuses such a literal (LLP 1172.008.001 D2).
+    // A computed screen request outside its grammar is unset and journaled.
+    // The compiler refuses such a literal (LLP 1172.008.001).
     let operand = match operand {
         Some(Operand::Text(word))
             if support::WAKE_ROWS
                 && column == crate::vocab::PropId::Wakelock as u16
                 && !matches!(word, "screen" | "none") =>
+        {
+            Some(Operand::Other)
+        }
+        Some(Operand::Text(word))
+            if support::ORIENTATION_ROWS
+                && column == crate::vocab::PropId::Orientationlock as u16
+                && !exact_plan::orientation::WORDS.contains(&word) =>
         {
             Some(Operand::Other)
         }
@@ -250,8 +257,7 @@ fn state(properties: &exact_core::scene_delta::Properties) -> (u32, u32) {
     )
 }
 
-/// The kind of the column a property of this ordinal is carried as, the admitted wake
-/// request's among them.
+/// The column kind for a property, including selected screen requests.
 pub fn carried_kind(prop: u16) -> Option<Kind> {
     (COLUMNS.kind)(prop)
 }
@@ -260,10 +266,7 @@ pub fn carried_kind(prop: u16) -> Option<Kind> {
 pub fn needs_columns(p: &Plan) -> bool {
     crate::lists::uses_window(p)
         || authored_columns(p)
-        || (cfg!(any(not(exact_core_product), exact_button_metrics))
-            && p.bindings.iter().any(|b| {
-                b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::ControlSize as u16
-            }))
+        || (crate::sites::BUTTON_METRICS && crate::needs_button_metrics(p))
         || p.nodes.iter().any(|n| {
             crate::sites::form_control(p, &n) == Some(exact_core::layout_seam::LayoutKind::Range)
         })
@@ -288,6 +291,9 @@ pub(crate) fn column(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> O
 /// A binding's lowering: its row in the admission table, else its column.
 #[inline(always)]
 pub(crate) fn rule_of(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> Option<Lower> {
+    if crate::implicit_control_size(b) {
+        return Some(Lower::Metadata);
+    }
     support::binding(b.kind, b.id).or_else(|| match b.kind {
         BindingKind::Style => crate::terminal_style(&crate::binding_name(b)),
         BindingKind::Prop => column(b, columns),

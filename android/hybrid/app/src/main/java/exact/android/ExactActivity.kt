@@ -51,11 +51,6 @@ class ExactActivity : WakeActivity() {
         DELTA,
     }
 
-    private data class DeferredUiCallback(
-        val targetSeq: Long,
-        val action: () -> Unit,
-    )
-
     private class OwnerSettleWaiter(
         var targetAckSeq: Long,
         var followUpAllowed: Boolean,
@@ -64,7 +59,7 @@ class ExactActivity : WakeActivity() {
 
     private val owner = OwnerGate("ExactOwner")
     private val deadlineWake = DeadlineWake(owner, { sessionHandle }, { nowMs() }) { drainOwner() }
-    private val deferredUiCallbacks = ArrayDeque<DeferredUiCallback>(8)
+    private val fieldResults = FieldResults { activityDestroyed }
     private var ownerSettleWaiters: ArrayList<OwnerSettleWaiter>? = null
     private var lastIssuedFlightSeq: Long = 0L
     private var consecutiveDecodeFailures: Int = 0
@@ -139,6 +134,10 @@ class ExactActivity : WakeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val appHost = application as? ExactAppHost
+        if (EXACT_OPEN_URL && appHost == null) {
+            check(!ROOT_SETTINGS) { "Persisted state requires a shared Android app session" }
+        }
         if (EXACT_LOCAL_CALLS) localCalls?.restoreRequests(savedInstanceState)
         if (EXACT_WALL_CLOCK) wallClock?.register()
         bootStartMs = SystemClock.uptimeMillis()
@@ -160,7 +159,6 @@ class ExactActivity : WakeActivity() {
         windowInsets = ExactWindowInsets(this, density, ::resizeWindow)
         val initialWindow = windowInsets.current
         val bootDark = darkMode
-        val appHost = application as? ExactAppHost
         val launchSpec = resolveLaunchIntent(intent, savedInstanceState, appHost)
         isPrimaryWindow = launchSpec.isPrimary
         isRootedWindow = launchSpec.isRooted
@@ -169,6 +167,8 @@ class ExactActivity : WakeActivity() {
         if (appHost != null) {
             windowSessionId = appHost.nextSessionId()
             appHost.registerActivity(windowSessionId, this)
+        } else if (EXACT_OPEN_URL) {
+            windowSessionId = 1L
         }
         val primaryArg = isPrimaryWindow
         val rootedArg = isRootedWindow
@@ -225,18 +225,20 @@ class ExactActivity : WakeActivity() {
             val exlsManifest = try { exlsFuture.get() } catch (_: Throwable) { null }
             if (owner.isClosed()) return@post
             preloadCache.enqueueLaunchRequests(plan, initialUrl, exlsManifest, httpTransport)
-            val sharedApp = appHost?.sharedAppHandle(plan) ?: 0L
+            val sharedApp = urlApp(plan, appHost?.sharedAppHandle(plan))
             appHandle = sharedApp
             val keptBytes = if (primaryArg && !rootedArg) keptStore.read() else null
             val h = ExactIbexBoot.createSessionHandle(
                 assets, sharedApp, sidArg, primaryArg, rootedArg, initialUrl, savedNav,
                 plan, keptBytes, initialWindow, measurer, waker,
             )
+            if (EXACT_OPEN_URL) check(h != 0L) { "Could not open the URL app session" }
             if (h != 0L) {
                 if (owner.isClosed()) {
                     Native.destroy(h)
                     return@post
                 }
+                if (LIST_PLACEMENT) PlacementNative.scale(h, windowInsets.density)
                 sized = initialWindow
                 // Before the first revision is taken: a plan without cover is laid out in the safe area.
                 syncViewportFit(h)
@@ -275,9 +277,10 @@ class ExactActivity : WakeActivity() {
         images = ImageStore(this, assets, httpTransport, preloadCache::rewriteOrigin) {
             canvasView.postOnAnimation(flushImagesRunnable)
         }
+        if (IMAGE_EVENTS) images.bindImageEvents(scene, owner, { sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi)
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
-        rootLayout = FrameLayout(this)
+        rootLayout = FieldScrollLayout(this)
         canvasView = ExactCanvasView(
             context = this,
             scene = scene,
@@ -295,6 +298,22 @@ class ExactActivity : WakeActivity() {
                 if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.syncNativeViewHost()
             },
         )
+        if (LIST_PLACEMENT) scene.placements.attach({ report ->
+            owner.post {
+                val h = sessionHandle
+                if (h == 0L) return@post
+                if (report.sequence == null) scrollWakeCount += 1
+                report.send(h, nowMs())
+                drainOwner()
+                if (report.live) postOwnerResult { scene.placements.delivered(scene, report) }
+            }
+        }) { node ->
+            val sheet = if (::dialogHost.isInitialized) dialogHost.sheetCanvasFor(node) else null
+            with(sheet ?: canvasView) {
+                scrolledLocally(node)
+                invalidate()
+            }
+        }
         scene.layoutMotion.onFrame {
             canvasView.layoutFrame()
             if (::dialogHost.isInitialized) dialogHost.layoutFrame()
@@ -465,74 +484,21 @@ class ExactActivity : WakeActivity() {
                 checkInputFrame()
                 owner.post {
                     val h = sessionHandle
-                    var accepted = false
-                    var queued = false
-                    var outcome = DrainOutcome.IDLE
-                    var waitSeq = 0L
-                    if (h != 0L) {
-                        accepted = Native.text(h, rev, nodeId, gen, value, secure, nowMs())
-                        outcome = drainOwner()
-                        if (outcome == DrainOutcome.WITHHELD) {
-                            waitSeq = Native.inFlightSeq(h) + 1L
-                        }
-                        queued = try {
-                            Native.fieldEditQueued(h, rev, nodeId, gen)
-                        } catch (_: UnsatisfiedLinkError) {
-                            false
-                        }
-                    }
-                    postOwnerResult {
-                        if (activityDestroyed) return@postOwnerResult
-                        if (outcome == DrainOutcome.WITHHELD && waitSeq > 0L) {
-                            deferredUiCallbacks.addLast(
-                                DeferredUiCallback(waitSeq) { onSettled(gen, accepted, queued) },
-                            )
-                        } else {
-                            onSettled(gen, accepted, queued)
-                        }
-                    }
+                    val accepted = h != 0L && Native.text(h, rev, nodeId, gen, value, secure, nowMs())
+                    settleField(h, rev, nodeId, gen, accepted, onSettled)
                 }
             },
             onDispatchSubmit = { nodeId, rev, gen, flushText, secure, onSettled ->
                 owner.post {
                     val h = sessionHandle
-                    var accepted = false
-                    var queued = false
-                    var outcome = DrainOutcome.IDLE
-                    var waitSeq = 0L
-                    if (h != 0L) {
-                        val flushOk = if (flushText != null) {
-                            Native.text(h, rev, nodeId, gen, flushText, secure, nowMs())
-                        } else {
-                            true
-                        }
-                        if (flushOk) {
-                            accepted = try {
-                                Native.submit(h, rev, nodeId, gen, nowMs())
-                            } catch (_: UnsatisfiedLinkError) {
-                                false
-                            }
-                        }
-                        outcome = drainOwner()
-                        if (outcome == DrainOutcome.WITHHELD) {
-                            waitSeq = Native.inFlightSeq(h) + 1L
-                        }
-                        queued = try {
-                            Native.fieldEditQueued(h, rev, nodeId, gen)
-                        } catch (_: UnsatisfiedLinkError) {
-                            false
-                        }
+                    val ready = h != 0L &&
+                        (flushText == null || Native.text(h, rev, nodeId, gen, flushText, secure, nowMs()))
+                    val accepted = ready && try {
+                        Native.submit(h, rev, nodeId, gen, nowMs())
+                    } catch (_: UnsatisfiedLinkError) {
+                        false
                     }
-                    postOwnerResult {
-                        if (activityDestroyed) return@postOwnerResult
-                        if (outcome == DrainOutcome.WITHHELD && waitSeq > 0L) {
-                            deferredUiCallbacks.addLast(
-                                DeferredUiCallback(waitSeq) { onSettled(gen, accepted, queued) },
-                            )
-                        } else {
-                            onSettled(gen, accepted, queued)
-                        }
-                    }
+                    settleField(h, rev, nodeId, gen, accepted, onSettled)
                 }
             },
             onDispatchFocus = { nodeId, rev, gen, hasFocus ->
@@ -946,10 +912,22 @@ class ExactActivity : WakeActivity() {
         }
     }
 
-    private fun flushDeferredUiCallbacksThrough(seq: Long) {
-        while (deferredUiCallbacks.isNotEmpty() && deferredUiCallbacks.first().targetSeq <= seq) {
-            deferredUiCallbacks.removeFirst().action()
+    private fun settleField(
+        h: Long,
+        rev: Long,
+        nodeId: Int,
+        gen: Int,
+        accepted: Boolean,
+        onSettled: FieldSettlement,
+    ) {
+        val withheld = h != 0L && drainOwner() == DrainOutcome.WITHHELD
+        val targetSeq = if (withheld) Native.inFlightSeq(h) + 1L else 0L
+        val queued = h != 0L && try {
+            Native.fieldEditQueued(h, rev, nodeId, gen)
+        } catch (_: UnsatisfiedLinkError) {
+            false
         }
+        postOwnerResult(fieldResults.Result(targetSeq, gen, accepted, queued, onSettled))
     }
 
     private fun dispatchSettledWaiters(ready: ArrayList<() -> Unit>) {
@@ -1069,6 +1047,9 @@ class ExactActivity : WakeActivity() {
             dispatchWindowIntents(this, intents, appHandle, isPrimaryWindow)
         }
         if (ExactClipboardWriter.selected) clipboard?.drain()
+        if (EXACT_OPEN_URL) drainOpenUrls(h, appHandle) {
+            activityResumed && !activityDestroyed && sessionHandle == h
+        }
         worldPostQueue.drainOnOwner(h, worldHost) {
             postOwnerResult {
                 if (activityDestroyed || !::canvasView.isInitialized) {
@@ -1096,9 +1077,9 @@ class ExactActivity : WakeActivity() {
                 canvasView.syncAccessibilityTrackingBeforeDelta()
                 if (::dialogHost.isInitialized) dialogHost.syncAccessibilityTrackingBeforeDelta()
                 val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
-                var applied = try {
+                var applied = true
+                val commands = try {
                     scene.applyDelta(delta)
-                    true
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
                     if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1113,14 +1094,15 @@ class ExactActivity : WakeActivity() {
                         throw e
                     }
                     consecutiveDecodeFailures++
-                    false
+                    applied = false
+                    null
                 }
                 if (applied && nvHost != null) {
                     val err = nvHost.publishNativeViewScene(
                         rev = rev,
                         whole = whole,
                         onCanvasUpdated = { canvasView.syncGesturesFromScene() },
-                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode) },
+                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null) },
                     )
                     if (err != null) {
                         if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1132,7 +1114,9 @@ class ExactActivity : WakeActivity() {
                     }
                 }
                 if (applied) {
+                    if (LIST_PLACEMENT) scene.placements.commit(scene)
                     consecutiveDecodeFailures = 0
+                    canvasView.applyAuthoredScroll()
                     syncSceneImages()
                     if (::videoHost.isInitialized) {
                         videoHost.sync()
@@ -1141,16 +1125,30 @@ class ExactActivity : WakeActivity() {
                         // Preserve exact plain-app publication order (images -> video -> gestures
                         // -> dialogs -> fields) when native views are compiled out.
                         canvasView.syncGesturesFromScene()
-                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode)
+                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null)
                     }
                     if (scene.editableChanged || scene.editableIds.isNotEmpty()) {
                         syncNativeFields()
+                    }
+                    if ((LIST_REVEALS || FIELD_COMMANDS) && commands != null) {
+                        // A sheet without a canvas yet drops its reveals rather than move the covered page.
+                        val sheet = ::dialogHost.isInitialized && dialogHost.hasOpenDialog()
+                        val canvas = if (sheet) dialogHost.topCanvas() else canvasView
+                        if (FIELD_COMMANDS) {
+                            commands.applyFieldCommands({ run, last -> canvas?.revealRows(run, last) }) { id ->
+                                val fields = if (sheet) dialogHost.topFields() else fieldHost
+                                fields?.applyFieldCommand(id)
+                            }
+                        } else {
+                            canvas?.revealRows(commands, true)
+                        }
                     }
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true
                         window.setBackgroundDrawable(null)
                     }
                     canvasView.onSceneUpdated()
+                    if (::dialogHost.isInitialized) dialogHost.onSceneUpdated()
                     if (ExactPredictiveBack.ENABLED) {
                         canvasView.onPredictiveBackSceneUpdated(
                             ::dialogHost.isInitialized && dialogHost.hasOpenDialog(),
@@ -1160,7 +1158,7 @@ class ExactActivity : WakeActivity() {
                         scene.entriesChanged = false
                         syncBackCallback()
                     }
-                    flushDeferredUiCallbacksThrough(flightSeq)
+                    fieldResults.flushThrough(flightSeq)
                     if (!reportedFullyDrawn && settled && scene.roots.isNotEmpty()) {
                         reportedFullyDrawn = true
                         canvasView.postOnAnimation {
@@ -1204,7 +1202,7 @@ class ExactActivity : WakeActivity() {
             val releaseSeq = settledFlightSeq + 1L
             postOwnerResult {
                 if (!activityDestroyed) {
-                    flushDeferredUiCallbacksThrough(releaseSeq)
+                    fieldResults.flushThrough(releaseSeq)
                 }
             }
         }
@@ -1331,6 +1329,11 @@ class ExactActivity : WakeActivity() {
             val h = sessionHandle
             sessionHandle = 0L
             if (h != 0L) Native.destroy(h)
+            if (EXACT_OPEN_URL && application !is ExactAppHost) {
+                val app = appHandle
+                appHandle = 0L
+                if (app != 0L) Native.appDestroy(app)
+            }
         }
         if (::httpTransport.isInitialized) httpTransport.shutdown()
         if (::images.isInitialized) images.shutdown()
@@ -1345,17 +1348,37 @@ class ExactActivity : WakeActivity() {
         const val NATIVE_EVENT_BLUR = 5
         fun shouldInterceptBack(predictiveBackEnabled: Boolean): Boolean = predictiveBackEnabled
 
-        fun shouldDispatchFieldEdit(
-            composing: Boolean,
-            value: String,
-            lastDispatched: String?,
-        ): Boolean = !composing && value != lastDispatched
-
         fun shouldSyncFieldText(
             hasFocus: Boolean,
             composing: Boolean,
             currentText: String,
             nodeText: String,
         ): Boolean = !hasFocus && !composing && currentText != nodeText
+    }
+}
+
+// A withheld edit waits for the publication after the one already in flight.
+internal class FieldResults(private val destroyed: () -> Boolean) {
+    private val waiting = ArrayDeque<Result>(8)
+
+    inner class Result(
+        val targetSeq: Long,
+        private val generation: Int,
+        private val accepted: Boolean,
+        private val queued: Boolean,
+        private val onSettled: FieldSettlement,
+    ) : Runnable {
+        override fun run() {
+            if (destroyed()) return
+            if (targetSeq > 0L) waiting.addLast(this) else deliver()
+        }
+
+        fun deliver() = onSettled(generation, accepted, queued)
+    }
+
+    fun flushThrough(seq: Long) {
+        while (waiting.isNotEmpty() && waiting.first().targetSeq <= seq) {
+            waiting.removeFirst().deliver()
+        }
     }
 }

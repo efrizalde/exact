@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const CHECK: &str = "exact push --check --bootstrap delivery.json --recovery prior/update.json --candidate next/manifest.json";
 pub(super) const STAGE: &str = "exact push --stage --bootstrap delivery.json --recovery prior/update.json --candidate next/update.json --out stage";
 const STATE: &[u8] = br#"{"collections":{},"byte_store":{"min_reader_version":1,"written_version":1},"game_save":null}"#;
-const PLAN: &[u8] = b"updated plan";
+const PLAN: &[u8] = b"component Hello:\n  view:\n    text \"Hello world\"\n";
 
 #[derive(Clone)]
 pub struct Pair {
@@ -146,7 +146,20 @@ impl Pair {
 }
 
 #[test]
+fn ios_check_accepts_a_forma_length_alias_to_the_base_scale() {
+    let app = include_bytes!("../../../engine/core-products/fixtures/length-alias/app.contract");
+    let design = include_bytes!("../../../engine/core-products/fixtures/length-alias/app.forma");
+    let files = [
+        ("app.contract", app.as_slice()),
+        ("app.forma", design.as_slice()),
+    ];
+    let (out, _) = super::run("exact check ios", &files);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+}
+
+#[test]
 fn the_staged_generation_opens_in_the_delivery_client() {
+    assert!(exact_plan::Plan::decode(PLAN).is_err());
     for target in ["ios-arm64", "android-arm64"] {
         let pair = Pair::at(now(), target, 1, 2, false, STATE);
         let (check, _) = super::run(CHECK, &pair.inputs());
@@ -157,6 +170,10 @@ fn the_staged_generation_opens_in_the_delivery_client() {
         );
         let (env, dir) = super::run(&command, &pair.inputs());
         assert_eq!(env.verdict, Verdict::Pass, "{:?}", env.findings);
+        for receipt in [&check, &env] {
+            assert_eq!(receipt.result["plan_decoding"], "pending");
+            assert!(receipt.text.contains("Plan decoding pending"));
+        }
         assert_eq!(env.result["state"], "staged");
         assert_eq!(env.result["release"]["sequence"], 2);
         assert_eq!(env.result["recovery"]["sequence"], 1);

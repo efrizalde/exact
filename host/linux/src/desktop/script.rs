@@ -1,13 +1,25 @@
-//! Run one bytecode carrier per window, off both GTK and the engine thread.
+//! Run one application worker per window, off both GTK and the engine thread.
 use super::*;
 use crate::{Answer, Calls};
 use exact_plan::{Plan, Value};
 use std::sync::{mpsc::SyncSender, Arc};
 
+const QUEUE_CAPACITY: usize = 128;
+
 struct Request {
     source: String,
     args: Vec<u8>,
     answer: Answer,
+}
+
+impl Request {
+    fn invoke(self, app: &mut api::script::IbexAppCarrier) {
+        let reply = app
+            .invoke_bytes(&self.source, &self.args)
+            .map(|(bytes, _)| bytes)
+            .map_err(|e| e.to_call_failure(&self.source));
+        self.answer.complete(reply);
+    }
 }
 
 pub(super) type Store = Box<dyn FnMut(&str, &[u8]) -> exact_engine_api::Reply + Send>;
@@ -24,7 +36,7 @@ impl<const DURABLE: bool> Worker<DURABLE> {
         module: Vec<u8>,
         mut native: Option<(Vec<String>, Store)>,
     ) -> Result<Self, String> {
-        let (send, recv) = mpsc::sync_channel::<Request>(128);
+        let (send, recv) = mpsc::sync_channel::<Request>(QUEUE_CAPACITY);
         let (ready, started) = mpsc::sync_channel(1);
         let owner = Arc::new(());
         let window = Arc::downgrade(&owner);
@@ -53,11 +65,7 @@ impl<const DURABLE: bool> Worker<DURABLE> {
                         }
                         continue;
                     }
-                    let reply = app
-                        .invoke_bytes(&request.source, &request.args)
-                        .map(|(bytes, _)| bytes)
-                        .map_err(|e| e.to_call_failure(&request.source));
-                    request.answer.complete(reply);
+                    request.invoke(&mut app);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -89,11 +97,16 @@ impl<const DURABLE: bool> Calls for Worker<DURABLE> {
     fn call(&mut self, source: &str, arguments: &[Value], answer: Answer) {
         let mut writer = exact_plan::bytes::Writer::default();
         Value::List(arguments.to_vec().into()).encode(&mut writer);
-        let request = Request {
+        self.enqueue(Request {
             source: source.into(),
             args: writer.into_vec(),
             answer,
-        };
+        });
+    }
+}
+
+impl<const DURABLE: bool> Worker<DURABLE> {
+    fn enqueue(&self, request: Request) {
         let queue = self.send.as_ref().unwrap();
         let failed = match queue.try_send(request) {
             Ok(()) => return,
@@ -131,3 +144,74 @@ pub fn run<const MOTION: bool>() -> Result<(), String> {
         Worker::<false>::open(plan.clone(), module.clone(), None)
     })
 }
+
+#[cfg(feature = "origin")]
+pub(super) struct CollectionCalls<C> {
+    worker: Worker<false>,
+    replies: Arc<crate::answer::Mailbox>,
+    pending: HashMap<u64, C>,
+    next: u64,
+}
+
+#[cfg(feature = "origin")]
+impl<C> CollectionCalls<C> {
+    pub(super) fn open(
+        plan: &Plan,
+        module: Vec<u8>,
+        input: Sender<Action>,
+    ) -> Result<Self, String> {
+        Ok(Self::attach(
+            Worker::open(plan.clone(), module, None)?,
+            input,
+        ))
+    }
+
+    fn attach(worker: Worker<false>, input: Sender<Action>) -> Self {
+        let replies = Arc::new(crate::answer::Mailbox::default());
+        let live = Arc::downgrade(&worker._owner);
+        replies.wake_with(Box::new(move || {
+            if live.upgrade().is_some() {
+                let _ = input.send(Action::Wake);
+            }
+        }));
+        Self {
+            worker,
+            replies,
+            pending: HashMap::new(),
+            next: 0,
+        }
+    }
+
+    pub(super) fn dispatch(&mut self, calls: Vec<exact_engine_api::Call<C>>) {
+        for call in calls {
+            let id = self.next;
+            self.next = id.checked_add(1).expect("application call id exhausted");
+            self.pending.insert(id, call.capability);
+            self.worker.enqueue(Request {
+                source: call.source,
+                args: call.args,
+                answer: Answer::to(id, self.replies.clone()),
+            });
+        }
+    }
+
+    pub(super) fn drain(&mut self, mut deliver: impl FnMut(C, exact_engine_api::Reply)) {
+        for message in self.replies.take() {
+            let crate::answer::Mail::Called(id, result) = message else {
+                unreachable!("only application calls use this mailbox")
+            };
+            if let Some(capability) = self.pending.remove(&id) {
+                deliver(capability, exact_engine_api::Reply::Called(result));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "account")]
+mod account;
+#[cfg(feature = "account")]
+pub(super) use account::AccountCalls;
+
+#[cfg(all(test, feature = "origin"))]
+#[path = "script_tests.rs"]
+mod tests;

@@ -15,6 +15,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
     }
 
+    pub(super) fn test_name(&mut self, target: &str) -> Result<String, String> {
+        self.require_test()?;
+        let node = self.test_node(target)?;
+        let name = self.engine.read_engine().control_name(node)?;
+        name.ok_or_else(|| format!("no accessible control has test ID {target:?}"))
+    }
+
     pub(super) fn test_focus(&mut self, target: &str) -> Result<bool, String> {
         self.require_test()?;
         let node = self.test_node(target)?;

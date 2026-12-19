@@ -255,7 +255,7 @@ fn reactive_cycles(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
                         continue;
                     }
                     out.extend(m.refreshes.iter().map(|(n, _)| n.as_str()));
-                    if let Some((name, _)) = &m.then {
+                    for (name, _) in m.continuations() {
                         if let Some(a) = c.actions.iter().find(|a| &a.name == name) {
                             effects(&a.body, &mut out, &mut sends);
                         }

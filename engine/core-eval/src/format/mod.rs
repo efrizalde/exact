@@ -5,19 +5,10 @@
 //! input), D8 (linked by use, the router's way); LLP 1116 D8 (decimal,
 //! currency and percent numbers); LLP 1116.020 D8 (a day's label)
 //!
-//! Nothing outside [`crate::RunnerLinks`] names this module: `ALL` fills
-//! `format` with [`formatting`], and the web registers it from
-//! `exact-web-capabilities` only for a plan that calls one of these, so an
-//! app that doesn't carries none of this code. `formatTime` is the core's
-//! (`stdlib.rs`), as `formatClockTime` was, in `en-US`. The strings here are
-//! `Intl`'s in `en-US`, and [`locale`]'s in the locale of the format data a
-//! plan bakes for its strings tables (LLP 1054.000.003 D6); the oracle tables
-//! are `runner/tests/it/format.rs` and `format_locales.rs`.
-//!
-//! The core's evaluator compiles this file as well and calls the `en-US` entries
-//! ([`format_date`], [`format_day`], [`format_number`], [`fixed`], [`decimal`]) from the
-//! step of the function a plan calls, so each has one body in both engines
-//! (`engine/core-eval/src/calls.rs`).
+//! [`formatting`] selects the locale from the plan's baked tables.
+//! Generated call steps use individual `en-US` helpers directly. Keeping those
+//! helpers inside the evaluator avoids exporting them alongside the steps
+//! in release products (LLP 1190 C7).
 
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -64,7 +55,7 @@ fn style(args: &[Value], i: usize) -> Option<&str> {
 
 /// `formatDate(input, utcOffset, style)` in `en-US`. Each `en-US` entry is its own
 /// function, so a product that calls one links that one.
-pub fn format_date(args: &[Value]) -> Option<Value> {
+pub(super) fn format_date(args: &[Value]) -> Option<Value> {
     let style = match style(args, 2)? {
         "medium" => Style::Medium,
         "month-year" => Style::MonthYear,
@@ -79,7 +70,7 @@ pub fn format_date(args: &[Value]) -> Option<Value> {
 }
 
 /// `formatDay(then, now, utcOffset, mode)` in `en-US`.
-pub fn format_day(args: &[Value]) -> Option<Value> {
+pub(super) fn format_day(args: &[Value]) -> Option<Value> {
     let mode = match style(args, 3)? {
         "day" => DayMode::Day,
         "day-time" => DayMode::DayTime,
@@ -91,7 +82,7 @@ pub fn format_day(args: &[Value]) -> Option<Value> {
 }
 
 /// `formatNumber(n, style, code or digits)` in `en-US`.
-pub fn format_number(args: &[Value]) -> Option<Value> {
+pub(super) fn format_number(args: &[Value]) -> Option<Value> {
     Some(match (style(args, 1)?, num(args, 2)) {
         ("compact", _) => compact(num(args, 0)?),
         ("decimal", Some(d)) => decimal_digits(num(args, 0)?, digits(d, 100)? as usize),
@@ -100,12 +91,12 @@ pub fn format_number(args: &[Value]) -> Option<Value> {
 }
 
 /// `toFixed(x, digits)`.
-pub fn fixed(args: &[Value]) -> Option<Value> {
+pub(super) fn fixed(args: &[Value]) -> Option<Value> {
     Some(to_fixed(num(args, 0)?, digits(num(args, 1)?, 100)?))
 }
 
 /// `formatDecimal(units, digits)`.
-pub fn decimal(args: &[Value]) -> Option<Value> {
+pub(super) fn decimal(args: &[Value]) -> Option<Value> {
     Some(format_decimal(num(args, 0)?, digits(num(args, 1)?, 20)?))
 }
 

@@ -164,11 +164,12 @@ impl PlanBuilder {
         if let Some(code) = self.bodies.get(&bytes) {
             return *code;
         }
+        let pool = self.plan.code_mut();
         let code = Code {
-            offset: self.plan.code.len() as u32,
+            offset: pool.len() as u32,
             len: bytes.len() as u32,
         };
-        self.plan.code.to_mut().extend_from_slice(&bytes);
+        pool.extend_from_slice(&bytes);
         self.bodies.insert(bytes, code);
         code
     }
@@ -849,6 +850,13 @@ impl PlanBuilder {
     /// The action run after each of `mutation`'s answers lands.
     pub fn set_mutation_then(&mut self, mutation: MutationsId, action: ActionsId) {
         self.plan.mutations[mutation.0 as usize].then = Some(action);
+    }
+
+    /// Bind the private action that receives this send's failure.
+    pub fn set_mutation_failure(&mut self, mutation: MutationsId, action: ActionsId) {
+        self.plan
+            .mutation_failures
+            .push(MutationFailuresRow { mutation, action });
     }
 
     /// `mutation … queue` (LLP 1092 D1), whose sends wait their turn, or

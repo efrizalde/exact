@@ -159,12 +159,25 @@ fn android_field_host_source_contracts_and_line_caps_hold() {
         );
     }
 
+    let watcher = host
+        .split_once("override fun afterTextChanged(")
+        .unwrap()
+        .1
+        .split_once("edit.setOnEditorActionListener")
+        .unwrap()
+        .0;
+    assert!(!watcher.contains("s?.toString()"));
+    assert!(watcher.contains("android.text.TextUtils.equals(value, binding.changeDraftOriginal)"));
+    assert!(watcher.contains("if (composing) return"));
+    assert!(watcher.contains("android.text.TextUtils.equals(value, binding.lastDispatchedText)"));
+    assert!(watcher.contains("dispatchLiveTextEdit(id, binding, target, value.toString())"));
+
     let retire = host.split_once("private fun retireExcept(").unwrap().1;
     let clear = retire
         .find(r#"setEditTextSafely(binding, "", preserveCursor = false)"#)
         .unwrap();
     let before_clear = &retire[..clear];
-    assert!(before_clear.contains("edit.autofocusOnWindowFocus = null"));
+    assert!(before_clear.contains("edit.pendingWindowFocus = null"));
     assert!(before_clear.contains("edit.onCompositionChanged = null"));
     assert!(before_clear.contains("scene.nodes[id]?.generation == binding.generation"));
     assert!(before_clear.contains("flushChangeDraft(id, binding)"));

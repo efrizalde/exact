@@ -75,7 +75,8 @@ pub(crate) fn reads<'a>(plan: &'a Plan) -> &'a BTreeSet<String> {
         if !plan.resources.iter().any(|r| plan.str(r.source) == SOURCE) {
             return names;
         }
-        let mut ops = exact_plan::bytecode::instructions(&plan.code)
+        let bytes = plan.code_bytes();
+        let mut ops = exact_plan::bytecode::instructions(&bytes)
             .flatten()
             .peekable();
         while let Some(op) = ops.next() {

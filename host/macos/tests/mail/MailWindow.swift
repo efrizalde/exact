@@ -593,18 +593,20 @@ extension ExactMacAppDelegate {
     key("tab_rows", "\t", 48, awaitRow: 0)
 
     var missed = 0
-    func paced(_ count: Int, hz: Double, _ action: (Int) -> Void) -> Double {
-      let start = ProcessInfo.processInfo.systemUptime
+    func paced(_ count: Int, hz: Double, keys: Bool = false, _ action: (Int) -> Void) -> Double {
+      let clock = ProcessInfo.processInfo
+      let start = clock.systemUptime
+      var due = start
       for i in 0..<count {
-        let wait = start + Double(i) / hz - ProcessInfo.processInfo.systemUptime
-        if wait > 0 { RunLoop.main.run(until: Date().addingTimeInterval(wait)) }
+        // Keep key deadlines fixed. A delayed scroll tick cannot replay
+        // missed frames in one turn before AppKit can apply a refill.
+        if !keys && clock.systemUptime - due >= 1 / hz { due = clock.systemUptime }
         autoreleasepool { action(i) }
+        due += 1 / hz
+        let wait = due - clock.systemUptime
+        if wait > 0 { RunLoop.main.run(until: Date().addingTimeInterval(wait)) }
       }
-      // Complete the last tick, too. Its asynchronous follow scroll must
-      // not get charged to the first key of the next measurement.
-      let remaining = start + Double(count) / hz - ProcessInfo.processInfo.systemUptime
-      if remaining > 0 { RunLoop.main.run(until: Date().addingTimeInterval(remaining)) }
-      return ProcessInfo.processInfo.systemUptime - start
+      return clock.systemUptime - start
     }
     func moveList(to point: Double) {
       precondition(scriptAppScroll(host, list, point))
@@ -626,7 +628,9 @@ extension ExactMacAppDelegate {
     var maxLag = 0.0
     func repeatKeys(_ count: Int, period: Double, label: String) -> Double {
       let start = ProcessInfo.processInfo.systemUptime
-      return paced(count, hz: 1 / period) { i in
+      // Include worker refills that arrive between keys.
+      let before = (created: host.createdViewCount, recycled: host.recycledViewCount)
+      let seconds = paced(count, hz: 1 / period, keys: true) { i in
         let lateness = ProcessInfo.processInfo.systemUptime - start - Double(i) * period
         maxLag = max(maxLag, lateness)
         if lateness > period { late += 1 }
@@ -635,6 +639,9 @@ extension ExactMacAppDelegate {
         if text("cursor") != "Thread \(cursor)" { missed += 1 }
         precondition(selectionVisible(cursor), "selection \(cursor) outside the viewport")
       }
+      counts[label]!["created"] = host.createdViewCount - before.created
+      counts[label]!["recycled"] = host.recycledViewCount - before.recycled
+      return seconds
     }
     func cpuPercent(_ start: clock_t, _ duration: Double) -> Double {
       100 * Double(clock() - start) / (Double(CLOCKS_PER_SEC) * duration)
@@ -947,8 +954,7 @@ extension ExactMacAppDelegate {
       }
       let probe = SceneCheckboxView(nodeId: 0, frame: .zero)
       for mixed in [true, false] {
-        probe.configure(
-          checked: false, indeterminate: mixed, disabled: false, label: "Select", testId: nil)
+        probe.updateState(false, mixed: mixed)
         precondition(probe.button.state == (mixed ? .mixed : .off))
         probe.button.performClick(nil)
         precondition(probe.button.state == .on)

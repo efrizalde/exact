@@ -7,6 +7,7 @@ pub mod admit;
 #[cfg(test)]
 mod admit_tests;
 pub mod build;
+mod bundle_plan;
 pub mod calls;
 mod launch;
 pub mod links;

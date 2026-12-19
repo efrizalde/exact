@@ -9,7 +9,10 @@ use exact_engine_api::{
 };
 use exact_engine_origin::{Collecting, CollectionCapability, CollectionLinks, Origin};
 use exact_origin_start::{CloseProgress, Collection, ProductLinks, Progress, Started};
-use exact_origin_state::{time::extending_launch, Draws};
+use exact_origin_state::{
+    time::{launching_with, WallPoll},
+    Draws,
+};
 use exact_partition_writer::ProjectedOrigin;
 use exact_scene::Snapshot;
 use exact_store_file_host::{collection_partition, NativeDirectory};
@@ -35,6 +38,15 @@ impl Options {
 
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
+    run_presenter(provider, commands)
+}
+
+#[cfg(feature = "script")]
+pub fn run_script_product() -> Result<(), String> {
+    run_presenter(api::Provider::OriginScript, true)
+}
+
+fn run_presenter(provider: api::Provider, commands: bool) -> Result<(), String> {
     let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
@@ -55,7 +67,11 @@ pub(super) fn decode(
     bytes: &[u8],
     provider: api::Provider,
 ) -> Result<(api::App, exact_plan::collection::CollectionPlan), String> {
-    let (app, plan) = api::origin::decode(bytes)?;
+    let (app, plan) = match provider {
+        #[cfg(feature = "script")]
+        api::Provider::OriginScript => api::origin::decode_script(bytes)?,
+        _ => api::origin::decode(bytes)?,
+    };
     if app.provider(plan.plan()) != provider {
         return Err("wrong Linux collection presenter".into());
     }
@@ -105,33 +121,13 @@ pub(super) fn draw() -> [u8; 16] {
     bytes
 }
 
-pub(super) fn timed<T>(start: Instant, boot: impl FnOnce() -> T) -> Result<T, String> {
-    extending_launch(
-        |launch| {
-            let (time, _, after) = wall_time(start)?;
-            launch.time = Some(time);
-            launch.clock = Some(after);
-            Ok(())
-        },
-        boot,
-    )
-}
-
-fn open(engine: &mut Collecting, start: Instant, url: &str) -> Result<(), String> {
-    timed(start, || {
-        engine
-            .open(url)
-            .map_err(|e| format!("could not open the collection: {e:?}"))
-    })??;
-    clock(engine, start)
-}
-
-pub(super) fn clock(engine: &mut Collecting, start: Instant) -> Result<(), String> {
+pub(super) fn clock(engine: &mut Collecting, start: Instant) -> Result<bool, String> {
     let elapsed = move || start.elapsed().as_secs_f64() * 1000.;
     if engine.live_clock(Box::new(elapsed)) != Verdict::Accepted {
         return Err("collection clock refused".into());
     }
-    Ok(())
+    let plan = engine.engine().plan();
+    Ok(exact_origin_state::time::reads_wall_clock(plan) || api::origin::has_datetime(plan))
 }
 
 pub(super) fn run(
@@ -153,11 +149,27 @@ pub(super) fn run(
     let Some(mut session) = startup.connect(&app, envelope, path, font, dev)? else {
         return Ok(());
     };
+    #[cfg(feature = "script")]
+    let calls = match app.payload {
+        Some(api::Payload::DeviceScript(_, module)) => Some(script::CollectionCalls::open(
+            session.engine.0.engine().plan(),
+            module,
+            channels.input.clone(),
+        )?),
+        _ => None,
+    };
     let size = startup.size;
-    let zero = Instant::now();
-    open(&mut session.engine.0, zero, channels.entry.url())?;
-    session.engine.0.resize(viewport(size));
+    let wall = WallPoll::start(wall::read)?;
+    let zero = wall.origin;
+    let engine = &mut session.engine.0;
+    launching_with(wall.launch(), || engine.open(channels.entry.url()))
+        .map_err(|e| format!("could not open the collection: {e:?}"))?;
+    let timed = clock(engine, zero)?;
+    engine.resize(viewport(size));
     let mut host = Device {
+        wall: timed.then_some(wall),
+        #[cfg(feature = "script")]
+        calls,
         session,
         input: channels.input.clone(),
         size,
@@ -211,6 +223,9 @@ pub(super) struct Display {
 }
 
 struct Device {
+    wall: Option<WallPoll>,
+    #[cfg(feature = "script")]
+    calls: Option<script::CollectionCalls<exact_engine_origin::Capability>>,
     session: Started<Local>,
     input: Sender<Action>,
     size: (u32, u32),
@@ -246,9 +261,20 @@ impl Backend for Device {
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            calls.drain(|capability, reply| {
+                self.session.engine.0.deliver(&capability, reply);
+            });
+        }
         self.session.pump();
         while self.session.engine.0.run() != Verdict::Idle {}
         self.session.post_released();
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            use exact_engine_api::Calls;
+            calls.dispatch(self.session.engine.0.take_calls());
+        }
         self.view.update(&mut self.session.engine.0)
     }
 
@@ -272,10 +298,17 @@ impl Backend for Device {
     }
 
     fn deadline(&mut self) -> Option<f64> {
-        self.session.engine.0.timer_deadline().map(|(at, _)| at)
+        let due = self.session.engine.0.timer_deadline().map(|(at, _)| at);
+        self.wall.as_ref().map_or(due, |wall| wall.deadline(due))
     }
     fn wake(&mut self, now: f64) -> Result<(), String> {
-        self.session.engine.0.clock_to(now);
+        if let Some(wall) = &mut self.wall {
+            wall::refresh_collection(wall, now, Some(&mut self.session.engine.0))?;
+        }
+        let engine = &mut self.session.engine.0;
+        if engine.timer_deadline().is_some_and(|(due, _)| due <= now) {
+            engine.clock_to(now);
+        }
         self.settle()
     }
     fn finish(
@@ -283,6 +316,8 @@ impl Backend for Device {
         events: &Receiver<Action>,
         #[cfg(feature = "commands")] _: &super::windows::Ticket,
     ) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        drop(self.calls);
         let notify = self.input;
         let closing = self.session.begin_close(move || {
             let _ = notify.send(Action::Wake);
@@ -380,8 +415,9 @@ impl Display {
                     *media = engine.engine().image_and_vector_rows()?;
                 }
                 let core = engine.engine();
-                let previous = std::mem::take(&mut self.nav);
-                self.nav = Navigation::read(&self.scene, &companion, core.selected_tab_orders());
+                let selected = core.selected_tab_orders();
+                let nav = Navigation::read(&self.scene, &companion, selected, Default::default());
+                let previous = std::mem::replace(&mut self.nav, nav);
                 if let Some(visit) = core.back_top_visit() {
                     // The app can read top(nav) without mounting a scene entry for that visit.
                     self.nav.visit = visit;

@@ -1,11 +1,16 @@
 //! A qualified origin product links a session archive of its own.
 
 use super::*;
-use crate::selection::OriginCollection;
+use crate::selection::{OriginArchive, OriginCollection};
 
 pub(super) const RESOURCE: &str = "origin.plan";
 const ARCHIVE: &str = "exact_apple_origin";
 pub(super) const START: &str = "_exact_apple_origin_start";
+
+/// Both the registry reader and the nested account reader use this archive's code storage.
+pub(super) fn select_code(cargo: &mut std::process::Command, paged: bool) {
+    cargo.env("EXACT_ORIGIN_CODE", if paged { "paged" } else { "flat" });
+}
 
 /// Link the Notebook origin product for SDK qualification and size recording.
 #[doc(hidden)]
@@ -42,15 +47,7 @@ pub fn build_probe(name: &str, source: &Path) -> Result<Product> {
 
 fn link_notebook(options: Options, action: BuildAction<'_>) -> Result<Product> {
     let source = root().join("apps/notes/fixtures/local/app.contract");
-    app_product_at(
-        options,
-        ("notebook", &source),
-        true,
-        false,
-        None,
-        action,
-        None,
-    )
+    options.link_standalone("notebook", &source, action)
 }
 
 /// Build the `exact-apple-origin` staticlib archive for a specific target triple (`aarch64-apple-darwin`
@@ -94,7 +91,7 @@ pub fn build_target_origin_archive_with_options(
     debug_info: bool,
     appkit_host: bool,
 ) -> Result<(PathBuf, String, String)> {
-    let collection = OriginCollection::for_envelope(envelope)?;
+    let selected = OriginArchive::for_envelope(envelope)?;
     let mut flags = Vec::new();
     catalogue_flags(&mut flags, catalogue, images);
     if literal_colours {
@@ -119,7 +116,8 @@ pub fn build_target_origin_archive_with_options(
         )
     };
     let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
-    let mut directory = archive_directory(out, private.as_deref(), false, (collection, timer));
+    let mut directory =
+        archive_directory(out, private.as_deref(), false, (selected.collection, timer));
     if !dir_suffix.is_empty() {
         let name = directory
             .file_name()
@@ -131,7 +129,7 @@ pub fn build_target_origin_archive_with_options(
         .to_str()
         .ok_or("the origin output path is not UTF-8")?;
     let mut args = rust_archive_in(target, dir_str, "exact-apple-origin");
-    args.extend(strings(collection.features()));
+    args.extend(strings(selected.collection.features()));
     if timer {
         args.extend(strings(&["--features", "timer"]));
     }
@@ -142,6 +140,7 @@ pub fn build_target_origin_archive_with_options(
     push_rustflags(&mut args, &flags);
     args.push("--message-format=json-render-diagnostics".into());
     let mut cargo = catalogue::device_cargo(&root(), Path::new(dir_str), &mut args)?;
+    select_code(&mut cargo, selected.paged_code);
     if let Some(deploy) = deployment_target {
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
@@ -166,16 +165,12 @@ pub(super) fn product_archive(
     catalogue: &str,
     piece: &str,
     (probe, origin, timer): (bool, &origin::Origin, bool),
+    updates: bool,
 ) -> Result<PathBuf> {
+    let selected = origin.archive.with_updates(updates);
     match origin.account {
-        Some(_) => super::account_origin::archive(target),
-        None => archive(
-            out,
-            target,
-            catalogue,
-            piece,
-            (probe, origin.collection, timer),
-        ),
+        Some(_) => super::account_origin::archive(target, selected.paged_code),
+        None => archive(out, target, catalogue, piece, (probe, selected, timer)),
     }
 }
 
@@ -184,7 +179,7 @@ pub(super) fn archive(
     target: &str,
     catalogue: &str,
     piece: &str,
-    selection: (bool, OriginCollection, bool),
+    selection: (bool, OriginArchive, bool),
 ) -> Result<PathBuf> {
     let (cargo, args) = command(out, target, (catalogue, piece), selection)?;
     let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
@@ -196,7 +191,7 @@ pub(super) fn command(
     out: &Path,
     target: &str,
     (catalogue, piece): (&str, &str),
-    (probe, collection, timer): (bool, OriginCollection, bool),
+    (probe, selected, timer): (bool, OriginArchive, bool),
 ) -> Result<(std::process::Command, Vec<String>)> {
     if !matches!((catalogue, piece), ("rust", "shown" | "inputs")) {
         return Err(format!(
@@ -205,7 +200,7 @@ pub(super) fn command(
         .into());
     }
     let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
-    let directory = archive_directory(out, private.as_deref(), probe, (collection, timer));
+    let directory = archive_directory(out, private.as_deref(), probe, (selected.collection, timer));
     let directory = directory
         .to_str()
         .ok_or("the origin output path is not UTF-8")?;
@@ -213,15 +208,14 @@ pub(super) fn command(
     if probe {
         args.extend(strings(&["--features", "startup-probe"]));
     }
-    args.extend(strings(collection.features()));
+    args.extend(strings(selected.collection.features()));
     if timer {
         args.extend(strings(&["--features", "timer"]));
     }
     args.push("--message-format=json-render-diagnostics".into());
-    Ok((
-        catalogue::device_cargo(&root(), Path::new(directory), &mut args)?,
-        args,
-    ))
+    let mut cargo = catalogue::device_cargo(&root(), Path::new(directory), &mut args)?;
+    select_code(&mut cargo, selected.paged_code);
+    Ok((cargo, args))
 }
 
 fn archive_directory(
@@ -301,9 +295,42 @@ pub(super) fn link(
     fs::write(bundle.join(RESOURCE), &origin.envelope).map_err(|error| error.to_string().into())
 }
 
-pub(super) fn identifiers(header: &mut String, swift: &mut String) {
+pub fn identifiers(header: &mut String, swift: &mut String) {
     *header += "ExactIdentifierCursor *exact_origin_view_identifiers(void *, ExactIdentifierCursor *, void *, ExactIdentifierReceive);\n";
     *swift += "let exact_session_identifiers = exact_origin_view_identifiers\n";
+}
+
+/// Session aliases shared by the AppKit and UIKit Origin hosts.
+pub fn origin_session_links(header: &mut String, swift: &mut String, clock: bool) {
+    *header += "#include \"Origin.h\"\n";
+    if clock {
+        *header += "bool exact_origin_view_live_clock(void *, double (*)(void));\n";
+        *header += "bool exact_origin_view_deadline(void *, double, double *, double *);\n";
+        *header += "bool exact_origin_view_wake(void *, double);\n";
+    }
+    let mut alias = |name: &str| {
+        use std::fmt::Write;
+        let _ = writeln!(swift, "let exact_session_{name} = exact_origin_view_{name}");
+    };
+    for name in [
+        "resize",
+        "run",
+        "take",
+        "free",
+        "error",
+        "acknowledge",
+        "refuse",
+        "scrolled",
+        "press",
+        "text",
+    ] {
+        alias(name);
+    }
+    if clock {
+        for name in ["live_clock", "deadline", "wake"] {
+            alias(name);
+        }
+    }
 }
 
 pub(super) fn startup(
@@ -318,40 +345,14 @@ pub(super) fn startup(
     if let Some(record) = account {
         return super::account_origin::startup(header, swift, sources, record);
     }
-    *header += "#include \"Origin.h\"\n";
-    if clock {
-        *header += "bool exact_origin_view_live_clock(void *, double (*)(void));\n";
-        *header += "bool exact_origin_view_deadline(void *, double, double *, double *);\n";
-        *header += "bool exact_origin_view_wake(void *, double);\n";
-    }
+    origin_session_links(header, swift, clock);
     *swift += r#"@inline(__always) func appSceneDelegate(_: SceneDelegate.Type) -> AnyClass { OriginStartup.self }
 @inline(__always) func defersAppSession(_: SessionView.Type) -> Bool { true }
 func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { preconditionFailure("mount a certified origin session") }
+let exact_session_scroll_quiet = exact_origin_view_scroll_quiet
+let exact_session_scroll_interactive = exact_origin_view_scroll_interactive
+let exact_session_take_renewed = exact_origin_view_take_renewed
 "#;
-    for name in [
-        "resize",
-        "run",
-        "take",
-        "free",
-        "error",
-        "acknowledge",
-        "refuse",
-        "scrolled",
-        "scroll_quiet",
-        "scroll_interactive",
-        "take_renewed",
-        "press",
-        "text",
-    ] {
-        use std::fmt::Write;
-        let _ = writeln!(swift, "let exact_session_{name} = exact_origin_view_{name}");
-    }
-    if clock {
-        for name in ["live_clock", "deadline", "wake"] {
-            use std::fmt::Write;
-            let _ = writeln!(swift, "let exact_session_{name} = exact_origin_view_{name}");
-        }
-    }
     if simulator {
         *header += "#include \"Clock.h\"\n";
         sources.push(root().join("apple/tool/tests/origin/Observe.swift"));

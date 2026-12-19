@@ -323,10 +323,13 @@ pub fn form_control(name: &str) -> bool {
 pub fn default_display(name: &str) -> Option<Display> {
     Some(match name {
         "head" | "style" | "script" | "title" | "meta" | "link" => Display::None,
+        "table" => Display::Table,
+        "tbody" | "tr" => Display::TableRow,
+        "td" => Display::TableCell,
         _ if form_control(name) => Display::InlineBlock,
         "html" | "body" | "div" | "p" | "section" | "article" | "main" | "header" | "footer"
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
-        | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" => Display::Block,
+        | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" => Display::Block,
         "span" | "a" | "br" | "code" | "img" | "canvas" | "svg" | "container" | "item" => {
             Display::Inline
         }
@@ -512,7 +515,74 @@ fn redundant_body_start(html: &Html, source: &str) -> bool {
     single.errors.is_empty() && single.quirks_mode == html.quirks_mode && single.tree == html.tree
 }
 
+fn implied_row_starts(html: &Html, source: &str) -> bool {
+    // HTML §13.2.6.4 inserts a row when a cell starts in a table body.
+    // The second parse checks the insertion. Selectors use the original DOM.
+    static ROW: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(<(?:table|tbody)\b[^<>]*>[\t\n\x0c\r ]*)(<td\b)").unwrap()
+    });
+    if ROW.find_iter(source).count() != html.errors.len() {
+        return false;
+    }
+    let explicit = Html::parse_document(&ROW.replace_all(source, "$1<tr>$2"));
+    explicit.errors.is_empty()
+        && explicit.quirks_mode == html.quirks_mode
+        && explicit.tree == html.tree
+}
+
+fn harness_after_head(html: &Html, source: &str) -> bool {
+    let Some((head, mut rest)) = source.split_once("</head>") else {
+        return false;
+    };
+    let mut inside = head.to_owned();
+    let mut outside = String::from("</head>");
+    for src in HARNESS {
+        let script = format!(r#"<script src="{src}"></script>"#);
+        let Some((gap, tail)) = rest.split_once(&script) else {
+            return false;
+        };
+        if !gap.chars().all(css::space) {
+            return false;
+        }
+        inside.push_str(&script);
+        outside.push_str(gap);
+        rest = tail;
+    }
+    if !rest.trim_start_matches(css::space).starts_with("<body") {
+        return false;
+    }
+    let valid = Html::parse_document(&(inside + &outside + rest));
+    // The after-head insertion mode attaches these scripts to the head.
+    // Allocation order can differ. Preorder values and arities determine
+    // the full ordered tree, including text, attributes and comments.
+    fn preorder(doc: &Html) -> impl Iterator<Item = (&scraper::Node, usize)> {
+        doc.tree
+            .root()
+            .descendants()
+            .map(|n| (n.value(), n.children().count()))
+    }
+    valid.errors.is_empty()
+        && valid.quirks_mode == html.quirks_mode
+        && preorder(&valid).eq(preorder(html))
+}
+
 impl<'a> Document<'a> {
+    pub fn unique_id(&self, id: &str) -> Option<usize> {
+        let mut matches = self
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(_, element)| element.attrs.get("id").is_some_and(|value| value == id));
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    }
+
+    pub fn ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.elements[index].parent, |&parent| {
+            self.elements[parent].parent
+        })
+    }
+
     /// Before checking the first node the harness replaces an existing log's
     /// contents or appends a log that can change sibling selectors.
     pub fn stable_when_logging(&self) -> bool {
@@ -679,6 +749,8 @@ impl<'a> Document<'a> {
         match html.errors.len() {
             0 => (),
             1 if redundant_body_start(html, source) => (),
+            n if n == HARNESS.len() && harness_after_head(html, source) => (),
+            _ if implied_row_starts(html, source) => (),
             _ => return Err("HTML parse error".into()),
         }
         // Try parsing bounded declarative mutation scripts when no static checkLayout matched.

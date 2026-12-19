@@ -9,7 +9,9 @@ platform = "macos"
 paths = [
     "apple/app.schema.json",
     "apple/include/Session.h",
+    "apple/kinds.rs",
     "apple/link_table.rs",
+    "apple/popovers.rs",
     "apple/src/observation.rs",
     "apple/src/revision.rs",
     "apple/src/snapshot.rs",

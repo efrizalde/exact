@@ -1,4 +1,5 @@
 use super::*;
+use exact_plan::BindingKind;
 use std::fs;
 
 fn compile_ios_plan(source: &str) -> (tempfile::TempDir, exact_plan::Plan) {
@@ -512,6 +513,18 @@ fn checked_buttons_use_accessibility_without_linking_the_native_switch() {
 }
 
 #[test]
+fn labelled_artwork_uses_accessibility_without_image_assets() {
+    for role in ["img", "image", "unknown IMG heading"] {
+        let (dir, plan) = compile_ios_plan(&format!(
+            "component App:\n  view:\n    column role=\"{role}\" aria-label=\"Chart\":\n      text \"Example\"\n"
+        ));
+        check_ios_plan(&plan, dir.path(), false, false).unwrap();
+        assert!(crate::selection::accessibility(&plan));
+        assert!(!crate::selection::native(&plan, "Image"));
+    }
+}
+
+#[test]
 fn refuses_uikit_unpresented_aria_roles_and_admits_presented_roles() {
     let (dir, alert_plan) = compile_ios_plan(
         "component App:\n  view:\n    main:\n      row(role=\"alert\"):\n        text(\"Failed\")\n",
@@ -868,6 +881,28 @@ component App:
         assert!(
             admit_ios_plan(&plan, dir.path(), false).is_err(),
             "{from} -> {to}"
+        );
+    }
+}
+
+#[test]
+fn context_popover_refusal_locates_the_button_even_without_a_menu() {
+    let (dir, plan) = compile_ios_plan(
+        r#"component App:
+  state aimed = false
+  action aim:
+    aimed = true
+  view:
+    button "Hold me" contextmenu=aim contextPopover="menu"
+"#,
+    );
+    for origin in [false, true] {
+        let refusals = check_ios_plan(&plan, dir.path(), origin, false).unwrap_err();
+        assert!(
+            refusals.iter().any(|r| {
+                r.key.as_deref() == Some("host.ios.unpresented-popover") && r.nodes == [NodesId(0)]
+            }),
+            "{refusals:?}"
         );
     }
 }

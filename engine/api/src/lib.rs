@@ -986,16 +986,7 @@ pub trait Durable: Engine {
     fn take_durable(&mut self) -> Vec<DurableWork<Self::Capability>>;
 }
 
-pub use exact_scene::DialogAction;
-
-/// A dialog action for the node in the revision the host just applied (LLP 1172.023.000 §9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DialogCommand {
-    /// The dialog's node, with the same identity as a scene invocation target.
-    pub target: Node,
-    /// The invocation action, either `ShowModal` or `Close`.
-    pub action: DialogAction,
-}
+pub use exact_scene::{DialogAction, DialogCommand, PopoverTarget};
 
 /// The native dialog carrier, selected by the plan's dialog command calls.
 pub trait DialogCommands: Engine {
@@ -1064,6 +1055,8 @@ pub struct WindowInsets {
     pub content: Option<SafeAreaInsets>,
     pub screen: Option<SafeAreaInsets>,
     pub frames: Option<WindowFrames>,
+    /// Geometry-only reports retain the last system scheme.
+    pub system_dark: Option<bool>,
 }
 
 /// A native host reports all four insets with the viewport before opening the

@@ -233,6 +233,11 @@ const ROUTE_CODE: [&str; 2] = ["exact_route", "exact_core_route"];
 const CALLS_OVER_STATE: u64 = 33_712;
 
 #[cfg(target_os = "macos")]
+fn calls_fit(bytes_over_state: u64) -> bool {
+    bytes_over_state <= CALLS_OVER_STATE
+}
+
+#[cfg(target_os = "macos")]
 /// The plan a core product was linked for.
 fn plan_of(example: &str) -> exact_plan::Plan {
     let fixtures = workspace().join("engine/core-link/tests/fixtures");
@@ -256,6 +261,15 @@ fn plan_of(example: &str) -> exact_plan::Plan {
 }
 
 #[cfg(target_os = "macos")]
+fn step_symbol(module: &str, name: &str) -> String {
+    format!(
+        "15exact_core_eval{}{module}{}{name}",
+        module.len(),
+        name.len()
+    )
+}
+
+#[cfg(target_os = "macos")]
 /// Every selected family a product holds that its plan does not use, every used one it
 /// lacks, and the same for each step of the evaluator against the steps the plan's bodies
 /// use.
@@ -268,35 +282,40 @@ fn selected_refusals(example: &str, plan: &exact_plan::Plan, map: &str) -> Vec<S
         }
     }
     let held = |step: &call_steps::Step| {
-        let symbol = |module: &&str| {
-            let (at, name) = (module.len(), step.name);
-            format!("15exact_core_eval{at}{module}{}{name}", name.len())
-        };
-        (step.modules().iter()).any(|module| map.contains(&symbol(module)))
+        step.modules()
+            .iter()
+            .any(|module| map.contains(&step_symbol(module, step.name)))
     };
     out.extend(call_steps::refusals(example, plan, held));
     out
 }
 
 #[cfg(target_os = "macos")]
-/// The calls product with the step of a function no plan calls: the check refuses it by
-/// that function, and its bytes are over the calls product's bound.
 #[test]
 #[ignore = "builds release products on arm64 macOS"]
 fn a_product_holding_the_step_of_a_function_no_plan_calls_is_refused() {
     let dir = workspace().join("target/core-cost");
     std::fs::create_dir_all(&dir).unwrap();
-    let (_, state) = linked("exact-core-link", "product_state", &dir);
-    let (map, seeded) = linked("exact-core-link", "seed_calls_ceil", &dir);
+    let (map, _) = linked("exact-core-link", "seed_calls_ceil", &dir);
     let map = std::fs::read(map).unwrap();
     let map = String::from_utf8_lossy(&map);
+    // A Mach-O page can absorb the entire step. Charge its live symbol bytes
+    // to a product exactly at the limit so the seed always tests the boundary.
+    let ceil = step_symbol("calls", "ceil");
+    let sizes = families_by(&map, |_, name| name.contains(&ceil).then(|| ceil.clone()));
+    let bytes = sizes.get(&ceil).copied().unwrap_or_default();
+    println!("PRODUCT unused ceil: {bytes} B");
+    assert!(calls_fit(CALLS_OVER_STATE));
+    assert!(
+        !calls_fit(CALLS_OVER_STATE + bytes),
+        "ceil added {bytes} B at the limit"
+    );
+
     let refused = selected_refusals("product_calls", &plan_of("product_calls"), &map);
     assert_eq!(
         refused,
         ["product_calls holds the step of `ceil`, which its plan does not call"]
     );
-    let over = seeded.metadata().unwrap().len() - state.metadata().unwrap().len();
-    assert!(over > CALLS_OVER_STATE, "{over} B");
 }
 
 #[cfg(target_os = "macos")]
@@ -328,7 +347,7 @@ fn a_step_held_by_both_products_is_refused_in_each() {
     }
     let over = bytes[1] - bytes[0];
     println!("PRODUCT seeded calls over seeded state: {over} B");
-    assert!(over <= CALLS_OVER_STATE, "{over} B");
+    assert!(calls_fit(over), "{over} B");
 }
 
 #[cfg(target_os = "macos")]
@@ -456,7 +475,7 @@ fn hello_and_text_free_products_on_both_engines() {
     let over = product_bytes["product_calls"] - product_bytes["product_state"];
     println!("PRODUCT calls over state: {over} B");
     assert!(
-        over <= CALLS_OVER_STATE,
+        calls_fit(over),
         "the calls product is {over} B over the state product, above {CALLS_OVER_STATE} B"
     );
 }

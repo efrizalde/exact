@@ -118,8 +118,16 @@ enum Pending {
 struct GridBaselines {
     first: Option<((usize, usize), LayoutUnit)>,
     last: Option<((usize, usize), LayoutUnit)>,
-    shared: [BTreeMap<usize, i64>; 2],
-    shared_last: [BTreeMap<usize, i64>; 2],
+    /// Distance from a grid line, by axis and alignment edge.
+    shared: [[BTreeMap<usize, i64>; 2]; 2],
+}
+
+fn sharing_edge(span: core::ops::Range<usize>, end: bool) -> (usize, usize) {
+    if end {
+        (1, span.end)
+    } else {
+        (0, span.start)
+    }
 }
 
 struct LaidOutItem {
@@ -355,11 +363,17 @@ impl GridFrame {
             !intrinsic_columns && basis.is_none() && self.minimum_pass(axis),
             geometry.align[axis],
         );
-        sizing.ratio_minimum = geometry.ratio_minimum[axis];
+        sizing.fit.ratio_minimum = geometry.ratio_minimum[axis];
         // Cyclic percentages resolve against the size from the first
         // pass. The resolved tracks cannot change that size a second time.
         if axis == 1 && retry.is_none() {
-            sizing.intrinsic_bounds = intrinsic_row_bounds(style, &self.kind);
+            sizing.fit.intrinsic_bounds = intrinsic_row_bounds(style, &self.kind);
+        }
+        // GRIDMIN and the row minimums take precedence over the table's
+        // preferred size and maximum (CSS Tables 3 §3.9–10).
+        if style.display == Display::Table {
+            sizing.fit.table_max = Some(LayoutSum::ZERO);
+            sizing.fit.intrinsic_bounds[0] |= axis == 1 || basis.is_some();
         }
         sizing.fit_range =
             self.repeats[axis].fit_range(style.grid_container.auto_repeat[axis].as_ref());
@@ -548,6 +562,7 @@ impl GridFrame {
         let specified = resolve_length(child.size[0], None, calc)?;
         let authored_min = resolve_length(child.min_size[0], None, calc)?;
         let can_skip_intrinsic = child.writing == parent.writing
+            && child.display != Display::Table
             && child.aspect_ratio.is_none()
             && child.leaf_sizing == LeafSizing::Intrinsic
             && !ctx.tree.has_measured_leaf(item.node)
@@ -694,9 +709,10 @@ impl GridFrame {
                 let measured = logical_size(parent.writing, f_size);
                 let mut size = measured[axis];
                 // A row-dependent height contributes the fitted width through
-                // the ratio, even if taller content overflows the item.
+                // the ratio. A table grows to fit taller cells instead.
                 if axis == 1
                     && !orthogonal
+                    && style.display != Display::Table
                     && !style.leaf_sizing.is_replaced()
                     && depends_on_area(style.size[1], calc)
                 {
@@ -765,8 +781,10 @@ impl GridFrame {
                 })
                 .transpose()?;
             ratio_column_sizes(style, ratio, axis_edges, content, area.as_ref(), calc)?
-        } else if child_axis == 1 && style.min_size[1].is_intrinsic_keyword() {
-            // The measured minimum can exceed a numeric maximum.
+        } else if style.display == Display::Table
+            || child_axis == 1 && style.min_size[1].is_intrinsic_keyword()
+        {
+            // A table's cells or an intrinsic minimum can exceed a numeric maximum.
             content
         } else {
             let specified = preferred.filter(|_| !style.has_intrinsic_bounds(child_axis));
@@ -782,8 +800,16 @@ impl GridFrame {
                 && !logical_edges(parent.writing, style.margin)[axis].contains(&LengthValue::Auto)
                 && !cyclic_baseline(style, child_axis, lines, last, calc)
             {
-                let group =
-                    |size| lines.in_axis(parent.writing, axis, style.writing.mode, size, last);
+                let group = |size| {
+                    lines.in_axis(
+                        parent.writing,
+                        parent.text_orientation,
+                        axis,
+                        style.writing.mode,
+                        size,
+                        last,
+                    )
+                };
                 let (min, end) = group(min_content);
                 let (max, _) = group(max_content);
                 let distances = if end {
@@ -903,7 +929,8 @@ impl GridFrame {
         &mut self,
         ctx: &StepContext<'_>,
     ) -> Result<Option<FrameAnswer>, UnitDiagnostic> {
-        let size = self.axes[0].as_ref().unwrap().inner + self.geometry.as_ref().unwrap().edges[0];
+        let size =
+            self.axes[0].as_ref().unwrap().fit.inner + self.geometry.as_ref().unwrap().edges[0];
         if let (Some(min_content), QuestionKind::Intrinsic(input)) =
             (self.intrinsic_min, &self.kind)
         {
@@ -913,18 +940,7 @@ impl GridFrame {
             };
             let geom = self.geometry.as_ref().unwrap();
             let style = ctx.tree.style(ctx.node);
-            let raw = if !input.ignore_preferred_inline_size
-                && !input.ignore_inline_bounds
-                && (style.uses_intrinsic_keyword(0)
-                    || style.flex_item_keywords.preferred(0).is_some())
-            {
-                geom.inline_transfer(style)
-                    .map_or(raw, |fit| fit.apply(raw))
-            } else {
-                raw
-            };
-            let limits = geom.limits[0].map(|v| v + geom.edges[0]);
-            let out = input.inline_contribution(style, raw, limits, None);
+            let out = geom.intrinsic_widths(style, input, raw, ctx.tree.calc_table())?;
             return Ok(Some(FrameAnswer::Intrinsic(out)));
         }
         self.intrinsic_min = Some(size);
@@ -958,7 +974,7 @@ impl GridFrame {
             self.index = 0;
             self.phase = Phase::ReviewInline;
         } else if !(intrinsic && axis == 0) && sizing.needs_definite_pass() {
-            self.start_axis(ctx, axis, Some(sizing.inner))?;
+            self.start_axis(ctx, axis, Some(sizing.fit.inner))?;
         } else if axis == 0 {
             if intrinsic && (self.column_review.is_none() || self.reviewed_columns) {
                 return self.intrinsic_answer(ctx);
@@ -970,13 +986,13 @@ impl GridFrame {
                     && geometry.basis[0].is_none()
                     && style.size[0].is_intrinsic_keyword();
                 let block = geometry.basis[1];
-                geometry.fit_ratio_block(style, space, sizing.inner, false);
+                geometry.fit_ratio_block(style, space, sizing.fit.inner, false);
                 let rows = repeats[1].is_some() && geometry.basis[1] != block;
                 if !self.repeated_for_intrinsic && (columns || rows) {
                     // Freeze the used width so the new placement cannot
                     // feed a different column contribution back into the count.
                     self.repeated_for_intrinsic = true;
-                    geometry.basis[0] = Some(sizing.inner);
+                    geometry.basis[0] = Some(sizing.fit.inner);
                     self.repeats = Default::default();
                     self.inline_contributions.clear();
                     self.column_review = None;
@@ -1021,7 +1037,7 @@ impl GridFrame {
             .arena
             .with(id, |f| (logical_size(parent.writing, f.size), f.baselines));
         for (axis, sz) in size.into_iter().enumerate() {
-            let Some((b, use_end)) = geometry.baseline(parent.writing, axis, sz, lines) else {
+            let Some((b, use_end)) = geometry.baseline(parent, axis, sz, lines) else {
                 continue;
             };
             let track = self.range(item, axis);
@@ -1045,19 +1061,12 @@ impl GridFrame {
                 geometry.safe[axis] = true;
                 continue;
             }
-            let (group, key, distance) = if use_end {
-                (
-                    &mut self.baselines.shared_last[axis],
-                    track.end.saturating_sub(1),
-                    sz - b,
-                )
-            } else {
-                (&mut self.baselines.shared[axis], track.start, b)
-            };
-            let margin = geometry.margin[axis][usize::from(use_end)].unwrap_or_default();
+            let (side, line) = sharing_edge(track, use_end);
+            let distance = if use_end { sz - b } else { b };
+            let margin = geometry.margin[axis][side].unwrap_or_default();
             let extent = i64::from(distance.raw()) + i64::from(margin.raw());
-            group
-                .entry(key)
+            self.baselines.shared[axis][side]
+                .entry(line)
                 .and_modify(|cur| *cur = (*cur).max(extent))
                 .or_insert(extent);
         }
@@ -1101,7 +1110,7 @@ impl GridFrame {
 
     fn logical_size(&self) -> [LayoutUnit; 2] {
         let edges = self.geometry.as_ref().unwrap().edges;
-        core::array::from_fn(|axis| self.axes[axis].as_ref().unwrap().inner + edges[axis])
+        core::array::from_fn(|axis| self.axes[axis].as_ref().unwrap().fit.inner + edges[axis])
     }
 
     // `place_child`, `position_next`, `ask_positioned`, and `publish` live in `oof.rs`.

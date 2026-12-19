@@ -166,6 +166,10 @@ fn fractional_percent_meter_beside_conditional_width_loop_works_in_generated_pro
     }
 }
 
+#[cfg(exact_native)]
+#[path = "support/text_selection.rs"]
+mod text_selection;
+
 #[test]
 fn route_text_colour_tracks_the_selected_tab() {
     const WITH: Links = include!(concat!(env!("OUT_DIR"), "/route-colour.with.rs"));
@@ -1108,6 +1112,9 @@ fn delivered_tab_descriptions_keep_their_indent() {
     );
 }
 
+#[path = "support/outline.rs"]
+mod outline;
+
 #[test]
 fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     let mut failures = vec![];
@@ -1204,6 +1211,12 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
             compare(&mut bits, &mut failures);
         }};
     }
+    pair!(
+        "outline",
+        outline::ROW,
+        "style.outline_style",
+        "regions.arm-bindings"
+    );
     pair!("columns", CARRIED, "prop.disabled");
     pair!("schedule", SCHEDULED, "send.schedule-unlinked");
     pair!("state", STATEFUL, "evaluator.unlinked", "layout.text-root");
@@ -1230,6 +1243,7 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     assert_eq!(
         bits,
         u32::from(u8::MAX)
+            | outline::ROW
             | HIDDEN_TEXT
             | ROOT_FONT
             | LISTS

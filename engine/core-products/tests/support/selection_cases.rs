@@ -1,6 +1,67 @@
+use exact_plan::Plan;
+use std::{fs, path::Path};
+
 // Each pair differs in the one capability its added binding or declaration needs.
 // The first source includes the fragment, the second omits or replaces it.
+pub const UIKIT: &[(&str, &str, &str, &str)] = &[
+    (
+        "selection-group",
+        r#"component App:
+  state active = true
+  action toggle:
+    active = !active
+  view:
+    column:
+      button "Toggle" press=toggle testId="apply"
+      column user-select="text" testId="owner":
+        text "Body"
+        for name in ["Caption", "Credit"] key=name:
+          column disabled=active inert=active:
+            row user-select="none":
+              text name
+"#,
+        r#" user-select="text""#,
+        "",
+    ),
+    (
+        "selection-transition",
+        r#"component App:
+  view:
+    column user-select="none" transition="opacity 120ms linear":
+      text "Body"
+"#,
+        r#"user-select="none""#,
+        r#"user-select="text""#,
+    ),
+    (
+        "selection-paragraph",
+        r#"component App:
+  view:
+    text "Body" user-select="none"
+"#,
+        r#"user-select="none""#,
+        r#"user-select="text""#,
+    ),
+];
+
 pub const CASES: &[(&str, &str, &str, &str)] = &[
+    (
+        "outline",
+        r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="apply"
+      if shown:
+        for i in range(2) key=i:
+          row outline="none":
+            text "Caption"
+"#,
+        r#" outline="none""#,
+        "",
+    ),
     (
         "row-length",
         r#"component App:
@@ -838,13 +899,34 @@ component Cards
     ("fixed-paint", "component App\n  view\n    view width=\"0.875em\" background-color=\"red\"\n", " background-color=\"red\"", ""),
 ];
 
-pub fn compile(
-    output: &std::path::Path,
-    name: &str,
-    variant: &str,
-    source: &str,
-) -> exact_plan::Plan {
-    use std::fs;
+fn themed(output: &Path, name: &str, source: &str, forma: &str) -> Plan {
+    let folder = output.join(format!("selection-{name}"));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("app.forma"), forma).unwrap();
+    contract::compile_path_source(&folder.join("app.contract"), source)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+}
+
+pub fn length_aliases(output: &Path) -> [(&'static str, Plan); 3] {
+    let card = include_str!("../../fixtures/length-alias/app.contract").replace(
+        "column ",
+        r#"column width="100%" height="100%" box-sizing="border-box" padding-left="card.inset" "#,
+    );
+    let direct = card
+        .replace("corner.card", "radius.lg")
+        .replace("card.inset", "space.xs");
+    let design = include_str!("../../fixtures/length-alias/app.forma");
+    let theme = format!("{design}  card.inset: length = space.xs\n");
+    let overridden = format!("{theme}  radius.lg: length = 18px\n");
+    let variant = |name, forma: &str| (name, themed(output, name, &card, forma));
+    [
+        ("direct", contract::compile(&direct).unwrap()),
+        variant("alias", &theme),
+        variant("override", &overridden),
+    ]
+}
+
+pub fn compile(output: &Path, name: &str, variant: &str, source: &str) -> Plan {
     let forma = match (name, variant) {
         ("theme", "with") => Some("forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n"),
         ("metric-leading", "with") => Some("forma sample\n\ntheme\n  sample.live: length = 32px\n"),
@@ -863,14 +945,8 @@ pub fn compile(
         ),
         _ => None,
     };
-    if let Some(forma) = forma {
-        let folder = output.join(format!("selection-{name}"));
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("app.contract"), source).unwrap();
-        fs::write(folder.join("app.forma"), forma).unwrap();
-        contract::compile_path(&folder.join("app.contract"))
-    } else {
-        contract::compile(source)
+    match forma {
+        Some(design) => themed(output, name, source, design),
+        None => contract::compile(source).unwrap_or_else(|e| panic!("{name}: {e:?}")),
     }
-    .unwrap_or_else(|e| panic!("{name}: {e:?}"))
 }

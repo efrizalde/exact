@@ -7,6 +7,6 @@ gate = true
 
 package = "exact-android-tool"
 
-paths = ["android/tool", "android/hybrid/app/src/main/AndroidManifest.xml", "android/ledger.toml", "android/session/java/dev/exact/core/ExactDelivery.java", "modules/packages/notifications/android/AndroidManifest.xml", "modules/schema", "piece-table/src", "pieces.toml", "rust-toolchain.toml", "toolchain/device"]
+paths = ["android/hybrid/tests/fixtures/list-placement/app.contract", "android/tool", "android/hybrid/app/src/main/AndroidManifest.xml", "android/ledger.toml", "android/session/java/dev/exact/core/ExactDelivery.java", "modules/packages/notifications/android/AndroidManifest.xml", "modules/schema", "piece-table/src", "pieces.toml", "rust-toolchain.toml", "toolchain/device"]
 
 reason = "The APK verifier checks ELF load alignment, ZIP storage, size ceilings, signing and manifest admission with seeded inputs and no SDK."

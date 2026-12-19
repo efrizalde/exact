@@ -47,7 +47,8 @@ final class NavigationChecks {
   }
   func readScrollGeometry() {
     guard let host, let window = host.window, let nav = host.navigation.values.first,
-      let scroll = nav.topViewController?.contentScrollView(for: .top)
+      let page = nav.topViewController, let scroll = page.contentScrollView(for: .top),
+      let content = host.snapshot?.children(UInt32(scroll.tag)).first.flatMap({ host.views[$0] })
     else {
       failures.append("stage \(stage) scroll geometry unavailable")
       return
@@ -61,42 +62,50 @@ final class NavigationChecks {
     }
     let inset = scroll.adjustedContentInset
     let safeArea = scroll.safeAreaInsets
+    // Project the last row to the end of the scroll range without collapsing the title.
+    let rows = content.convert(content.bounds, to: page.view)
+    let end = scroll.contentSize.height + inset.bottom - scroll.bounds.height
+    let last = rows.maxY - (end - scroll.contentOffset.y)
     // The route's first child is its header: a bar that shows it replaces it, and a route
     // that says it has no bar keeps it on the page, as the web paints it.
     let route = host.snapshot?.entries.first(where: {
-      host.controllers[$0.visit] === nav.topViewController
+      host.controllers[$0.visit] === page
     })
     let header = route.flatMap { host.snapshot?.children($0.node).first }.flatMap { host.views[$0] }
     let top = header.map { $0.convert($0.bounds, to: window) }
     if stage == 1 || stage == 2 {
-      let content = host.snapshot?.children(UInt32(scroll.tag)).first.flatMap { host.views[$0] }
-      let start = content.map { $0.convert($0.bounds, to: scroll).minY }
+      let start = content.convert(content.bounds, to: scroll).minY
       expect(
         start == safeArea.top,
-        "content clears the transparent bar once: \(String(describing: start)) expected \(safeArea.top)"
+        "content clears the transparent bar once: \(start) expected \(safeArea.top)"
       )
       expect(
         scroll.contentInsetAdjustmentBehavior == .automatic && inset.top == 0
           && safeArea.top > 0 && scroll.contentInset.top == -safeArea.top
           && scroll.automaticallyAdjustsScrollIndicatorInsets && inset.bottom == safeArea.bottom,
         "automatic inset under the transparent bar")
-    }
-    if stage == 3 && uncovered {
+    } else if stage == 3 && uncovered {
       // The window is uncovered with no bar: the scroll returns to the platform's insets
       // where the document left it, its content still at its origin.
       expect(
         !host.viewportCover && scroll.contentInsetAdjustmentBehavior == .automatic
-          && scroll.contentOffset.y == -scroll.adjustedContentInset.top,
+          && scroll.contentOffset.y == -inset.top,
         "uncovered scroll returns to automatic insets at its origin")
     } else if stage == 3 {
       expect(host.viewportCover && nav.isNavigationBarHidden, "covered viewport with hidden bar")
       expect(scroll.contentInsetAdjustmentBehavior == .never, "covered scroll disables adjustment")
-    } else if stage == 4 {
-      // The bar is back over an uncovered window: the scroll's content starts under it.
+    } else {
+      let safe = page.view.safeAreaLayoutGuide.layoutFrame
+      let adjusted = scroll.convert(scroll.bounds.inset(by: inset), to: page.view)
       expect(
-        scroll.contentInsetAdjustmentBehavior == .automatic
-          && Float(scroll.contentOffset.y) == Float(-scroll.adjustedContentInset.top),
-        "restored scroll starts at its origin under the bar")
+        scroll.contentInsetAdjustmentBehavior == .automatic && adjusted == safe
+          && Float(scroll.contentOffset.y) == Float(-inset.top),
+        "large title viewport \(adjusted) at \(scroll.contentOffset.y) expected \(safe) at \(-inset.top)"
+      )
+      expect(
+        rows.minY == safe.minY
+          && abs(last - safe.maxY) <= 0.5 / window.traitCollection.displayScale,
+        "large title row edges \(rows.minY), \(last) expected \(safe.minY), \(safe.maxY)")
     }
     var row: [String: Any] = [
       "stage": stage,
@@ -105,6 +114,7 @@ final class NavigationChecks {
       "insets": [inset.top, inset.left, inset.bottom, inset.right],
       "safeArea": [safeArea.top, safeArea.left, safeArea.bottom, safeArea.right],
       "offset": [scroll.contentOffset.x, scroll.contentOffset.y],
+      "firstRowTop": rows.minY, "lastRowBottomAtEnd": last,
       "scroll": rect(scroll.convert(scroll.bounds, to: window)),
       "bar": rect(nav.navigationBar.convert(nav.navigationBar.bounds, to: window)),
     ]
@@ -203,9 +213,11 @@ final class NavigationChecks {
       (c.navigationItem.scrollEdgeAppearance != nil)
         == (reference.navigationItem.scrollEdgeAppearance != nil), "scroll edge appearance")
     var wanted = covered ? c.view.bounds : c.view.safeAreaLayoutGuide.layoutFrame
-    if !covered && mode == 1 {
-      wanted.size.height = wanted.maxY - c.view.bounds.minY
+    if !covered && mode != 2 {
+      // Both lists extend under the bar. A transparent bar leaves the safe bottom intact.
+      let bottom = mode == 0 ? c.view.bounds.maxY : wanted.maxY
       wanted.origin.y = c.view.bounds.minY
+      wanted.size.height = bottom - wanted.minY
     }
     let actual = actualScroll.map { $0.convert($0.bounds, to: c.view) }
     // The inline header owns the top edge. Compare that edge with the
@@ -540,7 +552,7 @@ final class NavigationChecks {
     check(
       last + sides.left == 80 && strip.contentOffset.x == last,
       "strip extent \(strip.contentSize), insets \(sides), offset \(strip.contentOffset)")
-    check(label == "across:80:0:80", "inset-only travel reported \(label ?? "nothing")")
+    check(label == "across:80:0:80:0", "programmatic travel reported \(label ?? "nothing")")
     let status = snapshot.all.map { snapshot.text($0) }.first { $0.hasPrefix("read:") }
     check(adjusted.top + adjusted.bottom > 0, "needs adjusted travel")
     check(abs(scroll.contentOffset.y - end) < 0.5, "did not reach the end")
@@ -566,10 +578,17 @@ final class NavigationChecks {
       check(host.reports.lastOffset[id]?.raw.y == 60, "invalid range changed movement history")
       host.reports.retire(id)
       host.views[id] = scroll
+      strip.delegate?.scrollViewWillBeginDragging?(strip)
+      DispatchQueue.main.async {
+        let live = host.snapshot
+        let grabbed = live?.all.contains { live?.text($0) == "across:80:0:80:1" }
+        self.check(grabbed == true, "expected one drag start on the strip")
+        self.finish()
+      }
     #else
       check(false, "scroll range requires a reporting scroll view")
+      finish()
     #endif
-    finish()
   }
   private func windowPadding(_ host: SessionView) {
     guard let window = host.window, let root = window.rootViewController,

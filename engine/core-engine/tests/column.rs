@@ -72,10 +72,9 @@ const COLOUR: Case = Case {
     theme: "",
 };
 
-/// A base length read through a design's own entry, which the kernel's theme reader folds
-/// in the process's column: the core refuses a plan whose theme holds one.
-const THROUGH_A_DESIGN: Case = Case {
-    name: "a base length through the design's own entry",
+/// Folding this expression would read the process column.
+const SCALE_EXPRESSION: Case = Case {
+    name: "a theme expression over a base length",
     sample: "view margin-left=\"box.pad\" testId=\"sample\"",
     implied: None,
     theme: "  box.pad: length = calc(space.xs * 2)\n",
@@ -296,7 +295,7 @@ fn two_engines_alive_at_once_lay_out_at_their_own_columns() {
         platform: Box::new(Fixed),
         column: Column::Mac,
     };
-    let refused = CoreEngine::new(&Rc::new(plan(&THROUGH_A_DESIGN)), 5, host).err();
+    let refused = CoreEngine::new(&Rc::new(plan(&SCALE_EXPRESSION)), 5, host).err();
     assert!(
         refused
             .as_ref()

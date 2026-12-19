@@ -15,10 +15,14 @@ module](AUTHORING.md).
 ## Where packages run
 
 Standard packages run on the web. On iOS, Android, macOS and Linux,
-`exact check` refuses a call to a standard package, for example with
-"ios host does not admit `modules.send`". The one exception is
-`writeText` from `@exact/clipboard`, called as a statement. For other
-device features on those targets, build an app-owned module.
+`exact check` refuses calls to standard packages except `writeText`
+from `@exact/clipboard` called as a statement. For other device features
+on those targets, [build an app-owned module](AUTHORING.md).
+
+When `exact check ios` reports `modules.send`, it names each operation
+the host cannot run, even if you imported it under an alias. Adding a
+grant cannot supply a missing implementation. The JSON finding groups
+the related command, send and completion errors under `consequences`.
 
 Some packages also name targets that they do not support. `exact check`
 refuses a call on those targets with `contract-module-target-unsupported`.
@@ -26,7 +30,7 @@ refuses a call on those targets with `contract-module-target-unsupported`.
 | Package | Use it for | On the web |
 |---|---|---|
 | [`@exact/auth-session`](#exactauth-session) | Sign in through the system browser | `openAuthSession` |
-| [`@exact/background`](#exactbackground) | Periodic background sync | Refused |
+| [`@exact/background`](#exactbackground) | Recurring and one-shot background sync | Refused |
 | [`@exact/clipboard`](#exactclipboard) | Read and write the clipboard | All operations |
 | [`@exact/device`](#exactdevice) | Device and network details | All operations |
 | [`@exact/keyboard`](#exactkeyboard) | Hide the software keyboard | `dismiss` |
@@ -151,21 +155,33 @@ fails with `GrantDenied`.
 
 ### `@exact/background`
 
-Registers a periodic sync task with the operating system.
+Registers recurring or one-shot background sync work declared under
+`background_tasks` in `app.json`.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
-| `registerSync` | `taskId: string`, `minIntervalMs: number`, `unmetered?: bool`, `charging?: bool` | `bool` | `background.sync` |
+| `queryAvailability` | none | `BackgroundAvailability` | `background.sync` |
+| `registerSync` | `taskId: string`, `minIntervalMs: number` | `bool` | `background.sync` |
+| `requestSync` | `taskId: string`, `minDelayMs?: number` | `bool` | `background.sync` |
 | `unregisterSync` | `taskId: string` | `bool` | `background.sync` |
 | `enqueueTransfer` | `transferId: string`, `url: string` | `TransferReceipt` | `background.transfer`, `net.fetch` for the origin of `url` |
 
+`BackgroundAvailability` is
+`{ supported: bool, lifetime: "system-relaunch" | "while-running" | "none", minRecurringIntervalMs?: number, reason?: string }`.
 `TransferReceipt` is `{ transferId: string, bytesTransferred: number }`.
-`minIntervalMs` is at least 15000. On Android, `permissions` needs
+`minIntervalMs` is between 15000 and 31536000000 (365 days), and
+`minDelayMs` is between 0 and 31536000000; fixed task constraints live in
+`background_tasks` in `app.json` (Android WorkManager enforces `any`,
+`connected`, and `unmetered`; iOS `processing` maps both `connected` and
+`unmetered` to `requiresNetworkConnectivity`, and iOS `refresh` exposes no OS
+network flag). On Android, `permissions` needs
 `android.permission.ACCESS_NETWORK_STATE` and
 `android.permission.RECEIVE_BOOT_COMPLETED` for sync; `enqueueTransfer` is
 refused on Android and the web with `contract-module-target-unsupported`,
 and on iOS, macOS and Linux with `manifest-grant-scope-owed` because
-`app.json` cannot yet scope a grant to an origin. Not on the web.
+`app.json` cannot yet scope a grant to an origin. On the web, Contract
+calls are refused with `contract-module-target-unsupported` and the web
+adapter reports `{ supported: false, lifetime: "none" }`.
 
 ### `@exact/clipboard`
 
@@ -282,13 +298,14 @@ Schedules local notifications.
 | `subscribePush` | none | `PushSubscription` | `notifications.push` |
 | `unsubscribePush` | none | none | `notifications.push` |
 
-`PushSubscription` is `{ token: string, apnsEnvironment: string? }`. On
-Android, `permissions` needs `android.permission.POST_NOTIFICATIONS` for
-`scheduleLocal`, and `subscribePush` and `unsubscribePush` are refused with
-`contract-module-target-unsupported`. On the web, `scheduleLocal` shows a
-notification only when the site already has notification permission, and no
-operation asks for it. `subscribePush` and `unsubscribePush` pass
-`exact check` on the web but fail at runtime.
+`PushSubscription` is `{ token: string, apnsEnvironment: string? }`.
+On the web, `scheduleLocal` requires notification permission for the site.
+The package does not request it. On Android, add
+`android.permission.POST_NOTIFICATIONS` to `permissions` for `scheduleLocal`.
+
+Web and Android target checks and builds refuse `subscribePush` and
+`unsubscribePush` with `contract-module-target-unsupported`. Windows, macOS
+and Linux have no notification provider and refuse all three operations.
 
 ### `@exact/oauth`
 
@@ -321,6 +338,11 @@ it from an action that a person starts. For `queryLibrary`, add
 `NSPhotoLibraryUsageDescription` under `apple.permissions`. Android refuses
 `queryLibrary` with `contract-module-target-unsupported`. On the web,
 `queryLibrary` passes `exact check` but fails at runtime. Not on Linux.
+
+On iOS, if the images are in Files, use
+`input type="file" accept="image/*" multiple change=picked aria-label="Choose images"`.
+The document picker passes the selected files to
+`action picked(files: Picked[])`. The Photos library needs a separate picker.
 
 ### `@exact/sign-in`
 

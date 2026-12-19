@@ -49,6 +49,12 @@ impl EditKey {
     }
 }
 
+struct Drag {
+    at: LPARAM,
+    word: Option<[usize; 2]>,
+    target: EditTarget,
+}
+
 struct Pending {
     target: EditTarget,
     inputs: VecDeque<Input>,
@@ -104,7 +110,7 @@ pub(super) struct Control {
     wheel: Cell<i32>,
     drag_point: Cell<Option<LPARAM>>,
     drag_timer: Cell<usize>,
-    word_drag: Cell<Option<([usize; 2], EditTarget)>>,
+    gesture: Cell<Option<Drag>>,
     pub(super) line: Line,
 }
 
@@ -194,7 +200,7 @@ impl Control {
             wheel: Cell::default(),
             drag_point: Cell::default(),
             drag_timer: Cell::default(),
-            word_drag: Cell::default(),
+            gesture: Cell::default(),
             line: match &face.placeholder {
                 Some((text, color)) if !face.secure => line.with_placeholder(text, *color)?,
                 _ => line,
@@ -534,36 +540,38 @@ impl Control {
         InvalidateRect(Some(self.hwnd), None, false).ok()
     }
 
-    unsafe fn point(&self, l: LPARAM, extend: bool, word: bool) -> Result<()> {
+    unsafe fn point(&self, at: LPARAM, msg: u32) -> Result<()> {
+        let store = self.store();
+        let drag = self.gesture.take();
+        let extend = drag.is_some() || GetKeyState(VK_SHIFT.0.into()) < 0;
+        let mut word = match drag {
+            Some(d) if store.edit_target().as_ref() != Some(&d.target) => return ReleaseCapture(),
+            // A second hit at the same edge would scroll one extra step.
+            Some(d) if msg == WM_LBUTTONUP && d.at == at => return Ok(()),
+            Some(d) => d.word,
+            None => None,
+        };
         let mut point = POINT {
-            x: l.0 as i16 as i32,
-            y: (l.0 >> 16) as i16 as i32,
+            x: at.0 as i16 as i32,
+            y: (at.0 >> 16) as i16 as i32,
         };
         ClientToScreen(self.hwnd, &mut point).ok()?;
-        let store = self.store();
-        let motion = match self.word_drag.take() {
-            Some((origin, expected)) if store.edit_target().as_ref() == Some(&expected) => {
-                Motion::ExtendWord(point, origin)
-            }
-            Some(_) => return ReleaseCapture(),
-            None if !word => Motion::ScreenPoint(point),
+        let motion = match word {
+            Some(origin) => Motion::ExtendWord(point, origin),
+            None if msg != WM_LBUTTONDBLCLK => Motion::ScreenPoint(point),
             None if self.private.is_some() => Motion::SelectAll,
             None => Motion::WordAt(point),
         };
         self.navigate(motion, extend, 1)?;
-        if GetCapture() == self.hwnd && matches!(motion, Motion::WordAt(_) | Motion::ExtendWord(..))
-        {
-            if let Some(target) = store.edit_target() {
-                let origin = if let Motion::ExtendWord(_, origin) = motion {
-                    origin
-                } else {
-                    let word = store.selection();
-                    [word.start, word.end]
-                };
-                self.word_drag.set(Some((origin, target)));
-            } else {
-                ReleaseCapture()?;
+        if msg != WM_LBUTTONUP && GetCapture() == self.hwnd {
+            let Some(target) = store.edit_target() else {
+                return ReleaseCapture();
+            };
+            if matches!(motion, Motion::WordAt(_)) {
+                let range = store.selection();
+                word = Some([range.start, range.end]);
             }
+            self.gesture.set(Some(Drag { at, word, target }));
         }
         self.paint()
     }
@@ -575,7 +583,11 @@ impl Control {
         Ok(())
     }
 
-    unsafe fn drag(&self, point: LPARAM, tick: bool) -> Result<()> {
+    unsafe fn drag(&self, window: &Window, point: LPARAM, msg: u32) -> Result<()> {
+        self.resume(window, true)?;
+        if GetCapture() != self.hwnd || GetFocus() != self.hwnd {
+            return self.stop_scroll();
+        }
         let mut area = RECT::default();
         GetClientRect(self.hwnd, &mut area)?;
         let (along, edge) = if self.multiline {
@@ -583,12 +595,12 @@ impl Control {
         } else {
             (point.0, area.right)
         };
-        if (0..edge).contains(&(along as i16 as i32)) {
+        if msg == WM_LBUTTONUP || (0..edge).contains(&(along as i16 as i32)) {
             self.stop_scroll()?;
-            return self.point(point, true, false);
+            return self.point(point, msg);
         }
         // Mouse report rates vary. Advance on a timer while outside.
-        if !tick {
+        if msg == WM_MOUSEMOVE {
             if self.drag_point.replace(Some(point)).is_some() {
                 return Ok(());
             }
@@ -600,7 +612,7 @@ impl Control {
             }
         }
         let before = self.store().selection();
-        self.point(point, true, false)?;
+        self.point(point, msg)?;
         if before == self.store().selection() {
             self.stop_scroll()?;
         }
@@ -698,7 +710,7 @@ impl Control {
                 self.flush(window)?;
             }
             Some(Active::Secure(focus)) => {
-                let Some(ch) = focus.character(unit)? else {
+                let Some(ch) = focus.character(unit, &self.store())? else {
                     return Ok(false);
                 };
                 let private = self.private.as_ref().ok_or(E_UNEXPECTED)?;
@@ -914,34 +926,36 @@ impl Control {
         l: LPARAM,
     ) -> Result<LRESULT> {
         self.store().finish_appends()?;
-        if msg == WM_GETOBJECT {
-            if let Some(result) = self.access.as_ref().and_then(|v| v.message(w, l)) {
-                return Ok(result);
-            }
-        }
-        if let Some(result) = self
-            .private
-            .as_ref()
-            .and_then(|p| p.access.message(msg, w, l))
-        {
+        let handled = match (&self.access, &self.private) {
+            (Some(access), _) if msg == WM_GETOBJECT => access.message(w, l),
+            (_, Some(p)) => p.access.message(msg, w, l),
+            _ => None,
+        };
+        if let Some(result) = handled {
             return Ok(result);
         }
+        let drag = match msg {
+            WM_MOUSEMOVE | WM_LBUTTONUP if GetCapture() == self.hwnd => Some(l),
+            WM_TIMER if w.0 == self.drag_timer.get() => self.drag_point.get(),
+            _ => None,
+        };
+        // End capture even if layout fails on the last hit.
+        let result = drag.map(|at| self.drag(window, at, msg));
         if matches!(
             msg,
-            WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED | WM_LBUTTONUP
+            WM_CANCELMODE | WM_KILLFOCUS | WM_CAPTURECHANGED | WM_LBUTTONUP
         ) {
-            self.word_drag.take();
+            self.gesture.take();
             self.stop_scroll()?;
             if msg != WM_CAPTURECHANGED && GetCapture() == self.hwnd {
                 ReleaseCapture()?;
             }
         }
-        if matches!(
-            msg,
-            WM_KILLFOCUS | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK
-        ) || (msg == WM_MOUSEMOVE && GetCapture() == self.hwnd)
-            || (msg == WM_TIMER && w.0 == self.drag_timer.get() && self.drag_point.get().is_some())
-        {
+        if let Some(result) = result {
+            return result.map(|_| LRESULT(0));
+        }
+        let press = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
+        if press || matches!(msg, WM_KILLFOCUS | WM_MOUSEWHEEL) {
             self.resume(window, true)?;
         }
         match msg {
@@ -1018,26 +1032,15 @@ impl Control {
                     self.draw(Draw::Scroll(lines))?;
                 }
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            _ if press => {
                 let _ = SetFocus(Some(self.hwnd));
                 if GetFocus() == self.hwnd {
                     self.paint()?;
-                    let word = msg == WM_LBUTTONDBLCLK;
-                    self.word_drag.take();
-                    if !word || self.private.is_none() {
+                    self.gesture.take();
+                    if msg == WM_LBUTTONDOWN || self.private.is_none() {
                         SetCapture(self.hwnd);
                     }
-                    self.point(l, GetKeyState(VK_SHIFT.0.into()) < 0, word)?;
-                }
-            }
-            WM_MOUSEMOVE if GetCapture() == self.hwnd => self.drag(l, false)?,
-            WM_TIMER if w.0 == self.drag_timer.get() => {
-                if let Some(point) = self.drag_point.get() {
-                    if GetCapture() == self.hwnd && GetFocus() == self.hwnd {
-                        self.drag(point, true)?;
-                    } else {
-                        self.stop_scroll()?;
-                    }
+                    self.point(l, msg)?;
                 }
             }
             WM_MOVE | WM_SIZE => self.invalidate(msg)?,

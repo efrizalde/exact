@@ -597,12 +597,10 @@ More: docs/recipes/timers.md
 ## mutation: send a write and observe its reply
 names: send, mutate, post, put, patch, request
 
-A mutation holds its most recent shaped reply. Its value is `none` until a reply lands.
-On the web, declare the write's HTTP method, URL and body in Contract. An action calls
-it with `send`. Use `pending(name)` while the request is in flight. A shaped reply
-refreshes the reads named in `refreshes` and runs the action named in `then`.
-A second send replaces the outstanding request by default. Use `queue` to send one at
-a time or `parallel` to accept replies as they arrive. Parallel sends have no `then`.
+A mutation holds `none` until its first reply. Use `pending(added)` while waiting.
+A reply reruns the reads in `refreshes` and calls the action in `then`.
+A new send replaces the pending request. Use `queue` for one at a time or
+`parallel` for replies in arrival order (no `then`).
 
 ```contract
 type Reply = {
@@ -627,8 +625,8 @@ component App:
       text `Add (${items.length})`
 ```
 
-- One send of a mutation per path (`analyze-send-twice`): a second write needs its own mutation,
-  `queue` or `parallel`. Read the reply with `match added { case some(r) => r.ok, case none => false }`.
+Send once per path unless queued or parallel. Read the reply with
+`match added { case some(r) => r.ok, case none => false }`.
 
 More: docs/recipes/after-a-write.md
 
@@ -1032,7 +1030,7 @@ routes nav
 
 component App
   state query = ""
-  state notes = ["Groceries", "Ideas", "Recipes"]
+  state notes: string[3] = ["Groceries", "Ideas", "Recipes"]
   derive shown = notes.filter(n => n.toLowerCase().includes(query.trim().toLowerCase()))
   action search(v: string)
     query = v
@@ -1105,13 +1103,16 @@ component App
 
 More: docs/recipes/list-rows.md
 
-**A search tab.** The root tab that says `rel="search"` (HTML's link type for "an interface
-for searching") is the app's search tab, a destination of its own: it stays `role="tab"`, and is written last. On iOS 18 and later it is a
-`UISearchTab` with the tab's own symbol and label; its root route's header `input
-type="search"` is its field, which UIKit moves into the bar when the tab is selected. With
-`autofocus` on that field, iOS 26 sets the tab apart at the bar's trailing end and opens the
-field each time the tab is selected; without it, the tab is one among the others. The web,
-the Mac's sidebar and the other hosts keep the tab where it is written.
+**A search tab.** Add `rel="search"` to the last root tab and keep `role="tab"`. On iOS 18
+and later, UIKit shows a `UISearchTab` with the tab's own symbol and label.
+
+With no search field, iOS 26.5 sets the tab apart at the trailing end of the bar.
+iOS 27.0 and 27.2 group it with the other tabs. The web, the Mac's sidebar and the
+other hosts keep the tab where it is written.
+
+To add a search field, put `input type="search"` in the `header` of the tab's root route.
+On iOS, `autofocus` only requests focus when the field appears. In the example below,
+tapping Speakers on iOS 27.0 opens the field and the tab stays grouped.
 
 ```contract
 routes nav
@@ -1138,7 +1139,7 @@ component App
                   text (e.name == "home" ? "Home" : "Speakers") role="heading" aria-level=1
                   if e.name == "find"
                     input type="search" autofocus value=query input=edit placeholder="Search speakers"
-                      testId="speaker-search"
+                      aria-label="Search speakers" testId="speaker-search"
                 scroll flex=1 min-height=0
                   text query
       row role="tablist"
@@ -1154,8 +1155,8 @@ component App
 
 - A field on a list's own screen filters that list (`contract vocab search`); a search tab
   searches the app. Never push a route for the bar's search.
-- `role="search"` on a tab  is refused: a tablist owns only tabs. A second
-  `rel="search"`, or one not on the last tab, is a warning.
+- A tablist accepts only tabs, so `role="search"` on a tab is an error. A second
+  `rel="search"`, or one before the last tab, triggers a warning.
 - A test taps the tab and types its field: `tap "tab-find"`, `type "speaker-search" "One"`.
 
 More: docs/recipes/tabs.md
@@ -1388,9 +1389,10 @@ component App
       button press=save testId="save"
         text "Save"
       if toast != ""
-        text toast position="absolute" bottom=32 left=16 right=16 padding=12 border-radius=12 text-align="center"
+        box position="absolute" bottom=32 left=16 right=16 padding=12 border-radius=12
           backgroundMaterial="thin" box-shadow="0 4px 16px rgba(0, 0, 0, 0.2)" pointer-events="none"
           aria-live="polite" testId="toast"
+          text toast text-align="center"
 ```
 
 - A material takes the colour of what is behind it, so over a page of its own colour (a thin

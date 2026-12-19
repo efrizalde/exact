@@ -299,6 +299,7 @@ final class TestWindow: UIWindow {
 }
 
 final class SessionView: UIView {
+  weak var caretRequest: UIView?
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
@@ -384,6 +385,9 @@ func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout Exa
   return UInt32(ack.commands.count)
 }
 @MainActor enum KeyboardHost {
+  static func revealInsertionPoint(_ input: UIView & UITextInput, in owner: SessionView) {
+    owner.caretRequest = input
+  }
   static func owns(_ input: UIView, in view: SessionView) -> Bool { input.isDescendant(of: view) }
   static func firstResponder(in view: UIView) -> UIView? {
     if view.isFirstResponder { return view }
@@ -464,7 +468,29 @@ struct TextAreaProbeMain {
     note.removeFromSuperview()
 
     // 1. Mount both UITextField (id=1) and SceneTextArea/UITextView (id=2) side by side.
-    let single = UITextField(frame: CGRect(x: 16, y: 20, width: 300, height: 40))
+    // This probe runs without UIApplication to dispatch target actions.
+    final class Editor: UITextField {
+      // UIKit can deliver a pending key while the host clears the selection.
+      var pendingKey: String?
+      override var selectedTextRange: UITextRange? {
+        didSet {
+          if selectedTextRange == nil { deliverKey() }
+        }
+      }
+      func deliverKey() {
+        guard let key = pendingKey else { return }
+        pendingKey = nil
+        insertText(key)
+      }
+      override func sendAction(_ action: Selector, to target: Any?, for event: UIEvent?) {
+        if action == #selector(SessionView.edit(_:)), let host = target as? SessionView {
+          host.edit(self)
+        } else {
+          super.sendAction(action, to: target, for: event)
+        }
+      }
+    }
+    let single = Editor(frame: CGRect(x: 16, y: 20, width: 300, height: 40))
     single.tag = 1
     host.views[1] = single
     host.addSubview(single)
@@ -655,7 +681,14 @@ struct TextAreaProbeMain {
     }
 
     // 3. Focus, multiline edit input delivery, and blur events.
+    host.caretRequest = nil
     host.textViewDidBeginEditing(area)
+    #if SCROLL
+      check(host.caretRequest === area, "focus skipped the inline editor")
+      host.caretRequest = nil
+      host.textViewDidChangeSelection(area)
+      check(host.caretRequest === area, "selection waited for a keystroke")
+    #endif
     check(g_posted_focus.count == 3 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
     area.text = "Line 1\nLine 2\nLine 3"
     host.textViewDidChange(area)
@@ -806,7 +839,37 @@ struct TextAreaProbeMain {
     check(host.applyTextInputHints(singleID, single) && !single.isSecureTextEntry
       && single.autocapitalizationType == .sentences, "ordinary text traits did not return")
 
-    // 7. Row recycling cleanup via shared resetRecycledInput clears SceneTextArea state.
+    // UIKit must see the replacement in the live editor. Only the typed keys go to the app.
+    single.text = ""
+    single.frame.size.width = 80
+    let beforeReply = g_posted_texts.count
+    var edits = [String]()
+    let observe = UIAction { _ in edits.append(single.text ?? "") }
+    single.addAction(observe, for: .editingChanged)
+    let typed = "abcdefghijklmnopq"
+    let upper = typed.uppercased()
+    single.insertText(typed)
+    single.layoutIfNeeded()
+    single.pendingKey = "7"
+    s.texts[1] = upper
+    host.fieldFace(1)
+    host.settleFields()
+    single.layoutIfNeeded()
+    let caret = single.caretRect(for: single.endOfDocument)
+    let visible = single.convert(caret, from: single.textInputView)
+    check(single.bounds.intersects(visible), "uppercase reply hid the caret at \(visible)")
+    single.deliverKey()
+    single.removeAction(observe, for: .editingChanged)
+    check(edits == [typed, upper, upper + "7"], "controlled reply reset the live editor: \(edits)")
+    let posted = g_posted_texts.dropFirst(beforeReply).map { $0.1 }
+    check(posted == [typed, upper + "7"], "controlled input posted \(posted)")
+
+    // 7. Recycle each editor after an edit.
+    single.isSecureTextEntry = true
+    host.resetRecycledInput(1, single)
+    check(single.text == "" && host.dirtyFields[1] == nil && host.fieldValues[1] == nil,
+      "recycled secure field retained its text or pending input")
+    single.isSecureTextEntry = false
     host.resetRecycledInput(3, changeArea)
     check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
     check(host.fieldValues[3] == nil && host.dirtyFields[3] == nil, "resetRecycledInput must clear session field maps")
@@ -855,6 +918,10 @@ struct TextAreaProbeMain {
     check(area.text == "a🌴az" && area.selectedRange == NSRange(location: 1, length: 3),
       "live replacement must preserve the selection over the new text")
     check(g_posted_texts.count == beforeLive + 1, "refused replacements must not post")
+    for case let input as TextInputView in host.views.values {
+      input.textInputRetireDelegate()
+    }
+    check(single.delegate == nil && area.delegate == nil, "an editor kept its delegate")
     _ = window
     print("S2_TEXTAREA_SIM_PASSED")
     exit(0)
@@ -917,11 +984,12 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "FIELD_CHANGE",
         "CAPTURED_SHOWN",
         "CANVAS_FIELD_EVENTS",
+        "SCROLL",
     ];
     compile_swift(&[&field_path, &area_path, &harness_path], &defines, &bin);
 
     let core_bin = tmp.path().join("s2_textarea_core");
-    let core = &defines[..defines.len() - 1];
+    let core = &defines[..defines.len() - 2];
     compile_swift(&[&field_path, &area_path, &harness_path], core, &core_bin);
 
     // Omitting the selected event source leaves the unobserved editor's no-op in place.
@@ -1006,7 +1074,13 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     );
     let drifting = harness.replace("effect.frame = editor.bounds", "_ = effect");
     let retired = harness.replace("views[id] === editor, ", "");
-    let mut failures = Vec::new();
+    let selection = field_src.replace("revealInputCaret(field)", "");
+    assert_ne!(selection, field_src);
+    let missed = tmp.path().join("missed_selection");
+    let source = tmp.path().join("MissingSelection.swift");
+    fs::write(&source, selection).unwrap();
+    compile_swift(&[&source, &area_path, &harness_path], &defines, &missed);
+    let mut failures = vec![(missed, "selection waited for a keystroke")];
     for (name, source, reason) in [
         (
             "retired",

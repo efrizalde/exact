@@ -1,5 +1,5 @@
 check = "cargo test -p exact-core-link"
 gate = false
 package = "exact-core-link"
-paths = ["apps/web-fixture/requests/app.contract", "apps/web-fixture/src3-items/app.contract", "layout/api", "layout/block", "layout/flex", "layout/unit", "engine/core-layout", "engine/core-eval", "engine/core-plan", "engine/core-route", "engine/core-regions", "plan", "kernel", "text/engine", "text/tables", "tools/browser/cargo.rs"]
+paths = ["android/hybrid/tests/fixtures/list-placement/app.contract", "apps/web-fixture/requests/app.contract", "apps/web-fixture/src3-items/app.contract", "layout/api", "layout/block", "layout/flex", "layout/unit", "engine/core-layout", "engine/core-eval", "engine/core-plan", "engine/core-route", "engine/core-regions", "plan", "kernel", "text/engine", "text/tables", "tools/browser/cargo.rs"]
 reason = "Compare emitted evaluator links to the compiled fixture, boot their product and refuse a missing body."

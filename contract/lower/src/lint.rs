@@ -745,6 +745,7 @@ fn lint_components(
                                 && a.name != "delete"
                                 && a.name != "slot"
                                 && a.name != crate::row_look::ROW_LOOK
+                                && a.name != crate::grouped::CARD_INSET
                                 && !native::leftover(tag, a)
                                 && !native::declared(cx, tag, a)
                                 && !names.imported.contains(&a.name.as_str())
@@ -905,7 +906,13 @@ fn lint_components(
                 imported: imported.clone(),
             },
         };
-        walk(&cx, &c.view, &names, &inherited, &mut errors);
+        let expanded = if i == 0 {
+            contract_syntax::inline::routes::expand_outlets(file, &c.view)
+        } else {
+            None
+        };
+        let view = expanded.as_deref().unwrap_or(&c.view);
+        walk(&cx, view, &names, &inherited, &mut errors);
     }
     // A component's anatomy, which no type is needed to check (LLP 1139 D2).
     for (_, c) in

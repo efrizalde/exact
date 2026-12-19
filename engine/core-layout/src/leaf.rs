@@ -30,7 +30,9 @@ pub(crate) struct CoreLeaf {
     measurer: Rc<RefCell<TextSource>>,
     asked: Rc<Cell<u64>>,
     at_width: Cell<Option<(i32, Measurement)>>,
-    intrinsic: Cell<Option<(Measurement, Measurement)>>,
+    multiple_widths: Cell<bool>,
+    // A natural size can be known before the first minimum-width question.
+    intrinsic: Cell<Option<(Measurement, Option<i32>)>>,
     /// The first line's baseline from the content top as the host last measured it,
     /// which the box's own baseline (held inside its height) does not state.
     pub(crate) first_line: Cell<i32>,
@@ -75,9 +77,39 @@ impl CoreLeaf {
             measurer,
             asked,
             at_width: Cell::new(None),
+            multiple_widths: Cell::new(false),
             intrinsic: Cell::new(None),
             first_line: Cell::default(),
         }
+    }
+
+    fn unwrapped(
+        &self,
+        measurer: &TextSource,
+        font: MeasureFont<'_>,
+    ) -> Result<Measurement, LeafFailure> {
+        if let Some((nat, _)) = self.intrinsic.get() {
+            return Ok(nat);
+        }
+        self.asked.set(self.asked.get() + 1);
+        let (mut nat, pts) = font
+            .runs
+            .is_none()
+            .then(|| self.text.measure(measurer, font, i32::MAX))
+            .flatten()
+            .map(|r| r.map(|m| (m, None)))
+            .unwrap_or_else(|| measurer.unwrapped(&self.text, font, i32::MAX))
+            .map_err(|_| LeafFailure::InvalidReply)?;
+        if let Some(p) = pts {
+            // Ceil float unwrapped width onto the 1/64 px grid so a fit-content
+            // container never offers a rounded-down width that forces an extra wrap.
+            if p[0] >= 0. {
+                if let Ok(u) = LayoutUnit::from_f64(f64::from(p[0]), Rounding::Ceil) {
+                    nat.width = nat.width.max(u.raw());
+                }
+            }
+        }
+        Ok(nat)
     }
 
     fn measure_with(
@@ -92,9 +124,21 @@ impl CoreLeaf {
             runs,
         };
         let u = LayoutUnit::from_raw;
+        // An explicit size changes the box, but intrinsic contributions keep the fitted size.
+        let control = |w, h| {
+            let mut metrics = LeafMetrics::fixed([u(w), u(h)]);
+            metrics.size = [known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))];
+            metrics.baseline = Some(u(h).min(metrics.size[1]));
+            metrics
+        };
         match self.kind {
             LayoutKind::Button => {
                 let [def_w, def_h] = native_button_size();
+                let button = |w, h| {
+                    let mut metrics = control(w, h);
+                    metrics.contributions[0].min_content = u(w.min(def_w));
+                    metrics
+                };
                 // A symbol caption has no independent box. The platform measures
                 // the whole face, including spacing between the symbol and title.
                 let points = |p: f32| {
@@ -134,80 +178,30 @@ impl CoreLeaf {
                                 text_w = text_w.saturating_add(63) / 64 * 64;
                             }
                             let max_w = text_w.saturating_add(chrome_x).max(face_w);
-                            let min_w = max_w.min(def_w);
                             let h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
-                            let mut m = LeafMetrics::fixed([
-                                known[0].unwrap_or(u(max_w)),
-                                known[1].unwrap_or(u(h)),
-                            ]);
-                            m.baseline = Some(u(h).min(m.size[1]));
-                            m.contributions[0] = MinMaxSizes {
-                                min_content: u(min_w),
-                                max_content: u(max_w),
-                            };
-                            m.contributions[1] = MinMaxSizes {
-                                min_content: u(h),
-                                max_content: u(h),
-                            };
-                            return Ok(m);
+                            return Ok(button(max_w, h));
                         }
                     }
                 }
-                let [w, h] = [def_w.max(face_w), def_h.max(face_h)];
-                let mut m =
-                    LeafMetrics::fixed([known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))]);
-                m.baseline = Some(u(h).min(m.size[1]));
-                m.contributions[0] = MinMaxSizes {
-                    min_content: u(w.min(def_w)),
-                    max_content: u(w),
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: u(h),
-                    max_content: u(h),
-                };
-                return Ok(m);
+                return Ok(button(def_w.max(face_w), def_h.max(face_h)));
             }
             k if k.is_form_control() => {
                 let [w, h] = form_control_size(k).unwrap_or([0, 0]);
+                #[cfg(exact_switch_control)]
+                let [w, h] = if k == LayoutKind::Switch {
+                    self.measurer.borrow().switch_size.unwrap_or([w, h])
+                } else {
+                    [w, h]
+                };
                 #[cfg(exact_select_control)]
                 let [w, h] = self.select_size([w, h], font)?;
-                let mut m = LeafMetrics::fixed([u(w), u(h)]);
-                m.size = [known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))];
-                m.baseline = Some(u(h).min(m.size[1]));
-                return Ok(m);
+                return Ok(control(w, h));
             }
-            LayoutKind::Progress => {
-                // Indeterminate progress indicator: 20 × 20 points in every column.
-                let [w, h] = [20 * 64, 20 * 64];
-                let mut m =
-                    LeafMetrics::fixed([known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))]);
-                m.baseline = Some(u(h).min(m.size[1]));
-                m.contributions[0] = MinMaxSizes {
-                    min_content: u(w),
-                    max_content: u(w),
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: u(h),
-                    max_content: u(h),
-                };
-                return Ok(m);
-            }
+            // The indicator is 20 points square. The bar is 10em wide and 1em tall.
+            LayoutKind::Progress => return Ok(control(20 * 64, 20 * 64)),
             LayoutKind::ProgressBar => {
-                // Determinate progress bar: 10em × 1em of the node's own font size.
                 let h = self.font.units.max(0);
-                let w = h.saturating_mul(10);
-                let mut m =
-                    LeafMetrics::fixed([known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))]);
-                m.baseline = Some(u(h).min(m.size[1]));
-                m.contributions[0] = MinMaxSizes {
-                    min_content: u(w),
-                    max_content: u(w),
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: u(h),
-                    max_content: u(h),
-                };
-                return Ok(m);
+                return Ok(control(h.saturating_mul(10), h));
             }
             LayoutKind::Svg | LayoutKind::Video => {
                 let iw = u(300 * 64);
@@ -218,10 +212,7 @@ impl CoreLeaf {
                     min_content: LayoutUnit::ZERO,
                     max_content: iw,
                 };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: ih,
-                    max_content: ih,
-                };
+                m.contributions[1] = MinMaxSizes::fixed(ih);
                 m.ratio = self.natural().map(|(w, h)| f64::from(w) / f64::from(h));
                 return Ok(m);
             }
@@ -243,10 +234,7 @@ impl CoreLeaf {
                     min_content: LayoutUnit::ZERO,
                     max_content: iw,
                 };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: ih,
-                    max_content: ih,
-                };
+                m.contributions[1] = MinMaxSizes::fixed(ih);
                 m.ratio = self
                     .natural()
                     .filter(|&(w, h)| w > 0.0 && h > 0.0)
@@ -266,10 +254,7 @@ impl CoreLeaf {
                         min_content: LayoutUnit::ZERO,
                         max_content: iw,
                     };
-                    m.contributions[1] = MinMaxSizes {
-                        min_content: ih,
-                        max_content: ih,
-                    };
+                    m.contributions[1] = MinMaxSizes::fixed(ih);
                     m.ratio = Some(f64::from(w) / f64::from(h));
                     return Ok(m);
                 }
@@ -281,10 +266,7 @@ impl CoreLeaf {
                     min_content: LayoutUnit::ZERO,
                     max_content: iw,
                 };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: ih,
-                    max_content: ih,
-                };
+                m.contributions[1] = MinMaxSizes::fixed(ih);
                 return Ok(m);
             }
             LayoutKind::Image => {
@@ -294,10 +276,7 @@ impl CoreLeaf {
                         known[1].unwrap_or(LayoutUnit::ZERO),
                     ]);
                     m.has_natural_size = false;
-                    m.contributions = [MinMaxSizes {
-                        min_content: LayoutUnit::ZERO,
-                        max_content: LayoutUnit::ZERO,
-                    }; 2];
+                    m.contributions = [MinMaxSizes::fixed(LayoutUnit::ZERO); 2];
                     return Ok(m);
                 };
                 let iw = LayoutUnit::saturating_from_f64(f64::from(w), Rounding::NearestAway)
@@ -316,14 +295,8 @@ impl CoreLeaf {
                         known[1].unwrap_or(LayoutUnit::ZERO),
                     ]);
                     m.baseline = Some(LayoutUnit::ZERO);
-                    m.contributions[0] = MinMaxSizes {
-                        min_content: LayoutUnit::ZERO,
-                        max_content: LayoutUnit::ZERO,
-                    };
-                    m.contributions[1] = MinMaxSizes {
-                        min_content: LayoutUnit::ZERO,
-                        max_content: LayoutUnit::ZERO,
-                    };
+                    m.contributions[0] = MinMaxSizes::fixed(LayoutUnit::ZERO);
+                    m.contributions[1] = MinMaxSizes::fixed(LayoutUnit::ZERO);
                     return Ok(m);
                 }
             }
@@ -353,7 +326,7 @@ impl CoreLeaf {
                         return Err(LeafFailure::InvalidReply);
                     }
                     match known[0] {
-                        None => self.intrinsic.set(Some((m, m))),
+                        None => self.intrinsic.set(Some((m, None))),
                         Some(_) => self.at_width.set(Some((w, m))),
                     }
                     m
@@ -378,14 +351,8 @@ impl CoreLeaf {
                 let mut out = LeafMetrics::fixed(size);
                 out.baseline = Some(u(nat.baseline).min(size[1]));
                 self.first_line.set(nat.baseline);
-                out.contributions[0] = MinMaxSizes {
-                    min_content: u(nat.width),
-                    max_content: u(nat.width),
-                };
-                out.contributions[1] = MinMaxSizes {
-                    min_content: u(nat_h),
-                    max_content: u(nat_h),
-                };
+                out.contributions[0] = MinMaxSizes::fixed(u(nat.width));
+                out.contributions[1] = MinMaxSizes::fixed(u(nat_h));
                 return Ok(out);
             }
             _ => {}
@@ -402,49 +369,30 @@ impl CoreLeaf {
                 let m = text_at_width(&self.text, &measurer, font, w.raw(), || {
                     self.reservation_bounds(&measurer, font)
                 })?;
-                self.at_width.set(Some((w.raw(), m)));
+                if self.at_width.replace(Some((w.raw(), m))).is_some() {
+                    self.multiple_widths.set(true);
+                }
                 m
             };
             let size = [w, known[1].unwrap_or(u(m.height))];
             let mut out = LeafMetrics::fixed(size);
             out.baseline = Some(u(m.baseline).min(size[1]));
             self.first_line.set(m.baseline);
-            out.contributions[0] = MinMaxSizes {
-                min_content: w,
-                max_content: w,
-            };
-            out.contributions[1] = MinMaxSizes {
-                min_content: u(m.height),
-                max_content: u(m.height),
-            };
+            out.contributions[0] = MinMaxSizes::fixed(w);
+            out.contributions[1] = MinMaxSizes::fixed(u(m.height));
             return Ok(out);
         }
 
-        // Unconstrained / intrinsic query: measure unwrapped + min_content once and cache.
-        let (nat, min) = if let Some(pair) = self.intrinsic.get() {
-            pair
+        let (nat, min_w) = if let Some((nat, Some(min))) = self.intrinsic.get() {
+            (nat, min)
         } else {
-            self.asked.set(self.asked.get() + 2);
             let measurer = self.measurer.borrow();
-            let summary = |width| {
-                runs.is_none()
-                    .then(|| self.text.measure(&measurer, font, width))
-                    .flatten()
-            };
-            let (mut nat, pts) = summary(i32::MAX)
-                .map(|r| r.map(|m| (m, None)))
-                .unwrap_or_else(|| measurer.unwrapped(&self.text, font, i32::MAX))
-                .map_err(|_| LeafFailure::InvalidReply)?;
-            if let Some(p) = pts {
-                // Ceil float unwrapped width onto the 1/64 px grid so a fit-content
-                // container never offers a rounded-down width that forces an extra wrap.
-                if p[0] >= 0. {
-                    if let Ok(u) = LayoutUnit::from_f64(f64::from(p[0]), Rounding::Ceil) {
-                        nat.width = nat.width.max(u.raw());
-                    }
-                }
-            }
-            let mut min = summary(0)
+            let mut nat = self.unwrapped(&measurer, font)?;
+            self.asked.set(self.asked.get() + 1);
+            let mut min = runs
+                .is_none()
+                .then(|| self.text.measure(&measurer, font, 0))
+                .flatten()
                 .unwrap_or_else(|| measurer.min_content(&self.text, font))
                 .map_err(|_| LeafFailure::InvalidReply)?;
             if let Some((res_w, res_h)) = self.reservation_bounds(&measurer, font)? {
@@ -462,10 +410,10 @@ impl CoreLeaf {
             {
                 return Err(LeafFailure::InvalidReply);
             }
-            self.intrinsic.set(Some((nat, min)));
-            (nat, min)
+            let min_w = min.width.min(nat.width);
+            self.intrinsic.set(Some((nat, Some(min_w))));
+            (nat, min_w)
         };
-        let min_w = min.width.min(nat.width);
         let size = [u(nat.width), known[1].unwrap_or(u(nat.height))];
         let mut out = LeafMetrics::fixed(size);
         out.baseline = Some(u(nat.baseline).min(size[1]));
@@ -474,10 +422,7 @@ impl CoreLeaf {
             min_content: u(min_w),
             max_content: u(nat.width),
         };
-        out.contributions[1] = MinMaxSizes {
-            min_content: u(nat.height),
-            max_content: u(nat.height),
-        };
+        out.contributions[1] = MinMaxSizes::fixed(u(nat.height));
         Ok(out)
     }
 }
@@ -509,6 +454,56 @@ pub(super) fn text_at_width(
 }
 
 impl MeasureLeaf for CoreLeaf {
+    fn unwrapped_text(&self) -> Result<Option<[LayoutUnit; 3]>, LeafFailure> {
+        let measurer = self.measurer.borrow();
+        if self.kind != LayoutKind::Text
+            || self.extras.is_some()
+            || measurer.uses_custom_measurer()
+            || !measurer.point_geometry()
+        {
+            return Ok(None);
+        }
+        let font = MeasureFont {
+            size: self.font,
+            typography: None,
+            runs: None,
+        };
+        let m = self.unwrapped(&measurer, font)?;
+        if m.width < 0 || m.baseline < 0 || m.baseline > m.height {
+            return Err(LeafFailure::InvalidReply);
+        }
+        if self.intrinsic.get().is_none() {
+            self.intrinsic.set(Some((m, None)));
+        }
+        self.first_line.set(m.baseline);
+        Ok(Some(
+            [m.width, m.height, m.baseline].map(LayoutUnit::from_raw),
+        ))
+    }
+
+    fn text_offer(
+        &self,
+        width: Option<LayoutUnit>,
+    ) -> Result<Option<[LayoutUnit; 3]>, LeafFailure> {
+        if self.kind != LayoutKind::Text
+            || self.multiple_widths.get()
+            || self.intrinsic.get().is_some()
+            || self.extras.is_some()
+            || !self.natural_block_is_final()
+        {
+            return Ok(None);
+        }
+        // At a known width only the natural height and unclamped baseline can
+        // vary with the label. They determine the answer at every block cap.
+        if let Some(w) = width {
+            self.measure([Some(w), None])?;
+        }
+        Ok(self
+            .at_width
+            .get()
+            .map(|(w, m)| [w, m.height, m.baseline].map(LayoutUnit::from_raw)))
+    }
+
     fn first_line(&self) -> i32 {
         self.first_line.get()
     }

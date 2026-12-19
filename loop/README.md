@@ -859,7 +859,9 @@ A package with a build script whose inputs are not declared is selected by every
 
 The hourly dispatcher derives compilation and execution from each declared command.
 It compiles recognized Cargo test, build, run and clippy commands alone with JSON
-artifact output. Preparations stay attached to their checks: a row that prepares
+artifact output. For these builds, a command that sets `RUSTFLAGS` drops any
+inherited `CARGO_ENCODED_RUSTFLAGS` so Cargo compiles the declared configuration.
+Preparations stay attached to their checks: a row that prepares
 inputs runs its preparation and check together under declared build ownership. Identical compilation arguments share one build within the
 invocation; each declared filter still executes. Test filters and harness arguments are retained. Tests run
 from the package manifest directory with its Cargo package variables, Rustup toolchain selection, binary paths and

@@ -607,6 +607,11 @@ impl ReaderProjection {
     }
     /// Resolve a host node number to its live mounted slot, before or after publication.
     pub fn resolve(&self, number: u32) -> Option<SlotId> {
+        self.with_resolved(number, |row| row.id)
+    }
+    /// Borrow the live row for a host number. While reading, keep snapshots alive
+    /// and do not write to the session that owns the borrowed pages.
+    pub fn with_resolved<R>(&self, number: u32, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
         let id = if number <= SLOT_LIMIT {
             SlotId {
                 slot: number.checked_sub(1)?,
@@ -615,7 +620,10 @@ impl ReaderProjection {
         } else {
             *self.numbers.get(number.into())?
         };
-        (self.current(id.slot) == Some(id)).then_some(id)
+        self.nodes.at(id.slot, |h| {
+            let row = self.nodes.read_row(h);
+            (row.id == id).then(|| read(&row))
+        })?
     }
     pub fn node_at(&self, index: u32) -> Option<TextNode> {
         self.nodes.select(index)
@@ -706,7 +714,7 @@ pub struct ChildSplice {
 pub(crate) struct SpliceBatch {
     pub base: SceneBase,
     pub parent: SlotId,
-    pub edits: Vec<SpliceEdit>,
+    pub edits: crate::splices::StagedEdits,
 }
 #[derive(Clone)]
 struct EditRecord {
@@ -1226,7 +1234,7 @@ impl Scene {
         // A removed published slot cannot be live again until its removal is acknowledged.
         match self.pending.edits.get(id.slot) {
             Some(r) => r.edit.id() == id && !matches!(r.edit, StoredEdit::Created(_)),
-            None => self.reader.get(id).is_some(),
+            None => self.reader.current(id.slot) == Some(id),
         }
     }
     pub fn take(
@@ -1301,6 +1309,15 @@ impl crate::CoreSession {
             self.staged_text.rows.release_if_bulk();
         }
     }
+    /// Read one frame from the committed scene without retaining the row or its fields.
+    pub fn reader_frame(&self, id: SlotId) -> Option<[f32; 4]> {
+        let nodes = &self.scene.reader.nodes;
+        nodes.at(id.slot, |handle| {
+            let row = nodes.read_row(handle);
+            (row.id == id).then(|| row.frame())
+        })?
+    }
+
     /// Whether the next delta can be taken without waiting for a receipt.
     pub fn has_revision(&self) -> bool {
         self.scene.flight.is_none() && self.scene.pending.any()
@@ -1330,6 +1347,12 @@ impl crate::CoreSession {
             }
         }
         Some(updates)
+    }
+    /// Row edits in slot order, including removals. Sibling reordering alone
+    /// changes no row. Readers that only need identities can skip the row copies.
+    pub fn pending_edit_ids(&self) -> impl Iterator<Item = SlotId> + '_ {
+        let edits = &self.scene.pending.edits;
+        (0..edits.len()).map(|i| edits.select(i).expect("pending edit index").edit.id())
     }
     /// The pending delta's records, each read once: the nodes it updates, creates and
     /// removes, and the parents whose child order it changes, each alive in the head.
@@ -1385,7 +1408,7 @@ impl crate::CoreSession {
         for t in pending.children.iter() {
             for i in 0..t.len() {
                 let parent = t.select(i)?.parent();
-                if self.scene.reader.get(parent).is_some()
+                if self.scene.reader.current(parent.slot) == Some(parent)
                     && !created(parent)
                     && !visit(PendingItem::Parent(parent))
                 {

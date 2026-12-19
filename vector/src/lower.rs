@@ -6,13 +6,13 @@
 
 use std::collections::BTreeMap;
 
-use exact_plan::{BindingKind, NodesId, Opcode, Plan, RegionKind};
+use exact_plan::{ArmsId, BindingKind, NodesId, NodesRow, Opcode, Plan, RegionKind, RegionsRow};
 use exact_svg_parse::{
     self as svg, parse_color_value, NodeType, ParsedColor, PropId, Seg as KSeg, StyleId, SvgPaint as KPaint,
     TransformList,
 };
 
-use crate::record::*;
+use crate::{record::*, Catalogue};
 
 /// One `svg` lowered, with what the trial's checks need beside the record.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -48,9 +48,9 @@ enum Value<'a> {
 }
 
 fn value<'a>(plan: &'a Plan, code: exact_plan::Code) -> Value<'a> {
-    let code = plan.read_code(plan.code(code)).0;
+    let code = plan.read_code_at(code).0;
     let ret = Opcode::Return as u8;
-    match code {
+    match &*code {
         [op, rest @ .., r] if *r == ret && *op == Opcode::Number as u8 && rest.len() == 8 => {
             Value::Num(f64::from_le_bytes(rest.try_into().unwrap()))
         }
@@ -64,37 +64,43 @@ fn value<'a>(plan: &'a Plan, code: exact_plan::Code) -> Value<'a> {
 
 /// Name the unresolved read without evaluating the condition beside the compiler.
 fn operand(plan: &Plan, code: exact_plan::Code) -> String {
-    use exact_plan::{bytes::Reader, Operand};
-    let mut reader = Reader::new(plan.read_code(plan.code(code)).0);
-    while !reader.is_empty() {
-        let op = Opcode::from_wire(reader.u8().unwrap()).unwrap();
+    use exact_plan::{bytecode::instructions_of, Operand};
+    for instruction in instructions_of(plan.read_code_at(code).0) {
+        let exact_plan::bytecode::Instruction { op, args, .. } = instruction.unwrap();
         if matches!(op, Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound | Opcode::LoadParam) {
             return format!("not a constant: {op:?}");
         }
-        for field in op.operands() {
-            let width = match field {
-                Operand::Idx(table) => {
-                    let id = reader.u32().unwrap();
-                    let name = match *table {
-                        "slots" => Some(plan.slot(exact_plan::SlotsId(id)).name),
-                        "derives" => Some(plan.derive(exact_plan::DerivesId(id)).name),
-                        "resources" => Some(plan.resource(exact_plan::ResourcesId(id)).name),
-                        _ => None,
-                    };
-                    if let Some(name) = name {
-                        return format!("not a constant: {op:?} `{}`", plan.str(name));
-                    }
-                    0
-                }
-                Operand::U8 | Operand::Enum(_) => 1,
-                Operand::U16 => 2,
-                Operand::U32 | Operand::Str => 4,
-                Operand::F64 => 8,
+        for (field, arg) in op.operands().iter().zip(args) {
+            let id = arg as u32;
+            let name = match field {
+                Operand::Idx("slots") => plan.slot(exact_plan::SlotsId(id)).name,
+                Operand::Idx("derives") => plan.derive(exact_plan::DerivesId(id)).name,
+                Operand::Idx("resources") => plan.resource(exact_plan::ResourcesId(id)).name,
+                _ => continue,
             };
-            reader.bytes(width).unwrap();
+            return format!("not a constant: {op:?} `{}`", plan.str(name));
         }
     }
     "selection kept as a region (constancy unknown)".into()
+}
+
+const CONSTANT_CHILDREN: &str = "Choose SVG children with literal component arguments and constants.";
+pub const SERIES_HINT: &str = r##"Overlay one absolutely positioned SVG per series, keyed by a stable series ID.
+    column width=20 height=20 position="relative":
+      for s in series key=s.id:
+        svg position="absolute" inset=0 width=20 height=20 viewBox="0 0 20 20":
+          path d=s.d stroke="#127654" fill="none""##;
+
+fn independent_path(plan: &Plan, root: NodesRow, body: &[NodesRow]) -> bool {
+    use StyleId::{Height, OverflowX, OverflowY, Width};
+    let [path] = body else { return false };
+    path.node_type == NodeType::SvgPath as u8
+        && root.bindings.iter().chain(path.bindings.iter()).all(|id| {
+            let b = plan.binding(id);
+            b.kind != BindingKind::Style
+                || StyleId::from_bit(b.id.into())
+                    .is_some_and(|s| PAINT.contains(&s) || matches!(s, Width | Height | OverflowX | OverflowY))
+        })
 }
 
 /// Every binding of a node, by kind and id.
@@ -175,52 +181,54 @@ impl Default for Inherited {
 
 struct Lowering<'a> {
     plan: &'a Plan,
-    children: &'a BTreeMap<u32, Vec<u32>>,
-    regions: &'a BTreeMap<u32, Vec<String>>,
+    children: &'a BTreeMap<u32, Vec<(u32, u32)>>,
+    regions: &'a BTreeMap<u32, Vec<&'a RegionsRow>>,
+    svg_loops: &'a BTreeMap<ArmsId, Vec<NodesRow>>,
     seed: Option<&'a dyn Fn(&str) -> String>,
     refusals: Vec<Refusal>,
     record: Record,
     node_ids: Vec<Option<String>>,
     /// Dedupes rows by (site, what).
     rows: BTreeMap<(u32, u8), u16>,
-    bound_shapes: bool,
+    catalogue: Catalogue,
     node_limit_refused: bool,
     row_limit_refused: bool,
 }
 
 /// Lower every `svg` in the plan for UIKit. A refused `svg` yields no record.
 pub fn lower_plan<'a>(plan: &'a Plan, seed: Option<&'a dyn Fn(&str) -> String>) -> (Vec<Lowered>, Vec<Refusal>) {
-    lower_catalogue(plan, seed, true)
+    lower_catalogue(plan, seed, Catalogue::Uikit)
 }
 
 /// Check the same catalogue as the packager, retaining each refusal’s source operand.
 pub fn lower_catalogue<'a>(
     plan: &'a Plan,
     seed: Option<&'a dyn Fn(&str) -> String>,
-    bound_shapes: bool,
+    catalogue: Catalogue,
 ) -> (Vec<Lowered>, Vec<Refusal>) {
-    let mut children: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
-    for i in 0..plan.nodes.len() as u32 {
-        if let Some(p) = plan.node(NodesId(i)).parent {
-            children.entry(p.0).or_default().push((plan.node(NodesId(i)).order, i));
+    let mut children = BTreeMap::<_, Vec<_>>::new();
+    // The plan records the loop body under its arm, separately from the SVG's static children.
+    let mut svg_loops = BTreeMap::<_, Vec<_>>::new();
+    for (i, node) in plan.nodes.iter().enumerate() {
+        if let Some(p) = node.parent {
+            children.entry(p.0).or_default().push((node.order, i as u32));
+        } else if let Some(arm) = node.arm.filter(|_| catalogue == Catalogue::Uikit) {
+            let r = plan.region(plan.arm(arm).region);
+            if r.kind == RegionKind::Each && r.parent.is_some_and(|p| plan.node(p).node_type == NodeType::Svg as u8) {
+                svg_loops.entry(arm).or_default().push(node);
+            }
         }
     }
-    let children: BTreeMap<u32, Vec<u32>> = children
-        .into_iter()
-        .map(|(k, mut v)| {
-            v.sort();
-            (k, v.into_iter().map(|(_, i)| i).collect())
-        })
-        .collect();
-    let mut regions = BTreeMap::new();
-    for r in plan.regions.iter() {
+    for sites in children.values_mut() {
+        sites.sort();
+    }
+    let mut regions = BTreeMap::<_, Vec<_>>::new();
+    for r in &plan.regions {
         if let Some(p) = r.parent {
-            let reason = match (r.kind, value(plan, r.key)) {
-                (RegionKind::When, Value::Str(diagnostic)) => diagnostic.to_owned(),
-                (RegionKind::Each, _) => "a `for` loop inside an SVG".to_owned(),
-                _ => format!("{:?} condition: {}", r.kind, operand(plan, r.subject)),
-            };
-            regions.entry(p.0).or_insert_with(Vec::new).push(reason);
+            regions.entry(p.0).or_default().push(r);
+        } else if let Some(arm) = r.arm {
+            // A nested region can draw more than the direct path.
+            svg_loops.remove(&arm);
         }
     }
     let (mut out, mut refusals) = (vec![], vec![]);
@@ -232,19 +240,13 @@ pub fn lower_catalogue<'a>(
             plan,
             children: &children,
             regions: &regions,
+            svg_loops: &svg_loops,
             seed,
             refusals: vec![],
-            record: Record {
-                view_box: None,
-                align: Align::Fit(1, 1),
-                slice: false,
-                label: None,
-                nodes: vec![],
-                rows: vec![],
-            },
+            record: Record::default(),
             node_ids: vec![],
             rows: BTreeMap::new(),
-            bound_shapes,
+            catalogue,
             node_limit_refused: false,
             row_limit_refused: false,
         };
@@ -290,23 +292,37 @@ impl Lowering<'_> {
         self.refusals.push(Refusal { site, binding: None, what: what.into(), fix: fix.into() });
     }
 
+    fn refuse_regions(&mut self, site: u32) {
+        let Some(regions) = self.regions.get(&site) else { return };
+        let plan = self.plan;
+        for r in regions {
+            let what = match (r.kind, value(plan, r.key)) {
+                (RegionKind::When, Value::Str(diagnostic)) => diagnostic.to_owned(),
+                (RegionKind::Each, _) => "a `for` loop inside an SVG".to_owned(),
+                _ => format!("{:?} condition: {}", r.kind, operand(plan, r.subject)),
+            };
+            let body = self.svg_loops.get(&ArmsId(r.arms.start));
+            let series = r.kind == RegionKind::Each
+                && regions.len() == 1
+                && !self.children.contains_key(&site)
+                && body.is_some_and(|nodes| independent_path(plan, plan.node(NodesId(site)), nodes));
+            self.refuse(site, what, if series { SERIES_HINT } else { CONSTANT_CHILDREN });
+        }
+    }
+
     fn dynamic(&mut self, site: u32, kind: BindingKind, id: u16, name: &str, fix: &str) {
         // The last declaration wins, just as in bindings(). Resolve only on refusal.
-        let binding = self
-            .plan
-            .node(NodesId(site))
-            .bindings
-            .iter()
-            .filter(|idx| {
-                let row = self.plan.binding(*idx);
-                row.kind == kind && row.id == id
-            })
-            .last();
+        let bindings = self.plan.node(NodesId(site)).bindings;
+        let matching = bindings.iter().filter(|&idx| {
+            let row = self.plan.binding(idx);
+            row.kind == kind && row.id == id
+        });
+        let binding = matching.last();
         self.refusals.push(Refusal { site, binding, what: format!("a dynamic {name}"), fix: fix.into() });
     }
 
     fn dynamic_style(&mut self, site: u32, style: StyleId, fix: &str) {
-        self.dynamic(site, BindingKind::Style, style as u16, &style_name(style), fix);
+        self.dynamic(site, BindingKind::Style, style as u16, &attribute_name(style), fix);
     }
 
     fn root(&mut self, site: u32) -> (Option<String>, Option<(f32, f32)>) {
@@ -337,13 +353,14 @@ impl Lowering<'_> {
                     _ => self.refuse(site, "a preserveAspectRatio bound to state", "Write it as a literal"),
                 },
                 Some(PropId::AccessibilityLabel) => match v {
-                    Value::Str(s) if !s.trim().is_empty() && s.len() > u16::MAX as usize => self.refuse(
+                    Value::Str(s) if s.len() > u16::MAX as usize && !s.trim().is_empty() => self.refuse(
                         site,
                         format!("accessible label is {} bytes (limit {})", s.len(), u16::MAX),
                         "Shorten the svg aria-label to at most 65,535 UTF-8 bytes",
                     ),
-                    Value::Str(s) if !s.trim().is_empty() => self.record.label = Some(s.into()),
-                    Value::Str(_) => {}
+                    Value::Str(s) => self.record.label = (!s.trim().is_empty()).then(|| s.to_owned()),
+                    // Both hosts read the current name from the scene's Label row.
+                    Value::Bound if matches!(self.catalogue, Catalogue::Android | Catalogue::Uikit) => {}
                     _ => {
                         self.refuse(site, "an accessible name bound to state on an svg", "Write the label as a literal")
                     }
@@ -384,18 +401,12 @@ impl Lowering<'_> {
                 None => self.refuse(site, format!("style id {id}"), "Rebuild with this toolchain"),
             }
         }
-        for what in self.regions.get(&site).cloned().unwrap_or_default() {
-            self.refuse(site, what, "Choose SVG children with literal component arguments and constants.");
-        }
+        self.refuse_regions(site);
         let inherited = self.paint(site, &b, &Inherited::default());
-        for child in self.children.get(&site).cloned().unwrap_or_default() {
+        for &(_, child) in self.children.get(&site).into_iter().flatten() {
             self.node(child, None, &inherited);
         }
-        let size = match size {
-            (Some(w), Some(h)) => Some((w as f32, h as f32)),
-            _ => None,
-        };
-        (test_id, size)
+        (test_id, size.0.zip(size.1))
     }
 
     fn node(&mut self, site: u32, parent: Option<u16>, inherited: &Inherited) {
@@ -427,13 +438,11 @@ impl Lowering<'_> {
                 format!("Remove <{tag}>, or draw the icon as an image (refused: {})", REFUSED.join(", ")),
             );
         }
-        for what in self.regions.get(&site).cloned().unwrap_or_default() {
-            self.refuse(site, what, "Choose SVG children with literal component arguments and constants.");
-        }
+        self.refuse_regions(site);
         let mut b = bindings(plan, site);
         // Scalar updates target a retained shape. Inherited group metrics still
         // require literals because one group can feed many descendants.
-        let metrics = self.bound_shapes && ty != NodeType::SvgGroup;
+        let metrics = self.catalogue == Catalogue::Uikit && ty != NodeType::SvgGroup;
         let mut take_metric = |style| {
             if metrics && b.styles.get(&(style as u16)) == Some(&Value::Bound) {
                 b.styles.remove(&(style as u16));
@@ -452,12 +461,14 @@ impl Lowering<'_> {
             match PropId::from_wire(id) {
                 Some(PropId::TestId) => test_id = str_of(v),
                 Some(p @ (PropId::D | PropId::Points | PropId::X1 | PropId::Y1 | PropId::X2 | PropId::Y2)) => match v {
-                    Value::Bound if self.bound_shapes && ty == NodeType::SvgPath && p == PropId::D => live_path = true,
+                    Value::Bound if self.catalogue == Catalogue::Uikit && ty == NodeType::SvgPath && p == PropId::D => {
+                        live_path = true
+                    }
                     Value::Bound => self.dynamic(
                         site,
                         BindingKind::Prop,
                         id,
-                        prop_name(p),
+                        &attribute_name(p),
                         "Use literal geometry. You can bind fill, stroke or color to state.",
                     ),
                     Value::Num(n) => {
@@ -466,7 +477,7 @@ impl Lowering<'_> {
                     Value::Str(s) => {
                         text.insert(p, s.to_string());
                     }
-                    Value::Bool(_) => self.refuse(site, format!("a boolean {}", prop_name(p)), "Write a number"),
+                    Value::Bool(_) => self.refuse(site, format!("a boolean {}", attribute_name(p)), "Write a number"),
                 },
                 Some(p) => {
                     self.refuse(site, format!("the {p:?} property on <{}>", ty.svg_tag().unwrap_or("?")), "Remove it")
@@ -505,7 +516,7 @@ impl Lowering<'_> {
                         }
                         None => self.refuse(
                             site,
-                            format!("{} {v:?}", style_name(g)),
+                            format!("{} {v:?}", attribute_name(g)),
                             "Write a number of user units (px); percentages are not built",
                         ),
                     },
@@ -515,7 +526,7 @@ impl Lowering<'_> {
                 }
                 (s, v) => self.refuse(
                     site,
-                    format!("{} {v:?} on <{}>", style_name(s), ty.svg_tag().unwrap_or("?")),
+                    format!("{} {v:?} on <{}>", attribute_name(s), ty.svg_tag().unwrap_or("?")),
                     format!("Remove it: the vector catalogue does not include it (refused: {})", REFUSED.join(", ")),
                 ),
             }
@@ -604,7 +615,7 @@ impl Lowering<'_> {
         });
         self.node_ids.push(test_id);
         if ty == NodeType::SvgGroup {
-            for child in self.children.get(&site).cloned().unwrap_or_default() {
+            for &(_, child) in self.children.get(&site).into_iter().flatten() {
                 self.node(child, Some(index), &paint);
             }
         }
@@ -640,41 +651,38 @@ impl Lowering<'_> {
             }
         };
         let paint = KPaint::parse(s).filter(|p| what != Dynamic::Color || *p != KPaint::None);
-        let paint = paint.or_else(|| self.token(s).map(KPaint::Color));
-        match paint {
-            Some(KPaint::None) => Some(Paint::None),
-            Some(KPaint::CurrentColor) => Some(current),
-            Some(KPaint::Color(ParsedColor::Fixed(c))) => Some(Paint::Color { light: c, dark: c }),
-            Some(KPaint::Color(ParsedColor::LightDark(a, b))) => Some(Paint::Color { light: a, dark: b }),
-            Some(KPaint::Url(..)) => {
-                self.refuse(
-                    site,
-                    format!("the paint {s:?}: gradients and patterns"),
-                    "Use a colour, currentColor or none",
-                );
-                None
-            }
-            Some(KPaint::Color(c)) => {
-                self.refuse(
-                    site,
-                    format!("the colour {s:?} ({c:?}): roles, platform colours and wide-gamut colours"),
-                    "Use a hex, rgb(), named or light-dark() colour, or a theme token",
-                );
-                None
-            }
-            None => {
-                self.refuse(site, format!("the paint {s:?}"), "Use a colour, currentColor, none or a theme token");
-                None
+        let plan = self.plan;
+        let token = match paint {
+            Some(_) => None,
+            None => plan.theme.iter().find(|t| plan.str(t.name) == s).map(|t| plan.str(t.value)),
+        };
+        let paint = paint.or_else(|| token.and_then(parse_color_value).map(KPaint::Color));
+        let is_role = |v: &str| svg::COLOR_ROLES.contains(&v.strip_prefix("-exact-").unwrap_or(v));
+        match (paint, token) {
+            (Some(KPaint::None), _) => return Some(Paint::None),
+            (Some(KPaint::CurrentColor), _) => return Some(current),
+            (Some(KPaint::Color(ParsedColor::Fixed(c))), _) => return Some(Paint::Color { light: c, dark: c }),
+            (Some(KPaint::Color(ParsedColor::LightDark(a, b))), _) => return Some(Paint::Color { light: a, dark: b }),
+            (Some(KPaint::Url(..)), _) => self.refuse(
+                site,
+                format!("the paint {s:?}: gradients and patterns"),
+                "Use a colour, currentColor or none",
+            ),
+            (_, Some(value)) if is_role(value) => self.refuse(
+                site,
+                format!("the theme token {s:?} as SVG paint because its value is the system role {value:?}"),
+                format!("Set {s} to an explicit pair such as light-dark(#FFFFFF, #1C1C1E)"),
+            ),
+            (Some(KPaint::Color(c)), _) => self.refuse(
+                site,
+                format!("the colour {s:?} ({c:?}): roles, platform colours and wide-gamut colours"),
+                "Use a hex, rgb(), named or light-dark() colour, or a theme token",
+            ),
+            (None, _) => {
+                self.refuse(site, format!("the paint {s:?}"), "Use a colour, currentColor, none or a theme token")
             }
         }
-    }
-
-    /// A theme token's colour, from the plan's theme rows.
-    fn token(&self, name: &str) -> Option<ParsedColor> {
-        let plan = self.plan;
-        let row = plan.theme.iter().find(|t| plan.str(t.name) == name)?;
-        let v = plan.str(row.value);
-        parse_color_value(v)
+        None
     }
 
     fn paint(&mut self, site: u32, b: &Bindings, inherited: &Inherited) -> Inherited {
@@ -703,7 +711,7 @@ impl Lowering<'_> {
                 Some(n) if n >= min => *slot = n,
                 _ => this.refuse(
                     site,
-                    format!("{} {v:?}", style_name(s)),
+                    format!("{} {v:?}", attribute_name(s)),
                     format!("Write a literal number at least {min}"),
                 ),
             },
@@ -715,7 +723,7 @@ impl Lowering<'_> {
             None => {}
             Some(Value::Bound) => this.dynamic_style(site, s, "Write a literal number from 0 to 1"),
             Some(Value::Num(n)) => *slot = (n as f32).clamp(0.0, 1.0),
-            Some(v) => this.refuse(site, format!("{} {v:?}", style_name(s)), "Write a literal number from 0 to 1"),
+            Some(v) => this.refuse(site, format!("{} {v:?}", attribute_name(s)), "Write a literal number from 0 to 1"),
         };
         unit(StyleId::FillOpacity, &mut p.fill_opacity, self);
         unit(StyleId::StrokeOpacity, &mut p.stroke_opacity, self);
@@ -929,14 +937,7 @@ pub fn template(bounds: &str, paths: &str, even_odd: bool) -> Result<Record, Str
             }),
         });
     }
-    Ok(Record {
-        view_box: Some([b.x, b.y, b.width, b.height]),
-        align: Align::Fit(1, 1),
-        slice: false,
-        label: None,
-        nodes,
-        rows: vec![],
-    })
+    Ok(Record { view_box: Some([b.x, b.y, b.width, b.height]), nodes, ..Record::default() })
 }
 
 fn seg(s: &KSeg) -> Seg {
@@ -985,9 +986,9 @@ fn aspect(s: &str) -> Option<(Align, bool)> {
     Some((Align::Fit(x, y), slice))
 }
 
-fn num(v: Value) -> Option<f64> {
+fn num(v: Value) -> Option<f32> {
     match v {
-        Value::Num(n) => Some(n),
+        Value::Num(n) => Some(n as f32),
         _ => None,
     }
 }
@@ -1029,19 +1030,7 @@ fn dashes(s: &str) -> Option<Vec<f32>> {
     (d.len() <= 255).then_some(d)
 }
 
-fn prop_name(p: PropId) -> &'static str {
-    match p {
-        PropId::D => "d",
-        PropId::Points => "points",
-        PropId::X1 => "x1",
-        PropId::Y1 => "y1",
-        PropId::X2 => "x2",
-        PropId::Y2 => "y2",
-        _ => "property",
-    }
-}
-
-fn style_name(s: StyleId) -> String {
+fn attribute_name(s: impl std::fmt::Debug) -> String {
     format!("{s:?}").chars().fold(String::new(), |mut o, c| {
         if c.is_uppercase() && !o.is_empty() {
             o.push('-');

@@ -108,11 +108,14 @@ pub enum Op {
     /// Take failed resource and send deliveries since the preceding authored assertion read.
     TestFailures,
     Screen,
+    /// Mounted image nodes for a verifier replay. The core revision carries them as boxes.
+    ImageNodes,
     /// Read the requested test IDs and dimensions from one settled hostless scene.
     Layout(Vec<(String, String)>),
     /// The controls with this accessible name that a person could press in the settled
     /// hostless scene, in reading order.
     Named(String),
+    TestName(String),
     TestFocus(String),
     DragOffer(String),
     Show(Option<String>),
@@ -253,6 +256,8 @@ pub enum Until {
         names: Vec<String>,
         read: exact_session_host::StateRead,
     },
+    /// Release startup replies and wait for all app calls without advancing time.
+    TestData,
     /// Compare a committed leaf in an authored hostless test.
     TestState { path: String, expected: TestValue },
     /// The last produced revision at admission, or a named revision.
@@ -296,8 +301,10 @@ pub enum Answer {
     TestMatches(Result<(), String>),
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),
+    ImageNodes(Vec<u32>),
     Layout(Result<Vec<f64>, String>),
     Named(Result<Vec<u32>, String>),
+    TestName(Result<String, String>),
     TestFocus(Result<bool, String>),
     DragOffer(Result<Vec<DragFormat>, String>),
     Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),

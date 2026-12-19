@@ -7,7 +7,7 @@ mod sets;
 mod store;
 pub use store::publish;
 
-use super::check_admit as admit;
+use super::check_admit::{self as admit, check_source_fix, source_finding};
 use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
 use exact_apple_stamp::plist::BundleOverrides;
@@ -238,20 +238,6 @@ fn resolve_host_pack_for_stamp(
     Ok((entry.directory.clone(), Some(core.commit), pin))
 }
 
-fn check_source_fix(host: &str) -> Fix {
-    Fix::command(
-        "Check the source for this host",
-        Applicability::None,
-        ["exact", "check", host, "--json"],
-    )
-}
-
-fn source_finding(host: &str, message: String) -> Outcome {
-    Outcome::refused(vec![
-        Diagnostic::new(ids::CHECK_FINDING, message).fix(check_source_fix(host))
-    ])
-}
-
 fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> Outcome {
     let sdk = match SdkTarget::parse(request.string("sdk").unwrap_or("device")) {
         Ok(s) => s,
@@ -322,7 +308,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     let archive = sdk == SdkTarget::Device && profile == DistributionProfile::AppDrop;
     if release || request.flag("plan") {
         let flavor = classification.flavor;
-        let summary = if module_link {
+        let mut summary = if module_link {
             format!("build ios --plan ({}): link local Swift providers with the installed module SDK and Xcode",sdk.as_str())
         } else if let Some(host) = classification
             .host
@@ -343,6 +329,14 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
                 classification.native_reasons.len()
             )
         };
+        for reason in &classification.native_reasons {
+            if reason.kind == "svg_bake_refused"
+                && reason.detail.contains(exact_vector::lower::SERIES_HINT)
+            {
+                summary.push('\n');
+                summary.push_str(&reason.detail);
+            }
+        }
         return Outcome::new(
             json!({
                 "target": "ios",
@@ -548,6 +542,18 @@ fn profile_refusal(raw: &str, refusal: exact_toolchain_api::Refusal) -> Outcome 
 
 /// `exact build [host] [--release] [--plan] [--unsigned] ...`: classifies or builds a target artifact.
 pub fn build(request: &Request) -> Outcome {
+    let Some(warning) = super::check::build_grant_warning(request) else {
+        return build_target(request);
+    };
+    if request.flag("strict") {
+        return Outcome::refused(vec![warning]);
+    }
+    let mut outcome = build_target(request);
+    outcome.findings.push(warning);
+    outcome
+}
+
+fn build_target(request: &Request) -> Outcome {
     let host_str = request.host.as_deref().unwrap_or("web");
     let platform = match host_str {
         "web" => ReleasePlatform::Web,
@@ -716,15 +722,14 @@ fn build_mobile(
     };
     if local_apk && blockers.is_empty() {
         if !request.flag("plan") {
-            return build_android(request, release, profile, json!(mode)).unwrap_or_else(
-                |message| {
+            return build_android(request, release, profile, json!(mode), check.findings)
+                .unwrap_or_else(|message| {
                     Outcome::refused(vec![Diagnostic::new(
                         ids::BUILD_PRODUCER_UNAVAILABLE,
                         message,
                     )
                     .lost("No new Android APK was published.")])
-                },
-            );
+                });
         }
         outcome.text = "Android local APK builder detected. Signing uses a test key.".into();
         outcome.result["state"] = json!("prepared");
@@ -810,6 +815,7 @@ fn build_android(
     release: bool,
     profile: DistributionProfile,
     mode: serde_json::Value,
+    findings: Vec<Diagnostic>,
 ) -> Result<Outcome, String> {
     let app = &request.cwd;
     if !app.join("app.contract").is_file() {
@@ -868,6 +874,7 @@ fn build_android(
             dest.display()
         ),
     );
+    result.findings = findings;
     result.artifacts.push(exact_op::Artifact {
         path: dest.display().to_string(),
         revision: exact_toolchain::digest(&bytes),
@@ -1296,38 +1303,42 @@ pub fn push(request: &Request) -> Outcome {
             "Supply --bootstrap, --recovery and --candidate for --check or --stage.".into(),
         );
     };
-    let stage = match (
+    let (state, stage) = match (
         request.flag("check"),
         request.flag("stage"),
         request.string("expect"),
         request.string("out"),
     ) {
-        (true, false, None, None) => None,
+        (true, false, None, None) => ("checked", None),
         (false, true, Some(digest), Some(out)) if !out.trim().is_empty() => {
-            Some((digest, request.cwd.join(out)))
+            ("staged", Some((digest, request.cwd.join(out))))
         }
         _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
     };
+    let mut plan_decoding = "pending";
     match exact_delivery::prepare::compare_with_linux(
         &bootstrap,
         &recovery,
         &candidate,
         stage,
-        exact_linux_api::delivery::package::compare,
+        |app, old, new| {
+            exact_linux_api::delivery::package::compare(app, old, new)?;
+            plan_decoding = "passed";
+            Ok(())
+        },
     ) {
         Ok(receipt) => {
-            let state = if receipt.release.is_some() {
-                "staged"
-            } else {
-                "checked"
-            };
-            let text=format!("{state} {} against recovery {} with supplied bootstrap {} (provenance unverified). Comparison {}",receipt.target,receipt.recovery.sequence,receipt.bootstrap_sha256,receipt.comparison);
+            let text = format!(
+                "{state} {} against recovery {} with supplied bootstrap {} (provenance unverified). \
+                 Plan decoding {plan_decoding}. Comparison {}",
+                receipt.target, receipt.recovery.sequence, receipt.bootstrap_sha256, receipt.comparison
+            );
             Outcome {
                 result: json!({
                     "state":state,"target":receipt.target,"bootstrap_sha256":receipt.bootstrap_sha256,
                     "bootstrap_provenance":"unverified","recovery":receipt.recovery,"release":receipt.release,
                     "manifest_sha256":receipt.manifest_sha256,"manifest_bytes":receipt.manifest_bytes,
-                    "comparison":receipt.comparison
+                    "comparison":receipt.comparison,"plan_decoding":plan_decoding
                 }),
                 text,
                 artifacts: receipt

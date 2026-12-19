@@ -220,11 +220,10 @@ pub unsafe extern "C" fn exact_delivery_status(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> bool {
-    if raw.is_null() {
+    let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() else {
         clear_out(out_ptr, out_len);
         return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    };
     let Some(session) = holder.session.as_ref() else {
         let msg = holder.error.clone();
         return holder.fail(msg, Some(out_ptr), Some(out_len));
@@ -243,11 +242,10 @@ pub unsafe extern "C" fn exact_delivery_open_asset(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> bool {
-    if raw.is_null() {
+    let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() else {
         clear_out(out_ptr, out_len);
         return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    };
     let asset_name = match borrowed_str(name, name_len) {
         Ok(s) => s,
         Err(msg) => return holder.fail(msg, Some(out_ptr), Some(out_len)),
@@ -264,82 +262,57 @@ pub unsafe extern "C" fn exact_delivery_open_asset(
 
 /// # Safety
 /// `raw` is live and exclusive (or null).
-#[no_mangle]
-pub unsafe extern "C" fn exact_delivery_mark_first_pixel(raw: *mut c_void, now_ms: u64) -> bool {
-    if raw.is_null() {
+unsafe fn change_launch(
+    raw: *mut c_void,
+    change: impl FnOnce(&mut HostSession) -> exact_delivery::Result<()>,
+) -> bool {
+    let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() else {
         return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    };
     let Some(session) = holder.session.as_mut() else {
         return false;
     };
-    match session.mark_first_pixel(now_ms) {
+    match change(session) {
         Ok(()) => {
             holder.error.clear();
             true
         }
         Err(err) => holder.fail(err.to_string(), None, None),
     }
+}
+
+/// # Safety
+/// `raw` is live and exclusive (or null).
+#[no_mangle]
+pub unsafe extern "C" fn exact_delivery_mark_first_pixel(raw: *mut c_void, now_ms: u64) -> bool {
+    // AppKit has copied the launch assets and keeps the embedded plan mapped.
+    // The last borrowed reply can otherwise hold the entire plan until an update.
+    #[cfg(target_os = "macos")]
+    if let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() {
+        holder.reply = Vec::new();
+    }
+    change_launch(raw, |session| session.mark_first_pixel(now_ms))
 }
 
 /// # Safety
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_mark_healthy(raw: *mut c_void, now_ms: u64) -> bool {
-    if raw.is_null() {
-        return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
-    let Some(session) = holder.session.as_mut() else {
-        return false;
-    };
-    match session.mark_healthy(now_ms) {
-        Ok(()) => {
-            holder.error.clear();
-            true
-        }
-        Err(err) => holder.fail(err.to_string(), None, None),
-    }
+    change_launch(raw, |session| session.mark_healthy(now_ms))
 }
 
 /// # Safety
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_mark_abnormal_exit(raw: *mut c_void, now_ms: u64) -> bool {
-    if raw.is_null() {
-        return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
-    let Some(session) = holder.session.as_mut() else {
-        return false;
-    };
-    match session.mark_abnormal_exit(now_ms) {
-        Ok(()) => {
-            holder.error.clear();
-            true
-        }
-        Err(err) => holder.fail(err.to_string(), None, None),
-    }
+    change_launch(raw, |session| session.mark_abnormal_exit(now_ms))
 }
 
 /// # Safety
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_mark_clean_exit(raw: *mut c_void) -> bool {
-    if raw.is_null() {
-        return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
-    let Some(session) = holder.session.as_mut() else {
-        return false;
-    };
-    match session.mark_clean_exit() {
-        Ok(()) => {
-            holder.error.clear();
-            true
-        }
-        Err(err) => holder.fail(err.to_string(), None, None),
-    }
+    change_launch(raw, HostSession::mark_clean_exit)
 }
 
 /// Returns a crash-marker handle sharing this session's marker slot, or null. The handle never
@@ -389,40 +362,21 @@ pub unsafe extern "C" fn exact_delivery_crash_marker_release(marker: *mut c_void
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_suspend(raw: *mut c_void) -> bool {
-    if raw.is_null() {
-        return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
-    let Some(session) = holder.session.as_mut() else {
-        return false;
-    };
-    match session.suspend() {
-        Ok(()) => {
-            holder.error.clear();
-            true
-        }
-        Err(err) => holder.fail(err.to_string(), None, None),
-    }
+    change_launch(raw, HostSession::suspend)
 }
 
 /// # Safety
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_resume(raw: *mut c_void) -> bool {
-    if raw.is_null() {
-        return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
-    let Some(session) = holder.session.as_mut() else {
-        return false;
-    };
-    match session.resume() {
-        Ok(()) => {
-            holder.error.clear();
-            true
-        }
-        Err(err) => holder.fail(err.to_string(), None, None),
-    }
+    change_launch(raw, HostSession::resume)
+}
+
+/// # Safety
+/// `raw` is live and exclusive (or null).
+#[no_mangle]
+pub unsafe extern "C" fn exact_delivery_reject_launch(raw: *mut c_void) -> bool {
+    change_launch(raw, |session| session.reject_launch().map(drop))
 }
 
 /// # Safety
@@ -439,6 +393,18 @@ pub unsafe extern "C" fn exact_delivery_abandon(raw: *mut c_void) -> bool {
     session.abandon();
     holder.error.clear();
     true
+}
+
+/// Another launch can own the boot attempt for the staged release.
+///
+/// # Safety
+/// `raw` is null or a live host with no concurrent mutation.
+#[no_mangle]
+pub unsafe extern "C" fn exact_delivery_is_staged(raw: *const c_void) -> bool {
+    raw.cast::<AppleDeliveryHost>()
+        .as_ref()
+        .and_then(AppleDeliveryHost::session)
+        .is_some_and(|s| matches!(s.active_release(), exact_delivery::ActiveRelease::Staged(_)))
 }
 
 /// # Safety
@@ -463,11 +429,10 @@ pub unsafe extern "C" fn exact_delivery_report_unhealthy(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> bool {
-    if raw.is_null() {
+    let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() else {
         clear_out(out_ptr, out_len);
         return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    };
     let reason_str = match borrowed_str(reason, reason_len) {
         Ok(s) => s,
         Err(msg) => return holder.fail(msg, Some(out_ptr), Some(out_len)),
@@ -498,11 +463,10 @@ pub unsafe extern "C" fn exact_delivery_stage_metadata(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> bool {
-    if raw.is_null() {
+    let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() else {
         clear_out(out_ptr, out_len);
         return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    };
     let bytes = match borrowed_slice(metadata, metadata_len) {
         Ok(b) if !b.is_empty() => b,
         Ok(_) => {
@@ -711,3 +675,6 @@ pub unsafe extern "C" fn exact_delivery_close(raw: *mut c_void) {
         drop(Box::from_raw(raw.cast::<AppleDeliveryHost>()));
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;

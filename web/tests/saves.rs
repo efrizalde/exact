@@ -537,3 +537,30 @@ fn saves_bounded_history_alias_witness() {
     alias.name.push_str("-alias");
     assert!(!distinct_histories(&[rows[0].clone(), alias]));
 }
+
+#[test]
+fn publication_refuses_to_drop_a_mutation_failure_handler() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::copy(saves_product::app().join("app.json"), app.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(saves_product::app().join("app.contract")).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        source.replace(
+            "then follow0",
+            "then follow0\n    on failed(e):\n      captured = e.message",
+        ),
+    )
+    .unwrap();
+    let result = exact_static_web::build(&support::options(&app, &temp.path().join("site")));
+    assert_ne!(result.exit_code, 0);
+    assert!(
+        result
+            .findings
+            .iter()
+            .any(|d| d.message.contains("on failed(e)")),
+        "{:?}",
+        result.findings
+    );
+}

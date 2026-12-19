@@ -28,13 +28,21 @@ where
         let Some(dev) = self.inspect.dev.as_mut() else {
             return;
         };
-        if let Some(held) = dev.scroll_requests.take() {
-            let session = self.session.as_ref().expect("open test");
-            let (requests, moved) = Self::settle_scrollers(held, session, &mut self.view);
-            dev.scroll_requests = Some(requests);
-            if moved {
-                self.view.forget_frames();
+        let session = self.session.as_mut().expect("open test");
+        let mut moved = false;
+        if session.hostless_lists() {
+            match session.place_authored_lists() {
+                Ok(placed) => moved = placed,
+                Err(error) => dev.list_error = Some(format!("list placement failed: {error:?}")),
             }
+        }
+        if let Some(held) = dev.scroll_requests.take() {
+            let (requests, scrolled) = Self::settle_scrollers(held, session, &mut self.view);
+            dev.scroll_requests = Some(requests);
+            moved |= scrolled;
+        }
+        if moved {
+            self.view.forget_frames();
         }
     }
 

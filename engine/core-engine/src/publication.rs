@@ -15,7 +15,7 @@ mod structure;
 pub(super) struct Sites<const SELECT: u32> {
     authored: Vec<(Kind, Site)>,
     clips: Option<&'static exact_core_plan::ClipUnit>,
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
     pub(super) repeated:
         core::cell::RefCell<alloc::collections::BTreeMap<u32, Option<(Kind, Site)>>>,
     columns: Option<&'static exact_core_plan::ColumnLink>,
@@ -49,6 +49,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub native_views: bool,
     #[cfg(exact_native)]
     pub field_policy: bool,
+    #[cfg(exact_native)]
+    pub selectable_paragraphs: bool,
     #[cfg(not(exact_core_no_std))]
     pub focus_bubbles: bool,
     #[cfg(exact_native)]
@@ -148,7 +150,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         );
         Ok(Self {
             clips: links.clips,
-            #[cfg(exact_host_appkit)]
+            #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
             repeated: Default::default(),
             columns: links.columns,
             #[cfg(exact_native)]
@@ -157,7 +159,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             presentation: links
                 .native
                 .and_then(|n| n.presentation)
-                .map(|resolve| resolve(plan))
+                .map(|resolve| resolve(plan, links.styles.map(|s| s.parse)))
                 .unwrap_or_default(),
             authored,
             hidden_text,
@@ -184,6 +186,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             submit: false,
             #[cfg(exact_native)]
             native_views: has("node.NativeView"),
+            #[cfg(exact_native)]
+            selectable_paragraphs: links.publishes_selectable_text::<SELECT>(plan, _uses),
             #[cfg(not(exact_core_no_std))]
             focus_bubbles,
             #[cfg(exact_native)]
@@ -247,15 +251,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         let control = if ty != NodeType::Control {
             None
         } else if SELECT & exact_core_plan::PROPERTY_WORDS != 0 {
-            let role = row
-                .map(|r| r.properties.owned(RoleTokens))
-                .transpose()?
-                .flatten();
-            let has_value = row
-                .map(|r| r.properties.owned(Value))
-                .transpose()?
-                .flatten()
-                .is_some();
+            let property = |field| row.map_or(Ok(None), |r| r.properties.owned(field));
+            let role = property(RoleTokens)?;
+            let has_value = property(Value)?.is_some();
             exact_schema::ControlKind::from_parts(ty, s.control(plan), role.as_deref(), has_value)
         } else {
             Some(UNNAMED_CONTROL)
@@ -810,15 +808,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 .owned(StringProperty::RoleTokens)
                 .map_err(fault)?
             {
-                let img_without_images = !cfg!(any(exact_canvas_images, exact_vectors))
-                    && tokens
-                        .split_ascii_whitespace()
-                        .any(|t| t.eq_ignore_ascii_case("img") || t.eq_ignore_ascii_case("image"));
-                if !img_without_images {
-                    return Err(format!(
-                        "role `{tokens}` is not in scene/tables/scene.json; add it there"
-                    ));
-                }
+                return Err(format!(
+                    "role `{tokens}` is not in scene/tables/scene.json; add it there"
+                ));
             }
         }
         let frame = core.host_frame(row);
@@ -952,6 +944,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
+            core,
             sides,
             [width, height],
             node,
@@ -1009,9 +1002,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 );
             }
         }
-        // A text whose paragraph resolves to right-to-left under a direction its author
-        // wrote is flagged, as the current engine's walk flags it; a direction the compiler
-        // implied authors nothing.
+        // Only an authored direction sets the paragraph's right-to-left flag.
         let rtl = matches!(kind, Kind::Text | Kind::Field)
             && row.layout.is_some_and(|l| {
                 l.text.directed() && l.direction == exact_core_plan::Direction::Rtl
@@ -1028,6 +1019,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             _ => 0,
         };
         let mut listeners = 0;
+        let mut drag_start = false;
         if SELECT & exact_core_plan::SCROLL_ACTIONS != 0
             && kind == Kind::Scroll
             && site.declaration != exact_core_plan::lists::VIEW
@@ -1035,6 +1027,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
             for id in declaration.handlers.iter() {
                 match self.plan.handler(id).event {
+                    exact_plan::EventKind::Scrolldragstart => drag_start = true,
                     exact_plan::EventKind::Scroll => listeners |= exact_scene::flag::SCROLLCHANGES,
                     exact_plan::EventKind::Scrollend => {
                         listeners |= exact_scene::flag::SCROLLCOMPLETION
@@ -1094,9 +1087,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             _ => crate::carried::separator_role(kind, &row.properties),
         };
-        // A carried `focusable` or `disabled` is the node's flag, as the current engine's
-        // walk reads the property, and a carried accessibility state is a bit of its
-        // authored row; a product without carried columns reads none of them.
+        // Carried columns put focus and disabled flags on the node and accessibility state on its row.
         let (flags, mut state) = match (SELECT & exact_core_plan::CARRIED != 0, self.columns) {
             (true, Some(columns)) => {
                 let bits = [exact_scene::flag::FOCUSABLE, exact_scene::flag::DISABLED];
@@ -1150,6 +1141,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 sides,
                 &host,
                 site.clips,
+                drag_start,
                 extended,
                 &item,
                 computed_style.as_deref(),
@@ -1228,14 +1220,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if kind == Kind::Video {
-            if let Some(video) = crate::carried::video_props(&row.properties) {
-                let fit = paint.as_ref().map_or(0, |p| p.object_fit);
-                insert(
-                    sides,
-                    exact_scene::VideoMedia::new(node, video.flags, fit),
-                    video.src,
-                );
-            }
+            let fit = paint.as_ref().map_or(0, |p| p.object_fit);
+            crate::carried::publish_media(sides, node, &row.properties, fit).map_err(fault)?;
         }
         #[cfg(exact_native)]
         if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {
@@ -1269,6 +1255,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         // A node with a state and no authored role has its kind's role in the row.
         if role.is_some() || state.0 != 0 {
             let role = role.unwrap_or(kind.role() as u32);
+            if helpers::custom_radio_group::<SELECT>(role, row) {
+                state.0 |= exact_scene::state::CUSTOMRADIOGROUP;
+            }
             side(
                 sides,
                 exact_scene::Authored::new(node, role, state.0, state.1),

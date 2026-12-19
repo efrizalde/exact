@@ -66,10 +66,9 @@ struct Books<C> {
 }
 impl<C: Clone> Books<C> {
     fn new() -> Self {
-        let (held, outstanding) = (BTreeMap::new(), BTreeSet::new());
         Self {
-            held,
-            outstanding,
+            held: BTreeMap::new(),
+            outstanding: BTreeSet::new(),
             retired: BTreeSet::new(),
         }
     }
@@ -88,29 +87,20 @@ impl<C: Clone> Books<C> {
             info
         };
         let mut released = vec![];
-        for w in engine.take_work() {
-            let Work {
-                capability,
-                target,
-                method,
-                url,
-                headers,
-                body,
-                forced,
-                cacheable,
-            } = w;
-            let info = info(&capability);
+        for work in engine.take_work() {
+            let info = info(&work.capability);
             let seen = Work {
                 capability: info.clone(),
-                target,
-                method,
-                url,
-                headers,
-                body,
-                forced,
-                cacheable,
+                target: work.target,
+                method: work.method,
+                url: work.url,
+                headers: work.headers,
+                body: work.body,
+                forced: work.forced,
+                cacheable: work.cacheable,
             };
-            self.held.insert(info.ticket, (capability, seen.clone()));
+            self.held
+                .insert(info.ticket, (work.capability, seen.clone()));
             self.outstanding.insert(info.ticket);
             released.push(seen);
         }
@@ -252,6 +242,8 @@ pub(crate) struct State<E: Engine> {
     /// Released and cancelled since an engine client's last take.
     work: Vec<Seen>,
     test_work: Option<Vec<Seen>>,
+    /// Some until the first data wait in a test that opens with `before data`.
+    deferred: Option<Vec<(CapabilityInfo, Reply)>>,
     pending_failures: Option<Result<Vec<api::TestFailure>, String>>,
     cancelled: Vec<Ticket>,
     /// The session's name, which qualifies its tickets for `why`.
@@ -317,6 +309,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             authorization_counts: std::cell::Cell::new([0; 4]),
             work,
             test_work: None,
+            deferred: None,
             pending_failures: None,
             cancelled,
             name,
@@ -494,8 +487,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::TestFailures => return Ok(Answer::TestFailures(self.test_failures())),
             Op::Screen => Answer::Screen(self.engine.screen()),
+            Op::ImageNodes => {
+                return Ok(Answer::ImageNodes(self.engine.read_engine().image_nodes()))
+            }
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),
             Op::Named(name) => Answer::Named(self.engine.named(&name)),
+            Op::TestName(target) => return Ok(Answer::TestName(self.test_name(&target))),
             Op::TestFocus(target) => return Ok(Answer::TestFocus(self.test_focus(&target))),
             Op::DragOffer(target) => return Ok(Answer::DragOffer(self.drag_formats(&target))),
             Op::Show(target) => return Ok(Answer::Shown(self.show(target))),
@@ -819,9 +816,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             })
             .collect()
     }
-    /// Whether a call is released and not answered or cancelled.
-    pub fn calling(&self) -> bool {
-        self.books.outstanding.iter().any(|t| self.books.is_call(t))
+    /// Only a test inspecting the initial screen may read through outstanding calls.
+    pub fn waiting_for_calls(&self) -> bool {
+        self.deferred.is_none() && self.books.outstanding.iter().any(|t| self.books.is_call(t))
     }
     /// Deliver only to the verified release the carrier was asked for.
     pub fn called(&mut self, epoch: u64, ticket: Ticket, reply: Reply) -> bool {
@@ -843,6 +840,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 // rewind of that release. A retired answer has no delivery journal entry.
                 self.saved_calls.entry(ticket).or_insert(reply);
             }
+            return false;
+        }
+        if let Some(pending) = &mut self.deferred {
+            pending.push((seen.capability.clone(), reply));
             return false;
         }
         self.land(ticket, capability.clone(), reply);
@@ -1150,7 +1151,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
         let reset = fresh.finish_journal_replay();
         if reset {
-            seen.presented = 0;
+            seen = Revisions::default();
         }
         (self.engine, self.books) = (fresh, books);
         self.state_schema = None;
@@ -1215,7 +1216,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 let Some(op) = record.call() else {
                     if engine.finish_journal_replay() {
                         (taken, applied) = (None, None);
-                        seen.presented = 0;
+                        seen = Revisions::default();
                     }
                     continue;
                 };
@@ -1365,6 +1366,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     /// Whether a wait's condition holds: what satisfied it, or the last value seen.
     pub fn holds(&mut self, until: &Until) -> Result<String, String> {
         let seen = match until {
+            Until::TestData if self.waiting_for_calls() => {
+                return Err("app calls outstanding".into())
+            }
+            Until::TestData => return Ok("app calls settled".into()),
             Until::TestState { path, expected } => return self.test_state_holds(path, expected),
             Until::State { read, .. } => {
                 return crate::condition::evaluate(until, self.read_state(read));

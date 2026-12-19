@@ -7,23 +7,43 @@ use backend::{Backend, Surface};
 use browser::Browser;
 #[path = "account_product.rs"]
 mod product;
+use api::account::Transport;
 use exact_auth_door::{
     AccountDoor, DoorCapability, DoorConfig, Exchanged, Phase, RefreshTicket, Refreshing,
     SharedStore, SignInStep, SignInTicket,
 };
-use exact_auth_oauth::{AuthError, LoopbackHttpTransport};
+use exact_auth_oauth::AuthError;
 use exact_engine_api::{Engine, Reply};
 use exact_engine_origin::{Collecting, Origin};
-use exact_origin_state::Draws;
+use exact_origin_state::{
+    time::{launching_with, WallPoll},
+    Draws,
+};
 use exact_secrets::LeasedBackend;
 pub use product::run as run_product;
+#[cfg(feature = "script")]
+pub use product::run_script as run_script_product;
 use std::sync::{mpsc::Receiver, Arc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(super) use super::opening::Screen;
 
-pub(super) fn wait(events: &Receiver<Action>, deadline: Option<f64>, now: f64) -> Action {
-    let Some(at) = deadline else {
+pub(super) fn wait(
+    events: &Receiver<Action>,
+    frames: &UnboundedSender<Result<Frame, String>>,
+    host: &mut impl Backend,
+    now: f64,
+) -> Action {
+    if let Some(prompt) = host.recovery() {
+        let frame = Frame {
+            refusal: Some(Box::new(prompt)),
+            ..Default::default()
+        };
+        if frames.unbounded_send(Ok(frame)).is_err() {
+            return Action::End;
+        }
+    }
+    let Some(at) = host.deadline() else {
         return events.recv().unwrap_or(Action::End);
     };
     match events.recv_timeout(Duration::from_secs_f64(((at - now) / 1000.).max(0.))) {
@@ -40,20 +60,45 @@ enum Answer {
     Profile(DoorCapability, Reply),
 }
 
+fn profile(reply: Reply, subject: &str) -> Reply {
+    // A 401 belongs to the account door, which can refresh and resend once.
+    if let Reply::Response {
+        status: 200..=299,
+        body,
+        ..
+    } = &reply
+    {
+        if !api::account::profile_matches(body, subject) {
+            return reads::refused("Profile does not match the signed-in account");
+        }
+    }
+    reply
+}
+
+#[cfg(feature = "script")]
+type Calls = script::AccountCalls<DoorCapability>;
+
 type Authorize = Arc<dyn Fn(&str) -> Result<String, AuthError> + Send + Sync>;
 
 struct Session<'a, B: LeasedBackend + 'static> {
+    #[cfg(feature = "script")]
+    calls: Option<Calls>,
     door: AccountDoor<'a, B>,
     born: Option<(u64, Arc<()>)>,
     view: origin::Display,
     size: (u32, u32),
-    zero: Instant,
+    wall: WallPoll,
+    timed: bool,
     answers: Receiver<Answer>,
     send: Sender<Answer>,
     input: Sender<Action>,
     authorize: Authorize,
+    transport: Transport,
     endpoint: String,
     agent: ureq::Agent,
+    dev: bool,
+    prompt: u64,
+    retry_generation: Option<u64>,
 }
 
 impl<B: LeasedBackend + 'static> Session<'_, B> {
@@ -64,6 +109,25 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 let _ = input.send(Action::Wake);
             }
         });
+    }
+
+    fn dispatch_calls(
+        &mut self,
+        work: Vec<exact_engine_api::Call<DoorCapability>>,
+    ) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            let generation = self.door.generation();
+            let mut work = work;
+            // Dispatching a credentialed request can retire the same batch.
+            work.retain(|call| call.capability.generation() == generation);
+            calls.dispatch(generation, work, &self.input);
+            return Ok(());
+        }
+        if !work.is_empty() {
+            return Err("Unsupported account source".into());
+        }
+        Ok(())
     }
 
     fn pump(&mut self) -> Result<(), String> {
@@ -78,26 +142,45 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 Answer::Profile(cap, reply) => self.door.deliver(&cap, reply),
             };
         }
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            calls.drain(|capability, reply| {
+                self.door.deliver(&capability, reply);
+            });
+        }
         let outbound = self.door.take_outbound();
+        if self
+            .retry_generation
+            .is_some_and(|g| g != self.door.generation())
+        {
+            self.retry_generation = None;
+        }
+        if let Some(why) = self.door.refused_start() {
+            if self.dev || why.retry() == exact_origin_start::Retry::Never {
+                return Err(why.message());
+            }
+            // The outside engine may still say signed in. Its controls must never
+            // represent a partition that failed to open.
+            self.born = None;
+            self.view = origin::Display::default();
+            return self.dispatch_calls(Vec::new());
+        }
+        let transport = self.transport;
         for step in outbound.sign_in {
             let authorize = self.authorize.clone();
             self.task(move || {
                 let ticket = step.ticket().clone();
                 match step.step() {
                     SignInStep::Authorize { url } => Answer::Callback(ticket, authorize(url)),
-                    SignInStep::Exchange { .. } => Answer::Exchange(
-                        ticket,
-                        step.exchange_with(&LoopbackHttpTransport).unwrap(),
-                    ),
+                    SignInStep::Exchange { .. } => {
+                        Answer::Exchange(ticket, step.exchange_with(&transport).unwrap())
+                    }
                 }
             });
         }
         for work in outbound.refresh {
             self.task(move || {
-                Answer::Refresh(
-                    work.ticket().clone(),
-                    work.refresh_with(&LoopbackHttpTransport),
-                )
+                Answer::Refresh(work.ticket().clone(), work.refresh_with(&transport))
             });
         }
         let mut again = false;
@@ -105,6 +188,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
             if work.method() != "GET" || work.url() != self.endpoint || !work.body().is_empty() {
                 return Err("Unsupported account request".into());
             }
+            let subject = self.door.snapshot().subject.clone();
             let agent = self.agent.clone();
             let sent = self.door.dispatch(&work, |out| {
                 let mut request = agent.get(out.url);
@@ -121,7 +205,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                         .call()
                         .and_then(reads::response)
                         .unwrap_or_else(reads::failure);
-                    Answer::Profile(work.capability().clone(), result)
+                    Answer::Profile(work.capability().clone(), profile(result, &subject))
                 }),
             }
         }
@@ -130,9 +214,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         if again {
             let _ = self.input.send(Action::Wake);
         }
-        if !outbound.calls.is_empty() {
-            return Err("Unsupported account source".into());
-        }
+        self.dispatch_calls(outbound.calls)?;
         if self.door.failure().is_some() {
             return Err("Cannot open the account view".into());
         }
@@ -151,7 +233,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         if let Some(engine) = self.door.engine() {
             if self.born.is_none() {
                 self.born = Some((generation, Arc::new(())));
-                origin::clock(engine, self.zero)?;
+                self.timed = origin::clock(engine, self.wall.origin)?;
                 engine.resize(viewport(self.size));
             }
             self.view.update(engine)?;
@@ -161,6 +243,28 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
 }
 
 impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
+    fn recovery(&mut self) -> Option<origin::startup::Prompt> {
+        let why = self.door.refused_start()?;
+        if self.retry_generation.is_some() {
+            return None;
+        }
+        self.prompt += 1;
+        self.retry_generation = Some(self.door.generation());
+        let message = match why.why {
+            exact_origin_start::Why::Silent => {
+                "Storage is taking too long. Wait for it to finish, then retry.".into()
+            }
+            exact_origin_start::Why::Store(exact_partition_writer::Refused::Store(
+                exact_store_api::Refusal::Busy,
+            )) => "The account is still open. Close any other window using it, then retry.".into(),
+            _ => why.message(),
+        };
+        Some(origin::startup::Prompt {
+            id: self.prompt,
+            message,
+        })
+    }
+
     fn screen(&self) -> Screen {
         match &self.born {
             Some((_, live)) => Screen::Active(Arc::downgrade(live)),
@@ -205,7 +309,9 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
     }
 
     fn settle(&mut self) -> Result<(), String> {
-        origin::timed(self.zero, || self.pump())?
+        let now = self.wall.origin.elapsed().as_secs_f64() * 1000.;
+        wall::refresh_collection(&mut self.wall, now, self.door.engine())?;
+        launching_with(self.wall.launch(), || self.pump())
     }
 
     fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
@@ -218,12 +324,23 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         let Some(engine) = self.door.engine() else {
             return Ok(false);
         };
-        let accepted = origin::timed(self.zero, || self.view.pick_files(engine, target, wire))??;
+        let accepted = launching_with(self.wall.launch(), || {
+            self.view.pick_files(engine, target, wire)
+        })?;
         self.settle()?;
         Ok(accepted && !screen.expired())
     }
 
     fn input(&mut self, action: Action) -> Result<(), String> {
+        if let Action::Retry(id) = action {
+            if id == self.prompt {
+                if let Some(generation) = self.retry_generation.take() {
+                    self.door.retry_start(generation);
+                    return self.settle();
+                }
+            }
+            return Ok(());
+        }
         if let Some(engine) = self.door.engine() {
             self.view.input(engine, &mut self.size, action)?;
         } else if let Action::Size(w, h) = action {
@@ -233,9 +350,15 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
     }
 
     fn deadline(&mut self) -> Option<f64> {
-        self.door
+        let due = self
+            .door
             .deadline()
-            .map(|at| at.saturating_duration_since(self.zero).as_secs_f64() * 1000.)
+            .map(|at| at.saturating_duration_since(self.wall.origin).as_secs_f64() * 1000.);
+        if self.timed && self.born.is_some() {
+            self.wall.deadline(due)
+        } else {
+            due
+        }
     }
 
     fn wake(&mut self, _: f64) -> Result<(), String> {
@@ -247,6 +370,8 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         events: &Receiver<Action>,
         #[cfg(feature = "commands")] _: &super::windows::Ticket,
     ) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        drop(self.calls);
         if let Some(closing) = self.door.begin_close() {
             origin::drain(closing, events)?;
         }
@@ -260,6 +385,7 @@ fn present(
     browser: Browser,
     name: String,
     options: Options,
+    #[cfg(feature = "script")] script: Option<(exact_plan::Plan, Vec<u8>)>,
 ) -> Result<(), String> {
     let Browser {
         route,
@@ -268,6 +394,7 @@ fn present(
     let (send, notices) = unbounded();
     let dialogs = browser::listen(target.clone(), notices);
     let authorize: Authorize = Arc::new(move |url| route.authorize(url, &send));
+    let dev = options.dev;
     let result = window(
         name,
         Options {
@@ -285,7 +412,21 @@ fn present(
                     let _ = input.send(Action::Wake);
                 })
                 .map_err(|e| e.to_string())?;
-            run(config, &store, authorize, font, channels, size)
+            #[cfg(feature = "script")]
+            let calls = script
+                .map(|(plan, module)| Calls::open(plan, module))
+                .transpose()?;
+            run(
+                config,
+                &store,
+                authorize,
+                font,
+                channels,
+                size,
+                dev,
+                #[cfg(feature = "script")]
+                calls,
+            )
         },
     );
     dialogs.abort();
@@ -323,9 +464,13 @@ fn run<B: LeasedBackend + 'static>(
     font: text::Font,
     channels: worker::Channels,
     size: (u32, u32),
+    dev: bool,
+    #[cfg(feature = "script")] calls: Option<Calls>,
 ) -> Result<(), String> {
+    let transport = Transport::for_issuer(&config.auth.issuer)?;
     let endpoint = format!("{}/api/me", config.auth.issuer);
-    let zero = Instant::now();
+    let wall = WallPoll::start(wall::read)?;
+    let zero = wall.origin;
     let row = font.row;
     let opener: exact_auth_door::Opener = Rc::new(move |selection, launch| {
         let links = api::account::links(selection.plan().plan());
@@ -346,20 +491,29 @@ fn run<B: LeasedBackend + 'static>(
     let wake = Arc::new(move || {
         let _ = tx.send(Action::Wake);
     });
-    let door = origin::timed(zero, || AccountDoor::open(config, store, opener, wake))??;
+    let door = launching_with(wall.launch(), || {
+        AccountDoor::open(config, store, opener, wake)
+    })?;
     let (send, answers) = mpsc::channel();
     let mut session = Session {
+        #[cfg(feature = "script")]
+        calls,
         door,
         born: None,
         view: Default::default(),
         size,
-        zero,
+        wall,
+        timed: false,
         answers,
         send,
         input: channels.input.clone(),
         authorize,
+        transport,
         endpoint,
         agent: reads::agent(),
+        dev,
+        prompt: 0,
+        retry_generation: None,
     };
     session.settle()?;
     worker::drive::<false, _>(

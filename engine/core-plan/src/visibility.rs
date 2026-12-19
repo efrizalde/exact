@@ -53,7 +53,7 @@ pub fn hidden_label(p: &Plan, n: &NodesRow) -> bool {
         let b = p.binding(id);
         if declaration(&b) {
             if hidden
-                || !crate::direct(p.code(b.expr), Opcode::Str)
+                || !crate::direct(&p.code_at(b.expr), Opcode::Str)
                     .is_some_and(|s| p.str(StrId(s)) == "hidden")
             {
                 return false;

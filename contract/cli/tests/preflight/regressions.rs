@@ -880,8 +880,12 @@ fn distinct_plans_contend_for_each_shared_bundle_file() {
             path.file_name().unwrap().to_str().unwrap()
         )))
         .unwrap();
-        lock.try_lock().unwrap();
+        // The first call locks the receipt before it reaches the bundle.
+        // A child forked by another test can keep that lock until exec.
+        lock.lock().unwrap();
         let error = publish().unwrap_err();
+        assert_eq!(error.id, "contract-output-write");
+        assert!(error.message.contains("another writer holds"), "{error:?}");
         assert_eq!(error.file.as_deref(), Some(path.as_path()));
         assert_eq!(std::fs::read(&bundle).unwrap(), b"old bundle");
         assert_eq!(std::fs::read(&receipt).unwrap(), b"old receipt");
@@ -1334,4 +1338,53 @@ component Unused:
 "##;
     app.write("logo.contract", allowed);
     app.run(&[BUILD, &android].concat(), 0);
+}
+
+#[test]
+fn ios_refuses_svg_data_urls_at_the_image_source() {
+    let app = App::new();
+    app.manifest(&json!({"app":{"id":"example.images","name":"Images"}}));
+    app.write(
+        "art.contract",
+        r#"fn draw(item: string) -> string = `data:image/svg+xml,${encodeURIComponent(item)}`
+fn choose(item: string) -> string = item == "" ? "assets/empty.png" : draw(item)
+"#,
+    );
+    let source = |images: &str| {
+        format!(
+            r##"use choose as icon from "./art.contract"
+component App:
+  state item = "box"
+  action change():
+    item = "circle"
+  view:
+    column:
+      button "Change" press=change()
+{images}
+      image (icon(item) == "" ? "assets/empty.png" : `https://example.org/${{item}}`)
+      image "data:image/png;base64,AA=="
+      svg width=80 height=80 viewBox="0 0 24 24":
+        path d=(item == "box" ? "M2 2H22V22H2Z" : "") fill="#016645"
+"##
+        )
+    };
+    let images = r#"      image icon(item) width=80 height=80
+      image "DATA:IMAGE/SVG+XML;charset=utf-8;base64,PHN2Zy8+" width=80 height=80
+      image ("data:image/svg+xml," + item) width=80 height=80"#;
+    app.write("app.contract", &source(images));
+    let path = app.0.join("app.contract");
+    contract::compile_path_ported(&path).unwrap();
+    let errors = contract::compile_path_ported_for_target(&path, "ios")
+        .err()
+        .expect("iOS admitted SVG data URLs");
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    for (line, error) in [9, 10, 11].into_iter().zip(errors) {
+        assert_eq!(error.id, "ios-image-data-url");
+        assert_eq!(error.file.as_deref(), Some(path.as_path()));
+        assert_eq!(error.span.line, line);
+        assert!(error.message.contains("inline `svg`"));
+        assert!(!error.message.contains("PHN2Zy8+"));
+    }
+    app.write("app.contract", &source(""));
+    contract::compile_path_ported_for_target(&path, "ios").unwrap();
 }

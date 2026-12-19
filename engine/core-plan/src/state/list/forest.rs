@@ -727,7 +727,7 @@ impl<'a> Sites<'a> {
         nodes: Vec<Node<Value>>,
         old: &Instances<Value>,
         live: &mut Instances<Value>,
-        siblings: Option<&tree::Siblings>,
+        siblings: Option<&tree::Siblings<Value>>,
     ) -> Result<(), CoreFault> {
         if !self.placed("", parent) {
             tree::reconcile_with(
@@ -1160,14 +1160,6 @@ impl Windows {
 
     pub(super) fn get(&self, id: SlotId) -> Option<&Window> {
         self.registry.mounted.get(slot_key(id)).map(Rc::as_ref)
-    }
-
-    pub(super) fn mounted_slots(&self) -> Vec<SlotId> {
-        self.registry
-            .mounted
-            .iter()
-            .map(|(key, _)| slot(key))
-            .collect()
     }
 
     pub(super) fn slots(&self) -> impl Iterator<Item = SlotId> + '_ {

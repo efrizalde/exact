@@ -108,8 +108,8 @@ export function assertStackPublication(site, mode) {
   const inputs = mode === 'dev' ? readFileSync(site+'.sha256','utf8') : null;
   if (mode === 'dev') assert.match(inputs,/^[a-f0-9]{64}$/);
   const expected = {
-    dev: '1147da2fda56f2155ad470001ef6d6ce8ab78dff54551a0a2870a47ff385eb79',
-    release: '30c7389bf32666ebae0dfa79ca6b8dcd706a3ad9be7fb70f4fdfb32f9c0e8c97',
+    dev: '9670b036c1ef688e0791b892d1b4efd8cc912595b3eef8796b27663412a46f9f',
+    release: 'a10aaed6b59dd07e919014a467b2a8295642a21fbd163cddc1921f0311729ed6',
   };
   const message = 'stack-only publication matches its recorded artifacts';
   const check = seed => assert.equal(stackDigest(site,mode,inputs,{seed}),expected[mode],message);
@@ -366,7 +366,7 @@ export async function mountedFinding(page, leg, {frame,toolbar,click,clickAndFra
       await clickAndFrame(page, pop?'pop-covered':'replace-covered');
       assert.equal(await page.evaluate('location.pathname'),pop?'/':'/detail/b','the destination selects the changed stack');
       assert.deepEqual(await pane(page),[0,0],'a changed covered visit gets the zero write');
-      assert.ok(await page.evaluate("matrix.elementWrites.some(([id,key])=>id==='scroll'&&key==='scrollTop')"),'the writer resets the changed pane');
+      assert.ok(await page.evaluate("matrix.elementWrites.some(([id,point])=>id==='scroll'&&point[0]===0&&point[1]===0)"),'the writer resets the changed pane');
       break;
     }
     case 'split-authored-boundary':

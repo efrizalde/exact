@@ -29,11 +29,16 @@ impl DataSource for Posts {
     }
 }
 
-fn boot(launch: &str) -> Runner<Posts> {
-    let src = std::fs::read_to_string(
+fn document() -> String {
+    std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/document.contract"),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn boot(launch: &str) -> Runner<Posts> {
+    // Idle activation schedules web startup. Exercise the active document directly.
+    let src = document().replace(" activate=idle", "");
     Runner::boot(
         contract::compile(&src).unwrap(),
         Posts,
@@ -188,7 +193,7 @@ fn a_page_with_no_head_has_none() {
     .unwrap();
     assert_eq!(r.head(), Head::default());
     let state: serde_json::Value = serde_json::from_str(&agent::state(&r)).unwrap();
-    assert!(state["head"]["title"].is_null());
+    assert_eq!(state["head"].get("title"), Some(&serde_json::Value::Null));
 }
 
 #[test]
@@ -286,8 +291,8 @@ fn scroll_document_marks_the_page_scroller_and_nothing_else() {
 
 #[test]
 fn routes_declare_their_render_and_activation_policies() {
-    let r = boot("/");
-    let plan = r.plan();
+    let plan = contract::compile(&document()).unwrap();
+    let plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
     let policy = |name: &str| {
         let row = plan
             .routes

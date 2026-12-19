@@ -1,7 +1,23 @@
 // A sheet can be sized to the whole window before the split gets its column.
 // Keep only travel that AppKit removed from the named inspector list.
 struct MacInspectorReader {
-  private var held: (visit: UInt64, generation: UInt32, distance: CGFloat, expected: CGFloat)?
+  private var held:
+    (route: UInt32, visit: UInt64, generation: UInt32, distance: CGFloat, expected: CGFloat)?
+
+  // The clip can lose travel at either edge without a change in pane size.
+  @MainActor mutating func beforeInsetChange(
+    _ scroll: SceneScrollView, to inset: NSEdgeInsets? = nil
+  ) {
+    guard held == nil, !scroll.isLiveScrolling else { return }
+    let clip = scroll.contentView
+    let current = clip.contentInsets
+    guard current.top > 0 || current.bottom > 0 else { return }
+    let next = inset ?? scroll.safeAreaInsets
+    let loss = (current.top + current.bottom) - (next.top + next.bottom)
+    if loss > 0, clip.scrollPosition.y + loss >= clip.scrollRange.height {
+      _ = beforeResize(scroll)
+    }
+  }
 
   @MainActor mutating func beforeResize(_ scroll: SceneScrollView, leaving: Bool = false)
     -> CGFloat?
@@ -27,7 +43,12 @@ struct MacInspectorReader {
     }
     if leaving || entry.presentation == ScenePresentation.inspector.rawValue {
       let y = saved ?? min(distance, limit)
-      if y > 0 { held = (entry.visit, generation, y, min(y, limit)) }
+      if y > 0 {
+        held = (entry.node, entry.visit, generation, y, min(distance, limit))
+        // Placement can still count both native clearance and new padding.
+        // Keep the current row until navigation supplies the final range.
+        return saved == nil ? nil : distance
+      }
     }
     return saved
   }
@@ -35,25 +56,32 @@ struct MacInspectorReader {
   @MainActor mutating func afterResize(_ clip: NSClipView) {
     guard let held else { return }
     let limit = clip.scrollRange.height
-    if held.distance <= limit + 0.5 || abs(clip.scrollPosition.y - limit) > 0.5 {
+    if held.distance <= limit + 0.5 && abs(clip.scrollPosition.y - held.distance) < 0.5 {
       self.held = nil
     } else {
-      self.held?.expected = limit
+      self.held?.expected = clip.scrollPosition.y
     }
   }
 
   // An inset can expose travel without a width change. AppKit can keep the
   // old origin or constrain it to the new end. Any other position is a move.
-  @MainActor mutating func recover(_ scroll: SceneScrollView) -> CGFloat? {
+  @MainActor mutating func recover(_ scroll: SceneScrollView, from previous: CGFloat? = nil)
+    -> CGFloat?
+  {
     guard let held else { return nil }
     let clip = scroll.contentView
     let limit = clip.scrollRange.height
     let next = min(limit, held.distance)
-    guard next != held.expected else { return nil }
-    let y = clip.scrollPosition.y
+    guard previous != nil || next != held.expected else { return nil }
+    let y = previous ?? clip.scrollPosition.y
     guard abs(y - held.expected) < 0.5 || abs(y - limit) < 0.5 else {
       self.held = nil
       return nil
+    }
+    // A larger bottom inset can arrive before the pane sheds its old
+    // top inset. The extra travel between those samples is temporary.
+    if next > held.expected, scroll.host?.routeOwners.topInsetChanged(held.route) == true {
+      return held.expected
     }
     self.held?.expected = next
     return next

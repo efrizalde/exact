@@ -197,6 +197,11 @@ fn limit_fills(frame: &mut crate::Frame, fills: &mut Vec<paint::Quad>) {
     }
 }
 
+fn reserve_list(controls: &mut Vec<Control>, mounted: usize) {
+    let slots = (1 + 2 * mounted.min(63)).next_power_of_two();
+    controls.reserve(slots.saturating_sub(controls.len()));
+}
+
 fn project<const MOTION: bool>(
     fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
@@ -511,8 +516,10 @@ fn project<const MOTION: bool>(
                     extent,
                     hide_bars: flags & flag::SCROLLBARHIDDEN != 0,
                     quiet: host.engine.scroll_quiet_interval(node),
-                    rows: host.engine.list_placement(node)
-                        .and_then(|_| scroll::mounted_rows(scene, &item.children)),
+                    rows: host.engine.list_placement(node).and_then(|_| {
+                        reserve_list(&mut controls, item.children.len());
+                        scroll::mounted_rows(scene, &item.children)
+                    }),
                     snap: scroll::stops(scene, companion, node),
                 });
                 group = true;
@@ -600,11 +607,8 @@ fn project<const MOTION: bool>(
         let ink = symbol_ink
             .get(&style_node)
             .map(|pair| style_palette.pick(*pair))
-            .or_else(|| {
-                style_palette
-                    .text_ink(scene, style_node)
-                    .or_else(|| palette.text_ink(scene, node))
-            });
+            .or_else(|| style_palette.text_ink(scene, style_node))
+            .or_else(|| palette.text_ink(scene, node));
         let style = scene
             .row::<exact_scene::TextStyle>(style_node)
             .map(|(r, _)| *r);
@@ -706,9 +710,7 @@ fn project<const MOTION: bool>(
         Some(ground.unwrap_or_else(|| crate::Frame {
             width: host.view.size.0,
             height: host.view.size.1,
-            pixels: vec![crate::frame::opaque(
-                palette.role(exact_scene::ColourRole::Canvas).unwrap(),
-            )],
+            pixels: vec![crate::frame::opaque(palette.canvas())],
         })),
         Vec::new(),
         &mut paint::Scoped(|id, kind, rect, palette| {
@@ -717,6 +719,7 @@ fn project<const MOTION: bool>(
         batch.then_some(&mut *fills),
         &|id| effects.get(id),
         None,
+        Default::default(),
     );
     if !fills.is_empty() {
         limit_fills(&mut staged.frame, fills);
@@ -911,11 +914,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     if draining {
                         break;
                     }
-                    match account::wait(&events, host.deadline(), clock()) {
+                    match account::wait(&events, &frames, host, clock()) {
                         Action::End => break,
                         Action::Appearance(current) => system = current,
                         Action::Image(url, serial, image) => cache.finish(url, serial, image),
-                        size @ Action::Size(..) => host.input(size)?,
+                        action @ (Action::Size(..) | Action::Retry(_)) => host.input(action)?,
                         _ => host.settle()?,
                     }
                     continue;

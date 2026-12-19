@@ -1,8 +1,10 @@
 import UIKit
 
 enum ProbeTable { case viewmargins }
-enum SceneTable: UInt32 { case controllermargins }
+enum SceneTable: UInt32 { case controllermargins, scrollposition }
 struct Revision {
+  var scroll_positions: [ExactSceneScrollPosition] = []
+  var nodes = [Node]()
   var controller_margins: [ExactSceneControllerMargins] = []
   var removals: [ExactSceneRemoval] = []
 }
@@ -44,12 +46,12 @@ extension SessionView {
 let readsNativeHierarchy = true
 let readsVerticalBarEdge = true
 
-@MainActor private func expectedBarEdge(_ view: UIView) -> UInt16 {
+@MainActor private func expectedBarEdge(_ view: UIView) -> UInt8 {
   let traits = view.traitCollection
   if hasHingeSDK, traits.responds(to: NSSelectorFromString("verticalBarEdge")),
     let raw = traits.value(forKey: "verticalBarEdge") as? NSNumber
   {
-    return raw.uint16Value + 1
+    return raw.uint8Value + 1
   }
   return 0
 }
@@ -94,6 +96,44 @@ extension FoldHostProbeMain {
       probe_band(2).relation == 2 && probe_band(3).relation == 3 && probe_band(4).relation == 4
         && probe_band(4).available == 1 && probe_band(4).frame.width == Float(window.bounds.width),
       "related views did not follow parents")
+    check(probe_band(0).sidebar_available == 0, "invented a sidebar outside tabs")
+    #if compiler(>=6.4)
+      if #available(iOS 27.0, *), hasHingeSDK {
+        let page = SceneContent(frame: child.view.bounds)
+        page.tag = 7
+        child.view = page
+        let tabs = UITabBarController()
+        tabs.mode = .tabSidebar
+        window.rootViewController = tabs
+        tabs.viewControllers = [navigation]
+        tabs.view.layoutIfNeeded()
+        for hidden in [true, false] {
+          tabs.sidebar.isHidden = hidden
+          _ = reportController(
+            host, child, host.session!, ExactContentOwnerId(node: 7, generation: 2),
+            &sample, 0, 0, nil, &regions)
+          check(tabs.sidebar.delegate === host, "missing availability observer")
+          check(
+            probe_band(0).sidebar_available == (tabs.sidebar.isAvailable ? 2 : 1)
+              && probe_band(1).sidebar_available == 0, "wrong owner sidebar availability")
+        }
+        let previous = host.controllers[42]
+        host.controllers[42] = child
+        page.host = host
+        defer {
+          page.host = nil
+          host.controllers[42] = previous
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let before = probe_owner_calls()
+        for _ in 0..<3 {
+          host.tabBarController(tabs, sidebarAvailabilityDidChange: tabs.sidebar)
+        }
+        check(probe_owner_calls() == before, "reentered layout from sidebar callback")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        check(probe_owner_calls() == before + 1, "sidebar changes did not coalesce")
+      }
+    #endif
   }
 }
 

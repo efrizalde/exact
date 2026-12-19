@@ -432,7 +432,7 @@ pub trait Scope {
     fn siblings(
         &mut self,
     ) -> Option<(
-        &mut exact_core::keyed::tree::Siblings,
+        &mut exact_core::keyed::tree::Siblings<Value>,
         &mut alloc::collections::BTreeSet<usize>,
     )> {
         None

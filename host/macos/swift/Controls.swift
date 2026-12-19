@@ -47,6 +47,7 @@ class SceneBoxView: SceneIdentifiedView {
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
     super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
     layerContentsRedrawPolicy = .onSetNeedsDisplay
   }
@@ -167,7 +168,8 @@ class SceneBoxView: SceneIdentifiedView {
   override func updateLayer() {
     guard let layer else { return }
     let dark = macViewIsDark(self)
-    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    let scale = macRasterScale(
+      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
     let clips = layer.masksToBounds || clipMaskLayer != nil
     if !hasLayerExtras, let prev = painted, prev.dark == dark, prev.clips == clips,
       prev.header == headerFace, macPaintMatches(prev.paint, paint),
@@ -243,7 +245,8 @@ class SceneBoxView: SceneIdentifiedView {
 
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    if let scale = window?.backingScaleFactor {
+    if let window {
+      let scale = macRasterScale(self, window.backingScaleFactor)
       layer?.contentsScale = scale
       fillLayer?.contentsScale = scale
       for sub in borderLayers { sub.contentsScale = scale }
@@ -269,15 +272,16 @@ class SceneBoxView: SceneIdentifiedView {
   }
 
   func applyClip(_ clip: ExactSceneClipRect?) {
-    guard let layer else { return }
+    guard clip != nil || clipMaskLayer != nil, let layer else { return }
     if let c = clip {
       if !layer.masksToBounds { layer.masksToBounds = true }
       let mask = clipMaskLayer ?? MacBoxBorder.suppress(CAShapeLayer())
       if clipMaskLayer == nil { painted = nil }
       if mask.frame != bounds { mask.frame = bounds }
       mask.path = Self.clipPath(c, paint: paint)
-      if let scale = window?.backingScaleFactor, mask.contentsScale != scale {
-        mask.contentsScale = scale
+      if let backing = window?.backingScaleFactor {
+        let scale = macRasterScale(self, backing)
+        if mask.contentsScale != scale { mask.contentsScale = scale }
       }
       if layer.mask !== mask { layer.mask = mask }
       clipMaskLayer = mask
@@ -496,7 +500,7 @@ class SceneControlView: MacChoiceBox {
     }
     let view = face ?? MacButtonFace(frame: bounds)
     if face == nil {
-      view.autoresizingMask = [.width, .height]
+      view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
       face = view
     }
@@ -516,13 +520,15 @@ class SceneControlView: MacChoiceBox {
     }
     cell.isHighlighted = pressed
     if bordered, cell.image == nil {
-      if ink == nil && !pressed {
+      if ink != nil || pressed {
+        view.fitBezel()
+      } else if font.pointSize > 14 || font.ascender - font.descender > 18
+        || !title.utf8.allSatisfy({ (32...126).contains($0) })
+      {
         cell.bezelStyle = bezels.bezel(title, font, in: view) {
           view.fitBezel()
           return cell.bezelStyle
         }
-      } else {
-        view.fitBezel()
       }
     }
     view.needsDisplay = true
@@ -535,6 +541,11 @@ class SceneControlView: MacChoiceBox {
   }
 
   override var canReusePaint: Bool { super.canReusePaint && face == nil && !choiceSelected }
+
+  override func layout() {
+    super.layout()
+    if let face, face.frame != bounds { face.frame = bounds }
+  }
 
   override func updateLayer() {
     super.updateLayer()

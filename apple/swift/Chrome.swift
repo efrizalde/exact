@@ -318,6 +318,10 @@ private func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
   return (readField(), readField(), readField())
 }
 
+@MainActor func hidesNavigationBar(_ host: SessionView, _ entries: [ExactSceneEntry]) -> Bool {
+  entries.last.flatMap { host.chrome($0.node) }.map { $0.bar == 2 } ?? (entries.count <= 1)
+}
+
 extension SessionView {
   func chrome(_ id: UInt32) -> ExactSceneChrome? { snapshot?.row(id, .chrome) }
   private func chromeSideText(_ table: SceneTable, _ id: UInt32) -> String {
@@ -362,8 +366,7 @@ extension SessionView {
     #endif
   }
   private func syncChromeBackBindings(for entries: [ExactSceneEntry]) -> Bool {
-    let hidden =
-      entries.last.flatMap { chrome($0.node) }.map { $0.bar == 2 } ?? (entries.count <= 1)
+    let hidden = hidesNavigationBar(self, entries)
     #if TEST_IDENTIFIERS || BACK_GUARDS
       let cache = ChromeBarCache.ensure(on: self)
       var active = Set<UInt32>()
@@ -612,6 +615,9 @@ extension SessionView {
     }
     scheduleModalBoundsSyncHook(self)
   }
+  private func scrollEnd(_ reader: UIScrollView) -> CGFloat {
+    reader.contentSize.height + reader.adjustedContentInset.bottom - reader.bounds.height
+  }
   private func applyBar(
     _ nav: UINavigationController, _ entries: [ExactSceneEntry], _ s: Snapshot,
     column: Bool = false, deferHidden: (Bool) -> Bool = { _ in false }
@@ -637,16 +643,20 @@ extension SessionView {
       }
       if !arrangementOwnsBar(self, c) {
         let reader = scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded)
-        // Selecting the list can add the bar to its adjusted inset without moving
-        // the origin. Keep a resting list at the top before UIKit sizes the title.
+        // When a fitting document first gains travel, UIKit can anchor its
+        // old bottom to the new bottom. It was resting at the top as well.
         let top = reader.map { -$0.adjustedContentInset.top }
         let atTop = reader?.contentOffset.y == top
+        let fitted = atTop && reader.map { scrollEnd($0) <= $0.contentOffset.y } == true
         c.setContentScrollView(reader, for: .top)
-        if atTop, let reader, reader.contentOffset.y == top,
-          !reader.isTracking, !reader.isDragging, !reader.isDecelerating
-        {
+        if atTop, let reader, !reader.isTracking, !reader.isDragging, !reader.isDecelerating {
           let adjusted = -reader.adjustedContentInset.top
-          if adjusted != top { reader.contentOffset.y = adjusted }
+          if adjusted != top,
+            reader.contentOffset.y == top
+              || (fitted && abs(reader.contentOffset.y - scrollEnd(reader)) <= 0.5)
+          {
+            reader.contentOffset.y = adjusted
+          }
         }
       }
       applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
@@ -678,7 +688,7 @@ extension SessionView {
           continue
         }
         applyBar(nav, colGroup, s, column: true) {
-          col == 0 && deferPendingNavigationBarHidden(self, outlet: outlet, hidden: $0)
+          deferPendingNavigationBarHidden(self, outlet: outlet, column: col, hidden: $0)
         }
       }
     }
@@ -714,29 +724,19 @@ extension SessionView {
     remountReleasedReadoutsHook(self, s)
   }
 }
-@inline(__always)
-private func restoreBarEdge<T: UIViewController>(_: T) {}
-@inline(__always)
-private func tabBarContentRectHook<T: UIView>(_: T) -> CGRect? { nil }
-@inline(__always)
-private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
-@inline(__always)
-private func inspectorChrome<T: UIView>(_: T) -> (UINavigationController, ExactSceneEntry)? { nil }
-@inline(__always)
-private func deferPendingNavigationBarHidden<T: UIView>(_: T, outlet: UInt32, hidden: Bool) -> Bool
-{ false }
-@inline(__always)
-private func deferPendingModalBarHidden<T: UIView>(_: T, group: UInt32, hidden: Bool) -> Bool {
+private func restoreBarEdge(_: some UIViewController) {}
+private func tabBarContentRectHook(_: some UIView) -> CGRect? { nil }
+private func scheduleModalBoundsSyncHook(_: some UIView) {}
+private func inspectorChrome(_: some UIView) -> (UINavigationController, ExactSceneEntry)? { nil }
+private func deferPendingNavigationBarHidden(
+  _: some UIView, outlet: UInt32, column: UInt32, hidden: Bool
+) -> Bool { false }
+private func deferPendingModalBarHidden(_: some UIView, group: UInt32, hidden: Bool) -> Bool {
   false
 }
-@inline(__always)
-private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
-{}
-@inline(__always) private func searchDetailRoot<T: UINavigationController>(_: T)
-  -> UIViewController?
-{
-  nil
+private func refreshInspectorPaint(_: some UIView, _: UINavigationController, _: ExactSceneEntry?) {
 }
+private func searchDetailRoot(_: some UINavigationController) -> UIViewController? { nil }
 
 @MainActor
 func syncBlankLargeTitle(_ host: SessionView, _ c: UIViewController, _ node: UInt32) {
@@ -752,13 +752,7 @@ func syncBlankLargeTitle(_ host: SessionView, _ c: UIViewController, _ node: UIn
     if c.navigationItem.largeTitle != large { c.navigationItem.largeTitle = large }
   }
 }
-@inline(__always) private func arrangementOwnsBar<T: UIView>(_: T, _: UIViewController) -> Bool {
-  false
-}
-@MainActor @inline(__always) private func chromeReadoutCacheEnabled<T: AnyObject>(_: T) -> Bool {
-  false
-}
-@MainActor @inline(__always) private func remountReleasedReadoutsHook<T: UIView>(_: T, _: Snapshot)
-{}
-@MainActor @inline(__always)
-private func nativeRootScrollView<T: UIView>(_: T, _: UIView?) -> UIScrollView? { nil }
+private func arrangementOwnsBar(_: some UIView, _: UIViewController) -> Bool { false }
+@MainActor private func chromeReadoutCacheEnabled(_: some AnyObject) -> Bool { false }
+@MainActor private func remountReleasedReadoutsHook(_: some UIView, _: Snapshot) {}
+@MainActor private func nativeRootScrollView(_: some UIView, _: UIView?) -> UIScrollView? { nil }

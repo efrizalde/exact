@@ -1091,6 +1091,68 @@
       },
       "x-ios-impact": "native-binary"
     },
+    "background_tasks": {
+      "type": "array",
+      "uniqueItems": true,
+      "description": "Declared background tasks (LLP 1266.003). Each entry binds a logical task id to its exported handler, task kind (`refresh` or `processing`), and fixed platform constraints. iOS derives `UIBackgroundModes`, deduplicated physical `BGTaskSchedulerPermittedIdentifiers` slots, and pre-scene launch registration from this single declaration.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "handler"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "x-hint": "use dot-separated ASCII labels, such as \"vehicle\" or \"outbox\""
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["refresh", "processing"],
+            "description": "Task class: `refresh` for short periodic checks (`BGAppRefreshTask` on iOS) or `processing` for longer maintenance (`BGProcessingTask` on iOS)."
+          },
+          "handler": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*$",
+            "description": "Exported background task handler identifier invoked when the OS schedules this task."
+          },
+          "constraints": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "network": {
+                "type": "string",
+                "enum": ["any", "connected", "unmetered"],
+                "description": "Network requirement for this task. Defaults to `connected`. Android WorkManager enforces all three modes; iOS `processing` maps both `connected` and `unmetered` to `requiresNetworkConnectivity`, and iOS `refresh` has no OS network flag."
+              },
+              "ios": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "requiresExternalPower": {
+                    "type": "boolean",
+                    "description": "Require external power on iOS `processing` tasks (`BGProcessingTaskRequest.requiresExternalPower`)."
+                  }
+                }
+              },
+              "android": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "charging": {
+                    "type": "boolean",
+                    "description": "Require external power on Android WorkManager."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "x-ios-impact": "native-binary"
+    },
     "open_url": {
       "type": "object",
       "additionalProperties": false,
@@ -1379,7 +1441,7 @@
     },
     "share_target": {
       "type": "object",
-      "description": "The Web App Manifest's share target: this app in other apps' share sheets (LLP 1133.024 D1). A share arrives as one location, `action` with the shared members under the names `params` gives them; files by a token that `sharedFiles(entry, name)` reads. The Apple bake derives a share extension, Android intent filters; the published web member is always GET with the text members only.",
+      "description": "The Web App Manifest's share target (LLP 1133.024 D1). A share opens `action` with the fields named in `params`. Files arrive as a token for `sharedFiles(entry, name)`. The published web manifest uses GET with text fields only. Omit `share_target` for iOS. Exact does not build an iOS share extension.",
       "required": [
         "action",
         "params"
@@ -1454,7 +1516,7 @@
         },
         "apple": {
           "type": "object",
-          "description": "Apple's words (D6): `NSExtensionActivationRule` beats the derived rule; `postTitle` is a strings key for the compose sheet's post button.",
+          "description": "Share extension settings. Standalone iOS builds refuse `share_target` even when these settings are present.",
           "properties": {
             "NSExtensionActivationRule": {
               "oneOf": [

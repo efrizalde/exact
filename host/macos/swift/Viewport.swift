@@ -6,27 +6,24 @@ import AppKit
 final class AppViewport {
   private struct Sample: Equatable {
     let size: CGSize
-    let font: Float
-    let insets: NSEdgeInsets
+    let zoom: CGFloat
+    let font = Float(NSFont.systemFontSize)
+    let insets: SIMD4<Float>
     let window: WindowSample
-
-    static func == (a: Self, b: Self) -> Bool {
-      a.size == b.size && a.font == b.font && NSEdgeInsetsEqual(a.insets, b.insets)
-        && a.window == b.window
-    }
   }
 
   private var observation: NSKeyValueObservation?
-  private let source = WindowSource()
+  private var source: WindowSource?
   private var last: Sample?
   private var fitting = false
   private(set) var opening = false
 
   func start(_ view: SessionView, _ session: UnsafeMutableRawPointer) {
     opening = false
+    source = WindowSource()
+    source?.followSystem(view)
     last = Sample(
-      size: view.bounds.size, font: Float(NSFont.systemFontSize), insets: NSEdgeInsets(),
-      window: WindowSample())
+      size: view.bounds.size, zoom: view.pageZoom.factor, insets: .zero, window: WindowSample())
     fit(view, cover: openingViewportCover(session))
     observation = view.observe(\.safeAreaInsets) { view, _ in
       // Sample only the settled value in layout. Changing window style can
@@ -34,6 +31,11 @@ final class AppViewport {
       view.needsLayout = true
     }
     opening = true
+  }
+
+  func stop() {
+    observation = nil
+    source = nil
   }
 
   func applied(_ view: SessionView, _ session: UnsafeMutableRawPointer, _ revision: Revision) {
@@ -54,6 +56,8 @@ final class AppViewport {
     } else {
       window.styleMask.remove(.fullSizeContentView)
     }
+    // An opaque title bar takes the hit before AppKit can ask the pressed view about dragging.
+    window.titlebarAppearsTransparent = cover
     fitting = false
     view.routeSheets.fitChanged()
     view.needsLayout = true
@@ -61,16 +65,26 @@ final class AppViewport {
 
   func resize(_ view: SessionView, _ session: UnsafeMutableRawPointer) -> Int32 {
     let size = view.bounds.size
-    guard !fitting, size.width > 0, size.height > 0 else { return 0 }
-    let safe = view.safeAreaInsets
+    guard let source, !fitting, size.width > 0, size.height > 0 else { return 0 }
+    let points = view.safeAreaInsets
+    let safe = view.pageZoom.insets(points)
+    let edges = SIMD4(Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left))
     let next = Sample(
-      size: size, font: Float(NSFont.systemFontSize), insets: safe,
-      window: source.sample(view, safe: safe))
+      size: size, zoom: view.pageZoom.factor, insets: edges,
+      window: source.sample(view, safe: points, view.pageZoom))
     let changed = next != last
-    let result = changed ? report(next, session) : 0
+    var result: Int32 = 0
+    if changed {
+      view.updateWindowTextScale()
+      let insets = ExactSafeAreaInsets(top: edges.x, right: edges.y, bottom: edges.z, left: edges.w)
+      result = next.window.report(session, Float(size.width), Float(size.height), next.font, insets)
+      if result >= 0 { last = next }
+    }
     if result == -2 {
       // A full worker queue leaves the last accepted sample unchanged.
-      DispatchQueue.main.async { [weak view] in view?.needsLayout = true }
+      DispatchQueue.main.async { [weak self, weak view] in
+        if self?.source != nil { view?.needsLayout = true }
+      }
       return 0
     }
     guard result >= 0 else { return result }
@@ -84,18 +98,6 @@ final class AppViewport {
     }
     // A direct session can accept a new credit without publishing a scene.
     if changed && result == 0 { refreshNavigationInsets(view) }
-    return result
-  }
-
-  private func report(_ next: Sample, _ session: UnsafeMutableRawPointer) -> Int32 {
-    let size = next.size
-    let safe = next.insets
-    let insets = ExactSafeAreaInsets(
-      top: Float(safe.top), right: Float(safe.right),
-      bottom: Float(safe.bottom), left: Float(safe.left))
-    let result = next.window.report(
-      session, Float(size.width), Float(size.height), next.font, insets)
-    if result >= 0 { last = next }
     return result
   }
 }

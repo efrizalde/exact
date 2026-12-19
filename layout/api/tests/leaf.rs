@@ -667,3 +667,37 @@ fn intrinsic_inline_sizes_remeasure_wrapped_height_and_baseline() {
         }
     }
 }
+
+#[test]
+fn unwrapped_text_is_checked_even_on_a_one_unit_poll() {
+    struct Label([i32; 3]);
+    impl MeasureLeaf for Label {
+        fn natural_block_is_final(&self) -> bool {
+            true
+        }
+        fn unwrapped_text(&self) -> Result<Option<[LayoutUnit; 3]>, LeafFailure> {
+            Ok(Some(self.0.map(px)))
+        }
+        fn measure(&self, _: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            panic!("a maximum alone is sufficient")
+        }
+    }
+    let mut tree = SimpleTree::default();
+    let node = tree.insert(None, BoxStyle::default());
+    post(&mut tree, node, Rc::new(Label([32, 18, 13])));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
+    let accepted = layout(&mut job, node).unwrap();
+    assert_eq!(job.arena().get(accepted).baselines.first, Some(px(13)));
+    for invalid in [[-1, 18, 13], [32, 18, -1], [32, 18, 19]] {
+        assert_eq!(
+            job.write(move |tree| post(tree, node, Rc::new(Label(invalid)))),
+            WriteDisposition::Applied
+        );
+        assert_eq!(
+            layout(&mut job, node),
+            Err(LayoutRefusal::Leaf(LeafFailure::InvalidReply))
+        );
+        assert_eq!(job.accepted_root(), Some(accepted));
+    }
+}

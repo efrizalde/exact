@@ -1,6 +1,4 @@
-check = "env RUSTFLAGS='--cfg exact_android_canvas --cfg exact_native --cfg exact_native_views --cfg exact_local_calls --cfg exact_scene_admission --cfg exact_typography --cfg exact_canvas_images --cfg exact_vectors --cfg exact_vector_images --cfg exact_video --cfg exact_transforms --cfg exact_hrefs --cfg exact_dynamic_colours --cfg exact_dialogs --cfg exact_date_input' cargo test -p exact-android --features ibex-carrier,inline-text,app-modules"
-builds = "Compiles exact-android and its CoreEngine/scene/kernel dependencies with exact_native, exact_native_views, exact_local_calls, exact_scene_admission, exact_typography, exact_canvas_images, exact_vectors, exact_vector_images, exact_video, exact_transforms, exact_hrefs, exact_dynamic_colours, exact_dialogs, exact_date_input, ibex-carrier, inline-text and app-modules enabled."
-exclusive = ["build-directory"]
+check = "env RUSTFLAGS='--cfg exact_android_canvas --cfg exact_native --cfg exact_list_reveals --cfg exact_field_commands --cfg exact_native_views --cfg exact_local_calls --cfg exact_scene_admission --cfg exact_typography --cfg exact_canvas_images --cfg exact_vectors --cfg exact_vector_images --cfg exact_video --cfg exact_transforms --cfg exact_gradients --cfg exact_hrefs --cfg exact_dynamic_colours --cfg exact_dialogs --cfg exact_date_input --cfg exact_field_sizing --cfg exact_android_open_url' cargo test -p exact-android --features ibex-carrier,inline-text,app-modules"
 gate = false
 package = "exact-android"
 paths = [
@@ -18,4 +16,4 @@ paths = [
     "engine/core/src/scene_delta_properties.rs",
     "kernel",
 ]
-reason = "Verifies Shop item lookup through the native input and local service (LLP 1172.008.003 D7), Android hybrid symbol publication, SymbolSet::Material and app.forma icon path resolution, ImageStyle tint forwarding, plant-life HUD round trips, W1 portable_symbols seeds (LLP 1224.000 D2), native <video> EXVD delta projection (LLP 1042), native dialogs (LLP 1084), and Material You dynamic colour / Table::ColourRoles resolution (LLP 1095, LLP 1115.001)."
+reason = "Verifies Shop item lookup through the native input and local service (LLP 1172.008.003 D7), Android hybrid symbol publication, SymbolSet::Material and app.forma icon path resolution, ImageStyle tint forwarding, plant-life HUD round trips, W1 portable_symbols seeds (LLP 1224.000 D2), native <video> EXVD delta projection (LLP 1042), native dialogs (LLP 1084), linear backgrounds (LLP 1066), and Material You dynamic colour / Table::ColourRoles resolution (LLP 1095, LLP 1115.001)."

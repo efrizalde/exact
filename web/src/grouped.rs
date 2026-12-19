@@ -25,8 +25,8 @@ pub(crate) const SYMBOL: &str = "data-exact-grouped-symbol";
 const LOOK_PAST: usize = 2;
 
 fn metric(text: &str) -> Option<MetricValue> {
-    let metric = metrics::named(text).filter(|m| m.name.starts_with("grouped-"))?;
-    Some(metrics::value(metric, Column::Neutral))
+    let metric = metrics::sheet(text).filter(|m| m.row.name.starts_with("grouped-"))?;
+    Some(metric.value(Column::Neutral))
 }
 
 /// Specialize only the compiler's style operands. Shared bytecode and
@@ -110,7 +110,7 @@ fn specialize(
     code: Code,
     strings: &mut BTreeMap<StrId, StrId>,
 ) -> Option<Code> {
-    let ops = exact_plan::bytecode::instructions(plan.code(code))
+    let ops = exact_plan::bytecode::instructions(&plan.code_at(code))
         .collect::<Result<Vec<_>, _>>()
         .expect("compiled style bytecode");
     let changes = result_operands(&ops)
@@ -130,8 +130,8 @@ fn specialize(
     {
         return None;
     }
-    let offset = plan.code.len() as u32;
-    let original = plan.code(code).to_vec();
+    let offset = plan.code_len() as u32;
+    let original = plan.code_at(code).to_vec();
     // Replacing a string operand with a number grows that instruction by
     // four bytes. Move the targets in the copied body by the same amount.
     let numbers = changes
@@ -177,7 +177,7 @@ fn specialize(
         }
     }
     let len = body.len() as u32;
-    plan.code.to_mut().extend(body);
+    plan.code_mut().extend(body);
     Some(Code { offset, len })
 }
 

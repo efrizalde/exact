@@ -183,6 +183,64 @@ fn mac_bottom_padding_does_not_evict_a_loaded_return_row() {
 }
 
 #[test]
+fn equal_row_measurements_share_reads_but_retire_independently() {
+    let mut held = MeasuredReads::default();
+    let first = BTreeSet::from([1, 2]);
+    held.record(0, &first);
+    held.record(1, &first);
+    held.record(2, &BTreeSet::from([2, 3]));
+    let row = |i| held.rows.get(i).unwrap();
+    assert!(Rc::ptr_eq(row(0), row(1)));
+    assert_ne!(row(1), row(2));
+    held.forget(0);
+    assert_eq!(held.cells.get(1), Some(&1));
+    held.forget(1);
+    assert_eq!(held.cells.get(1), None);
+    assert_eq!(held.cells.get(2), Some(&1));
+    assert_eq!(held.cells.get(3), Some(&1));
+}
+
+#[test]
+fn a_row_read_only_by_its_style_holds_one_set_of_readers() {
+    let src = r#"component App:
+  state selected = -1
+  action select(i: number):
+    selected = i
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="window":
+      for i in range(200) key=i:
+        view height=24 background-color=(i == selected ? "red" : "blue")
+"#;
+    let p = contract::compile(src).unwrap();
+    let mut s = crate::boot(&p, 1, Constraints::new(120 * 64, 96 * 64)).unwrap();
+    let id = s.target("window").unwrap();
+    settle(&mut s, id, 0.);
+    let list = s.list(id).unwrap();
+    let mut count = 0;
+    for m in list.mounted.iter() {
+        if let Child::Row(i) = m.child {
+            let (cell, style) = m.facts.style.as_ref().unwrap();
+            assert!(m.facts.reads.is_empty());
+            assert!(list.body_reads.contains(cell));
+            assert_eq!(
+                **list.measured_reads.rows.get(i as u64).unwrap(),
+                style.reads
+            );
+            count += 1;
+        }
+    }
+    assert!(count > 1);
+    let before = s.core().table_work().read().rows_rendered;
+    for i in [1, 2] {
+        s.action(ActionsId(0), &[Value::Number(i as f64)]).unwrap();
+        settle(&mut s, id, 0.);
+    }
+    if cfg!(debug_assertions) {
+        assert_eq!(s.core().table_work().read().rows_rendered - before, 3);
+    }
+}
+
+#[test]
 fn changing_the_active_row_only_renders_the_two_changed_backgrounds() {
     let src = r#"component App:
   state items: number[] = []
@@ -610,6 +668,101 @@ component App:
                 .unwrap_or_default()
                 .is_empty());
             assert!(s.next_image_sources(id, id, down).is_none());
+        }
+    }
+}
+
+#[cfg(exact_host_appkit)]
+fn fast_list(pitch: f64) -> String {
+    let source = r#"component App
+  state offset = 0
+  action moved(x: number, y: number)
+    offset = y
+  view
+    list listStyle="none" scroll=moved virtualized=true estimated-item-height=36 height=728 width=120 box-sizing="border-box" padding-top=4 padding-bottom=8 testId="window"
+      for i in range(2000) key=i
+        view height=36
+"#;
+    source.replace("height=36", &format!("height={pitch}"))
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_fast_step_can_return_to_the_previous_clip() {
+    let plan = contract::compile(&fast_list(36.)).unwrap();
+    for distance in [1500., 1456., 1528., 1512.5] {
+        for sign in [1., -1.] {
+            let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 728 * 64)).unwrap();
+            let id = s.target("window").unwrap();
+            settle(&mut s, id, 0.);
+            let mut at = 25204.;
+            settle(&mut s, id, at);
+            for dir in [1., -1., 1., -1., 1., 1., 1., -1.] {
+                let step = sign * dir * distance;
+                let prev = at;
+                at += step;
+                settle(&mut s, id, at);
+                let mounted: Vec<_> = s
+                    .list(id)
+                    .unwrap()
+                    .mounted
+                    .iter()
+                    .filter_map(|m| match m.child {
+                        Child::Row(i) => Some(i),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(mounted.len() <= 107);
+                for origin in [prev, at, at + step] {
+                    let first = ((origin - 4.) / 36.).floor() as usize;
+                    let end = ((origin + 728. - 4.) / 36.).ceil() as usize;
+                    assert!(
+                        (first..end).all(|i| mounted.contains(&i)),
+                        "from {prev} to {at}, missing clip at {origin}, rows {:?}..{:?}",
+                        mounted.first(),
+                        mounted.last()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn mac_fast_return_preserves_two_forward_steps_when_available() {
+    for pitch in [30., 36., 44.] {
+        let text = fast_list(pitch);
+        let plan = contract::compile(&text).unwrap();
+        for step in [1000., -1000., 1100., -1100.] {
+            let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 728 * 64)).unwrap();
+            let id = s.target("window").unwrap();
+            settle(&mut s, id, 0.);
+            let mut at = 24004.;
+            settle(&mut s, id, at);
+            for _ in 0..6 {
+                at += step;
+                settle(&mut s, id, at);
+            }
+            let mounted: Vec<_> = s
+                .list(id)
+                .unwrap()
+                .mounted
+                .iter()
+                .filter_map(|m| match m.child {
+                    Child::Row(i) => Some(i),
+                    _ => None,
+                })
+                .collect();
+            for origin in [at, at + step, at + step * 2.] {
+                let first = ((origin - 4.) / pitch).floor() as usize;
+                let end = ((origin + 728. - 4.) / pitch).ceil() as usize;
+                assert!(
+                    (first..end).all(|i| mounted.contains(&i)),
+                    "lost forward coverage at {origin} on a {step} movement"
+                );
+            }
+            assert!(mounted.len() <= (728. * 5.2 / pitch).ceil() as usize + 1);
         }
     }
 }

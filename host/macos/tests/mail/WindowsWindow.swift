@@ -49,13 +49,21 @@ extension ExactMacAppDelegate {
     guard findAppWindowByTarget(appHandle, target) == 2 else { fatalError("unregistered note") }
     press("star", in: detail)
     until("local edit") { label("title", in: detail) == "Starred" }
+    let inboxSize = host.frame.size
     press("again", in: host)
     until("reuse request") { label("requests", in: host) == "Reuse 1" }
     guard windows.liveCount == 2, label("title", in: detail) == "Starred" else {
       fatalError("reopening the same destination lost its state")
     }
+    guard host.frame.size == inboxSize, abs(host.bounds.width * 1.25 - inboxSize.width) < 0.01,
+      abs(host.bounds.height * 1.25 - inboxSize.height) < 0.01,
+      detail.bounds.size == detail.frame.size
+    else { fatalError("page zoom must follow the issuing window across reuse") }
     press("fresh", in: host)
     let copy = message(3)
+    guard copy.frame.size == inboxSize, copy.bounds.size == inboxSize else {
+      fatalError("new window inherited the inbox zoom")
+    }
     guard windows.liveCount == 3, copy !== detail, label("title", in: detail) == "Starred",
       host.views[rows] === list, abs(list.mainAxis().offset - 1200) < 1
     else { fatalError("fresh window changed another window") }
@@ -70,6 +78,7 @@ extension ExactMacAppDelegate {
     press("hide", in: host)
     until("command-only hide") { keptWindow.active && window.alphaValue == 0.375 }
     page("hidden kept 0 idle")
+    guard host.bounds.size == inboxSize else { fatalError("reset left the inbox scaled") }
     guard !host.retired, host.session == original, detail.window?.alphaValue == 1,
       copy.window?.alphaValue == 1, windows.liveCount == 3
     else { fatalError("hide changed another window or lost a session") }
