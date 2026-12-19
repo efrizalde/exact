@@ -196,3 +196,33 @@ fn distinguishes_computed_touch_action_from_other_computed_styles() {
     assert_eq!(single.result["errors"], 1);
     assert!(finding(&single, key).is_some());
 }
+
+#[test]
+fn stateless_fetch_grant_is_one_warning_for_checks_and_mobile_builds() {
+    let contract = b"component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n";
+    let entry = br#"export function probe() { return typeof fetch; }
+export const grants = "net.fetch https://api.example.test";"#;
+    let files: super::Files = &[("app.contract", contract), ("app.ts", entry)];
+    for cmd in [
+        "exact check",
+        "exact check ios",
+        "exact check android",
+        "exact build ios --plan",
+        "exact build android --plan",
+    ] {
+        let (out, _) = run(cmd, files);
+        assert_eq!(out.exit_code, 0, "{cmd}: {:?}", out.findings);
+        assert_eq!(out.findings.len(), 1, "{cmd}: {:?}", out.findings);
+        assert_eq!(out.findings[0].id, "check.warning");
+        assert_eq!(
+            finding_sites(&out, "[grant-stateless-fetch]"),
+            [("app.ts", 2)]
+        );
+    }
+    let (strict, _) = run("exact build ios --plan --strict", files);
+    assert_eq!(strict.exit_code, 1);
+    assert_eq!(strict.findings[0].id, "check.warning");
+    let plain = b"component App:\n  view:\n    text \"Ready\"\n";
+    let (out, _) = run("exact check ios", &[("app.contract", plain), files[1]]);
+    assert!(out.findings.is_empty(), "{:?}", out.findings);
+}

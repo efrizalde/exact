@@ -631,6 +631,59 @@ fn matches_row<V>(held: &KeyedRow, node: &Node<V>, text: fn(&V) -> &str) -> Opti
     )
 }
 
+/// A single typed child of a just-attached parent is already a complete
+/// receipt. Borrow its strings until the scene owns the text.
+fn populate_one<V>(
+    turn: &mut Turn<'_>,
+    base: ReceiptBase,
+    node: &mut Node<V>,
+    text: fn(&V) -> &str,
+    ids: &mut Vec<SlotId>,
+) -> Result<(), CoreFault> {
+    let parent = base.parent;
+    let row = &mut node.row;
+    let label = row.text.as_ref().map_or("", text);
+    let name = row.test_id.as_ref().map(text);
+    turn.table_work().count(|c| c.keys_compared += 2);
+    turn.stage(|s| {
+        if [row.key.len(), label.len(), name.map_or(0, str::len)]
+            .into_iter()
+            .any(|n| n > u32::MAX as usize)
+        {
+            return Err(CoreFault::TypeMismatch);
+        }
+        s.begin_keyed(base)
+    })?;
+    let id = turn.mount_row(
+        parent,
+        &mut InsertPoint::Before(parent),
+        label,
+        node.kind,
+        None,
+    )?;
+    turn.body_paint(id, Some(node.declaration))?;
+    turn.text_present(id, row.text.is_some())?;
+    if let Some(name) = name {
+        turn.set_string_property(id, crate::scene_delta::StringProperty::TestId, name)?;
+    }
+    let fields = RowFields::Declared(Rc::new(DeclaredRow {
+        key: Scalar::Utf8(core::mem::take(&mut row.key)),
+        text: (!label.is_empty())
+            .then(|| turn.session.current_text(id).expect("mounted text").clone()),
+        test_id: name.filter(|n| !n.is_empty()).map(Box::from),
+        declaration: node.declaration,
+        kind: node.kind as u32,
+        flags: (u8::from(name.is_some()) * ROW_HAS_TEST_ID)
+            | (u8::from(row.text.is_some()) * ROW_HAS_TEXT),
+        expanded: Default::default(),
+    }));
+    let result = turn.install_row(parent, id, 0, fields, Some(ids));
+    if let Err(fault) = result {
+        turn.fault = Some(fault);
+    }
+    result
+}
+
 /// Reconcile each parent's complete children, then theirs. Rows at `region` are counted
 /// as the region's rows.
 fn descend<V: Clone>(
@@ -676,12 +729,16 @@ fn descend<V: Clone>(
                     .collection(parent)
                     .ok_or(CoreFault::InvalidPlan)?
                     .base();
-                turn.populate(
-                    base,
-                    nodes.iter_mut().map(take),
-                    &mut inserts,
-                    Some(&mut ids),
-                )?;
+                if let [node] = nodes.as_mut_slice() {
+                    populate_one(turn, base, node, text, &mut ids)?;
+                } else {
+                    turn.populate(
+                        base,
+                        nodes.iter_mut().map(take),
+                        &mut inserts,
+                        Some(&mut ids),
+                    )?;
+                }
             } else {
                 if !turn.update_matching(parent, &mut nodes, compare, take)? {
                     let rows = nodes.iter_mut().map(take).collect();

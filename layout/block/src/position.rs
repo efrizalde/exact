@@ -32,8 +32,9 @@ impl MeasuredBlockFrame {
     }
 
     pub(super) fn position_step(&mut self, ctx: &StepContext<'_>) -> FrameStep {
-        if self.extras().position.is_none() {
+        if !PositionedBox::waiting(&self.extras().position) {
             let Some(e) = self.extras().pending_oof.pop_front() else {
+                self.extras().position = None;
                 self.phase = Phase::Publish;
                 return FrameStep::Continue;
             };
@@ -49,44 +50,35 @@ impl MeasuredBlockFrame {
                 self.extras().exported.push(e);
                 return FrameStep::Continue;
             }
-            let b = style.padding_edge_inset();
-            let cl = style.absolute_clearance;
-            let physical = self.border_box_size(style.writing);
-            let cb = PositioningContainer {
-                padding_box: LayoutRect {
-                    x: b.left + cl.left,
-                    y: b.top + cl.top,
-                    width: (physical.width - b.left - b.right - cl.left - cl.right).max(Z),
-                    height: (physical.height - b.top - b.bottom - cl.top - cl.bottom).max(Z),
-                },
-                writing: style.writing,
-            };
+            let (cb, cl) = PositionedBox::containing_block(
+                e,
+                style,
+                style.padding_edge_inset(),
+                self.border_box_size(style.writing),
+            );
             #[cfg(debug_assertions)]
-            let e = self.seeded_static_entry(e, e.containing_block.unwrap_or(cb));
+            let e = self.seeded_static_entry(e, cb);
             match PositionedBox::new_with_clearance(
                 e,
                 solver(child),
                 cb,
-                if e.containing_block.is_some() {
-                    LayoutSides::default()
-                } else {
-                    cl
-                },
+                cl,
                 self.space.env,
                 ctx.tree,
             ) {
                 #[cfg(debug_assertions)]
                 Ok(position) if !self.applies(BlockRule::StaticPositionInContainingBlock) => {
-                    self.extras().position = Some(Box::new(position.resolving_in_the_exporter()))
+                    position
+                        .resolving_in_the_exporter()
+                        .install(&mut self.extras().position)
                 }
-                Ok(position) => self.extras().position = Some(Box::new(position)),
+                Ok(position) => position.install(&mut self.extras().position),
                 Err(error) => return error.into(),
             }
         }
         match self.extras().position.as_mut().unwrap().step(ctx) {
             PositionedStep::Ask(question) => FrameStep::Ask(question),
             PositionedStep::Place(id, offset) => {
-                self.extras().position = None;
                 self.place_positioned(ctx, id, offset);
                 FrameStep::Continue
             }

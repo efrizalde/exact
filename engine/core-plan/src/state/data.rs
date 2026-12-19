@@ -866,7 +866,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             fires += 1;
             if !visit(owner, at, due, &mut through) {
                 match due {
-                    crate::Due::Queue(i) | crate::Due::Then(i) if DATA => {
+                    crate::Due::Queue(i) | crate::Due::Then(i) | crate::Due::Completion(i, _)
+                        if DATA =>
+                    {
                         if session(owner).defer_due_mutation(i, true) {
                             deferred.push(i);
                         }

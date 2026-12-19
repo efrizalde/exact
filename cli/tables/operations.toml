@@ -2372,6 +2372,7 @@ refusals = [
   "build.host-unavailable",
   "build.stamp-refused",
   "check.finding",
+  "check.warning",
 ]
 output = '''
 {

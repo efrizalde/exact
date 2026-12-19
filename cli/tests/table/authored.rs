@@ -243,16 +243,12 @@ fn check_pairs_unsupported_bindings_with_their_own_repairs() {
             &format!("exact check {host}"),
             &[("app.contract", source.as_bytes())],
         );
-        let field = if matches!(host, "ios" | "macos") {
-            (
-                "value.style.field_sizing",
-                "field-sizing",
-                "`input` handler",
-                true,
-            )
-        } else {
-            ("style.field_sizing", "field-sizing", "rows", true)
-        };
+        let field = (
+            "value.style.field_sizing",
+            "field-sizing",
+            "`input` handler",
+            true,
+        );
         for (key, spelling, hint, refused) in [
             (
                 "style.control_size",

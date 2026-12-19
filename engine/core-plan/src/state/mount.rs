@@ -159,7 +159,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let initial = admitted
             .reload_router
             .as_deref()
-            .map_or(initial, |r| routes.value(r));
+            .map_or(initial, |r| (link.operations.reload_value)(&routes, r));
         // The launch router is installed by the check every later router passes.
         if !link.admits(p, &routes, &initial) {
             return Err("the route link refuses the launch router".into());

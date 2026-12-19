@@ -4,6 +4,38 @@ pub type Session<E> = crate::SessionState<E>;
 #[cfg(exact_native)]
 pub use crate::native::native_input;
 
+#[cfg(all(exact_native, exact_host_appkit))]
+pub type DialogReceiver = extern "C" fn(*mut core::ffi::c_void, u32, u32, u32, u32, u32);
+#[cfg(all(exact_native, not(exact_host_appkit)))]
+pub type DialogReceiver = extern "C" fn(*mut core::ffi::c_void, u32, bool);
+
+#[cfg(exact_native)]
+pub fn deliver_dialog_commands(
+    commands: Vec<exact_engine_api::DialogCommand>,
+    context: *mut core::ffi::c_void,
+    receive: DialogReceiver,
+) -> Result<(), String> {
+    #[cfg(not(exact_host_appkit))]
+    {
+        use exact_engine_api::DialogAction;
+        if commands
+            .iter()
+            .any(|c| !matches!(c.action, DialogAction::ShowModal | DialogAction::Close))
+        {
+            return Err("UIKit requires showModal or close for a dialog command".into());
+        }
+        for c in commands {
+            receive(context, c.target, c.action == DialogAction::ShowModal);
+        }
+    }
+    #[cfg(exact_host_appkit)]
+    for c in commands {
+        let (action, generation, source, mount) = c.native_arguments();
+        receive(context, c.target, action, generation, source, mount);
+    }
+    Ok(())
+}
+
 #[doc(hidden)]
 pub unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
     super::read(bytes, len)

@@ -57,3 +57,41 @@ fn a_sections_layout_is_the_platforms() {
         assert!(contract::compile(&src).is_ok(), "{section}");
     }
 }
+
+#[test]
+fn automatic_card_inset_keeps_the_encoded_sheet() {
+    let source = r#"component App:
+  view:
+    list listStyle="inset-grouped" margin-left=16 margin-right=16:
+      section:
+        header:
+          text "Amount"
+        text "One serving"
+        footer:
+          text "Per person"
+"#;
+    let mut plan = contract::compile(source).unwrap();
+    // A change to any platform's schema updates this field in every plan.
+    plan.kernel_schema_digest = 0;
+    assert_eq!(
+        contract::plan_digest(&plan.encode()),
+        "497036e6edf2d68e507ca6955f3f18dba0de5ab5bf226a6b97579ca6b9ed0987"
+    );
+}
+
+#[test]
+fn card_inset_requires_a_nonnegative_literal_on_a_grouped_list() {
+    for attrs in [
+        "column cardInset=8",
+        "list cardInset=8",
+        r#"list listStyle="plain" cardInset=8"#,
+        r#"list listStyle="none" cardInset=8"#,
+        r#"list listStyle="inset-grouped" cardInset=-1"#,
+        r#"list listStyle="inset-grouped" cardInset="8px""#,
+        r#"list listStyle="inset-grouped" cardInset=(on ? 8 : 0)"#,
+    ] {
+        let error = contract::compile(&app("", attrs)).unwrap_err();
+        assert_eq!(error.id, "lower-grouped-list", "{attrs}: {error}");
+        assert!(error.message.contains("cardInset"), "{attrs}: {error}");
+    }
+}

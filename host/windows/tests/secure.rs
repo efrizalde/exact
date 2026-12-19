@@ -255,6 +255,7 @@ fn type_unit(hwnd: HWND, unit: u16) -> u16 {
 // the same order used when activating a password field.
 fn interrupt_services(
     focus: &Focus,
+    mask: &Store,
     thread: &ITfThreadMgr,
     normal: &ITfDocumentMgr,
     hwnd: HWND,
@@ -262,16 +263,22 @@ fn interrupt_services(
 ) -> Result<()> {
     unsafe {
         let disabled = thread.GetFocus()?;
-        assert!(focus.character(0xd83e)?.is_none());
+        assert!(focus.character(0xd83e, mask)?.is_none());
         thread.SetFocus(normal)?;
-        assert_eq!(focus.character(0xdd8a).unwrap_err().code(), E_ACCESSDENIED);
+        assert_eq!(
+            focus.character(0xdd8a, mask).unwrap_err().code(),
+            E_ACCESSDENIED
+        );
         thread.SetFocus(&disabled)?;
-        assert!(focus.character(0xdd8a)?.is_none());
+        assert!(focus.character(0xdd8a, mask)?.is_none());
         assert!(ImmAssociateContext(hwnd, legacy).is_invalid());
-        assert_eq!(focus.character(65).unwrap_err().code(), E_ACCESSDENIED);
+        assert_eq!(
+            focus.character(65, mask).unwrap_err().code(),
+            E_ACCESSDENIED
+        );
         assert_eq!(ImmAssociateContext(hwnd, HIMC::default()), legacy);
         thread.SetFocus(&disabled)?;
-        assert_eq!(focus.character(65)?, Some('A'));
+        assert_eq!(focus.character(65, mask)?, Some('A'));
     }
     Ok(())
 }
@@ -310,8 +317,9 @@ fn password_is_private_and_ordinary_input_returns() -> Result<()> {
     // Secure entry must also work as the very first field on this STA.
     {
         let first = Focus::acquire(hwnd)?;
-        assert_eq!(first.character(65)?, Some('A'));
-        assert_eq!(first.character(3)?, None);
+        let mask = password.display(hwnd)?;
+        assert_eq!(first.character(65, &mask)?, Some('A'));
+        assert_eq!(first.character(3, &mask)?, None);
     }
     let ordinary = Store::new(
         hwnd,
@@ -356,7 +364,8 @@ fn password_is_private_and_ordinary_input_returns() -> Result<()> {
         let empty = pixels(hwnd, rect);
         let mut value = Vec::new();
         for unit in "a\u{301}🦊東".encode_utf16() {
-            if let Some(ch) = focus.character(type_unit(hwnd, unit))? {
+            let mask = password.display(hwnd)?;
+            if let Some(ch) = focus.character(type_unit(hwnd, unit), &mask)? {
                 let edit = password
                     .insert(ch.encode_utf8(&mut [0; 4]))
                     .unwrap()
@@ -389,7 +398,8 @@ fn password_is_private_and_ordinary_input_returns() -> Result<()> {
             assert!(ImmGetContext(hwnd).is_invalid());
             verify_disabled(&thread.GetFocus()?, binding.client())?;
         }
-        interrupt_services(&focus, &thread, &normal, hwnd, legacy)?;
+        let mask = password.display(hwnd)?;
+        interrupt_services(&focus, &mask, &thread, &normal, hwnd, legacy)?;
         assert_eq!(password.mask().selection, 0..3);
         assert!(unsafe { mounted.1.provider().GetPatternProvider(UIA_TextPatternId) }.is_err());
     }

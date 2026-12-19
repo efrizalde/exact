@@ -139,7 +139,11 @@ fn a_list_populated_and_revealed_in_one_turn_publishes_the_requested_row() {
     let item = host.node("item-199");
     let row = host.scene.parent(item).unwrap();
     let commands = host.engine.take_acknowledged_host_commands(ack);
-    if !cfg!(any(exact_host_appkit, target_os = "ios")) {
+    if !cfg!(any(
+        exact_host_appkit,
+        exact_list_reveals,
+        target_os = "ios"
+    )) {
         assert!(commands.is_empty());
         return;
     }

@@ -21545,5 +21545,22 @@
       "spawn"
     ],
     "slots": 1
+  },
+  {
+    "id": "apple-tool-native-bar-ignored",
+    "command": "cargo test -p exact-apple-tool --test native_bar_identifiers -- --ignored --nocapture --test-threads=1",
+    "recording": "0273ac8c35c9289acdfdef4225ab4f8852c7dcd4d4b7da5809d47a4edf861438",
+    "writes": [],
+    "simctl": [
+      "boot",
+      "create",
+      "delete",
+      "install",
+      "launch",
+      "list",
+      "shutdown",
+      "spawn"
+    ],
+    "slots": 1
   }
 ]

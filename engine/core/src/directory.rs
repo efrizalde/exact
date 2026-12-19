@@ -18,8 +18,13 @@ enum Node<T> {
     },
 }
 
-#[derive(Clone)]
 pub struct Directory<T>(Option<Rc<Node<T>>>);
+
+impl<T> Clone for Directory<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
 
 impl<T> Default for Directory<T> {
     fn default() -> Self {
@@ -108,7 +113,7 @@ fn fork<T>(shift: u8, a_key: u64, a: Rc<Node<T>>, b_key: u64, b: Rc<Node<T>>) ->
     })
 }
 
-impl<T: Clone> Directory<T> {
+impl<T> Directory<T> {
     pub fn iter(&self) -> impl Iterator<Item = (u64, &T)> {
         let mut stack: Vec<_> = self.0.as_deref().into_iter().collect();
         core::iter::from_fn(move || loop {
@@ -146,7 +151,9 @@ impl<T: Clone> Directory<T> {
             }
         }
     }
+}
 
+impl<T: Clone> Directory<T> {
     pub fn get_mut(&mut self, key: u64) -> Option<&mut T> {
         let mut node = self.0.as_mut()?;
         loop {
@@ -194,10 +201,11 @@ impl<T: Clone> Directory<T> {
                 Node::Entry(old_key, _) => {
                     let old_key = *old_key;
                     if old_key == key {
-                        let Node::Entry(_, v) = Rc::make_mut(node) else {
-                            unreachable!()
-                        };
-                        *v = value;
+                        if let Some(Node::Entry(_, v)) = Rc::get_mut(node) {
+                            *v = value;
+                        } else {
+                            *node = Rc::new(Node::Entry(key, value));
+                        }
                     } else {
                         let shift = diff_shift(old_key, key);
                         let old = node.clone();
@@ -233,6 +241,62 @@ impl<T: Clone> Directory<T> {
                     }
                     node = &mut children[idx];
                 }
+            }
+        }
+    }
+
+    /// Keep the prepared entries and splice in disjoint subtrees as a unit.
+    pub(crate) fn overlay(&mut self, incoming: Self) {
+        fn path<T>(node: &Node<T>) -> (u64, Option<u8>) {
+            match node {
+                Node::Entry(key, _) => (*key, None),
+                Node::Branch { prefix, shift, .. } => (*prefix, Some(*shift)),
+            }
+        }
+        fn merge<T: Clone>(held: &mut Rc<Node<T>>, new: &Rc<Node<T>>) {
+            if Rc::ptr_eq(held, new) {
+                return;
+            }
+            let (a, level) = path(held);
+            let (b, next) = path(new);
+            if a != b {
+                let split = diff_shift(a, b);
+                if Some(split) > level.max(next) {
+                    *held = fork(split, a, held.clone(), b, new.clone());
+                    return;
+                }
+            }
+            if level > next {
+                let Node::Branch {
+                    shift,
+                    mask,
+                    children,
+                    ..
+                } = Rc::make_mut(held)
+                else {
+                    unreachable!()
+                };
+                let bit = 1u16 << nibble(b, *shift);
+                let idx = child_index(*mask, bit);
+                if *mask & bit == 0 {
+                    *mask |= bit;
+                    children.insert(idx, new.clone());
+                } else {
+                    merge(&mut children[idx], new);
+                }
+            } else if let Node::Branch { children, .. } = new.as_ref() {
+                for child in children {
+                    merge(held, child);
+                }
+            } else {
+                *held = new.clone();
+            }
+        }
+
+        if let Some(root) = incoming.0 {
+            match &mut self.0 {
+                Some(held) => merge(held, &root),
+                None => self.0 = Some(root),
             }
         }
     }
@@ -283,6 +347,26 @@ impl<T: Clone> Directory<T> {
 mod tests {
     use super::Directory;
     use alloc::{collections::BTreeMap, vec::Vec};
+
+    #[test]
+    fn overlay_matches_replacement_across_sparse_and_dense_prefixes() {
+        let mut dir = Directory::default();
+        let mut model = BTreeMap::new();
+        for shift in [0, 60, 4, 32, 0, 56, 8, 60] {
+            let prior = dir.clone();
+            let mut incoming = Directory::default();
+            for i in 0..57u64 {
+                incoming.put(i << shift, i + shift as u64);
+            }
+            assert!(prior.iter().eq(model.iter().map(|(&k, v)| (k, v))));
+            dir.overlay(incoming.clone());
+            model.extend(incoming.iter().map(|(k, &v)| (k, v)));
+            assert!(dir.iter().eq(model.iter().map(|(&k, v)| (k, v))));
+            for (key, value) in incoming.iter() {
+                assert!(core::ptr::eq(dir.get(key).unwrap(), value));
+            }
+        }
+    }
 
     #[test]
     fn ordered_persistent_and_sparse() {

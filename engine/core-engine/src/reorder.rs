@@ -81,7 +81,7 @@ where
             }
         }
         let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, &mut self.view, &self.window);
+            Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
         self.view.status.changed(false);
         self.apply_window_commit(did_route_change, did_reset, opened_windows);
         Verdict::Accepted

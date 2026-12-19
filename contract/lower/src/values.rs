@@ -612,7 +612,7 @@ fn style_value(
             // (`theme::measure_row`), not the name's own text.
             // A metric's name in a sheet the compiler wrote is its platform's value (LLP 1115.002 D6).
             let why = if crate::theme::measure_named(cx, v).is_some()
-                || (!a.written && exact_kernel_style::style::metrics::named(v).is_some())
+                || (!a.written && exact_kernel_style::style::metrics::sheet(v).is_some())
             {
                 None
             } else if rows.contains(&StyleId::BackgroundImage) {

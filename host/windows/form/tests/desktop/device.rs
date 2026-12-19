@@ -620,6 +620,13 @@ fn seeded_indented_blanks_keep_unfinished_markdown_edits_local() -> Result<()> {
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_quoted_blanks_keep_unfinished_markdown_edits_local() -> Result<()> {
+    markdown_edit("> Status *pending")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_inline_backticks_leave_markdown_headings_independent() -> Result<()> {
     markdown_edit("## Visiting ```the museum```")
 }
@@ -627,8 +634,22 @@ fn seeded_inline_backticks_leave_markdown_headings_independent() -> Result<()> {
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_edits_before_a_distant_fence_stay_local() -> Result<()> {
+    markdown_edit("## Visit report")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_closed_fences_keep_markdown_edits_local() -> Result<()> {
     markdown_edit("## Code examples")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_table_edits_stay_in_their_row() -> Result<()> {
+    markdown_edit("Report | Visits")
 }
 
 #[cfg(feature = "markdown")]
@@ -664,26 +685,41 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
+    let table = first_row.contains('|');
+    let appendix = first_row == "## Visit report";
     let examples = first_row == "## Code examples";
     let sections = first_row.starts_with("## ");
-    let indented = first_row == "Status *pending";
+    let indented = first_row.ends_with("Status *pending");
     let fenced = first_row.starts_with("~~~");
     let prefix = if first_row.starts_with("- [ ] ") {
         "- [ ] "
+    } else if first_row.starts_with("> ") {
+        "> "
     } else {
         ""
     };
-    let row = format!("{prefix}*Report* on visits to the museum");
+    let row = if table {
+        "*Report* | Visits".to_owned()
+    } else {
+        format!("{prefix}*Report* on visits to the museum")
+    };
     for i in 1..16384 {
         // Leave an outline after the last example to check that parsing
         // can restart there even without a separating blank line.
         let sample = examples && i < 16384 - 128;
-        if (fenced && i == 16383) || (sample && i % 4 == 3) {
+        if table && i == 1 {
+            writeln!(source, "{:<63}", "--- | ---").unwrap();
+            continue;
+        }
+        if (fenced && i == 16383)
+            || (sample && i % 4 == 3)
+            || (appendix && matches!(i, 16376 | 16383))
+        {
             writeln!(source, "{:<63}", "~~~").unwrap();
             continue;
         }
         if indented && i % 8 == 7 {
-            writeln!(source, "{:62}\r", "").unwrap();
+            writeln!(source, "{prefix:62}\r").unwrap();
             continue;
         }
         let text = match i % 8 {
@@ -703,7 +739,9 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
-    if examples {
+    if table {
+        assert_eq!(view.context(edited), 8192..8193);
+    } else if examples {
         assert_eq!(view.context(16321), 16320..16328);
         assert_eq!(view.context(edited), 8192..8194);
     } else if sections || indented {
@@ -949,6 +987,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     let joined = " 👩🏾‍🔬 e\u{301} 12 z ".repeat(45);
     let colors = "👍👍🏾👍🏻❤️🎶🤝".repeat(14);
     let changes = &["1", "2", "東", "🦊", ""][..];
+    let scrolled = "Trail ".repeat(70);
     for (wrap, head, edits, after) in [
         (false, "🦊 A 👩🏾‍🔬 ", changes, ""),
         (false, "A ", changes, " 🦊 e\u{301} אבג"),
@@ -958,6 +997,13 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
         (true, "Paris ", changes, joined.as_str()),
         (true, "👍", changes, colors.as_str()),
         (true, "Paris ", changes, wrapped.as_str()),
+        (true, scrolled.as_str(), &["1", "2", "3"][..], "\nNext"),
+        (
+            true,
+            "Plan ",
+            &end[..],
+            "\ne\u{301}\u{302}\u{303}\u{304} 東京 👍🏾\n英🇬🇧日🇯🇵韓🇰🇷米🇺🇸",
+        ),
         (
             true,
             "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n",
@@ -994,6 +1040,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
                 let (cursor, selection, expected) = sample(hwnd, &reference, &full, dpi)?;
                 assert_eq!(caret, cursor);
                 assert_eq!(bounds, selection);
+                assert_eq!(store.visible_spans()?, reference.visible_spans()?);
                 assert_eq!(actual.len(), expected.len());
                 if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
                     panic!(

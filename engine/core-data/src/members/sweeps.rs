@@ -12,8 +12,13 @@ enum Row {
     Member,
 }
 
-impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED: bool>
-    Data<SENDS, CALLS, MEMBERS, PAGINATED>
+impl<
+        const SENDS: bool,
+        const CALLS: bool,
+        const MEMBERS: bool,
+        const PAGINATED: bool,
+        const F: usize,
+    > Data<SENDS, CALLS, MEMBERS, PAGINATED, F>
 {
     fn producer<'a>(
         &self,
@@ -65,8 +70,9 @@ pub(super) fn order<
     const CALLS: bool,
     const MEMBERS: bool,
     const PAGINATED: bool,
+    const F: usize,
 >(
-    data: &Data<SENDS, CALLS, MEMBERS, PAGINATED>,
+    data: &Data<SENDS, CALLS, MEMBERS, PAGINATED, F>,
     plan: &Plan,
     edits: &mut [(usize, Box<Edit>)],
     roots: &dyn Fn(usize) -> Option<RootReads<'a>>,

@@ -868,6 +868,7 @@ fn native_view_clips_follow_the_scene_and_clear_on_reuse() -> exact_apple_tool::
         clip-panel width=200 height=56
         clip-panel width=200 height=56 border-radius=12
         clip-panel width=200 height=56 overflow="hidden"
+        clip-panel width=200 height=56 overflow="hidden" border-radius=15
 "#,
     )
     .unwrap();

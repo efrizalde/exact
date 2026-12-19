@@ -1,25 +1,9 @@
 //! Admission of the tables, bindings and nodes selected by a product.
 use super::*;
 
-pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
-    input: exact_plan::input::PlanView<'_>,
-    lookup: impl Fn(&str) -> Option<Lower>,
-    host: AdmissionHost,
-    scan: &mut code::Scan,
-    links: Links,
-    site: impl FnMut(AdmissionSite, &str),
-) -> Result<Admission, String> {
-    let p = (links.decoder.validate)(input, links.admits_pages::<SELECT>())
-        .map_err(|e| format!("invalid format-7 plan: {e}"))?;
-    if p.kernel_schema_digest != catalog::KERNEL_DIGEST {
-        return Err("kernel schema digest differs; recompile the plan".into());
-    }
-    theme::in_batch(&links, p, || {
-        inspect_rows::<DATA, SELECT>(p, lookup, host, scan, links, site)
-    })
-}
+mod resources;
 
-fn inspect_rows<const DATA: bool, const SELECT: u32>(
+pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     p: &Plan,
     lookup: impl Fn(&str) -> Option<Lower>,
     host: AdmissionHost,
@@ -38,91 +22,17 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         a.count_str("layout.text-root", 1, false);
     }
     let sources = DATA.then(|| Sources::new(p));
-    let viewport = links.data.and_then(|data| data.viewport);
-    let terminal_surface = links.data.and_then(|data| data.terminal_surface);
-    let host_facts = links.data.and_then(|data| data.host_facts);
     // Support depends on the key and links, so check it once after the census.
     let mut record = |key: &str, n| a.count_str(key, n, true);
     if (!DATA || links.data.is_none()) && needs_data(p) {
         record("resources.unlinked", 1);
     }
-    if DATA {
-        if links.fetches.is_none() && !p.fetches.is_empty() {
-            record("fetches.unlinked", 1);
-        }
-        let bad_fetch = |r: &exact_plan::FetchesRow| {
-            p.sources.get(r.source.0 as usize).map(|s| s.params.len) != Some(r.params.len)
-        };
-        record(
-            "fetches.signature",
-            p.fetches.iter().filter(|r| bad_fetch(r)).count(),
-        );
-        // A reply settles its destination's type: a resource declared unlike its
-        // source, or a type too deep or too large for its stand-in, is refused here.
-        for (index, r) in p.resources.iter().enumerate() {
-            let res_id = exact_plan::ResourcesId(index as u32);
-            let mut missing_resource = |key: &str| {
-                site(AdmissionSite::Resource(res_id), key);
-                record(key, 1);
-            };
-            let signature = p.sources.iter().find(|s| s.name == r.source);
-            if r.each.len != 0 && !links.data.is_some_and(|link| link.members) {
-                missing_resource("resources.members-unlinked");
-            }
-            let page = SELECT & PAGINATED != 0 && p.pagination(res_id).is_some();
-            if page
-                && p.fetch_named(p.str(r.source)).is_some()
-                && links.fetches.is_some_and(|f| f.page.is_none())
-            {
-                missing_resource("fetches.page-unlinked");
-            }
-            // A page or a family member settles one element of the aggregate.
-            let answer = (r.each.len == 0 && !page)
-                .then_some(r.ty)
-                .or(p.type_(r.ty).elem);
-            let src = p.str(r.source);
-            let sampled_viewport = viewport.is_some() && src == "exactViewport";
-            let sampled_surface = terminal_surface.is_some() && src == "exactSurface";
-            let sampled_host = !sampled_surface
-                && host_facts.is_some()
-                && exact_core_data::host_facts::is_host_resource(src);
-            let geometry = matches!(src, "exactGeometry" | "exactNativeChain");
-            if geometry
-                && state::geometry::checked(p, r, links.data.and_then(|d| d.geometry)).is_none()
-            {
-                missing_resource("resources.geometry-fields");
-            }
-            let sampled = geometry || sampled_viewport || sampled_surface || sampled_host;
-            if sampled_viewport
-                && (r.args.len != 0
-                    || r.each.len != 0
-                    || viewport.is_none_or(|f| f(p, r.ty, &Default::default()).is_none()))
-            {
-                missing_resource("resources.viewport-fields");
-            }
-            if sampled_surface && !terminal::surface_fields_ok(p, r, terminal_surface) {
-                missing_resource("resources.terminal-surface-fields");
-            }
-            if sampled_host && host_facts.is_none_or(|f| f(p, r, &Default::default()).is_none()) {
-                missing_resource("resources.host-fact-fields");
-            }
-            if signature.is_some_and(|s| {
-                (!sampled && !answer.is_some_and(|a| exact_core_data::same_type(p, s.ty, a)))
-                    || s.params.len != r.args.len
-            }) {
-                missing_resource("resources.signature");
-            }
-            record(
-                "resources.stand-in",
-                usize::from(!exact_core_data::stand_in_fits(p, r.ty)),
-            );
-        }
-        let bad_mut = p
-            .mutations
-            .iter()
-            .filter(|m| !exact_core_data::stand_in_fits(p, m.ty));
-        record("resources.stand-in", bad_mut.count());
-    }
+    let mutation_slots: alloc::collections::BTreeSet<_> = if DATA {
+        resources::inspect::<SELECT>(p, &links, &mut site, &mut record);
+        p.mutations.iter().map(|m| m.slot).collect()
+    } else {
+        Default::default()
+    };
     for (key, n) in catalog::section_counts(p) {
         if !theme::skips_table(links, key) {
             record(key, n);
@@ -178,12 +88,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             record(&key, 1);
         });
     }
-    let mutation_slots: alloc::collections::BTreeSet<_> = p
-        .mutations
-        .iter()
-        .filter(|_| DATA)
-        .map(|m| m.slot)
-        .collect();
     // Wire ordinals index the generated tables. Format one key per distinct
     // instruction and call while charging every reference to shared bodies.
     let mut opcodes = [0; Opcode::ALL.len()];
@@ -203,9 +107,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let dormant_copy = copy && !writer;
                 let name = if copy && writer { "copyText" } else { name };
                 if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
-                    // Apple hosts accept the simpler overloads without a reply or direction.
+                    // Native openers cannot report a reply. Apple selection has no direction argument.
                     match (name, i.second) {
-                        ("openURL", 2) if apple_commands => record("command.openURL.reply", count),
+                        ("openURL", 2)
+                            if apple_commands
+                                || (SELECT & HOST_COMMANDS != 0 && android_opener(host)) =>
+                        {
+                            record("command.openURL.reply", count)
+                        }
                         ("setSelectionRange", 4) if apple_commands => {
                             record("command.setSelectionRange.direction", count)
                         }
@@ -238,8 +147,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         record("send.signature", count);
                     }
                 }
-                let scheduled = mutation
-                    .is_some_and(|m| m.then.is_some() || m.mode == exact_plan::MutationMode::Queue);
+                let scheduled = p.failure_action(i.operand as usize).is_some()
+                    || mutation.is_some_and(|m| {
+                        m.then.is_some() || m.mode == exact_plan::MutationMode::Queue
+                    });
                 record("send.scheduled", if scheduled { count } else { 0 });
                 if links.data.is_none_or(|d| !d.sends) {
                     record("send.unlinked", count);
@@ -452,7 +363,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
     };
     #[cfg(exact_native)]
-    let mut native_required = native_tables::handlers(p);
+    let mut native_required = 0;
     for (index, b) in p.bindings.iter().enumerate() {
         let id = exact_plan::BindingsId(index as u32);
         let switch_size = SELECT & LISTS != 0 && implicit_control_size(&b);
@@ -824,11 +735,19 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         true,
     );
     #[cfg(exact_native)]
-    a.count_str(
-        "prop.native-tables-unlinked",
-        (native_required & !native_tables).count_ones() as usize,
-        true,
-    );
+    {
+        let selection = vocab::StyleId::UserSelect as u16;
+        let linked = support::unread_style::<SELECT>(selection)
+            && rules
+                .get(rule_key(BindingKind::Style, selection))
+                .is_some_and(|r| r.1.is_some());
+        native_required |= native_tables::handlers(p, linked);
+        a.count_str(
+            "prop.native-tables-unlinked",
+            (native_required & !native_tables).count_ones() as usize,
+            true,
+        );
+    }
     use exact_core::layout_seam::eligibility::{
         caption_gaps, tree_gaps, BindingUse, BoxKind, BoxStyle,
     };
@@ -885,6 +804,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
     let mut offsets = bound_styles.and_then(|s| Some((s.offsets?, s.parse, Default::default())));
+    let opt_outs = StyleOptOuts::<SELECT>::new(p, if uikit { AdmissionHost::UIKit } else { host });
     let filters = host == AdmissionHost::UIKit && has_style(vocab::StyleId::Filter);
     let has_semantic_tag = has_prop(vocab::PropId::SemanticTag);
     let has_refreshing = has_prop(vocab::PropId::Refreshing);
@@ -913,14 +833,21 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 a.count_str(&key, 1, true);
             });
         }
+        let opt_out = opt_outs.for_node(n);
         if filters {
+            let linked = |id, b: &_| {
+                rules
+                    .by_index(binding(id).rule_idx)
+                    .1
+                    .and_then(|_| opt_out(b))
+            };
             for id in n.bindings.iter().filter(|id| {
                 let b = p.binding(*id);
                 b.kind == BindingKind::Style && b.id == vocab::StyleId::Filter as u16
             }) {
                 if !is_leaf(i)
                     || (n.node_type != vocab::NodeType::Image as u8
-                        && !sites::foreground_text(p, node_id))
+                        && !sites::foreground_text(p, node_id, &linked))
                 {
                     site(AdmissionSite::Binding(id), "value.style.filter");
                     a.count_str("value.style.filter", 1, true);
@@ -984,21 +911,16 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
         if name == Some("Video") {
-            for b in n.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind != BindingKind::Prop {
-                    continue;
-                }
-                if b.id == vocab::PropId::SemanticTag as u16
-                    && direct(&p.code_at(b.expr), Opcode::Str)
-                        .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
-                {
-                    a.count_str("node.Audio", 1, true);
-                }
-                if host != AdmissionHost::UIKit
-                    && b.id == vocab::PropId::Controls as u16
-                    && literal_value(p, &b) != Some(exact_plan::Value::Bool(false))
-                {
-                    a.count_str("value.prop.controls", 1, true);
+            if native_tables::is_audio(p, &n)
+                && (host != AdmissionHost::UIKit || !native_tables::foreground_audio(p, &n))
+            {
+                a.count_str("node.Audio", 1, true);
+            }
+            if !matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) {
+                for id in n.bindings.iter() {
+                    if native_tables::requests_playback_controls(p, &p.binding(id)) {
+                        a.count_str("value.prop.controls", 1, true);
+                    }
                 }
             }
         }
@@ -1153,8 +1075,17 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 mark(location, "value.style.control_size", true);
             }
-            if is_style(StyleId::ClipRule) && !sites::literal_clip_rule(p, &n, &b) {
-                mark(location, "value.style.clip_rule", true);
+            if is_style(StyleId::ClipRule) {
+                let svg = n.node_type == vocab::NodeType::Svg as u8 || sites::svg_part(&n);
+                let valid = literal_value(p, &b)
+                    .is_some_and(|v| matches!(v.as_str(), Some("nonzero" | "evenodd")));
+                if !svg || !valid {
+                    mark(location, "value.style.clip_rule", true);
+                }
+            }
+            #[cfg(any(not(exact_core_product), exact_vectors))]
+            if is_style(StyleId::Transform) && (checked.literal.is_none() || !sites::svg_part(&n)) {
+                mark(location, "value.style.transform", true);
             }
             if (is_style(StyleId::FieldSizing) || is_style(StyleId::Resize))
                 && rule.is_some()
@@ -1254,12 +1185,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && rule.is_some()
-                && plain_text_style(p, &n, &b) == Some(false)
-                && !(uikit && uikit_inert(p, &n, &b))
+                && opt_out(&b) == Some(false)
                 && !(uikit
                     && links.native.is_some_and(|n| n.selection_groups)
                     && selectable_group(p, node_id, &b))
-                && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !(apple
                     && links.native.is_some_and(|n| n.selectable_paragraphs)
                     && selection_binding(p, &b)
@@ -1359,13 +1288,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         supports_colour_roles(links.style_column) && links.property_mask & LITERAL_COLOURS == 0,
         |key| a.count_str(key, 1, true),
     );
+    let control_host = controls().then_some(host);
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
-            || ((host == AdmissionHost::AppKit
-                || native_tables::uikit_scene(host, links.style_column))
-                && key == "command.stopPropagation"
-                && code::non_key_stop(p))
-            || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())
+            || (apple && key == "command.stopPropagation" && code::non_key_stop(p))
+            || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), control_host)
         {
             a.missing.insert(key.clone(), n);
         }
@@ -1415,21 +1342,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if let Some(columns) = links.selected_columns::<SELECT>() {
         (columns.admit)(p, &mut a);
     }
+    #[cfg(any(exact_native, not(exact_core_no_std)))]
+    let sheet_host = apple || host == AdmissionHost::AndroidCanvas;
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
-        native.admit(p, apple, &mut a);
+        native.admit(p, sheet_host, &mut a);
     }
     #[cfg(not(any(exact_native, exact_core_no_std)))]
-    if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
-    {
-        for node in p.nodes.iter() {
-            for b in node.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind == BindingKind::Prop {
-                    native_tables::check_sheet(p, &node, &b, apple, &mut a);
-                }
-            }
-        }
-    }
+    native_tables::check_sheet_bindings(p, sheet_host, &mut a);
     if DATA
         && !p.fetches.is_empty()
         && needs_failure_records(&a.used)
@@ -1464,6 +1384,8 @@ fn needs_node_check<const SELECT: u32>(
         return b.id == vocab::PropId::TransformDragFor as u16;
     }
     match S::from_bit(u32::from(b.id)) {
+        #[cfg(any(not(exact_core_product), exact_vectors))]
+        Some(S::Transform) => rule.is_some(),
         Some(
             S::ControlSize
             | S::ClipRule
@@ -1484,7 +1406,7 @@ fn needs_node_check<const SELECT: u32>(
         _ => {
             (const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && rule.is_some()
-                && support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id))
+                && style_selection::opt_out_row(b.id))
                 || (SELECT & HIDDEN_TEXT != 0 && visibility::declaration(b))
         }
     }

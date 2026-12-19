@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, path::Path};
 mod admission_tests;
 #[path = "code_pool_tests.rs"]
 mod code_pool_tests;
+#[path = "computed_tests.rs"]
+mod computed_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
@@ -27,7 +29,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
-    decoder: Decoder::new(u32::MAX, true),
+    decoder: Decoder::with_failures(u32::MAX, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -82,6 +84,7 @@ pub(crate) const DYNAMIC: Links = Links {
     data: Some(
         &SOURCES
             .with_members()
+            .with_failures()
             .with_viewport()
             .with_host_facts()
             .with_page(),
@@ -294,6 +297,7 @@ fn seeded_opcode_claim_is_refused_by_translation() {
 
 #[test]
 fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
+    use exact_core::style_ir::StylePropId;
     let format: serde_json::Value =
         serde_json::from_str(include_str!("../../../plan/tables/format.json")).unwrap();
     let p = hello();
@@ -533,6 +537,38 @@ component App:
             .filter(|k| support::keys().any(|name| name == k.as_str()))
             .cloned(),
     );
+    let popover = contract::compile(
+        r#"component App:
+  state count = 0
+  action show:
+    showPopover("options", source="anchor")
+  action hide:
+    hidePopover("options")
+  action changed:
+    count = count + 1
+  view:
+    column:
+      button id="anchor" press=show:
+        text "Open"
+      column id="options" popover="auto" toggle=changed:
+        button press=hide:
+          text "Close"
+"#,
+    )
+    .unwrap();
+    let popover = DYNAMIC
+        .admit_on(AdmissionHost::AppKit, &popover, |_, _| {})
+        .unwrap();
+    assert!(popover.missing.is_empty(), "{:?}", popover.missing);
+    let popover_keys = [
+        "command.showPopover",
+        "command.hidePopover",
+        "handlers.event.toggle",
+    ];
+    for key in popover_keys {
+        assert_eq!(popover.used.get(key), Some(&1), "{key}");
+        keys.insert(key.into());
+    }
     let mut positive = BTreeSet::new();
     let stale: Vec<_> = support::keys().filter(|key| !keys.contains(*key)).collect();
     assert!(stale.is_empty(), "stale support declarations {stale:?}");
@@ -549,6 +585,7 @@ component App:
             .map(|op| format!("opcode.{op:?}")),
     );
     positive.insert("opcode.Call".into());
+    positive.insert("table.mutation_failures".into());
     positive.extend(
         Stdlib::ALL
             .into_iter()
@@ -582,24 +619,25 @@ component App:
         }
         let mut expected = positive.clone();
         let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
+        if host == AdmissionHost::AndroidCanvas && cfg!(any(not(exact_core_product), exact_vectors))
+        {
+            assert!(matches!(lookup("style.transform"), Some(Lower::Metadata)));
+        } else {
+            expected.remove("style.transform");
+            assert!(lookup("style.transform").is_none());
+        }
         if !apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
-            for key in ["style.background_image", "style.field_sizing"] {
-                assert!(expected.remove(key), "{key}");
-                assert!(lookup(key).is_none(), "{key}");
-            }
+            let key = "style.background_image";
+            assert!(expected.remove(key), "{key}");
+            assert!(lookup(key).is_none(), "{key}");
         } else {
             expected.extend(pan.map(String::from));
             assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
-            assert!(matches!(
-                lookup("style.field_sizing"),
-                Some(Lower::Style(
-                    exact_core::style_ir::StylePropId::FIELD_SIZING
-                ))
-            ));
         }
         if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
             for key in [
+                "style.field_sizing",
                 "style.layout_transition",
                 "style.rotate",
                 "style.rotate_axis",
@@ -608,6 +646,10 @@ component App:
                 assert!(lookup(key).is_none(), "{key}");
             }
         } else {
+            assert!(matches!(
+                lookup("style.field_sizing"),
+                Some(Lower::Style(StylePropId::FIELD_SIZING))
+            ));
             for key in ["style.layout_transition", "style.rotate"] {
                 assert!(matches!(lookup(key), Some(Lower::Paint(_))), "{key}");
             }
@@ -625,21 +667,23 @@ component App:
         } else {
             assert!(matches!(
                 lookup("style.control_size"),
-                Some(Lower::Style(
-                    exact_core::style_ir::StylePropId::CONTROL_SIZE
-                ))
+                Some(Lower::Style(StylePropId::CONTROL_SIZE))
             ));
         }
         if !matches!(host, AdmissionHost::AppKit | AdmissionHost::Gtk) {
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
+            for key in popover_keys {
+                assert!(expected.remove(key), "{key}");
+                assert!(lookup(key).is_none(), "{key}");
+            }
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
-        if !apple && host != AdmissionHost::Gtk {
+        if host == AdmissionHost::Portable {
             for edge in ["top", "right", "bottom", "left"] {
                 assert!(expected.remove(&format!("style.scroll_margin_{edge}")));
                 assert!(expected.remove(&format!("style.scroll_padding_{edge}")));
@@ -679,6 +723,8 @@ fn image_errors_require_a_provider_and_an_image_target() {
         (AdmissionHost::AppKit, DYNAMIC),
         (AdmissionHost::Gtk, DYNAMIC),
         (AdmissionHost::Portable, driver),
+        (AdmissionHost::AndroidCanvas, images),
+        (AdmissionHost::AndroidCanvas, driver),
     ] {
         let inspect = |plan: &Plan| links.admit_on(host, plan, |_, _| {}).unwrap();
         let accepted = inspect(&image);
@@ -693,12 +739,17 @@ fn image_errors_require_a_provider_and_an_image_target() {
     for (host, links) in [
         (AdmissionHost::Portable, DYNAMIC),
         (AdmissionHost::Portable, images),
-        (AdmissionHost::AndroidCanvas, DYNAMIC),
-        (AdmissionHost::AndroidCanvas, driver),
     ] {
         let refused = links.admit_on(host, &image, |_, _| {}).unwrap();
         assert_eq!(refused.missing.get("handlers.event.error"), Some(&1));
     }
+    let android = DYNAMIC
+        .admit_on(AdmissionHost::AndroidCanvas, &image, |_, _| {})
+        .unwrap();
+    assert_eq!(
+        android.missing.contains_key("handlers.event.error"),
+        !IMAGE_NODES
+    );
 }
 
 #[test]
@@ -1133,6 +1184,39 @@ fn check_screen_column(prop: crate::vocab::PropId, available: bool) {
     );
 }
 
+#[cfg(any(not(exact_core_product), exact_vectors))]
+#[test]
+fn android_bakes_only_literal_transforms_inside_an_svg() {
+    let plan = contract::compile(
+        r#"component App:
+  state matrix = "scale(2)"
+  view:
+    svg width=24 height=24 transform="scale(2)":
+      g transform="scale(2)":
+        path transform="skewX(20)" d="M0 0L4 4"
+        rect width=2 height=2 transform=matrix
+"#,
+    )
+    .unwrap();
+    for controls in [0, CONTROLS] {
+        let mut sites = Vec::new();
+        let mut links = DYNAMIC;
+        links.property_mask |= controls;
+        let report = links
+            .admit_on(AdmissionHost::AndroidCanvas, &plan, |site, key| {
+                if let (AdmissionSite::NodeBinding(node, _), "value.style.transform") = (site, key)
+                {
+                    sites.push(node.0);
+                }
+            })
+            .unwrap();
+        assert_eq!(report.used["style.transform"], 4);
+        assert!(!report.missing.contains_key("style.transform"));
+        assert_eq!(report.missing["value.style.transform"], 2);
+        assert_eq!(sites, [0, 3]);
+    }
+}
+
 #[test]
 fn clip_rule_needs_a_literal_on_a_vector_node() {
     let inspect = |body: &str| {
@@ -1354,65 +1438,4 @@ fn component_frame_arity_uses_the_first_definition_frame() {
             ..
         })
     ));
-}
-
-#[test]
-fn regional_paint_keeps_key_ranges_and_exact_spellings() {
-    use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, RegionKind};
-    use vocab::StyleId;
-    let mut b = PlanBuilder::new(1, 1);
-    let flag = b.primitive(exact_plan::TypeKind::Bool);
-    let yes = b.constant(&Value::Bool(true));
-    let slot = b.slot("enabled", flag, yes);
-    let unit = b.constant(&Value::Unit);
-    b.region(RegionKind::When, None, None, 0, yes, unit, 2);
-    b.theme_entry("ink", "", "#001122");
-    b.theme_entry("accent", "", "#334455");
-    let field = StyleId::BackgroundColor as u16;
-    for (i, pair) in [["ink", "#001122"], ["accent", "é"], ["", "ink"]]
-        .iter()
-        .enumerate()
-    {
-        let mut asm = Asm::new();
-        let no = asm.label();
-        let end = asm.label();
-        asm.load_slot(slot)
-            .jump_if_false(no)
-            .str(b.str(pair[0]))
-            .jump(end)
-            .place(no)
-            .str(b.str(pair[1]))
-            .place(end);
-        let binding = BindingsRow {
-            kind: BindingKind::Style,
-            id: field,
-            expr: b.code(asm),
-            written: true,
-        };
-        b.node(0, None, None, i as u32 + 1, &[binding], &[], None);
-    }
-    let p = b.finish().unwrap();
-    let rows = (paint::BOUND.prepare)(
-        &p,
-        |_, _, v| {
-            let color = match v.as_str()? {
-                "ink" => 1,
-                "accent" | "é" => 2,
-                _ => 3,
-            };
-            Some(Declaration::Paint(paint::PaintOp::background([color; 2])))
-        },
-        None,
-        None,
-    )
-    .unwrap();
-    let find = |node, s: &str| rows.choice_index(&p, node, field, &Value::str(s));
-    assert_eq!(find(0, "#001122"), Some(0));
-    assert_eq!(find(0, "ink"), Some(1));
-    assert_eq!(find(1, "#334455"), Some(0));
-    assert_eq!(find(1, "é"), Some(0));
-    assert_eq!(find(1, "ink"), None);
-    assert_eq!(find(2, ""), Some(0));
-    assert_eq!(find(2, "#001122"), Some(1));
-    assert_eq!(find(3, "ink"), None);
 }

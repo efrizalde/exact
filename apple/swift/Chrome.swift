@@ -318,6 +318,10 @@ private func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
   return (readField(), readField(), readField())
 }
 
+@MainActor func hidesNavigationBar(_ host: SessionView, _ entries: [ExactSceneEntry]) -> Bool {
+  entries.last.flatMap { host.chrome($0.node) }.map { $0.bar == 2 } ?? (entries.count <= 1)
+}
+
 extension SessionView {
   func chrome(_ id: UInt32) -> ExactSceneChrome? { snapshot?.row(id, .chrome) }
   private func chromeSideText(_ table: SceneTable, _ id: UInt32) -> String {
@@ -362,8 +366,7 @@ extension SessionView {
     #endif
   }
   private func syncChromeBackBindings(for entries: [ExactSceneEntry]) -> Bool {
-    let hidden =
-      entries.last.flatMap { chrome($0.node) }.map { $0.bar == 2 } ?? (entries.count <= 1)
+    let hidden = hidesNavigationBar(self, entries)
     #if TEST_IDENTIFIERS || BACK_GUARDS
       let cache = ChromeBarCache.ensure(on: self)
       var active = Set<UInt32>()
@@ -721,23 +724,16 @@ extension SessionView {
     remountReleasedReadoutsHook(self, s)
   }
 }
-@inline(__always)
 private func restoreBarEdge<T: UIViewController>(_: T) {}
-@inline(__always)
 private func tabBarContentRectHook<T: UIView>(_: T) -> CGRect? { nil }
-@inline(__always)
 private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
-@inline(__always)
 private func inspectorChrome<T: UIView>(_: T) -> (UINavigationController, ExactSceneEntry)? { nil }
-@inline(__always)
 private func deferPendingNavigationBarHidden<T: UIView>(
   _: T, outlet: UInt32, column: UInt32, hidden: Bool
 ) -> Bool { false }
-@inline(__always)
 private func deferPendingModalBarHidden<T: UIView>(_: T, group: UInt32, hidden: Bool) -> Bool {
   false
 }
-@inline(__always)
 private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
 {}
 @inline(__always) private func searchDetailRoot<T: UINavigationController>(_: T)

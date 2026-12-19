@@ -1254,6 +1254,24 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
             "content?.isOpaque = false",
         ),
         ("card", "if sidebarCard(host, card)", "if false"),
+        (
+            "inspector",
+            "plate.backgroundColor = .secondarySystemGroupedBackground",
+            "plate.backgroundColor = .white",
+        ),
+        ("detach", "plate.removeFromSuperview()", "_ = plate"),
+        ("recycle", "plate.superview === view", "false"),
+        ("radius", "CGFloat(paint.top_left_x)", "0"),
+        (
+            "resize",
+            "[.flexibleWidth, .flexibleHeight]\n      plate.backgroundColor = .secondary",
+            "[]\n      plate.backgroundColor = .secondary",
+        ),
+        (
+            "replace",
+            "ancestors.contains(lists.inspectorScroll)",
+            "false",
+        ),
     ] {
         let changed = source.replacen(before, after, 1);
         assert_eq!(changed == source, name == "positive", "{name}");

@@ -100,7 +100,9 @@ impl Document {
     }
 
     pub fn projection(&self, text: &str) -> Result<Self, Refused> {
-        Self::new(self.field, self.displayed, text)
+        let mut display = Self::new(self.field, self.displayed, text)?;
+        display.revision = self.revision;
+        Ok(display)
     }
 
     pub fn with_limit(mut self, units: usize) -> Self {

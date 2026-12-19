@@ -829,7 +829,7 @@ pub fn set_binding_style(
     if binding.written
         && value
             .as_str()
-            .is_some_and(|text| exact_kernel_style::style::metrics::named(text).is_some())
+            .is_some_and(|text| exact_kernel_style::style::metrics::sheet(text).is_some())
     {
         let style =
             StyleId::from_bit(binding.id as u32).ok_or(BridgeError::UnknownStyle(binding.id))?;

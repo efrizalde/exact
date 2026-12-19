@@ -3,7 +3,7 @@ package exact.android
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.charset.StandardCharsets
+import java.nio.charset.CharacterCodingException
 import kotlin.math.abs
 
 private fun requireTrue(condition: Boolean, message: () -> String) {
@@ -31,6 +31,8 @@ object PredictiveBackTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        require(args.size == 1) { "Expected one engine parity file" }
+        testRealEngineWireParity(File(args[0]))
         testCurvesClampingAndScrim()
         testResolveStackTargetAndExactNativeHierarchy()
         testStackFrameGeometry()
@@ -39,9 +41,6 @@ object PredictiveBackTest {
         testSheetControllerLifecycleAndStaleSwipeFence()
         testOriginSurfaceClipAndDescendantHelpers()
         testMultiOutletFoldableFencingAndCommitExit()
-        if (args.isNotEmpty()) {
-            testRealEngineWireParity(File(args[0]))
-        }
         println("PredictiveBackTest: all 9 suites passed")
     }
 
@@ -1295,14 +1294,16 @@ object PredictiveBackTest {
         requireEquals(1L, inspTarget.singleIncomingVisit, "inspector dismiss_group fences second swipe to base A")
     }
 
-    private fun assertEngineWireParity(
-        name: String,
-        scene: SceneState,
-        expectedVisit: Long,
-        expectedOutNode: Int,
-        expectedGuarded: Boolean,
-        expectedIncoming: IntArray,
-    ) {
+    private data class BackExpectation(
+        val name: String,
+        val expectedVisit: Long,
+        val expectedOutNode: Int,
+        val expectedGuarded: Boolean,
+        val expectedIncoming: IntArray,
+        val successor: Long,
+    )
+
+    private fun BackExpectation.check(scene: SceneState) {
         val target = ExactPredictiveBack.resolveStackTarget(scene)
         requireTrue(target != null) {
             val n = scene.nodes[expectedOutNode]
@@ -1315,97 +1316,132 @@ object PredictiveBackTest {
         requireTrue(actualIncoming.contentEquals(expectedIncoming)) {
             "parity[$name] incomingNodeIds: expected ${expectedIncoming.contentToString()}, got ${actualIncoming.contentToString()}"
         }
+        requireEquals(successor, target.singleIncomingVisit, "parity[$name] singleIncomingVisit")
     }
 
+    private fun ByteBuffer.readCount(label: String, width: Int = 1): Int {
+        val count = if (remaining() >= Int.SIZE_BYTES) int else -1
+        requireTrue(count in 0..remaining() / width) { "invalid engine $label" }
+        return count
+    }
+
+    private fun ByteBuffer.readBytes(label: String): ByteArray =
+        ByteArray(readCount(label)).also { get(it) }
+
     private fun testRealEngineWireParity(fixtureFile: File) {
-        val raw = fixtureFile.readBytes()
-        val buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        val buf = ByteBuffer.wrap(fixtureFile.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
         val caseCount = buf.int
-        requireTrue(caseCount >= 9) { "expected >= 9 real-engine parity cases, got $caseCount" }
-        var verified = 0
+        requireEquals(10, caseCount, "real-engine parity cases")
+        val verified = mutableSetOf<String>()
+        data class Page(val controls: Set<Pair<String, Boolean>>)
+        data class BackFrame(val outgoing: Page, val incoming: Page?)
+        val transitions = mutableSetOf<BackFrame>()
         var seededCaught = false
-        for (c in 0 until caseCount) {
-            val nameLen = buf.int
-            val nameBytes = ByteArray(nameLen)
-            buf.get(nameBytes)
-            val name = String(nameBytes, StandardCharsets.UTF_8)
-            val deltaCount = buf.int
+        repeat(caseCount) {
+            val name = try {
+                buf.readBytes("name length").decodeToString(throwOnInvalidSequence = true)
+            } catch (e: CharacterCodingException) {
+                throw AssertionError("invalid engine case name", e)
+            }
+            requireTrue(name.isNotBlank()) { "empty engine case name" }
             val scene = SceneState()
-            for (d in 0 until deltaCount) {
-                val dLen = buf.int
-                val delta = ByteArray(dLen)
-                buf.get(delta)
+            repeat(buf.readCount("delta count", Int.SIZE_BYTES)) { index ->
+                val delta = buf.readBytes("delta length")
+                val generation = scene.generation
+                val revision = scene.revision
                 scene.applyDelta(delta)
+                requireTrue(index == 0 || scene.generation == generation) {
+                    "engine generation changed during $name"
+                }
+                requireTrue(index == 0 || scene.revision > revision) {
+                    "engine revision did not advance during $name"
+                }
+            }
+            requireTrue(scene.entries.map { it.visit }.toSet().size == scene.entries.size) {
+                "duplicate engine visit during $name"
             }
             val expectedVisit = buf.long
             val expectedOutNode = buf.int
-            val expectedGuarded = buf.get().toInt() != 0
-            val incCount = buf.int
-            val expectedIncoming = IntArray(incCount) { buf.int }.sortedArray()
-
-            assertEngineWireParity(name, scene, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)
-
-            // Real W1 independent seeded mutation checks:
-            // (a) flipping ONLY isBackTop off the top entry (preserving original order!) must fail
-            //     assertEngineWireParity — proves isBackTop alone governs authority, not order.
-            // (b) removing isBackTop from every entry must also fail (returns null).
-            if (!seededCaught && scene.entries.size >= 2 && !expectedGuarded) {
-                val movedMarkerOnly = SceneState()
-                movedMarkerOnly.roots = scene.roots
-                movedMarkerOnly.nodes.putAll(scene.nodes)
-                var assignedOther = false
-                for (e in scene.entries) {
-                    val corrupt = if (e.visit == expectedVisit) {
-                        e.copy(isBackTop = false)
-                    } else if (!assignedOther && e.selected && !e.isPlaceholder) {
-                        assignedOther = true
-                        e.copy(isBackTop = true)
-                    } else {
-                        e
-                    }
-                    movedMarkerOnly.entries.add(corrupt)
-                    if (corrupt.nodeId != 0) movedMarkerOnly.entryByNode[corrupt.nodeId] = corrupt
+            val guard = buf.get().toInt()
+            requireTrue(guard in 0..1) { "invalid engine guard byte for $name" }
+            val expectedGuarded = guard == 1
+            val incCount = buf.readCount("incoming count", Int.SIZE_BYTES + Long.SIZE_BYTES)
+            val revealed = List(incCount) { buf.int to buf.long }
+            val expectedIncoming = revealed.map { it.first }.toIntArray()
+            val successor = revealed.singleOrNull()?.second ?: ExactPredictiveBack.UNSET_VISIT
+            val expected = BackExpectation(name, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming, successor)
+            expected.check(scene)
+            // Each unguarded fixture reveals one page, including the wide split.
+            requireEquals(if (expectedGuarded) 0 else 1, incCount, "parity[$name] revealed entries")
+            val marked = scene.entries.filter { it.isBackIncoming }
+            requireTrue(marked.all { it.selected }) { "unselected incoming entry during $name" }
+            requireTrue(marked.map { it.nodeId to it.visit } == revealed) {
+                "incorrect engine incoming markers during $name"
+            }
+            // These fixture pages put their test IDs on direct children. Node IDs can repeat
+            // across sessions, and the same guard can be enabled or disabled.
+            fun page(entry: SceneEntry): Page {
+                val controls = mutableSetOf<Pair<String, Boolean>>()
+                for (id in scene.nodes.getValue(entry.nodeId).children) {
+                    val child = scene.nodes.getValue(id)
+                    if (child.testId.isNotEmpty()) controls.add(child.testId to child.isDisabled)
                 }
-                var failedMoved = false
-                try {
-                    assertEngineWireParity(name, movedMarkerOnly, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)
-                } catch (_: AssertionError) {
-                    failedMoved = true
-                }
-                requireTrue(failedMoved) { "W1 marker-only mutation on $name must fail assertEngineWireParity" }
+                requireTrue(controls.isNotEmpty()) { "unnamed engine page during $name" }
+                return Page(controls)
+            }
+            val top = scene.entries.single { it.isBackTop }
+            val frame = BackFrame(page(top), marked.singleOrNull()?.let(::page))
+            requireTrue(transitions.add(frame)) { "repeated engine transition for $name" }
 
-                val strippedMarker = SceneState()
-                strippedMarker.roots = scene.roots
-                strippedMarker.nodes.putAll(scene.nodes)
-                for (e in scene.entries) {
-                    val corrupt = e.copy(isBackTop = false)
-                    strippedMarker.entries.add(corrupt)
-                    if (corrupt.nodeId != 0) strippedMarker.entryByNode[corrupt.nodeId] = corrupt
-                }
-                requireEquals(null, ExactPredictiveBack.resolveStackTarget(strippedMarker), "missing isBackTop must return null")
-
-                if (expectedIncoming.isNotEmpty()) {
-                    val strippedIncoming = SceneState()
-                    strippedIncoming.roots = scene.roots
-                    strippedIncoming.nodes.putAll(scene.nodes)
-                    for (e in scene.entries) {
-                        val corrupt = e.copy(isBackIncoming = false)
-                        strippedIncoming.entries.add(corrupt)
-                        if (corrupt.nodeId != 0) strippedIncoming.entryByNode[corrupt.nodeId] = corrupt
-                    }
-                    var failedIncoming = false
+            if (!seededCaught && scene.entries.size >= 2 && !expectedGuarded && expectedIncoming.isNotEmpty()) {
+                fun refuse(reason: String, check: () -> Unit) {
                     try {
-                        assertEngineWireParity(name, strippedIncoming, expectedVisit, expectedOutNode, expectedGuarded, expectedIncoming)
-                    } catch (_: AssertionError) {
-                        failedIncoming = true
+                        check()
+                    } catch (error: AssertionError) {
+                        requireEquals("parity[$name] $reason", error.message, "parity refusal")
+                        return
                     }
-                    requireTrue(failedIncoming) { "W1 stripped isBackIncoming mutation on $name must fail assertEngineWireParity" }
+                    throw AssertionError("parity[$name] accepted $reason")
+                }
+                val visit = expectedVisit xor 1L
+                refuse("outgoingVisit: expected <$visit>, got <$expectedVisit>") {
+                    expected.copy(expectedVisit = visit).check(scene)
+                }
+                val node = expectedOutNode xor 1
+                refuse("outgoingNodeId: expected <$node>, got <$expectedOutNode>") {
+                    expected.copy(expectedOutNode = node).check(scene)
+                }
+                val incoming = expectedIncoming.copyOf().apply { this[0] = this[0] xor 1 }
+                refuse("incomingNodeIds: expected ${incoming.contentToString()}, got ${expectedIncoming.contentToString()}") {
+                    expected.copy(expectedIncoming = incoming).check(scene)
+                }
+
+                fun withEntries(change: (SceneEntry) -> SceneEntry) = SceneState().apply {
+                    roots = scene.roots
+                    nodes.putAll(scene.nodes)
+                    for (entry in scene.entries) {
+                        val changed = change(entry)
+                        entries.add(changed)
+                        if (changed.nodeId != 0) entryByNode[changed.nodeId] = changed
+                    }
+                }
+
+                // Move only the marker. The original order still identifies the outgoing entry.
+                val other = scene.entries.first { it.visit != expectedVisit && it.selected && !it.isPlaceholder }
+                val moved = withEntries { it.copy(isBackTop = it.visit == other.visit) }
+                requireEquals(null, ExactPredictiveBack.resolveStackTarget(moved), "covered isBackTop")
+                val stripped = withEntries { it.copy(isBackTop = false) }
+                requireEquals(null, ExactPredictiveBack.resolveStackTarget(stripped), "missing isBackTop")
+                val hidden = withEntries { it.copy(isBackIncoming = false) }
+                refuse("incomingNodeIds: expected ${expectedIncoming.contentToString()}, got []") {
+                    expected.check(hidden)
                 }
                 seededCaught = true
             }
-            verified++
+            verified += name
         }
+        requireTrue(!buf.hasRemaining()) { "trailing bytes after the engine parity cases" }
         requireTrue(seededCaught) { "W1 seeded parity mutation must execute" }
-        requireEquals(caseCount, verified, "all real-engine parity cases verified")
+        requireEquals(caseCount, verified.size, "distinct real-engine parity cases")
     }
 }

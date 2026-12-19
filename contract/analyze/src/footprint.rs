@@ -548,7 +548,7 @@ fn clock_footprint(root: &Component) -> ActionFootprint {
                 .entry(m.name.clone())
                 .or_insert_with(|| vec!["clock".into(), format!("queue drain {}", m.name)]);
         }
-        if let Some((then_name, _)) = &m.then {
+        for (then_name, _) in m.continuations() {
             let mut chain = vec![
                 "clock".into(),
                 format!("mutation {} then", m.name),
@@ -606,7 +606,7 @@ fn walk_stmts(
                     c
                 });
                 if let Some(m) = root.mutations.iter().find(|m| m.name == *target) {
-                    if let Some((then_name, _)) = &m.then {
+                    for (then_name, _) in m.continuations() {
                         if let Some(act) = root.actions.iter().find(|a| a.name == *then_name) {
                             chain.push(format!("then {then_name}"));
                             walk_action(root, act, active, chain, out);

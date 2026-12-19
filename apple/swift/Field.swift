@@ -315,7 +315,13 @@ extension SessionView: UITextFieldDelegate {
     return (continuingComposition && input.markedTextRange != nil)
       || permitsEdit(node.flags)
   }
+  func revealInputCaret(_ input: TextInputView) {
+    #if SCROLL
+      KeyboardHost.revealInsertionPoint(input, in: self)
+    #endif
+  }
   func textInputDidBegin(_ input: TextInputView) {
+    revealInputCaret(input)
     beginTextInputChange(UInt32(clamping: input.tag), input)
     #if FIELD_KEYS
       (input.window as? KeyWindow)?.editing = input
@@ -377,6 +383,7 @@ extension SessionView: UITextFieldDelegate {
     textInputDidChangeSelection(field)
   }
   func textInputDidChangeSelection(_ field: TextInputView) {
+    revealInputCaret(field)
     let id = UInt32(clamping: field.tag)
     fieldCompletion(field, .selection)
     guard composingFields[id] != nil, views[id] === field, field.markedTextRange == nil else {

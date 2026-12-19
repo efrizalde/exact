@@ -1098,8 +1098,8 @@ pub(crate) fn verify_hybrid_with(
                     "plan declares inline <svg> but {HYBRID_VECTORS} is missing"
                 ));
             };
-            let baked =
-                exact_vector::bake(plan).map_err(|e| format!("bake vectors check failed: {e}"))?;
+            let baked = exact_vector::bake_android(plan)
+                .map_err(|e| format!("bake vectors check failed: {e}"))?;
             if vb != baked.as_slice() {
                 return Err(format!(
                     "{HYBRID_VECTORS} does not match canonical bake of {HYBRID_PLAN}"

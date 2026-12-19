@@ -1253,6 +1253,14 @@
         {"name": "next_expr", "codec": "code"},
         {"name": "max_pages", "codec": "u32"}
       ]
+    },
+    {
+      "name": "mutation_failures", "format_extension": true, "failure_extension": true,
+      "_comment": "LLP 1172.013 E11. In mutation order, one action taking Failure for each on failed(e) arm.",
+      "fields": [
+        {"name": "mutation", "codec": "idx:mutations"},
+        {"name": "action", "codec": "idx:actions"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

@@ -304,7 +304,7 @@ macro_rules! entry {
             raw: *mut c_void,
             ack: *const Acknowledgement,
             context: *mut c_void,
-            receive: extern "C" fn(*mut c_void, u32, bool),
+            receive: captured::DialogReceiver,
         ) -> bool {
             let session = &mut *raw.cast::<SelectedSession>();
             let result = session.base.engine().and_then(|loaded| {
