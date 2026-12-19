@@ -148,6 +148,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/VideoControlsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GradientCanvasTest.kt"));
     let full_cp = std::env::join_paths([&android_jar, &shell_classes, &stdlib]).unwrap();
@@ -176,7 +177,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
             stub_kt.extend(sub.into_iter().filter(|f| {
                 f.file_name()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.ends_with("Stub.kt"))
+                    .is_some_and(|n| n.ends_with("Stub.kt") && n != "ExactVideoControlsStub.kt")
             }));
         }
     }
@@ -475,6 +476,11 @@ object PlainStubParityTest {
         .filter(|p| p.file_name().and_then(|s| s.to_str()) != Some("ExactVideoHostStub.kt"))
         .cloned()
         .collect();
+    stub_video_kt.push(
+        root.join("android/hybrid/app/src/main/java/exact/android/video/ExactVideoControlsStub.kt"),
+    );
+    stub_video_kt
+        .push(root.join("android/hybrid/app/src/main/java/exact/android/video/VideoGeometry.kt"));
     stub_video_kt
         .push(root.join("android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"));
     stub_video_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
@@ -578,6 +584,17 @@ object PlainStubParityTest {
     assert!(
         gradient_stdout.contains("GradientCanvasTest: all 6 suites passed"),
         "unexpected GradientCanvasTest output: {gradient_stdout}"
+    );
+    let video_controls_stdout = run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.VideoControlsTest"),
+        "java VideoControlsTest",
+    );
+    assert!(
+        video_controls_stdout.contains("VideoControlsTest: all 13 suites passed"),
+        "unexpected VideoControlsTest output: {video_controls_stdout}"
     );
 }
 

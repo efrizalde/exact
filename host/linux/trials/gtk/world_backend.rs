@@ -554,6 +554,10 @@ impl<C: Canvas> Backend for Mounted<C> {
     fn surface(&self) -> Surface<'_> {
         Backend::surface(&self.host)
     }
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        Backend::pick_files(&mut self.host, target, wire)
+    }
     fn provider(&self) -> &impl Http {
         self.host.provider()
     }

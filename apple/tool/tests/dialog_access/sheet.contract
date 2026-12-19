@@ -1,14 +1,32 @@
 component App:
   state presses = 0
+  state closes = 0
+  state draft = ""
+  state alternate = ""
+  state note = ""
+  action editNote(value: string):
+    note = value
+  action editDraft(value: string):
+    draft = value
+  action editAlternate(value: string):
+    alternate = value
+  action restore:
+    closes = closes + 1
+    focus("draft")
   action mark:
     presses = presses + 1
   view:
-    column width="100%" height="100%":
-      text "Visible sibling" width=180 height=44
-      button appearance="none" press=mark commandfor="detail" command="show-modal" width=180 height=44:
+    column width="100%" height="100%" box-sizing="border-box" padding=12 gap=4:
+      text "Visible sibling"
+      button appearance="none" press=mark commandfor="detail" command="show-modal" width="100%" min-height=44:
         text "Open details"
       text `Presses: ${presses}`
-      dialog id="detail" aria-label="Sheet details" width=300 height=260:
-        text "Dialog content" width=180 height=44
-        button appearance="none" press=mark commandfor="detail" command="close" width=180 height=44:
-          text "Close details"
+      text `Closed ${closes}`
+      input id="draft" aria-label="Draft" value=draft input=editDraft width="100%" height="1.5rem" min-height=44
+      input id="alternate" aria-label="Alternate" value=alternate input=editAlternate width="100%" height="1.5rem" min-height=44
+      dialog id="detail" close=restore aria-label="Sheet details" width="100%" height=300:
+        column padding=16 gap=4:
+          text "Dialog content"
+          input aria-label="Sheet note" value=note input=editNote width="100%" height="1.5rem" min-height=44
+          button appearance="none" press=mark commandfor="detail" command="close" width="100%" min-height=44:
+            text "Close details"

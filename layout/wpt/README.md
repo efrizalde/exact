@@ -170,7 +170,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   automatic block size with a pixel limit. The grid must have a block,
   flow-root or inline-block parent. Positioned grids outside the flow, aspect
   ratios and unresolved box constraints are refused.
+  A bare `span` on any edge invalidates the static placement declaration
+  before the cascade. When both edges supply valid spans, the start span
+  wins. Without a definite opposite line a named span covers one track.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
+  and [§8.3.1](https://www.w3.org/TR/css-grid-2/#grid-placement-errors)
 - **Table sizing.** A horizontal in-flow `display:table` can be empty or
   contain block-level boxes. Those boxes share one anonymous cell, so their
   floats occupy the same formatting context. The table solver fits the
@@ -188,14 +192,34 @@ refuse lost matches by name, and the ordinary replay names new matches.
   to border-box sizing, 2 px border spacing and 1 px cell padding.
   One or two whole-pixel lengths set the spacing. The outer spacing
   consumes room inside the content box. Rows and groups span their cells.
-  A cell can contain fixed inline blocks with an unverified line strut
-  only when the checks read table widths in horizontal flow and the line
-  height cannot affect those widths. The reader refuses ratio tables as
+  When only table widths are checked in horizontal flow, cells may
+  contain fixed inline blocks if the unverified line strut cannot
+  affect those widths. The reader refuses ratio tables as
   flex items and ratio transfers across padding or borders for automatic
   widths or content-box ratios. In a horizontal grid, an empty table can
   also use vertical writing. With no columns, transferring a ratio to an
   automatic inline size requires zero border spacing.
   [CSS Tables 3 §§2.2.1, 3.9–3.10](https://drafts.csswg.org/css-tables-3/)
+- **Table row baselines.** A relatively positioned flex row without
+  wrapping or a single auto-placed grid row can align an HTML table with
+  its peers by first or last baseline. Check only direct item offsets on
+  the block axis. Require automatic sizes, a common writing mode, zero
+  table borders, padding and spacing, and a stable document without
+  script edits. Refuse ratios, percentage edges and generated boxes.
+
+  A row or cell can specify `vertical-align: baseline`. Each line of a
+  participating cell or peer contains one fixed, empty inline block at
+  zero line height. Only a `br` may separate lines. Other cells must be
+  empty. An explicit pixel minimum can widen a column. A cell's minimum
+  block size does not increase the row height in the pinned browser.
+
+  Place text-only captions with a fixed block size and nonnegative pixel
+  margins before or after the rows according to `caption-side`. Their
+  text stays in both browser documents. Its advance cannot change the
+  measured offsets. Each edge row supplies its first shared line or,
+  without one, the cell content edge furthest toward block-end.
+  [CSS 2 §17.5.3](https://www.w3.org/TR/CSS22/tables.html#height-layout) ·
+  [CSS Align 3 §9.1](https://www.w3.org/TR/css-align-3/#baseline-rules)
 - **Block margin trimming.** `margin-trim` accepts `none`, `block`, `block-start`,
   `block-end` or both block edges. The block solver follows adjoining margins
   through empty in-flow blocks. The converter refuses trim paths that reach
@@ -218,17 +242,34 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Linked scripts, imports and handlers discovered outside these forms can
   enter the census and receive a refusal.
   [HTML §13.2.7](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
-- **Grid template changes.** A load handler or a script after the grids may
-  call helpers with literal templates, sizes, item placements and records of
-  expected sizes and offsets. A helper may set expectations for each record
-  in its argument list and then call `checkLayout` once. Targets are IDs or
-  the first element of a class. Every check reads the published positions
-  after incremental layout, including named lines and collapsed `auto-fit`
-  tracks. Clearing an area assignment requires an absent original declaration.
-  Both browser documents run the original script. Refuse attribute selectors,
-  computed arguments, writes that replace an important declaration or change
-  the calculation table, and sequences over 256 expanded actions.
-  [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition) ·
+- **Grid template and placement changes.** A load handler or a script after
+  the grids may call helpers with literal templates, sizes, placements and
+  records of expected sizes and offsets. A helper may set expectations for
+  each record in its argument list and then call `checkLayout` once. Targets
+  are IDs or the first element of a class. Every check reads the published
+  positions after incremental layout, including named lines and collapsed
+  `auto-fit` tracks. Both browser documents run the original script.
+  [CSS Grid 2 §7](https://www.w3.org/TR/css-grid-2/#grid-definition)
+
+  An initial check may precede the first edit. A helper may set
+  `grid-auto-flow` on a grid container or `order` on an in-flow grid item.
+  Either edit can move items even if all box sizes stay the same.
+  An invalid single identifier assigned to `grid-auto-flow` leaves its last
+  value intact. CSS-wide keywords and unresolved values remain unsupported.
+  Clearing `grid-template-areas` or `grid-auto-flow` requires an absent
+  original declaration. The entry function can call `done()` last, or a
+  fonts-ready callback can call it after the function returns. Count each
+  expanded write and check toward the 256-action limit. Refuse selectors
+  that read attributes or depend on later siblings. Helper writes can
+  change attributes and the harness can append a log before measuring.
+  Each checker selector must end in a class or an ID other than `#log`
+  so a later call cannot select the new log. Reserve the class prefix
+  `exact-before-` in markup and checker selectors. The browser reading
+  uses those classes to apply each element's `::before` style.
+  Refuse computed arguments and edits that replace an important declaration
+  or change the calculation table. Auto-placement also requires that the
+  page has no existing harness log.
+  [CSS Grid 2 §8.5](https://www.w3.org/TR/css-grid-2/#auto-placement-algo) ·
   [CSSOM §6.6](https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty)
 
   A named load handler that waits for fonts may iterate pairs of literal
@@ -333,9 +374,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   before the text, zero block margins on the group's children and no
   scripted edits. Each child must float or establish an independent
   formatting context. Check only border-box sizes inside that group.
-  Exclude sticky, fixed and generated boxes, scripted expectation
-  changes and style changes other than width or height. Recheck the
-  containing widths at every layout read.
+  Exclude sticky, fixed and generated boxes. At every layout read, recheck
+  the containing widths. Allow changes to width, height, a grid's flow or
+  its items' order. The same size and offset restrictions apply to the
+  original expectations and every assignment by an auto-placement helper.
   Both browser replays retain the text and check viewport overflow.
 
   An unstyled `pre` directly under the body can separate relatively
@@ -414,6 +456,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the group. Only vertical offsets qualify. Subtracting the common
   ascent shifts the group's baseline and every item's baseline by the
   same amount, so each offset stays the same.
+
+  In either writing mode a nonwrapping flex column may contain an
+  orthogonal HTML table with one row and one baseline-aligned cell.
+  An unstyled block in the cell supplies the words. The item shares its
+  first line with its peers, including the distance from the table edge
+  through the border, padding, spacing and cell edges.
 
   Both browser documents retain the words, line breaks and font families
   and must fit the viewport.

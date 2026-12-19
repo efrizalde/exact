@@ -174,6 +174,19 @@ impl ExecBody {
             Self::Steps(s) => run(s, p, scope),
         }
     }
+
+    #[inline]
+    pub(crate) fn run_with(
+        &self,
+        scratch: &mut exact_core_eval::Scratch,
+        p: &Plan,
+        scope: &mut dyn Scope,
+    ) -> Result<Value, Trap> {
+        match self {
+            Self::Literal(code) => eval_literal(p, *code),
+            Self::Steps(s) => scratch.run(s, p, scope),
+        }
+    }
 }
 
 /// Deduplicated on-demand bytecode lowering table.
@@ -277,13 +290,16 @@ impl super::Forest {
         p: &Plan,
         id: u32,
         key: String,
-        mut evaluate: impl FnMut(FieldEntry<BindingsId>, Option<&[Step]>) -> Result<Option<Value>, Trap>,
+        mut evaluate: impl FnMut(
+            FieldEntry<BindingsId>,
+            Option<&Rc<[Step]>>,
+        ) -> Result<Option<Value>, Trap>,
     ) -> Result<exact_core::keyed::tree::Node<Value>, Trap> {
         let entry = self.ensure_node(p, id)?;
         let bodies = self.bodies.borrow();
-        self.nodes.borrow().evaluate(entry, id, key, |fe| {
-            evaluate(fe, bodies.steps(fe.body).map(AsRef::as_ref))
-        })
+        self.nodes
+            .borrow()
+            .evaluate(entry, id, key, |fe| evaluate(fe, bodies.steps(fe.body)))
     }
 
     pub(super) fn region_exec(&self, p: &Plan, region: u32) -> Result<crate::Region, Trap> {

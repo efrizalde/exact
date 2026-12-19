@@ -172,6 +172,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.workspace, "Documents"),
         (calls, "Calls"),
         (s.scroll, "Scroll"),
+        (s.scroll, "ScrollReports"),
         (s.scroll, "RowRecycle"),
         (s.router, "Router"),
         (s.dialogs, "Dialogs"),
@@ -539,6 +540,8 @@ fn build_compiled(
         selected.custom_fonts = false;
     }
 
+    let linked = crate::links_optional::list_placement_prefix(&selected).is_some();
+    crate::admit::check_list_placement(plan, linked).map_err(|r| r.message)?;
     let mut out_dir = options
         .out_dir
         .clone()

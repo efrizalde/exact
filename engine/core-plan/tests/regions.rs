@@ -1,4 +1,5 @@
 use exact_core_link::{admit, boot};
+use exact_core_plan::{AdmissionHost as Host, StyleColumn as Column};
 use exact_plan::{ActionsId, Plan};
 const EACH: &str = include_str!("fixtures/each.contract");
 const WHEN: &str = include_str!("fixtures/when.contract");
@@ -85,18 +86,8 @@ fn each_keeps_handles_and_disambiguates_repeated_keys() {
         "state rows = [\"a\", \"b\", \"c\"]",
         "state rows = [\"c\", \"a\", \"new\"]",
     ));
-    assert_eq!(
-        visible(&s),
-        visible(
-            &boot(
-                &cold,
-                2,
-                Default::default(),
-                exact_core_plan::StyleColumn::Web
-            )
-            .unwrap()
-        )
-    );
+    let expected = boot(&cold, 2, Default::default(), Column::Web).unwrap();
+    assert_eq!(visible(&s), visible(&expected));
     s.action(ActionsId(1), &[]).unwrap();
     let repeated = s.reader().child_order(next.node_at(0).unwrap().id);
     assert_eq!(visible(&s), ["a", "a"]);
@@ -653,7 +644,6 @@ component Panel:
 
 #[test]
 fn virtual_list_padding_follows_the_presenter_with_shared_metrics() {
-    use exact_core_plan::{AdmissionHost as Host, StyleColumn as Column};
     let source = include_str!("fixtures/window-padding.contract");
     for (style, vertical) in [
         (r#"padding-top="max(12px, env(safe-area-inset-top))""#, true),
@@ -691,14 +681,21 @@ fn virtual_list_padding_follows_the_presenter_with_shared_metrics() {
 }
 
 #[test]
-fn window_padding_accepts_only_literal_zero_percent_on_horizontal_edges() {
+fn portable_window_padding_accepts_only_literal_zero_percent_on_horizontal_edges() {
     use exact_plan::BindingKind;
     use exact_schema::StyleId;
 
     let source = include_str!("fixtures/window-padding.contract");
     let mut plan = compile(source);
     exact_core_link::emit(&plan).unwrap();
-    let gaps = |p: &Plan| admit(&Plan::decode(&p.encode()).unwrap()).unwrap().missing;
+    let links = exact_core_link::DYNAMIC.in_column(Column::Web);
+    let gaps = |p: &Plan| {
+        let plan = Plan::decode(&p.encode()).unwrap();
+        links
+            .admit_on(Host::Portable, &plan, |_, _| {})
+            .unwrap()
+            .missing
+    };
 
     let edges = r#"padding-left="0%" padding-right="0%""#;
     for seed in [
@@ -749,23 +746,12 @@ fn when_publishes_just_the_selected_arm() {
     s.action(ActionsId(0), &[]).unwrap();
     assert_eq!(visible(&s), ["shown"]);
     let cold = compile(&WHEN.replace("state visible = false", "state visible = true"));
-    assert_eq!(
-        visible(&s),
-        visible(
-            &boot(
-                &cold,
-                2,
-                Default::default(),
-                exact_core_plan::StyleColumn::Web
-            )
-            .unwrap()
-        )
-    );
+    let expected = boot(&cold, 2, Default::default(), Column::Web).unwrap();
+    assert_eq!(visible(&s), visible(&expected));
 }
 
 #[test]
-fn window_start_requires_a_literal_and_a_presenter_for_end() {
-    use exact_core_plan::AdmissionHost as Host;
+fn window_start_requires_a_literal_and_a_presenter_that_places_the_end() {
     use exact_plan::{BindingKind, BindingsRow};
     use exact_schema::PropId;
 
@@ -797,7 +783,10 @@ fn window_start_requires_a_literal_and_a_presenter_for_end() {
         assert_eq!(missing.get("list.window-policy"), Some(&1), "{missing:?}");
     };
     let end = contract::compile(&source.replace(start, r#"scroll-start="end""#)).unwrap();
-    let places = matches!(Host::CURRENT, Host::UIKit | Host::AndroidHybrid);
+    let places = matches!(
+        Host::CURRENT,
+        Host::UIKit | Host::AppKit | Host::AndroidHybrid
+    );
     assert_eq!(exact_core_link::emit(&end).is_ok(), places);
     assert_eq!(
         exact_core_link::emit_module_development(&end, false, false).is_ok(),
@@ -900,18 +889,8 @@ fn nested_keyed_arms_share_the_parent_in_document_order() {
             .replace("[\"a\", \"b\"]", "[\"b\", \"a\"]")
             .replace("visible = true", "visible = false"),
     );
-    assert_eq!(
-        visible(&s),
-        visible(
-            &boot(
-                &cold,
-                2,
-                Default::default(),
-                exact_core_plan::StyleColumn::Web
-            )
-            .unwrap()
-        )
-    );
+    let expected = boot(&cold, 2, Default::default(), Column::Web).unwrap();
+    assert_eq!(visible(&s), visible(&expected));
 }
 
 #[test]

@@ -69,8 +69,12 @@ pub(super) fn independent_text(
         );
     }
     if doc.actions.iter().any(|action| match action {
-        ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. } => true,
-        ScriptAction::SetStyle { prop, .. } => !matches!(prop.as_str(), "width" | "height"),
+        ScriptAction::SetViewportSize { .. } => true,
+        ScriptAction::SetStyle { target, prop, .. } => match prop.as_str() {
+            "width" | "height" => false,
+            "grid-auto-flow" | "order" => !matches!(target, ElementRef::Index(_)),
+            _ => true,
+        },
         _ => false,
     }) {
         return None;

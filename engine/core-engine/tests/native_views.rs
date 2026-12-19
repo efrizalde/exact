@@ -1437,3 +1437,6 @@ fn check_voice(source: &str, names: &[&str]) {
         apply_next(&mut engine, &mut scene);
     }
 }
+
+#[path = "native_views/search.rs"]
+mod search;

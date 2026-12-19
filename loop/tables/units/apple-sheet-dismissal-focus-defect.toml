@@ -1,0 +1,13 @@
+check = "cargo test -p exact-apple-tool --test dialog_access -- --ignored --nocapture --exact sheet_dismissal_restores_editor_focus"
+exclusive = ["simulator"]
+hourly_seconds = 164.0
+prebuilt = ["cache:apple-simulator"]
+
+gate = false
+daily = true
+platform = "macos"
+package = "exact-apple-tool"
+paths = ["apple", "scene", "engine", "apps/hello/app.json"]
+requires = ["xcrun --find simctl", "xcrun --find swiftc", "xcrun --find xcodebuild"]
+
+reason = "Move keyboard focus into a sheet in development and release. Type after dismissal without tapping a field and reject the next digit reaching the wrong editor. Separately check the fixture’s record beside the accessibility request for the invoker."

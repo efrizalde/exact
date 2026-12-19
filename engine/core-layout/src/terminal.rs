@@ -7,9 +7,10 @@ use crate::{templates::Track, CoreLayoutDriver};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use exact_core::{
     layout_seam::{
-        Constraints, LayoutDriver, LayoutFlush, LayoutKind, LayoutRetirement, TextSource,
+        Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutEnv, LayoutFlush, LayoutKind,
+        LayoutRetirement, OwnedTextRun, OwnerBlock, TextSource,
     },
-    style_ir::{ComputedStyle, StyleValue},
+    style_ir::{BodyFont, ComputedStyle, StyleValue},
     CoreFault, SlotId,
 };
 
@@ -19,19 +20,12 @@ const COL_RAW: i32 = 8 * 64;
 const ROW_RAW: i32 = 16 * 64;
 
 fn round_half_away(x: f64) -> f64 {
-    if !x.is_finite() {
-        return x;
-    }
     let mag = x.abs();
-    if mag >= 4_503_599_627_370_496.0 {
+    if !x.is_finite() || mag >= 4_503_599_627_370_496.0 {
         return x;
     }
     let trunc = (mag as u64) as f64;
-    let rounded = if mag - trunc >= 0.5 {
-        trunc + 1.0
-    } else {
-        trunc
-    };
+    let rounded = trunc + f64::from(u8::from(mag - trunc >= 0.5));
     if x.is_sign_negative() {
         -rounded
     } else {
@@ -80,28 +74,19 @@ pub(crate) fn quantize_terminal_style(style: &ComputedStyle) -> ComputedStyle {
     // Clear uniform border so per-side quantized widths govern each edge cleanly.
     out.border = StyleValue::Length(0);
     for side in 0..4 {
-        let drawn = uniform > 0 || painted[side] > 0.0;
-        let cell_px = if side == 0 || side == 2 {
-            ROW_PX
-        } else {
-            COL_PX
-        };
-        if drawn {
-            if out.border_style[side] == 0 {
-                out.border_style[side] = 1;
-            }
-            out.border_width[side] = cell_px.to_bits();
-        } else {
-            out.border_width[side] = 0.0f32.to_bits();
-        }
-    }
-    // Padding & margin: [top, right, bottom, left].
-    for side in 0..4 {
         let (px, raw) = if side == 0 || side == 2 {
             (ROW_PX, ROW_RAW)
         } else {
             (COL_PX, COL_RAW)
         };
+        if uniform > 0 || painted[side] > 0.0 {
+            if out.border_style[side] == 0 {
+                out.border_style[side] = 1;
+            }
+            out.border_width[side] = px.to_bits();
+        } else {
+            out.border_width[side] = 0.0f32.to_bits();
+        }
         out.padding[side] = snap_cell(out.padding[side], px, raw);
         out.margin[side] = snap_cell(out.margin[side], px, raw);
     }
@@ -159,21 +144,19 @@ pub fn install_grid_templates(
     Ok(Box::new(TerminalLayoutDriver(driver.0.with_columns(rows))))
 }
 
+macro_rules! forward_driver {
+    ($(fn $name:ident(&mut self $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)?;)*) => {
+        $(
+            fn $name(&mut self $(, $arg: $ty)*) $(-> $ret)? {
+                self.0.$name($($arg),*)
+            }
+        )*
+    };
+}
+
 impl LayoutDriver for TerminalLayoutDriver {
     fn retire(self: Box<Self>) -> LayoutRetirement {
         Box::new(self.0).retire()
-    }
-    fn begin(&mut self) {
-        self.0.begin();
-    }
-    fn commit(&mut self) -> bool {
-        self.0.commit()
-    }
-    fn rollback(&mut self) -> Option<u64> {
-        self.0.rollback()
-    }
-    fn set_text_source(&mut self, text: &TextSource) {
-        self.0.set_text_source(text);
     }
     fn mount(
         &mut self,
@@ -188,91 +171,44 @@ impl LayoutDriver for TerminalLayoutDriver {
         self.0
             .mount(id, parent, terminal_kind(kind), &style, text, root_space)
     }
-    fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
-        self.0.unmount(id)
-    }
-    fn place_before(
-        &mut self,
-        id: SlotId,
-        parent: SlotId,
-        before: Option<SlotId>,
-    ) -> Result<(), CoreFault> {
-        self.0.place_before(id, parent, before)
-    }
     fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
         let style = quantize_terminal_style(style);
         self.0.set_style(id, &style)
     }
-    fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault> {
-        self.0.set_text(id, text)
-    }
-    fn set_text_runs(
-        &mut self,
-        id: SlotId,
-        runs: Option<alloc::boxed::Box<[exact_core::layout_seam::OwnedTextRun]>>,
-    ) -> Result<(), CoreFault> {
-        self.0.set_text_runs(id, runs)
-    }
     fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault> {
         self.0.set_kind(id, terminal_kind(kind))
-    }
-    fn set_intrinsic_size(
-        &mut self,
-        id: SlotId,
-        size: Option<(f32, f32)>,
-    ) -> Result<(), CoreFault> {
-        self.0.set_intrinsic_size(id, size)
-    }
-    fn set_table_span(
-        &mut self,
-        id: SlotId,
-        row: bool,
-        span: Option<u32>,
-    ) -> Result<(), CoreFault> {
-        self.0.set_table_span(id, row, span)
-    }
-    fn set_text_reservation(
-        &mut self,
-        id: SlotId,
-        reservation: Option<&str>,
-    ) -> Result<(), CoreFault> {
-        self.0.set_text_reservation(id, reservation)
-    }
-    fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
-        self.0.constrain_root(id, space)
-    }
-    fn set_insets(&mut self, insets: [i32; 4]) -> Result<(), CoreFault> {
-        self.0.set_insets(insets)
-    }
-    fn set_root_font(&mut self, body: exact_core::style_ir::BodyFont) -> Result<bool, CoreFault> {
-        self.0.set_root_font(body)
-    }
-    fn set_env(&mut self, env: &exact_core::layout_seam::LayoutEnv) -> Result<(), CoreFault> {
-        self.0.set_env(env)
-    }
-    fn set_owner(
-        &mut self,
-        id: SlotId,
-        owner: Option<exact_core::layout_seam::OwnerBlock>,
-        container: Option<(i32, Option<i32>)>,
-    ) {
-        self.0.set_owner(id, owner, container);
-    }
-    fn set_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {
-        self.0.set_covered(id, covered)
     }
     fn flush<'a>(
         &'a mut self,
         text: &'a TextSource,
-        emit: &'a mut dyn FnMut(exact_core::layout_seam::LayoutDelta) -> Result<(), CoreFault>,
+        emit: &'a mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
     ) -> LayoutFlush<'a> {
         self.0.flush(text, emit)
     }
     fn flush_sync(
         &mut self,
         text: &TextSource,
-        emit: &mut dyn FnMut(exact_core::layout_seam::LayoutDelta) -> Result<(), CoreFault>,
-    ) -> Result<exact_core::layout_seam::DriverStats, CoreFault> {
+        emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
+    ) -> Result<DriverStats, CoreFault> {
         self.0.flush_sync(text, emit)
+    }
+    forward_driver! {
+        fn begin(&mut self);
+        fn commit(&mut self) -> bool;
+        fn rollback(&mut self) -> Option<u64>;
+        fn set_text_source(&mut self, text: &TextSource);
+        fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault>;
+        fn place_before(&mut self, id: SlotId, parent: SlotId, before: Option<SlotId>) -> Result<(), CoreFault>;
+        fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault>;
+        fn set_text_runs(&mut self, id: SlotId, runs: Option<Box<[OwnedTextRun]>>) -> Result<(), CoreFault>;
+        fn set_intrinsic_size(&mut self, id: SlotId, size: Option<(f32, f32)>) -> Result<(), CoreFault>;
+        fn set_table_span(&mut self, id: SlotId, row: bool, span: Option<u32>) -> Result<(), CoreFault>;
+        fn set_text_reservation(&mut self, id: SlotId, reservation: Option<&str>) -> Result<(), CoreFault>;
+        fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault>;
+        fn set_insets(&mut self, insets: [i32; 4]) -> Result<(), CoreFault>;
+        fn set_root_font(&mut self, body: BodyFont) -> Result<bool, CoreFault>;
+        fn set_env(&mut self, env: &LayoutEnv) -> Result<(), CoreFault>;
+        fn set_owner(&mut self, id: SlotId, owner: Option<OwnerBlock>, container: Option<(i32, Option<i32>)>);
+        fn set_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault>;
     }
 }

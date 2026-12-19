@@ -1,6 +1,200 @@
 use super::{admit, fixture, refuse, Outcome, CHECK};
 
 #[test]
+fn vertical_table_baselines_bisect_odd_inline_blocks_from_the_left() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for layout in ["flex", "grid"] {
+            for (cell, peer, table_x, peer_x) in [(21., 20.015625, 0, 1), (20.015625, 21., 1, 0)] {
+                admit(
+                    &format!(
+                        r#"<style>
+                    #t {{display:{layout};grid-auto-flow:column;position:relative;
+                         align-items:baseline;writing-mode:{mode}}}
+                    #t > div, td {{line-height:0;font-size:9px}}
+                    table {{border-spacing:0}} td {{padding:0;vertical-align:baseline}}
+                    span {{display:inline-block;height:10px}}
+                    </style><div id="t">
+                    <div data-offset-x="{peer_x}"><span style="width:{peer}px"></span></div>
+                    <table data-offset-x="{table_x}"><tr><td><span style="width:{cell}px"></span></td></tr></table>
+                    </div>"#
+                    ),
+                    CHECK,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn table_baselines_exclude_both_captions_and_use_the_first_line_of_each_row() {
+    for layout in ["flex", "grid"] {
+        for (mode, axis, first, last) in [
+            ("horizontal-tb", "y", 22, 72),
+            ("vertical-lr", "x", 23, 70),
+            ("vertical-rl", "x", 103, 56),
+        ] {
+            for (align, offset) in [("baseline", first), ("last baseline", last)] {
+                let page = format!(
+                    r#"<style>
+                    #t {{display:{layout};position:relative;align-items:{align};writing-mode:{mode};
+                         grid-auto-flow:column;justify-items:start}}
+                    table {{border-spacing:0}}
+                    #t > div,td {{line-height:0;font-size:20px}}
+                    td {{padding:4px;min-width:5px;min-height:5px}}
+                    tr {{vertical-align:baseline}}
+                    span {{display:inline-block;width:1em;height:1em}}
+                    </style><div id="t"><div data-offset-{axis}="{offset}"><span></span></div>
+                    <table data-offset-{axis}="0">
+                      <caption style="block-size:14px;margin:3px">A</caption>
+                      <tr><td style="font-size:12px"><span></span><br><span></span></td>
+                          <td style="font-size:18px"><span></span><br><span></span></td></tr>
+                      <tr><td style="font-size:24px"><span></span><br><span></span></td>
+                          <td style="font-size:16px"><span></span><br><span></span></td></tr>
+                      <caption style="block-size:18px;margin:4px;caption-side:bottom">B</caption>
+                    </table></div>"#
+                );
+                admit(&page, CHECK);
+            }
+        }
+    }
+}
+
+#[test]
+fn table_baselines_fall_back_to_the_lowest_cell_content_edge() {
+    for (align, offset) in [("baseline", 20), ("last baseline", 70)] {
+        let row = r#"<tr><td style="border:solid 10px"></td><td style="border:solid 5px"></td>
+                         <td style="border:solid 20px"></td></tr>"#;
+        admit(
+            &format!(
+                r#"<style>
+                #t {{display:flex;position:relative;align-items:{align}}}
+                #t > div {{font-size:20px;line-height:0}}
+                span {{display:inline-block;width:1em;height:1em}}
+                td {{padding:5px;min-height:5px;min-width:5px}}
+                table {{border-spacing:0}}
+                </style><div id="t"><div data-offset-y="{offset}"><span></span></div>
+                <table data-offset-y="0">{row}{row}</table></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_block_in_a_cell_needs_no_atomic_line_proof() {
+    for (padding, offset) in [(0, 12), (4, 16)] {
+        admit(
+            &format!(
+                r#"<div id="t" style="display:flex;position:relative;align-items:baseline">
+                <div style="line-height:0;font-size:20px" data-offset-y="{offset}">
+                    <span style="display:inline-block;width:1em;height:1em"></span></div>
+                <table style="border-spacing:0" data-offset-y="0">
+                    <tr><td style="padding:{padding}px"><div style="height:32px"></div></td></tr>
+                </table></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn a_fixed_caption_only_isolates_block_offsets_in_one_line() {
+    let page = super::TABLE_CAPTION;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched));
+    let html = run.html.unwrap();
+    assert!(html.contains("display:table-caption;"));
+    assert!(html.contains("caption-side:bottom;"));
+    assert!(html.contains("Bottom</caption>"));
+    assert!(html.find("<caption ").unwrap() < html.find("<tbody ").unwrap());
+
+    let top = page.replace("caption-side:bottom", "caption-side:top");
+    let wrong = fixture(&top, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(wrong.outcome, Outcome::Differs(diff) if
+        diff.attribute == "data-offset-y" && diff.got == "28"));
+    admit(
+        &top.replace(r#"data-offset-y="4""#, r#"data-offset-y="28""#),
+        CHECK,
+    );
+    admit(
+        &page.replace("<td>", r#"<td style="min-height:85px">"#),
+        CHECK,
+    );
+    for other in [
+        page.replace("block-size:24px", "block-size:auto"),
+        page.replace("block-size:24px", "block-size:50%"),
+        page.replace("block-size:24px", "block-size:24px;display:block"),
+        page.replace(">Bottom<", "><div>Bottom</div><"),
+        page.replace("display:flex", "display:flex;flex-wrap:wrap"),
+        page.replace("border-spacing:0", "border-spacing:5px"),
+        page.replace("width:1em", "width:50%"),
+        page.replace("<caption ", r#"<caption data-expected-height="24" "#),
+        page.replace("data-offset-y", "data-offset-x"),
+        page.replace("data-offset-y", "data-expected-width"),
+    ] {
+        refuse(&other, CHECK, "table caption");
+    }
+    for other in [
+        page.replace("<td>", r#"<td style="min-height:90%">"#),
+        page.replace("<td>", r#"<td style="vertical-align:top">"#),
+        page.replace("<br>", r#"<br style="clear:both">"#),
+        page.replace("</span><br>", "</span><span></span><br>"),
+        page.replace("<span></span><br><span></span>", ""),
+    ] {
+        refuse(&other, CHECK, "table cell");
+    }
+    refuse(
+        &page.replace("border-spacing:0", "border-spacing:0;caption-side:top"),
+        CHECK,
+        "caption-side context",
+    );
+}
+
+#[test]
+fn table_baselines_include_spacing_and_cell_padding_in_orthogonal_flex_columns() {
+    for (outer, inner, axis, offset) in [
+        ("horizontal-tb", "vertical-lr", "x", 10),
+        ("horizontal-tb", "vertical-rl", "x", 136),
+        ("vertical-lr", "horizontal-tb", "y", 10),
+        ("vertical-rl", "horizontal-tb", "y", 10),
+    ] {
+        admit(
+            &format!(
+                r#"<style>
+                #t {{position:relative;display:flex;flex-direction:column;align-items:baseline;
+                     width:160px;writing-mode:{outer};font:12px/14px monospace}}
+                #t > * {{writing-mode:{inner}}}
+                table {{padding:4px;border:3px solid}}
+                </style><div id="t"><table><tr><td style="vertical-align:baseline">
+                    <div>two<br>lines</div></td></tr></table>
+                <div data-offset-{axis}="{offset}">one</div></div>"#
+            ),
+            CHECK,
+        );
+    }
+}
+
+#[test]
+fn an_orthogonal_table_requires_offsets_independent_of_word_widths() {
+    let page = r#"<style>
+        #t {display:flex;flex-direction:column;align-items:baseline;position:relative;
+            font:12px/14px monospace;width:160px}
+        #t > * {writing-mode:vertical-lr}
+        </style><div id="t"><table><tr><td style="vertical-align:baseline">
+        <div>two<br>lines</div></td></tr></table><div data-offset-x="3">one</div></div>"#;
+    admit(page, CHECK);
+    for other in [
+        page.replace("data-offset-x", "data-expected-height"),
+        page.replace("column", "column;flex-wrap:wrap"),
+        page.replace("14px", "13px"),
+        page.replace("<table>", r#"<table style="aspect-ratio:2">"#),
+        page.replace("vertical-align:baseline", ""),
+    ] {
+        refuse(&other, CHECK, "table layout");
+    }
+}
+
+#[test]
 fn a_flex_line_reserves_the_table_minimum_before_shrinking_other_items() {
     for (axis, size, limit, width, height, sibling) in [
         ("row", "width", "40px", 126, 96, 10),

@@ -142,7 +142,7 @@ final class SessionView: SessionViewBase {
     shortcutInput.cancel()
     pointerInput.cancel()
     retireMacStatusItems(self)
-    cancelAppScrollReports(self)
+    scrollReports.cancel()
     fieldStorage = nil
     retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
@@ -277,6 +277,7 @@ final class SessionView: SessionViewBase {
     guard let raw else { return presentRefusal("exact_session_create returned null") }
     session = raw
     updateWindowTextScale()
+    enableAppListPlacement(self, raw)
     guard startMacCalls(self, planData) else { return }
     applyAppFixturesIfRequested(raw)
     guard installAppInputs(raw) else { return presentRefusal(sessionError()) }
@@ -485,8 +486,8 @@ final class SessionView: SessionViewBase {
     }
   }
 
-  private func applyWindowScheme(_ scheme: UInt32) {
-    let next = macSchemeAppearance(scheme)
+  func applyWindowScheme(_ scheme: UInt32) {
+    let next = macSchemeAppearance(scheme) ?? macLaunchAppearance
     window?.appearance = next
     appearance = next
     refreshAllAppearances()
@@ -703,7 +704,7 @@ final class SessionView: SessionViewBase {
     var payload: [String: Any] = [
       "launch_ms": launchMs, "node_count": snapshot?.all.count ?? 0, "view_count": views.count,
       "created_views": createdViewCount, "recycled_views": recycledViewCount,
-      "scroll_quiet_hits": appScrollQuietHits(self), "scroll_posted": appScrollPostedCount(self),
+      "scroll_quiet_hits": scrollReports.quietHitCount, "scroll_posted": scrollReports.postedCount,
       "dialogs_presented": appDialogsPresentedCount(self),
       "dialogs_open": appOpenDialogsCount(self),
       "tracking_areas": appOwnedTrackingAreas, "total_tracking_areas": trackingAreas,

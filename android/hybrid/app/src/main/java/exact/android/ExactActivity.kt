@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -280,7 +281,19 @@ class ExactActivity : WakeActivity() {
         if (IMAGE_EVENTS) images.bindImageEvents(scene, owner, { sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi)
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
-        rootLayout = FieldScrollLayout(this)
+        rootLayout = if (EXACT_VIDEO_CONTROLS_ENABLED) {
+            object : FieldScrollLayout(this) {
+                // TalkBack must reach the bar inside the scrollable canvas.
+                // Each video already exposes its controls as children.
+                override fun addChildrenForAccessibility(outChildren: ArrayList<View>) {
+                    val start = outChildren.size
+                    super.addChildrenForAccessibility(outChildren)
+                    for (i in outChildren.lastIndex downTo start) {
+                        if (outChildren[i] is VideoControlsOverlay) outChildren.removeAt(i)
+                    }
+                }
+            }
+        } else FieldScrollLayout(this)
         canvasView = ExactCanvasView(
             context = this,
             scene = scene,
@@ -436,6 +449,8 @@ class ExactActivity : WakeActivity() {
                 canvasView.videoVisibleCheck = videoHost::isVideoVisible
                 canvasView.videoLiveSpecCheck = videoHost::hasLiveVideoSpec
                 canvasView.videoSpecAncestorCheck = videoHost::isAnyVideoSpecAncestor
+            }
+            if (EXACT_NATIVE_VIEWS_ENABLED || EXACT_VIDEO_CONTROLS_ENABLED) {
                 canvasView.setVideoTransformListener { videoHost.sync() }
             }
         }
@@ -1299,7 +1314,7 @@ class ExactActivity : WakeActivity() {
         if (EXACT_LOCAL_CALLS) localCalls?.closeCalls()
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onDestroyNativeViewHost()
         if (::videoHost.isInitialized) {
-            if (EXACT_NATIVE_VIEWS_ENABLED) canvasView.setVideoTransformListener(null)
+            if (EXACT_NATIVE_VIEWS_ENABLED || EXACT_VIDEO_CONTROLS_ENABLED) canvasView.setVideoTransformListener(null)
             videoHost.onDestroy()
         }
         worldHost.onDestroy()

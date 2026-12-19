@@ -45,7 +45,7 @@ fn the_flattened_derive_pays_the_same_list_steps_as_map_then_flat() {
     assert!(page_derive(&plan(true), 0).is_none());
     let plan = plan(false);
     assert_eq!(page_derive(&plan, 0).unwrap().resource, 0);
-    let mut cache = Cache::new(&plan, 0);
+    let mut cache = Cache::new(group_views(&plan).remove(&0).unwrap_or_default());
     let page = |n| Value::record(vec![Value::list(vec![Value::Number(7.); n]), Value::NONE]);
     let first = project(&cache, &page(65_531), 0).unwrap();
     cache.install(first);
@@ -59,7 +59,7 @@ fn the_flattened_derive_pays_the_same_list_steps_as_map_then_flat() {
 
 #[test]
 fn an_append_defers_releasing_the_full_prefix_but_a_reset_drops_it() {
-    let mut cache = Cache::new(&plan(false), 0);
+    let mut cache = Cache::new(group_views(&plan(false)).remove(&0).unwrap_or_default());
     let page = Value::record(vec![Value::list(vec![Value::Number(9.)]), Value::NONE]);
     let costs = project(&cache, &page, 0).unwrap();
     cache.install(costs);

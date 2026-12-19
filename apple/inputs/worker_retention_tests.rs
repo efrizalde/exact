@@ -109,7 +109,8 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
         exact_worker_carrier_release(req);
 
         // Stopped/failed session returns "Ended" cleanly.
-        let mut ended = WorkerSession::failed("closed".into());
+        let mut ended = WorkerSession::default();
+        ended.error = "closed".into();
         let req2 = Box::into_raw(Box::new(sample_work(501))).cast();
         let reply2 = Box::into_raw(Box::new(Reply::Response {
             status: 200,

@@ -13,6 +13,21 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
 
+    // During a fold UITextField can still request its old width. UIKit
+    // will animate past the document edge even after the new frame fits.
+    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+      let width = contentSize.width
+      let inset = adjustedContentInset
+      var target = rect
+      if !rect.isEmpty, width > 0, width + inset.left + inset.right <= bounds.width,
+        rect.minX < 0 || rect.maxX > width
+      {
+        target.origin.x = 0
+        target.size.width = width
+      }
+      super.scrollRectToVisible(target, animated: animated)
+    }
+
     // The document keeps the safe width. Only the native window on it widens.
     fileprivate(set) var stripInsets = UIEdgeInsets.zero
 

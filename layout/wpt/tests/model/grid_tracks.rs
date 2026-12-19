@@ -1,8 +1,40 @@
 use super::{
-    values, BoxStyle, CalcTable, ConstraintSpace, Display, GridTrackSize, LengthValue,
-    QuestionKind, Resolved,
+    grid, values, BoxStyle, CalcTable, ConstraintSpace, Display, Document, GridTrackSize,
+    LengthValue, QuestionKind, Resolved,
 };
+use crate::mutations::{ElementRef, ScriptAction};
 use exact_layout_grid::{auto_repeat_count, GridLineNames};
+
+pub(super) fn validate_placement_edits(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+) -> Result<(), String> {
+    for action in &doc.actions {
+        let ScriptAction::SetStyle {
+            target: ElementRef::Index(i),
+            prop,
+            ..
+        } = action
+        else {
+            continue;
+        };
+        let target = &styles[*i];
+        let valid = match prop.as_str() {
+            "grid-auto-flow" => grid(target.display),
+            "order" => {
+                !target.positioned
+                    && doc.elements[*i]
+                        .parent
+                        .is_some_and(|p| grid(styles[p].display))
+            }
+            _ => continue,
+        };
+        if target.hidden || !valid {
+            return Err("script".into());
+        }
+    }
+    Ok(())
+}
 
 impl Resolved {
     pub(super) fn apply_grid_tracks(

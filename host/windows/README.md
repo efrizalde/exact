@@ -400,6 +400,11 @@ select in the other direction. **Ctrl+Backspace** and **Ctrl+Delete** remove
 text up to the previous or next word boundary. These commands treat the
 code as a single unit.
 
+In Notes, paste two words separated by a tab. Put the caret just after
+the tab and press **Ctrl+Backspace**. Both words should remain. Undo,
+then press **Ctrl+Shift+Left** to select just the tab. Try two tabs in
+a row. Each takes one step. A run of thin spaces takes a single step.
+
 Hold **Backspace** or **Delete** across a line break or a sequence
 of joined emoji. When Windows sends several presses at once, the
 first removes any selection. The rest remove whole characters, or
@@ -810,7 +815,7 @@ cargo test -p exact-windows-editor
 On Windows, compare word movement with a native Rich Edit control. The
 test and the apps use the same Windows compatibility and DPI manifest.
 Run with and without Chinese and Japanese language support. With both
-dictionaries present, expect 270 matching movements. When Windows
+dictionaries present, expect 766 matching movements. When Windows
 reports language-neutral rules for either language, Rich Edit can move
 by character. The test checks those steps and the editor's ICU word
 boundaries independently and reports how many moves differ. It also

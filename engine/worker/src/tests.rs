@@ -189,6 +189,8 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
                 geometry.0.presenter_safe.top,
                 geometry.1.content_safe.top
             )),
+            #[cfg(exact_host_appkit)]
+            WindowEvent::PlaceLists(pixel) => probe.record(format!("place {pixel}")),
             WindowEvent::Sheet(id, sample, geometry) => probe.record(format!(
                 "sheet {} {} {} {}",
                 id.node, id.generation, sample.safe_area.top, geometry.presenter_safe.top

@@ -1184,3 +1184,61 @@ fn a_fresh_child_only_copies_its_label_into_the_scene() {
         );
     }
 }
+
+#[test]
+fn encoding_interleaved_children_allocates_only_the_output() {
+    use exact_core::layout_seam::LayoutKind::{Container, Text};
+    let mut s = exact_core::CoreSession::new(23);
+    s.set_layout_driver(Some(Box::new(Fixed::new())));
+    let root = s
+        .turn(|t| {
+            let root = t.layout_node("", None, Container, SPACE, Default::default())?;
+            for _ in 0..48 {
+                let parent = t.layout_node("", Some(root), Container, SPACE, Default::default())?;
+                t.layout_node("a", Some(parent), Text, SPACE, Default::default())?;
+                t.layout_node("b", Some(parent), Text, SPACE, Default::default())?;
+            }
+            Ok(root)
+        })
+        .unwrap();
+    let revision = s.take_revision().unwrap();
+    let delta = &revision.delta;
+    REQUEST.set(Some((0, usize::MAX)));
+    let encoded = delta.encode();
+    let (_, left) = REQUEST.replace(None).unwrap();
+    let encoded = encoded.unwrap();
+    let splices: Vec<_> = delta.child_splices().collect();
+    assert_eq!(splices.len(), 49);
+    assert_eq!(splices[0].parent, root);
+    assert_eq!(splices[0].inserted_slice.len(), 48);
+    let mut tail = Vec::new();
+    for splice in splices {
+        tail.push(9);
+        for n in [
+            splice.parent.slot,
+            splice.parent.generation,
+            splice.index,
+            splice.remove_count,
+            splice.inserted_slice.len() as u32,
+        ] {
+            tail.extend(n.to_le_bytes());
+        }
+        for id in splice.inserted_slice {
+            tail.extend(id.slot.to_le_bytes());
+            tail.extend(id.generation.to_le_bytes());
+        }
+    }
+    assert!(encoded.ends_with(&tail));
+    assert_eq!(usize::MAX - left, 1);
+}
+
+#[test]
+fn creations_skip_the_update_buffer() {
+    let mut session = exact_core::CoreSession::new(11);
+    session.turn(|t| t.create_text("mounted")).unwrap();
+    REQUEST.set(Some((0, usize::MAX)));
+    let updates = session.pending_updates();
+    let (_, left) = REQUEST.replace(None).unwrap();
+    assert!(updates.is_none());
+    assert_eq!(usize::MAX - left, 0);
+}

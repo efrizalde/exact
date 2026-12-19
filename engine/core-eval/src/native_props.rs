@@ -17,7 +17,12 @@ pub fn string_property(input: &str, key: &str) -> Option<String> {
 }
 
 pub fn serialize(pairs: &[Value]) -> Option<String> {
-    let mut out = String::from("{");
+    let est = pairs
+        .iter()
+        .fold(2usize, |n, v| n.saturating_add(v.text_len().max(8) + 4));
+    let mut out = String::with_capacity(est.min(4096));
+    out.push('{');
+    let mut typed_buf = String::new();
     for pair in pairs.chunks(2) {
         let [key, value] = pair else { return None };
         let value = match value {
@@ -35,27 +40,26 @@ pub fn serialize(pairs: &[Value]) -> Option<String> {
             }
             k => (k.as_str()?, None),
         };
-        let text = match (value, schema) {
-            (v, Some(schema)) => {
-                let mut text = String::new();
-                typed_json(v, &schema, &mut text)?;
-                text
-            }
-            (v, None) if v.is_str() => v.as_str().unwrap_or_default().to_string(),
-            (Value::Number(n), None) => {
-                let mut s = String::new();
-                exact_num::push_js(*n, &mut s);
-                s
-            }
-            (Value::Bool(b), None) => (if *b { "true" } else { "false" }).to_string(),
-            _ => return None,
-        };
         if out.len() > 1 {
             out.push(',');
         }
         quote(key, &mut out);
         out.push(':');
-        quote(&text, &mut out);
+        match (value, schema) {
+            (v, Some(schema)) => {
+                typed_buf.clear();
+                typed_json(v, &schema, &mut typed_buf)?;
+                quote(&typed_buf, &mut out);
+            }
+            (v, None) if v.is_str() => quote(v.text(), &mut out),
+            (Value::Number(n), None) => {
+                out.push('"');
+                exact_num::push_js(*n, &mut out);
+                out.push('"');
+            }
+            (Value::Bool(b), None) => out.push_str(if *b { "\"true\"" } else { "\"false\"" }),
+            _ => return None,
+        }
     }
     out.push('}');
     Some(out)
@@ -194,39 +198,33 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn number(&mut self) -> Option<()> {
-        if self.peek() == Some(b'-') {
+    fn eat(&mut self, b: u8) -> bool {
+        let hit = self.peek() == Some(b);
+        self.pos += usize::from(hit);
+        hit
+    }
+
+    fn digits(&mut self) -> Option<()> {
+        let start = self.pos;
+        while self.peek().is_some_and(|b| b.is_ascii_digit()) {
             self.pos += 1;
         }
+        (self.pos > start).then_some(())
+    }
+
+    fn number(&mut self) -> Option<()> {
+        self.eat(b'-');
         match self.peek()? {
             b'0' => self.pos += 1,
-            b'1'..=b'9' => {
-                while self.peek().is_some_and(|b| b.is_ascii_digit()) {
-                    self.pos += 1;
-                }
-            }
+            b'1'..=b'9' => self.digits()?,
             _ => return None,
         }
-        if self.peek() == Some(b'.') {
-            self.pos += 1;
-            if !self.peek().is_some_and(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
-                self.pos += 1;
-            }
+        if self.eat(b'.') {
+            self.digits()?;
         }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !self.peek().is_some_and(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
-                self.pos += 1;
-            }
+        if self.eat(b'e') || self.eat(b'E') {
+            let _ = self.eat(b'+') || self.eat(b'-');
+            self.digits()?;
         }
         Some(())
     }
@@ -240,14 +238,12 @@ impl<'a> Parser<'a> {
     }
 
     fn string(&mut self) -> Option<String> {
-        if self.peek() != Some(b'"') {
+        if !self.eat(b'"') {
             return None;
         }
-        self.pos += 1;
         let mut out = String::new();
         while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            match b {
+            match self.bytes[self.pos] {
                 b'"' => {
                     self.pos += 1;
                     return Some(out);
@@ -305,20 +301,17 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         let mut items = Vec::new();
         self.ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
+        if self.eat(b']') {
             return Some(Json::Array(items));
         }
         loop {
             items.push(self.value(depth)?);
             self.ws();
-            match self.peek()? {
-                b',' => self.pos += 1,
-                b']' => {
-                    self.pos += 1;
-                    return Some(Json::Array(items));
-                }
-                _ => return None,
+            if self.eat(b']') {
+                return Some(Json::Array(items));
+            }
+            if !self.eat(b',') {
+                return None;
             }
         }
     }
@@ -327,28 +320,23 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         let mut entries = Vec::new();
         self.ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
+        if self.eat(b'}') {
             return Some(Json::Object(entries));
         }
         loop {
             self.ws();
             let k = self.string()?;
             self.ws();
-            if self.peek() != Some(b':') {
+            if !self.eat(b':') {
                 return None;
             }
-            self.pos += 1;
-            let v = self.value(depth)?;
-            entries.push((k, v));
+            entries.push((k, self.value(depth)?));
             self.ws();
-            match self.peek()? {
-                b',' => self.pos += 1,
-                b'}' => {
-                    self.pos += 1;
-                    return Some(Json::Object(entries));
-                }
-                _ => return None,
+            if self.eat(b'}') {
+                return Some(Json::Object(entries));
+            }
+            if !self.eat(b',') {
+                return None;
             }
         }
     }

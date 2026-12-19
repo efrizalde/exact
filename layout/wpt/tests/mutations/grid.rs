@@ -2,38 +2,13 @@
 //! directly to CSS and expectations so none can introduce a script statement.
 
 use super::{
-    is_ident, parse_string_lit, skip_comments, ElementRef, ParsedScript, ScriptAction, MAX_ACTIONS,
+    parse_string_lit, skip_comments, ElementRef, Input, LoadHandler, ParsedScript, ScriptAction,
+    MAX_ACTIONS,
 };
 use crate::{css::Selectors, document::Document};
 use std::collections::{BTreeMap, BTreeSet};
 
-struct Input<'a>(&'a str);
-
 impl<'a> Input<'a> {
-    fn eat(&mut self, token: &str) -> bool {
-        let Ok(rest) = skip_comments(self.0) else {
-            return false;
-        };
-        let Some(tail) = rest.strip_prefix(token) else {
-            return false;
-        };
-        self.0 = tail;
-        true
-    }
-
-    fn expect(&mut self, token: &str) -> Option<()> {
-        self.eat(token).then_some(())
-    }
-
-    fn word(&mut self) -> Option<&'a str> {
-        let rest = skip_comments(self.0).ok()?;
-        let end = rest
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
-            .unwrap_or(rest.len());
-        self.0 = &rest[end..];
-        is_ident(&rest[..end]).then_some(&rest[..end])
-    }
-
     fn name(&mut self) -> Option<&'a str> {
         let name = self.word()?;
         super::binding_name(name).then_some(name)
@@ -212,13 +187,12 @@ impl<'a> Helper<'a> {
 impl<'a> Input<'a> {
     fn checker(&mut self) -> Option<Selectors> {
         self.expect("(")?;
-        let selector = Selectors::parse(self.literal()?).ok()?;
+        let selector = Selectors::grid_check(self.literal()?)?;
         self.expect(",")?;
         self.expect("false")?;
         self.expect(")")?;
         self.expect(";")?;
-        self.expect("}")?;
-        (!selector.reads_attributes()).then_some(selector)
+        Some(selector)
     }
 
     fn write(&mut self, target: Target<'a>, params: &Params, records: bool) -> Option<Write<'a>> {
@@ -231,13 +205,15 @@ impl<'a> Input<'a> {
                     | "gridTemplateAreas"
                     | "gridRow"
                     | "gridColumn"
+                    | "gridAutoFlow"
+                    | "order"
                     | "width"
                     | "height"
             ) {
                 return None;
             }
             self.expect("=")?;
-            let value = Binding::Argument(*params.get(self.word()?)?);
+            let value = self.binding(params)?;
             return Some(Write::Style(target, super::camel_to_kebab(prop)?, value));
         }
         self.expect(".setAttribute(")?;
@@ -333,6 +309,9 @@ impl<'a> Input<'a> {
             }
             self.expect(";")?;
         };
+        if selector.is_some() {
+            self.expect("}")?;
+        }
         if writes.is_empty() {
             return None;
         }
@@ -348,11 +327,11 @@ impl<'a> Input<'a> {
     }
 }
 
-pub(super) fn starts_with_helper(source: &str) -> bool {
-    Input(source).word() == Some("function")
-}
-
-pub(super) fn parse(source: &str, entry: Option<&str>) -> Option<ParsedScript> {
+pub(super) fn parse(
+    source: &str,
+    entry: Option<&LoadHandler>,
+    doc: &Document<'_>,
+) -> Option<ParsedScript> {
     let mut input = Input(source);
     let mut helpers = BTreeMap::new();
     let mut call = loop {
@@ -367,7 +346,7 @@ pub(super) fn parse(source: &str, entry: Option<&str>) -> Option<ParsedScript> {
         if !super::global_function_name(name) {
             return None;
         }
-        if Some(name) == entry {
+        if entry.is_some_and(|handler| handler.name == name) {
             input.expect("()")?;
             input.expect("{")?;
             break input.word()?;
@@ -377,23 +356,49 @@ pub(super) fn parse(source: &str, entry: Option<&str>) -> Option<ParsedScript> {
         }
     };
     let mut actions = Vec::new();
-    while call != "done" {
-        helpers.get(call)?.call(&mut input, &mut actions)?;
+    if call == "checkLayout" {
+        actions.push(ScriptAction::Check {
+            selectors: input.checker()?,
+            done: false,
+        });
         call = input.word()?;
     }
-    input.expect("()")?;
-    input.expect(";")?;
-    if entry.is_some() {
-        input.expect("}")?;
+    let done_after_return = entry.is_some_and(|handler| handler.calls_done);
+    loop {
+        helpers.get(call)?.call(&mut input, &mut actions)?;
+        if done_after_return && input.eat("}") {
+            break;
+        }
+        call = input.word()?;
+        if call == "done" && !done_after_return {
+            input.expect("()")?;
+            input.expect(";")?;
+            if entry.is_some() {
+                input.expect("}")?;
+            }
+            break;
+        }
     }
     if !skip_comments(input.0).ok()?.is_empty()
         || !matches!(actions.last(), Some(ScriptAction::Check { .. }))
-        || !actions.iter().any(|action| {
-            matches!(action,
-                ScriptAction::SetStyle { prop, .. } if prop.starts_with("grid-template-")
-            )
-        })
     {
+        return None;
+    }
+    let mut template = false;
+    let mut placement = false;
+    for action in &mut actions {
+        let target = match action {
+            ScriptAction::SetStyle { target, prop, .. } => {
+                template |= prop.starts_with("grid-template-");
+                placement |= matches!(prop.as_str(), "grid-auto-flow" | "order");
+                target
+            }
+            ScriptAction::SetDataAttr { target, .. } => target,
+            _ => continue,
+        };
+        *target = ElementRef::Index(target.resolve(doc)?);
+    }
+    if (!template && !placement) || (placement && !doc.stable_when_logging()) {
         return None;
     }
     Some(ParsedScript {

@@ -6,48 +6,40 @@ pub(super) type Records = std::collections::BTreeMap<u64, Result<OmittedReader, 
 
 /// Decode once when the development table is installed; keep one representation.
 pub(super) fn decode(payload: &mut Value) -> Result<Records, String> {
-    let raw = payload
+    let err = |what: &str| format!("invalid {what}; rebuild development sites");
+    let obj = payload
         .as_object_mut()
-        .ok_or("invalid selection payload; rebuild development sites")?
-        .remove("omitted")
-        .unwrap_or(Value::Null);
-    let mut records = Records::new();
-    if raw.is_null() {
-        return Ok(records);
-    }
-    for (key, value) in raw
-        .as_object()
-        .ok_or("invalid omitted table; rebuild development sites")?
-    {
-        let key = key
-            .parse()
-            .map_err(|_| "invalid omitted key; rebuild development sites")?;
+        .ok_or_else(|| err("selection payload"))?;
+    let map = match obj.remove("omitted") {
+        None | Some(Value::Null) => return Ok(Records::new()),
+        Some(Value::Object(map)) => map,
+        _ => return Err(err("omitted table")),
+    };
+    let mut out = Records::new();
+    for (key, value) in map {
+        let key = key.parse().map_err(|_| err("omitted key"))?;
         let record = if let Some(refused) = value.get("refused") {
             Err(refused
                 .as_str()
-                .ok_or("invalid omitted refusal; rebuild development sites")?
+                .ok_or_else(|| err("omitted refusal"))?
                 .into())
         } else {
-            serde_json::from_value::<OmittedReader>(value.clone())
-                .map_err(|e| format!("invalid omitted chain: {e}; rebuild development sites"))
-                .and_then(|record| {
-                    if record.token.is_empty()
-                        || record.dial.is_empty()
-                        || record.kind != "color"
-                        || record.value != "inherit"
-                        || [&record.applying, &record.alias, &record.declaration]
+            serde_json::from_value::<OmittedReader>(value)
+                .map_err(|e| err(&format!("omitted chain: {e}")))
+                .and_then(|r| {
+                    let ok = !r.token.is_empty()
+                        && !r.dial.is_empty()
+                        && r.kind == "color"
+                        && r.value == "inherit"
+                        && [&r.applying, &r.alias, &r.declaration]
                             .iter()
-                            .any(|r| r.file.is_empty() || r.start >= r.end)
-                    {
-                        Err("invalid omitted chain; rebuild development sites".into())
-                    } else {
-                        Ok(record)
-                    }
+                            .all(|s| !s.file.is_empty() && s.start < s.end);
+                    ok.then_some(r).ok_or_else(|| err("omitted chain"))
                 })
         };
-        records.insert(key, record);
+        out.insert(key, record);
     }
-    Ok(records)
+    Ok(out)
 }
 impl SelectionTable {
     pub fn omitted(&self, key: u64) -> Result<Option<OmittedReader>, String> {
@@ -60,14 +52,12 @@ impl SelectionTable {
         visits: &mut usize,
     ) -> Result<Option<OmittedReader>, String> {
         *visits += 1;
-        let Some(record) = self.2.get(&key) else {
+        let Some(record) = self.1.omitted.get(&key) else {
             return Ok(None);
         };
         #[cfg(test)]
-        if self.1["seed_scan"] == true {
-            for _ in self.2.values() {
-                *visits += 1;
-            }
+        if self.1.seed_scan {
+            *visits += self.1.omitted.len();
         }
         let record = record.as_ref().map_err(Clone::clone)?;
         *visits += 2;

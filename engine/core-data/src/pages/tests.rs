@@ -171,7 +171,14 @@ fn ten_app_calls_append_without_reading_the_prefix() {
 #[test]
 fn an_oversized_page_is_rejected_before_its_continuation_runs() {
     let plan = feed();
-    let mut pages = Pages::new(&plan, &plan.resource_pages[0], exact_core_eval::lower, 0).unwrap();
+    let mut pages = Pages::new(
+        &plan,
+        &plan.resource_pages[0],
+        exact_core_eval::lower,
+        0,
+        BTreeMap::new(),
+    )
+    .unwrap();
     pages.state.pending = Some(Request {
         generation: 0,
         index: 0,

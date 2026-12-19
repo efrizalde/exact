@@ -737,31 +737,12 @@ const DENSE_CHUNKS: usize = 64;
 impl PageIndex {
     #[inline(always)]
     fn get(&self, number: u128) -> Option<usize> {
-        if (number >> 64) == 0 {
-            let n = number as usize;
-            if n < self.dense_len {
-                if self.dense_base == 0 && n < PAGES_PER_CHUNK {
-                    let slot = self.dense[0].slots[n];
-                    return (slot != ABSENT).then_some(slot as usize);
-                }
-                let first = self.dense_base * PAGES_PER_CHUNK;
-                if n >= first {
-                    let i = n - first;
-                    let slots = &self.dense[i / PAGES_PER_CHUNK].slots;
-                    let slot = slots.get(i % PAGES_PER_CHUNK).copied().unwrap_or(ABSENT);
-                    return (slot != ABSENT).then_some(slot as usize);
-                }
-            }
-        }
-        if self.sparse.is_none() {
-            return None;
-        }
-        self.get_sparse(number)
-    }
-
-    #[inline(never)]
-    fn get_sparse(&self, number: u128) -> Option<usize> {
-        self.sparse.as_deref().and_then(|s| s.get(number))
+        let Some(i) = self.dense_position(number) else {
+            return self.sparse.as_deref()?.get(number);
+        };
+        let chunk = &self.dense[i / PAGES_PER_CHUNK];
+        let slot = *chunk.slots.get(i % PAGES_PER_CHUNK)?;
+        (slot != ABSENT).then_some(slot as usize)
     }
 
     /// Where the dense chunks hold `number`, counted from their first chunk.
