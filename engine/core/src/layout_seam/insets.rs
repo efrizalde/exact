@@ -156,6 +156,7 @@ impl LayoutSeam {
         if let Some(driver) = driver.as_deref_mut() {
             driver.set_env(&held.env)?;
         }
+        self.clear_mount_memo();
         self.needs_flush = true;
         for id in readers {
             self.restyle(id, j, driver)?;
@@ -196,6 +197,7 @@ impl LayoutSeam {
         if let Some(driver) = driver.as_deref_mut() {
             driver.set_env(&held.env)?;
         }
+        self.clear_mount_memo();
         self.needs_flush = true;
         for id in readers {
             self.restyle(id, j, driver)?;
@@ -244,6 +246,7 @@ pub fn enable_with_env(session: &mut crate::CoreSession, env: LayoutEnv) {
 }
 
 fn install(session: &mut crate::CoreSession, env: LayoutEnv, values: [i32; 4]) {
+    session.layout.clear_mount_memo();
     session.layout.insets = Some(Box::new(Insets {
         values,
         env,
@@ -258,6 +261,7 @@ fn install(session: &mut crate::CoreSession, env: LayoutEnv, values: [i32; 4]) {
 impl crate::CoreSession {
     /// Install the font evaluator selected by this product before mounting its first root.
     pub fn link_font_calculations(&mut self, resolve: FontResolver, viewport: [f32; 2]) {
+        self.layout.clear_mount_memo();
         if let Some(held) = self.layout.insets.as_mut() {
             held.font = Some((resolve, viewport));
         }
@@ -274,6 +278,7 @@ impl crate::Turn<'_> {
                 return Ok(());
             }
             let readers = held.readers.reading(FONT_VIEWPORT)?;
+            s.layout.clear_mount_memo();
             for id in readers {
                 s.layout
                     .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)?;

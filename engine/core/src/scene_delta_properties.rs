@@ -69,6 +69,17 @@ impl Fields {
 #[derive(Clone, Default)]
 pub struct Properties(Option<Handle<Retained>>);
 impl Properties {
+    #[cfg(test)]
+    pub(crate) fn identical(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => a.identical(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+    fn matches_retained(&self, fields: &Retained) -> bool {
+        self.0.as_ref().is_some_and(|h| h.read(|old| old == fields))
+    }
     pub(super) fn present(&self) -> bool {
         self.0.is_some()
     }
@@ -91,6 +102,23 @@ impl Properties {
     }
     pub fn string(&self, field: StringProperty) -> Option<Text> {
         self.0.as_ref()?.read(|f| f.strings[field as usize].clone())
+    }
+    pub(crate) fn with_string<R>(
+        &self,
+        field: StringProperty,
+        read: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
+        self.0
+            .as_ref()?
+            .read(|f| f.strings[field as usize].as_ref().map(|t| t.with_str(read)))
+    }
+    pub(crate) fn has_string(&self, field: StringProperty) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|h| h.read(|f| f.strings[field as usize].is_some()))
+    }
+    pub(crate) fn string_eq(&self, field: StringProperty, expected: &str) -> bool {
+        self.with_string(field, |s| s == expected) == Some(true)
     }
     /// Optional wire sections are reached through the pooled field record. An
     /// ordinary property reader always takes the same path to its field.
@@ -173,67 +201,147 @@ pub(crate) trait Change {
 }
 
 #[derive(Default)]
+pub(crate) struct RecentProperties {
+    slots: [Option<Properties>; 8],
+    next: usize,
+}
+impl RecentProperties {
+    fn find(&self, fields: &Retained) -> Option<Properties> {
+        self.slots
+            .iter()
+            .flatten()
+            .find(|cached| cached.matches_retained(fields))
+            .cloned()
+    }
+    fn remember(&mut self, props: &Properties) {
+        self.slots[self.next] = Some(props.clone());
+        self.next = (self.next + 1) & 7;
+    }
+    fn dedup(&mut self, props: &mut Properties) {
+        for cached in self.slots.iter().flatten() {
+            if *cached == *props {
+                *props = cached.clone();
+                return;
+            }
+        }
+        self.remember(props);
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct PropertyStorage {
     pool: Option<Pool<Retained>>,
 }
 impl PropertyStorage {
+    fn is_noop(current: &Properties, write: &PropertyWrite) -> bool {
+        match write {
+            PropertyWrite::Choice(field, choice) => current.style_choice(*field) == Some(*choice),
+            PropertyWrite::ClearChoice(field) => current.style_choice(*field).is_none(),
+            PropertyWrite::ChoicePair(field, pair) => {
+                current.style_choice_pair(*field) == Some(*pair)
+            }
+            PropertyWrite::ClearChoicePair(field) => current.style_choice_pair(*field).is_none(),
+            PropertyWrite::Role(role) => current.role() == *role,
+            PropertyWrite::Heading(level) => current.heading_level() == *level,
+            PropertyWrite::String(kind, text) => match &current.0 {
+                None => text.is_none(),
+                Some(h) => h.read(|f| f.strings[*kind as usize] == *text),
+            },
+            PropertyWrite::Section(_) => false,
+        }
+    }
+
+    fn apply_one(fields: &mut Retained, write: &PropertyWrite) -> Result<(), CoreFault> {
+        use PropertyWrite::*;
+        match write {
+            String(kind, text) => {
+                if fields.strings[*kind as usize] != *text {
+                    fields.strings[*kind as usize] = text.clone();
+                }
+            }
+            Role(role) => {
+                if fields.role != *role {
+                    fields.role = *role;
+                }
+            }
+            Heading(level) => {
+                if fields.level != *level {
+                    fields.level = *level;
+                }
+            }
+            Choice(field, choice) => styles::Choice(*field, *choice).apply(fields)?,
+            ClearChoice(field) => styles::ClearChoice(*field).apply(fields)?,
+            ChoicePair(field, pair) => styles::ChoicePair(*field, *pair).apply(fields)?,
+            ClearChoicePair(field) => styles::ClearChoicePair(*field).apply(fields)?,
+            Section(change) => change.apply(fields)?,
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     fn update(
         &mut self,
         current: &Properties,
         write: &PropertyWrite,
     ) -> Result<Properties, CoreFault> {
-        self.update_run(current, core::iter::once(write))
+        let mut next = current.clone();
+        self.update_run_in_place(&mut next, core::iter::once(write), None)?;
+        Ok(next)
     }
 
-    pub(crate) fn update_run<'a>(
+    pub(crate) fn update_run_in_place<'a>(
         &mut self,
-        current: &Properties,
+        current: &mut Properties,
         mut writes: impl Iterator<Item = &'a PropertyWrite>,
-    ) -> Result<Properties, CoreFault> {
-        use PropertyWrite::*;
-        // Skip equal assignments before copying a retained optional section.
-        let Some(first) = writes.find(|write| match *write {
-            String(kind, text) => current.string(*kind) != *text,
-            Role(role) => current.role() != *role,
-            Heading(level) => current.heading_level() != *level,
-            Choice(field, choice) => current.style_choice(*field) != Some(*choice),
-            ClearChoice(field) => current.style_choice(*field).is_some(),
-            ChoicePair(field, pair) => current.style_choice_pair(*field) != Some(*pair),
-            ClearChoicePair(field) => current.style_choice_pair(*field).is_some(),
-            Section(_) => true,
-        }) else {
-            return Ok(current.clone());
+        mut recent: Option<&mut RecentProperties>,
+    ) -> Result<(), CoreFault> {
+        // Skip equal assignments before copying or mutating a retained optional section.
+        let Some(first) = writes.find(|write| !Self::is_noop(current, write)) else {
+            return Ok(());
         };
+        if let Some(handle) = current.0.as_ref().filter(|h| h.sole()) {
+            let empty = handle.write(|fields| {
+                for write in core::iter::once(first).chain(writes) {
+                    Self::apply_one(fields, write)?;
+                }
+                fields.compact();
+                Ok::<bool, CoreFault>(*fields == Retained::default())
+            })?;
+            if empty {
+                *current = Properties::default();
+            } else if let Some(cache) = recent.as_deref_mut() {
+                cache.dedup(current);
+            }
+            return Ok(());
+        }
         let mut fields = current
             .0
             .as_ref()
             .map_or_else(Retained::default, |h| h.read(Clone::clone));
         for write in core::iter::once(first).chain(writes) {
-            match write {
-                String(kind, text) => fields.strings[*kind as usize] = text.clone(),
-                Role(role) => fields.role = *role,
-                Heading(level) => fields.level = *level,
-                Choice(field, choice) => styles::Choice(*field, *choice).apply(&mut fields)?,
-                ClearChoice(field) => styles::ClearChoice(*field).apply(&mut fields)?,
-                ChoicePair(field, pair) => styles::ChoicePair(*field, *pair).apply(&mut fields)?,
-                ClearChoicePair(field) => styles::ClearChoicePair(*field).apply(&mut fields)?,
-                Section(change) => change.apply(&mut fields)?,
-            }
+            Self::apply_one(&mut fields, write)?;
         }
         fields.compact();
         if fields == Retained::default() {
-            return Ok(Properties::default());
+            *current = Properties::default();
+            return Ok(());
         }
-        if current
-            .0
-            .as_ref()
-            .is_some_and(|h| h.read(|old| *old == fields))
-        {
-            return Ok(current.clone());
+        if current.matches_retained(&fields) {
+            return Ok(());
+        }
+        if let Some(cache) = recent.as_deref_mut() {
+            if let Some(cached) = cache.find(&fields) {
+                *current = cached;
+                return Ok(());
+            }
         }
         let pool = self.pool.get_or_insert_with(Pool::default);
-        Ok(Properties(Some(pool.put(fields)?)))
+        let next = Properties(Some(pool.put(fields)?));
+        if let Some(cache) = recent {
+            cache.remember(&next);
+        }
+        *current = next;
+        Ok(())
     }
 }
 
@@ -623,6 +731,181 @@ pub struct Typography {
     pub has_line_height: bool,
     #[cfg(exact_typography)]
     pub face: crate::style_ir::TextFace,
+}
+
+impl crate::Turn<'_> {
+    /// Collect mounted and in-turn staged split-pane sites (`NavigationKey` panes,
+    /// `navigationSplit="placeholder"` boxes, and `NavigationBack` outlets) before
+    /// `flush_layout()` so per-column width constraints apply in one layout turn
+    /// (`LLP 1212.003` D1, `P1`).
+    pub fn split_sites(&self, split_prop: u16, presentation: u16) -> crate::SplitSites {
+        use crate::{journal::Write, SlotId};
+        use alloc::collections::{BTreeMap, BTreeSet};
+        use columns::Value as ColValue;
+        let mut keyed = BTreeMap::<SlotId, u64>::new();
+        let mut presentations = BTreeMap::new();
+        let mut placeholders = BTreeSet::<SlotId>::new();
+        let mut outlets = BTreeSet::<SlotId>::new();
+        self.session.scene.reader.for_each_node(|node| {
+            if let Some(Ok(visit)) = node
+                .properties
+                .with_string(StringProperty::NavigationKey, str::parse::<u64>)
+            {
+                keyed.insert(node.id, visit);
+            }
+            if node.properties.has_string(StringProperty::NavigationBack) {
+                outlets.insert(node.id);
+            }
+            if let Some(set) = node.properties.carried() {
+                if matches!(set.get(split_prop), Some(ColValue::Str(t)) if *t == "placeholder") {
+                    placeholders.insert(node.id);
+                }
+                if let Some(ColValue::Str(text)) = set.get(presentation) {
+                    presentations.insert(node.id, text.clone());
+                }
+            }
+            true
+        });
+        for write in &self.session.scratch.writes {
+            match write {
+                Write::Remove(id) => {
+                    keyed.remove(id);
+                    presentations.remove(id);
+                    placeholders.remove(id);
+                    outlets.remove(id);
+                }
+                Write::Property(id, PropertyWrite::String(StringProperty::NavigationKey, text)) => {
+                    match text
+                        .as_ref()
+                        .and_then(|t| t.with_str(|s| s.parse::<u64>().ok()))
+                    {
+                        Some(visit) => {
+                            keyed.insert(*id, visit);
+                        }
+                        None => {
+                            keyed.remove(id);
+                        }
+                    }
+                }
+                Write::Property(
+                    id,
+                    PropertyWrite::String(StringProperty::NavigationBack, text),
+                ) => {
+                    if text.is_some() {
+                        outlets.insert(*id);
+                    } else {
+                        outlets.remove(id);
+                    }
+                }
+                Write::Property(id, PropertyWrite::Section(change)) => {
+                    if let Some((col, value)) = change.column() {
+                        if col == presentation {
+                            if let Some(ColValue::Str(text)) = value {
+                                presentations.insert(*id, text.clone());
+                            } else {
+                                presentations.remove(id);
+                            }
+                        } else if col == split_prop {
+                            if matches!(value, Some(ColValue::Str(t)) if *t == "placeholder") {
+                                placeholders.insert(*id);
+                            } else {
+                                placeholders.remove(id);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        crate::SplitSites {
+            keyed: keyed.into_iter().collect(),
+            presentations,
+            placeholders: placeholders.into_iter().collect(),
+            outlets: outlets.into_iter().collect(),
+        }
+    }
+
+    /// Resolve the first matching ID in document order before checking its role.
+    pub fn has_dialog_target(
+        &self,
+        target_id: &str,
+        popover_prop: u16,
+        kind: crate::DialogTarget,
+    ) -> bool {
+        use crate::{journal::Write, DialogTarget};
+        use alloc::collections::BTreeSet;
+        if target_id.is_empty() {
+            return false;
+        }
+        let reader = &self.session.scene.reader;
+        let writes = &self.session.scratch.writes;
+        let mut ids = BTreeSet::new();
+        reader.for_each_node(|node| {
+            if node.properties.string_eq(StringProperty::Id, target_id) {
+                ids.insert(node.id);
+            }
+            true
+        });
+        for write in writes {
+            match write {
+                Write::Remove(slot) => {
+                    ids.remove(slot);
+                }
+                Write::Property(slot, PropertyWrite::String(StringProperty::Id, value)) => {
+                    if value.as_ref().is_some_and(|s| *s == target_id) {
+                        ids.insert(*slot);
+                    } else {
+                        ids.remove(slot);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(slot) = ids
+            .into_iter()
+            .min_by_key(|&id| self.document_order(id).ok())
+        else {
+            return false;
+        };
+        if matches!(kind, DialogTarget::Anchor) {
+            return true;
+        }
+        let props = reader.get(slot).map(|n| n.properties).unwrap_or_default();
+        let mut dialog = props.string_eq(StringProperty::SemanticTag, "dialog");
+        let mut alert = props.string_eq(StringProperty::RoleTokens, "alertdialog");
+        let mut popover = props
+            .carried()
+            .is_some_and(|set| set.get(popover_prop).is_some());
+        for write in writes {
+            let Write::Property(id, field) = write else {
+                continue;
+            };
+            if *id != slot {
+                continue;
+            }
+            match field {
+                PropertyWrite::String(StringProperty::SemanticTag, value) => {
+                    dialog = value.as_ref().is_some_and(|s| *s == "dialog");
+                }
+                PropertyWrite::String(StringProperty::RoleTokens, value) => {
+                    alert = value.as_ref().is_some_and(|s| *s == "alertdialog");
+                }
+                PropertyWrite::Section(change) => {
+                    if let Some((_, value)) =
+                        change.column().filter(|(col, _)| *col == popover_prop)
+                    {
+                        popover = value.is_some();
+                    }
+                }
+                _ => {}
+            }
+        }
+        match kind {
+            DialogTarget::Modal => dialog || (popover && alert),
+            DialogTarget::Popover => popover && !alert,
+            DialogTarget::Anchor => true,
+        }
+    }
 }
 
 #[cfg(test)]

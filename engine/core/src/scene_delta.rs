@@ -2,7 +2,7 @@
 //! Slice 1 text nodes are siblings at the scene root, ordered by stable slot.
 use crate::layout_seam::Extended;
 use crate::splices::{
-    coalesce_splices, ChildOrder, D2Splice, PendingSplices, SceneBase, SpliceEdit, TurnSplices,
+    coalesce_splices_batches, ChildOrder, D2Splice, PendingSplices, SceneBase, SpliceEdit,
 };
 use crate::{
     shared::{Handle, Pool},
@@ -13,10 +13,12 @@ use crate::{
 use alloc::rc::Rc;
 use alloc::{string::String, vec::Vec};
 mod directed;
+mod encode;
 #[cfg(debug_assertions)]
 use core::cell::Cell;
 use core::{cell::RefCell, fmt};
 use directed::DirectedSet;
+use encode::TreeCursor;
 
 #[derive(Clone)]
 pub struct Text(pub(crate) Handle<String>);
@@ -62,7 +64,7 @@ pub mod columns;
 #[path = "scene_delta_properties.rs"]
 mod properties;
 pub use properties::{DisplayFields, Field, Operand, Properties, StringProperty};
-pub(crate) use properties::{PropertyStorage, PropertyWrite};
+pub(crate) use properties::{PropertyStorage, PropertyWrite, RecentProperties};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextNode {
@@ -187,46 +189,93 @@ impl<T: Clone> Tree<T> {
         self.at(slot, |r| self.read_row(r).clone())
     }
     fn at<R>(&self, slot: u32, read: impl FnOnce(&Handle<T>) -> R) -> Option<R> {
-        if slot >> (self.shift() + 4) != 0 {
+        let root = self.root.as_ref()?;
+        let mut shift = root.shift;
+        if slot >> (shift + 4) != 0 {
             return None;
         }
-        // Each page is read where it is: a lookup retains none of the pages on its path.
-        fn walk<T, R>(
-            link: &Link<T>,
-            shift: u32,
-            slot: u32,
-            read: impl FnOnce(&Handle<T>) -> R,
-        ) -> Option<R> {
-            let i = ((slot >> shift) & 15) as usize;
-            link.page.read(|p| match p {
-                Page::Branch(b) if shift != 0 => walk(b[i].as_ref()?, shift - 4, slot, read),
-                Page::Leaf { rows, .. } if shift == 0 => rows[i].as_ref().map(read),
-                _ => None,
-            })
-        }
-        walk(self.root.as_ref()?, self.shift(), slot, read)
+        // Single pool borrow down the radix path; no pages are retained.
+        self.pool.with_storage(|storage| {
+            let mut link = root;
+            loop {
+                let i = ((slot >> shift) & 15) as usize;
+                match storage.value(&link.page) {
+                    Page::Branch(b) if shift != 0 => {
+                        link = b[i].as_ref()?;
+                        shift -= 4;
+                    }
+                    Page::Leaf { rows, .. } if shift == 0 => return rows[i].as_ref().map(read),
+                    _ => return None,
+                }
+            }
+        })
     }
     fn rank(&self, slot: u32) -> u32 {
-        if slot >> (self.shift() + 4) != 0 {
-            return self.len();
+        let Some(root) = self.root.as_ref() else {
+            return 0;
+        };
+        let mut shift = root.shift;
+        if slot >> (shift + 4) != 0 {
+            return root.len;
         }
-        let mut rank = 0;
-        let mut link = self.root.clone();
-        for shift in (0..=self.shift()).rev().step_by(4) {
-            let Some(current) = link else { break };
-            let i = ((slot >> shift) & 15) as usize;
-            link = current.page.read(|p| match p {
+        self.pool.with_storage(|storage| {
+            let mut rank = 0u32;
+            let mut link = root;
+            loop {
+                let i = ((slot >> shift) & 15) as usize;
+                match storage.value(&link.page) {
+                    Page::Branch(b) => {
+                        rank += b[..i].iter().flatten().map(|l| l.len).sum::<u32>();
+                        let Some(child) = b[i].as_ref() else {
+                            break;
+                        };
+                        link = child;
+                        shift -= 4;
+                    }
+                    Page::Leaf { occupied, .. } => {
+                        rank += (occupied & ((1 << i) - 1)).count_ones();
+                        break;
+                    }
+                }
+            }
+            rank
+        })
+    }
+    fn for_each_while(&self, mut f: impl FnMut(&T) -> bool) -> bool {
+        fn walk<T: Clone>(
+            tree: &Tree<T>,
+            storage: &crate::shared::Storage<Page<T>>,
+            link: &Link<T>,
+            f: &mut impl FnMut(&T) -> bool,
+        ) -> bool {
+            match storage.value(&link.page) {
                 Page::Branch(b) => {
-                    rank += b[..i].iter().flatten().map(|l| l.len).sum::<u32>();
-                    b[i].clone()
+                    for child in b.iter().flatten() {
+                        if !walk(tree, storage, child, f) {
+                            return false;
+                        }
+                    }
+                    true
                 }
-                Page::Leaf { occupied, .. } => {
-                    rank += (occupied & ((1 << i) - 1)).count_ones();
-                    None
+                Page::Leaf { rows, .. } => {
+                    for row in rows.iter().flatten() {
+                        let val = tree.read_row(row);
+                        if !f(&val) {
+                            return false;
+                        }
+                    }
+                    true
                 }
-            });
+            }
         }
-        rank
+        let Some(root) = self.root.as_ref() else {
+            return true;
+        };
+        self.pool
+            .with_storage(|storage| walk(self, storage, root, &mut f))
+    }
+    fn iter(&self) -> TreeCursor<'_, T> {
+        TreeCursor::new(self)
     }
     fn set(
         &mut self,
@@ -407,34 +456,34 @@ impl<T: Clone> Tree<T> {
         Ok(())
     }
     fn select(&self, mut index: u32) -> Option<T> {
-        let mut link = self.root.clone()?;
-        for _ in 0..self.shift() / 4 {
-            link = link.page.read(|p| {
-                let Page::Branch(b) = p else { return None };
-                b.iter()
-                    .flatten()
-                    .find(|l| {
-                        if index < l.len {
-                            true
-                        } else {
-                            index -= l.len;
-                            false
-                        }
-                    })
-                    .cloned()
-            })?;
-        }
-        link.page.read(|p| match p {
-            Page::Leaf { occupied, rows } => {
-                let mut remaining = *occupied;
-                for _ in 0..index {
-                    remaining &= remaining.checked_sub(1)?;
-                }
-                rows.get(remaining.trailing_zeros() as usize)?
-                    .as_ref()
-                    .map(|r| self.read_row(r).clone())
+        let root = self.root.as_ref()?;
+        self.pool.with_storage(|storage| {
+            let mut link = root;
+            for _ in 0..root.shift / 4 {
+                let Page::Branch(b) = storage.value(&link.page) else {
+                    return None;
+                };
+                link = b.iter().flatten().find(|l| {
+                    if index < l.len {
+                        true
+                    } else {
+                        index -= l.len;
+                        false
+                    }
+                })?;
             }
-            _ => None,
+            match storage.value(&link.page) {
+                Page::Leaf { occupied, rows } => {
+                    let mut remaining = *occupied;
+                    for _ in 0..index {
+                        remaining &= remaining.checked_sub(1)?;
+                    }
+                    rows.get(remaining.trailing_zeros() as usize)?
+                        .as_ref()
+                        .map(|r| self.read_row(r).clone())
+                }
+                _ => None,
+            }
         })
     }
 }
@@ -474,9 +523,37 @@ impl ReaderProjection {
     pub fn child_order(&self, parent: SlotId) -> ChildOrder {
         self.orders.get(parent.bits()).cloned().unwrap_or_default()
     }
-    fn directed(&self, id: SlotId) -> bool {
-        self.directed.as_ref().is_some_and(|d| d.contains(id.slot))
-            && self.nodes.at(id.slot, |n| n.read(|r| r.id == id)) == Some(true)
+    fn directed_slot(&self, slot: u32) -> bool {
+        self.directed.as_ref().is_some_and(|d| d.contains(slot))
+    }
+    pub(crate) fn for_each_node(&self, f: impl FnMut(&TextNode) -> bool) -> bool {
+        self.nodes.for_each_while(f)
+    }
+    pub(crate) fn matches_row(
+        &self,
+        id: SlotId,
+        mount_generation: u32,
+        number: u32,
+        text: &Text,
+        properties: &Properties,
+        layout: Option<crate::layout_seam::LayoutOutput>,
+    ) -> bool {
+        self.nodes
+            .at(id.slot, |h| {
+                let cur = self.nodes.read_row(h);
+                cur.id == id
+                    && cur.mount_generation == mount_generation
+                    && cur.number == number
+                    && cur.layout == layout
+                    && cur.text == *text
+                    && cur.properties == *properties
+            })
+            .unwrap_or(false)
+    }
+    pub(crate) fn row_absent(&self, id: SlotId) -> bool {
+        self.nodes
+            .at(id.slot, |h| self.nodes.read_row(h).id != id)
+            .unwrap_or(true)
     }
     pub(crate) fn set_directed(
         &mut self,
@@ -540,6 +617,7 @@ impl ReaderProjection {
         let mut texts = Vec::new();
         let mut pending: Vec<_> = root.into_iter().collect();
         while let Some(id) = pending.pop() {
+            // The role callback can advance the session while this snapshot stays live.
             let row = self.get(id).ok_or(CoreFault::StaleSlot)?;
             match role(row.id) {
                 Some(TextQuery::Text) => texts.push(row.text.try_string()?),
@@ -555,9 +633,10 @@ impl ReaderProjection {
                 }
                 None => {}
             }
-            let order = self.child_order(id);
-            for i in (0..order.len()).rev() {
-                pending.push(order.get(i).ok_or(CoreFault::StaleBase)?);
+            if let Some(order) = self.orders.get(id.bits()) {
+                let start = pending.len();
+                order.children(0, order.len(), &mut pending);
+                pending[start..].reverse();
             }
         }
         Ok(texts)
@@ -584,11 +663,15 @@ impl ReaderProjection {
             let id = pending.pop()?;
             Some((|| {
                 let row = self.get(id).ok_or(CoreFault::StaleSlot)?;
-                let order = self.child_order(id);
-                let children = (0..order.len())
-                    .map(|i| order.get(i).ok_or(CoreFault::StaleBase))
-                    .collect::<Result<Vec<_>, _>>()?;
-                pending.extend(children.iter().rev().copied());
+                let children = match self.orders.get(id.bits()) {
+                    Some(order) => {
+                        let mut out = Vec::with_capacity(order.len() as usize);
+                        order.children(0, order.len(), &mut out);
+                        pending.extend(out.iter().rev().copied());
+                        out
+                    }
+                    None => Vec::new(),
+                };
                 Ok((row, children))
             })())
         })
@@ -637,7 +720,11 @@ impl ReaderProjection {
         if slot >= SLOT_LIMIT {
             return Err(CoreFault::OutOfBounds);
         }
-        let old_number = self.nodes.at(slot, |h| h.read(|n| n.number));
+        let old_number = if self.numbers.is_empty() {
+            None
+        } else {
+            self.nodes.at(slot, |h| h.read(|n| n.number))
+        };
         let new_entry = node.as_ref().map(|n| (n.number, n.id));
         let row = node.map(|n| self.nodes.values.put(n)).transpose()?;
         self.nodes.set_handle(
@@ -686,11 +773,11 @@ impl StoredEdit {
             Self::Removed(id) => *id,
         }
     }
-    fn unpack(self) -> NodeEdit {
+    fn unpack_ref(&self) -> NodeEdit {
         match self {
             Self::Created(n) => NodeEdit::Created(n.read(Clone::clone)),
             Self::Updated(n) => NodeEdit::Updated(n.read(Clone::clone)),
-            Self::Removed(id) => NodeEdit::Removed(id),
+            Self::Removed(id) => NodeEdit::Removed(*id),
         }
     }
     fn encoded_len(&self) -> usize {
@@ -809,6 +896,25 @@ impl Pending {
         epoch: u64,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
+        self.splice_batches(
+            base,
+            parent,
+            &[edits],
+            reader,
+            epoch,
+            #[cfg(debug_assertions)]
+            counts,
+        )
+    }
+    pub(crate) fn splice_batches(
+        &mut self,
+        base: SceneBase,
+        parent: SlotId,
+        batches: &[&[SpliceEdit]],
+        reader: &mut ReaderProjection,
+        epoch: u64,
+        #[cfg(debug_assertions)] counts: &mut CoreCounters,
+    ) -> Result<(), CoreFault> {
         let children = self.children.get_or_insert_with(Default::default);
         let old = children.get(parent.slot);
         let mut p = old
@@ -817,16 +923,7 @@ impl Pending {
         // Acknowledging a flight changes the named base, but the suffix already
         // references precisely that order. Other parents may have advanced the epoch.
         p.base = base;
-        let next = coalesce_splices(
-            &p,
-            TurnSplices {
-                base,
-                parent,
-                head: epoch,
-                anchors: &[],
-                edits,
-            },
-        )?;
+        let next = coalesce_splices_batches(&p, base, parent, epoch, &[], batches)?;
         let bytes = next.encoded_len();
         self.bytes = (self.bytes - old.map_or(0, |p| p.encoded_len()))
             .checked_add(bytes)
@@ -877,7 +974,7 @@ impl Pending {
             .map(|row| base.nodes.read_row(row))
             .filter(|node| node.id == id);
         let old_directed = match &previous {
-            None => base.directed(id),
+            None => old.is_some() && base.directed_slot(id.slot),
             Some(_) => old
                 .as_ref()
                 .is_some_and(|n| n.layout.is_some_and(|l| l.parent.is_some())),
@@ -969,26 +1066,24 @@ pub struct SceneDelta {
 }
 impl SceneDelta {
     pub fn records(&self) -> impl Iterator<Item = (NodeEdit, Option<ChildSplice>)> + '_ {
-        (0..self.pending.edits.len()).filter_map(|i| {
-            let EditRecord {
-                edit,
-                directed,
-                promoted,
-                ..
-            } = self.pending.edits.select(i)?;
-            let edit = edit.unpack();
-            let id = edit.id();
-            let splice = match edit {
-                _ if directed => None,
-                NodeEdit::Updated(_) if !promoted => None,
-                _ => Some(ChildSplice {
-                    index: self.head.nodes.rank(id.slot)
-                        - self.head.directed.as_ref().map_or(0, |t| t.rank(id.slot)),
-                    remove_count: u32::from(matches!(edit, NodeEdit::Removed(_))),
-                    inserted: (promoted || matches!(edit, NodeEdit::Created(_))).then_some(id),
-                }),
-            };
-            Some((edit, splice))
+        let mut cursor = self.pending.edits.iter();
+        core::iter::from_fn(move || {
+            cursor.next_mapped(|record| {
+                let edit = record.edit.unpack_ref();
+                let id = edit.id();
+                let splice = match edit {
+                    _ if record.directed => None,
+                    NodeEdit::Updated(_) if !record.promoted => None,
+                    _ => Some(ChildSplice {
+                        index: self.head.nodes.rank(id.slot)
+                            - self.head.directed.as_ref().map_or(0, |t| t.rank(id.slot)),
+                        remove_count: u32::from(matches!(edit, NodeEdit::Removed(_))),
+                        inserted: (record.promoted || matches!(edit, NodeEdit::Created(_)))
+                            .then_some(id),
+                    }),
+                };
+                (edit, splice)
+            })
         })
     }
     /// The border and scroll bounds this revision froze for a node of its records, which its
@@ -997,190 +1092,10 @@ impl SceneDelta {
         self.head.extended(id)
     }
     pub fn child_splices(&self) -> impl Iterator<Item = D2Splice> + '_ {
-        self.pending
-            .children
-            .iter()
-            .flat_map(|t| (0..t.len()).flat_map(|i| t.select(i).unwrap().records()))
-    }
-    pub fn encode(&self) -> Result<Vec<u8>, CoreFault> {
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(self.pending.bytes)?;
-        for (edit, splice) in self.records() {
-            let id = edit.id();
-            let fields = match &edit {
-                NodeEdit::Created(n) | NodeEdit::Updated(n) if n.properties.present() => 0x80,
-                _ => 0,
-            };
-            bytes.push(
-                fields
-                    | match &edit {
-                        NodeEdit::Created(n) | NodeEdit::Updated(n)
-                            if n.layout.is_some_and(|l| l.precise.is_some()) =>
-                        {
-                            0x20
-                        }
-                        _ => 0,
-                    }
-                    | match &edit {
-                        NodeEdit::Created(n) | NodeEdit::Updated(n)
-                            if n.layout.is_some_and(|l| l.has_presentation()) =>
-                        {
-                            0x40
-                        }
-                        _ => 0,
-                    }
-                    | match &edit {
-                        NodeEdit::Created(n) | NodeEdit::Updated(n)
-                            if n.layout.is_some() && self.extended(n.id).0 != 0 =>
-                        {
-                            0x10
-                        }
-                        _ => 0,
-                    }
-                    | match edit {
-                        NodeEdit::Created(ref n) if splice.is_none() => {
-                            if n.layout.is_some() {
-                                7
-                            } else {
-                                6
-                            }
-                        }
-                        NodeEdit::Removed(_) if splice.is_none() => 8,
-                        NodeEdit::Updated(_) if splice.is_some() => 10,
-                        NodeEdit::Created(ref n) if n.layout.is_some() => 4,
-                        NodeEdit::Updated(ref n) if n.layout.is_some() => 5,
-                        NodeEdit::Created(_) => 1,
-                        NodeEdit::Updated(_) => 2,
-                        NodeEdit::Removed(_) => 3,
-                    },
-            );
-            bytes.extend_from_slice(&id.slot.to_le_bytes());
-            bytes.extend_from_slice(&id.generation.to_le_bytes());
-            if let NodeEdit::Created(n) | NodeEdit::Updated(n) = edit {
-                bytes.extend_from_slice(
-                    &u32::try_from(n.text.len())
-                        .map_err(|_| CoreFault::OutOfBounds)?
-                        .to_le_bytes(),
-                );
-                n.text.0.read(|v| bytes.extend_from_slice(v.as_bytes()));
-                if let Some(layout) = n.layout {
-                    let parent = layout.parent.unwrap_or(SlotId {
-                        slot: u32::MAX,
-                        generation: 0,
-                    });
-                    bytes.extend_from_slice(&parent.slot.to_le_bytes());
-                    bytes.extend_from_slice(&parent.generation.to_le_bytes());
-                    for v in [
-                        layout.rect.x,
-                        layout.rect.y,
-                        layout.rect.width,
-                        layout.rect.height,
-                        layout.baseline,
-                        if layout.text.precise_size == 0 {
-                            layout.font_size
-                        } else {
-                            layout.text.precise_size as i32
-                        },
-                    ] {
-                        bytes.extend_from_slice(&v.to_le_bytes());
-                    }
-                    bytes.extend_from_slice(&layout.color.to_le_bytes());
-                    bytes.extend_from_slice(&[layout.direction as u8, layout.display as u8]);
-                    if layout.has_presentation() {
-                        bytes.extend_from_slice(&[
-                            layout.text.flags(),
-                            layout.text.alignment,
-                            layout.appearance | u8::from(layout.relative) << 2,
-                        ]);
-                        bytes.extend_from_slice(&layout.text.weight.to_le_bytes());
-                        let start = layout.text.start;
-                        if start != Default::default() {
-                            bytes.push(u8::from(start.weight_said) | start.leading_flags());
-                            bytes.extend_from_slice(&start.weight.to_le_bytes());
-                            bytes.extend_from_slice(&start.leading.to_le_bytes());
-                        }
-                        layout
-                            .text
-                            .face
-                            .encode(layout.text.ink_flags(), layout.dark, &mut bytes);
-                    }
-                    if let Some(frame) = layout.precise {
-                        for v in frame.bits() {
-                            bytes.extend_from_slice(&v.to_le_bytes());
-                        }
-                    }
-                    #[cfg(exact_typography)]
-                    bytes.extend_from_slice(&layout.content_baseline.to_le_bytes());
-                    let (extended, beside) = self.extended(n.id);
-                    let beside = beside.unwrap_or_default();
-                    if extended != 0 {
-                        bytes.push(extended);
-                    }
-                    if extended & 1 != 0 {
-                        let border = beside.border;
-                        for w in border.widths {
-                            bytes.extend_from_slice(&w.to_le_bytes());
-                        }
-                        for (light, dark) in border.colours {
-                            bytes.extend_from_slice(&light.to_le_bytes());
-                            bytes.extend_from_slice(&dark.to_le_bytes());
-                        }
-                        bytes.push(border.roles);
-                    }
-                    if let Some(s) = beside.scroll().filter(|_| extended & 2 != 0) {
-                        for v in [
-                            s.left,
-                            s.top,
-                            s.width,
-                            s.height,
-                            s.overflow_width,
-                            s.overflow_height,
-                            s.overflow_bottom,
-                        ] {
-                            bytes.extend_from_slice(&v.to_le_bytes());
-                        }
-                    }
-                    if extended & 4 != 0 {
-                        let t = beside.typography;
-                        bytes.extend_from_slice(&t.spacing.to_le_bytes());
-                        bytes.extend_from_slice(&t.clamp.to_le_bytes());
-                        bytes.extend_from_slice(&[t.whitespace, t.overflow, t.decoration]);
-                    }
-                    if let Some(interactive) = beside.interactive {
-                        bytes.push(interactive.into());
-                    }
-                    if extended & 64 != 0 {
-                        bytes.extend_from_slice(&beside.paint_body.to_le_bytes());
-                    }
-                }
-                n.properties.encode(&mut bytes);
-            }
-            if let Some(s) = splice {
-                bytes.extend_from_slice(&s.index.to_le_bytes());
-            }
-        }
-        for s in self.child_splices() {
-            bytes.push(9);
-            for v in [
-                s.parent.slot,
-                s.parent.generation,
-                s.index,
-                s.remove_count,
-                s.inserted_slice.len() as u32,
-            ] {
-                bytes.extend_from_slice(&v.to_le_bytes())
-            }
-            for id in s.inserted_slice {
-                bytes.extend_from_slice(&id.slot.to_le_bytes());
-                bytes.extend_from_slice(&id.generation.to_le_bytes())
-            }
-        }
-        #[cfg(test)]
-        if self.unwritten_border {
-            return Ok(bytes);
-        }
-        debug_assert_eq!(bytes.len(), self.pending.bytes);
-        Ok(bytes)
+        self.pending.children.iter().flat_map(|t| {
+            let mut cursor = t.iter();
+            core::iter::from_fn(move || cursor.next_mapped(PendingSplices::records)).flatten()
+        })
     }
     /// What follows a node's layout, bit 0 its border and bit 1 its scroll bounds, and the
     /// values the head holds.
@@ -1232,8 +1147,11 @@ impl Scene {
     }
     pub fn visible(&self, id: SlotId) -> bool {
         // A removed published slot cannot be live again until its removal is acknowledged.
-        match self.pending.edits.get(id.slot) {
-            Some(r) => r.edit.id() == id && !matches!(r.edit, StoredEdit::Created(_)),
+        match self.pending.edits.at(id.slot, |h| {
+            let r = self.pending.edits.read_row(h);
+            r.edit.id() == id && !matches!(r.edit, StoredEdit::Created(_))
+        }) {
+            Some(visible) => visible,
             None => self.reader.current(id.slot) == Some(id),
         }
     }
@@ -1332,27 +1250,30 @@ impl crate::CoreSession {
     /// creates, removes or moves a node, which only a walk of the head can publish.
     pub fn pending_updates(&self) -> Option<alloc::vec::Vec<TextNode>> {
         let pending = &self.scene.pending;
-        if pending.children.as_ref().is_some_and(|t| t.len() != 0) {
+        if pending.updates != pending.edits.len()
+            || pending.children.as_ref().is_some_and(|t| t.len() != 0)
+        {
             return None;
         }
-        let mut updates = alloc::vec::Vec::new();
-        for i in 0..pending.edits.len() {
-            match pending.edits.select(i)? {
-                EditRecord {
-                    edit: StoredEdit::Updated(node),
-                    promoted: false,
-                    ..
-                } => updates.push(node.read(Clone::clone)),
-                _ => return None,
+        let mut updates = alloc::vec::Vec::with_capacity(pending.edits.len() as usize);
+        let all_updates = pending.edits.for_each_while(|record| match record {
+            EditRecord {
+                edit: StoredEdit::Updated(node),
+                promoted: false,
+                ..
+            } => {
+                updates.push(node.read(Clone::clone));
+                true
             }
-        }
-        Some(updates)
+            _ => false,
+        });
+        all_updates.then_some(updates)
     }
     /// Row edits in slot order, including removals. Sibling reordering alone
     /// changes no row. Readers that only need identities can skip the row copies.
     pub fn pending_edit_ids(&self) -> impl Iterator<Item = SlotId> + '_ {
-        let edits = &self.scene.pending.edits;
-        (0..edits.len()).map(|i| edits.select(i).expect("pending edit index").edit.id())
+        let mut cursor = self.scene.pending.edits.iter();
+        core::iter::from_fn(move || cursor.next_mapped(|record| record.edit.id()))
     }
     /// The pending delta's records, each read once: the nodes it updates, creates and
     /// removes, and the parents whose child order it changes, each alive in the head.
@@ -1374,15 +1295,15 @@ impl crate::CoreSession {
 
     /// Visit every directed pending edit and changed parent without cloning rows.
     /// A root change or promotion returns `None`. The first `false` stops the visit.
+    /// Keep earlier revisions alive while a callback borrows a created or updated
+    /// row. Releasing their rows can require a mutable borrow of the same pool.
     pub fn visit_pending(&self, mut visit: impl FnMut(PendingItem<'_>) -> bool) -> Option<bool> {
         let pending = &self.scene.pending;
-        for i in 0..pending.edits.len() {
-            let EditRecord {
-                edit,
-                directed,
-                promoted,
-                ..
-            } = pending.edits.select(i)?;
+        // A visitor may release a frozen delta that shares these directory pools.
+        let mut edits = pending.edits.iter();
+        while let Some((edit, directed, promoted)) =
+            edits.next_mapped(|r| (r.edit.clone(), r.directed, r.promoted))
+        {
             let keep = match edit {
                 _ if promoted => return None,
                 StoredEdit::Updated(node) => node.read(|n| visit(PendingItem::Updated(n))),
@@ -1397,17 +1318,16 @@ impl crate::CoreSession {
             }
         }
         let created = |id: SlotId| {
-            matches!(
-                pending.edits.get(id.slot),
-                Some(EditRecord {
-                    edit: StoredEdit::Created(_),
-                    ..
+            pending
+                .edits
+                .at(id.slot, |h| {
+                    matches!(pending.edits.read_row(h).edit, StoredEdit::Created(_))
                 })
-            )
+                .unwrap_or(false)
         };
-        for t in pending.children.iter() {
-            for i in 0..t.len() {
-                let parent = t.select(i)?.parent();
+        if let Some(children) = &pending.children {
+            let mut cursor = children.iter();
+            while let Some(parent) = cursor.next_mapped(PendingSplices::parent) {
                 if self.scene.reader.current(parent.slot) == Some(parent)
                     && !created(parent)
                     && !visit(PendingItem::Parent(parent))
