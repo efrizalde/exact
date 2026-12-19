@@ -161,24 +161,9 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
         return None;
     }
     match plan.str(row.source) {
-        "exactTime" => {
-            if row.args.len != 0 {
-                return None;
-            }
-            project_time(plan, row.ty, facts)
-        }
-        "exactDelivery" => {
-            if row.args.len != 0 {
-                return None;
-            }
-            project_delivery(plan, row.ty, &facts.delivery)
-        }
-        "exactActivities" => {
-            if row.args.len != 0 {
-                return None;
-            }
-            project_activities(plan, row.ty, facts)
-        }
+        "exactTime" if row.args.len == 0 => project_time(plan, row.ty, facts),
+        "exactDelivery" if row.args.len == 0 => project_delivery(plan, row.ty, &facts.delivery),
+        "exactActivities" if row.args.len == 0 => project_activities(plan, row.ty, facts),
         "exactSurface" => {
             let name = surface_name(plan, row)?;
             project_surface(plan, row.ty, facts.surfaces.get(name).map(String::as_str))
