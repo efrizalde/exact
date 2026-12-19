@@ -66,7 +66,7 @@ How the app appears outside its own window: the system's menus, share sheets, li
 | `watch` | `{ source, component }` | The app's Apple Watch screen: a Contract file beside `app.contract` and its root component, compiled to its own live plan. |
 | `purchases` | `{ catalog }` | In-app purchases: `catalog` is a JSON file of products, relative to `app.json`, whose ids are the products set up in App Store Connect and Play Console. |
 | `audio_session` | `ambient`, `playback` or `playback-mix` | The audio session the app's sounds share. `ambient` (default) mixes with other apps and obeys the silent switch, `playback` ignores the switch and interrupts other audio, and `playback-mix` ignores the switch and mixes with other audio. |
-| `background_tasks` | list of `{ id, kind, handler, constraints }` | For each background sync task, set `kind` to `refresh` or `processing`. The `handler` names an exported app function that takes no arguments. The `constraints` set the network requirement (`any`, `connected`, `unmetered`) and platform power flags (`ios.requiresExternalPower`, `android.charging`). iOS derives `UIBackgroundModes`, physical `BGTaskSchedulerPermittedIdentifiers` slots, and pre-scene registration from this list. See [`@exact/background`](../../modules/PACKAGES.md#exactbackground). |
+| `background_tasks` | list of `{ id, kind, handler, constraints }` | Background sync tasks. `kind` is `refresh` or `processing`; `handler` names the exported zero-argument app source; `constraints` fixes network (`any`, `connected`, `unmetered`) and platform power flags (`ios.requiresExternalPower`, `android.charging`). iOS derives `UIBackgroundModes`, physical `BGTaskSchedulerPermittedIdentifiers` slots, and pre-scene registration from this list. See [`@exact/background`](../../modules/PACKAGES.md#exactbackground). |
 
 ### Tool metadata on iOS
 
@@ -320,7 +320,7 @@ Switches for `exact --static-web build`. See the [web reference](../../web/READM
 |---|---|---|
 | `web` | `{ url_states, snapshots }` | The finite URL states a static build publishes and their snapshots; see [URL snapshots](../../web/README.md#url-snapshots). |
 | `web_host` | `patterns` or `exact-path` | Whether the host that serves the build routes by pattern (`patterns`, default) or only by exact path (`exact-path`). A single client shell needs `patterns`. |
-| `web_routes` | object | Route publication: `client_shell` publishes one shared document for client routes, `reserved_literals`, `preserve_query_order` and `numbered_queries`. |
+| `web_routes` | object | `client_shell` publishes one document for all client routes. With `reserved_literals`, a literal path wins over a later capture, including in tabs. This option excludes typed parameters, redirects and static pages. `preserve_query_order` keeps query keys in order. `numbered_queries` lists keys that also accept a suffix such as `-1`. |
 | `web_entries` | list of paths | Paths to pre-render beyond `/`. |
 | `web_closure_limit` | integer from 1 to 4096 | The most URLs the build pre-renders as cold documents. Default: 512. |
 | `web_drawers` | object | Canvas 2D drawers by name, each `{ wasm, memory_pages }`: a WebAssembly file inside the app and its fixed memory, 1 to 65536 pages. |

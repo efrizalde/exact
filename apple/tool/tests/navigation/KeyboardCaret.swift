@@ -12,8 +12,15 @@
       let body = SessionView(frame: panel.bounds, identity: 4)
       panel.addSubview(body)
       noteController.sessions = [body]
+      final class ActiveNote: UITextView {
+        var selecting = false
+        override var isTracking: Bool { selecting || super.isTracking }
+        override var isFirstResponder: Bool { true }
+      }
       final class NoteList: UIScrollView {
         var simulatedDrag = false
+        var simulatedDeceleration = false
+        override var isDecelerating: Bool { simulatedDeceleration }
         override var isDragging: Bool { simulatedDrag }
       }
       let list = NoteList(frame: panel.bounds)
@@ -71,6 +78,45 @@
       phone.current = true
       KeyboardHost.revealInsertionPoint(note, in: body)
       check(caretVisible(), "typing below the keyboard left the last line covered")
+      list.contentOffset = before
+      // Both the viewport and the selection can request a reveal while
+      // UIKit is still moving a different scroll view on the editor's path.
+      let page = NoteList(frame: panel.bounds)
+      page.contentInsetAdjustmentBehavior = .never
+      page.contentSize = list.frame.size
+      page.contentInset.bottom = 662
+      body.addSubview(page)
+      page.addSubview(list)
+      page.tag = 10
+      body.views[10] = page
+      body.scrollInsets.applied[10] = .init()
+      let offset = page.contentOffset
+      func unchanged() -> Bool {
+        list.contentOffset == before && page.contentOffset == offset
+      }
+      page.simulatedDrag = true
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(unchanged(), "the docked editor moved during its parent's drag")
+      KeyboardHost.revealCaret(in: list, owner: body, previous: 336, clearance: 662)
+      check(unchanged(), "a keyboard resize interrupted the parent's drag")
+      page.simulatedDrag = false
+      body.scrollInsets.applied[8] = nil
+      list.simulatedDeceleration = true
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(unchanged(), "a selection moved the page during inner deceleration")
+      KeyboardHost.revealCaret(in: page, owner: body, previous: nil, clearance: 662)
+      check(unchanged(), "a keyboard resize interrupted inner deceleration")
+      list.simulatedDeceleration = false
+      KeyboardHost.revealCaret(in: page, owner: body, previous: nil, clearance: 662)
+      check(page.contentOffset != offset, "the outer list failed to resume")
+      page.contentOffset = offset
+      body.scrollInsets.applied[8] = .init()
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(caretVisible() && page.contentOffset == offset, "the inner list failed to resume")
+      body.addSubview(list)
+      page.removeFromSuperview()
+      body.views[10] = nil
+      body.scrollInsets.applied[10] = nil
       // Tapping a partly visible line changes only the selection. The
       // enclosing list can still expose the full caret above the keyboard.
       note.selectedRange = NSRange(location: 9, length: 0)
@@ -82,7 +128,9 @@
       KeyboardHost.revealInsertionPoint(note, in: body)
       check(list.contentOffset == manual, "a selection interrupted the reader's drag")
       list.simulatedDrag = false
+      note.selecting = true
       KeyboardHost.revealInsertionPoint(note, in: body)
+      note.selecting = false
       check(caretVisible(), "a selection stayed behind the docked keyboard until typing")
       check(note.selectedRange == NSRange(location: 9, length: 0), "reveal moved the selection")
       note.selectedRange = NSRange(location: note.text.utf16.count, length: 0)
@@ -93,6 +141,18 @@
       postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
       KeyboardHost.revealCaret(in: list, owner: body, previous: 662, clearance: 662)
       check(list.contentOffset == .zero, "unchanged keyboard reclaimed a manual scroll")
+      // Document padding can pay part of the obstruction. The adjusted
+      // inset then describes more travel than the keyboard leaves visible.
+      list.contentInset.bottom -= 40
+      list.contentOffset.y = clip.minY - list.adjustedContentInset.top
+      body.scrollInsets.applied[8]?.credit.bottom = 40
+      check(caretVisible(), "the native inset alone must allow the last line")
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      let last = note.convert(note.caretRect(for: note.selectedTextRange!.end), to: list)
+      check(
+        list.bounds.inset(by: list.adjustedContentInset).maxY - 40 >= last.maxY,
+        "credited padding left the caret under the keyboard")
+      check(list.contentInset.bottom == 622, "revealing the caret rewrote the signed range")
       // A content resize spends the keyboard clearance in the frame.
       body.scrollInsets.applied.removeAll()
       list.contentInset = .zero
@@ -252,6 +312,20 @@
         outer.contentOffset == anchor && outer.contentInset.top == top,
         "the outer reader moved when the inner editor had room")
 
+      // The same edge can move into the parent document without
+      // moving the controller or increasing native scroll travel.
+      outer.contentInset.top = 0
+      outer.contentOffset = anchor
+      body.scrollInsets.applied[10] = .init(keyboard: false)
+      body.scrollInsets.applied[10]?.credit.top = top
+      list.contentOffset = rest
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(
+        cursor().minY >= across.maxY && outer.contentOffset == anchor,
+        "a floating keyboard pushed the caret under a credited header")
+      body.scrollInsets.applied[10] = nil
+      outer.contentInset.top = top
+      outer.contentOffset = anchor
       list.contentOffset = rest
       outer.simulatedDrag = true
       floatKeys(across.offsetBy(dx: 0, dy: 1))

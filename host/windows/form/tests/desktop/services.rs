@@ -391,6 +391,7 @@ enum Trial<'a> {
     Scroll,
     Spelling,
     Drag,
+    Split,
     Reflow,
 }
 
@@ -447,6 +448,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     let page = form.stage().unwrap();
     show(&mut form, page, view, false);
     let scopes = match trial {
+        Trial::Split => return actions::check_split(&window, &events),
         Trial::Drag => return actions::check_release(&window, &events),
         Trial::Search => return actions::check_search(&window),
         Trial::Submit => return actions::check_submit(&window, &mut form, &events),

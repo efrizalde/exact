@@ -949,7 +949,7 @@ impl Turn<'_> {
         kind: LayoutKind,
         space: Constraints,
         site: StyleSite,
-        before: Option<SlotId>,
+        before: Option<&mut crate::keyed::InsertPoint>,
     ) -> Result<SlotId, CoreFault> {
         let id = self.create_text(text)?;
         self.stage(|s| {

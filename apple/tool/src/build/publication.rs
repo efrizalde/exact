@@ -565,12 +565,16 @@ pub(super) fn check_executable_markers(
     Ok(())
 }
 
-/// A new native selection owns its whole bundle, including removed providers.
+/// Recreate the bundle to drop removed providers and all standalone icons
+/// from the previous catalog, including sizes the new build no longer uses.
 pub(super) fn prepare_bundle(bundle: &Path) -> Result<()> {
     if bundle.is_symlink() {
         return Err("product bundle cannot be a symlink".into());
     }
-    if bundle.join("ExactModules.json").is_file() || bundle.join("Frameworks").is_dir() {
+    if bundle.join("ExactModules.json").is_file()
+        || bundle.join("Frameworks").is_dir()
+        || bundle.join("Assets.car").is_file()
+    {
         fs::remove_dir_all(bundle).map_err(|e| e.to_string())?;
     }
     fs::create_dir_all(bundle).map_err(|e| e.to_string())?;

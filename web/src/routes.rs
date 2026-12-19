@@ -47,13 +47,13 @@ pub(crate) fn input(plan: &Plan) -> bool {
 }
 #[path = "route_locations.rs"]
 mod locations;
-use locations::{declared_rows, location_table};
+use locations::location_table;
 pub(crate) use locations::{location_params, location_rows, CheckedLocations, LocationLookup};
 
 pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
     if plan.route_params.is_empty()
         && plan.redirects.is_empty()
-        && !plan.routes.iter().any(|r| r.tab)
+        && (plan.facts.route_options.reserve_literals || !plan.routes.iter().any(|r| r.tab))
     {
         location_table(plan, |table| match table.open(raw) {
             Ok(value) => table.url(&value).map_err(|e| e.to_string()),
@@ -74,9 +74,14 @@ pub(crate) fn hint_routes(
     plan: &Plan,
     addresses: BTreeSet<String>,
 ) -> Result<BTreeSet<String>, String> {
-    let (rows, params, queries) = declared_rows(plan);
-    exact_location::match_route_names(&rows, &params, &queries, &addresses)
-        .map_err(|e| e.to_string())
+    let fallback = plan
+        .routes
+        .iter()
+        .find(|r| r.notfound)
+        .map(|r| plan.str(r.name));
+    location_table(plan, |table| {
+        Ok(table.match_route_names(&addresses, fallback))
+    })
 }
 
 fn is_scheme_relative(trimmed: &str) -> bool {

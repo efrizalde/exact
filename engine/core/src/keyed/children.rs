@@ -10,8 +10,7 @@ impl Turn<'_> {
             let children = self
                 .session
                 .keyed
-                .parents
-                .get(parent.bits())
+                .child_order(parent)
                 .ok_or(CoreFault::InvalidPlan)?;
             order.push(children.rank_rendered(id)?);
             id = parent;
@@ -22,12 +21,25 @@ impl Turn<'_> {
 }
 
 impl Collections {
-    pub(crate) fn children(&mut self, p: SlotId) -> &mut CountedOrderTree {
+    // A declared parent with no other children can use the source order
+    // directly. Its trailing site marker contributes no rendered width.
+    fn child_order(&self, p: SlotId) -> Option<&CountedOrderTree> {
+        self.parents
+            .get(p.bits())
+            .or_else(|| self.get(p).map(|c| &c.order))
+    }
+    pub(crate) fn children(&mut self, p: SlotId) -> Result<&mut CountedOrderTree, CoreFault> {
         if self.parents.get(p.bits()).is_none() {
-            self.parents
-                .put(p.bits(), CountedOrderTree::new(self.orders.clone()))
+            let order = if let Some(collection) = self.get(p) {
+                let mut order = collection.order.try_clone()?;
+                order.insert_in_turn(order.len(), p, 0)?;
+                order
+            } else {
+                CountedOrderTree::new(self.orders.clone())
+            };
+            self.parents.put(p.bits(), order);
         }
-        self.parents.get_mut(p.bits()).unwrap()
+        Ok(self.parents.get_mut(p.bits()).unwrap())
     }
 }
 fn cut(index: u32, remove: u32) -> SpliceEdit {
@@ -113,19 +125,44 @@ impl CoreSession {
         &mut self,
         p: SlotId,
         id: SlotId,
-        before: Option<SlotId>,
+        before: Option<&mut InsertPoint>,
     ) -> Result<(), CoreFault> {
         self.scratch.journal.before_keyed(&self.keyed)?;
-        let order = self.keyed.children(p);
-        let at = match before {
-            Some(anchor) => order.rank_logical(anchor)?,
+        if matches!(before.as_deref(),Some(InsertPoint::Before(anchor)) if *anchor == p)
+            && self.keyed.parents.get(p.bits()).is_none()
+        {
+            // The first child is already appended. Its source order is installed
+            // by the same receipt before the next edit can observe it.
+            return self.stage_children(
+                p,
+                [SpliceEdit::Replace {
+                    index: 0,
+                    remove: 0,
+                    insert: vec![id],
+                }],
+            );
+        }
+        let order = self.keyed.children(p)?;
+        let at = match before.as_deref() {
+            Some(InsertPoint::Before(anchor)) => order.rank_logical(*anchor)?,
+            Some(InsertPoint::Next { at, .. }) => *at,
             None => order.len(),
         };
         let index = order.insert_in_turn(at, id, 1)?;
         // Mount appended the physical box. Only a following rendered sibling
         // changes its placement; a trailing zero-width site is already in place.
-        if index + 1 < order.rendered_len() {
-            let next = order.select_rendered(index + 1)?.0;
+        let following = match before.as_deref() {
+            Some(InsertPoint::Next { following, .. }) => *following,
+            _ if index + 1 < order.rendered_len() => Some(order.select_rendered(index + 1)?.0),
+            _ => None,
+        };
+        if let Some(point) = before {
+            *point = InsertPoint::Next {
+                at: at + 1,
+                following,
+            };
+        }
+        if let Some(next) = following {
             self.layout.place_before(
                 id,
                 p,
@@ -169,7 +206,7 @@ impl CoreSession {
         anchor: SlotId,
         forward: Option<bool>,
     ) -> Result<(), CoreFault> {
-        let order = self.keyed.children(p);
+        let order = self.keyed.children(p)?;
         let old = order.rank_logical(id)?;
         let target = order.rank_logical(anchor)?;
         let to = target - u32::from(old < target);
@@ -242,7 +279,7 @@ impl CoreSession {
             }
             let mut rows = &ids[..count];
             while !rows.is_empty() {
-                let (index, n) = self.keyed.children(parent).remove_rows(rows)?;
+                let (index, n) = self.keyed.children(parent)?.remove_rows(rows)?;
                 if len > 0 && index != start {
                     self.stage_children(parent, [cut(start, len)])?;
                     len = 0;
@@ -277,17 +314,14 @@ impl CoreSession {
         handled_parent: Option<SlotId>,
     ) -> Result<(), CoreFault> {
         let parent = self.layout.parent(id).ok().flatten();
-        if parent.is_none()
-            && self.keyed.parents.get(id.bits()).is_none()
-            && self.window(id).is_none()
-        {
+        if parent.is_none() && self.keyed.child_order(id).is_none() && self.window(id).is_none() {
             return Ok(());
         }
         self.scratch.journal.before_keyed(&self.keyed)?;
         self.keyed.windows.remove(id.bits());
         // Skip a parent whose order was staged as a run or will be cleared as it leaves.
         if let Some(p) = parent.filter(|p| Some(*p) != handled_parent) {
-            let order = self.keyed.children(p);
+            let order = self.keyed.children(p)?;
             let (index, remove) = order.remove_in_turn(id)?;
             self.stage_children(
                 p,
@@ -297,7 +331,7 @@ impl CoreSession {
                 ],
             )?;
         }
-        if let Some(order) = self.keyed.parents.get(id.bits()) {
+        if let Some(order) = self.keyed.child_order(id) {
             let remove = order.rendered_len();
             if remove > 0 {
                 self.stage_children(id, [cut(0, remove)])?

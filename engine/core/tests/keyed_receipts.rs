@@ -729,3 +729,28 @@ fn exchanging_a_row_compares_the_nodes_without_replaying_the_order() {
     assert_ne!(s.scene_base().head, base.head);
     assert_eq!(s.table_work().read().orders_recomposed, before);
 }
+
+#[test]
+fn adjacent_insertions_find_their_following_sibling_once() {
+    let (mut s, p) = mount(false);
+    apply(&mut s, p, (0..40).map(|i| insert(i, i)).collect());
+    settle(&mut s);
+    let held = s.reader();
+    let ids: Vec<_> = s.collection(p).unwrap().iter().collect();
+    #[cfg(debug_assertions)]
+    let before = s.order_counters(p).tree_steps;
+    apply(&mut s, p, (0..12).map(|i| insert(2 + i, 40 + i)).collect());
+    // Two levels in each order, plus the three walks to find the anchor.
+    #[cfg(debug_assertions)]
+    assert_eq!(s.order_counters(p).tree_steps - before, 12 * 4 + 6);
+    let order = s.reader().child_order(p);
+    assert_eq!(order.len(), 52);
+    for (i, id) in s.collection(p).unwrap().iter().enumerate() {
+        assert_eq!(order.get(i as u32), Some(id));
+        if (2..14).contains(&i) {
+            assert!(held.get(id).is_none());
+        } else {
+            assert_eq!(id, ids[if i < 2 { i } else { i - 12 }]);
+        }
+    }
+}

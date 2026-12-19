@@ -147,9 +147,8 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     assert!(swift.contains("exact_session_navigation_clearance("));
     assert!(swift.contains("row.scroll != 0"));
     assert!(selected.scroll_indicators);
-    assert!(
-        swift.contains("(hit?.enclosingScrollView as? SceneScrollView)?.isLiveScrolling == true")
-    );
+    assert!(swift.contains("macScrollPath(hit).contains(where: macScrollIsLive)"));
+    assert!(swift.contains("guard !path.contains(where: macScrollIsLive)"));
     let label = contract::compile("component App\n  view\n    text \"Plain\"\n").unwrap();
     let no_scroll = select_for_plan(&label, &cfg, true);
     assert!(!no_scroll.scroll);

@@ -17,15 +17,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
 fn sim_sdk() -> String {
     let out = Command::new("xcrun")
         .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
@@ -44,6 +35,9 @@ fn sim_target() -> String {
 const KEYBOARD_LINKS_SWIFT: &str = r#"
 import UIKit
 
+@MainActor func reorderCredit(_ owner: SessionView, _ id: UInt32) -> UIEdgeInsets {
+  owner.scrollInsets.applied[id]?.credit ?? .zero
+}
 @MainActor @inline(__always) func prepareKeyboardHost(_ screen: ScreenController) {
   KeyboardHost.ensure(on: screen) { view in
     view.rested.append(FoldHost.sampleKeyboardHeight(of: view))
@@ -234,7 +228,10 @@ final class SessionView: UIView {
     let session = UnsafeMutableRawPointer(bitPattern: 1)
     var views: [UInt32: UIView] = [:]
     struct Insets {
-      struct Contribution { var keyboard = true }
+      struct Contribution {
+        var keyboard = true
+        var credit = UIEdgeInsets.zero
+      }
       var applied: [UInt32: Contribution] = [:]
     }
     var scrollInsets = Insets()
@@ -279,10 +276,6 @@ final class SessionView: UIView {
 final class KeyboardField: UITextField {
   var mockEditing = false
   override var isFirstResponder: Bool { mockEditing }
-}
-
-final class ActiveNote: UITextView {
-  override var isFirstResponder: Bool { true }
 }
 
 final class KeyboardWindow: UIWindow {
@@ -962,7 +955,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let sdk = sim_sdk();
     let fold_sdk = exact_apple_tool::build::fold_sdk_source(&sdk).unwrap();
     let triple = sim_target();
-    let swift_dir = repo_root().join("apple/swift");
+    let swift_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../swift");
     let app_src = fs::read_to_string(swift_dir.join("App.swift"))
         .unwrap()
         .replacen(
@@ -1180,13 +1173,37 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let repeated = kb_src.replace("if moved, minY == nil", "if minY == nil");
     assert_ne!(repeated, kb_src);
     let repeated_bin = compile_full(tmp.path(), &repeated, "floating_repeated");
+    let tap = kb_src.replace(".dropFirst().contains", ".contains");
+    assert_ne!(tap, kb_src);
+    let tap_bin = compile_full(tmp.path(), &tap, "tracking_selection");
+    let drag = kb_src.replace(" || scroll.isDragging", "");
+    assert_ne!(drag, kb_src);
+    let drag_bin = compile_full(tmp.path(), &drag, "nested_drag");
+    let coast = kb_src.replace(" || scroll.isDecelerating", "");
+    assert_ne!(coast, kb_src);
+    let coast_bin = compile_full(tmp.path(), &coast, "nested_deceleration");
+    let unpaid = kb_src.replace(
+        "let paid = credit(scroll, in: owner)",
+        "let paid = UIEdgeInsets.zero",
+    );
+    assert_ne!(unpaid, kb_src);
+    let unpaid_bin = compile_full(tmp.path(), &unpaid, "keyboard_unpaid");
+    let parent = kb_src.replace(
+        "let clear = visible.inset(by: credit(view, in: owner))",
+        "let clear = visible",
+    );
+    assert_ne!(parent, kb_src);
+    let parent_bin = compile_full(tmp.path(), &parent, "keyboard_parent_credit");
     let midpoint = kb_src.replace(
         "!visible.contains(caret)",
         "!visible.contains(CGPoint(x: caret.midX, y: caret.midY))",
     );
     assert_ne!(midpoint, kb_src);
     let midpoint_bin = compile_full(tmp.path(), &midpoint, "keyboard_midpoint_caret");
-    let idle = kb_src.replace("KeyboardHost.reveal(input, in: scroll)", "return");
+    let idle = kb_src.replace(
+        "KeyboardHost.reveal(input, in: scroll, owner: owner)",
+        "return",
+    );
     assert_ne!(idle, kb_src);
     let idle_bin = compile_full(tmp.path(), &idle, "keyboard_idle_edit");
     let resized = kb_src.replace("guard endsAtKeyboard(scroll),", "guard false,");
@@ -1332,6 +1349,18 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (
+            &tap_bin,
+            "a selection stayed behind the docked keyboard until typing",
+        ),
+        (
+            &drag_bin,
+            "the docked editor moved during its parent's drag",
+        ),
+        (
+            &coast_bin,
+            "a selection moved the page during inner deceleration",
+        ),
         (&stretched_bin, "the editor forgot the floating guide"),
         (
             &empty_bin,
@@ -1380,6 +1409,14 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         (
             &resized_bin,
             "a shorter port must reveal the caret without a second inset",
+        ),
+        (
+            &unpaid_bin,
+            "credited padding left the caret under the keyboard",
+        ),
+        (
+            &parent_bin,
+            "a floating keyboard pushed the caret under a credited header",
         ),
         (
             &midpoint_bin,

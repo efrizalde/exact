@@ -405,6 +405,27 @@ fn listen(text: &ITextStoreACP) -> Result<ComObject<Listener>> {
 }
 
 #[test]
+fn seeded_service_can_redirect_a_split_character_without_moving_the_range() -> Result<()> {
+    let store = Store::new(HWND::default(), field());
+    store.select_span(2..2)?;
+    store.navigate(Motion::Home, true)?;
+    let text = store.to_interface::<ITextStoreACP>();
+    let sink = listen(&text)?;
+    sink.reply.set(Reply::Select);
+    let pending = Default::default();
+    let decode = |unit| exact_windows_editor::tsf::character(&pending, unit, &store);
+    // The first write reverses the active end. The second repeats it.
+    for expected in [None, Some('🦊')] {
+        assert_eq!(store.selection(), 0..2);
+        assert_eq!(decode(0xd83e), None);
+        unsafe { text.RequestLock(TS_LF_READWRITE.0)?.ok()? };
+        assert_eq!(store.selection(), 0..2);
+        assert_eq!(decode(0xdd8a), expected);
+    }
+    unsafe { text.UnadviseSink(&sink.to_interface::<ITextStoreACPSink>()) }
+}
+
+#[test]
 fn seeded_service_insertion_queries_agree_with_writes() -> Result<()> {
     for (units, replacement, multiline) in [
         (&[13][..], None, false),
@@ -1095,6 +1116,7 @@ fn windows_text_services_edit_and_read_the_same_store() -> Result<()> {
                     .RequestEditSession(binding.client(), &session, TF_ES_SYNC | TF_ES_READWRITE)?
                     .ok()
             };
+            assert!(!binding.character(0xd83e)?);
             store.set_limit(2);
             write()?;
             assert!(read_back.replace(false));
@@ -1106,6 +1128,7 @@ fn windows_text_services_edit_and_read_the_same_store() -> Result<()> {
             assert_eq!(rejected[1].replaced, 0..2);
             assert!(rejected[1].inserted.is_empty());
             store.set_limit(4);
+            assert!(!binding.character(0xdd8a)?);
             write()?;
             assert_eq!(store.selection(), 2..2);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
