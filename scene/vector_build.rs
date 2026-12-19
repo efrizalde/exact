@@ -10,20 +10,14 @@ pub fn select(table: &Value, enabled: bool, flavor: u64) -> Value {
         }
         version(&mut out, table, flavor);
         for row in out["kinds"].as_array_mut().unwrap() {
-            if let Some(replacement) = table["vector_kinds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["name"] == row["name"])
+            if let Some(replacement) =
+                table["vector_kinds"].as_array().unwrap().iter().find(|r| r["name"] == row["name"])
             {
                 *row = replacement.clone();
             }
         }
     } else {
-        out["tables"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|r| r["feature"] != "vectors");
+        out["tables"].as_array_mut().unwrap().retain(|r| r["feature"] != "vectors");
     }
     out
 }
@@ -49,13 +43,9 @@ fn version(out: &mut Value, table: &Value, flavor: u64) {
         "admission_vector_version",
     ][flavor as usize];
     let version = table[key].as_u64().unwrap();
-    for key in [
-        "version",
-        "core_version",
-        "typography_version",
-        "native_version",
-        "admission_version",
-    ] {
+    for key in
+        ["version", "core_version", "typography_version", "native_version", "admission_version"]
+    {
         if !out[key].is_null() {
             out[key] = version.into();
         }
