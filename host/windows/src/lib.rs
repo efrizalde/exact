@@ -35,7 +35,7 @@ type Sample<C, H> = dyn FnMut(&Host<C, H>, Duration, &mut HashMap<u32, Effect>) 
 
 /// A window samples its animation on the engine thread. The next deadline
 /// and displayed commands change together after successful presentation.
-pub struct Animation<C = (), H = ()> {
+pub struct Animation<C: display::Calls = (), H: display::Http = ()> {
     sample: Option<Box<Sample<C, H>>>,
     next: Option<Duration>,
     projected: Option<u64>,
