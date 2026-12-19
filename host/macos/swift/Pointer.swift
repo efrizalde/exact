@@ -11,6 +11,7 @@ struct MacPointerTarget {
 
 func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   exact_snapshot_row(snapshot.raw, SceneTable.pointertarget.rawValue, UInt64(id)) != nil
+    || exact_snapshot_row(snapshot.raw, SceneTable.transform.rawValue, UInt64(id)) != nil
 }
 
 @MainActor func applyMacPointerTarget(_ view: NSView, _ snapshot: Snapshot, _ id: UInt32) {
@@ -166,16 +167,17 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   ) {
     guard c.panning, live(c, host)?.pointerTarget.touch == c.touch else { return }
     let p = c.last.locationInWindow
+    let scale = host.pointerRoot === host ? host.pageZoom.factor : 1
     if p != c.delivered {
       let previous = c.delivered
       c.delivered = p
-      send(host, c, .pan, "\(p.x - previous.x),\(previous.y - p.y)")
+      send(host, c, .pan, "\((p.x - previous.x) / scale),\((previous.y - p.y) / scale)")
     }
     guard ending, held === c, live(c, host)?.pointerTarget.touch == c.touch else { return }
     if interrupted && c.touch & 16 != 0 {
       send(host, c, .pancancel, "")
     } else if c.touch & 8 != 0 {
-      send(host, c, .panrelease, "\(c.velocity.x),\(c.velocity.y)")
+      send(host, c, .panrelease, "\(c.velocity.x / scale),\(c.velocity.y / scale)")
     }
   }
 

@@ -111,6 +111,12 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         None,
         &mut jvm_stubs,
     );
+    collect_files(
+        &root.join("android/hybrid/tests/jvm/image_stubs"),
+        "java",
+        None,
+        &mut jvm_stubs,
+    );
     run_checked(
         jdk.command("javac")
             .args(["--release", "17", "-cp"])
@@ -134,12 +140,16 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/url/Grants.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GeometryProjectionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GrowingFieldTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ListRevealsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ScrollSnapTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/GradientCanvasTest.kt"));
     let full_cp = std::env::join_paths([&android_jar, &shell_classes, &stdlib]).unwrap();
     run_checked(
         kotlinc()
@@ -201,7 +211,10 @@ object PlainStubParityTest {
         check(!EXACT_FIELD_SIZING_ENABLED) { "stub build must compile with EXACT_FIELD_SIZING_ENABLED=false" }
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
+        check(!LIST_REVEALS)
         val s = SceneState()
+        val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        check(s.applyDelta(empty.putLong(1L).putInt(1).put(1.toByte()).array()) == null)
         val rail = SceneNode(4).apply {
             width = 240f
             contentWidth = 720f
@@ -243,6 +256,7 @@ object PlainStubParityTest {
             "plain stub build must not retire video under rounded cover inside translucent group"
         }
         check(!s.isOverflowAncestor(1)) { "plain stub build disables overflow ancestry" }
+        check(!s.gradients.hasGradient(1) && !s.gradients.isOpaque(1)) { "plain stub build disables gradients" }
         val btn = SceneNode(4).apply {
             parentId = 1
             kind = KIND_BUTTON
@@ -332,6 +346,10 @@ object PlainStubParityTest {
         "kotlinc PlainStubParityTest against stub_classes",
     );
     fs::remove_file(stub_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
+    fs::remove_file(stub_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
+    for class in ["PlacementStubKt", "PlacementStub", "PlacementNative"] {
+        fs::remove_file(stub_classes.join(format!("exact/android/{class}.class"))).unwrap();
+    }
     let android = stub_classes.join("exact/android");
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
@@ -365,6 +383,45 @@ object PlainStubParityTest {
         let path = stub_classes.join(facade);
         if path.exists() {
             fs::remove_file(&path).unwrap();
+        }
+    }
+    let image_classes = stage.0.join("image-classes");
+    let java = root.join("android/hybrid/app/src/main/java/exact/android");
+    let mut image_kt = stub_kt.clone();
+    image_kt.retain(|p| !p.ends_with("ImageStoreStub.kt") && !p.ends_with("ExactSymbolStub.kt"));
+    image_kt.push(java.join("symbols/ExactSymbolRenderer.kt"));
+    image_kt.push(java.join("images/AppFiles.kt"));
+    image_kt.push(java.join("images/ImageStore.kt"));
+    image_kt.push(java.join("images/ImageDiskCache.kt"));
+    image_kt.push(root.join("android/hybrid/compile/ImageResultsStub.kt"));
+    run_checked(
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&stub_cp)
+            .args(&image_kt)
+            .arg("-d")
+            .arg(&image_classes),
+        "kotlinc images without handlers",
+    );
+    fs::remove_file(image_classes.join("exact/android/images/ImageResultsStubKt.class")).unwrap();
+    for classes in [&stub_classes, &image_classes] {
+        fs::remove_file(classes.join("exact/android/ImageEventsStubKt.class")).unwrap();
+        let mut plain_classes = Vec::new();
+        collect_files(classes, "class", None, &mut plain_classes);
+        for class in plain_classes {
+            let bytes = fs::read(&class).unwrap();
+            for absent in [
+                "ImageEventsStubKt",
+                "ImageResultsStubKt",
+                "ImageResults",
+                "ImageRequest",
+                "bindImageEvents",
+            ] {
+                assert!(
+                    !bytes.windows(absent.len()).any(|s| s == absent.as_bytes()),
+                    "plain app references {absent} in {class:?}"
+                );
+            }
         }
     }
     let plain_run_cp = std::env::join_paths([
@@ -409,6 +466,8 @@ object PlainStubParityTest {
         "kotlinc plain-video stub variant + VideoCanvasTest",
     );
     fs::remove_file(stub_video_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/ScrollSnapStubKt.class")).unwrap();
     let stub_video_facade =
         stub_video_classes.join("exact/android/ExactNativeViewHostStubKt.class");
     if stub_video_facade.exists() {
@@ -455,6 +514,13 @@ object PlainStubParityTest {
         stdout.contains("AndroidHybridRegressionTest passed"),
         "unexpected JVM output: {stdout}"
     );
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.ListPlacementTest"),
+        "java ListPlacementTest",
+    );
     let video_stdout = run_checked(
         jdk.command("java")
             .arg("-cp")
@@ -476,6 +542,17 @@ object PlainStubParityTest {
     assert!(
         wall_clock_stdout.contains("WallClockTest passed"),
         "unexpected WallClockTest output: {wall_clock_stdout}"
+    );
+    let gradient_stdout = run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.GradientCanvasTest"),
+        "java GradientCanvasTest",
+    );
+    assert!(
+        gradient_stdout.contains("GradientCanvasTest: all 6 suites passed"),
+        "unexpected GradientCanvasTest output: {gradient_stdout}"
     );
 }
 
@@ -628,6 +705,7 @@ fn app_files_resolve_like_apple_and_refuse_each_seed() {
         ("percent", " || it == '%'", ""),
         ("limit", " || size > limit", ""),
         ("roots", r#"File(cacheDir, "tmp")"#, "cacheDir"),
+        ("cancelled", "if (!current()) return false", ""),
         ("unmount", "held.keys.retainAll { urlOf(it) in shown }", ""),
         ("misses", "        missed.clear()\n", ""),
     ];

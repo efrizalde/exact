@@ -195,20 +195,17 @@ internal class ExactDialogHost(
 
     fun hasOpenDialog(): Boolean = presented.isNotEmpty() || hasDesiredOpenDialog()
 
-    fun hasDesiredOpenDialog(): Boolean {
-        for (i in 0 until openOrder.size) {
-            if (specs[openOrder[i]]?.open == true) return true
-        }
-        return false
+    fun hasDesiredOpenDialog(): Boolean = openOrder.any(::isDialogOpen)
+
+    fun topCanvas(): ExactCanvasView? = presented[topmostPresentedId()]?.sheetCanvas
+
+    // Finish the sheets after a reveal has replaced any scroll write in the same scene.
+    fun onSceneUpdated() {
+        for (held in presented.values) held.sheetCanvas?.onSceneUpdated()
     }
 
-    private fun topmostPresentedId(): Int {
-        for (i in openOrder.size - 1 downTo 0) {
-            val id = openOrder[i]
-            if (presented.containsKey(id)) return id
-        }
-        return presented.keys.lastOrNull() ?: 0
-    }
+    private fun topmostPresentedId(): Int =
+        openOrder.lastOrNull(presented::containsKey) ?: presented.keys.lastOrNull() ?: 0
 
     private fun restoreFocusAfterDismiss(record: PresentedDialog) {
         if (activity.isFinishing || activity.isDestroyed) return
@@ -238,10 +235,7 @@ internal class ExactDialogHost(
     }
 
     fun syncAccessibilityTrackingBeforeDelta() {
-        val topId = topmostPresentedId()
-        if (topId != 0) {
-            presented[topId]?.sheetCanvas?.syncAccessibilityTrackingBeforeDelta()
-        }
+        topCanvas()?.syncAccessibilityTrackingBeforeDelta()
     }
 
     private fun notifySheetSurfaceActivity() {
@@ -258,6 +252,16 @@ internal class ExactDialogHost(
 
     fun layoutFrame() {
         for (held in presented.values) held.sheetCanvas?.layoutFrame()
+    }
+
+    fun sheetCanvasFor(node: SceneNode): ExactCanvasView? {
+        if (presented.isEmpty()) return null
+        var id = node.id
+        while (id != 0) {
+            presented[id]?.sheetCanvas?.let { return it }
+            id = scene.nodes[id]?.parentId ?: return null
+        }
+        return null
     }
 
     fun invalidateCanvases() {
@@ -280,7 +284,7 @@ internal class ExactDialogHost(
             }
             val spec = specs[id]
             if (spec != null && spec.open) {
-                updateSheet(held, spec, darkMode, failClosed = false)
+                updateSheet(held, spec, darkMode, publication = false)
             }
         }
     }
@@ -546,6 +550,7 @@ internal class ExactDialogHost(
                     if (held.isAlert) {
                         updateAlert(held, spec, darkMode)
                     } else {
+                        held.sheetCanvas?.applyAuthoredScroll()
                         updateSheet(held, spec, darkMode)
                     }
                     if (!hostPaused && held.dialog.isShowing && held.backCallback == null) {
@@ -1168,7 +1173,7 @@ internal class ExactDialogHost(
             }
             record.backdropInsetsApplied = true
             if (presented[record.spec.node] === record) {
-                updateSheet(record, record.spec, lastDarkMode, density, failClosed = false)
+                updateSheet(record, record.spec, lastDarkMode, density, publication = false)
             }
             insets
         }
@@ -1180,7 +1185,7 @@ internal class ExactDialogHost(
                     if (presented[record.spec.node] === record) {
                         val (w, h) = resolveSheetAvailSize(backdrop, record.backdropInsetsApplied)
                         if (shouldResyncSheetAfterLayout(w, h, record.lastAvailW, record.lastAvailH)) {
-                            updateSheet(record, record.spec, lastDarkMode, density, failClosed = false)
+                            updateSheet(record, record.spec, lastDarkMode, density, publication = false)
                         }
                     }
                 }
@@ -1262,6 +1267,7 @@ internal class ExactDialogHost(
                 detentState.selectIndex(preserved!!.ownSelectedDetentIndex)
             }
             presented[spec.node] = record
+            sheetCanvas.applyAuthoredScroll()
             updateSheet(record, spec, darkMode, density)
             dialog.show()
             if (recreatedSameSheet) {
@@ -1298,7 +1304,7 @@ internal class ExactDialogHost(
         spec: DialogSpec,
         darkMode: Boolean,
         density: Float = activity.resources.displayMetrics.density,
-        failClosed: Boolean = true,
+        publication: Boolean = true,
     ) {
         val backdrop = record.sheetBackdrop
         backdrop?.isClickable = spec.closedby == 2
@@ -1382,7 +1388,7 @@ internal class ExactDialogHost(
         record.sheetCanvas?.let { cv ->
             cv.isDarkMode = darkMode
             cv.renderRootOverride = spec.node
-            cv.onSceneUpdated()
+            cv.syncGesturesFromScene()
         }
         record.sheetFieldHost?.sync(darkMode)
         val pb = record.predictiveBack
@@ -1398,7 +1404,7 @@ internal class ExactDialogHost(
                 applySheetPredictiveBackFrame(record)
             }
         }
-        if (EXACT_NATIVE_VIEWS_ENABLED) record.sheetNativeViewHost?.syncNativeViewHost(failClosed = failClosed)
+        if (EXACT_NATIVE_VIEWS_ENABLED) record.sheetNativeViewHost?.syncNativeViewHost(failClosed = publication)
     }
 
     private fun dismissProgrammatically(id: Int) {

@@ -9,6 +9,8 @@ func watchOwnerEdge(_ content: SceneContent) {
   }
 }
 
+@inline(__always) private func sampleTabSidebar<T: UIView>(_: T, _: UIViewController) -> UInt8 { 0 }
+
 // Snapshot the hierarchy with the allocation, without loading offscreen controllers.
 @MainActor
 func reportController(
@@ -17,8 +19,9 @@ func reportController(
   _ right: Float,
   _ keyboard: UnsafePointer<Float>?, _ regions: UnsafePointer<ExactLayoutRegions>?
 ) -> Int32 {
+  let sidebar = sampleTabSidebar(host, controller)
   guard readsNativeHierarchy else {
-    var owner = ownerBand(controller.viewIfLoaded)
+    var owner = ownerBand(controller.viewIfLoaded, sidebar: sidebar)
     return exact_session_update_controller_chain(
       session, id, sample, left, right, keyboard, regions, &owner, 1)
   }
@@ -36,7 +39,7 @@ func reportController(
     if owner.parent is UISplitViewController { kinds |= 8 }
     entries.append(
       owner === controller
-        ? ownerBand(owner.viewIfLoaded, kinds: kinds)
+        ? ownerBand(owner.viewIfLoaded, kinds: kinds, sidebar: sidebar)
         : nativeBand(owner.viewIfLoaded, kinds: kinds))
     current = owner.parent
   }

@@ -1,8 +1,5 @@
-// An action prop curried with a value that is not finite (1 / 0): it is a
-// capture parameter of every lifted action of the child, the compiler's
-// argument and not the host's, so it is held to its type and not to
-// finiteness (as a captured prop is, nonfinite-prop-action.contract): the
-// call and the instance's other actions run.
+// Only `use` captures the curried argument 1 / 0. The compiler checks its
+// type, and the host's finiteness check does not apply. Both actions run.
 component App:
   state r = 0
   action save(x: number):

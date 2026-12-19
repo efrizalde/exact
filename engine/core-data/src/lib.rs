@@ -113,22 +113,35 @@ pub type DataLink = fn(
     Option<terminal_surface::Project>,
     Option<host_facts::Project>,
 ) -> Result<Box<dyn Book>, String>;
-pub const SOURCES: DataLink = lower::<true, true, false, false>;
-pub const MEMBER_SOURCES: DataLink = lower::<true, true, true, false>;
-pub const READS: DataLink = lower::<false, false, false, false>;
-pub const MEMBER_READS: DataLink = lower::<false, false, true, false>;
-pub const HTTP_SENDS: DataLink = lower::<true, false, false, false>;
-pub const MEMBER_HTTP_SENDS: DataLink = lower::<true, false, true, false>;
+pub const SOURCES: DataLink = lower::<true, true, false, false, 0>;
+pub const READS: DataLink = lower::<false, false, false, false, 0>;
+pub const MEMBER_READS: DataLink = lower::<false, false, true, false, 0>;
+pub const HTTP_SENDS: DataLink = lower::<true, false, false, false, 0>;
 
-/// Select the page implementation independently of keyed members and writes.
+/// Dynamic hosts choose once at mount. Generated products link a single book.
+pub const DYNAMIC: DataLink = |plan, code, fetch, readers, joins, viewport, terminal, host| {
+    let link: DataLink = if plan.mutation_failures.is_empty() {
+        lower::<true, true, true, true, 0>
+    } else {
+        lower::<true, true, true, true, 1>
+    };
+    link(plan, code, fetch, readers, joins, viewport, terminal, host)
+};
+
 pub const fn paginated(sends: bool, calls: bool, members: bool) -> DataLink {
-    match (sends, calls, members) {
-        (false, _, false) => lower::<false, false, false, true>,
-        (false, _, true) => lower::<false, false, true, true>,
-        (true, false, false) => lower::<true, false, false, true>,
-        (true, false, true) => lower::<true, false, true, true>,
-        (true, true, false) => lower::<true, true, false, true>,
-        (true, true, true) => lower::<true, true, true, true>,
+    match (sends, members) {
+        (false, false) => lower::<false, false, false, true, 0>,
+        (false, true) => lower::<false, false, true, true, 0>,
+        (true, _) => sends_link::<true, 0>(calls, members),
+    }
+}
+
+pub const fn sends_link<const P: bool, const F: usize>(calls: bool, members: bool) -> DataLink {
+    match (calls, members) {
+        (false, false) => lower::<true, false, false, P, F>,
+        (false, true) => lower::<true, false, true, P, F>,
+        (true, false) => lower::<true, true, false, P, F>,
+        (true, true) => lower::<true, true, true, P, F>,
     }
 }
 
@@ -544,6 +557,7 @@ struct Data<
     const CALLS: bool = true,
     const MEMBERS: bool = true,
     const PAGINATED: bool = false,
+    const F: usize = 0,
 > {
     pub resources: Vec<Resource>,
     viewport: Option<Box<viewport::Samples>>,
@@ -565,7 +579,7 @@ struct Data<
     live: HashMap<u64, (Capability, Target)>,
     pending_failures: Vec<(Target, u64, Failure)>,
     events: Events,
-    mutations: Vec<mutations::Mutation>,
+    mutations: Vec<mutations::Mutation<F>>,
     due: mutations::Deadlines,
     // Sends are numbered when sent, so a concluded failure orders against replies.
     sent: u64,
@@ -616,7 +630,7 @@ struct PreparedQuestion {
     early: Vec<(Capability, Work)>,
 }
 
-struct Prepared {
+struct Prepared<const F: usize> {
     lists: Vec<(usize, Box<dyn core::any::Any>)>,
     changes: Vec<PreparedQuestion>,
     cancelled: Vec<u64>,
@@ -625,11 +639,11 @@ struct Prepared {
     member_rows: usize,
     sent: u64,
     sends: Vec<(Capability, Target, Work)>,
-    mutations: BTreeMap<usize, mutations::Mutation>,
+    mutations: BTreeMap<usize, mutations::Mutation<F>>,
     refresh_writers: BTreeMap<usize, usize>,
 }
 
-impl Prepared {
+impl<const F: usize> Prepared<F> {
     fn issue(&mut self, turn: &mut Turn<'_>) -> Result<Capability, CoreFault> {
         let cap = Capability {
             ticket: self.next,
@@ -651,8 +665,13 @@ impl Prepared {
     }
 }
 
-impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED: bool>
-    Data<SENDS, CALLS, MEMBERS, PAGINATED>
+impl<
+        const SENDS: bool,
+        const CALLS: bool,
+        const MEMBERS: bool,
+        const PAGINATED: bool,
+        const F: usize,
+    > Data<SENDS, CALLS, MEMBERS, PAGINATED, F>
 {
     pub fn cell(&self, resource: usize, part: ResourcePart) -> usize {
         if PAGINATED && part as usize >= 4 {
@@ -716,9 +735,9 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
         plan: &Plan,
         turn: &mut Turn<'_>,
         questions: BTreeMap<usize, Question>,
-        mutations: MutationChanges,
+        mutations: MutationChanges<F>,
         reads: &dyn Fn(usize) -> Option<RootReads<'a>>,
-    ) -> Result<Prepared, CoreFault> {
+    ) -> Result<Prepared<F>, CoreFault> {
         let mut changes = Vec::new();
         let mut cancelled = Vec::new();
         changes.try_reserve(questions.len())?;
@@ -845,7 +864,7 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
         Ok(prepared)
     }
 
-    pub fn install(&mut self, prepared: Prepared, now: f64) {
+    pub fn install(&mut self, prepared: Prepared<F>, now: f64) {
         self.next = prepared.next;
         self.member_rows = prepared.member_rows;
         self.sent = prepared.sent;
@@ -1039,7 +1058,13 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
 }
 
 #[inline(never)]
-fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED: bool>(
+fn lower<
+    const SENDS: bool,
+    const CALLS: bool,
+    const MEMBERS: bool,
+    const PAGINATED: bool,
+    const F: usize,
+>(
     plan: &Plan,
     lower: Lower,
     fetch: Option<FetchLink>,
@@ -1237,7 +1262,7 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
                 .transpose()?,
         });
     }
-    Ok(Box::new(Data::<SENDS, CALLS, MEMBERS, PAGINATED> {
+    Ok(Box::new(Data::<SENDS, CALLS, MEMBERS, PAGINATED, F> {
         viewport: samples,
         terminal_surface: term_samples,
         host_facts: host_samples,
@@ -1270,10 +1295,11 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
             Vec::new()
         },
         due: if SENDS
-            && plan
-                .mutations
-                .iter()
-                .any(|r| r.mode == exact_plan::MutationMode::Queue || r.then.is_some())
+            && (F != 0 && !plan.mutation_failures.is_empty()
+                || plan
+                    .mutations
+                    .iter()
+                    .any(|r| r.mode == exact_plan::MutationMode::Queue || r.then.is_some()))
         {
             mutations::Deadlines::new(plan.mutations.len())
         } else {

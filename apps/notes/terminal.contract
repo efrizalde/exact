@@ -26,12 +26,17 @@ source rename(id: Id<Note, string>, title: string) -> Note:
 
 component Notes:
   state draft = Draft.Clean
+  state savingId = ""
+  state retryId = ""
   derive isOpen = top(nav).name == "note" && top(nav).params.id != ""
   derive openId = parseId<Note, string>(top(nav).params.id)
   derive title = match draft { case Clean => detail.title, case Editing(noteId, text) => noteId == openId ? text : detail.title }
   resource list = allNotes() as shape Note[] else empty() keep
   resource detail = oneNote(openId) when isOpen as shape Note else empty() keep
   mutation saved as shape Note refreshes list
+    on failed(e):
+      retryId = savingId
+      saved = none
   action home:
     nav = go(nav, path("notes"))
   action open(id: Id<Note, number>):
@@ -42,6 +47,8 @@ component Notes:
     let hasDraft = match draft { case Clean => false, case Editing(noteId, _) => noteId == openId }
     let loaded = !pending(detail) && !failed(detail) && detail.id == openId
     if isOpen && (hasDraft || loaded):
+      savingId = top(nav).params.id
+      retryId = ""
       send saved = rename(openId, title)
   view:
     main navigationKey=`${top(nav).id}` width="100%" height="100%":
@@ -68,8 +75,8 @@ component Notes:
                 input value=title input=edit aria-label="Title" flex=1 testId="title"
               row gap="2ch":
                 button press=save padding="0 1ch" border="thin solid light-dark(#1a7f37, #5fd75f)" testId="save":
-                  text "Save" color="light-dark(#1a7f37, #5fd75f)"
-              if failed(saved):
+                  text (retryId == e.params.id ? "Retry save" : "Save") color="light-dark(#1a7f37, #5fd75f)"
+              if retryId == e.params.id:
                 text "The note couldn't be saved." color="light-dark(#cf222e, #ff5f5f)"
                   testId="error"
         if e.name == "notfound":
@@ -78,7 +85,7 @@ component Notes:
               text "Notes" font-weight=700 color="light-dark(#005faf, #87afff)"
               text "Tab: focus  Enter: open  Esc: back  Ctrl-C: quit" color="light-dark(#555560, #808080)"
             column flex=1 width="100%" padding="1lh 2ch" gap="1lh":
-              h1 "Page not found" testId = "not-found-title"
+              h1 "Page not found" testId="not-found-title"
               text `There is no page at ${e.url}.` testId="not-found-message"
               button press=home padding="0 1ch" border="thin solid light-dark(#005faf, #87afff)" testId="not-found-home":
                 text "Home"

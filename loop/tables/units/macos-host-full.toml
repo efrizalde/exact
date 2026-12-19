@@ -1,0 +1,7 @@
+check = "cargo test -p exact-macos"
+
+gate = false
+platform = "macos"
+package = "exact-macos"
+
+reason = "Run every default macOS host test, including the Swift and AppKit probes and formatting of all host and benchmark sources. The signed window suite runs separately in macos-host-appkit."

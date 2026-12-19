@@ -57,3 +57,40 @@ fn covered_page_cost_follows_the_open_sheet() {
         assert!(seed.0 > 4 && seed.1 > 4, "the route-pruning law must refuse the seed");
     }
 }
+
+#[test]
+fn a_single_caption_needs_no_pending_siblings() {
+    let mut scene = Snapshot::default();
+    for (id, children) in [
+        (1, vec![2]),
+        (2, vec![3]),
+        (3, vec![]),
+        (4, vec![1, 5, 6]),
+        (5, vec![7]),
+        (6, vec![]),
+        (7, vec![]),
+    ] {
+        let node = Node { node: id, ..Node::default() };
+        for &child in &children {
+            scene.parents.insert(child, id);
+        }
+        scene.put_item(Item { node, children });
+    }
+    for flags in [0, flag::AUTHOREDINERT] {
+        let node = Node { node: 8, flags, ..Node::default() };
+        scene.put_item(Item { node, children: vec![] });
+        for live in [true, false] {
+            let walk = |root| {
+                let mut ids = Vec::new();
+                let mut slots = 0;
+                scene.walk_preorder(root, live, &mut |n| slots = slots.max(n), &mut |item| {
+                    ids.push(item.node.node);
+                    item.node.node != 5
+                });
+                (ids, slots)
+            };
+            assert_eq!(walk(1), (vec![1, 2, 3], 0));
+            assert_eq!(walk(4).0, [4, 1, 2, 3, 5, 6]);
+        }
+    }
+}

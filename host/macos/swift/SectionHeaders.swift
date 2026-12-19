@@ -41,9 +41,10 @@ struct MacHeaderFace: Equatable {
   fileprivate private(set) var mounted = Set<UInt32>()
 
   fileprivate func bind(
-    _ list: SceneScrollView, _ host: SessionView, _ snapshot: Snapshot, _ grid: PixelGrid
+    _ list: SceneScrollView, _ host: SessionView, _ snapshot: Snapshot
   ) {
-    let origin = host.placement(list.nodeId, in: snapshot).2.y
+    let (_, _, point, grid) = host.placement(list.nodeId, in: snapshot)
+    let origin = point.y
     func edge(_ y: CGFloat) -> CGFloat { grid.snap(origin + y) - grid.snap(origin) }
     mounted.removeAll(keepingCapacity: true)
     let paint: ExactScenePaint? = snapshot.row(list.nodeId, .paint)
@@ -95,7 +96,7 @@ struct MacHeaderFace: Equatable {
 // A row repaint also places its scroll ancestor for extent accounting. Only a
 // change to the list, a section or a current or former header changes the pins.
 @MainActor func applyMacSectionHeaders(
-  _ host: SessionView, _ snapshot: Snapshot, _ placements: [UInt32], _ grid: PixelGrid,
+  _ host: SessionView, _ snapshot: Snapshot, _ placements: [UInt32],
   changed: Set<UInt32>?
 ) {
   var owners = Set<UInt32>()
@@ -124,6 +125,6 @@ struct MacHeaderFace: Equatable {
   }
   for owner in owners {
     guard let list = host.views[owner] as? SceneScrollView else { continue }
-    list.sectionHeaders.bind(list, host, snapshot, grid)
+    list.sectionHeaders.bind(list, host, snapshot)
   }
 }

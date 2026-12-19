@@ -114,6 +114,11 @@ fn open_window_activation(checked: &Checked<'_>) -> Vec<LowerError> {
         .iter()
         .map(|t| (t.timer.1.as_str(), "a timer task"))
         .chain(root.mutations.iter().filter_map(|m| {
+            m.failed
+                .as_ref()
+                .map(|(a, _)| (a.as_str(), "a mutation failure handler"))
+        }))
+        .chain(root.mutations.iter().filter_map(|m| {
             m.then
                 .as_ref()
                 .map(|(a, _)| (a.as_str(), "a `mutation ... then` completion"))
@@ -435,7 +440,7 @@ impl App<'_> {
             .chain(
                 r.mutations
                     .iter()
-                    .filter_map(|m| Some(m.then.as_ref()?.0.as_str())),
+                    .flat_map(|m| m.continuations().map(|(name, _)| name.as_str())),
             )
             .chain(
                 r.sequences

@@ -113,6 +113,10 @@ Only an open border, background, pressed background or text colour links the sRG
 
 On each border side, an `includes()` condition can choose between two literal colours. Whether the condition appears inline or in a `derive`, UIKit and AppKit links carry both colours without the runtime parser. Android needs no dynamic palette for that choice. If either branch uses `currentcolor`, a visible solid border needs a literal text colour or a host that supports colour roles (`includes_keeps_border_colour_choices_closed_on_every_side`).
 
+AppKit links the dynamic paint reader for open fill, stroke, caret colour, colour scheme and placeholder colour, even on a field with no other paint. An open shadow has at most eight layers. Each needs a colour and two to four consecutive lengths for offsets, blur and spread. The colour and optional `inset` may precede or follow the lengths. Commas inside a colour function stay in that layer (`appkit_open_paints_match_the_linked_values`).
+
+Signed letter spacing accepts pixels, em and rem. A binding that can return rem subscribes to changes in the body size. For line height, match linked declarations and theme tokens before reading the live value. A number or an explicit em factor follows the font size. A pixel length must fit the text run's precision. Unitless text cannot supply a factor (LLP 1172.004).
+
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
 A grouped button can test a trimmed string for emptiness by comparison, `isEmpty()` or `length`. The test selects between fixed text and symbol colours. UIKit links the tertiary label for the disabled state and the action or destructive colour for the enabled state. The mounted row uses the selected light and dark pair at launch and after each edit (`grouped_button_uses_both_colours_when_disabled_depends_on_trim`, `grouped_button_with_bound_disabled_links_both_ink_choices_on_ios`).
@@ -201,7 +205,7 @@ The reader holds a separate immutable, slot-paged **scene projection**. Mutating
 
 Each scene directory starts with one leaf for slots 0 through 15. A higher slot adds one branch per further four address bits, up to four levels including the leaf. The directory keeps that depth until it empties. A new level holds the old root in its first child. Publication installs the taller root only when all pages for the new row are ready. A removal beyond the current span allocates nothing. Each link stores the shift for its level beside its child count. On arm64 a link occupies 24 bytes. A slot of 65,536 or above is refused before the first write. Such a slot has no row and ranks after every live row (`scene_directories_refuse_slots_above_the_last_leaf`). The reader and its pending edits grow independently. Updating a row in a ten-slot reader visits one page in each directory. In a 10,000-slot reader a fresh edit of slot zero visits four reader pages and one pending page. A refused update visits the same pages (`one_slot_commit_and_refusal_have_flat_structural_work`). Refusing any of the six pages needed to extend one held leaf through slot 65,535 leaves the old row, its rank and its snapshot intact (`refusing_a_higher_slot_preserves_the_root_and_the_snapshot`).
 
-A write updates each branch count by the change in its edited child’s count. Sibling counts stay valid even when a page splits from a held reader. Composition borrows the previous edit and the original scene row for comparison and releases both borrows before writing to their pools. Only an unpublished update needs to retain its original row. Resolving a host number checks the slot generation in place. It borrows the reader row without retaining its text or style handles.
+A write updates each branch count by the change in its edited child’s count. Sibling counts stay valid even when a page splits from a held reader. Composition borrows the previous edit and the original scene row for comparison and releases both borrows before writing to their pools. Only an unpublished update needs to retain its original row. Resolving a host number checks the slot generation in place. It borrows the reader row without retaining its text or style handles. A consumer can inspect that row in the same directory walk. The borrow ends before the next row, any write or the release of a snapshot.
 
 ### C2. Phase snapshots and guarded demand
 
@@ -234,6 +238,22 @@ When the last live reader leaves a derive, retire its reverse subscriptions and 
 ### C3. Keyed receipts and rendered order
 
 The keyed collection link unit maintains a **fixed-fanout counted order tree**, with fanout 32, over stable occurrence slots. Each internal entry carries logical occurrence count and rendered-child count. Leaves include zero-width filtered or conditional occurrences and the rendered widths of contributions that produce multiple children. Each rendered parent accounts for all its child contributions, including static and conditional siblings. A slot resolves to a leaf and its path by bounded-width parent references. Splitting or merging a node repairs at most one fixed-width block per level. When siblings merge or redistribute entries, only entries crossing the old boundary change their row locator or child block’s parent. A snapshot keeps sharing the locators of rows that stayed in their leaf. The turn journal retains the committed orders once. Each shared directory node and block is copied on its first write. Further edits to that path use its private storage. A refusal restores the journaled collection and mixed child order together. A standalone order edit retains its own root until all reservations succeed. A single leaf finds a slot among its at most 32 entries. The first split installs locators and gives each half its own entry buffer. The first directory node lives in the order’s shared arena. Further nodes use pages of one, two, four and up to 64 slots. A radix directory allocates only the branches that lead to those pages. Releasing the last node returns the page and its empty directory branches. Discarding a prepared extension restores the directory’s prior allocation even when the original order already spans several pages. An insertion descends once, recording each block and the widths before the row: while no block splits, each block above the leaf counts the row under the child it holds, and the row's rank is the width the descent read. A slot that has a locator is refused where its locator would be placed, with nothing changed, so an insertion into an order of several blocks reads the slot's place once. A whole reconcile whose wanted rows repeat the parent's keys in order compares each row with the one at its place and indexes no key, and an empty parent takes every row as an insertion. That comparison is one pass, which reads each held row once through the collection's counted accessor and charges each comparison where it is made, the pairs before a mismatch included: 1,000 rows whose last key alone changed count 2,999 comparisons to the mismatch and 3,000 for the matching by key that follows, and each row read twice. The parent of a declared tree keeps no index of its keys, which a receipt's matcher asks only of a source's rows. A turn's insertions that each begin where the one before ends are coalesced as one span of the parent's order.
+
+A newly declared parent with a single child and no other site uses
+its source order as the rendered order. The trailing site marker has
+zero width. Before a structural receipt or a new sibling changes that
+order, copy it and add the marker at the end. A refusal leaves the
+committed order intact. Retiring the parent clears its rendered
+children even if no copy was needed
+(`declared_child_uses_its_source_order_until_a_sibling_arrives`).
+
+Consecutive insertions in one receipt advance both source and mixed
+ranks by one. Remember the next mixed rank and the following rendered
+sibling after the first insertion. A trailing site marker may stand
+before a static sibling. Any other edit or insertion index ends the run.
+In two orders of two levels each, twelve consecutive insertions without
+a split take 54 tree steps including the three initial lookups
+(`adjacent_insertions_find_their_following_sibling_once`).
 
 A leading deletion run can remove adjacent handles in a leaf together.
 Check each slot and generation before draining the span. Drop each
@@ -348,6 +368,12 @@ wrapper's. Assign spacers after the rows. Retire the departed slots
 in the same order used to drop their instances, after assigning all
 new mounts. A scroll through nested rows must preserve the order of a
 recursive walk without allocating a separate stack per row.
+
+Retained wrappers keep their slots across moves and updates. Each new
+wrapper takes the next slot from the insertion receipt because the list
+emits insertions in final child order. Check that refreshing retained
+rows preserves their generations and does not reread the child order
+(`refreshing_retained_rows_keeps_their_slots_without_reading_the_order_again`).
 
 A repeated row resolves its declaration through its current layout
 parent. Declaration lookup, document order and retirement read the

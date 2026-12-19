@@ -1,5 +1,6 @@
 component App:
   state stage = 0
+  state query = ""
   action show(n: number):
     stage = n
   view:
@@ -8,6 +9,7 @@ component App:
         for i in range(6) key=i:
           button press=show(i) testId=`show-${i}`:
             text `Show ${i}`
+        input bind=query aria-label="Search" testId="search" width=120 height=24
       if stage == 1:
         box width=96 height=24 role="listbox"
         text "Plain" text-wrap="balance" width=96 height=24

@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 /// Roster packages that declare more than one slice.
 const MULTI_SLICE_PACKAGES: usize = 7;
 /// Roster slices whose siblings reach a type they do not.
-const SLICES_WITH_FOREIGN_TYPES: usize = 5;
+const SLICES_WITH_FOREIGN_TYPES: usize = 6;
 
 fn slices(schema: &ModuleSchema) -> Vec<&str> {
     schema.slices.iter().map(|s| s.name.as_str()).collect()

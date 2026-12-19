@@ -95,6 +95,19 @@ fn replacement(args: &[Value]) -> Option<Box<TextReplacement>> {
     }))
 }
 
+fn page_zoom(value: f64) -> u64 {
+    // Preserve an invalid dynamic argument for the issuing window to refuse.
+    if !value.is_finite() || value <= 0.0 {
+        return f64::NAN.to_bits();
+    }
+    // An accumulated step around Actual Size must not create fractional overflow (LLP 1021).
+    [0.5, 0.75, 0.85, 1., 1.15, 1.25, 1.5, 1.75, 2., 2.5, 3.]
+        .into_iter()
+        .find(|step| (value - step).abs() <= 1e-9)
+        .unwrap_or_else(|| value.clamp(0.25, 5.0))
+        .to_bits()
+}
+
 fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
     let [title, text, url, files] = args else {
         return None;
@@ -147,7 +160,7 @@ fn reveal<const DATA: bool, const SELECT: u32>(
         }
     };
     let (target, position) = match args {
-        [name, block, inline, behavior] => (
+        [name, block, inline, behavior] if !cfg!(exact_list_reveals) => (
             RevealTarget::Element(name.as_str()?.to_owned()),
             options(block, inline, behavior),
         ),
@@ -183,6 +196,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// The canvas needs row coordinates with the frame. Keep URLs subject
+    /// to acknowledgement, refusal and account changes until settlement.
+    #[cfg(exact_list_reveals)]
+    pub fn take_list_reveals(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
+        if let Some((ack, commands)) = &mut self.window.in_flight_host_commands {
+            if *ack == shown {
+                out.extend(commands.extract_if(.., |c| matches!(c, Reveal(..) | RevealInsets(..))));
+            }
+        }
+    }
+
     /// Drain host commands in order (LLP 1258.001 D3).
     pub(super) fn collect_host_commands(&mut self, origin: Option<exact_core::SlotId>) {
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
@@ -191,6 +215,7 @@ where
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        let apple = cfg!(any(exact_host_appkit, target_os = "ios"));
         let hostless_lists = Self::HOST_REVEALS && session.hostless_lists();
         let drained = session.drain_command_overloads(|name, n| {
             // The authored list settles keyed reveals after measuring its rows.
@@ -199,11 +224,10 @@ where
             }
             matches!(name, "setScheme" | "focus" | "blur")
                 || (NATIVE_SHARE && name == "share")
-                || (cfg!(any(exact_host_appkit, target_os = "ios"))
+                || (apple
                     && (matches!(name, "selectText" | "setRangeText")
-                        || (name == "openURL" && n == 1)))
-                || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
-                || (exact_core_plan::ANDROID_URL_BRIDGE && name == "openURL" && n == 1)
+                        || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)))
+                || ((apple || exact_core_plan::ANDROID_URL_BRIDGE) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
                 || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))
         });
@@ -242,6 +266,9 @@ where
                 ("blur", _) => Blur,
                 ("hideWindow", []) => HideWindow,
                 ("exitFullscreen", []) => ExitFullscreen,
+                (exact_core_plan::PAGE_ZOOM_COMMAND, [Value::Number(value)]) => {
+                    SetPageZoom(page_zoom(*value))
+                }
                 ("setWindowOpacity", [Value::Number(value)]) => {
                     // Refuse before rounding a value just outside the range back into it.
                     let opacity = if (0.0..=1.0).contains(value) {
@@ -399,10 +426,35 @@ where
                 Blur => Some(Blur),
                 FocusWindow => Some(FocusWindow),
                 HideWindow => Some(HideWindow),
+                SetPageZoom(bits) => Some(SetPageZoom(bits)),
                 SetWindowOpacity(bits) => Some(SetWindowOpacity(bits)),
                 ExitFullscreen => Some(ExitFullscreen),
             };
             self.window.resolved_host_commands.extend(command);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_zoom_bounds_and_menu_steps_preserve_custom_factors() {
+        for (value, expected) in [
+            (f64::MIN_POSITIVE, 0.25),
+            (0.75, 0.75),
+            (1.0, 1.0),
+            (1.25, 1.25),
+            (1. + 9e-10, 1.),
+            (1. - 2e-9, 1. - 2e-9),
+            (1.15 - 1e-12, 1.15),
+            (f64::MAX, 5.0),
+        ] {
+            assert_eq!(f64::from_bits(page_zoom(value)), expected);
+        }
+        for invalid in [0., -1., f64::INFINITY, f64::NAN] {
+            assert!(f64::from_bits(page_zoom(invalid)).is_nan());
         }
     }
 }

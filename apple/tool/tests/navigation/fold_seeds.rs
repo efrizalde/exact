@@ -11,7 +11,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 42] {
+) -> [(PathBuf, &'static str, bool); 43] {
     [
         (
             "lost_bar_offset",
@@ -24,6 +24,12 @@ pub fn viewport_seeds(
             "moved > 0, ",
             "",
             "a fractional inset moved a stationary list",
+        ),
+        (
+            "indicator_keyboard",
+            "old.keyboard ? CGFloat(old.keyboardDepth) : nil, CGFloat(bottom)",
+            "old.keyboard ? old.indicators.bottom : nil, indicators.bottom",
+            "changing the indicator policy reclaimed a manual scroll",
         ),
         (
             "clipped_title",
@@ -493,7 +499,8 @@ pub fn compile_applier_probe(
     )
     .unwrap();
 
-    let compile = |files: &[&Path], out: &Path| {
+    let compile = |applier: &Path, probe: &Path, out: &Path| {
+        let files = [applier, fold_path, &links_path, &no_test_ids, probe];
         let mut args = vec![
             "--sdk".to_owned(),
             "iphonesimulator".to_owned(),
@@ -536,16 +543,7 @@ pub fn compile_applier_probe(
     };
 
     let base_bin = tmp.join("fold_applier_probe");
-    compile(
-        &[
-            &applier_path,
-            fold_path,
-            &links_path,
-            &no_test_ids,
-            &probe_path,
-        ],
-        &base_bin,
-    );
+    compile(&applier_path, &probe_path, &base_bin);
 
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
@@ -594,16 +592,7 @@ pub fn compile_applier_probe(
         let seed_path = tmp.join(format!("{name}.swift"));
         fs::write(&seed_path, applier_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(
-            &[
-                &seed_path,
-                fold_path,
-                &links_path,
-                &no_test_ids,
-                &probe_path,
-            ],
-            &out,
-        );
+        compile(&seed_path, &probe_path, &out);
         seeds.push((out, expected, true));
     }
     // Also verify omitting the reversal apply or disabling its animation fails FoldApplierProbe.
@@ -636,16 +625,7 @@ pub fn compile_applier_probe(
         let seed_probe = tmp.join(format!("{name}.swift"));
         fs::write(&seed_probe, probe_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(
-            &[
-                &applier_path,
-                fold_path,
-                &links_path,
-                &no_test_ids,
-                &seed_probe,
-            ],
-            &out,
-        );
+        compile(&applier_path, &seed_probe, &out);
         seeds.push((out, expected, true));
     }
     (base_bin, seeds)

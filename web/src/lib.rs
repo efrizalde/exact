@@ -367,6 +367,14 @@ fn prepare_inner(
         .into());
     }
     let manifest = &admitted.json;
+    if !compiled.mutation_failures.is_empty() {
+        return Err(refusal(
+            INPUT,
+            "Static web cannot run a mutation's `on failed(e)` handler",
+            "For a web build, use `failed(m)` to display the latest failure and offer a retry button",
+        )
+        .into());
+    }
     admission::authored_account(manifest)?;
     census.edit_scheme = match manifest
         .get("userInterfaceStyle")
@@ -883,7 +891,9 @@ fn prepare_inner(
         && can_split;
     census.tx_split = tx_split;
     let release_single_session = tx_opt::release_single_session(&plan, options, census, tx_split);
+    let account = admission::auth::declared(&plan);
     census.data_regions = full_documents
+        && !account
         && drawing::Drawings::can_share_data(&plan)
         && routed
         && !(options.development || census.split_regions || tx_split || census.edit_only)
@@ -904,8 +914,9 @@ fn prepare_inner(
     };
     census.literal_regions = literal_regions;
     let baked_stack = census.split_regions && !regions::stack_views(&plan).is_empty();
+    // Startup transports run before the document can fence a change of login.
     census.route_launch =
-        options.fragment.is_none() && census.embed.is_none() && snapshot.is_none();
+        !account && options.fragment.is_none() && census.embed.is_none() && snapshot.is_none();
     let mut control_needs = BTreeMap::new();
     let mut route_records = Vec::new();
     let mut long_list_hints = BTreeMap::new();
