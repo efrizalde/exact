@@ -4,17 +4,8 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use exact_core_plan::lists::WindowTarget;
 use exact_plan::EventKind::{Reachend, Reachstart, Scroll, Scrollend};
-
-enum WindowTarget {
-    Prepare(Option<f64>),
-    /// The end, measured before publication without consuming an edge report.
-    #[cfg_attr(not(exact_native), allow(dead_code))]
-    PrepareEnd,
-    Anchor,
-    End,
-    NativeClip,
-}
 
 #[derive(Clone, Copy)]
 struct ScrollOutcome {
@@ -346,13 +337,12 @@ where
                 // the landing cannot request another page.
                 let target = match native_range {
                     Some((limit, completed)) if cfg!(exact_host_appkit) => {
-                        if completed
-                            && limit > 0.
+                        if limit > 0.
                             && at == limit
                             && session.handler(id, Reachend).is_none()
                             && session.handler(id, Reachstart).is_none()
                         {
-                            WindowTarget::End
+                            WindowTarget::NativeEnd { completed }
                         } else {
                             WindowTarget::NativeClip
                         }
@@ -562,10 +552,9 @@ where
         let first_write = writes.len();
         let mut initial = None;
         for _ in 0..10_000 {
-            let report = !matches!(target, WindowTarget::Prepare(_) | WindowTarget::PrepareEnd);
             let session = self.session.as_mut().unwrap();
             let frame = session
-                .measure_window(id, offset, report)
+                .measure_window(id, offset, target)
                 .map_err(|error| {
                     use exact_core::{CoreFault, CoreVerdict, RefusalCause};
                     use exact_core_plan::ActionError;
@@ -641,9 +630,13 @@ where
                 return Ok(None);
             };
             let next = match target {
-                WindowTarget::End | WindowTarget::PrepareEnd => maximum,
+                WindowTarget::End
+                | WindowTarget::PrepareEnd
+                | WindowTarget::NativeEnd { completed: true } => maximum,
                 // Once measured, accept the anchor's subpixel end adjustment.
-                WindowTarget::NativeClip if !frame.measured => offset.min(maximum),
+                WindowTarget::NativeClip | WindowTarget::NativeEnd { .. } if !frame.measured => {
+                    offset.min(maximum)
+                }
                 // Re-clamp the absolute request until the measured end covers it
                 // within the list's own follow tolerance.
                 WindowTarget::Prepare(Some(top)) => {

@@ -276,6 +276,7 @@ class ExactActivity : WakeActivity() {
         images = ImageStore(this, assets, httpTransport, preloadCache::rewriteOrigin) {
             canvasView.postOnAnimation(flushImagesRunnable)
         }
+        if (IMAGE_EVENTS) images.bindImageEvents(scene, owner, { sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi)
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
         rootLayout = FieldScrollLayout(this)

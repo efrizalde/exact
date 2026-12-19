@@ -518,3 +518,105 @@ fn open_srgb_matches_literal_css_and_refuses_malformed_values() {
         assert_eq!(parse_scalar_open(&plan, &binding, &Value::Number(0.)), None);
     }
 }
+
+#[test]
+fn appkit_links_open_placeholder_colour_without_other_paint() {
+    let plan = contract::compile(
+        r##"component App
+  state ink = "#146428"
+  action change(next: string)
+    ink = next
+  view
+    input aria-label="Name"
+      ::placeholder
+        color=(ink)
+"##,
+    )
+    .unwrap();
+    let links = exact_core_link::emit_appkit(&plan, false, false, true, true).unwrap();
+    assert!(links.contains("dynamic_bound_with"));
+    assert!(links.contains("parse_scalar_open_with::<false>"));
+
+    use exact_core_plan::{parse_scalar_open_with, Declaration};
+    use exact_plan::{BindingKind, Value};
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::PlaceholderColor as u16
+        })
+        .unwrap();
+    let parse = |s| parse_scalar_open_with::<false>(&plan, &binding, &Value::str(s));
+    assert_eq!(
+        parse("light-dark(#146428, #ac3085)"),
+        Some(Declaration::PlaceholderColour([0x146428ff, 0xac3085ff]))
+    );
+    assert_eq!(parse("unset"), Some(Declaration::Clear));
+    assert_eq!(parse("not-a-colour"), None);
+}
+
+#[test]
+fn appkit_open_paints_match_the_linked_values() {
+    use exact_kernel_style::StyleId;
+    use exact_plan::{BindingKind, Value};
+    for (id, node, alternatives) in [
+        (
+            StyleId::CaretColor,
+            r#"input aria-label="Name" caret-color=v"#,
+            ["auto", "#123456"],
+        ),
+        (
+            StyleId::ColorScheme,
+            "view color-scheme=v",
+            ["dark", "normal"],
+        ),
+        (
+            StyleId::Fill,
+            "svg viewBox=\"0 0 1 1\":\n      path d=\"M0 0\" fill=v",
+            ["none", "#123456"],
+        ),
+        (
+            StyleId::Stroke,
+            "svg viewBox=\"0 0 1 1\":\n      path d=\"M0 0\" stroke=v",
+            ["currentcolor", "#123456"],
+        ),
+        (
+            StyleId::BoxShadow,
+            "view box-shadow=v",
+            [
+                "none",
+                "inset 1px 2px 3px 4px light-dark(#ff0000, #0000ff), 0 1px #000000",
+            ],
+        ),
+    ] {
+        let source = format!(
+            r#"component App:
+  state v = "{}"
+  action set(next: string):
+    v = next
+  view:
+    {node}
+"#,
+            alternatives[0]
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::emit_appkit(&plan, false, false, true, true).unwrap();
+        assert!(links.contains("dynamic_bound_with"), "{id:?}");
+        let binding = plan
+            .bindings
+            .iter()
+            .find(|b| b.kind == BindingKind::Style && b.id == id as u16)
+            .unwrap();
+        for s in alternatives {
+            let value = Value::str(s);
+            let parsed =
+                exact_core_plan::parse_scalar_open_with::<false>(&plan, &binding, &value).unwrap();
+            assert_eq!(
+                Some(parsed),
+                exact_core_link::parse_style(&plan, &binding, &value),
+                "{id:?}: {s}"
+            );
+        }
+    }
+}

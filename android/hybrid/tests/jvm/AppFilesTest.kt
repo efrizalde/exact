@@ -78,7 +78,7 @@ object AppFilesTest {
             }
 
             val images = copy.images()
-            val load = { url: String -> call(images, "load", url, 8, { bytes: ByteArray -> bytes[0] }) as Boolean }
+            val load = { url: String -> call(images, "load", url, 8, { true }, { bytes: ByteArray -> bytes[0] }) as Boolean }
             val held = { url: String -> call(images, "get", url) }
             val wanted = { url: String -> call(images, "wanted", url) as Boolean }
             val sync = { urls: Set<String> -> call(images, "sync", urls) }
@@ -90,6 +90,18 @@ object AppFilesTest {
             if (held(a) != null) out.add("held after its image went: $a")
             sync(setOf(a))
             if (!wanted(a) || !load(a) || held(a) != 9.toByte()) out.add("not reloaded: $a")
+            // The last image leaves while the worker is decoding. A later mount must read again.
+            val retired = "app:/data/sub/b.png"
+            sync(setOf(retired))
+            var current = true
+            val decode = { bytes: ByteArray ->
+                current = false
+                sync(emptySet())
+                bytes[0]
+            }
+            call(images, "load", retired, 8, { current }, decode)
+            sync(setOf(retired))
+            if (!wanted(retired) || held(retired) != null) out.add("cancelled decode was kept: $retired")
             // The app writes a file after its image mounts; the next count of images reads it.
             val late = "app:/data/late.png"
             if (load(late) || wanted(late)) out.add("a miss is read again before the next count")

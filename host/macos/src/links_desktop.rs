@@ -24,7 +24,7 @@ pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
     swift.push_str(if selected.field_selection {
         include_str!("../swift/SelectionCommands.swift")
     } else {
-        "struct MacFieldSelection {\n  @inline(__always) func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}\n  @inline(__always) func reset() {}\n  @inline(__always) func refresh() {}\n}\nstruct MacFieldCommandStub {\n  @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32, _ edits: MacTextReplacement) -> Bool { false }\n}\ntypealias MacFieldCommand = MacFieldCommandStub\n"
+        "struct MacFieldSelection {\n  @inline(__always) func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}\n  @inline(__always) func reset() {}\n  @inline(__always) func refresh() {}\n}\nstruct MacFieldCommandStub {\n  @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32, _ edits: MacTextReplacement) -> Bool { false }\n}\ntypealias MacFieldCommand = MacFieldCommandStub\n"
     });
     swift.push_str(if selected.document_selection {
         r#"typealias MacDocumentSelection = MacSelectionWatch
@@ -190,8 +190,7 @@ struct MacFades {
     } else {
         r#"
 extension Revision { var macTransformNodes: EmptyCollection<UInt32> { .init() } }
-@MainActor @inline(__always) func restoreMacScaleVisibility(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
-@inline(__always) func macRouteCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
+@inline(__always) func macScaleCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
   guard view.frame != frame else { return false }
   view.frame = frame
@@ -735,9 +734,7 @@ func appLiveWindowCount(_ app: ExactMacAppDelegate?) -> Int {
   (app.windowRegistryStorage as? MacWindowRegistry)?.teardownAuxiliarySessions()
 }
 func createMacExactApp(_ planData: Data) -> UnsafeMutableRawPointer? {
-  planData.withUnsafeBytes { buf in
-    exact_app_create(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
-  }
+  withDecodedPlanBytes(planData) { exact_app_create($0.baseAddress, $0.count) }
 }
 func destroyMacExactApp(_ app: UnsafeMutableRawPointer) {
   exact_app_destroy(app)
@@ -887,7 +884,7 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
             include_str!("../swift/PlainReplacement.swift")
         });
     } else {
-        swift.push_str("struct MacTextReplacement {\n  init(_ host: SessionView, _ ids: @autoclosure () -> [UInt32]) {}\n  func owns(_ id: UInt32, _ generation: UInt32) -> Bool { false }\n  @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false }\n}\n");
+        swift.push_str("struct MacTextReplacement {\n  init(_ host: SessionView, _ ids: @autoclosure () -> [UInt32]) {}\n  func owns(_ id: UInt32, _ generation: UInt32) -> Bool { false }\n  @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false }\n}\n");
     }
     swift.push_str(if selected.select_text {
         r#"@MainActor func selectMacFieldText(_ host: SessionView, _ id: UInt32) {

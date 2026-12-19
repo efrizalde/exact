@@ -770,15 +770,12 @@ pub(super) fn compile_and_link(
     }
     ctx.own.mark(&mut sources);
     if ctx.observed || ctx.notes_checks || ctx.launch_marks {
-        prebuilt::compile_clock_object(
-            ctx.sdk_name,
-            ctx.triple,
-            ctx.sdk,
-            ctx.out,
-            ctx.compile_only,
-            separate,
-            if separate { &mut link } else { &mut args },
-        )?;
+        let clock =
+            prebuilt::compile_clock_object(ctx.sdk_name, ctx.triple, ctx.sdk, ctx.out, separate)?;
+        if !ctx.compile_only {
+            let inputs = if separate { &mut link } else { &mut args };
+            inputs.push(clock.display().to_string());
+        }
     }
     prebuilt::status_observation(simulator, ctx.app, ctx.app_dir, &mut sources, &mut args);
     seed_patches::stage_development_sources(development, &mut sources, ctx.out)?;

@@ -4,7 +4,7 @@
 //! measured height first: a row's height can follow either. After a change of body
 //! alone the mounted wrappers are then measured, since they stand at the new body.
 use super::*;
-use crate::lists::{index::Window, scroll_offset};
+use crate::lists::{index::Window, scroll_offset, WindowTarget};
 
 const APPKIT_OPENING_RESERVE: f64 = 0.125;
 // Two 600 point clip movements can arrive before the first reply (LLP 1270.005).
@@ -397,7 +397,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let Some(at) = target(self) else {
                 return Ok(());
             };
-            let frame = self.measure_window(id, at, false)?;
+            let frame = self.measure_window(id, at, WindowTarget::Prepare(None))?;
             if frame.measured && !self.hostless_lists() {
                 return Ok(());
             }
@@ -667,7 +667,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         id: SlotId,
         offset: f64,
     ) -> Result<WindowFeedback, ActionError> {
-        self.measure_window(id, offset, true)
+        self.measure_window(id, offset, WindowTarget::Anchor)
     }
 
     /// Preparation measures the rows without reporting a position or consuming an edge.
@@ -675,8 +675,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         id: SlotId,
         offset: f64,
-        report: bool,
+        target: WindowTarget,
     ) -> Result<WindowFeedback, ActionError> {
+        let report = !matches!(target, WindowTarget::Prepare(_) | WindowTarget::PrepareEnd);
         let fault = |f| ActionError::Core(CoreVerdict::Refused(exact_core::RefusalCause::Fault(f)));
         let (old, live) = WindowReader::new(self.state.as_ref())
             .and_then(|w| w.get(id))
@@ -822,7 +823,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if !anchor.follows_end && offset <= previous_leading {
                 next.offset = (offset.max(0.0) - leading).min(index.max_offset(height));
             } else {
-                next.apply_anchor(index.restore_anchor(&anchor, height, Some)?);
+                let restored = index.restore_anchor(&anchor, height, Some)?;
+                if matches!(target, WindowTarget::NativeEnd { .. }) {
+                    // Use the restored row to select the next window. Sending its
+                    // displacement to AppKit would override the end on release.
+                    next.offset = restored.0;
+                } else {
+                    next.apply_anchor(restored);
+                }
             }
             if report {
                 next.observed_offset = (next.offset + leading).max(0.);

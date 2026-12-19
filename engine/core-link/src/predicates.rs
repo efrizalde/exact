@@ -11,6 +11,19 @@ pub fn plan_uses_images(p: &Plan) -> bool {
         .any(|n| n.node_type == exact_kernel_style::generated::NodeType::Image as u8)
 }
 
+/// Only image listeners select the canvas result queue. Native views have their own load events.
+pub fn plan_uses_image_events(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| {
+        n.node_type == exact_kernel_style::generated::NodeType::Image as u8
+            && n.handlers.iter().any(|id| {
+                matches!(
+                    p.handler(id).event,
+                    exact_plan::EventKind::Load | exact_plan::EventKind::Error
+                )
+            })
+    })
+}
+
 /// Whether `p` declares >= 2 `tab` routes and may mount a native root `role="tablist"`
 /// without `appearance="none"` whose `role="tab"` children carry symbols or bundled PNGs
 /// (`LLP 1059` / `LLP 1212` native `UITabBarController` projection).

@@ -465,6 +465,8 @@ impl Links {
         let image_errors = uikit
             || appkit
             || host == AdmissionHost::Gtk
+            || (host == AdmissionHost::AndroidCanvas
+                && (IMAGE_NODES || SELECT & self.property_mask & IMAGES != 0))
             || (host == AdmissionHost::Portable && self.property_mask & IMAGE_ERRORS != 0);
         move |key| {
             // Only the authored runner installs UIKIT_TEST. A native presenter

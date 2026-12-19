@@ -708,10 +708,10 @@ struct AppRouteOwners {
   var showBack: Bool { false }
   var backRoute: UInt32? { nil }
   @inline(__always) func contains(_ node: UInt32) -> Bool { false }
+  @inline(__always) func hides(_ node: UInt32) -> Bool { false }
   @inline(__always) func update(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) -> Set<UInt32> { [] }
 }
 extension SessionView {
-  @inline(__always) func syncEntryVisibility(in snapshot: Snapshot) {}
   @inline(__always) func performNavigationBack() -> Bool { false }
 }
 "#,

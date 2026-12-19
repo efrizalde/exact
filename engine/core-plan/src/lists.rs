@@ -21,6 +21,20 @@ use exact_plan::{ArmsId, BindingKind, BindingsRow, EventKind, NodesId, Plan, Reg
 mod margin;
 use margin::Margin;
 
+#[derive(Clone, Copy)]
+pub enum WindowTarget {
+    Prepare(Option<f64>),
+    /// The end, measured before publication without consuming an edge report.
+    PrepareEnd,
+    Anchor,
+    End,
+    NativeClip,
+    /// A jump to the native limit holds the clip until release, then follows the measured end.
+    NativeEnd {
+        completed: bool,
+    },
+}
+
 /// Keyed collection geometry. Only a selected window links it.
 pub(crate) mod index {
     include!("lists/index/geometry.rs");

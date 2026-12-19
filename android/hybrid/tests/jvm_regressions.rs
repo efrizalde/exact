@@ -111,6 +111,12 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         None,
         &mut jvm_stubs,
     );
+    collect_files(
+        &root.join("android/hybrid/tests/jvm/image_stubs"),
+        "java",
+        None,
+        &mut jvm_stubs,
+    );
     run_checked(
         jdk.command("javac")
             .args(["--release", "17", "-cp"])
@@ -138,6 +144,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/ScrollSnapTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/Wave3AccessibilityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
@@ -370,6 +377,45 @@ object PlainStubParityTest {
         let path = stub_classes.join(facade);
         if path.exists() {
             fs::remove_file(&path).unwrap();
+        }
+    }
+    let image_classes = stage.0.join("image-classes");
+    let java = root.join("android/hybrid/app/src/main/java/exact/android");
+    let mut image_kt = stub_kt.clone();
+    image_kt.retain(|p| !p.ends_with("ImageStoreStub.kt") && !p.ends_with("ExactSymbolStub.kt"));
+    image_kt.push(java.join("symbols/ExactSymbolRenderer.kt"));
+    image_kt.push(java.join("images/AppFiles.kt"));
+    image_kt.push(java.join("images/ImageStore.kt"));
+    image_kt.push(java.join("images/ImageDiskCache.kt"));
+    image_kt.push(root.join("android/hybrid/compile/ImageResultsStub.kt"));
+    run_checked(
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(&stub_cp)
+            .args(&image_kt)
+            .arg("-d")
+            .arg(&image_classes),
+        "kotlinc images without handlers",
+    );
+    fs::remove_file(image_classes.join("exact/android/images/ImageResultsStubKt.class")).unwrap();
+    for classes in [&stub_classes, &image_classes] {
+        fs::remove_file(classes.join("exact/android/ImageEventsStubKt.class")).unwrap();
+        let mut plain_classes = Vec::new();
+        collect_files(classes, "class", None, &mut plain_classes);
+        for class in plain_classes {
+            let bytes = fs::read(&class).unwrap();
+            for absent in [
+                "ImageEventsStubKt",
+                "ImageResultsStubKt",
+                "ImageResults",
+                "ImageRequest",
+                "bindImageEvents",
+            ] {
+                assert!(
+                    !bytes.windows(absent.len()).any(|s| s == absent.as_bytes()),
+                    "plain app references {absent} in {class:?}"
+                );
+            }
         }
     }
     let plain_run_cp = std::env::join_paths([
@@ -635,6 +681,7 @@ fn app_files_resolve_like_apple_and_refuse_each_seed() {
         ("percent", " || it == '%'", ""),
         ("limit", " || size > limit", ""),
         ("roots", r#"File(cacheDir, "tmp")"#, "cacheDir"),
+        ("cancelled", "if (!current()) return false", ""),
         ("unmount", "held.keys.retainAll { urlOf(it) in shown }", ""),
         ("misses", "        missed.clear()\n", ""),
     ];

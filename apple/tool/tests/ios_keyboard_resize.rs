@@ -1180,7 +1180,13 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let repeated = kb_src.replace("if moved, minY == nil", "if minY == nil");
     assert_ne!(repeated, kb_src);
     let repeated_bin = compile_full(tmp.path(), &repeated, "floating_repeated");
-    let idle = kb_src.replace("KeyboardHost.reveal(area, in: scroll)", "return");
+    let midpoint = kb_src.replace(
+        "!visible.contains(caret)",
+        "!visible.contains(CGPoint(x: caret.midX, y: caret.midY))",
+    );
+    assert_ne!(midpoint, kb_src);
+    let midpoint_bin = compile_full(tmp.path(), &midpoint, "keyboard_midpoint_caret");
+    let idle = kb_src.replace("KeyboardHost.reveal(input, in: scroll)", "return");
     assert_ne!(idle, kb_src);
     let idle_bin = compile_full(tmp.path(), &idle, "keyboard_idle_edit");
     let resized = kb_src.replace("guard endsAtKeyboard(scroll),", "guard false,");
@@ -1374,6 +1380,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         (
             &resized_bin,
             "a shorter port must reveal the caret without a second inset",
+        ),
+        (
+            &midpoint_bin,
+            "a selection stayed behind the docked keyboard until typing",
         ),
         (
             &idle_bin,

@@ -4,7 +4,7 @@ use exact_macos::{
 };
 
 #[test]
-fn selection_links_follow_the_owner() {
+fn macos_selection_links_follow_the_owner() {
     for (node, command, field, reader) in [
         (
             r#"input id="item" aria-label="Edit" selectionchange=edited"#,
@@ -76,7 +76,7 @@ fn selection_links_follow_the_owner() {
 }
 
 #[test]
-fn paragraph_selection_requires_a_selectable_owner() {
+fn macos_paragraph_selection_requires_a_selectable_owner() {
     let dir = tempfile::tempdir().unwrap();
     for (style, enabled) in [("", false), (r#" user-select="text""#, true)] {
         let plan = contract::compile(&format!(
@@ -105,7 +105,7 @@ fn paragraph_selection_requires_a_selectable_owner() {
 }
 
 #[test]
-fn replacement_input_links_only_for_a_trailing_record() {
+fn macos_replacement_input_links_only_for_a_trailing_record() {
     for (params, record) in [
         ("value: string", false),
         ("value: string, e: InputEvent", true),
