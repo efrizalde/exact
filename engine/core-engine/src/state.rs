@@ -115,6 +115,7 @@ pub(super) enum RevealTarget {
 pub(super) type PendingHostCommand = HostCommand<String, RevealTarget>;
 
 /// Viewport constraints, split geometry, window identity, and outbound window/surface queues.
+#[derive(Default)]
 pub(super) struct WindowState {
     pub(super) viewport: Constraints,
     pub(super) env: Option<Box<BoxedEnv>>,
@@ -161,31 +162,11 @@ impl WindowState {
     pub(super) fn new(viewport: Constraints, body: BodyFont, points: Option<[f32; 2]>) -> Self {
         Self {
             viewport,
-            env: None,
-            rooted: false,
-            back_to_first_tab: false,
-            webpage_origin: None,
-            intents: Vec::new(),
-            surface_messages: Vec::new(),
-            #[cfg(not(exact_core_no_std))]
-            app: None,
-            #[cfg(not(exact_core_no_std))]
-            seen_auth_epoch: 0,
+            body,
+            points,
             #[cfg(not(exact_core_no_std))]
             is_primary: true,
-            #[cfg(not(exact_core_no_std))]
-            local_app_scheme: 0,
-            #[cfg(not(exact_core_no_std))]
-            pending_host_commands: Vec::new(),
-            #[cfg(not(exact_core_no_std))]
-            resolved_host_commands: Vec::new(),
-            #[cfg(not(exact_core_no_std))]
-            in_flight_host_commands: None,
-            points,
-            insets: [0; 4],
-            body,
-            #[cfg(exact_material_type)]
-            next_font: None,
+            ..Self::default()
         }
     }
 
@@ -322,17 +303,11 @@ impl HostConfig {
 
     #[cfg(not(exact_core_no_std))]
     pub(super) fn sibling(&self) -> Self {
+        let host = Self::new(self.measure.clone(), self.column);
+        #[cfg(exact_host_appkit)]
+        host.text_scale.set(self.text_scale.get());
         Self {
             facts: self.facts.clone(),
-            measure: self.measure.clone(),
-            #[cfg(exact_host_appkit)]
-            text_scale: alloc::rc::Rc::new(core::cell::Cell::new(self.text_scale.get())),
-            #[cfg(exact_tier2_text)]
-            tier2_driver: None,
-            #[cfg(exact_tier2_text)]
-            tier2_handle: None,
-            column: self.column,
-            image_intrinsics: Default::default(),
             platform_dark: self.platform_dark,
             #[cfg(exact_button_metrics)]
             buttons: self.buttons.clone(),
@@ -340,6 +315,7 @@ impl HostConfig {
             switch_size: self.switch_size,
             native_button_sizing: self.native_button_sizing,
             border_grid: self.border_grid,
+            ..host
         }
     }
 
@@ -622,37 +598,25 @@ impl<const SELECT: u32> PublicationState<SELECT> {
 
     pub(super) fn is_active_modal_slot(
         &self,
-        reader: Option<&exact_core::scene_delta::ReaderProjection>,
+        reader: &exact_core::scene_delta::ReaderProjection,
         slot: exact_core::SlotId,
     ) -> bool {
-        if let Some(node) = self.numbers.held(slot) {
-            if self.last.as_ref().is_some_and(|p| {
-                p.tables.sides.entries.values().any(|(e, _)| {
-                    e.node == node
-                        && (e.modal_group != 0
-                            || e.presentation == exact_scene::Presentation::Sheet as u32)
-                })
-            }) {
+        use exact_core::scene_delta::StringProperty::NavigationKey;
+        let modal = |e: &exact_scene::Entry| {
+            e.modal_group != 0 || e.presentation == exact_scene::Presentation::Sheet as u32
+        };
+        if let (Some(node), Some(last)) = (self.numbers.held(slot), &self.last) {
+            let entries = &last.tables.sides.entries;
+            if entries.values().any(|(e, _)| e.node == node && modal(e)) {
                 return true;
             }
         }
-        if let Some(row) = reader.and_then(|r| r.get(slot)) {
-            if let Ok(Some(key)) = row
-                .properties
-                .owned(exact_core::scene_delta::StringProperty::NavigationKey)
-            {
-                if let Ok(visit) = key.parse::<u64>() {
-                    if let Some((e, _)) = self.entries.rows.get(&visit) {
-                        if e.modal_group != 0
-                            || e.presentation == exact_scene::Presentation::Sheet as u32
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        false
+        reader
+            .get(slot)
+            .and_then(|row| row.properties.owned(NavigationKey).ok().flatten())
+            .and_then(|key| key.parse::<u64>().ok())
+            .and_then(|visit| self.entries.rows.get(&visit))
+            .is_some_and(|(e, _)| modal(e))
     }
 
     pub(super) fn slot_inert(
@@ -672,7 +636,7 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             if row.properties.flag(inert) == Some(true) {
                 return true;
             }
-            if self.is_active_modal_slot(Some(reader), id) {
+            if self.is_active_modal_slot(reader, id) {
                 return false;
             }
             cur = row.layout.and_then(|l| l.parent);

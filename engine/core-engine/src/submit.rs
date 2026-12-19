@@ -431,7 +431,7 @@ where
             {
                 return true;
             }
-            self.view.is_active_modal_slot(Some(&reader), slot)
+            self.view.is_active_modal_slot(&reader, slot)
         });
         if capture.is_empty() && bubble.first().map(|entry| entry.0) != Some(id) {
             return Verdict::Dropped;
