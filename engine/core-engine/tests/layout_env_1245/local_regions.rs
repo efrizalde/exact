@@ -739,13 +739,23 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
             bottom: b,
             ..Default::default()
         };
+        let sample = exact_engine_api::ScrollMeasurement {
+            adjusted: inset,
+            frame: exact_engine_api::SegmentRect::new(0., 0., 466., 678.),
+            content: exact_engine_api::SegmentRect::new(0., 0., 466., 1340.5),
+        };
         assert_eq!(
-            engine.update_scroll_geometry(scene.header.revision, port, Some(inset)),
+            engine.update_scroll_geometry(scene.header.revision, port, Some(sample)),
             Verdict::Accepted
         );
         sync_snapshot(engine, scene);
     };
+    assert_eq!(engine.next_scroll_geometry(&mut 0), Some((port, 7)));
     supply(&mut engine, &mut scene, top, bottom);
+    assert_eq!(
+        node_text(&mut engine, &scene, "sa-scroll-guides"),
+        "Frame height 678, content height 1340.5"
+    );
     assert_eq!(read(&mut engine, &scene), "as expected");
     for (name, mode, extra) in [
         ("sa-scroll-mode-scrollable-axes", 2, 0.),

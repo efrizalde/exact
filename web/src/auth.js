@@ -54,6 +54,7 @@ accountGate(accountRows,()=>!accountLease?.end||accountPendingLeaves.size||accou
 // Whether an account POST of this tab is outstanding; `fresh`, one the running turn made.
 function accountLeaving(fresh=false){return mutations.some(m=>m.active.some(e=>e.request?.change&&(!fresh||!e.capability)));}
 // An account POST fences before it leaves: its answer's headers can already change the cookie.
+// A refused turn takes the POST back and leaves the fence, so the tab fences again and asks.
 function accountSend(request,change=false){
   if(accountHold)throw Error('login changed');
   request.login=accountLogin;
@@ -61,6 +62,12 @@ function accountSend(request,change=false){
     accountFence();
     request.change=true;
     accountTell=true;
+    queueMicrotask(()=>{
+      if(mutations.some(m=>m.active.some(e=>e.request===request)))return;
+      accountHold=accountTell=false;
+      accountFenceTurn();
+      accountAsk();
+    });
   }
   return request;
 }

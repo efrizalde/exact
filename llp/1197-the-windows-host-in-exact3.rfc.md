@@ -1010,6 +1010,23 @@ before returning. Finish the pending draw before any other ink
 and at the end of the paragraph. Compare edited layouts using
 the original runs.
 
+The font box can reach a scroll strip even when no color glyph
+does. When at most two rows of pixels overlap, check the
+[paint clip](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/dwrite_3.h#L3917-L3947)
+for runs eligible for grouping. Require a COLR v1 target and a
+face offering exactly TrueType outlines, COLR and a COLR paint
+tree. Share one reader for one face during the paragraph draw.
+Skip the run only when every glyph has a paint and a nonempty
+clip wholly outside the strip by more than two pixels. Scale
+each clip from ems at the snapped baseline. Draw the run if a query fails.
+Keep the original runs when comparing layouts.
+
+[Check](../host/windows/editor/tests/shaping.rs) both margins, em
+size, an empty box, a missing paint and a different font face.
+[Compare](../host/windows/form/tests/desktop/device.rs) a scrolled
+field with a fresh paint after one and three rows in either direction,
+including a 389 × 115 field with Korean, emoji and combining marks.
+
 [Check the draw boundaries](../host/windows/editor/tests/shaping.rs)
 at a fractional gap, a new line, a size or font change and the
 glyph limit. [Insert and replace text](../host/windows/form/tests/desktop/device.rs)
@@ -1141,6 +1158,28 @@ was 20.68 ms. Neither plain text control reused pixels. The hardware
 median across scales went from 1.21 to 1.20 ms for English and rose
 from 1.24 to 1.40 ms for mixed Latin, Hebrew and Arabic. These times
 exclude input delivery and display refresh.
+
+To measure new positions, start each sequence at the top of a
+406 × 110 field. Scroll down one row three times, then three rows
+three times. Repeat the scroll return protocol with eight pairs,
+reversing the order for the last four. Use the same three paragraphs,
+400 copies of `👍👍🏾👍🏻❤️🎶🤝` and 47 numbered copies of the
+[Korean note](../host/windows/form/tests/desktop/device.rs).
+Include English and mixed Latin, Hebrew and Arabic as controls.
+
+On one Windows 11 x64 PC the 95th percentile for the 3,840
+steps with emoji fell from 21.27 to 15.00 ms. At 96 DPI the
+median fell from 12.53 to 6.40 ms. At 144 DPI it rose from
+6.41 to 6.71 ms. The family emoji median across scales rose from
+4.60 to 4.87 ms. For the two controls together the median rose
+from 1.09 to 1.12 ms. All 5,376 pairs matched on checksums of
+pixels and visible ranges. These timings end at the graphics
+flush and exclude input delivery and display refresh.
+
+Repeat at 144 DPI alone for four pairs, running the new build
+first in the middle two. Across 960 steps with emoji the median
+went from 6.60 to 6.52 ms and the 95th percentile from 12.97 to
+12.90 ms. The two trials show no consistent gain at this scale.
 
 To time a wrapping edit, append ` a few more words that wrap to the next row`
 and remove it in one edit. Run in the same two fields at 96 and

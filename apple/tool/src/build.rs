@@ -269,8 +269,7 @@ fn build_at(
             crate::recorded_canvas::check_plan(&compiled.0)
                 .map_err(|error| Failure::finding(error, &fix))?;
         }
-        own.bar_menus = crate::admit::product_menus(&compiled.0)?;
-        let mut refusals = crate::admit::product_refusals(&compiled.0, has_canvas, has_world);
+        let mut refusals = crate::admit::canvas_refusals(&compiled.0, has_canvas);
         let tier2_promotions = if resident.is_none() && !reference {
             crate::selection::tier2_text_promotions(&compiled.0)
         } else {
@@ -302,12 +301,9 @@ fn build_at(
                 names.join(", ")
             ));
         }
-        if !refusals.is_empty() {
-            return Err(Failure::finding(
-                format!("UIKit cannot present {}", refusals.join(". ")),
-                &fix,
-            ));
-        }
+        let check = ["exact", "check", "ios", &source.to_string_lossy()];
+        own.bar_menus =
+            crate::admit::check_product(&compiled, has_canvas, has_world, refusals, &check)?;
         if resident.is_none() {
             origin::admit_engine(&compiled.0, origin.as_ref()).map_err(|e| {
                 Failure::finding(format!("iOS core engine cannot admit plan: {e}"), &fix)

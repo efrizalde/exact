@@ -312,9 +312,10 @@ fn date_picker_admits_a_controlled_time_and_refuses_canvas() {
         Some("host.ios.unpresented-control.time")
     );
     assert_eq!(refusals[0].nodes, [NodesId(1)]);
-    assert!(product_refusals(&canvas, true, false)
+    assert!(inspect_scene(&canvas, true, false)
+        .refusals
         .iter()
-        .any(|r| r.contains("time")));
+        .any(|r| r.message.contains("time")));
 }
 
 #[test]
@@ -359,9 +360,10 @@ fn date_picker_admits_a_controlled_date_and_refuses_canvas() {
         Some("host.ios.unpresented-control.date")
     );
     assert_eq!(refusals[0].nodes, [NodesId(1)]);
-    assert!(product_refusals(&canvas, true, false)
+    assert!(inspect_scene(&canvas, true, false)
+        .refusals
         .iter()
-        .any(|r| r.contains("date")));
+        .any(|r| r.message.contains("date")));
 }
 
 #[test]
@@ -390,10 +392,10 @@ fn select_uses_the_native_control_catalogue_during_admission() {
       canvas surface=rectangle(20,"#14954a") width=40 height=32
 "##,
     );
-    assert!(product_refusals(&plan, false, false).is_empty());
-    let build = product_refusals(&canvas, true, false);
+    assert!(inspect_scene(&plan, false, false).refusals.is_empty());
+    let build = inspect_scene(&canvas, true, false).refusals;
     assert_eq!(build.len(), 1);
-    assert!(build[0].contains("select"), "{build:?}");
+    assert!(build[0].message.contains("select"), "{build:?}");
     let drawers = crate::root().join("apple/tool/tests/canvas/resident");
     let refusals = admit_ios_plan(&canvas, &drawers, false).unwrap_err();
     assert_eq!(refusals.len(), 1);
@@ -435,9 +437,12 @@ fn checked_buttons_use_accessibility_without_linking_the_native_switch() {
     let (dir, plan) = compile_ios_plan(switch);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
     check_ios_plan(&plan, dir.path(), false, false).unwrap();
-    assert!(product_refusals(&plan, false, false).is_empty());
-    let build = product_refusals(&plan, true, false);
-    assert!(build.len() == 1 && build[0].contains("switch"), "{build:?}");
+    assert!(inspect_scene(&plan, false, false).refusals.is_empty());
+    let build = inspect_scene(&plan, true, false).refusals;
+    assert!(
+        build.len() == 1 && build[0].message.contains("Switch"),
+        "{build:?}"
+    );
 
     for source in [
         r#"component App:
@@ -490,7 +495,7 @@ fn checked_buttons_use_accessibility_without_linking_the_native_switch() {
         let (dir, button) = compile_ios_plan(source);
         admit_ios_plan(&button, dir.path(), false).unwrap();
         check_ios_plan(&button, dir.path(), false, false).unwrap();
-        assert!(product_refusals(&button, true, false).is_empty());
+        assert!(inspect_scene(&button, true, false).refusals.is_empty());
         assert!(!crate::selection::switch_control(&button, false, false));
         assert!(crate::selection::accessibility(&button));
     }
@@ -522,6 +527,32 @@ fn labelled_artwork_uses_accessibility_without_image_assets() {
         assert!(crate::selection::accessibility(&plan));
         assert!(!crate::selection::native(&plan, "Image"));
     }
+}
+
+#[test]
+fn paragraph_repairs_distinguish_the_tag_from_a_written_role() {
+    let (dir, plan) = compile_ios_plan(
+        r#"component App:
+  view:
+    column:
+      p "First"
+      text "Second" role="paragraph"
+      p "Third"
+"#,
+    );
+    let errors = admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+    let [implicit, explicit] = errors.as_slice() else {
+        panic!("{errors:?}");
+    };
+    assert_eq!(implicit.nodes, [NodesId(1), NodesId(3)]);
+    assert!(implicit.message.contains("`p`"));
+    assert!(implicit.guidance.as_deref().unwrap().contains("`text`"));
+    assert_eq!(explicit.nodes, [NodesId(2)]);
+    assert!(explicit
+        .guidance
+        .as_deref()
+        .unwrap()
+        .contains("remove `role=\"paragraph\"`"));
 }
 
 #[test]
@@ -979,7 +1010,7 @@ fn range_requires_the_native_slider_and_its_own_role() {
     );
     admit_ios_plan(&plan, dir.path(), false).unwrap();
     check_ios_plan(&plan, dir.path(), false, false).unwrap();
-    assert!(product_refusals(&plan, false, false).is_empty());
+    assert!(inspect_scene(&plan, false, false).refusals.is_empty());
 
     let (_, canvas) = compile_ios_plan(
         r##"component App:
@@ -989,9 +1020,10 @@ fn range_requires_the_native_slider_and_its_own_role() {
       canvas surface=rectangle(20,"#14954a") width=40 height=32
 "##,
     );
-    assert!(product_refusals(&canvas, true, false)
+    assert!(inspect_scene(&canvas, true, false)
+        .refusals
         .iter()
-        .any(|r| r.contains("range")));
+        .any(|r| r.message.contains("range")));
     let drawers = crate::root().join("apple/tool/tests/canvas/resident");
     let refused = admit_ios_plan(&canvas, &drawers, false).unwrap_err();
     assert_eq!(refused.len(), 1);

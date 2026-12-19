@@ -60,10 +60,10 @@ impl PixelGrid {
             self.scale = scale;
             self.origins.clear();
             #[cfg(not(exact_core_no_std))]
-            if self.origins.capacity() > 64
-                && s.items.len().saturating_mul(4) <= self.origins.capacity()
+            if self.origins.capacity() > 32
+                && s.items.len().saturating_mul(2).saturating_add(16) < self.origins.capacity()
             {
-                self.origins.shrink_to(s.items.len().saturating_mul(2));
+                self.origins.shrink_to(s.items.len().saturating_add(s.items.len() >> 2).max(16));
             } else {
                 self.origins.reserve(s.items.len());
             }
@@ -76,6 +76,10 @@ impl PixelGrid {
                 }
                 self.stack.extend(&s.item(id).unwrap().children);
             }
+            if self.stack.capacity() > 64 {
+                self.stack.shrink_to(64);
+            }
+            self.trim_changed();
             return &self.changed;
         }
         let mut removed_any = false;
@@ -116,12 +120,19 @@ impl PixelGrid {
         }
         if removed_any {
             shrink_id_map(&mut self.origins);
-            let stack_limit = self.origins.len().saturating_mul(2).saturating_add(64);
-            if self.stack.capacity() > 256 && self.stack.capacity() > stack_limit {
+            let stack_limit = self.origins.len().saturating_add(32).min(256);
+            if self.stack.capacity() > stack_limit {
                 self.stack.shrink_to(stack_limit);
             }
+            self.trim_changed();
         }
         &self.changed
+    }
+
+    fn trim_changed(&mut self) {
+        if self.changed.capacity() > 64 && self.changed.len() * 2 < self.changed.capacity() {
+            self.changed.shrink_to(self.changed.len().max(16));
+        }
     }
 
     /// The rectangle is relative to the actual mount parent, which may skip

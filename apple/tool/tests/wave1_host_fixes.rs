@@ -1,17 +1,7 @@
 #![cfg(target_os = "macos")]
 
-//! Automated iOS Simulator regression tests for Wave 1 Apple host fixes (`LLP 1241`):
-//! compiles the real production Swift files (`Style.swift`, `App.swift`, `Dialogs.swift`,
-//! `Applier.swift`, `ModalPresent.swift`) for `iphonesimulator` and executes them on a real
-//! iOS Simulator via `xcrun simctl spawn` to verify:
-//! 1. `Style.swift` `sceneHit` respects `layer.zPosition` ordering (descending `zPosition`,
-//!    reverse subview tie-breaking, zero-allocation fast path).
-//! 2. `App.swift` `ScreenController.fitViewport` applies keyboard avoidance even when
-//!    `viewport-fit="cover"` is true while keeping full-bleed geometry when keyboard is closed.
-//! 3. `Dialogs.swift` updates open `UIAlertAction.isEnabled` in place when only `disabled`
-//!    changes, still refuses structural action-list edits, and retries `DialogHost.show()` when
-//!    the presenting controller is mid-transition.
-//! 4. `Applier.swift` `SessionView.dispose()` clears held delegates/caches/collections cleanly.
+//! Exercise the production UIKit host in the iOS Simulator (LLP 1241).
+//! Run each seeded variant against the same probe as the original host.
 
 #[path = "navigation/applier_helpers.rs"]
 mod applier_helpers;
@@ -1325,6 +1315,18 @@ const TAB_SWITCH_PROBE_SWIFT: &str = include_str!("navigation/TabSwitchProbe.swi
 
 /// Edits to `TabBarHost.swift` that bring back a tab bar glitch, with the failure the probe gives.
 const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
+    (
+        "forces-tab-layout",
+        "    if tbc.view.frame != targetBounds {",
+        "    tbc.view.layoutIfNeeded()\n    if tbc.view.frame != targetBounds {",
+        "resize: forced child layout",
+    ),
+    (
+        "forces-stack-layout",
+        "          nav.view.frame = container.view.bounds",
+        "          nav.view.frame = container.view.bounds\n          nav.view.layoutIfNeeded()",
+        "resize: forced child layout",
+    ),
     (
         // A stack entering a route that hides the bar shows it for the iPhone Duo fix.
         "shows-hidden-bar",
