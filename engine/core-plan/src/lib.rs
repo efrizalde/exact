@@ -641,10 +641,10 @@ pub use exact_core::vm::{Admission, Counts};
 
 pub use style_selection::{
     grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
-    measures_typography, needs_offset_bases, needs_paint_order, plain_text_style, selectable_group,
-    selectable_text, selection_binding, style_operand, suppress_focus_ring, uikit_inert,
-    unread_rows, unread_style, unsupported_blocks, uses_selectable_paragraph, uses_selection_group,
-    uses_text_selection, OffsetLink, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    measures_typography, needs_offset_bases, needs_paint_order, selectable_group, selectable_text,
+    selection_binding, style_operand, suppress_focus_ring, unread_rows, unread_style,
+    unsupported_blocks, uses_focus_ring_override, uses_selectable_paragraph, uses_selection_group,
+    uses_text_selection, OffsetLink, StyleOptOuts, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{linked_declaration, linked_literal, names_text_style};
 mod style_selection;
@@ -654,12 +654,11 @@ pub(crate) use terminal::style as terminal_style;
 mod display_scope;
 pub use display_scope::{display_in_scope, DisplayScope};
 mod inspection;
-use inspection::inspect_selected;
 pub use native_tables::{is_refresh_owner, node_binds_refreshing};
 mod admission_support;
 pub(crate) use admission_support::boot_refused;
-use admission_support::inspect;
 pub use admission_support::AdmissionSite;
+use admission_support::{inspect, inspect_selected};
 pub use admission_support::{
     needs_data, needs_failure_records, require_supported, translate, uses_data,
 };

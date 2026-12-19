@@ -58,7 +58,7 @@ pub struct CompileAttr {
     pub note: &'static str,
 }
 
-/// `class` (LLP 1017 P6), anatomy and the grouped row's look (LLP 1139).
+/// Attributes that affect expansion or the compiler's default sheet.
 pub const COMPILE_ATTRS: &[CompileAttr] = &[
     CompileAttr {
         name: "class",
@@ -71,6 +71,12 @@ pub const COMPILE_ATTRS: &[CompileAttr] = &[
         accepts: "a non-empty string literal: `part=\"surface\"`",
         only: "an element of the component's own view",
         note: "Names a part declared in the component's `parts` section, with one node per part. The part's groups constrain the rows its classes bring; native controls take the control group alone. No part attribute reaches the runtime plan.",
+    },
+    CompileAttr {
+        name: crate::grouped::CARD_INSET,
+        accepts: "a nonnegative number literal such as `cardInset=8`",
+        only: "a list with `listStyle=\"inset-grouped\"` or `listStyle=\"grouped\"`",
+        note: "Sets both side margins of inset-grouped cards. Omit it for automatic margins or use zero to put the cards at the list's content edges. The grouped style keeps its platform margins.",
     },
     CompileAttr {
         name: crate::row_look::ROW_LOOK,

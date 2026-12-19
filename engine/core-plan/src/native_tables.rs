@@ -140,12 +140,12 @@ pub(crate) fn uikit_scene(host: crate::AdmissionHost, column: Option<crate::Styl
             && column == Some(crate::StyleColumn::Ios))
 }
 
-pub(crate) fn handlers(plan: &Plan) -> u8 {
+pub(crate) fn handlers(plan: &Plan, selection: bool) -> u8 {
     #[cfg(not(exact_core_no_std))]
-    if crate::presentation::hears_pan(plan) || crate::uses_selection_group(plan) {
+    if crate::presentation::hears_pan(plan) || (selection && crate::uses_selection_group(plan)) {
         return PRESENTATION;
     }
-    let _ = plan;
+    let _ = (plan, selection);
     0
 }
 
@@ -169,7 +169,7 @@ pub fn selection(plan: &Plan) -> u8 {
 /// with `exact_native` (and optionally `exact_scene_admission` when `scene_admission == true`),
 /// independent of whether the build tool itself was compiled with `--cfg exact_native`.
 pub fn selection_for_native(plan: &Plan, scene_admission: bool) -> u8 {
-    plan.bindings.iter().fold(handlers(plan), |mask, b| {
+    plan.bindings.iter().fold(handlers(plan, true), |mask, b| {
         mask | binding_for(&b, |id| {
             crate::support::native_reader_for(id, scene_admission)
         })
@@ -214,6 +214,7 @@ macro_rules! native_readers {
             pub(crate) live_delivery: bool,
             mask: u8,
             pub(crate) sheet_headers: Option<crate::tags::PrepareHeaders>,
+            pub(crate) style_snapshot: bool,
             pub selectable_paragraphs: bool,
             /// Transitions can link the presentation reader without the UIKit interaction.
             pub selection_groups: bool,
@@ -235,6 +236,7 @@ macro_rules! native_readers {
                     live_delivery: false,
                     mask: MASK,
                     sheet_headers: None,
+                    style_snapshot: false,
                     selectable_paragraphs: false,
                     selection_groups: false,
                     #[cfg(any(not(exact_native), target_os = "linux"))]
@@ -286,6 +288,16 @@ native_readers! {
 }
 
 impl NativeTables {
+    pub const DYNAMIC: Self = Self::select::<{ u8::MAX }>()
+        .with_selection(true, true)
+        .with_sheet_headers();
+
+    /// The hostless style reader observes authored values through DevStyleSnapshot.
+    pub const STYLE_SNAPSHOT: Self = Self {
+        style_snapshot: true,
+        ..Self::DYNAMIC
+    };
+
     pub const fn with_sheet_headers(mut self) -> Self {
         self.sheet_headers = Some(crate::tags::prepare_headers);
         self
@@ -315,9 +327,7 @@ impl NativeTables {
     #[cfg(not(exact_native))]
     pub const UIKIT_TEST: Self = Self {
         host: crate::AdmissionHost::UIKit,
-        selectable_paragraphs: true,
-        selection_groups: true,
-        ..Self::select::<{ u8::MAX }>().with_sheet_headers()
+        ..Self::DYNAMIC
     };
 
     #[cfg(exact_native)]

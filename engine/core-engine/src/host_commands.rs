@@ -219,8 +219,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// Single-pass ordered host command drain gated behind
-    /// `SELECT & HOST_COMMANDS != 0` so `apps/hello` pays `+0 B` (`LLP 1258.001` D3, `P9`).
+    /// Drain host commands in order (LLP 1258.001 D3).
     pub(super) fn collect_host_commands(&mut self, origin: Option<exact_core::SlotId>) {
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return;
@@ -228,7 +227,12 @@ where
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        let hostless_lists = Self::HOST_REVEALS && session.hostless_lists();
         let drained = session.drain_command_overloads(|name, n| {
+            // The authored list settles keyed reveals after measuring its rows.
+            if hostless_lists && n == 7 && name == "scrollIntoView" {
+                return false;
+            }
             matches!(name, "setScheme" | "focus" | "blur")
                 || (NATIVE_SHARE && name == "share")
                 || (cfg!(any(exact_host_appkit, target_os = "ios"))

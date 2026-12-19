@@ -214,15 +214,13 @@ extension SessionView {
     if snapshot == nil { snapshot = Snapshot() }
     guard let snapshot else { return }
     let recyclePlan = prepareAppRowRecycle(self, snapshot, revision, removed)
-    // If a revision is about to remove/recycle the currently hovered node, deliver `hover-leave`
-    // against the still-live pre-apply snapshot so app hover state never sticks (`Wave 5d Bug #6`).
+    // Send leave while the retiring hover target still belongs to the displayed revision.
     if let hov = hoveredNode, let session, let hNode = snapshot.node(hov),
       (hNode.flags & SceneFlag.nativeHover) != 0,
       (hNode.flags & SceneFlag.disabled) == 0, !snapshot.inert(hov)
     {
-      let removedSet = Set(removed)
       let removedInWhole = whole && !revision.nodes.contains(where: { $0.node == hov })
-      if removedSet.contains(hov) || appRowRecycleContainsOld(recyclePlan, hov) || removedInWhole {
+      if removed.contains(hov) || appRowRecycleContainsOld(recyclePlan, hov) || removedInWhole {
         hoveredNode = nil
         let hTarget = ExactSceneTarget(
           revision: snapshot.header.revision, node: hov, generation: hNode.generation)
@@ -425,9 +423,9 @@ extension SessionView {
       updates = snapshot.all
     } else {
       var set = Set(revision.nodes.map(\.node))
-      for row in revision.transforms
-      where !set.contains(row.node) && snapshot.firstChild(row.node) == nil {
-        placementOnly.insert(row.node)
+      for id in revision.macTransformNodes where !set.contains(id) && snapshot.firstChild(id) == nil
+      {
+        placementOnly.insert(id)
       }
       if resnapRoots.isEmpty { motion.apply(self, snapshot, &set) }
       set.formUnion(changedRoots)

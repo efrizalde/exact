@@ -80,9 +80,8 @@ impl PhaseShares {
 #[derive(Clone, Copy)]
 enum Pass {
     Initial,
-    Weights,
+    Freeze(core::cmp::Ordering),
     Shares,
-    Freeze,
 }
 
 pub(crate) struct Resolution {
@@ -97,7 +96,6 @@ pub(crate) struct Resolution {
     factors: f64,
     weights: f64,
     violations: i64,
-    active: usize,
     shares: PhaseShares,
 }
 
@@ -109,31 +107,31 @@ impl Resolution {
             capacity,
             growing,
             initial: capacity,
-            free: 0,
+            free: capacity,
             factors: 0.,
             weights: 0.,
             violations: 0,
-            active: 0,
             shares: PhaseShares::default(),
         }
     }
     fn round(&mut self) {
-        self.pass = Pass::Weights;
-        self.index = 0;
+        self.pass = Pass::Freeze(self.violations.cmp(&0));
         self.weights = 0.;
         self.free = self.capacity;
         self.factors = 0.;
         self.violations = 0;
-        self.active = 0;
     }
     /// One item, or one round boundary. No input-sized atomic distribution.
     pub fn step(&mut self, items: &mut [Target]) -> bool {
         if self.index == items.len() {
             self.index = 0;
             match self.pass {
-                Pass::Initial => self.round(),
-                Pass::Weights => {
-                    if self.active == 0 {
+                Pass::Initial | Pass::Freeze(_) => {
+                    if matches!(self.pass, Pass::Initial) {
+                        self.initial = self.free;
+                    }
+                    // Every unfrozen factor is positive, even for a zero base.
+                    if self.factors == 0. {
                         return true;
                     }
                     // Factors that sum below one share out that part of
@@ -148,8 +146,7 @@ impl Resolution {
                     self.pass = Pass::Shares;
                 }
                 Pass::Shares if self.violations == 0 => return true,
-                Pass::Shares => self.pass = Pass::Freeze,
-                Pass::Freeze => self.round(),
+                Pass::Shares => self.round(),
             }
             return false;
         }
@@ -161,6 +158,19 @@ impl Resolution {
         let t = &mut items[index];
         self.index += 1;
         let base = i64::from(t.css.base.raw());
+        if matches!(self.pass, Pass::Shares) {
+            if !t.frozen {
+                let raw = base + self.shares.next(t.weight, t.through);
+                let clamped = raw
+                    .min(t.css.max.raw().into())
+                    .max(t.css.min.raw().into())
+                    .max(0);
+                t.size = U::from_raw(clamped as i32);
+                t.violation = clamped - raw;
+                self.violations += t.violation;
+            }
+            return false;
+        }
         let weight = factor(if self.growing {
             t.css.grow
         } else {
@@ -176,42 +186,26 @@ impl Resolution {
                         t.css.base < hyp
                     };
                 t.size = if t.frozen { hyp } else { t.css.base };
-                self.initial -= i64::from(t.size.raw());
             }
-            Pass::Weights => {
-                self.free -= if t.frozen {
-                    i64::from(t.size.raw())
-                } else {
-                    base
-                };
-                if !t.frozen {
-                    self.active += 1;
-                    self.factors += weight;
-                    // A shrink weight is the binary64 product of the
-                    // factor and the base, each held exactly.
-                    t.weight = if self.growing {
-                        weight
-                    } else {
-                        weight * f64::from(t.css.base.raw().max(0))
-                    };
-                    self.weights += t.weight;
-                    t.through = self.weights;
-                }
-            }
-            Pass::Shares if !t.frozen => {
-                let raw = base + self.shares.next(t.weight, t.through);
-                let clamped = raw
-                    .min(t.css.max.raw().into())
-                    .max(t.css.min.raw().into())
-                    .max(0);
-                t.size = U::from_raw(clamped as i32);
-                t.violation = clamped - raw;
-                self.violations += t.violation;
-            }
-            Pass::Freeze if !t.frozen => {
-                t.frozen = t.violation.signum() == self.violations.signum()
-            }
-            _ => (),
+            Pass::Freeze(sign) => t.frozen |= t.violation.cmp(&0) == sign,
+            Pass::Shares => unreachable!(),
+        }
+        // Freezing one item does not consult its neighbours. Collect the
+        // next round's weights in this same forward pass, still in CSS order.
+        if t.frozen {
+            self.free -= i64::from(t.size.raw());
+        } else {
+            self.free -= base;
+            self.factors += weight;
+            // A shrink weight is the binary64 product of the
+            // factor and the base, each held exactly.
+            t.weight = if self.growing {
+                weight
+            } else {
+                weight * f64::from(t.css.base.raw().max(0))
+            };
+            self.weights += t.weight;
+            t.through = self.weights;
         }
         false
     }
@@ -337,10 +331,23 @@ mod tests {
         for (grow, size) in [(f32::INFINITY, 1), (f32::NAN, 0)] {
             let mut targets = vec![Target::new(item(grow))];
             let mut resolution = Resolution::new(1, true);
-            while !resolution.step(&mut targets) {}
+            // A frozen target needs one visit and a pass boundary. A
+            // flexible one needs the reverse share and its boundary as well.
+            let visits = (1..).find(|_| resolution.step(&mut targets)).unwrap();
+            assert_eq!(visits, if size == 0 { 2 } else { 4 });
             assert_eq!(targets[0].size, U::from_raw(size), "{grow}");
             assert_eq!(reference(U::from_raw(1), &[item(grow)]), [targets[0].size]);
         }
+        let capped = FlexItem {
+            max: ZERO,
+            ..item(1.)
+        };
+        let mut targets = [Target::new(capped), Target::new(item(1.))];
+        let mut rounds = Resolution::new(2, true);
+        // The first item freezes after the first round. A second forward
+        // pass and its reverse shares suffice to give both units to the other.
+        assert_eq!((1..).find(|_| rounds.step(&mut targets)), Some(12));
+        assert_eq!(targets.map(|t| t.size), [ZERO, U::from_raw(2)]);
         let widened = std::panic::catch_unwind(|| {
             batch(U::from_raw(1), &[item(f32::INFINITY)], |v| f64::from(v))
         });

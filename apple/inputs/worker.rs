@@ -887,11 +887,7 @@ unsafe fn start_styled(
     if bytes.is_null() || len == 0 {
         return WorkerSession::failed_handle("empty plan; embed a compiled plan");
     }
-    let bytes = slice::from_raw_parts(bytes, len);
-    let plan_bytes = match exact_apple_session::bundled_plan(bytes) {
-        Some(bundle) => std::borrow::Cow::Borrowed(bundle),
-        None => std::borrow::Cow::Owned(bytes.to_vec()),
-    };
+    let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
     let session = WorkerSession::start(
         move |_| core_styled_engine(&plan_bytes, id, platform(), viewport),
         links.is_null(),
@@ -906,7 +902,7 @@ struct SendMeasure(Measure);
 unsafe impl Send for SendMeasure {}
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `measure` must be thread-safe.
+/// Transient plans are copied before the worker starts. `measure` must be thread-safe.
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_inputs(
     bytes: *const u8,
@@ -924,7 +920,7 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
     let Some(measure) = measure else {
         return WorkerSession::failed_handle("missing text measurer; supply the platform callback");
     };
-    let plan_bytes = slice::from_raw_parts(bytes, len).to_vec();
+    let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
     let viewport = host_viewport(width, height, font);
     let open = links.is_null();
     let m = SendMeasure(measure);
@@ -937,7 +933,7 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
 }
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `measure` must be thread-safe.
+/// Transient plans are copied before the worker starts. `measure` must be thread-safe.
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_styled_inputs(
     bytes: *const u8,

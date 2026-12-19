@@ -5,7 +5,8 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
     for (style, accepts_passive_view) in [
         (r#"visibility="hidden""#, false),
         (r#"user-select="none""#, true),
-        (r#"outline-style="none""#, false),
+        (r#"outline-style="none""#, true),
+        (r#"outline="none""#, true),
     ] {
         for (element, accepted) in [
             (r#"text "hello""#, true),

@@ -93,13 +93,13 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
         "use opacity, translate or rotate keyframes with fixed timing choices or target iOS",
     );
     if exact_core_link::plan_uses_vectors(plan) {
-        let (_, issues) = exact_vector::lower::lower_catalogue(plan, None, false);
+        let (_, issues) =
+            exact_vector::lower::lower_catalogue(plan, None, exact_vector::Catalogue::Desktop);
         for issue in issues {
             let node = exact_plan::NodesId(issue.site);
-            let site = match issue.binding {
-                Some(id) => AdmissionSite::NodeBinding(node, id),
-                None => AdmissionSite::Node(node),
-            };
+            let site = issue.binding.map_or(AdmissionSite::Node(node), |id| {
+                AdmissionSite::NodeBinding(node, id)
+            });
             out.push(MacosAdmissionRefusal {
                 sites: BTreeSet::from([site]),
                 key: Some("host.macos.vector".into()),

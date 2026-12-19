@@ -105,6 +105,10 @@ The Info picker only assigns a value. In an iOS trial the app supplied a native 
 
 AppKit exposes a single-choice row through a segmented cell. On macOS, overriding the control’s child lookup prevented identifier assignments to the native segments, even when the override simply forwarded to AppKit. Filtering hidden children at the cell preserved the per-button identifiers and keyboard focus (LLP 1252 D3).
 
+For Info, declare the row as `role="radiogroup"` and each button as `role="radio"`. Bind `aria-checked` to the same value that chooses the panel. The Map and Activities actions only assign that value. Keep their identifiers, 2 to 3 width ratio and 44 point minimum height. This selects the host’s segmented control on both Apple platforms without an app-specific view.
+
+On the iOS 27.2 Duo simulator the two targets still covered 248 points in the column and 342 in the sheet. The edge taps and end restoration in R82 passed. Choose Activities before folding, tap it again in the sheet and check that Activities stays visible. On macOS, narrow the window from 1100 to 390 points with Activities selected, choose Map in the sheet and widen it again. The column showed the map and its Location row. These observations cover a choice with one selected value. A tab whose second press performs an action still needs that press.
+
 ### R13. What belongs to a Mac grouped card?
 
 Measure a grouped form twice, once on the window and once in an attached sheet. Hide the scroll background and sample the centre of the card away from text, corners and separators. On macOS 27.2.1 a transparent capture of a 410 × 385 point form at 1× gave black at 8/255 opacity in light appearance and white at 8/255 in dark appearance in both windows.

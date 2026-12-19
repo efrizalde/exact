@@ -85,12 +85,13 @@ component App:
 
 #[test]
 fn grouped_list_pays_the_remaining_sides_once_inside_its_width() {
-    for style in ["inset-grouped", "grouped", "plain", ""] {
-        let attrs = if style.is_empty() {
-            r#"width="100%" class=Cards"#
-        } else {
-            r#"width="100%""#
-        };
+    for (style, attrs) in [
+        ("inset-grouped", r#"width="100%""#),
+        ("inset-grouped", r#"width="100%" cardInset=8"#),
+        ("grouped", r#"width="100%""#),
+        ("plain", r#"width="100%""#),
+        ("", r#"width="100%" class=Cards"#),
+    ] {
         let (mut engine, mut scene, owner) = list(style, attrs);
         let port = node_id(&mut engine, "list");
         let initial = node_frame(&mut engine, &scene, "row").2;
@@ -1486,3 +1487,6 @@ component App:
         }
     }
 }
+
+#[path = "grouped/card_inset.rs"]
+mod card_inset;

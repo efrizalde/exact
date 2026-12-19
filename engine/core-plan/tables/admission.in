@@ -375,7 +375,8 @@ admission! {
         ContainIntrinsicHeight,
     }
     // Literal none leaves plain labels and the listed UIKit controls unchanged.
-    // A passive box can exclude its contents from a UIKit selection group.
+    // A passive box can suppress its outline or exclude its contents
+    // from a UIKit selection group.
     plain_text_none {
         UserSelect,
         OutlineStyle => uikit(TextInput),

@@ -193,7 +193,11 @@ pub(super) fn native_paragraph(
 }
 
 /// A foreground text filter draws the label's own ink, including its font and colour.
-pub(super) fn foreground_text(plan: &Plan, id: NodesId) -> bool {
+pub(super) fn foreground_text(
+    plan: &Plan,
+    id: NodesId,
+    opt_out: &impl Fn(exact_plan::BindingsId, &exact_plan::BindingsRow) -> Option<bool>,
+) -> bool {
     use crate::vocab::StyleId as S;
     let node = plan.node(id);
     if node.node_type != NodeType::Text as u8 || !node.handlers.is_empty() {
@@ -202,10 +206,13 @@ pub(super) fn foreground_text(plan: &Plan, id: NodesId) -> bool {
     if node
         .bindings
         .iter()
-        .map(|b| plan.binding(b))
-        .any(|b| match b.kind {
+        .map(|id| (id, plan.binding(id)))
+        .any(|(id, b)| match b.kind {
             BindingKind::Prop => b.id == PropId::Href as u16,
-            BindingKind::Style if crate::plain_text_style(plan, &node, &b) == Some(true) => false,
+            // A missing opt-out row already has its own admission key.
+            BindingKind::Style if b.written && crate::style_selection::opt_out_row(b.id) => {
+                opt_out(id, &b) == Some(false)
+            }
             BindingKind::Style if b.written => !matches!(
                 S::from_bit(b.id.into()),
                 Some(
