@@ -962,8 +962,11 @@ fn build_at(
         }
         heading = navigation || crate::selection::heading(&plan);
         button = reloadable || crate::selection::native(&plan, "Button");
-        let scroll_touch = scroll
-            && (button || hrefs || inline_controls || crate::selection::native(&plan, "Pressable"));
+        let has_buttons = button || crate::selection::native(&plan, "Pressable");
+        let scroll_touch = scroll && (has_buttons || hrefs || inline_controls);
+        if has_buttons && !accessibility {
+            registry += "@inline(__always) func hasButtonCaptions(_: Snapshot) -> Bool { true }\n";
+        }
         if reports {
             sources.push(root().join("apple/swift/Reports.swift"));
             sources.push(root().join("apple/swift/RowRecycle.swift"));

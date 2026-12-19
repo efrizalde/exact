@@ -1014,3 +1014,85 @@ component Pair:
         "{presses:?}"
     );
 }
+
+#[test]
+fn nested_calls_explain_the_exhausted_action_budget() {
+    fn refusal(pad: usize, calls: &str, helper: &str) -> String {
+        let padding = "    n = 0\n".repeat(pad);
+        let source = format!(
+            r#"component App
+  state n = 0
+  action listen
+{padding}    route()
+  action route
+    dispatch()
+  action dispatch
+{calls}{helper}  view
+    button press=listen
+      text "go"
+"#
+        );
+        let file = crate::parse(&source).unwrap();
+        let (out, errors) = super::calls::expand_file(&file);
+        assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}");
+        };
+        assert_eq!(error.id, "syntax-call-size");
+        assert_eq!(
+            source.lines().nth(error.span.line as usize - 1),
+            Some("    route()")
+        );
+        error.message.clone()
+    }
+    let helper = format!("  action writeValue\n{}", "    n = 1\n".repeat(10));
+    let sites = "    writeValue()\n".repeat(3);
+    let at = refusal(1009, &sites, &helper);
+    assert!(at.contains("1044 statements"), "{at}");
+    assert!(at.contains("`listen` → `route` → `dispatch`"), "{at}");
+    assert!(
+        at.contains("3 calls to `writeValue` add 10 statements each"),
+        "{at}"
+    );
+    let over = refusal(1010, &sites, &helper);
+    assert!(
+        over.contains("1045 statements") && !over.contains("writeValue"),
+        "{over}"
+    );
+    // Two paths reach one dispatcher. Its three sites still count only once.
+    let shared = format!(
+        "  action leftArm\n    common()\n  action rightArm\n    common()\n  action common\n{sites}{helper}"
+    );
+    let diamond = "    leftArm()\n    rightArm()\n";
+    let once = refusal(972, diamond, &shared);
+    assert!(
+        once.contains("1044 statements") && once.contains("3 calls to `writeValue`"),
+        "{once}"
+    );
+    let twice = refusal(973, diamond, &shared);
+    assert!(
+        twice.contains("1045 statements") && !twice.contains("writeValue"),
+        "{twice}"
+    );
+
+    let mut chain = String::from("  action step0\n    n = 1\n");
+    for i in 0..usize::BITS {
+        let next = i + 1;
+        chain += &format!("  action step{next}\n    step{i}()\n    step{i}()\n");
+    }
+    let saturated = refusal(0, &format!("    step{}()\n", usize::BITS), &chain);
+    assert!(
+        saturated.contains("past the limit") && !saturated.contains("step"),
+        "{saturated}"
+    );
+
+    let bindings = refusal(
+        0,
+        &"    put(1, 2, 3, 4)\n".repeat(257),
+        "  action put(a: number, b: number, c: number, d: number)\n    n = a + b + c + d\n",
+    );
+    assert!(
+        bindings.contains("257 calls to `put` add 4 argument bindings each"),
+        "{bindings}"
+    );
+}

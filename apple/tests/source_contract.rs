@@ -552,8 +552,8 @@ fn chat_list_recycling_ime_keyboard_and_live_region_guards_hold() {
     for (name, src, needle) in [
         ("RowRecycle.swift", recycle, "resetRecycledVector("),
         ("RowRecycle.swift", recycle, "resetRecycledInput("),
-        ("RowRecycle.swift", recycle, "enqueueRecycledArchetype("),
-        ("RowRecycle.swift", recycle, "dequeueRecycledArchetype("),
+        ("RowRecycle.swift", recycle, "poolRemovedView("),
+        ("RowRecycle.swift", recycle, "takePooledView("),
         ("Host.swift", vectors, "func resetRecycledVector("),
         ("Field.swift", field, "func resetRecycledInput("),
         ("Field.swift", field, "markedTextRange != nil"),

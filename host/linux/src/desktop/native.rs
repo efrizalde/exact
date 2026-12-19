@@ -426,6 +426,8 @@ struct GroupData {
     surface: Cell<glass::Surface>,
     passive: Cell<bool>,
     single: Cell<bool>,
+    // A previous frame may have installed a controller that stays attached.
+    bound: Cell<bool>,
 }
 
 #[glib::object_subclass]
@@ -736,8 +738,10 @@ pub(super) fn restack<'a>(
 
 mod content;
 mod hints;
+mod rows;
 use content::replace_entry;
 pub(super) use content::replace_text;
+pub(super) use rows::Mounts;
 #[cfg(feature = "commands")]
 pub(super) mod history;
 
@@ -966,7 +970,7 @@ impl Native {
         c: &Control,
         tx: Sender<Action>,
         serial: Rc<Cell<u64>>,
-        button_focus: &std::cell::OnceCell<gtk4::CssProvider>,
+        mounts: &Mounts,
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
         let applying: LazyCell<Rc<Cell<bool>>> = LazyCell::default();
@@ -1085,9 +1089,7 @@ impl Native {
                 spinner.start();
                 spinner.upcast()
             }
-            _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
-                glib::Object::new::<Group>().upcast()
-            }
+            _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => mounts.group(c),
             _ if c.symbol.is_some() && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }
@@ -1095,7 +1097,7 @@ impl Native {
                 let button = if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
                     let button: Button = glib::Object::new::<Pressable>().upcast();
                     button.set_has_frame(false);
-                    let style = button_focus.get_or_init(|| {
+                    let style = mounts.focus.get_or_init(|| {
                         let style = gtk4::CssProvider::new();
                         style.load_from_string(
                             "* { padding: 0; min-width: 0; min-height: 0; border-width: 0; }\n\
@@ -1203,6 +1205,9 @@ impl Native {
         if let Some(group) = w.downcast_ref::<Group>() {
             #[cfg(feature = "glass-trial")]
             glass::apply(group, c);
+            if !rows::plain(c) {
+                group.imp().bound.set(true);
+            }
             group.imp().passive.set(c.passive);
             group.imp().single.set(false);
             // Fixed clips by default, including a child's shadow and focus ring.

@@ -205,7 +205,6 @@ final class SessionView: UIView {
   #endif
   #if REPORTS
     let reports = ScrollReports()
-    var rowArchetypePool: [UInt32: [UIView]] = [:]
   #endif
   #if CLOCK
     let wake = Wake()
@@ -742,7 +741,6 @@ final class SessionView: UIView {
     #endif
     #if REPORTS
       reports.cancel()
-      rowArchetypePool.removeAll()
     #endif
     #if TRANSPORT
       transport?.close()

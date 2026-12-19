@@ -246,6 +246,13 @@ levels suffice for a 32-bit count. Iteration allocates nothing, including
 across split blocks and rows with no rendered width. A reconciliation
 reuses one buffer of child slots across the sibling groups it visits.
 
+Each directory entry owns the evaluated field vector. Overwriting a
+shared entry leaves its old vector in place for earlier readers
+(`each_field_run_needs_only_its_directory_entry`). When staging rendered
+fields, retain each prepared entry. A disjoint prefix can enter with
+its branch intact. Replace a held
+field only on a full slot and generation match (`staged_fields_keep_the_rendered_entries`).
+
 A placement takes only the receipt fields from each edit before
 applying the keyed receipt. Record each new slot at insertion. A later
 edit can put another row at the same index. Publish bindings and children

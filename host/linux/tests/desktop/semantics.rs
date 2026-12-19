@@ -70,11 +70,15 @@ fn seeded_desktop_roles_keep_unpainted_parents_and_hidden_ancestors() {
 }
 
 fn mount(c: &Control) -> Native {
+    mount_with(&Default::default(), c)
+}
+
+fn mount_with(cache: &native::Mounts, c: &Control) -> Native {
     let mut native = Native::create(
         c,
         mpsc::channel().0,
         Rc::default(),
-        &Default::default(),
+        cache,
         #[cfg(feature = "providers")]
         &Default::default(),
     )
@@ -301,9 +305,7 @@ fn seeded_opening_size_stops_at_the_first_non_resize() {
     .is_err());
 }
 
-#[gtk4::test]
-#[ignore = "requires a GTK display"]
-fn seeded_list_item_joins_with_its_pressable() {
+fn list_controls() -> Vec<Control> {
     let plan = contract::compile(
         r#"component App:
   state picked = -1
@@ -318,7 +320,106 @@ fn seeded_list_item_joins_with_its_pressable() {
     )
     .unwrap();
     let host: Host = Host::boot(plan, "/", (), (), (240, 96)).unwrap();
-    let mut controls = replies(host, [Action::End]).remove(0).controls;
+    replies(host, [Action::End]).remove(0).controls
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_list_item_recycles_only_an_empty_passive_container() {
+    let mut controls = list_controls();
+    let owner = controls
+        .iter()
+        .find(|c| c.role == Role::Listitem)
+        .unwrap()
+        .parent
+        .unwrap();
+    let parent = mount(controls.iter().find(|c| c.target == owner).unwrap());
+    let mut rows = controls.iter_mut().filter(|c| c.role == Role::Listitem);
+    let row = rows.next().unwrap();
+    let next = rows.next().unwrap();
+    let list = row.parent.unwrap();
+    let live = Widgets::from([(list, parent)]);
+    let mut cache = native::Mounts::default();
+    let old = mount(row);
+    let weak = old.widget.downgrade();
+    let retired = Widgets::from([(row.target, old)]);
+    cache.retire(&retired, &live);
+    drop(retired);
+    let reused = mount_with(&cache, next);
+    assert_eq!(weak.upgrade().as_ref(), Some(&reused.widget));
+    assert_eq!(reused.widget.accessible_role(), Ar::ListItem);
+    assert!(reused.widget.first_child().is_none());
+    let mut other = list;
+    other.generation += 1;
+    let retired = Widgets::from([(next.target, reused)]);
+    cache.retire(&retired, &live);
+    drop(retired);
+    next.parent = Some(other);
+    let foreign = mount_with(&cache, next);
+    assert_ne!(weak.upgrade().as_ref(), Some(&foreign.widget));
+    cache.retire(&Widgets::new(), &live);
+    assert!(weak.upgrade().is_none(), "an idle frame kept a row");
+    next.parent = Some(list);
+
+    let target = row.target;
+    let mut refuse = |old: Native, owners: &Widgets| {
+        let weak = old.widget.downgrade();
+        cache.retire(&Widgets::from([(target, old)]), owners);
+        assert!(weak.upgrade().is_none(), "kept an ineligible row");
+    };
+    refuse(mount(row), &Widgets::new());
+    let parent = mount(row);
+    parent.container().put(&Button::new(), 0., 0.);
+    refuse(parent, &live);
+    let active = mount(row);
+    active
+        .widget
+        .set_state_flags(gtk4::StateFlags::ACTIVE, false);
+    refuse(active, &live);
+
+    row.passive = false;
+    row.meta.has_hover = true;
+    let mut hover = mount(row);
+    row.meta.has_hover = false;
+    row.passive = true;
+    hover.apply(row, 0, &mut Default::default());
+    refuse(hover, &live);
+    row.state = state::EXPANDED | state::PRESSED;
+    refuse(mount(row), &live);
+    row.state = 0;
+    row.material = Some(0xff0000ff);
+    refuse(mount(row), &live);
+    row.material = None;
+
+    let shared = mount(row);
+    let weak = shared.widget.downgrade();
+    let held = shared.widget.clone();
+    cache.retire(&Widgets::from([(row.target, shared)]), &live);
+    drop(held);
+    assert!(weak.upgrade().is_none());
+    let old = mount(row);
+    let weak = old.widget.downgrade();
+    cache.retire(&Widgets::from([(row.target, old)]), &live);
+    let held = weak.upgrade().unwrap();
+    assert_ne!(mount_with(&cache, next).widget, held);
+    drop(held);
+
+    let many: Widgets = (0..40)
+        .map(|generation| {
+            row.target.generation = generation;
+            (row.target, mount(row))
+        })
+        .collect();
+    let refs: Vec<_> = many.values().map(|n| n.widget.downgrade()).collect();
+    cache.retire(&many, &live);
+    drop(many);
+    assert_eq!(refs.iter().filter(|w| w.upgrade().is_some()).count(), 32);
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_list_item_joins_with_its_pressable() {
+    let mut controls = list_controls();
     let i = controls
         .iter()
         .position(|c| c.role == Role::Listitem)
@@ -763,7 +864,7 @@ fn seeded_pressable_owns_its_face_and_keyboard_focus() {
         .find(|c| c.target == target)
         .unwrap();
     let (tx, rx) = mpsc::channel();
-    let focus = std::cell::OnceCell::new();
+    let mounts = native::Mounts::default();
     for (kind, role, group, themed) in [
         (Kind::Button, Role::Button, false, true),
         (Kind::Pressable, Role::Link, false, true),
@@ -778,7 +879,7 @@ fn seeded_pressable_owns_its_face_and_keyboard_focus() {
             c,
             tx.clone(),
             Rc::new(Cell::new(0)),
-            &focus,
+            &mounts,
             #[cfg(feature = "providers")]
             &views::Registry::default(),
         )
@@ -806,11 +907,11 @@ fn seeded_pressable_owns_its_face_and_keyboard_focus() {
                 false,
             );
             assert!(ring(), "missing keyboard focus indicator");
-            let provider = focus.get().expect("missing window focus style");
+            let provider = mounts.focus.get().expect("missing window focus style");
             button.style_context().remove_provider(provider);
             assert!(!ring(), "button has its own copy of the focus rule");
         } else {
-            assert!(focus.get().is_none());
+            assert!(mounts.focus.get().is_none());
         }
         button.emit_clicked();
         assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
@@ -832,13 +933,13 @@ fn seeded_pressable_click_keeps_its_generation() {
     c.group = false;
     c.role = Role::Button;
     let (tx, rx) = mpsc::channel();
-    let focus = std::cell::OnceCell::new();
+    let mounts = native::Mounts::default();
     let bind = |c: &Control| {
         let mut native = Native::create(
             c,
             tx.clone(),
             Rc::default(),
-            &focus,
+            &mounts,
             #[cfg(feature = "providers")]
             &Default::default(),
         )

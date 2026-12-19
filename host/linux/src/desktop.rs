@@ -193,7 +193,7 @@ struct WindowState {
     body: gtk4::ScrolledWindow,
     card: Rc<native::DialogSlot>,
     card_background: native::Background,
-    button_focus: std::cell::OnceCell<gtk4::CssProvider>,
+    mounts: native::Mounts,
     return_to: Option<glib::WeakRef<Widget>>,
     back: Option<Button>,
     visit: Rc<Cell<Option<u64>>>,
@@ -449,7 +449,7 @@ impl WindowState {
                     &c,
                     self.input.clone(),
                     self.serial.clone(),
-                    &self.button_focus,
+                    &self.mounts,
                     #[cfg(feature = "providers")]
                     &self.views,
                 )?;
@@ -602,6 +602,7 @@ impl WindowState {
         }
         let retiring = old.values().map(|n| &n.widget);
         native::restack(siblings, retiring, &self.layers.root, &self.editors);
+        self.mounts.retire(&old, &self.widgets);
         self.spare = recycle(old, self.widgets.len());
         self.sources.retire();
         for header in headers {
@@ -1238,7 +1239,7 @@ async fn session(
         body: scroll,
         card,
         card_background: native::Background::default(),
-        button_focus: Default::default(),
+        mounts: Default::default(),
         return_to: None,
         back,
         visit,
