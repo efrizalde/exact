@@ -838,11 +838,11 @@ struct TextAreaProbeMain {
     s.hints[4] = ExactSceneFieldHints(markdown: 1)
     sourceEditor.text = "A **🌊** B"
     sourceEditor.selectedRange = NSRange(location: 4, length: 2)
-    let posted = g_posted_texts.count
+    let beforeReturn = g_posted_texts.count
     sourceEditor.insertText("\n")
     check(sourceEditor.text == "A \n B", "Return left literal delimiters")
     check(sourceEditor.selectedRange == NSRange(location: 3, length: 0), "Return lost its caret")
-    check(g_posted_texts.count == posted + 1, "Return must be one native edit")
+    check(g_posted_texts.count == beforeReturn + 1, "Return must be one native edit")
     host.settleFields()
     check(sourceEditor.resignFirstResponder(), "Markdown editor did not blur")
 
