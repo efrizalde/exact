@@ -832,11 +832,11 @@ struct TextAreaProbeMain {
       let before = g_posted_texts.count
       if soft {
         let shift = sourceEditor.keyCommands?.first { $0.input == "\r" && $0.modifierFlags == .shift }
-        guard let action = shift?.action, shift?.wantsPriorityOverSystemBehavior == true else {
-          fatalError("missing Shift-Return command")
-        }
-        check(UIApplication.shared.sendAction(action, to: sourceEditor, from: shift, for: nil),
-          "Shift-Return did not reach the editor")
+        guard let action = shift?.action, shift?.wantsPriorityOverSystemBehavior == true,
+          sourceEditor.target(forAction: action, withSender: shift) as? UIView === sourceEditor
+        else { fatalError("Shift-Return did not reach the editor") }
+        // simctl spawn runs without a UIApplication. Invoke the command UIKit chose.
+        _ = sourceEditor.perform(action)
       } else {
         sourceEditor.insertText("\n")
       }
