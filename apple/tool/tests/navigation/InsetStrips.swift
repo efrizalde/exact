@@ -560,6 +560,13 @@ extension SessionView {
 }
 
 extension FoldHostProbeMain {
+  private static func addPane(_ host: SessionView, _ tag: Int, y: CGFloat = 0) -> SceneContent {
+    let pane = SceneContent(frame: host.bounds.offsetBy(dx: 0, dy: y))
+    pane.tag = tag
+    host.addSubview(pane)
+    return pane
+  }
+
   private static func insetHost(_ list: UIScrollView, size: CGSize) -> SessionView {
     let host = SessionView(frame: list.bounds)
     host.snapshot?.header.revision = 9
@@ -723,9 +730,7 @@ extension FoldHostProbeMain {
   private static func returningList() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 374, height: 565))
     host.snapshot?.header.revision = 9
-    let pane = SceneContent(frame: host.bounds)
-    pane.tag = 73
-    host.addSubview(pane)
+    let pane = addPane(host, 73)
     let list = ResizingStrip(frame: pane.bounds)
     pane.addSubview(list)
     host.views[11] = list
@@ -1044,15 +1049,9 @@ extension FoldHostProbeMain {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     host.snapshot?.header.revision = 9
     host.terms.overlap.top = 64
-    let clear = SceneContent(frame: host.bounds)
-    let plain = SceneContent(frame: host.bounds)
-    clear.tag = 71
-    plain.tag = 72
-    let opaque = SceneContent(frame: host.bounds)
-    opaque.tag = 73
-    host.addSubview(opaque)
-    host.addSubview(clear)
-    host.addSubview(plain)
+    let opaque = addPane(host, 73)
+    let clear = addPane(host, 71)
+    let plain = addPane(host, 72)
     let group = UIView(frame: clear.bounds)
     let list = MovingList(frame: group.bounds)
     list.contentSize = CGSize(width: 390, height: 1800)
@@ -1177,15 +1176,9 @@ extension FoldHostProbeMain {
     root.view = host
     window.rootViewController = root
     root.additionalSafeAreaInsets.top = 32
-    let plain = SceneContent(frame: host.bounds)
-    let bar = SceneContent(frame: host.bounds)
-    plain.tag = 72
-    bar.tag = 73
-    host.addSubview(plain)
-    host.addSubview(bar)
-    let lower = SceneContent(frame: host.bounds.offsetBy(dx: 0, dy: 16))
-    lower.tag = 74
-    host.addSubview(lower)
+    let plain = addPane(host, 72)
+    let bar = addPane(host, 73)
+    let lower = addPane(host, 74, y: 16)
     let neighbor = MovingList(frame: plain.bounds)
     plain.addSubview(neighbor)
     host.views[12] = neighbor
