@@ -103,7 +103,9 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
 The macOS CLI checks the SDK in `DEVELOPER_DIR`, then the selected developer directory
 when no override is set. An explicit selection takes precedence over the default Xcode bundle.
 A plan without navigation chrome has no dependency on the covered-header scene table.
-Origin windows omit the text-scale entry that requires a Core or worker session.
+Both Apple hosts share the Origin session bindings and select the clock and
+identifier entries only when needed. Origin windows omit the text-scale entry
+that requires a Core or worker session.
 While AppKit installs a toolbar, its content layout rectangle bounds pointer hits.
 
 The [native view recipe](../contract/reference/docs/recipes/native-views.md) describes the
@@ -232,8 +234,8 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
    - Space presses the focused control. Return and keypad Enter activate a link. For a button or pressable, read the nearest ancestor's `-exact-return-presses` from the displayed scene, including groups with no native view. Under `descendants`, activate it as for Space. Under `none` or with no declaration, leave Return to the responder chain. A modified key remains available to the shortcut or key handler. Link the ancestor lookup only for plans that use the property.
    - Select the native `KeyboardHints` rank reader when the plan uses `tabindex`. Keep negative ranks out of the key-view loop without changing explicit focus, click handling or accessibility order. Visit positive ranks first, in ascending order with ties in reading order. Follow with zero and implicit stops in reading order. Sort only the positive ranks. Adding, changing or removing a rank invalidates the loop for its next traversal. From a focused negative rank, resume at the next eligible stop in reading order in the requested direction. Leave native validation to AppKit.
    - When the window or its content view holds focus, offer Tab and Shift-Tab to the app once, before AppKit routes the event to a toolbar with Keyboard Navigation on. A handled key leaves the loop untouched. Otherwise start Tab at the first eligible control and Shift-Tab at the last. Follow the declared key-view links between scene buttons, including inside sheets. A segmented control takes the row’s place. Route Tab and Shift-Tab from that control through the owning window’s forward and backward traversal commands. Leave editor traversal to AppKit. The navigation exercises check both origins with key events and window commands. The mail key exercises check that a list can handle Tab without rebuilding the loop.
-   - After Tab or Shift-Tab changes focus, reveal the mounted control in its own window or sheet. Ask AppKit to scroll each enclosing document from the inside out. Convert the control’s bounds again after each move. AppKit accounts for the clip insets, so extend the rectangle only by the safe area the document supplies (LLP 1263.000 D5.1). Leave a live scroll alone.
-   - In the navigation exercise, put Pause halfway behind the toolbar. Shift-Tab from Edit must bring Pause to the safe edge within half a point with automatic insets and with document padding. A live scroll keeps its position. Tab back to the visible Edit button must leave the clip still. Moving back to the draft must expose the multiline editor at the same safe edge. In the sheet, Shift-Tab from the root must expose Done in both a horizontal strip and its enclosing vertical list.
+   - After Tab or Shift-Tab changes focus, reveal the mounted control in its own window or sheet. Ask AppKit to scroll each enclosing document from the inside out. Convert the control’s bounds again after each move. AppKit accounts for the clip insets, so extend the rectangle only by the safe area the document supplies (LLP 1263.000 D5.1). Before moving any document, check every enclosing scene scroll view. During live scrolling, transfer focus and keep all scroll positions unchanged.
+   - In the navigation exercise, put Pause halfway behind the toolbar. Shift-Tab from Edit must bring Pause to the safe edge within half a point with automatic insets and with document padding. A live scroll keeps its position. Tab back to the visible Edit button must leave the clip still. Moving back to the draft must expose the multiline editor at the same safe edge. In the sheet, start a live scroll in the horizontal strip and then in its enclosing vertical list. In both cases Shift-Tab from the root must focus Done without moving either list. After the gesture ends, repeat Shift-Tab and require Done to be visible in both lists.
    - The navigation exercises change ranks on the same controls and restore natural order. A click on a focused Back control with `tabindex=-1` removes it while the mounted inbox retains the same list, row and native offset. The field exercises skip a negative rank with Tab and Shift-Tab and focus the same editor explicitly.
    - Keep the platform focus ring unless the control declares `outline="none"` or `outline-style="none"`. Apply `suppressFocusRing` to the wrapper and its native focus target, including the document view of a text area. Restore the normal ring when a recycled view loses the flag. Tab traversal and focus events are independent of this visual choice.
    - Rebuild the closed `nextKeyView` cycle only for sequential focus traversal. Prepare it when an editor receives `insertTab:` or `insertBacktab:` because AppKit checks the next valid view before calling the window. The window also prepares the cycle for `selectKeyView(following:)`, `selectKeyView(preceding:)`, `selectNextKeyView(_:)` and `selectPreviousKeyView(_:)`, covering Full Keyboard Access and VoiceOver traversal. Fieldbook checks the first Tab from title to tags. The mail composer checks both directions between To and Cc.
@@ -822,8 +824,8 @@ drag live across resizes even if the axis switches back before
 delivery. Compare the pending position and maximum with the
 clip even while its origin is negative inside the leading inset.
 Settle the drag when the gesture ends. Growing the document below
-a stationary row preserves its hover target. When the nearest
-enclosing scene scroll view is live, a revision leaves hover
+a stationary row preserves its hover target. When any enclosing
+scene scroll view is live, a revision leaves hover
 and cursor alone under a resting pointer. A moving row can
 still send a leave before reuse. Pointer motion updates the
 target immediately. Scroll settlement checks it again. Select this
@@ -1140,6 +1142,16 @@ and delays open. Release the observer when the session retires.
 changes in a fixed-size window.
 
 Plans without viewport support and the size-only local origin archive retain the size callback. They install no observer.
+
+#### Window page zoom
+
+Select `setPageZoom` through the window command drain (LLP 1021, LLP 1047.001). Kinds 74 and 75 carry the low and high words of the double in order. Reserve 61 through 65 for text replacement and 66 through 73 for selection (LLP 1258.001 D3), even in windows without an editor. Each session starts at actual size. Refuse a nonpositive or nonfinite factor, clamp positive values to 0.25 through 5 and snap values within 1e-9 of a menu step. Skip a repeated factor.
+
+Keep window chrome and separate sheets in window points. Divide the content frame and safe edges by the factor to report one logical viewport (LLP 1123). Use the same bounds transform for hit testing, accessibility, native children and overlays. Give a page popover its own matching transform and keep its content in logical points during native resize. Leave menu bar popovers in window points. Keep the clip origin in document coordinates, subject to backing pixel alignment (LLP 1057.001.000). Multiply the display scale by the factor for text and raster placement without changing the window backing scale. Refresh that scale even when a simultaneous window resize preserves the logical viewport.
+
+Preserve the content frame when the toolbar changes and use it to size new windows. Snap each page and its descendants to the presenting window’s pixel grid. Recompute their edges on a change of grid even when the page origin stays fixed. The raw hierarchy in LLP 1263.000 D6 reports window points independently of the logical viewport.
+
+The `page_zoom` tests exercise selection, two independent windows, toolbar and auxiliary window sizing, sheet placement, raw insets, pointer conversion, native child geometry, scroll position and reset. At 150% zoom, `status_popover_follows_its_button` checks that the same 240-point popover stays 240 points wide on the menu bar and spans 360 points on the page, including after a resize.
 
 #### External links
 

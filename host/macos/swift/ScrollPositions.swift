@@ -37,7 +37,8 @@ extension ScrollPositionWrites {
     if row.axes & 2 != 0 {
       // A new top supersedes the saved row even when the whole inspector fits.
       scroll.inspectorReader = MacInspectorReader()
-      let scale = host.window?.backingScaleFactor ?? host.textScale
+      let scale =
+        scroll.window.map { macRasterScale(scroll, $0.backingScaleFactor) } ?? host.textScale
       next.y = scroll.requestedTop(next.y, in: range, scale: scale)
     }
     guard next != clip.bounds.origin else { return }

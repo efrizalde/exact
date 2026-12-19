@@ -565,8 +565,8 @@ where
             for cmd in core::mem::take(&mut self.window.pending_host_commands) {
                 let (name, args) = match cmd {
                     // The terminal collects its own scroll commands.
-                    Share(_) | RevealInsets(..) | ScrollBy(..) | SelectionRange(..)
-                    | Reveal(..) => continue,
+                    Share(_) | SetPageZoom(_) | RevealInsets(..) | ScrollBy(..)
+                    | SelectionRange(..) | Reveal(..) => continue,
                     FocusWindow => ("focus", Vec::new()),
                     HideWindow => ("hideWindow", Vec::new()),
                     ExitFullscreen => ("exitFullscreen", Vec::new()),
