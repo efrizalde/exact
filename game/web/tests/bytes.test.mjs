@@ -992,7 +992,11 @@ describe('delivery JavaScript bundling and minification', () => {
     // A field in an emitted game shape can have the same name as a keyword.
     assertMinifiedJs('entry.mjs', 'export const a=["from",{record:[["x",1]]}];');
     assertMinifiedJs('entry.mjs', 'export const a=()=>import(`./sound.mjs`);', ['entry.mjs', 'sound.mjs']);
-    for (const call of ['require(e)', 'globalThis.require(e)', 'self["require"](e)', 'window.require(e)', '(window?.require)(e)', '(self?.["require"])(e)']) {
+    assertMinifiedJs('entry.mjs', 'export const a=require=>require.draw();');
+    for (const call of [
+      '(0,self.require)(e)', '(0,window?.require)(e)', '(0,require)(e)', 'self.require.call(null,e)', 'window.require["apply"](null,[e])',
+      'require(e)', 'globalThis.require(e)', 'self["require"](e)', 'window.require(e)', '(window?.require)(e)', '(self?.["require"])(e)',
+    ]) {
       const request = `export const a=e=>${call};`;
       const bundled = await bundleJs('./entry.mjs', { './entry.mjs': request });
       for (const code of [request, bundled.main.code]) {

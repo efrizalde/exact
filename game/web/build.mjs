@@ -217,8 +217,7 @@ function withoutFlag(source, flag, tag) {
   const walk = node => {
     if (!node || typeof node !== 'object') return;
     if (tag && node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) return edits.push([node.start, node.end, `export const ${flag} = false;`]);
-    const conditional = node.type === 'IfStatement' || (tag && node.type === 'ConditionalExpression');
-    const test = conditional ? value(node.test) : undefined;
+    const test = node.type === 'IfStatement' || (tag && node.type === 'ConditionalExpression') ? value(node.test) : undefined;
     if (test === false) return edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']);
     if (tag && test === true) return edits.push([node.start, node.end, source.slice(node.consequent.start, node.consequent.end)]);
     const folded = tag ? undefined : value(node);
@@ -326,9 +325,10 @@ export function assertMinifiedJs(file, code, emitted = [file]) {
     const target = normId('./' + file, spec)?.slice(2);
     assert(target && emitted.includes(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
   }
-  const browserGlobal = object => ['globalThis', 'window', 'self'].includes(object?.name);
-  const loader = node => node.type === 'ChainExpression' ? loader(node.expression)
-    : browserGlobal(node.object) ? (node.computed ? literal(node.property) : node.property.name) : node.object?.name ?? node.name;
+  const loader = (node, key = node.computed ? literal(node.property) : node.property?.name) => node.type === 'ChainExpression' ? loader(node.expression)
+    : node.type === 'SequenceExpression' ? loader(node.expressions.at(-1))
+    : ['globalThis', 'window', 'self'].includes(node.object?.name) ? key
+    : ['apply', 'call', 'bind'].includes(key) ? loader(node.object) : node.name;
   const browserCall = ({ callee }) => assert(loader(callee) !== 'require', `${file} calls require; fix: bundle the dependency as a browser module`);
   new Visitor({ ImportExpression: checkImport, CallExpression: browserCall }).visit(parseAst(code));
   const shrunk = minifySync(file, code, { module: true }).code;
