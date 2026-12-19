@@ -195,13 +195,14 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
 1. **Lazy `nextKeyView` Tab-loop rebuild (hooked at AppKit's actual traversal entry points):**
    - Set `window.autorecalculatesKeyViewLoop = false` and set `window.initialFirstResponder = sessionView` at attach time so AppKit never builds an implicit loop on first key.
    - Invalidate the cached order when controls move, appear, disappear or change focus eligibility. Compare focus and editing flags and crossings between empty and positive sizes on changed nodes. When an ancestor gains or loses `inert`, refresh its descendants even through layout-only groups. The scene publishes the flag on the ancestor and each native control holds its own enabled state. Text, colour and highlight edits alone keep the cached order.
+   - When a video's playback controls become disabled or disappear while they hold focus, restore the document as first responder. `mail::video::video_controls_on_appkit` checks both transitions.
    - `list_fields_on_appkit` and `list_fields_on_main` check the links in both directions and the editor AppKit selects. Each eligibility change defers a single rebuild until traversal. An ordinary letter key leaves the order intact.
    - Keep ordinary buttons subject to AppKit's Keyboard Navigation setting. Explicit nonnegative ranks participate even when it is off. A custom pressable with its own key handler or an explicit rank can take focus on a click. If it or an ancestor sets `retainFocus=true`, leave focus where it was. Resolve this through the current scene so a group needs no view and a binding can change between clicks.
    - A focused box handles Tab and Shift-Tab before a key listener, including when explicit focus placed it at a negative rank. Leave modified shortcuts and ordinary keys to the responder chain. Hit test a focusable box after its children and before allowing a window drag. The mail key exercises check both directions through a custom listener, explicit focus at a skipped box, Control-Tab delivery and click eligibility.
    - A button click leaves the first responder and its selection in place, including on a toolbar that sets `retainFocus`. Like a native button, a scene button declines key status on mouse-down. It still accepts explicit focus and keyboard traversal. An app action can request a different focus.
    - Space presses the focused control. Return and keypad Enter activate a link. For a button or pressable, read the nearest ancestor's `-exact-return-presses` from the displayed scene, including groups with no native view. Under `descendants`, activate it as for Space. Under `none` or with no declaration, leave Return to the responder chain. A modified key remains available to the shortcut or key handler. Link the ancestor lookup only for plans that use the property.
    - Select the native `KeyboardHints` rank reader when the plan uses `tabindex`. Keep negative ranks out of the key-view loop without changing explicit focus, click handling or accessibility order. Visit positive ranks first, in ascending order with ties in reading order. Follow with zero and implicit stops in reading order. Sort only the positive ranks. Adding, changing or removing a rank invalidates the loop for its next traversal. From a focused negative rank, resume at the next eligible stop in reading order in the requested direction. Leave native validation to AppKit.
-   - When the window or its content view holds focus, offer Tab and Shift-Tab to the app once, before AppKit routes the event to a toolbar with Keyboard Navigation on. A handled key leaves the loop untouched. Otherwise start Tab at the first eligible control and Shift-Tab at the last. Follow the declared key-view links between scene buttons, including inside sheets. Leave editor traversal to AppKit. The navigation exercises check both origins with key events and window commands. The mail key exercises check that a list can handle Tab without rebuilding the loop.
+   - When the window or its content view holds focus, offer Tab and Shift-Tab to the app once, before AppKit routes the event to a toolbar with Keyboard Navigation on. A handled key leaves the loop untouched. Otherwise start Tab at the first eligible control and Shift-Tab at the last. Follow the declared key-view links between scene buttons, including inside sheets. A segmented control takes the row’s place. Route Tab and Shift-Tab from that control through the owning window’s forward and backward traversal commands. Leave editor traversal to AppKit. The navigation exercises check both origins with key events and window commands. The mail key exercises check that a list can handle Tab without rebuilding the loop.
    - The navigation exercises change ranks on the same controls and restore natural order. A click on a focused Back control with `tabindex=-1` removes it while the mounted inbox retains the same list, row and native offset. The field exercises skip a negative rank with Tab and Shift-Tab and focus the same editor explicitly.
    - Keep the platform focus ring unless the control declares `outline="none"` or `outline-style="none"`. Apply `suppressFocusRing` to the wrapper and its native focus target, including the document view of a text area. Restore the normal ring when a recycled view loses the flag. Tab traversal and focus events are independent of this visual choice.
    - Rebuild the closed `nextKeyView` cycle only for sequential focus traversal. Prepare it when an editor receives `insertTab:` or `insertBacktab:` because AppKit checks the next valid view before calling the window. The window also prepares the cycle for `selectKeyView(following:)`, `selectKeyView(preceding:)`, `selectNextKeyView(_:)` and `selectPreviousKeyView(_:)`, covering Full Keyboard Access and VoiceOver traversal. Fieldbook checks the first Tab from title to tags. The mail composer checks both directions between To and Cc.
@@ -350,6 +351,14 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      rounded strip before and after scrolling.
    - **Responsive scrolling + `scroll_quiet` safety (Slice 1b):** `SceneScrollView: NSScrollView` sets `isCompatibleWithResponsiveScrolling = true` and **never** reads `exact_snapshot_*` FFI from any `draw(_:)` or `prepareContent(in:)` background tile call (every text/shape view snapshots immutable Swift/CoreText data on the main thread during `apply`). Wheel routing latches on the first movement with a per-event fallback for phase-less mice; scroll reports coalesce at the run-loop boundary in §10, cache `(revision, bounds, lo, hi)` from `exact_session_scroll_quiet` (unmasked by D1.3!), clamp rubber-band overscroll offsets, and flush final settled offsets on `NSScrollView.didEndLiveScrollNotification` and scrollbar knob-drag end. A mounted list reports its first nonempty viewport and subsequent viewport size changes even at offset zero, so the initial item count cannot leave a tall window partly empty.
    - **AppKit defaults (`plist.rs` & `App.swift`):** Default `window.isRestorable = false` unless restoration is requested, and support `NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac` (setting explicit `NSTextContentType` when authored; treated as a hypothesis to verify on hardware during Slice 1b focus benchmarks).
+
+#### Session time
+
+When a window reads `exactTime()`, sample the wall clock when it opens and
+again on system wake, clock correction and time zone change. Commit the Unix
+epoch at session zero, offset and zone together on the session owner. Keep
+the elapsed clock and pending deadlines intact (LLP 1172.005 E13). A window
+that only reads the zone needs the notifications without a timer.
 
 #### Linear backgrounds
 
@@ -1145,6 +1154,10 @@ In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`, start 
 
 Count an unchanged extent as zero growth when comparing it with a change in padding. For a 320 by 200 pane, release 84 points on the left and 32 at the top, then add that much content. The document with padding stays 1004 by 832. The offset moves from (684, 632) to (600, 600) to preserve the same item. Compare both axes separately and together with a plain scroll view after AppKit lays out the released edges.
 
+When a horizontal strip inside a page resizes, read its position before changing the frame. Keep the distance from the leading edge for a reader partway through the strip. Keep the last card visible for a reader at the trailing edge. Use the clip view's measured range after placement. If the strip fits or travel falls short, remember which position AppKit clamped. A position within half a point of that clamp can still represent an interior reader. A new gesture, a horizontal scroll request or reuse cancels the saved position. A change in child count or a document resize alone leaves placement to AppKit. The primary scroll view keeps its own navigation inset handling.
+
+In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`, give a 658-point row 580 points of space. Begin at zero, 58 and 78 points. Reserve 82 points on the right, reduce travel to 10, let the whole strip fit, then restore 28, 78 and 238 points of travel. Compare the clip and its report. Check a height change, a move to four points, a live gesture, an append and reuse.
+
 A resized pane can reach under a fixed control while the document's padding and credit stay unchanged. When the host handles the inset, reconcile the view's safe area before releasing the saved clip position. Check both orders of AppKit layout and navigation refresh (LLP 1263 R67). Keep the reader at (91, 91) through a temporary limit of (38, 38) and report the final range of (122, 122) once. A subsequent append alone leaves the position and inset values untouched.
 
 Moving a mounted page between a document window and a sheet can change all four safe edges without a new scene. If the document already reads the safe area, apply the same position correction on attachment as on layout. Preserve the document point in the interior and follow the clip limits at either end. With automatic adjustment, let AppKit keep the distance from rest.
@@ -1179,8 +1192,9 @@ A burst of scripted reveals inside the quiet range reports the final offset once
 #### Slice 1c (Opens Only After Slice 1b Hardware Measurements Pass)
 - **Deliverables:**
   1. Async HTTP transport via reused `apple/transport/Carrier.swift` + `EXLS`/`EXKP` kept answers (single `transport`/`inputs` archive).
-  2. Shared CoreGraphics/ImageIO `ImageDiskCache` / `ImageDecodeScheduler` core (cleanly factored out of `apple/image-pipeline/` without touching `apple/swift/`), `CGImage` image layers + `exact_session_image_sizes` intrinsic sizing, `SceneVectorLayer` (`exact_vector::bake`), and route `Entry` stack/tab switching.
+  2. Shared CoreGraphics/ImageIO `ImageDiskCache` / `ImageDecodeScheduler` core (cleanly factored out of `apple/image-pipeline/` without touching `apple/swift/`), `CGImage` image layers + `exact_session_image_sizes` intrinsic sizing, `SceneVectorView` (`exact_vector::bake_uikit`), and route `Entry` stack/tab switching.
      A vector paint row with no resolved colour uses the current appearance’s label colour (LLP 1177.019 §6). An explicit zero RGBA value is transparent. The bitmap cache skips drawings that depend on the system label colour.
+     Bound shapes keep their layers live and outside the bitmap cache. Each view owns its outline and metrics. Only a bound `d` selects the path reader in the per-app archive and the Swift presenter. Bound radii and strokes select the metric updates independently. The shared vector development host includes both.
   3. `exact dev macos` (`MacosRunner` backed by a fast-reloading dynamic-core macOS host so `.contract` edits do not trigger a fat-LTO Rust relink, updating `cli/tables/operations.toml`, `help_bytes`, and `cli/REFERENCE.md`).
   4. **Measured Slice 1c Apps:** `apps/apple-list` (against local fixture server), `apps/notes`, and `apps/shop`.
 
@@ -1675,14 +1689,20 @@ unreturned replies in addition to the store. An edit can still be queued
 when the store is idle and the window looks clean. Review uses the
 published unsaved state once those turns finish (LLP 1115.002).
 
+Standalone AppKit apps link AVKit's inline player only when a video
+requests `controls=true` or binds `controls` to an expression that can
+enable them. A change to the controls or loop setting keeps the player
+and playhead. An Origin app reports each request at its binding.
+Both products refuse audio elements, which share the video node type.
+
 A video in a virtualized list uses the same engine owner as the list.
 AppKit reads the source, fit and playback flags from the displayed
 snapshot. Changing pause or mute keeps the player and its position.
 Recycling, removing a view and closing a session release the old player
 even when another object still holds the view (LLP 1253.000 D1).
 
-The AppKit tests `mail::list_video_on_appkit` and
-`mail::list_video_on_main` decode a bundled clip, play and pause it,
+The AppKit tests `mail::video::list_video_on_appkit` and
+`mail::video::list_video_on_main` decode a bundled clip, play and pause it,
 scroll to another clip and remove the list. They retain each departed
 view to check its player directly, including at shutdown.
 

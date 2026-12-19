@@ -19,6 +19,38 @@ use exact_apple_tool::{
 use serde_json::{json, Value};
 use std::fs;
 
+#[test]
+#[ignore = "reads the first list revision on an iOS simulator"]
+fn first_list_revision_covers_the_viewport() -> Result<()> {
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "initial-list",
+        &root().join("apple/tool/tests/list/initial.contract"),
+    )?;
+    let mut device = Simulator::named(&format!("initial-list-{}", std::process::id()))?;
+    device.install(&product)?;
+    let (tree, pid) = device.launch(&product, "initial-list.json", &[])?;
+    device.stop(pid)?;
+    device.delete()?;
+    let session = &tree["sessions"][0];
+    assert_eq!(session["revision"], 1);
+    let nodes = session["nodes"].as_array().unwrap();
+    let has_row = |i: usize| {
+        nodes
+            .iter()
+            .any(|node| node["sceneFrame"] == json!([0, i * 44, 390, 44]))
+    };
+    for i in 0..844_usize.div_ceil(44) {
+        assert!(has_row(i), "missing row {i} at {} pt", i * 44);
+    }
+    assert!(!has_row(399), "mounted the entire list");
+    Ok(())
+}
+
 fn release_list_without_the_suite_asks_for_its_first_page() -> Result<()> {
     let mut http = server::Server::new();
     let source = root().join(format!(

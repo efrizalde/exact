@@ -3,6 +3,39 @@
 use super::*;
 
 impl swift_hooks::SwiftHooks {
+    pub(super) fn emit_media_hooks(&self, out: &mut String) {
+        use std::fmt::Write;
+        if self.video || self.audio {
+            let kind = match (self.audio, self.video) {
+                (true, true) => "view.audioType(id) ?? SceneVideoView.self",
+                (true, false) => "SceneAudioView.self",
+                _ => "SceneVideoView.self",
+            };
+            let on_audio = |body: &'static str| if self.audio { body } else { "" };
+            let on_video = |body: &'static str| if self.video { body } else { "" };
+            let sync = on_audio("view.syncAudio(id)\n");
+            let stop = on_audio("(child as? SceneAudioView)?.stop()\n");
+            let dispose = on_audio(
+                "for case let audio as SceneAudioView in view.views.values { audio.stop() }\n",
+            );
+            writeln!(out, "@MainActor @inline(__always) func videoViewType(_ view: SessionView, _ id: UInt32) -> UIView.Type? {{ {kind} }}
+@MainActor @inline(__always) func videoFace(_ view: SessionView, _ id: UInt32) {{ {sync}{} }}
+@MainActor @inline(__always) func retireVideo(_ view: SessionView, _ child: UIView, keepingDisplay: Bool) {{ {stop}{} }}
+@MainActor @inline(__always) func disposeVideoViews(_ view: SessionView) {{ {dispose}{} }}
+@MainActor @inline(__always) func resetRecycledVideo(_ view: SessionView, _ child: UIView) {{ {stop}{} }}",
+                on_video("view.syncVideoFace(id)"),
+                on_video("view.retireVideoView(child, keepingDisplay: keepingDisplay)"),
+                on_video("view.disposeAllVideoViews()"),
+                on_video("view.resetRecycledVideoView(child)")).unwrap();
+        }
+        if self.video {
+            out.push_str(
+                "@MainActor @inline(__always) func clipVideoCornersHook(_ view: SessionView, _ id: UInt32, _ layer: CALayer?) { view.clipVideoCorners(id, layer) }\n\
+                 @MainActor @inline(__always) func isVideoViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVideoView }\n",
+            );
+        }
+    }
+
     pub(super) fn emit_scroll_links(&self, out: &mut String) {
         out.push_str(if self.typography {
             "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self || type == PlainTypographyLabel.self }\n"
@@ -184,21 +217,22 @@ pub(super) fn select_opt_in_hosts(
     sources: &mut Vec<PathBuf>,
     own: &mut core_product::Selected,
 ) -> Result<OptInHosts> {
-    let uses_video = exact_core_link::plan_uses_video(plan);
-    if canvas && uses_video {
-        return Err("plans combining Canvas and <video> are not yet supported on Apple".into());
+    if own.audio {
+        sources.push(root().join("apple/video/Audio.swift"));
     }
-    let video = !canvas && (resident || uses_video);
+    let host = |used: bool, name: &str| -> Result<bool> {
+        if canvas && used {
+            return Err(format!(
+                "plans combining Canvas and {name} are not yet supported on Apple"
+            )
+            .into());
+        }
+        Ok(!canvas && (resident || used))
+    };
+    let video = host(exact_core_link::plan_uses_video(plan), "<video>")?;
     if video {
         sources.push(root().join("apple/video/VideoView.swift"));
-        if resident
-            || plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_schema::PropId::Controls as u16
-                    && exact_core_plan::literal_value(plan, &b)
-                        != Some(exact_plan::Value::Bool(false))
-            })
-        {
+        if resident || exact_core_link::plan_uses_video_controls(plan) {
             sources.push(root().join("apple/video/PlaybackControls.swift"));
         }
     }
@@ -213,6 +247,10 @@ pub(super) fn select_opt_in_hosts(
     let file_picker = crate::selection::file_picker(plan, canvas, resident || dynamic_core);
     let date_picker = crate::selection::DatePickers::select(plan, canvas, resident || dynamic_core);
     let radio_segments = resident || dynamic_core || crate::selection::radio_segments(plan);
+    let material = host(
+        exact_core_link::plan_uses_material(plan),
+        "native glass/materials",
+    )?;
     for (selected, source) in [
         (radio_segments, "apple/controls/RadioSegments.swift"),
         (native_views, "apple/native-views/NativeViewHost.swift"),
@@ -228,22 +266,12 @@ pub(super) fn select_opt_in_hosts(
         (date_picker.any(), "apple/scene/PickerValue.swift"),
         (date_picker.day, "apple/swift/DatePicker.swift"),
         (date_picker.time, "apple/swift/TimePicker.swift"),
+        (material, "apple/glass/ButtonConfiguration.swift"),
+        (material, "apple/glass/GlassHost.swift"),
     ] {
         if selected {
             sources.push(root().join(source));
         }
-    }
-    let uses_material = exact_core_link::plan_uses_material(plan);
-    if canvas && uses_material {
-        return Err(
-            "plans combining Canvas and native glass/materials are not yet supported on Apple"
-                .into(),
-        );
-    }
-    let material = !canvas && (resident || uses_material);
-    if material {
-        sources.push(root().join("apple/glass/ButtonConfiguration.swift"));
-        sources.push(root().join("apple/glass/GlassHost.swift"));
     }
     let uses_transform = crate::selection::uses_box_transforms(plan);
     let (box_shadow, transform, scroll_edge) = swift_hooks::window_hooks::attach_effect_hosts(
@@ -258,34 +286,25 @@ pub(super) fn select_opt_in_hosts(
     if motion && box_shadow {
         sources.push(root().join("apple/motion/ShadowExit.swift"));
     }
-    let uses_refresh = exact_core_link::plan_uses_refresh(plan);
-    if canvas && uses_refresh {
-        return Err(
-            "plans combining Canvas and pull-to-refresh are not yet supported on Apple".into(),
-        );
-    }
-    let refresh = !canvas && (resident || dynamic_core || uses_refresh);
-    if refresh {
-        sources.push(root().join("apple/refresh/RefreshHost.swift"));
-    }
-    let uses_native_tab_bar = exact_core_link::plan_uses_native_tab_bar(plan);
-    if canvas && uses_native_tab_bar {
-        return Err(
-            "plans combining Canvas and native UITabBarController are not yet supported on Apple"
-                .into(),
-        );
-    }
-    let native_tab_bar = !canvas && (resident || uses_native_tab_bar);
-    if native_tab_bar {
-        sources.push(root().join("apple/tabs/TabBarHost.swift"));
-    }
+    let refresh = host(exact_core_link::plan_uses_refresh(plan), "pull-to-refresh")?
+        || (!canvas && dynamic_core);
+    let native_tab_bar = host(
+        exact_core_link::plan_uses_native_tab_bar(plan),
+        "native UITabBarController",
+    )?;
     let app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app_dir, plan);
     let uses_custom_fonts = !app_fonts.is_empty()
         || exact_core_link::plan_uses_custom_fonts(plan)
         || exact_core_link::plan_uses_font_typography(plan);
     let custom_fonts = resident || dynamic_core || uses_custom_fonts;
-    if custom_fonts {
-        sources.push(root().join("apple/fonts/FontsHost.swift"));
+    for (selected, source) in [
+        (refresh, "apple/refresh/RefreshHost.swift"),
+        (native_tab_bar, "apple/tabs/TabBarHost.swift"),
+        (custom_fonts, "apple/fonts/FontsHost.swift"),
+    ] {
+        if selected {
+            sources.push(root().join(source));
+        }
     }
     Ok(OptInHosts {
         radio_segments,
@@ -905,7 +924,7 @@ fn link_and_finalize(
         }
     }
     args.extend(strings(SWIFT_FRAMEWORKS));
-    if ctx.video {
+    if ctx.video || ctx.own.audio {
         args.extend(strings(&[
             "-framework",
             "AVFoundation",
@@ -1017,6 +1036,9 @@ fn link_and_finalize(
     }
     if !ctx.date_picker.time && index.has_root("SceneTimePicker") {
         return Err("an app without time inputs reaches SceneTimePicker".into());
+    }
+    if symbols.contains("SceneAudioView") != ctx.own.audio {
+        return Err("SceneAudioView must link exactly when the plan declares audio".into());
     }
     if !ctx.video && !video_roots.is_empty() {
         return Err(format!("an app without video reaches {video_roots:?}; select VideoView.swift and AVFoundation only by use").into());

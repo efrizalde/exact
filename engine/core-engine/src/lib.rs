@@ -1283,7 +1283,9 @@ where
             self.expire_inspector();
         }
         #[cfg(exact_native)]
-        let moved = self.place_lists();
+        let moved = self
+            .place_lists()
+            .map_err(|v| format!("list viewport measurement refused: {v:?}"))?;
         #[cfg(any(exact_orientationlock, feature = "development"))]
         self.refresh_orientation();
         // Include rows prepared by list placement before the walk consumes them.

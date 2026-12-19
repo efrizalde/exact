@@ -202,6 +202,7 @@ pub(super) struct SwiftHooks {
     pub image_edges: bool,
     pub symbol_paint: bool,
     pub video: bool,
+    pub audio: bool,
     pub native_views: bool,
     pub app_modules: bool,
     pub menu_interactions: bool,
@@ -1014,17 +1015,7 @@ impl SwiftHooks {
                 "@MainActor @inline(__always) func isVectorViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVectorView }\n",
             );
         }
-        if self.video {
-            out.push_str(
-                "@MainActor @inline(__always) func videoViewType(_ view: SessionView) -> UIView.Type? { SceneVideoView.self }\n\
-                 @MainActor @inline(__always) func videoFace(_ view: SessionView, _ id: UInt32) { view.syncVideoFace(id) }\n\
-                 @MainActor @inline(__always) func clipVideoCornersHook(_ view: SessionView, _ id: UInt32, _ layer: CALayer?) { view.clipVideoCorners(id, layer) }\n\
-                 @MainActor @inline(__always) func isVideoViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVideoView }\n\
-                 @MainActor @inline(__always) func retireVideo(_ view: SessionView, _ child: UIView, keepingDisplay: Bool) { view.retireVideoView(child, keepingDisplay: keepingDisplay) }\n\
-                 @MainActor @inline(__always) func disposeVideoViews(_ view: SessionView) { view.disposeAllVideoViews() }\n\
-                 @MainActor @inline(__always) func resetRecycledVideo(_ view: SessionView, _ child: UIView) { view.resetRecycledVideoView(child) }\n",
-            );
-        }
+        self.emit_media_hooks(out);
         if self.material {
             out.push_str(
                 "@MainActor @inline(__always) func materialFace(_ view: SessionView, _ id: UInt32) { view.syncMaterialFace(id) }\n\

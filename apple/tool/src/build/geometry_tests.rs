@@ -152,25 +152,29 @@ component App
 
 #[test]
 fn development_scroll_policy_requires_the_viewport_writer() {
-    for (scroll, viewport) in [(true, false), (false, true), (true, true)] {
-        let hooks = crate::build::swift_hooks::SwiftHooks {
-            development: true,
-            native_hints: true,
-            scroll,
-            viewport,
-            ..Default::default()
-        };
-        let mut out = String::new();
-        hooks.emit(&mut out);
-        assert_eq!(
-            out.contains("func scrollPolicyHook("),
-            scroll && viewport,
-            "scroll={scroll}, viewport={viewport}"
-        );
-        assert_eq!(
-            out.contains("func appliedScrollMarginWidth("),
-            scroll && viewport
-        );
+    for (scroll, viewport) in [(false, false), (true, false), (false, true), (true, true)] {
+        for native_hints in [false, true] {
+            let hooks = crate::build::swift_hooks::SwiftHooks {
+                development: true,
+                native_hints,
+                scroll,
+                viewport,
+                ..Default::default()
+            };
+            let mut out = String::new();
+            hooks.emit(&mut out);
+            for reader in [
+                "func scrollPolicyHook(",
+                "ViewportScrollInsets.Policy",
+                "func appliedScrollMarginWidth(",
+            ] {
+                assert_eq!(
+                    out.contains(reader),
+                    scroll && viewport,
+                    "{reader} with scroll={scroll}, viewport={viewport}, native_hints={native_hints}"
+                );
+            }
+        }
     }
 }
 

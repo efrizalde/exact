@@ -1,6 +1,40 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn android_check_admits_dialog_detents_and_refuses_non_dialog_targets() {
+    let valid = br#"component App:
+  state compact = false
+  view:
+    column:
+      dialog id="sheet" closedby="any" navigationDetent=(compact ? "240" : "medium large") navigationGrabber=(compact ? "visible" : "auto"):
+        text "Sheet"
+"#;
+    let (ok, _) = run(
+        "exact check android app.contract",
+        &[("app.contract", valid)],
+    );
+    assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+
+    let non_dialog = br#"component App:
+  view:
+    column navigationDetent="medium large" navigationGrabber="hidden":
+      text "Not a dialog"
+"#;
+    let (bad, _) = run(
+        "exact check android app.contract",
+        &[("app.contract", non_dialog)],
+    );
+    assert_ne!(bad.exit_code, 0, "{:?}", bad.findings);
+    for key in ["prop.navigationDetent", "prop.navigationGrabber"] {
+        assert!(
+            finding(&bad, key).is_some(),
+            "missing {key}: {:?}",
+            bad.findings
+        );
+    }
+}
+
+#[test]
 fn check_and_build_locate_unplayed_transitions_and_patterned_borders() {
     let source = r##"component App:
   state on = false
@@ -73,4 +107,38 @@ fn immediate_changes_and_scale_timing_pass() {
 "##;
     let (out, _) = run("exact check android", &[("app.contract", source)]);
     assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+}
+
+#[test]
+fn android_open_url_admits_only_the_standalone_call_without_a_reply() {
+    let check = |args: &str, manifest: &[u8]| {
+        let source = format!(
+            "component App:\n  action go:\n    openURL({args})\n  view:\n    button id=\"status\" press=go:\n      text \"Settings\"\n"
+        );
+        run(
+            "exact check android",
+            &[("app.contract", source.as_bytes()), ("app.json", manifest)],
+        )
+        .0
+    };
+    let app = br#"{"app":{"id":"org.exact.settings","name":"Settings"}}"#;
+    let open = check("\"app-settings:\"", app);
+    assert_eq!(open.verdict, super::Verdict::Pass, "{:?}", open.findings);
+    let reply = check("\"https://example.com\", \"status\"", app);
+    assert!(
+        finding(&reply, "command.openURL.reply")
+            .and_then(|d| d.expected.as_deref())
+            .is_some_and(|hint| hint.contains("Call openURL(url)")),
+        "{:?}",
+        reply.findings
+    );
+    let world = check(
+        "\"app-settings:\"",
+        br#"{"app":{"id":"org.exact.game","name":"Game"},"worlds":{"world":"game"}}"#,
+    );
+    assert!(
+        finding(&world, "command.openURL").is_some(),
+        "{:?}",
+        world.findings
+    );
 }

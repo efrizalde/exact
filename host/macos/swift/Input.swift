@@ -5,7 +5,7 @@ extension SessionView {
   func sequentialKeyView(_ id: UInt32, kind: UInt32) -> NSView? {
     guard let view = workspaceKeyView(self, id) ?? macTabKeyView(views[id]) ?? views[id]
     else { return nil }
-    return isFormControlSceneKind(kind) ? macFocusTargetView(view) : view
+    return isFormControlSceneKind(kind) ? macFocusTargetView(view) : macVideoKeyView(view) ?? view
   }
 
   private func eligibleKeyView(_ id: UInt32, in snapshot: Snapshot, owner: NSWindow) -> NSView? {
@@ -408,7 +408,9 @@ extension NSWindow {
       macInputWindow(host) === self
     else { return false }
     let atRoot = firstResponder === self || firstResponder === root
-    guard let origin = atRoot ? root : firstResponder as? SceneControlView else { return false }
+    guard let origin = atRoot ? root : firstResponder as? NSView,
+      atRoot || origin is SceneControlView || macTabFocusNode(origin) != nil
+    else { return false }
     if atRoot && host.dispatchMacKeyEvent(event) { return true }
     if event.modifierFlags.contains(.shift) {
       selectKeyView(preceding: origin)
@@ -424,6 +426,7 @@ final class ExactWindow: NSWindow {
   weak var sessionView: SessionView?
 
   override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    if macVideoBlocksFocus(responder) { return false }
     let accepted = super.makeFirstResponder(responder)
     syncAppEditorKeys(self)
     return accepted

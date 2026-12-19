@@ -24,6 +24,8 @@ impl crate::Links {
                         && host == crate::AdmissionHost::Portable
                         && !crate::native_tables::uikit_scene(host, self.style_column)
                 }
+                #[cfg(any(not(exact_core_product), exact_vectors))]
+                "style.transform" => false,
                 "style.visibility"
                 | "style.layout_transition"
                 | "style.press_haptic"

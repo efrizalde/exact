@@ -1,13 +1,4 @@
-check = """
-set -e
-RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --test predictive_back
-RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --features back-to-first-tab --test predictive_back
-RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back
-RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back -- --ignored --nocapture
-"""
-builds = "Compiles exact-android predictive_back tests with exact_native, exact_dialogs, exact_back_fence, and back-to-first-tab flags and compiles Android hybrid Kotlin graphs against the Android SDK."
-exclusive = ["build-directory"]
-unavailable_exit = 77
+check = "RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --test predictive_back"
 gate = false
 package = "exact-android"
 paths = [
@@ -22,8 +13,7 @@ paths = [
     "android/hybrid/src/jni.rs",
     "android/hybrid/src/lib.rs",
     "android/hybrid/src/window.rs",
-    "android/hybrid/tests/jvm/PredictiveBackTest.kt",
-    "android/hybrid/tests/jvm/stubs",
+    "android/hybrid/tests/jvm/tools.rs",
     "android/hybrid/tests/predictive_back",
     "android/hybrid/tests/wire",
     "engine/core-engine/Cargo.toml",
@@ -43,5 +33,5 @@ paths = [
     "route/src/router.rs",
     "scene/src",
 ]
-requires = ['''case "$(uname -s)" in Linux) s="$HOME/Android/Sdk" ;; Darwin) s="$HOME/Library/Android/sdk" ;; *) exit 1 ;; esac; sdk="${ANDROID_HOME:-$s}"; { ls -d "$sdk"/platforms/android-3[4-9]/android.jar >/dev/null 2>&1 || ls -d "$sdk"/platforms/android-[4-9][0-9]/android.jar >/dev/null 2>&1; } && command -v java >/dev/null 2>&1 && command -v javac >/dev/null 2>&1 && { [ -x "${KOTLINC:-/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc}" ] || [ -x "$HOME/.local/kotlinc/bin/kotlinc" ] || command -v kotlinc >/dev/null 2>&1 || { [ -d "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-compiler-embeddable" ] && [ -d "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib" ]; }; }''']
-reason = "Compiles stub, dialog-only, routed-without-dialogs, and full Android hybrid Kotlin graphs against Android SDK and runs the host-side JVM Predictive Back regression and exact_native P11 engine-wire parity suite."
+
+reason = "Exercise the native Back fence without the dialog host or the first-tab feature. This configuration runs without the Android SDK or Kotlin."

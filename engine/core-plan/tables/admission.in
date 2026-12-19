@@ -232,6 +232,7 @@ admission! {
         ("style.stroke_miterlimit", Metadata),
         ("style.fill_rule", Metadata),
         ("style.clip_rule", Metadata),
+        ("style.transform", Metadata),
         ("style.fill_opacity", Metadata),
         ("style.cx", Metadata),
         ("style.cy", Metadata),

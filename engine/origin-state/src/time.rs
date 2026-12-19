@@ -2,6 +2,7 @@
 //! zero, and the viewer's offset from UTC (LLP 1027.000.000, LLP 1230 D3).
 
 use exact_plan::Value;
+use std::time::Instant;
 
 /// Maximum finite clock value in milliseconds (`2^53 - 1`, IEEE 754 exact integer ceiling).
 pub const MAX_CLOCK_MS: f64 = 9_007_199_254_740_991.0;
@@ -95,6 +96,82 @@ pub struct WallTime {
     pub epoch_at_zero: f64,
     /// Minutes east of UTC in the viewer's zone (UTC+2 is `120`).
     pub utc_offset: f64,
+}
+
+/// The date, offset and zone observed together by a live host.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WallSample {
+    /// Unix time at session zero and the current local offset.
+    pub time: WallTime,
+    /// The local zone identifier, which can change without an offset change.
+    pub zone: String,
+}
+
+impl WallSample {
+    /// Ignore sampling jitter so an unchanged clock cannot issue new queries.
+    pub fn update(&mut self, next: Self) -> bool {
+        if self.zone == next.zone
+            && self.time.utc_offset == next.time.utc_offset
+            && (self.time.epoch_at_zero - next.time.epoch_at_zero).abs() < 100.
+        {
+            return false;
+        }
+        *self = next;
+        true
+    }
+}
+
+/// A host that polls for clock changes uses the same elapsed origin for boot and wake.
+pub struct WallPoll {
+    /// Zero of the session timer.
+    pub origin: Instant,
+    /// Last sample published to the session.
+    pub sample: WallSample,
+    next: f64,
+}
+
+impl WallPoll {
+    /// Read the launch anchor before starting the session.
+    pub fn start(read: impl FnOnce(Instant) -> Result<WallSample, String>) -> Result<Self, String> {
+        let origin = Instant::now();
+        Ok(Self {
+            origin,
+            sample: read(origin)?,
+            next: 1000.,
+        })
+    }
+
+    /// Preserve window and place facts across collection opens on the same elapsed clock.
+    pub fn launch(&self) -> Launch {
+        let mut launch = current_launch();
+        launch.time = Some(self.sample.time);
+        launch.clock = Some(self.origin.elapsed().as_secs_f64() * 1000.);
+        launch
+            .place
+            .get_or_insert_default()
+            .time_zone
+            .clone_from(&self.sample.zone);
+        launch
+    }
+
+    /// The next poll cannot postpone an earlier session deadline.
+    pub fn deadline(&self, due: Option<f64>) -> Option<f64> {
+        Some(due.map_or(self.next, |at| at.min(self.next)))
+    }
+
+    /// A late wake takes one sample and schedules the next poll from that wake.
+    pub fn changed(
+        &mut self,
+        now: f64,
+        read: impl FnOnce(Instant) -> Result<WallSample, String>,
+    ) -> Result<bool, String> {
+        if now < self.next {
+            return Ok(false);
+        }
+        let sample = read(self.origin)?;
+        self.next = now + 1000.;
+        Ok(self.sample.update(sample))
+    }
 }
 
 std::thread_local! {
@@ -332,6 +409,45 @@ pub fn extending_launch<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_wall_poll_corrects_the_next_open_and_keeps_earlier_deadlines() {
+        let mut sample = WallSample {
+            time: WallTime {
+                epoch_at_zero: 10_000.,
+                utc_offset: -480.,
+            },
+            zone: "America/Los_Angeles".into(),
+        };
+        let mut poll = WallPoll::start(|_| Ok(sample.clone())).unwrap();
+        assert_eq!(poll.deadline(Some(500.)), Some(500.));
+        assert!(!poll.changed(500., |_| panic!("early poll")).unwrap());
+        assert_eq!(poll.deadline(Some(2000.)), Some(1000.));
+        let origin = poll.origin;
+        sample.time.epoch_at_zero += 86_400_000.;
+        sample.time.utc_offset = 345.;
+        sample.zone = "Asia/Kathmandu".into();
+        assert!(poll
+            .changed(12_500., |zero| {
+                assert_eq!(zero, origin);
+                Ok(sample.clone())
+            })
+            .unwrap());
+        assert_eq!(poll.deadline(None), Some(13_500.));
+        let launch = poll.launch();
+        assert_eq!(launch.time, Some(sample.time));
+        assert_eq!(launch.place.unwrap().time_zone, sample.zone);
+        sample.time.epoch_at_zero -= 30_000.;
+        assert!(poll.changed(13_500., |_| Ok(sample.clone())).unwrap());
+        assert_eq!(poll.launch().time, Some(sample.time));
+        sample.zone = "Asia/Katmandu".into();
+        assert!(poll.changed(14_500., |_| Ok(sample.clone())).unwrap());
+        sample.time.utc_offset = 330.;
+        assert!(poll.changed(15_500., |_| Ok(sample.clone())).unwrap());
+        sample.time.epoch_at_zero += 0.5;
+        assert!(!poll.changed(16_500., |_| Ok(sample)).unwrap());
+        assert_eq!(poll.origin, origin);
+    }
 
     #[test]
     fn posix_locales_drop_codesets_and_modifiers() {

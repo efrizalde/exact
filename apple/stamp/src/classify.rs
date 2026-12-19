@@ -573,6 +573,7 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
             .nodes
             .iter()
             .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
+        || exact_core_plan::native_tables::uses_audio(plan)
         || exact_core_link::plan_uses_video(plan)
         || exact_core_link::plan_uses_material(plan)
         || exact_core_link::plan_uses_native_tab_bar(plan)
@@ -603,6 +604,13 @@ pub fn unlinked_list_placement(plan: &Plan) -> Option<(&'static str, &'static st
     exact_core_plan::lists::starts_at_end(plan).then_some((
         "list.window-policy",
         r#"Opening a list with scroll-start="end" requires a per-app UIKit link with list placement. Use scroll-start="start" on this host."#,
+    ))
+}
+
+pub fn unlinked_audio(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::native_tables::uses_audio(plan).then_some((
+        "node.Audio",
+        "Omit audio or build a standalone UIKit app for foreground playback.",
     ))
 }
 
@@ -686,7 +694,11 @@ fn classify_plan(
     if let Some(message) = crate::popovers::inspect(plan, |_, _| false).message() {
         contract_reason(reasons, "uikit_popover_unsupported", message);
     }
+    for refusal in crate::kinds::kind_refusals(plan, true) {
+        contract_reason(reasons, "uikit_kind_unsupported", refusal.message());
+    }
     for (kind, check) in [
+        ("audio_unlinked", unlinked_audio(plan)),
         ("list_placement_unlinked", unlinked_list_placement(plan)),
         ("orientationlock_unlinked", unlinked_orientationlock(plan)),
         ("wakelock_unlinked", unlinked_wakelock(plan)),

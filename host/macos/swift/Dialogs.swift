@@ -209,12 +209,6 @@ final class MacDialogHost {
     openSheets[dialogId] != nil || openPopovers[dialogId] != nil
   }
 
-  /// Resolve the owning `SessionView` when a view lives inside a hosted modal sheet or popover window.
-  func ownsWindow(_ window: NSWindow) -> Bool {
-    if openSheets.values.contains(where: { $0 === window }) { return true }
-    return openPopovers.keys.contains { id in host?.views[id]?.window === window }
-  }
-
   /// Apply imperative `showModal(...)` / `close(...)` dialog commands returned by
   /// `exact_clock_shown_acknowledge_dialogs` (`Wave 4a B7`).
   func applyDialogCommands(_ commands: [(UInt32, Bool)]) {
@@ -656,11 +650,4 @@ private func refreshSheetSubtreeDisplay(_ view: NSView) {
     view.updateLayer()
   }
   view.subviews.forEach(refreshSheetSubtreeDisplay)
-}
-
-extension SessionView {
-  /// Programmatic dialog `request-close` helper (used by Escape key and scripted probe tests).
-  func requestCloseDialogById(_ dialogId: UInt32) {
-    (dialogHostStorage as? MacDialogHost)?.requestCloseDialog(dialogId)
-  }
 }

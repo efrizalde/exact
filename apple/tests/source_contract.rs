@@ -350,7 +350,7 @@ fn production_seeded_faults_do_not_grow() {
 fn retired_swift_seeds_have_full_out_of_band_parity() {
     use std::collections::{BTreeMap, BTreeSet};
 
-    const EXPECTED_RETIRED_SEED_COUNT: usize = 240;
+    const EXPECTED_RETIRED_SEED_COUNT: usize = 241;
 
     fn verify_parity(table: &serde_json::Value, swift_dir: &Path) -> Result<usize, String> {
         let retired: Vec<String> = table["retired_seeds"]
@@ -529,7 +529,10 @@ fn cover_saves_scroll_attachment_before_resize_without_inset_padding() {
         .split_once("guard scroll.contentSize != size else { return }")
         .unwrap();
     let (before, _) = resize.split_once("scroll.contentSize = size").unwrap();
-    let guard = "if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }";
+    let guard = concat!(
+        "if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) { ",
+        "positions[id] = .init(scroll, sameChildren: oldChildren[id] == nil) }"
+    );
     let captures = |s: &str| {
         s.split_whitespace()
             .collect::<Vec<_>>()
@@ -538,6 +541,7 @@ fn cover_saves_scroll_attachment_before_resize_without_inset_padding() {
     };
     assert!(captures(before));
     assert!(!captures(&before.replace("scrollInsets.cover || ", "")));
+    assert!(!captures(&before.replace("oldChildren[id] == nil", "true")));
 }
 
 #[test]
@@ -552,8 +556,8 @@ fn chat_list_recycling_ime_keyboard_and_live_region_guards_hold() {
     for (name, src, needle) in [
         ("RowRecycle.swift", recycle, "resetRecycledVector("),
         ("RowRecycle.swift", recycle, "resetRecycledInput("),
-        ("RowRecycle.swift", recycle, "enqueueRecycledArchetype("),
-        ("RowRecycle.swift", recycle, "dequeueRecycledArchetype("),
+        ("RowRecycle.swift", recycle, "poolRemovedView("),
+        ("RowRecycle.swift", recycle, "takePooledView("),
         ("Host.swift", vectors, "func resetRecycledVector("),
         ("Field.swift", field, "func resetRecycledInput("),
         ("Field.swift", field, "markedTextRange != nil"),

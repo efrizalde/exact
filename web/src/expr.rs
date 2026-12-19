@@ -702,7 +702,7 @@ fn lower_checked(
                     let mut value = locals.get(id as usize).ok_or("resource local")?.clone();
                     value.binding = None; // Only the declaring scope owns the initializer.
                     if scope.root_background && !value.option {
-                        if let Some(slot) = value.slot.take() {
+                        if let Some(slot) = value.slot {
                             value.value = crate::option_color::payload(plan, slot)?.map(Value::str);
                         }
                     }
@@ -845,7 +845,7 @@ fn lower_checked(
                     }
                     Some(Entry {
                         option,
-                        slot: option.then_some(id),
+                        slot: (option || scope.swatch.is_some()).then_some(id),
                         ..entry(value, false)
                     })
                 }

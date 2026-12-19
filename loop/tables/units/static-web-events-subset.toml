@@ -1,12 +1,10 @@
-# With every app's development surface hourly: [900, 766, 754, 748, 752] at load average 82-89,
-# when the previous command read [2645, 2657, 2553, 2638, 2770] on main.
-check = "cargo test -p exact-static-web --test events -- --skip events_unchanged_pages_keep_all_main_artifacts --skip events_recorded_app_census --skip events_browser_cases --skip events_mechanisms_stay_under_their_byte_rows --skip development_publications_carry_one_surface_and_release_carries_none"
-measured_ms = 518
-budget_ms = 1100
-readings_ms = [503, 495, 513, 489, 518]
+check = "cargo test -p exact-static-web --test events -- every_generated_event event_payloads editor_and_key seeded_missing seeded_route_landing events_public_scroll plain_toggle wheel_observer seeded_events_same_trace development_surface_representatives reach_fixture_and_helper_cost seeded_reach"
+measured_ms = 494
+budget_ms = 1000
+readings_ms = [494, 476, 459, 464, 456]
 
 gate = true
 
-paths = ["web", "tools/browser", "apps/web-fixture/events", "plan", "kernel", "contract", "engine"]
+paths = ["web", "tools/browser", "apps/web-fixture/events", "apps/web-fixture/reach", "apps/hello", "apps/web-fixture/counter", "plan", "kernel", "contract", "engine"]
 
-reason = "The exhaustive event table, accepted-kind floor, runner trace, attachment-hook refusals, carried-value and per-frame mutations, and event helper byte ceilings block. The development surface blocks on hello's and the counter's pages. The recorded app census, all-publication byte comparison and every app's development surface (45 pages, each compressed at quality 11) run hourly."
+reason = "Event dispositions, payloads, attachment hooks, trace mutations and reach-end seeds block. The gate also checks event and reach-end byte limits and the development pages for Hello and Counter. The full suite checks all browser fixtures, publication hashes and development pages hourly."

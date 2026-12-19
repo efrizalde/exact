@@ -1,0 +1,19 @@
+check = "cargo test -p exact-apple-tool --test defect_inactive_route_paint_through -- --ignored --exact ios_sim_inactive_route_does_not_paint_through --nocapture"
+hourly_seconds = 400.0
+
+exclusive = ["simulator"]
+simulator_slots = 1
+prebuilt = ["cache:apple-simulator"]
+# Exit 77 means an Xcode tool or the pinned simulator is missing.
+unavailable_exit = 77
+
+gate = false
+# defects-ios-simulator runs this unit each hour.
+daily = true
+platform = "macos"
+
+package = "exact-apple-tool"
+
+paths = ["apple", "engine", "scene", "loader", "apps/hello/app.json"]
+
+reason = "Check stack and tab navigation and cold links in both builds. The seed must expose inactive pixels in development and leave release unchanged."

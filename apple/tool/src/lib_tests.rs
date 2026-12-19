@@ -23,6 +23,27 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn apple_tool_refusals_keep_the_status_and_both_streams() {
+    use std::os::unix::process::ExitStatusExt;
+    let output = |code| Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: b" ready\n".to_vec(),
+        stderr: b"FAIL: changed selection\n".to_vec(),
+    };
+    let args = ["spawn", "device", "probe"];
+    assert_eq!(checked_output("simctl", &args, output(0)).unwrap(), "ready");
+    let error = checked_output("simctl", &args, output(2)).unwrap_err();
+    let Failure::Internal(message) = error else {
+        panic!("expected a tool refusal, got {error}");
+    };
+    assert_eq!(
+        message,
+        "simctl spawn device probe refused (exit status: 2):\n ready\n\nFAIL: changed selection\n"
+    );
+}
+
 #[test]
 fn apple_tools_directory_replaces_only_xcrun_and_codesign() {
     let cwd = Path::new("/work");
@@ -245,6 +266,28 @@ fn build_request_checks_the_plan_before_prebuilding() {
     assert_eq!(
         invalid.findings[0].message,
         "UIKit cannot present corner_shape on plan node 0; remove those styles or add their scene and applier translation"
+    );
+
+    let frame = r#"component App:
+  view:
+    iframe "data:text/html,Hello" sandbox=""
+"#;
+    fs::write(&unsupported, frame).unwrap();
+    let resident = build::resident::Resident::preflight("frame", &staging).unwrap_err();
+    let plan = contract::compile(frame).unwrap();
+    let issues = admit_ios_plan(&plan, &staging, false).unwrap_err();
+    let [issue] = issues.as_slice() else {
+        panic!("{issues:?}");
+    };
+    assert_eq!(issue.nodes, [exact_plan::NodesId(0)]);
+    assert_eq!(issue.key.as_deref(), Some("host.ios.unpresented-iframe"));
+    assert!(issue.message.contains("iframe"), "{issue:?}");
+    assert_eq!(resident.to_string(), issue.message);
+    let refused = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(refused.findings[0].id, "apple.check-failed");
+    assert_eq!(
+        refused.findings[0].message,
+        issue.message.trim_end_matches('.')
     );
 
     let menu = r#"component App:

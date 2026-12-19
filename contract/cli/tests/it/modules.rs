@@ -21,9 +21,8 @@ fn fmt_keeps_a_dotted_keyword_tight() {
     );
 }
 
-#[test]
-fn module_call_repairs_use_the_local_alias() {
-    let app = crate::diagnostics::App::new("bell-alias");
+fn bell_app(name: &str) -> crate::diagnostics::App {
+    let app = crate::diagnostics::App::new(name);
     app.write(
         "app.json",
         r#"{"app":{"id":"com.example.reader","name":"Reader"},"packages":{"@fixture/bell":{}}}"#,
@@ -44,6 +43,58 @@ fn module_call_repairs_use_the_local_alias() {
     ] {
         app.write(&format!("node_modules/@fixture/bell/{path}"), contents);
     }
+    app
+}
+
+#[test]
+fn only_a_used_module_name_consumes_the_fetch_grant() {
+    let app = bell_app("bell-fetch");
+    let path = app.write(
+        "app.contract",
+        r#"use bellStatus, BellStatus from "@fixture/bell"
+component App:
+  resource bell = bellStatus() as shape BellStatus else empty()
+  resource answer = probe() as shape string else empty()
+  view:
+    text answer
+"#,
+    );
+    app.write(
+        "app.ts",
+        r#"export const grants = "net.fetch https://api.example.test";
+export function probe() { return typeof fetch; }"#,
+    );
+    for (name, warnings) in [("bellStatus", 0), ("ring", 1)] {
+        let mut interface: serde_json::Value =
+            serde_json::from_str(include_str!("../bell/exact.json")).unwrap();
+        let row = interface["names"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["source"] == name || row["send"] == name)
+            .unwrap();
+        row["grants"] = serde_json::json!(["net.fetch"]);
+        app.write(
+            "node_modules/@fixture/bell/exact.json",
+            &interface.to_string(),
+        );
+        let report = contract::check_path(&path);
+        assert!(report.ok, "{:?}", report.diagnostics);
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .filter(|d| d.error.id == "grant-stateless-fetch")
+                .count(),
+            warnings,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn module_call_repairs_use_the_local_alias() {
+    let app = bell_app("bell-alias");
     for (body, id, repair) in [
         (
             "resource last = chime(tag=\"hello\") as shape BellStatus",

@@ -42,6 +42,7 @@ internal object ExactIbexBoot {
         }
         if (created != 0L) return created
         if (ROOT_SETTINGS) error("Persisted state requires a shared Android app session")
+        if (EXACT_OPEN_URL) error("URL delivery requires an Android app session")
         return Native.createWithKept(
             plan, keptBytes, width, height, font, top, right, bottom, left, measurer,
         )

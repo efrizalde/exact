@@ -78,7 +78,12 @@ class CanvasProbe : Instrumentation() {
     override fun onStart() {
         val run = runCatching {
             var fields: Result<Unit>? = null
-            runOnMainSync { fields = runCatching { checkFieldScrolling(targetContext) } }
+            runOnMainSync {
+                fields = runCatching {
+                    checkFieldScrolling(targetContext)
+                    checkFieldScrolling(targetContext, sheet = true)
+                }
+            }
             checkNotNull(fields).getOrThrow()
             targetContext.startActivity(
                 Intent(targetContext, ProbeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -133,7 +138,7 @@ class CanvasProbe : Instrumentation() {
     }
 }
 
-internal fun checkFieldScrolling(context: Context) {
+internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     val density = context.resources.displayMetrics.density
     fun px(dp: Int) = (dp * density).roundToInt()
     val scene = SceneState()
@@ -150,7 +155,7 @@ internal fun checkFieldScrolling(context: Context) {
     scene.nodes[2] = SceneNode(2).apply {
         kind = KIND_FIELD
         parentId = 1
-        y = 240f
+        y = if (sheet) 4f else 240f
         width = 280f
         height = 48f
     }
@@ -162,7 +167,22 @@ internal fun checkFieldScrolling(context: Context) {
         bgColor = android.graphics.Color.BLACK
     }
     scene.nodes[3] = footer
-    val root = FieldScrollLayout(context)
+    var dragged = 0
+    var dismissals = 0
+    val card = if (sheet) {
+        val detents = SheetDetentState()
+        detents.sync("medium large", GRABBER_AUTO)
+        SheetCardLayout(
+            context, detents, canDrag = { true }, canDismiss = { true },
+            isBlockedByPredictiveBack = { false },
+            resolveStopsPx = { intArrayOf(px(420), px(640)) },
+            availableHeightPx = { px(640) },
+            onApplyHeightPx = { dragged = it },
+            onDragDismiss = { dismissals++ },
+        )
+    } else null
+    val content = card?.content ?: FieldScrollLayout(context)
+    val root = card ?: content
     lateinit var fields: ExactFieldHost
     val canvas = ExactCanvasView(
         context, scene, TextMeasurer(density),
@@ -173,9 +193,9 @@ internal fun checkFieldScrolling(context: Context) {
         onGestureCommit = { _, _, _, _, _ -> },
         onLocalScroll = { fields.sync(false) },
     )
-    root.addView(canvas)
+    content.addView(canvas)
     fields = ExactFieldHost(
-        context, context.packageName, root, scene, canvas,
+        context, context.packageName, content, scene, canvas,
         onDispatchText = { _, _, _, _, _, _ -> error("unexpected edit") },
         onDispatchSubmit = { _, _, _, _, _, _ -> error("unexpected submit") },
         onDispatchFocus = { _, _, _, _ -> },
@@ -187,13 +207,19 @@ internal fun checkFieldScrolling(context: Context) {
     }
     fields.sync(false)
     layout()
-    val edit = root.getChildAt(1) as EditText
+    val edit = content.getChildAt(1) as EditText
     check(edit.requestFocus())
-    fun drag(distance: Int, delay: Long = 0, across: Int = 0) {
+    fun drag(
+        distance: Int,
+        delay: Long = 0,
+        across: Int = 0,
+        firstPx: Int = px(distance / 2),
+        holdBeforeRelease: Long? = null,
+    ): Int {
         val start = SystemClock.uptimeMillis()
         val y = (edit.top + edit.bottom) * 0.5f
         fun send(action: Int, t: Long, dy: Int, dx: Int = 0) {
-            val event = MotionEvent.obtain(start, start + t, action, px(100 + dx).toFloat(), y + px(dy), 0)
+            val event = MotionEvent.obtain(start, start + t, action, px(100 + dx).toFloat(), y + dy, 0)
             try {
                 event.source = InputDevice.SOURCE_TOUCHSCREEN
                 check(root.dispatchTouchEvent(event))
@@ -203,9 +229,33 @@ internal fun checkFieldScrolling(context: Context) {
             layout()
         }
         send(MotionEvent.ACTION_DOWN, 0, 0)
-        send(MotionEvent.ACTION_MOVE, delay + 20, distance / 2, across / 2)
-        send(MotionEvent.ACTION_MOVE, delay + 40, distance, across)
-        send(MotionEvent.ACTION_CANCEL, delay + 60, distance, across)
+        send(MotionEvent.ACTION_MOVE, delay + 20, firstPx, across / 2)
+        send(MotionEvent.ACTION_MOVE, delay + 40, px(distance), across)
+        val height = dragged
+        val end = if (holdBeforeRelease == null) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+        send(end, delay + 60 + (holdBeforeRelease ?: 0), px(distance), across)
+        card?.cancelDetentAnimation()
+        return height
+    }
+    if (sheet) {
+        // The sheet owns the top band even when a move lands exactly on the threshold.
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        for (first in listOf(slop, slop + px(8))) {
+            dragged = 0
+            val height = drag(-64, firstPx = -first)
+            check(port.scrollY == 0f && abs(height - px(484)) <= 1) {
+                "First move $first px scrolled the form by ${port.scrollY} and sized the sheet to $height"
+            }
+        }
+        // A quick pull dismisses the sheet only if the finger lifts while still moving.
+        check(abs(drag(48, holdBeforeRelease = 500) - px(372)) <= 1)
+        check(dismissals == 0)
+        drag(48, holdBeforeRelease = 0)
+        check(dismissals == 1)
+        scene.nodes[2]!!.y = 240f
+        scene.revision++
+        fields.sync(false)
+        layout()
     }
     drag(-64, delay = ViewConfiguration.getLongPressTimeout().toLong())
     check(port.scrollY == 0f)
@@ -220,7 +270,7 @@ internal fun checkFieldScrolling(context: Context) {
     scene.revision++
     fields.sync(false)
     layout()
-    check(edit.parent === root && edit.isFocused && abs(edit.bottom - px(200)) <= 1) {
+    check(edit.parent === content && edit.isFocused && abs(edit.bottom - px(200)) <= 1) {
         "The footer covered the focused field at offset ${port.scrollY}"
     }
     drag(32)

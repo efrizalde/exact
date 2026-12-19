@@ -331,9 +331,9 @@ impl NativeTables {
     };
 
     #[cfg(exact_native)]
-    pub(crate) fn admit(self, plan: &Plan, apple: bool, admission: &mut crate::Admission) {
+    pub(crate) fn admit(self, plan: &Plan, sheet_host: bool, admission: &mut crate::Admission) {
         if let Some(check) = self.check {
-            check(plan, apple, admission);
+            check(plan, sheet_host, admission);
         }
     }
 }
@@ -369,13 +369,33 @@ pub(crate) fn sheet_dialog(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
         })
 }
 
-/// The build tool checks the same closed choices as the mounted Apple readers.
+/// A build without native tables still checks the sheet bindings for the target host.
+#[cfg(not(any(exact_native, exact_core_no_std)))]
+pub(crate) fn check_sheet_bindings(
+    plan: &Plan,
+    sheet_host: bool,
+    admission: &mut crate::Admission,
+) {
+    if !admission.used.contains_key("prop.navigationDetent")
+        && !admission.used.contains_key("prop.navigationGrabber")
+    {
+        return;
+    }
+    for node in plan.nodes.iter() {
+        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+            if binding.kind == BindingKind::Prop {
+                check_sheet(plan, &node, &binding, sheet_host, admission);
+            }
+        }
+    }
+}
+
 #[cfg(not(exact_core_no_std))]
-pub(crate) fn check_sheet(
+fn check_sheet(
     plan: &Plan,
     node: &exact_plan::NodesRow,
     binding: &exact_plan::BindingsRow,
-    apple: bool,
+    sheet_host: bool,
     admission: &mut crate::Admission,
 ) {
     use exact_schema::PropId;
@@ -384,11 +404,9 @@ pub(crate) fn check_sheet(
         Some(PropId::NavigationGrabber) => |s| grabber(s).is_some(),
         _ => return,
     };
-    if !apple || !sheet_dialog(plan, node) {
-        *admission
-            .missing
-            .entry(crate::binding_name(binding))
-            .or_default() += 1;
+    if !sheet_host || !sheet_dialog(plan, node) {
+        let key = crate::binding_name(binding);
+        *admission.missing.entry(key).or_default() += 1;
     } else if crate::code::binding_closed_values(plan, binding, |v| {
         valid(v.as_str()?).then_some(())
     })
@@ -431,7 +449,7 @@ mod rows {
 
     pub(super) fn check<const MASK: u8>(
         plan: &super::Plan,
-        apple: bool,
+        sheet_host: bool,
         admission: &mut crate::Admission,
     ) {
         let mut targets = None;
@@ -481,7 +499,7 @@ mod rows {
                     Some(PropId::NavigationDetent | PropId::NavigationGrabber)
                         if MASK & super::DIALOG != 0 =>
                     {
-                        super::check_sheet(plan, &node, &binding, apple, admission);
+                        super::check_sheet(plan, &node, &binding, sheet_host, admission);
                         continue;
                     }
                     Some(PropId::Closedby) if MASK & super::DIALOG != 0 => {
@@ -982,4 +1000,40 @@ pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,
             ]
+}
+
+/// Contract lowers audio to a video leaf with a fixed semantic tag (LLP 1042).
+pub fn is_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    node.node_type == crate::vocab::NodeType::Video as u8
+        && crate::sites::literal_prop(plan, node, crate::vocab::PropId::SemanticTag)
+            .is_some_and(|tag| plan.str(tag) == "audio")
+}
+
+pub fn uses_audio(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| is_audio(plan, &node))
+}
+
+pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {
+    binding.kind == BindingKind::Prop
+        && binding.id == crate::vocab::PropId::Controls as u16
+        && crate::literal_value(plan, binding) != Some(exact_plan::Value::Bool(false))
+}
+
+/// Only a per-app UIKit archive can carry the foreground player.
+pub fn foreground_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use crate::vocab::PropId::*;
+    cfg!(any(exact_audio, not(target_os = "ios")))
+        && node.handlers.is_empty()
+        && node.bindings.iter().all(|id| {
+            let b = plan.binding(id);
+            b.kind != BindingKind::Prop
+                || match crate::vocab::PropId::from_wire(b.id) {
+                    Some(
+                        SemanticTag | Src | Paused | Autoplay | Loop | Muted | Volume
+                        | PlaybackRate | Id | TestId | AccessibilityLabel,
+                    ) => true,
+                    Some(Controls) => !requests_playback_controls(plan, &b),
+                    _ => false,
+                }
+        })
 }

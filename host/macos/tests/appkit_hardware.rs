@@ -274,6 +274,7 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
         include_str!("../../../apple/selection/TextReplacement.swift"),
         include_str!("../swift/ReplaceText.swift"),
         include_str!("../swift/PlainReplacement.swift"),
+        include_str!("FieldSelectionStub.swift"),
         include_str!("Replacement.swift"),
         include_str!("../swift/MarkdownImages.swift"),
         include_str!("ImageReplacement.swift"),
@@ -1344,6 +1345,7 @@ fn build_window_fixture(
         };
         compile.arg(path);
     }
+    compile.args([work.join("Links.swift"), work.join("Scene.swift")]);
     let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
     let chrome = selected.nav_chrome
         || selected.material
@@ -1378,6 +1380,7 @@ fn build_window_fixture(
         (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
         (selected.transport, "TransportHost"),
+        (selected.video_controls, "VideoControls"),
     ] {
         if enabled {
             compile.arg(host.join(format!("{file}.swift")));
@@ -1420,8 +1423,6 @@ fn build_window_fixture(
     let target = exact_macos::select::macos_target_triple();
     let library = format!("release/libexact_apple_{}.a", product.piece);
     let status = compile
-        .arg(work.join("Scene.swift"))
-        .arg(work.join("Links.swift"))
         .arg(work.join("Clock.o"))
         .arg(work.join(core).join(target).join(library))
         .arg("-o")

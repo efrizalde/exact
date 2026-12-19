@@ -179,6 +179,9 @@ fn frameworks(s: &SelectedPlan) -> Vec<String> {
     if s.video || s.worlds {
         names.push("AVFoundation");
     }
+    if s.video_controls {
+        names.push("AVKit");
+    }
     if s.worlds {
         names.extend(["Metal", "MetalPerformanceShaders", "GameController"]);
     }
@@ -192,6 +195,9 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     let ws = root();
     let dir = ws.join("host/macos/swift");
     let mut sources: Vec<_> = HOST_SOURCES.iter().map(|f| dir.join(f)).collect();
+    // Swift can ignore the AppKit version in DragLinks after an unversioned
+    // canImport(AppKit) in Scene.swift or a package.
+    sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
     let chrome = s.nav_chrome || s.material || s.router || s.multi_window || s.workspace;
     let menus = s.dialogs || s.menus || s.shortcuts || s.context_menus;
     let shadow = s.box_shadow && s.native_hints;
@@ -213,6 +219,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.field, "DragDrop"),
         (s.origin, "OriginStartup"),
         (s.video, "VideoView"),
+        (s.video_controls, "VideoControls"),
         (s.worlds, "WorldView"),
         (s.field, "Field"),
         (s.field && s.recipient_fields, "Recipients"),
@@ -251,7 +258,6 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     if s.tier2 {
         sources.push(work.join("ExglWire.swift"));
     }
-    sources.extend([work.join("Scene.swift"), work.join("Links.swift")]);
     sources
 }
 
@@ -529,7 +535,7 @@ fn build_compiled(
     }
 
     let baked_vectors = if selected.vectors {
-        Some(exact_vector::bake(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
+        Some(exact_vector::bake_uikit(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
     } else {
         None
     };
@@ -1169,7 +1175,7 @@ pub fn build_dev_generation_observing(
     let template_exec = template_bundle.join("Contents/MacOS/ExactDevHost");
     // Prepare baked resources before mutating any destination bundle (`P13`).
     let baked_vectors = if selection::native(&plan, "Svg") {
-        Some(exact_vector::bake(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
+        Some(exact_vector::bake_uikit(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
     } else {
         None
     };
