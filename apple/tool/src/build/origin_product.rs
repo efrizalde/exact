@@ -295,9 +295,42 @@ pub(super) fn link(
     fs::write(bundle.join(RESOURCE), &origin.envelope).map_err(|error| error.to_string().into())
 }
 
-pub(super) fn identifiers(header: &mut String, swift: &mut String) {
+pub fn identifiers(header: &mut String, swift: &mut String) {
     *header += "ExactIdentifierCursor *exact_origin_view_identifiers(void *, ExactIdentifierCursor *, void *, ExactIdentifierReceive);\n";
     *swift += "let exact_session_identifiers = exact_origin_view_identifiers\n";
+}
+
+/// Session aliases shared by the AppKit and UIKit Origin hosts.
+pub fn origin_session_links(header: &mut String, swift: &mut String, clock: bool) {
+    *header += "#include \"Origin.h\"\n";
+    if clock {
+        *header += "bool exact_origin_view_live_clock(void *, double (*)(void));\n";
+        *header += "bool exact_origin_view_deadline(void *, double, double *, double *);\n";
+        *header += "bool exact_origin_view_wake(void *, double);\n";
+    }
+    let mut alias = |name: &str| {
+        use std::fmt::Write;
+        let _ = writeln!(swift, "let exact_session_{name} = exact_origin_view_{name}");
+    };
+    for name in [
+        "resize",
+        "run",
+        "take",
+        "free",
+        "error",
+        "acknowledge",
+        "refuse",
+        "scrolled",
+        "press",
+        "text",
+    ] {
+        alias(name);
+    }
+    if clock {
+        for name in ["live_clock", "deadline", "wake"] {
+            alias(name);
+        }
+    }
 }
 
 pub(super) fn startup(
@@ -312,40 +345,14 @@ pub(super) fn startup(
     if let Some(record) = account {
         return super::account_origin::startup(header, swift, sources, record);
     }
-    *header += "#include \"Origin.h\"\n";
-    if clock {
-        *header += "bool exact_origin_view_live_clock(void *, double (*)(void));\n";
-        *header += "bool exact_origin_view_deadline(void *, double, double *, double *);\n";
-        *header += "bool exact_origin_view_wake(void *, double);\n";
-    }
+    origin_session_links(header, swift, clock);
     *swift += r#"@inline(__always) func appSceneDelegate(_: SceneDelegate.Type) -> AnyClass { OriginStartup.self }
 @inline(__always) func defersAppSession(_: SessionView.Type) -> Bool { true }
 func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { preconditionFailure("mount a certified origin session") }
+let exact_session_scroll_quiet = exact_origin_view_scroll_quiet
+let exact_session_scroll_interactive = exact_origin_view_scroll_interactive
+let exact_session_take_renewed = exact_origin_view_take_renewed
 "#;
-    for name in [
-        "resize",
-        "run",
-        "take",
-        "free",
-        "error",
-        "acknowledge",
-        "refuse",
-        "scrolled",
-        "scroll_quiet",
-        "scroll_interactive",
-        "take_renewed",
-        "press",
-        "text",
-    ] {
-        use std::fmt::Write;
-        let _ = writeln!(swift, "let exact_session_{name} = exact_origin_view_{name}");
-    }
-    if clock {
-        for name in ["live_clock", "deadline", "wake"] {
-            use std::fmt::Write;
-            let _ = writeln!(swift, "let exact_session_{name} = exact_origin_view_{name}");
-        }
-    }
     if simulator {
         *header += "#include \"Clock.h\"\n";
         sources.push(root().join("apple/tool/tests/origin/Observe.swift"));

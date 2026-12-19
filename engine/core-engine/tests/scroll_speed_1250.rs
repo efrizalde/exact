@@ -881,6 +881,41 @@ fn native_scroll_range_reports_the_key_preserved_by_reachstart() {
 }
 
 #[test]
+fn native_scroll_range_distinguishes_a_jump_to_the_end_from_a_reading_row() {
+    use exact_scene::Phase::{Changed, Completed};
+    let source = VIRTUAL_LIST.replace(
+        "row width=\"100%\" height=40",
+        "row width=\"100%\" height=(i < 40 ? 40 : 70)",
+    );
+    for (offset, phase) in [(2400., Completed), (3000., Changed), (3000., Completed)] {
+        let (mut engine, list) = boot_report(&source);
+        let jump = format!("{offset}/3000");
+        assert_eq!(
+            report(&mut engine, list, "0/3000", Changed),
+            Verdict::Accepted
+        );
+        assert_eq!(report(&mut engine, list, &jump, phase), Verdict::Accepted);
+        let shift = engine.list_placement(list.node).unwrap().shift;
+        if cfg!(exact_host_appkit) && offset == 3000. {
+            assert_eq!(shift, 0.);
+            #[cfg(debug_assertions)]
+            {
+                let window = engine.probe_window_position(list.node).unwrap();
+                assert!(window.maximum > offset);
+                let goal = if phase == Changed {
+                    offset
+                } else {
+                    window.maximum
+                };
+                assert_eq!(window.offset, goal);
+            }
+        } else {
+            assert!(shift > 0., "lost the row above {offset}");
+        }
+    }
+}
+
+#[test]
 fn native_scroll_range_accepts_a_fractional_position_in_the_follow_end_margin() {
     let source = VIRTUAL_LIST.replace("virtualized=true", "virtualized=true scrollFollowEnd=true");
     let (mut engine, list) = boot_report(&source);

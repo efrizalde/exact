@@ -73,7 +73,7 @@ struct Resolved {
     reading: String,
     unstyled: bool,
     only_margins: bool,
-    only_width_and_margins: bool,
+    normal_flow_path: bool,
     font: FontStyle,
     display: Display,
     border_spacing: [f32; 2],
@@ -138,7 +138,7 @@ fn compute(
                 reading: String::new(),
                 unstyled: false,
                 only_margins: false,
-                only_width_and_margins: false,
+                normal_flow_path: false,
                 font: parent.map_or(FontStyle::default(), |p| p.font),
                 display: Display::None,
                 border_spacing: [0.; 2],
@@ -505,11 +505,10 @@ fn compute(
                     continue;
                 }
                 "scrollbar-gutter" | "scrollbar-width" => {
-                    if value == "thin"
-                        || (name == "scrollbar-gutter"
-                            && value != "auto"
-                            && index != 0
-                            && get("scrollbar-width") != Some("none"))
+                    if name == "scrollbar-gutter"
+                        && value != "auto"
+                        && index != 0
+                        && get("scrollbar-width") != Some("none")
                     {
                         return Err("scrollbar geometry".into());
                     }
@@ -529,7 +528,6 @@ fn compute(
                         "hidden" => Overflow::Hidden,
                         "clip" => Overflow::Clip,
                         "auto" => Overflow::Auto,
-                        "scroll" if viewport => return Err(format!("value {name}")),
                         "scroll" => Overflow::Scroll,
                         _ => Overflow::Visible,
                     };
@@ -795,18 +793,12 @@ fn compute(
                 bidi_name(bidi),
             ));
         }
-        let only_width_and_margins = rules.keys().all(|key| {
-            matches!(
-                key.as_str(),
-                "width" | "margin-left" | "margin-right" | "margin-top" | "margin-bottom"
-            )
-        });
         styles.push(Resolved {
             css,
             reading,
             unstyled: rules.is_empty(),
-            only_margins: only_width_and_margins && !rules.contains_key("width"),
-            only_width_and_margins,
+            only_margins: rules.keys().all(|key| flow::margin(key)),
+            normal_flow_path: flow::normal_path(name, viewport, &rules),
             font,
             display,
             border_spacing,

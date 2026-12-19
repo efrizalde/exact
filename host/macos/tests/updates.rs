@@ -16,7 +16,6 @@ fn seeded_worker_and_window_lifetimes_are_bounded() {
     let chrome = include_str!("../swift/Chrome.swift");
     let session = include_str!("../swift/SessionView.swift");
     let menus = include_str!("../swift/Menus.swift");
-    let inputs = include_str!("../swift/Input.swift");
     let windows = include_str!("../src/links_desktop.rs");
     let hooks = include_str!("../src/updates.rs");
     let (setup, window) = app.split_once("let win = ExactWindow(").unwrap();
@@ -30,7 +29,7 @@ fn seeded_worker_and_window_lifetimes_are_bounded() {
     assert!(chrome.contains("sv.retireWindow()"));
     assert!(session.contains("guard !retired, let session"));
     assert!(menus.contains("activeHost?.removeProjectedMenusFromMainMenu()"));
-    assert!(inputs.contains("deactivateAppWindowMenus(sessionView)"));
+    assert!(menus.contains("case NSWindow.didResignKeyNotification:"));
     assert!(windows.contains("host.window?.performClose(nil)"));
     assert!(hooks.contains("markAbnormalExit"));
     let (_, launch) = setup

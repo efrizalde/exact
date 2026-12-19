@@ -18,6 +18,7 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
 
   override init(frame: NSRect) {
     super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
     layerContentsRedrawPolicy = .onSetNeedsDisplay
   }
@@ -122,7 +123,7 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
 
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    if let scale = window?.backingScaleFactor { layer?.contentsScale = scale }
+    if let window { layer?.contentsScale = macRasterScale(self, window.backingScaleFactor) }
     needsDisplay = true
   }
 

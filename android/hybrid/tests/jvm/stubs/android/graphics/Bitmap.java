@@ -19,6 +19,8 @@ public class Bitmap {
         return new Bitmap(width, height);
     }
 
+    public void prepareToDraw() {}
+
     public int getWidth() {
         return width;
     }

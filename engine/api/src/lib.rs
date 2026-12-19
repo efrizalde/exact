@@ -986,16 +986,7 @@ pub trait Durable: Engine {
     fn take_durable(&mut self) -> Vec<DurableWork<Self::Capability>>;
 }
 
-pub use exact_scene::DialogAction;
-
-/// A dialog action for the node in the revision the host just applied (LLP 1172.023.000 §9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DialogCommand {
-    /// The dialog's node, with the same identity as a scene invocation target.
-    pub target: Node,
-    /// The invocation action, either `ShowModal` or `Close`.
-    pub action: DialogAction,
-}
+pub use exact_scene::{DialogAction, DialogCommand, PopoverTarget};
 
 /// The native dialog carrier, selected by the plan's dialog command calls.
 pub trait DialogCommands: Engine {

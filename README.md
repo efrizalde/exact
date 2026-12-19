@@ -19,6 +19,8 @@ expo/exact on GitHub and star the repo.
 
 Written in Rust and built around a single retained scene, Exact targets **the web, iOS, macOS, Android, Windows, Linux, games, and terminals** from one source.
 
+**Using a build service that compiles your iOS app?** Upload the app source to check it. Fix any compiler errors it reports and upload again. Skip the local install and `exact check` below unless you also need to build locally.
+
 ## Install
 
 Exact builds from source. Install [Git](https://git-scm.com), [Rust](https://rustup.rs) and [Bun](https://bun.sh), then clone the repository and install the `exact` command:

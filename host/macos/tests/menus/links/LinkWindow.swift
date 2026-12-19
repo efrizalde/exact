@@ -150,9 +150,45 @@ extension ExactMacAppDelegate {
     checkMinimum(compose)
     compose.styleMask = [.borderless, .resizable]
     checkMinimum(compose)
-    let beforeClose = dockPin()
+    let settingsBefore = app.items.first { $0.keyEquivalent == "," }!
+    let center = NotificationCenter.default
+    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
     window.resignKey()
+    window.becomeKey()
+    center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    guard app.items.first(where: { $0.keyEquivalent == "," }) === settingsBefore
+    else { fatalError("single-window reactivation rebuilt link window menus") }
+
+    // Offscreen orderOut has no key callback. Supply it after the actual close request.
+    window.performClose(nil)
+    precondition(keptWindow.active && !host.retired)
+    window.resignKey()
+    precondition(applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) == false)
+    window.becomeKey()
+    precondition(app.items.first(where: { $0.keyEquivalent == "," }) === settingsBefore)
+
+    // A different window can take over a retained menu bar.
+    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+    window.resignKey()
+    compose.becomeKey()
+    center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    precondition(!app.items.contains { $0.keyEquivalent == "," })
+    checkStandardItems()
+    compose.resignKey()
+    window.becomeKey()
+    guard app.items.contains(where: { $0.keyEquivalent == "," }) else {
+      fatalError("returning from second window did not reinstall Settings")
+    }
+    let beforeClose = dockPin()
+    center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+    window.resignKey()
+    checkStandardItems()
+    precondition(app.items.contains { $0.keyEquivalent == "," })
     window.close()
+    precondition(close.keyEquivalent == "w" && close.keyEquivalentModifierMask == .command)
+    precondition(
+      windows.items.contains(where: { $0.action == #selector(NSWindow.performMiniaturize(_:)) }))
+    precondition(!app.items.contains { $0.keyEquivalent == "," })
     precondition(host.retired)
     precondition(NSApp.delegate?.applicationDockMenu?(NSApp) == nil)
     choose(beforeClose, pinned: true)

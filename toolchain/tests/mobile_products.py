@@ -474,14 +474,18 @@ class Products(unittest.TestCase):
         with self.assertRaises(ValueError):
             expo.prepare(check_args)
 
-    def test_apple_worker_resolves_the_sdk_toolchain_from_the_checkout(self):
+    def test_apple_worker_builds_from_the_checkout_and_leaves_archive_icons_to_xcode(self):
         # A job can start outside the checkout with a different default Rust.
         with patch("mobile_worker.subprocess.run") as invocation:
             invocation.return_value = SimpleNamespace(returncode=1, stdout=b"")
             with self.assertRaisesRegex(ValueError, "device host"):
-                worker.ios_payload(self.app, self.root, self.root, {})
-        self.assertEqual(invocation.call_args.kwargs["cwd"], worker.ROOT)
-        self.assertIn(self.app / "app.contract", invocation.call_args.args[0])
+                worker.ios_payload(self.app, self.root, self.root, {"product": "ios-payload"})
+            self.assertEqual(invocation.call_args.kwargs["cwd"], worker.ROOT)
+            self.assertIn(self.app / "app.contract", invocation.call_args.args[0])
+            self.assertEqual(invocation.call_args.kwargs["env"].get("EXACT_DEVICE_ICON_OWNER"), "linker")
+            with self.assertRaisesRegex(ValueError, "device host"):
+                worker.device_product(self.app, self.root, {"product": "ios"})
+            self.assertEqual(invocation.call_args.kwargs["env"].get("EXACT_DEVICE_ICON_OWNER"), "xcode")
 
     def test_module_digest_ignores_workspace_and_packaging_time(self):
         variants = []
@@ -930,6 +934,11 @@ class Products(unittest.TestCase):
             release.plistlib.dumps(dict(info, MinimumOSVersion="bad"))
         )
         with self.assertRaisesRegex(ValueError, "invalid device version"):
+            worker.package_device(copied, self.root, self.root / "work", self.root / "dest",
+                                  meta, self.root / "icon.png", privacy)
+        (copied / "Info.plist").write_bytes(release.plistlib.dumps(info))
+        (copied / "Assets.car").write_bytes(b"prelinked icon")
+        with self.assertRaisesRegex(ValueError, "prelinked"):
             worker.package_device(copied, self.root, self.root / "work", self.root / "dest",
                                   meta, self.root / "icon.png", privacy)
 

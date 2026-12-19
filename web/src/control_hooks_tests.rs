@@ -1021,6 +1021,7 @@ component App:
     });
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(out.path().join("site/index.html")).unwrap();
+    assert!(!html.contains("node.selectionEnd"), "a range has no caret");
     let slider = html
         .find("level-slider\",value:")
         .expect("routed range vnode must be emitted");

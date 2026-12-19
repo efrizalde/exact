@@ -32,9 +32,9 @@ export async function checkResponsePolicy(url, recorded, method = 'GET') {
   if (method === 'GET') await response.body.cancel();
 }
 
-export function publicationHost(out, {cwd = root, mode = ['--publication'], settings = {}} = {}) {
+export function publicationHost(out, {cwd = root, mode = ['--publication'], compress = false, settings = {}} = {}) {
   const script = 'web/serve/serve.mjs';
-  const args = [...mode, out, '--loopback'];
+  const args = [...mode, out, ...(compress ? [] : ['--loopback'])];
   return Bun.spawn([process.execPath, join(root, script), ...args, '--port', '0'], {
     cwd, env: {...process.env, ...settings}, stdout: 'pipe', stderr: 'pipe',
   });

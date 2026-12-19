@@ -1,19 +1,22 @@
 //! Session-scoped Rust door/host runtime for `@exact/background` (LLP 1209.003 D1/D2,
-//! LLP 1192 D4, LLP 1172.008 E2/E3/E7/E9/E12).
+//! LLP 1192 D4, LLP 1172.008 E2/E3/E7/E9/E12, LLP 1266.003).
 //!
-//! Never writes application storage directly; strictly coordinates OS-scheduled wakes
-//! re-entering the LLP 1192 D4 store owner under a bounded headless budget, recording
-//! `WakeOutcome::Unknown` on OS expiration and cancelling retired accounts on sign-out.
+//! Delegates all scheduling state, one-shot coalescing, and `account_partition_epoch` fencing
+//! to `AppBackgroundScheduler` (single source of truth). Never writes application storage
+//! directly; coordinates bounded headless wakes recording `WakeOutcome::Unknown` on expiration.
 
+use crate::scheduler::{AppBackgroundScheduler, InvocationResult};
 use crate::{
-    validate_sync_registration, BackgroundError, SyncRegistration, TaskConstraints,
-    MIN_SYNC_INTERVAL_MS, PACKAGE_ID,
+    availability_for_target, BackgroundAvailability, BackgroundError, BackgroundTaskDeclaration,
+    OneShotSyncRequest, SyncRegistration, TaskConstraints, MIN_SYNC_INTERVAL_MS, PACKAGE_ID,
 };
 use exact_module_door::lease::{Admission, HostCoordinatorRegistry, LeaseId, WaiterId};
 use exact_module_door::{CallOrigin, DoorError, ModuleDoor};
+use exact_module_schema::Target;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 /// Outcome of calling an operation through `ModuleDoor` without discarding queued admissions.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +72,7 @@ pub enum WakeOutcome {
     },
 }
 
-/// Account-scoped background sync registration so sign-out cancels only the retired account.
+/// Account-scoped background sync registration metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSchedule {
     pub account_id: String,
@@ -79,13 +82,15 @@ pub struct AccountSchedule {
 /// A call admitted as `Queued`: `(account_id, operation, args)`, run when its lease is granted.
 type QueuedCall = (String, String, BTreeMap<String, Json>);
 
-/// Session-scoped native background host (zero process-wide mutable state, P12).
+/// Session-scoped native background host (zero process-wide mutable state, P12) backed by
+/// a shared app-owned `AppBackgroundScheduler`.
 pub struct NativeBackgroundHost {
     session_id: u64,
     generation: u64,
     destroyed: bool,
+    now_ms: u64,
     budget: HeadlessWakeBudget,
-    schedules: BTreeMap<String, AccountSchedule>,
+    scheduler: Arc<Mutex<AppBackgroundScheduler>>,
     wake_history: Vec<(String, WakeOutcome)>,
     queued: BTreeMap<u64, QueuedCall>,
     resumed: Vec<(u64, Result<Json, DoorError>)>,
@@ -93,16 +98,81 @@ pub struct NativeBackgroundHost {
 
 impl NativeBackgroundHost {
     pub fn new(session_id: u64, generation: u64, budget: HeadlessWakeBudget) -> Self {
+        Self::for_target(session_id, generation, Target::Ios, Vec::new(), budget)
+    }
+
+    pub fn for_target(
+        session_id: u64,
+        generation: u64,
+        target: Target,
+        declarations: Vec<BackgroundTaskDeclaration>,
+        budget: HeadlessWakeBudget,
+    ) -> Self {
+        let scheduler = Arc::new(Mutex::new(AppBackgroundScheduler::new(
+            target,
+            "",
+            declarations,
+        )));
+        Self::with_shared_scheduler(session_id, generation, scheduler, budget)
+    }
+
+    pub fn with_shared_scheduler(
+        session_id: u64,
+        generation: u64,
+        scheduler: Arc<Mutex<AppBackgroundScheduler>>,
+        budget: HeadlessWakeBudget,
+    ) -> Self {
         Self {
             session_id,
             generation,
             destroyed: false,
+            now_ms: 0,
             budget,
-            schedules: BTreeMap::new(),
+            scheduler,
             wake_history: Vec::new(),
             queued: BTreeMap::new(),
             resumed: Vec::new(),
         }
+    }
+
+    pub fn set_now_ms(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+
+    /// Explicitly advances this handle's simulated clock to `task_id`'s earliest due timestamp
+    /// (never called implicitly inside `run_headless_wake`).
+    pub fn advance_clock_to_due(&mut self, task_id: &str) -> Option<u64> {
+        let due = self
+            .scheduler
+            .lock()
+            .unwrap()
+            .schedules()
+            .get(task_id)
+            .and_then(|s| s.earliest_due_ms())?;
+        if due > self.now_ms {
+            self.now_ms = due;
+        }
+        Some(self.now_ms)
+    }
+
+    pub fn shared_scheduler(&self) -> Arc<Mutex<AppBackgroundScheduler>> {
+        Arc::clone(&self.scheduler)
+    }
+
+    pub fn query_availability(&self) -> BackgroundAvailability {
+        let target = self.scheduler.lock().unwrap().target();
+        availability_for_target(target)
+    }
+
+    pub fn account_partition_epoch(&self, account_id: &str) -> u64 {
+        self.scheduler
+            .lock()
+            .unwrap()
+            .account_partition_epoch(account_id)
     }
 
     pub fn session_id(&self) -> u64 {
@@ -129,19 +199,25 @@ impl NativeBackgroundHost {
         if self.destroyed {
             return Err(BackgroundError::Destroyed);
         }
-        if account_id.trim().is_empty() {
-            return Err(BackgroundError::InvalidConstraint(
-                "account_id must be non-empty; bind each schedule to an account".into(),
-            ));
+        self.scheduler
+            .lock()
+            .unwrap()
+            .register_sync(account_id, &registration, self.now_ms)?;
+        Ok(())
+    }
+
+    pub fn request_sync(
+        &mut self,
+        account_id: &str,
+        request: OneShotSyncRequest,
+    ) -> Result<(), BackgroundError> {
+        if self.destroyed {
+            return Err(BackgroundError::Destroyed);
         }
-        validate_sync_registration(&registration)?;
-        self.schedules.insert(
-            registration.task_id.clone(),
-            AccountSchedule {
-                account_id: account_id.into(),
-                registration,
-            },
-        );
+        self.scheduler
+            .lock()
+            .unwrap()
+            .request_sync(account_id, &request, self.now_ms)?;
         Ok(())
     }
 
@@ -149,23 +225,28 @@ impl NativeBackgroundHost {
         if self.destroyed {
             return Err(BackgroundError::Destroyed);
         }
-        Ok(self.schedules.remove(task_id).is_some())
+        Ok(self.scheduler.lock().unwrap().unregister_sync(task_id))
     }
 
-    /// Sign-out fencing (LLP 1209.003 D2): cancels active wake schedules belonging strictly
-    /// to `account_id`, retaining pending outbox partitions on disk and other accounts' tasks.
+    /// Sign-out fencing (LLP 1209.003 D2): increments `account_partition_epoch` and cancels
+    /// active wake schedules belonging strictly to `account_id`, retaining pending outbox
+    /// partitions on disk and other accounts' tasks.
     pub fn cancel_account_schedules(&mut self, account_id: &str) -> Result<usize, BackgroundError> {
         if self.destroyed {
             return Err(BackgroundError::Destroyed);
         }
-        let before = self.schedules.len();
-        self.schedules
-            .retain(|_, sched| sched.account_id != account_id);
-        Ok(before - self.schedules.len())
+        let (_epoch, removed) = self.scheduler.lock().unwrap().sign_out(account_id);
+        Ok(removed.len())
     }
 
     pub fn active_task_ids(&self) -> Vec<String> {
-        self.schedules.keys().cloned().collect()
+        self.scheduler
+            .lock()
+            .unwrap()
+            .schedules()
+            .keys()
+            .cloned()
+            .collect()
     }
 
     pub fn wake_history(&self) -> &[(String, WakeOutcome)] {
@@ -173,8 +254,8 @@ impl NativeBackgroundHost {
     }
 
     /// Runs a bounded headless outbox drain wake re-entering the LLP 1192 D4 store owner.
-    /// Stops immediately on OS expiration (recording `WakeOutcome::Unknown`) or when
-    /// `HeadlessWakeBudget` is reached.
+    /// Admits and settles strictly `task_id` at the explicit clock `self.now_ms` (including zero)
+    /// so sibling tasks on a shared slot are never consumed and delayed one-shots never run early.
     pub fn run_headless_wake(
         &mut self,
         task_id: &str,
@@ -185,9 +266,16 @@ impl NativeBackgroundHost {
         if self.destroyed {
             return Err(BackgroundError::Destroyed);
         }
-        if !self.schedules.contains_key(task_id) {
-            return Err(BackgroundError::UnknownTask(task_id.into()));
-        }
+        let wake_now = self.now_ms;
+        let lease = {
+            let mut sched = self.scheduler.lock().unwrap();
+            if !sched.schedules().contains_key(task_id) {
+                return Err(BackgroundError::UnknownTask(task_id.into()));
+            }
+            sched
+                .begin_task_wake(task_id, wake_now)
+                .ok_or_else(|| BackgroundError::InvalidConstraint("task is not yet due".into()))?
+        };
         let mut drained = 0usize;
         let mut elapsed_ms = 0u64;
 
@@ -198,6 +286,7 @@ impl NativeBackgroundHost {
                 };
             }
             if os_expired_after_items.is_some_and(|stop_at| drained >= stop_at) {
+                self.scheduler.lock().unwrap().expire_invocation(&lease);
                 break WakeOutcome::Unknown {
                     reason: "os-expiration".into(),
                     drained_before_stop: drained,
@@ -215,14 +304,23 @@ impl NativeBackgroundHost {
             drained += 1;
         };
 
+        let inv_result = match &outcome {
+            WakeOutcome::Drained { .. } => InvocationResult::Done,
+            WakeOutcome::Unknown { .. } => InvocationResult::Expired,
+            WakeOutcome::BudgetExhausted { .. } => InvocationResult::Retry,
+        };
+        self.scheduler.lock().unwrap().finish_invocation(
+            &lease,
+            inv_result,
+            wake_now.saturating_add(elapsed_ms),
+            30_000,
+        );
         self.wake_history.push((task_id.into(), outcome.clone()));
         Ok(outcome)
     }
 
     /// Executes an operation through `ModuleDoor` under `Binding::Real`, matching
     /// `BackgroundReducer`'s door trace alphabet (LLP 1172.008 E12).
-    /// Only runs edge work on `Admission::Acquired(_) | Admission::Inherited(_)`;
-    /// preserves `Admission::Queued(_)` without running or discarding the queued call.
     #[allow(clippy::too_many_arguments)]
     pub fn call_through_door(
         &mut self,
@@ -265,13 +363,32 @@ impl NativeBackgroundHost {
         operation: &str,
         args: &BTreeMap<String, Json>,
     ) -> Result<Json, DoorError> {
-        let invalid = |err: BackgroundError| DoorError::Custom {
-            code: "INVALID_CONSTRAINT".into(),
-            message: format!("{err:?}"),
+        let map_err = |err: BackgroundError| {
+            let code = match &err {
+                BackgroundError::UnknownTask(_) => "UNKNOWN_TASK",
+                _ => "INVALID_CONSTRAINT",
+            };
+            DoorError::Custom {
+                code: code.into(),
+                message: format!("{err:?}"),
+            }
         };
         match operation {
+            "queryAvailability" => Ok(self.query_availability().to_json()),
+            "requestSync" => {
+                let request = OneShotSyncRequest {
+                    task_id: args
+                        .get("taskId")
+                        .and_then(Json::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    min_delay_ms: args.get("minDelayMs").and_then(Json::as_u64).unwrap_or(0),
+                };
+                self.request_sync(account_id, request)
+                    .map(|()| json!(true))
+                    .map_err(map_err)
+            }
             "registerSync" => {
-                let flag = |key: &str| args.get(key).and_then(Json::as_bool).unwrap_or(false);
                 let registration = SyncRegistration {
                     task_id: args
                         .get("taskId")
@@ -282,21 +399,17 @@ impl NativeBackgroundHost {
                         .get("minIntervalMs")
                         .and_then(Json::as_u64)
                         .unwrap_or(MIN_SYNC_INTERVAL_MS as u64),
-                    constraints: TaskConstraints {
-                        unmetered: flag("unmetered"),
-                        charging: flag("charging"),
-                        discretionary: false,
-                    },
+                    constraints: TaskConstraints::default(),
                 };
                 self.register_sync(account_id, registration)
                     .map(|()| json!(true))
-                    .map_err(invalid)
+                    .map_err(map_err)
             }
             "unregisterSync" => {
                 let task_id = args.get("taskId").and_then(Json::as_str).unwrap_or("");
                 self.unregister_sync(task_id)
                     .map(|existed| json!(existed))
-                    .map_err(invalid)
+                    .map_err(map_err)
             }
             other => Err(DoorError::Custom {
                 code: "UnknownOperation".into(),
@@ -305,11 +418,6 @@ impl NativeBackgroundHost {
         }
     }
 
-    /// Runs each woken waiter this host queued, once, and settles it through the door so its
-    /// lease is released; a destroyed host settles it with an error instead of running it.
-    /// A caller that settles a call outside this host passes the woken list it got from
-    /// `ModuleDoor::deliver_reply` here. Returns the granted calls this host did not queue,
-    /// for their own hosts to run; entries already settled or cancelled are dropped.
     pub fn drain_woken(
         &mut self,
         door: &mut ModuleDoor,
@@ -343,14 +451,10 @@ impl NativeBackgroundHost {
         elsewhere
     }
 
-    /// Outcomes of queued calls that ran after their lease was granted, oldest first.
     pub fn take_resumed(&mut self) -> Vec<(u64, Result<Json, DoorError>)> {
         std::mem::take(&mut self.resumed)
     }
 
-    /// Withdraws a queued call: it never runs and holds no lease or queue slot. If the door
-    /// had already granted it a lease, the release runs the queued calls it wakes here and
-    /// returns those other hosts queued. `None` when this host did not queue it.
     pub fn cancel_queued(
         &mut self,
         door: &mut ModuleDoor,
@@ -362,9 +466,6 @@ impl NativeBackgroundHost {
         Some(self.drain_woken(door, coords, woken))
     }
 
-    /// Cancels every queued call in the door, releasing any lease already granted to one,
-    /// then tears the host down. Returns the calls those releases granted that other hosts
-    /// queued, for their hosts to run.
     pub fn destroy_through_door(
         &mut self,
         door: &mut ModuleDoor,
@@ -379,10 +480,10 @@ impl NativeBackgroundHost {
         woken
     }
 
-    /// Deterministic teardown cancelling this session's scheduled wakes (P12, E9).
+    /// Releases this session handle (refusing further calls on it) while keeping app-owned
+    /// schedules intact (`LLP 1266.003` D4).
     pub fn destroy(&mut self) {
         self.destroyed = true;
-        self.schedules.clear();
         self.wake_history.clear();
     }
 }

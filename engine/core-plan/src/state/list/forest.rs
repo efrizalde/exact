@@ -1162,14 +1162,6 @@ impl Windows {
         self.registry.mounted.get(slot_key(id)).map(Rc::as_ref)
     }
 
-    pub(super) fn mounted_slots(&self) -> Vec<SlotId> {
-        self.registry
-            .mounted
-            .iter()
-            .map(|(key, _)| slot(key))
-            .collect()
-    }
-
     pub(super) fn slots(&self) -> impl Iterator<Item = SlotId> + '_ {
         self.registry.mounted.iter().map(|(key, _)| slot(key))
     }

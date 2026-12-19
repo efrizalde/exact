@@ -370,7 +370,9 @@ extension ExactMacAppDelegate {
           "nested button at \(scale)x moved=\(heavy) has frame \(button) with divider at \(divider.minX), offset \(top)"
         )
       }
-      guard let icon = host.views[find("plus")!] as? SceneVectorView,
+      let icon = host.views[find("plus")!] as! SceneVectorView
+      icon.displayIfNeeded()
+      guard
         let shape = icon.layer?.sublayers?.first?.sublayers?.compactMap({ $0 as? CAShapeLayer })
           .first
       else { fatalError("missing vector shape") }

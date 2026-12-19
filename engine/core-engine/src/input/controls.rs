@@ -2,10 +2,7 @@
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use exact_core::{scene_delta::Properties, SlotId};
-#[cfg(all(
-    not(exact_core_product),
-    any(not(exact_native), feature = "development")
-))]
+#[cfg(not(exact_core_product))]
 pub(crate) use exact_core_plan::input_record;
 use exact_core_plan::vocab::PropId;
 use exact_engine_api::{Verdict, Write};
@@ -400,7 +397,7 @@ where
     ) -> Verdict {
         use EventKind::Cancel;
         use Verdict::{Accepted, AppRefused, Dropped};
-        if !self.inspect.dev.as_ref().is_some_and(|dev| dev.authored) {
+        if !self.authored_test() {
             return AppRefused;
         }
         let session = self.session.as_ref().expect("mounted target");
@@ -546,17 +543,17 @@ where
         )
     }
 
-    /// Deliver hostless `Event::Press` to a `checkbox` or `switch` without a `press=` handler,
-    /// toggling its `checked` state and running `input` then `change` as native hosts do.
-    /// Excluded from `exact_native` builds because UIKit's `UISwitch` posts a trailing `Press`
-    /// from `.touchUpInside` after `.valueChanged` (`ControlInput`/`ControlChange`).
-    #[cfg(all(not(exact_core_product), not(exact_native)))]
+    /// A native switch sends input and change before its trailing press.
+    #[cfg(not(exact_core_product))]
     pub(super) fn dispatch_toggle_press(
         &mut self,
         id: SlotId,
         writes: &mut Vec<Write>,
     ) -> Option<Verdict> {
         use exact_core::scene_delta::StringProperty;
+        if !self.hostless_input() {
+            return None;
+        }
         let session = self.session.as_ref()?;
         let (Kind::Checkbox | Kind::Switch, _) = self.view.sites.site(session.core(), id)? else {
             return None;

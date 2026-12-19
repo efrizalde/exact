@@ -263,7 +263,7 @@ internal inline fun isNodeOccludedByOpaqueChild(
             val cgt = transformFor(child.id)
             if (cgt != null && (cgt.opacity < 0.999f || cgt.hasNonIdentity() || !cgt.heightOverride.isNaN())) continue
         }
-        if ((child.bgColor ushr 24) != 0xFF) continue
+        if (!scene.hasOpaqueBackground(child, 255)) continue
         if (child.radiusTL > 0f || child.radiusTR > 0f || child.radiusBR > 0f || child.radiusBL > 0f) continue
         if (child.shownX <= 0.5f &&
             child.shownY <= 0.5f &&
@@ -331,6 +331,24 @@ internal fun SceneNode.moveScroll(x: Float, y: Float): Boolean {
     scrollX = x
     scrollY = y
     return reportOffset != before
+}
+
+internal fun shouldFirePressOnUp(
+    dragging: Boolean,
+    downTargetId: Int,
+    downTargetGen: Int,
+    scene: SceneState,
+    downX: Float,
+    downY: Float,
+    upX: Float,
+    upY: Float,
+    touchSlopPx: Float,
+): Boolean {
+    if (dragging || downTargetId == 0) return false
+    // The down point passed the transformed hit test. Motion within slop stays a tap.
+    if (ExactCanvasView.exceededTouchSlop(abs(upX - downX), abs(upY - downY), touchSlopPx)) return false
+    val live = scene.nodes[downTargetId] ?: return false
+    return !live.inert && !live.isDisabled && !live.isPointerNone && live.isPressable && live.generation == downTargetGen
 }
 
 internal fun OverScroller.releaseScroll(

@@ -1153,6 +1153,7 @@ fn check_suspended_command<E: SessionLifecycle, R: Clone>(
         acknowledge(engine, second.clone()),
         Ok(vec![DialogCommand {
             target: modal,
+            popover: None,
             action: DialogAction::ShowModal
         }])
     );

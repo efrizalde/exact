@@ -49,6 +49,39 @@ fn only_date_apps_ship_the_native_picker() {
 }
 
 #[test]
+fn every_windowed_list_needs_the_complete_placement_bridge_and_plain_apps_omit_it() {
+    let class = "exact.android.PlacementNative";
+    let exports = ["scale", "answer", "scroll"];
+    let chat = include_str!("../../../hybrid/tests/fixtures/list-placement/app.contract");
+    let start = chat.replace(r#"scroll-start="end" scrollFollowEnd=true"#, "");
+    for (source, selected) in [
+        ("component App:\n  view:\n    text \"Hello\"\n", false),
+        (start.as_str(), true),
+        (chat, true),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        for mask in 0..16 {
+            let classes = (mask & 8 != 0)
+                .then(|| class.to_string())
+                .into_iter()
+                .collect();
+            let symbols = exports
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(_, method)| {
+                    format!("00000100 T Java_exact_android_PlacementNative_{method}\n")
+                })
+                .collect::<String>();
+            assert_eq!(
+                verify(&plan, false, &classes, &symbols).is_ok(),
+                mask == if selected { 15 } else { 0 }
+            );
+        }
+    }
+}
+
+#[test]
 fn wall_clock_needs_both_sides_only_when_exact_time_is_read() {
     for reads in [false, true] {
         let source = if reads {

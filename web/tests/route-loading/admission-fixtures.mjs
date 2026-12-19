@@ -58,7 +58,7 @@ export function literalForm(source) {
   return source.replace('  item "/items/:id" render=request', '    item "/items/one" render=build')
     .replace('path("item", "one")', 'path("item")')
     .replace('    column', '    main navigationKey=`${top(nav).id}` navigate=follow')
-    .replace('      button press=increment testId="increment"\n        text count.toString() testId="count"\n', '')
+    .replace('      button press=increment testId="increment":\n        text count.toString() testId="count"\n', '')
     .replace('  action increment', `  state draft = ""
   state invalid = false
   action follow(url: string)

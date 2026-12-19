@@ -261,24 +261,19 @@ extension SessionView {
   }
 }
 
-@MainActor @inline(__always)
-private func syncImageLoadSourceHook<T: UIView>(
-  _: T, _: UInt32, _: UInt32, _: UInt32, _: String
+@MainActor private func syncImageLoadSourceHook(
+  _: some UIView, _: UInt32, _: UInt32, _: UInt32, _: String
 ) {}
-@MainActor @inline(__always)
-private func notifyImageLoadedHook<T: UIView>(
-  _: T, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
+@MainActor private func notifyImageLoadedHook(
+  _: some UIView, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
 ) {}
-@MainActor @inline(__always)
-private func notifyImageFailedHook<T: UIView>(
-  _: T, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
+@MainActor private func notifyImageFailedHook(
+  _: some UIView, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
 ) {}
-@MainActor @inline(__always)
-private func refreshChromeImage<T: UIView>(_: T, _: UInt32, _: UInt32) {}
-@MainActor @inline(__always)
-private func resetImageLoadHook<T: UIView>(_: T, _: UInt32) {}
+@MainActor private func refreshChromeImage(_: some UIView, _: UInt32, _: UInt32) {}
+@MainActor private func resetImageLoadHook(_: some UIView, _: UInt32) {}
 
-@inline(__always) private func symbolPaint<T>(_ style: T?, _ tint: UIColor?) -> UIImage
+private func symbolPaint<T>(_ style: T?, _ tint: UIColor?) -> UIImage
   .SymbolConfiguration?
 { nil }
-@inline(__always) private func symbolForeground<T>(_ style: T?) -> UIColor? { nil }
+private func symbolForeground<T>(_ style: T?) -> UIColor? { nil }

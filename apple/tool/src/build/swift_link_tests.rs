@@ -601,8 +601,8 @@ fn video_controls_link_only_when_reachable() {
 fn package_views_select_shown_input_before_a_view_mounts() {
     use super::super::captured_inputs::CapturedInputs;
     let plan = contract::compile("component App:\n  view:\n    text \"Ready\"\n").unwrap();
-    let mut hosts = super::OptInHosts::default();
-    let inputs = |hosts: &super::OptInHosts| {
+    let mut hosts = SwiftHooks::default();
+    let inputs = |hosts: &SwiftHooks| {
         CapturedInputs::for_plan(&plan, false, false, false, hosts.needs_shown_input(false))
     };
     assert!(inputs(&hosts).is_none());
@@ -695,7 +695,8 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         false,
         Vec::new(),
         &notes,
-    );
+    )
+    .unwrap();
     let resident_xml = exact_apple_stamp::plist::render_info_plist(&resident_opts);
     assert!(resident_xml.contains("<key>CFBundleExecutable</key><string>Hello</string>"));
     assert!(resident_xml.contains("<key>CFBundleName</key><string>Notes</string>"));
@@ -737,7 +738,8 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         false,
         Vec::new(),
         &local_manifest,
-    );
+    )
+    .unwrap();
     resolved.apply(&mut local_opts);
     let local_xml = exact_apple_stamp::plist::render_info_plist(&local_opts);
     assert!(local_xml.contains("<key>CFBundleDisplayName</key><string>Foo Short</string>"));

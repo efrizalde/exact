@@ -73,15 +73,10 @@ pub(crate) fn read_options(plan: &mut Plan, manifest: &Json) -> Result<(), Strin
         return Err("web_routes.client_shell requires a router at /".into());
     }
     plan.facts.route_options.reserve_literals = opts["reserved_literals"] == true;
-    if plan.facts.route_options.reserve_literals
-        && (!plan.route_params.is_empty()
-            || !plan.redirects.is_empty()
-            || plan
-                .routes
-                .iter()
-                .any(|r| r.tab || plan.route_static_pages(r).is_some()))
-    {
-        return Err("web_routes.reserved_literals requires plain routes without typed parameters, tabs, redirects or static pages".into());
+    if plan.facts.route_options.reserve_literals {
+        if let Some(why) = contract::reserved_literals_refusal(plan) {
+            return Err(why.into());
+        }
     }
     if let Some(names) = opts["numbered_queries"].as_array() {
         for name in names {
@@ -424,24 +419,10 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     let destinations = spec.routes.iter().filter(|r| !r.notfound && !r.tab).count();
     let has_tab_contexts = tab_contexts.len() >= 2 && destinations > 0;
     let share_contexts = has_tab_contexts && destinations > 1;
-    let ancestor_tab = |start: usize| -> Option<&str> {
-        let mut current = spec.routes.get(start)?.parent;
-        for _ in 0..spec.routes.len() {
-            let idx = current? as usize;
-            let row = spec.routes.get(idx)?;
-            if row.tab && tab_contexts.contains(&row.name.as_str()) {
-                return Some(row.name.as_str());
-            }
-            current = row.parent;
-        }
-        tab_contexts.first().copied()
-    };
-
     let rows: Vec<Json> = spec
         .routes
         .iter()
-        .enumerate()
-        .map(|(idx, r)| {
+        .map(|r| {
             let parts = split_parts(&r.pattern, r.notfound);
             let spell: Vec<String> = parts
                 .iter()
@@ -474,7 +455,15 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
                 if !share_contexts {
                     row["contexts"] = json!(tab_contexts);
                 }
-                let default = ancestor_tab(idx);
+                let default = super::locations::ancestor_tab(
+                    &tab_contexts,
+                    r.parent,
+                    spec.routes.len(),
+                    |idx| {
+                        let row = spec.routes.get(idx as usize)?;
+                        Some((&row.name, row.parent))
+                    },
+                );
                 if share_contexts || default.is_some() {
                     row["defaultContext"] = json!(default);
                 }

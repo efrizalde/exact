@@ -689,7 +689,6 @@ component App
 
 #[test]
 fn switching_to_scale_clears_the_rotation() {
-    use exact_core_plan::paint::Rotation;
     let plan = contract::compile(
         r#"component App
   state turned = true
@@ -700,20 +699,29 @@ fn switching_to_scale_clears_the_rotation() {
 "#,
     )
     .unwrap();
-    let mut links = exact_core_link::dynamic(StyleColumn::Ios);
-    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
-    let mut session =
-        exact_core_plan::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
-    for turned in [true, false, true] {
-        let row = session.reader().node_at(0).unwrap();
-        let paint = session.style_reader().paint(0, &row, [40., 20.]).unwrap();
-        let rotation = paint.rotation.unwrap();
-        if turned {
-            assert_eq!(rotation.transform(), ([0., 0., 1.], 90.));
-        } else {
-            assert!(matches!(rotation, Rotation::Clear));
+    #[cfg(not(exact_native))]
+    {
+        use exact_core_plan::paint::Rotation;
+        let mut links = exact_core_link::dynamic(StyleColumn::Ios);
+        links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+        let mut session =
+            exact_core_plan::boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+        for turned in [true, false, true] {
+            let row = session.reader().node_at(0).unwrap();
+            let paint = session.style_reader().paint(0, &row, [40., 20.]).unwrap();
+            let rotation = paint.rotation.unwrap();
+            if turned {
+                assert_eq!(rotation.transform(), ([0., 0., 1.], 90.));
+            } else {
+                assert!(matches!(rotation, Rotation::Clear));
+            }
+            session.action(exact_plan::ActionsId(0), &[]).unwrap();
         }
-        session.action(exact_plan::ActionsId(0), &[]).unwrap();
+    }
+    if cfg!(exact_native)
+        && exact_core_plan::AdmissionHost::CURRENT == exact_core_plan::AdmissionHost::AndroidCanvas
+    {
+        assert!(exact_core_link::emit(&plan).is_err());
     }
     let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
     assert!(product.contains("PaintOp::clear_rotation()"));
