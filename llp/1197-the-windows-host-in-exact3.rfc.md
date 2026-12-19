@@ -3102,8 +3102,18 @@ dismissal against the picker window itself.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.
-  Group adjacent punctuation, split identifiers at underscores and stop
-  at periods and commas even within numbers. Preserve internal apostrophes.
+  Split identifiers at underscores and numbers at commas and periods,
+  including fullwidth forms. Stop at Arabic decimal and thousands
+  separators.
+  Preserve apostrophes inside words. Group adjacent punctuation, starting
+  a new group when narrow punctuation gives way to wide punctuation.
+  Treat a Japanese middle dot as a separate stop.
+  Stop at each tab, including consecutive tabs in pasted columns.
+  Keep ordinary spaces, nonbreaking spaces and ideographic spaces with
+  the preceding word. Group thin spaces, narrow nonbreaking spaces and
+  other typographic gaps separately. Keep each substitution in the
+  segmentation buffer the same UTF-16 length as the original text.
+  Check selection, deletion in both directions and Undo between words.
   Arrows with Ctrl move between word starts. Use those stops for extending
   selection, deleting words and double-clicking.
   - Treat the [WM_KEYDOWN](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-keydown)
@@ -3257,14 +3267,16 @@ dismissal against the picker window itself.
     Compare ordinary word stops against [Rich Edit](https://learn.microsoft.com/en-us/windows/win32/controls/em-findwordbreak)
     at every grapheme boundary in the [test corpus](../host/windows/editor/tests/words.rs).
     With Chinese and Japanese dictionaries installed, require agreement on
-    all 270 movements. On an English-only Windows 11 ARM64 image, Rich
-    Edit stepped by character in the Chinese and Japanese samples.
+    all 766 movements, including both directions across tabs, thin spaces,
+    Arabic numbers and fullwidth punctuation.
+    On an English-only Windows 11 ARM64 image, Rich Edit stepped by
+    character in the Chinese and Japanese samples.
     When Windows reports neutral rules for either language, check those
     native character steps and the editor's dictionary stops separately.
     Report the difference count. All other samples still require agreement.
-    On Windows 11 ARM64 build 26200 the same test executable differed
-    on 44 of 270 movements with only English installed and on none after
-    adding basic Chinese and Japanese language support.
+    On Windows 11 ARM64 build 26200 the original 270-move test found
+    44 differences with only English installed and none after adding
+    basic Chinese and Japanese language support.
     Only the test creates a Rich Edit control. Use the same Windows
     [manifest](../host/windows/Exact.manifest) for the MSVC apps and the
     comparison. Omitting the Windows 10 compatibility declaration can

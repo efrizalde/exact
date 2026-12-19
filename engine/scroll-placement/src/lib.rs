@@ -147,7 +147,6 @@ impl Ack {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Run {
-    id: u32,
     total: f64,
     applied: f64,
     /// The host position when the run began: a reader who leaves it by more
@@ -173,7 +172,8 @@ pub struct Planner {
     geometry: Option<Geometry>,
     position: Option<(f64, f64)>,
     run: Option<Run>,
-    next_run: u32,
+    /// Last issued run identity. Zero means no correction has been issued.
+    run_id: u32,
     pending: Option<Request>,
     /// The newest sequence the host answered: an older answer is stale.
     answered: u32,
@@ -195,7 +195,7 @@ impl Planner {
             geometry: None,
             position: None,
             run: None,
-            next_run: 1,
+            run_id: 0,
             pending: None,
             answered: 0,
             retired: false,
@@ -232,6 +232,7 @@ impl Planner {
 
     /// An epoch notice can begin a newer gesture or settle the current one. Each issued
     /// sequence advances the applied total at most once.
+    #[inline]
     pub fn accepts(&self, ack: &Ack) -> bool {
         !self.retired
             && ((ack.sequence == 0 && ack.epoch >= self.epoch)
@@ -239,6 +240,7 @@ impl Planner {
     }
 
     /// Whether core should choose the list's window from its end.
+    #[inline]
     pub fn from_end(&self) -> bool {
         !self.retired
             && (self.pinned
@@ -247,12 +249,14 @@ impl Planner {
     }
 
     /// The displacement published to the host and not yet applied there.
+    #[inline]
     pub fn unapplied(&self) -> f64 {
         self.run.map_or(0., |run| run.total - run.applied)
     }
 
     /// A host offset in core's frame, which already holds every published
     /// displacement.
+    #[inline]
     pub fn observed(&self, host_offset: f64) -> f64 {
         host_offset + self.unapplied()
     }
@@ -283,28 +287,23 @@ impl Planner {
             return self.publish_end(false);
         }
         if self.from_end() {
-            self.end_wanted |= previous.is_none_or(|prior| prior.moved(&geometry));
+            self.end_wanted = self.end_wanted || previous.is_none_or(|p| p.moved(&geometry));
             return self.publish_end(false);
         }
         if turn.displacement == 0. {
             return None;
         }
         let run = self.run.get_or_insert_with(|| {
-            let id = self.next_run;
-            self.next_run = id.wrapping_add(1).max(1);
+            self.run_id = self.run_id.wrapping_add(1).max(1);
             Run {
-                id,
                 total: 0.,
                 applied: 0.,
                 from: self.position.map(|(offset, _)| offset),
             }
         });
         run.total += turn.displacement;
-        let run = *run;
-        Some(self.issue(Payload::Delta {
-            run: run.id,
-            total: run.total,
-        }))
+        let (run, total) = (self.run_id, run.total);
+        Some(self.issue(Payload::Delta { run, total }))
     }
 
     pub fn report(&mut self, report: Report) -> Option<Request> {
@@ -334,16 +333,16 @@ impl Planner {
                 self.end_wanted |= self.pinned && changed;
             }
         }
-        let viewport = self.geometry.map_or(0., |g| g.viewport);
-        let left = |run: &Run| {
-            run.from
+        if report.origin == Origin::User && !report.live {
+            let viewport = self.geometry.map_or(0., |g| g.viewport);
+            if self
+                .run
+                .and_then(|run| run.from)
                 .is_some_and(|from| (report.offset - from).abs() > viewport)
-        };
-        if report.origin == Origin::User && !report.live && self.run.as_ref().is_some_and(left) {
-            // The deferred anchor left the window with the reader.
-            self.run = None;
-            if self.pending.is_some_and(|row| row.payload != Payload::End) {
-                self.pending = None;
+            {
+                // The deferred anchor left the window with the reader.
+                self.run = None;
+                self.pending.take_if(|row| row.payload != Payload::End);
             }
         }
         if !self.pinned && matches!(report.origin, Origin::User | Origin::Directed) {
@@ -377,13 +376,13 @@ impl Planner {
             // The answer observed where the reader now is.
             self.position = Some((ack.offset, self.position.map_or(ack.offset, |p| p.1)));
         }
-        if let Some(run) = self.run.as_mut().filter(|run| run.id == ack.run) {
+        if let Some(run) = self.run.as_mut().filter(|_| self.run_id == ack.run) {
             run.applied = ack.applied;
         }
         let row = self.pending.take_if(|row| row.sequence == ack.sequence)?;
         if let Payload::Delta { run, total } = row.payload {
             let settled = ack.cancelled || (ack.run == run && ack.applied == total);
-            if settled && self.run.is_some_and(|current| current.id == run) {
+            if settled && self.run_id == run {
                 self.run = None;
             }
         } else if revealed {

@@ -378,16 +378,20 @@ fn recycled_generations_stay_dense_and_handle_collisions() {
     let mut seen: Vec<(NodeKey, u32)> = c.nodes().map(|(k, &v)| (k, v)).collect();
     seen.sort_by_key(|(k, _)| (k.index, k.generation));
     assert_eq!(seen, vec![(k_high, 72), (k_other, 90)]);
-    // SceneKey collisions on the same NodeKey index with different kinds.
-    let mut scenes: Pages<u32> = Pages::default();
-    let s0: crate::SceneKey = (k_high, 0);
-    let s1: crate::SceneKey = (k_high, 1);
-    scenes.insert_fresh(s0, 100);
-    scenes.insert_fresh(s1, 200);
-    assert_eq!(scenes.get(&s0), Some(&100));
-    assert_eq!(scenes.get(&s1), Some(&200));
-    assert_eq!(scenes.remove(&s0), Some(100));
-    assert_eq!(scenes.get(&s1), Some(&200));
+    // With generation zero the two page numbers have the same low 32 bits.
+    for node in [k_high, k_zero] {
+        let mut scenes: Pages<u32> = Pages::default();
+        let s0: crate::SceneKey = (node, 0);
+        let s1: crate::SceneKey = (node, 1);
+        scenes.insert_fresh(s0, 100);
+        scenes.insert_fresh(s1, 200);
+        assert_eq!(scenes.get(&s0), Some(&100));
+        assert_eq!(scenes.get(&s1), Some(&200));
+        assert_eq!(scenes.remove(&s0), Some(100));
+        assert_eq!(scenes.get(&s1), Some(&200));
+        assert_eq!(scenes.remove(&s1), Some(200));
+        assert!(scenes.is_empty());
+    }
 }
 
 #[test]

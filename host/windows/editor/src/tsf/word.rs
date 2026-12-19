@@ -16,6 +16,7 @@ link!("icu.dll" "C" fn ubrk_open(kind: i32, locale: *const u8, text: *const u16,
 link!("icu.dll" "C" fn ubrk_preceding(iter: *mut c_void, offset: i32) -> i32);
 link!("icu.dll" "C" fn ubrk_next(iter: *mut c_void) -> i32);
 link!("icu.dll" "C" fn ubrk_close(iter: *mut c_void));
+link!("icu.dll" "C" fn u_ispunct(c: i32) -> i8);
 
 struct Iter(*mut c_void);
 
@@ -37,11 +38,15 @@ impl Document {
 
     fn word_text(line: ropey::RopeSlice<'_>) -> Vec<u16> {
         let mut text = Vec::with_capacity(line.len_utf16_cu());
-        // Rich Edit separates identifiers and decimals even where ICU
-        // joins letters or digits on either side.
+        // Replace individual UTF-16 units so ICU returns document offsets.
+        // Break inside numbers and identifiers, preserving punctuation width.
+        // Give thin spaces and related gaps the same stops as zero-width space.
         for chunk in line.chunks() {
             text.extend(chunk.encode_utf16().map(|unit| match u8::try_from(unit) {
-                Ok(b'.' | b',' | b'_') => u16::from(b'!'),
+                Ok(b',' | b'.' | b'_' | 0xb7) => u16::from(b'!'),
+                Err(_) if matches!(unit, 0x60c | 0x66b | 0x66c) => u16::from(b'!'),
+                Err(_) if matches!(unit, 0xff0c | 0xff0e | 0xff1b | 0xff3f) => 0xff01,
+                Err(_) if matches!(unit, 0x1680 | 0x2000..=0x200a | 0x202f | 0x205f) => 0x200b,
                 _ => unit,
             }));
         }
@@ -71,11 +76,10 @@ impl Document {
             self.text
                 .line_to_char(self.text.char_to_line(ch - n - 1) + 1)..ch
         };
-        if range.is_empty() {
-            return None;
-        }
-        let base = self.text.char_to_utf16_cu(range.start);
-        Some((base, Self::word_text(self.text.slice(range))))
+        (!range.is_empty()).then(|| {
+            let base = self.text.char_to_utf16_cu(range.start);
+            (base, Self::word_text(self.text.slice(range)))
+        })
     }
 
     fn icu(&self, base: usize, text: &[u16], caret: usize, local: bool) -> Result<Vec<usize>> {
@@ -111,7 +115,7 @@ impl Document {
         let ch = self.text.utf16_cu_to_char(base + i);
         let mut clusters = self.local_breaks(ch, first).peekable();
         let mut stops = Vec::new();
-        let mut known = false;
+        // The first local boundary can lie inside a punctuation run.
         let mut previous = None;
         while i < text.len() {
             let at = base + i;
@@ -123,21 +127,30 @@ impl Document {
                     .next()
                     .unwrap()
                     .map_err(|_| E_FAIL)?;
-                let run = (!c.is_alphanumeric()).then(|| c.is_ascii_punctuation());
-                // A hard break and the following line start are both stops,
-                // even before indentation. CRLF is one grapheme.
+                // Rich Edit groups copyright and registered signs with punctuation.
+                // The Japanese middle dot stands alone.
+                let blank = c.is_whitespace();
+                let run = (!blank && !c.is_alphanumeric() && c != '・').then(|| {
+                    let punct = c.is_ascii_punctuation()
+                        || matches!(c, '©' | '®')
+                        || unsafe { u_ispunct(c as i32) != 0 };
+                    (punct, c == '\u{200b}')
+                });
+                // Wide punctuation starts a new run after narrow punctuation.
+                // A line break (including CRLF) and the next line start are both stops.
+                let wide = |unit| matches!(unit, 0x3001..=0x303f | 0xff01..=0xff65);
                 let edge = i == 0
+                    || (wide(text[i]) && !wide(text[i - 1]))
                     || text[i - 1] == LF
-                    || c == '\n'
+                    || matches!(c, '\n' | '\t')
                     || (c == '\r' && text.get(i + 1) == Some(&LF));
-                if edge || (!c.is_whitespace() && (run.is_none() || (known && previous != run))) {
+                if edge || (!blank && (run.is_none() || previous.is_some_and(|p| p != run))) {
                     stops.push(at);
                     if local && at >= caret + RADIUS {
                         return Ok(stops);
                     }
                 }
-                known = true;
-                previous = if c.is_whitespace() { None } else { run };
+                previous = Some(run);
             }
             let end = unsafe { ubrk_next(iter.0) };
             if end <= i as i32 || end > text.len() as i32 {

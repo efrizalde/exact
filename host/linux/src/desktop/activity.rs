@@ -430,7 +430,7 @@ mod display;
 pub(super) use display::Display;
 
 pub fn installed() -> Result<(), String> {
-    let Some((bundle, dev, entry)) = super::package(api::Provider::Activities)? else {
+    let Some((bundle, dev, entry)) = super::package_for::<false>(api::Provider::Activities)? else {
         return Ok(());
     };
     let local = bundle.decode(api::activity::decode)?;
@@ -453,7 +453,8 @@ pub(super) fn pin(path: &std::path::Path) -> Result<(std::fs::File, std::path::P
 
 #[cfg(feature = "activity-queries")]
 pub fn installed_queries() -> Result<(), String> {
-    let Some((bundle, dev, entry)) = super::package(api::Provider::ActivityQueries)? else {
+    let Some((bundle, dev, entry)) = super::package_for::<false>(api::Provider::ActivityQueries)?
+    else {
         return Ok(());
     };
     let path = std::env::current_exe()

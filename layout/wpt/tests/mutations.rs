@@ -54,6 +54,24 @@ pub enum ElementRef {
     Index(usize),
 }
 
+impl ElementRef {
+    pub fn resolve(&self, doc: &Document<'_>) -> Option<usize> {
+        match self {
+            Self::Index(i) => Some(*i),
+            Self::FirstClass(class) => doc.elements.iter().position(|el| {
+                el.attrs
+                    .get("class")
+                    .is_some_and(|names| names.split(crate::css::space).any(|name| name == class))
+            }),
+            Self::Body => doc.elements.iter().position(|el| el.name == "body"),
+            Self::Id(id) => doc
+                .elements
+                .iter()
+                .position(|el| el.attrs.get("id") == Some(id)),
+        }
+    }
+}
+
 /// Actions in execution order, including any expanded size loop.
 pub struct ParsedScript {
     pub actions: Vec<ScriptAction>,
@@ -330,20 +348,54 @@ fn parse_multi_object(s: &str) -> Option<(MultiObj, &str)> {
     }
 }
 
+struct Input<'a>(&'a str);
+
+impl<'a> Input<'a> {
+    fn eat(&mut self, token: &str) -> bool {
+        let Ok(rest) = skip_comments(self.0) else {
+            return false;
+        };
+        let Some(tail) = rest.strip_prefix(token) else {
+            return false;
+        };
+        self.0 = tail;
+        true
+    }
+
+    fn expect(&mut self, token: &str) -> Option<()> {
+        self.eat(token).then_some(())
+    }
+
+    fn word(&mut self) -> Option<&'a str> {
+        let rest = skip_comments(self.0).ok()?;
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+            .unwrap_or(rest.len());
+        self.0 = &rest[end..];
+        is_ident(&rest[..end]).then_some(&rest[..end])
+    }
+}
+
+pub struct LoadHandler {
+    name: String,
+    pub waits_fonts: bool,
+    calls_done: bool,
+}
+
 pub fn parse_script(
     source: &str,
-    entry: Option<&str>,
-    load_recheck: bool,
+    entry: Option<&LoadHandler>,
     allow_style_change: bool,
     doc: &Document<'_>,
 ) -> Result<ParsedScript, String> {
-    if let Some(name) = entry {
+    if let Some(handler) = entry.filter(|handler| !handler.calls_done) {
+        let name = &handler.name;
         if let Some(body) = extract_named_function(source, name)? {
             return parse_mutation_body(body, allow_style_change, doc).or_else(|error| {
                 if allow_style_change {
                     return Err(error);
                 }
-                if !load_recheck {
+                if handler.waits_fonts {
                     return grid::track_pairs(source, name, doc).ok_or(error);
                 }
                 if !source.trim_start().starts_with("function") {
@@ -352,15 +404,27 @@ pub fn parse_script(
                 box_sizing_recheck(body, doc).ok_or(error)
             });
         }
-    } else if !grid::starts_with_helper(source) {
+    } else if entry.is_none() && Input(source).word() != Some("function") {
         return parse_mutation_body(source, allow_style_change, doc);
     }
-    // Grid updates change both style and data attributes. The checker and
-    // cascade select on the original DOM throughout the transaction.
-    if allow_style_change || doc.rules.iter().any(Rule::reads_attributes) {
+    // The cascade precedes both the helper's writes and the harness log.
+    // An authored class must not pick up another element's ::before rule
+    // or change the first class match in the reading.
+    if allow_style_change
+        || doc
+            .rules
+            .iter()
+            .any(|rule| rule.reads_attributes() || rule.reads_later_siblings())
+        || doc
+            .elements
+            .iter()
+            .filter_map(|node| node.attrs.get("class"))
+            .flat_map(|names| names.split(crate::css::space))
+            .any(|class| class.starts_with(crate::reading::BEFORE_CLASS))
+    {
         return Err("script".into());
     }
-    grid::parse(source, entry).ok_or_else(|| "script".into())
+    grid::parse(source, entry, doc).ok_or_else(|| "script".into())
 }
 
 /// Extract a single parameterless named function definition `function name() { body }`
@@ -1035,40 +1099,46 @@ fn parse_mutation_body(
     })
 }
 
-/// Parse an `onload` attribute that calls a single parameterless named function, e.g.:
-/// `runTest()` or `document.fonts.ready.then(() => { runTest(); })`.
-pub fn parse_onload_fn_call(attr: &str) -> Option<(String, bool)> {
-    let s = skip_comments(attr).ok()?;
-    let (inner, waits_fonts) = if let Some(rest) = s.strip_prefix("document.fonts.ready.then") {
-        let rest = rest.trim_start_matches(js_space).strip_prefix('(')?;
-        let rest = rest.trim_start_matches(js_space).strip_prefix('(')?;
-        let rest = rest.trim_start_matches(js_space).strip_prefix(')')?;
-        let rest = rest
+/// A fonts-ready callback can complete the harness after its helper returns.
+pub fn parse_onload_fn_call(attr: &str) -> Option<LoadHandler> {
+    let mut input = Input(attr);
+    let waits_fonts = input.eat("document.fonts.ready.then");
+    if waits_fonts {
+        input.expect("(")?;
+        input.expect("(")?;
+        input.expect(")")?;
+        input.0 = input
+            .0
             .trim_start_matches(|c| js_space(c) && !LINE_END.contains(&c))
             .strip_prefix("=>")?;
-        let rest = rest.trim_start_matches(js_space);
-        let rest = rest
-            .strip_suffix(';')
-            .unwrap_or(rest)
-            .trim_end_matches(js_space);
-        let rest = rest.strip_suffix(')')?.trim_matches(js_space);
-        let rest = rest
-            .strip_prefix('{')
-            .and_then(|r| r.strip_suffix('}'))
-            .unwrap_or(rest);
-        (skip_comments(rest).ok()?, true)
-    } else {
-        (s, false)
-    };
-    let inner = inner
-        .strip_suffix(';')
-        .unwrap_or(inner)
-        .trim_matches(js_space);
-    let call = inner.strip_suffix(')')?;
-    let (name, args) = call.rsplit_once('(')?;
-    let name = name.trim_matches(js_space);
-    if !args.trim_matches(js_space).is_empty() || !global_function_name(name) {
+    }
+    let block = waits_fonts && input.eat("{");
+    let name = input.word()?;
+    if !global_function_name(name) {
         return None;
     }
-    Some((name.to_owned(), waits_fonts))
+    input.expect("(")?;
+    input.expect(")")?;
+    let separator = (block || !waits_fonts) && input.eat(";");
+    let calls_done = block && separator && input.eat("done");
+    if calls_done {
+        input.expect("(")?;
+        input.expect(")")?;
+        input.eat(";");
+    }
+    if block {
+        input.expect("}")?;
+    }
+    if waits_fonts {
+        input.expect(")")?;
+        input.eat(";");
+    }
+    skip_comments(input.0)
+        .ok()?
+        .is_empty()
+        .then(|| LoadHandler {
+            name: name.to_owned(),
+            waits_fonts,
+            calls_done,
+        })
 }

@@ -842,6 +842,7 @@ pub fn convert_with_overrides(
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
 ) -> Result<Case, String> {
     let mut styles = compute(doc, doc_path, files, overrides)?;
+    grid_tracks::validate_placement_edits(doc, &styles)?;
     tables::validate_positioned(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
