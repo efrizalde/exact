@@ -7,7 +7,6 @@ description = "Win32 carrier trial over the shared CPU painter"
 publish = false
 
 [lib]
-test = false
 bench = false
 
 [[bin]]
@@ -32,6 +31,8 @@ exact-plan = { path = "../../plan" }
 exact-scene = { path = "../../scene" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-core-plan = { path = "../../engine/core-plan" }
+exact-data-seam = { path = "../../data/seam" }
+exact-logic-abi = { path = "../../logic/abi" }
 
 [target.'cfg(windows)'.build-dependencies]
 windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }

@@ -3,6 +3,26 @@
 
 #[cfg(windows)]
 fn main() -> Result<(), String> {
+    // Headless module check: load the dll, bind the plan, print the
+    // module identity, exit. No window opens.
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|arg| arg == "--check-module") {
+        let dll = raw
+            .next()
+            .ok_or("usage: exact-windows --check-module <logic.dll> <app.plan>")?;
+        let plan_path = raw
+            .next()
+            .ok_or("usage: exact-windows --check-module <logic.dll> <app.plan>")?;
+        let bytes =
+            std::fs::read(&plan_path).map_err(|e| format!("cannot read {plan_path:?}: {e}"))?;
+        let calls = exact_windows::ModuleCalls::load(std::path::Path::new(&dll), &bytes)?;
+        println!(
+            "native module ok: {} ({})",
+            dll.to_string_lossy(),
+            calls.app_id().unwrap_or("unknown")
+        );
+        return Ok(());
+    }
     let mut args = std::env::args_os().skip(1);
     let path = args
         .next()

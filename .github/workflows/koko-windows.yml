@@ -1,0 +1,41 @@
+name: Koko Windows host (fork)
+
+# Fork branch koko-windows-host: verify the Windows preview host,
+# the forms runner, and the native-module loader on a real Windows
+# runner. The module unit test runs the logic-ABI handshake and
+# call path in-process; the DLL load itself is exercised by the
+# koko-v2 MVP artifact on a device.
+
+on:
+  push:
+    branches: [koko-windows-host]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-host:
+    name: Windows host + module loader
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - name: Module handshake and call path (in-process fixture)
+        run: cargo test --locked -p exact-windows --lib module::
+      - name: Build preview host and forms runner
+        run: |
+          cargo build --locked --release -p exact-windows
+          cargo build --locked --release -p exact-windows-form --features apps,exact-windows/directwrite
+      - name: Load a real logic dll through the ABI handshake
+        shell: bash
+        run: |
+          cargo build --locked --release -p caltrain-logic -p contract
+          ./target/release/contract.exe build apps/hello/app.contract --target windows -o "$RUNNER_TEMP/hello.plan"
+          ./target/release/exact-windows.exe --check-module target/release/caltrain_logic.dll "$RUNNER_TEMP/hello.plan"

@@ -2,8 +2,10 @@
 use display::host::ExactApp;
 pub use display::paint::{Effect, Quad};
 pub use display::{Frame, Held, Host};
+mod module;
 use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
 use exact_plan::Plan;
+pub use module::{ModuleCalls, ModuleSession, RawModule};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -61,7 +63,9 @@ impl Animation {
     }
 
     /// Use the engine clock and its committed offsets for passive keyed leaves.
-    pub fn from_contract(host: &mut Host) -> Option<Self> {
+    pub fn from_contract<C: display::Calls, H: display::Http>(
+        host: &mut Host<C, H>,
+    ) -> Option<Self> {
         host.project_positions()?;
         Some(Self {
             sample: None,
@@ -76,9 +80,9 @@ impl Animation {
         self.next
     }
 
-    pub fn dispatch(
+    pub fn dispatch<C: display::Calls, H: display::Http>(
         &mut self,
-        host: &mut Host,
+        host: &mut Host<C, H>,
         input: Input,
         now: Duration,
         spare: &mut Vec<u32>,
@@ -107,6 +111,7 @@ const LINKS: Links = Links {
 /// no application functions, network, picture loader or native editor.
 pub struct Program {
     app: Arc<ExactApp>,
+    module: Option<std::path::PathBuf>,
     next: AtomicU64,
     url: String,
     #[cfg(all(windows, feature = "directwrite"))]
@@ -137,6 +142,10 @@ impl Program {
         // using preview-unsupported features, warning instead of refusing.
         // Images render as empty boxes, fetches/modules/commands stay inert.
         let degrade = std::env::var_os("EXACT_WINDOWS_DEGRADE").is_some();
+        // Fork slice: a configured native module answers app
+        // sources and module calls, so those admit without degrade.
+        let has_module =
+            std::env::var_os("EXACT_WINDOWS_MODULE").is_some_and(|path| !path.is_empty());
         let warn = |what: &str| {
             if degrade {
                 eprintln!("exact-windows: degraded, {what} unavailable in preview");
@@ -160,13 +169,13 @@ impl Program {
             return Err("Windows preview has no HTTP carrier".into());
         }
         if let Some(name) = exact_core_plan::app_source_names(&plan).next() {
-            if !warn(&format!("application function {name}")) {
+            if !has_module && !warn(&format!("application function {name}")) {
                 return Err(format!(
                     "Windows preview has no application function for {name}"
                 ));
             }
         }
-        if !plan.modules.is_empty() && !warn("native modules") {
+        if !plan.modules.is_empty() && !has_module && !warn("native modules") {
             return Err("Windows preview cannot load native modules".into());
         }
         let mut command = None;
@@ -194,6 +203,9 @@ impl Program {
         }
         Ok(Self {
             app: ExactApp::new(plan),
+            module: std::env::var_os("EXACT_WINDOWS_MODULE")
+                .filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from),
             next: AtomicU64::new(1),
             url: url.into(),
             #[cfg(all(windows, feature = "directwrite"))]
@@ -299,7 +311,7 @@ impl TextLayer {
 }
 
 pub struct Display {
-    pub host: Host,
+    pub host: Host<ModuleCalls, ()>,
     view: Viewport,
     spare: Vec<u32>,
     batch: Vec<Quad>,
@@ -349,10 +361,14 @@ impl Display {
         };
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = Box::new(display::font::Measurer);
+        let calls = match &program.module {
+            Some(path) => ModuleCalls::load(path, &program.app.plan().encode())?,
+            None => ModuleCalls::none(),
+        };
         let host = Host::boot_window_measured(
             &program.app,
             (id, &program.url),
-            ((), ()),
+            (calls, ()),
             size,
             LINKS,
             wake,
@@ -451,8 +467,8 @@ impl Display {
     }
 }
 
-pub fn dispatch(
-    host: &mut Host,
+pub fn dispatch<C: display::Calls, H: display::Http>(
+    host: &mut Host<C, H>,
     input: Input,
     show: impl FnMut(Frame) -> Result<Frame, String>,
 ) -> Result<bool, String> {
@@ -460,8 +476,8 @@ pub fn dispatch(
 }
 
 /// Reuse at most one retired allocation per engine, up to eight MiB.
-pub fn dispatch_reusing(
-    host: &mut Host,
+pub fn dispatch_reusing<C: display::Calls, H: display::Http>(
+    host: &mut Host<C, H>,
     input: Input,
     spare: &mut Vec<u32>,
     mut show: impl FnMut(Frame) -> Result<Frame, String>,
@@ -472,8 +488,8 @@ pub fn dispatch_reusing(
 }
 
 /// Retain the commands belonging to the displayed frame across expose events.
-pub fn dispatch_layers(
-    host: &mut Host,
+pub fn dispatch_layers<C: display::Calls, H: display::Http>(
+    host: &mut Host<C, H>,
     input: Input,
     spare: &mut Vec<u32>,
     batch: Option<&mut Vec<Quad>>,
@@ -486,8 +502,8 @@ pub fn dispatch_layers(
 
 /// A hardware presenter clears its target before drawing a nonempty batch.
 /// Only frames with no commands carry a pixel buffer.
-pub fn dispatch_composed(
-    host: &mut Host,
+pub fn dispatch_composed<C: display::Calls, H: display::Http>(
+    host: &mut Host<C, H>,
     input: Input,
     spare: &mut Vec<u32>,
     batch: &mut Vec<Quad>,
@@ -505,7 +521,12 @@ pub fn dispatch_composed(
     )
 }
 
-fn position(host: &Host, view: Option<&Viewport>, x: i32, y: i32) -> (f32, f32) {
+fn position<C: display::Calls, H: display::Http>(
+    host: &Host<C, H>,
+    view: Option<&Viewport>,
+    x: i32,
+    y: i32,
+) -> (f32, f32) {
     let Some(view) = view else {
         return (x as f32, y as f32);
     };
@@ -523,8 +544,13 @@ fn position(host: &Host, view: Option<&Viewport>, x: i32, y: i32) -> (f32, f32) 
     )
 }
 
-fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool>(
-    host: &mut Host,
+fn dispatch_frame<
+    C: display::Calls,
+    H: display::Http,
+    const HARDWARE: bool,
+    const COLLECT: bool,
+>(
+    host: &mut Host<C, H>,
     input: Input,
     spare: &mut Vec<u32>,
     mut batch: Option<&mut Vec<Quad>>,
