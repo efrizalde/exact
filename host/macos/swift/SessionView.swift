@@ -773,7 +773,9 @@ final class SessionView: NSView {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if v.wantsUpdateLayer && v.layer != nil && (v is SceneTextView || v is SceneBoxView) {
+      if v.wantsUpdateLayer && v.layer != nil
+        && (v is SceneTextView || v is SceneBoxView || isMacVectorView(v))
+      {
         v.updateLayer()
       }
       materials.prepare(v)

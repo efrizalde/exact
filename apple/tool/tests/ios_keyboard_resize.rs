@@ -1132,7 +1132,31 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
     assert_ne!(mask, kb_src);
     let mask_bin = compile_full(tmp.path(), &mask, "floating_mask");
-    let stationary = kb_src.replace("Self.revealFloating(input, in: session)", "_ = session");
+    let stretched = kb_src.replace(
+        "guard guide.width < root.bounds.width else { return }",
+        "guard guide.width < root.bounds.width else { undockedFrame = nil; return }",
+    );
+    assert_ne!(stretched, kb_src);
+    let stretched_bin = compile_full(tmp.path(), &stretched, "guide_stretched");
+    let empty = kb_src.replace(
+        "let guide = root.keyboardLayoutGuide.layoutFrame",
+        "let guide = CGRect.zero",
+    );
+    assert_ne!(empty, kb_src);
+    let empty_bin = compile_full(tmp.path(), &empty, "guide_empty");
+    let follow = kb_src.replace(
+        "followsUndockedKeyboard = true",
+        "followsUndockedKeyboard = false",
+    );
+    assert_ne!(follow, kb_src);
+    let follow_bin = compile_full(tmp.path(), &follow, "guide_follow");
+    let repeat_guide = kb_src.replace("guard frame != undockedFrame else { return }", "");
+    assert_ne!(repeat_guide, kb_src);
+    let repeat_guide_bin = compile_full(tmp.path(), &repeat_guide, "guide_repeat_guide");
+    let dismissed = kb_src.replace("reported.isEmpty, reported != .zero,", "reported.isEmpty,");
+    assert_ne!(dismissed, kb_src);
+    let dismissed_bin = compile_full(tmp.path(), &dismissed, "guide_dismissed");
+    let stationary = kb_src.replace("if moved, minY == nil", "if false, minY == nil");
     assert_ne!(stationary, kb_src);
     let stationary_bin = compile_full(tmp.path(), &stationary, "floating_over_caret");
     let vertical = kb_src.replace(
@@ -1290,6 +1314,20 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (&stretched_bin, "the editor forgot the floating guide"),
+        (
+            &empty_bin,
+            "the empty notification hid a moving keyboard guide",
+        ),
+        (&follow_bin, "the keyboard guide stayed docked"),
+        (
+            &repeat_guide_bin,
+            "the same guide reclaimed a manual scroll",
+        ),
+        (
+            &dismissed_bin,
+            "a stale guide reclaimed the editor after dismissal",
+        ),
         (
             &unclipped_bin,
             "the nearest opening put the caret under a parent inset",

@@ -39,6 +39,38 @@ final class KeyboardHost: NSObject {
   }
 
   #if FIELD && SCROLL
+    private var undockedFrame: CGRect?
+
+    // On iPad a drag can deliver the same zero-height notification at
+    // both ends. Read the moving guide after UIKit updates its frame.
+    @objc private func guideChanged(_ note: NSNotification) {
+      guard let reported = observedFrame, reported.isEmpty, reported != .zero,
+        let root = controller?.viewIfLoaded, let window = root.window,
+        Self.belongs(note, to: window)
+      else { return }
+      let guide = root.keyboardLayoutGuide.layoutFrame
+      guard !guide.isEmpty, guide.minY < root.safeAreaLayoutGuide.layoutFrame.maxY else {
+        undockedFrame = nil
+        return
+      }
+      // Text suggestions can temporarily stretch a floating guide across
+      // the window. Keep the last measured horizontal position until it moves.
+      guard guide.width < root.bounds.width else { return }
+      let frame = root.convert(guide, to: window.screen.coordinateSpace)
+      guard frame != undockedFrame else { return }
+      undockedFrame = frame
+      revealActive(in: window)
+    }
+
+    private func revealActive(in window: UIWindow) {
+      guard window.isKeyWindow, !window.isHidden,
+        let input = activeEditor(in: window) as? (UIView & UITextInput),
+        let id = UInt32(exactly: input.tag),
+        let session = controller?.sessions.first(where: { $0.views[id] === input })
+      else { return }
+      Self.revealFloating(input, in: session)
+    }
+
     static func revealCaret(
       in scroll: UIScrollView, owner: SessionView, previous: CGFloat?, clearance: CGFloat
     ) {
@@ -61,7 +93,7 @@ final class KeyboardHost: NSObject {
       guard input.isFirstResponder, let window = input.window, window.isKeyWindow, !window.isHidden,
         let screen = window.rootViewController as? ScreenController,
         let host = attached(to: screen), host.laidOutMinY == nil,
-        let rect = host.observedFrame, !rect.isEmpty,
+        let rect = host.undockedFrame ?? host.observedFrame, !rect.isEmpty,
         let id = UInt32(exactly: input.tag), owner.views[id] === input,
         !nativeSearchField(input), let end = input.selectedTextRange?.end
       else { return }
@@ -147,6 +179,12 @@ final class KeyboardHost: NSObject {
       self, selector: selector, name: UIResponder.keyboardWillShowNotification, object: nil)
     center.addObserver(
       self, selector: selector, name: UIResponder.keyboardWillHideNotification, object: nil)
+    #if FIELD && SCROLL
+      controller.viewIfLoaded?.keyboardLayoutGuide.followsUndockedKeyboard = true
+      center.addObserver(
+        self, selector: #selector(guideChanged(_:)),
+        name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
+    #endif
     if onRest != nil {
       for name in [
         UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification,
@@ -188,6 +226,7 @@ final class KeyboardHost: NSObject {
     if onRest != nil { cancelPending() }
     #if FIELD && SCROLL
       let moved = observedFrame != rect
+      if !rect.isEmpty || rect == .zero { undockedFrame = nil }
     #endif
     observedFrame = rect
     guard let controller, let root = controller.viewIfLoaded else { return }
@@ -205,13 +244,8 @@ final class KeyboardHost: NSObject {
       if root.window != nil { root.layoutIfNeeded() }
     }
     #if FIELD && SCROLL
-      if moved, minY == nil, !rect.isEmpty, let window = root.window,
-        window.isKeyWindow, !window.isHidden,
-        let input = activeEditor(in: window) as? (UIView & UITextInput),
-        let id = UInt32(exactly: input.tag),
-        let session = controller.sessions.first(where: { $0.views[id] === input })
-      {
-        Self.revealFloating(input, in: session)
+      if moved, minY == nil, !rect.isEmpty, let window = root.window {
+        revealActive(in: window)
       }
     #endif
   }

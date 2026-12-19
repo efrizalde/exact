@@ -766,7 +766,7 @@ fn build_compiled(
         sdk: &sdk,
         sdk_name: "macosx",
         triple: &swift_triple,
-        clipboard: selected.archive_plan.clipboard_writer,
+        has_exact_modules: selected.archive_plan.clipboard_writer,
     };
     let mut attach = || {
         if reuse_host {

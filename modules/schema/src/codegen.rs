@@ -644,20 +644,38 @@ fn emit_kotlin_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
             for f in &op.args {
                 if let TypeRef::Int { min, max } = &f.ty {
                     if let Some(lo) = min {
-                        writeln!(
-                            out,
-                            "        require({} >= {lo}L) {{ \"{}: below minimum {lo}\" }}",
-                            f.name, f.name
-                        )
-                        .unwrap();
+                        if f.optional {
+                            writeln!(
+                                out,
+                                "        {}?.let {{ require(it >= {lo}L) {{ \"{}: below minimum {lo}\" }} }}",
+                                f.name, f.name
+                            )
+                            .unwrap();
+                        } else {
+                            writeln!(
+                                out,
+                                "        require({} >= {lo}L) {{ \"{}: below minimum {lo}\" }}",
+                                f.name, f.name
+                            )
+                            .unwrap();
+                        }
                     }
                     if let Some(hi) = max {
-                        writeln!(
-                            out,
-                            "        require({} <= {hi}L) {{ \"{}: above maximum {hi}\" }}",
-                            f.name, f.name
-                        )
-                        .unwrap();
+                        if f.optional {
+                            writeln!(
+                                out,
+                                "        {}?.let {{ require(it <= {hi}L) {{ \"{}: above maximum {hi}\" }} }}",
+                                f.name, f.name
+                            )
+                            .unwrap();
+                        } else {
+                            writeln!(
+                                out,
+                                "        require({} <= {hi}L) {{ \"{}: above maximum {hi}\" }}",
+                                f.name, f.name
+                            )
+                            .unwrap();
+                        }
                     }
                 }
             }

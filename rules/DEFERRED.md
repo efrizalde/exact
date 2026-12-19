@@ -314,6 +314,14 @@ Without one of the two, a reviewer refuses the change.
   (`ExactModule` / `ExactNativeInstance` / `NativeViewHost`), plus pay-for-use Web `<video>` /
   `<audio>` playback, media events, local asset hashing, and gallery/route transition pause/cleanup,
   preserving `+0 B` on `apps/hello` (`P9`) and session-scoped isolation (`P12`).
+- **Cross-platform background tasks (`@exact/background`, `background_tasks` manifest, and host adapters)**
+  ([LLP 1266.003](../llp/1266.003-background-launch-and-ownership.rfc.md) D1–D5; owner waiver
+  2026-12-18): extends `@exact/background` beyond the Notes durable outbox wake (`LLP 1209.003` D2)
+  with single-source `background_tasks` manifest declarations, opt-in iOS pre-scene
+  `BGTaskScheduler` registration and bundled zero-argument handler dispatch, Android `WorkManager`
+  scheduling, macOS `NSBackgroundActivityScheduler` coordination, and the Windows/Linux
+  `AppBackgroundScheduler` / `DesktopBackgroundHost` state machine, preserving `+0 B` and zero
+  background plist keys or symbols on plain apps (`P9`, `P12`).
 
 ## Named debt carried past M2
 

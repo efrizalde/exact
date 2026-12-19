@@ -695,7 +695,8 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         false,
         Vec::new(),
         &notes,
-    );
+    )
+    .unwrap();
     let resident_xml = exact_apple_stamp::plist::render_info_plist(&resident_opts);
     assert!(resident_xml.contains("<key>CFBundleExecutable</key><string>Hello</string>"));
     assert!(resident_xml.contains("<key>CFBundleName</key><string>Notes</string>"));
@@ -737,7 +738,8 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         false,
         Vec::new(),
         &local_manifest,
-    );
+    )
+    .unwrap();
     resolved.apply(&mut local_opts);
     let local_xml = exact_apple_stamp::plist::render_info_plist(&local_opts);
     assert!(local_xml.contains("<key>CFBundleDisplayName</key><string>Foo Short</string>"));

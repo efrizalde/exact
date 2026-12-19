@@ -257,7 +257,8 @@ pub(super) fn plist_with_network(
         multiple_scenes,
         Vec::new(),
         &contract::Manifest::default(),
-    );
+    )
+    .unwrap();
     exact_apple_stamp::plist::render_info_plist(&opts)
 }
 
@@ -338,7 +339,7 @@ pub(super) fn plist_options(
     multiple_scenes: bool,
     app_fonts: Vec<String>,
     manifest: &contract::Manifest,
-) -> exact_apple_stamp::plist::PlistOptions {
+) -> Result<exact_apple_stamp::plist::PlistOptions> {
     let mut opts = exact_apple_stamp::plist::PlistOptions::minimal(identifier, name);
     opts.url_schemes = vec![app_url_scheme(identifier), "exact3".into()];
     opts.allows_local_networking = images;
@@ -348,6 +349,8 @@ pub(super) fn plist_options(
     opts.with_app_preferences(manifest)
         .with_url_schemes(manifest)
         .with_open_url_schemes(manifest)
+        .with_background_tasks(manifest)
+        .map_err(|e| e.to_string().into())
 }
 
 pub(super) fn worlds(
