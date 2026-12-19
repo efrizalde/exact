@@ -1,0 +1,60 @@
+name: Windows ARM64 word movement
+on:
+  push:
+    branches: [windows/arm64-word-speed-fd94af07c1]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-11-arm
+    timeout-minutes: 35
+    env:
+      CARGO_BUILD_JOBS: "4"
+      CARGO_PROFILE_HOST_DEV_PANIC: "unwind"
+      CARGO_INCREMENTAL: "0"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check architecture and interactive desktop
+        run: |
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') { throw 'Expected Windows ARM64' }
+          rustup set default-host aarch64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = rustc -vV
+          $version
+          if ($LASTEXITCODE -or !($version -match '^host: aarch64-pc-windows-msvc$')) { throw 'Expected native Rust' }
+          $session = (Get-Process -Id $PID).SessionId
+          if (-not [Environment]::UserInteractive -or ($session -le 0)) { throw 'An interactive session is required' }
+          Write-Output "Verified interactive session $session"
+      - name: Exercise text services and edit history
+        run: |
+          $editor = @('test', '--locked', '--profile', 'host-dev', '-p', 'exact-windows-editor', '--features', 'markdown,gpu-fields', '--test', 'tsf')
+          $output = cargo @editor --test document --test history --test markdown
+          $rc = $LASTEXITCODE
+          $output
+          if ($rc -or !($output -match '20 passed; 0 failed')) { throw 'Check text services' }
+          $output = cargo @editor -- --ignored --exact windows_text_services_edit_and_read_the_same_store
+          $rc = $LASTEXITCODE
+          $output
+          if ($rc -or !($output -match '1 passed; 0 failed')) { throw 'Check composition rollback' }
+      - name: Check color glyph clips and shaping
+        run: |
+          $output = cargo test --locked --profile host-dev -p exact-windows-editor --features markdown,gpu-fields --test shaping seeded_
+          $rc = $LASTEXITCODE
+          $output
+          if ($rc -or !($output -match 'seeded_color_clip_requires_the_whole_glyph_outside_the_strip .* ok') -or !($output -match 'seeded_color_reader_keeps_unbounded_glyphs_and_other_faces .* ok')) { throw 'Check color clips' }
+      - name: Compare word commands with Rich Edit
+        run: |
+          $output = cargo test --locked --profile host-dev -p exact-windows-editor --features markdown,gpu-fields --test words -- --nocapture --test-threads=1
+          $rc = $LASTEXITCODE
+          $output
+          if ($rc -or !($output -match 'Compared 766 word moves against Rich Edit') -or !($output -match '19 passed; 0 failed') -or !($output -match 'seeded_word_stops_survive_mixed_rope_chunks .* ok')) { throw 'Check word boundaries' }
+      - name: Check cached word movement
+        run: |
+          $output = cargo test --locked --profile host-dev -p exact-windows-editor --features markdown,gpu-fields --test words -- --ignored --nocapture --exact repeated_word_movement_cost
+          $rc = $LASTEXITCODE
+          $output
+          if ($rc -or !($output -match '1 passed; 0 failed')) { throw 'Check repeated movement' }
