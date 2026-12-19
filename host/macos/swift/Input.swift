@@ -320,85 +320,30 @@ func macKeyboardPayload(_ event: NSEvent, composing: Bool) -> String {
   return "\(chord)\(name)\n\(code)\n\(event.isARepeat)\n\(composing)"
 }
 
+private let macKeyCodes: [UInt16: (String?, String)] = [
+  0: (nil, "KeyA"), 1: (nil, "KeyS"), 2: (nil, "KeyD"), 3: (nil, "KeyF"), 4: (nil, "KeyH"),
+  5: (nil, "KeyG"), 6: (nil, "KeyZ"), 7: (nil, "KeyX"), 8: (nil, "KeyC"), 9: (nil, "KeyV"),
+  11: (nil, "KeyB"), 12: (nil, "KeyQ"), 13: (nil, "KeyW"), 14: (nil, "KeyE"), 15: (nil, "KeyR"),
+  16: (nil, "KeyY"), 17: (nil, "KeyT"), 18: (nil, "Digit1"), 19: (nil, "Digit2"),
+  20: (nil, "Digit3"), 21: (nil, "Digit4"), 22: (nil, "Digit6"), 23: (nil, "Digit5"),
+  24: (nil, "Equal"), 25: (nil, "Digit9"), 26: (nil, "Digit7"), 27: (nil, "Minus"),
+  28: (nil, "Digit8"), 29: (nil, "Digit0"), 30: (nil, "BracketRight"), 31: (nil, "KeyO"),
+  32: (nil, "KeyU"), 33: (nil, "BracketLeft"), 34: (nil, "KeyI"), 35: (nil, "KeyP"),
+  36: ("Enter", "Enter"), 37: (nil, "KeyL"), 38: (nil, "KeyJ"), 39: (nil, "Quote"),
+  40: (nil, "KeyK"), 41: (nil, "Semicolon"), 42: (nil, "Backslash"), 43: (nil, "Comma"),
+  44: (nil, "Slash"), 45: (nil, "KeyN"), 46: (nil, "KeyM"), 47: (nil, "Period"),
+  48: ("Tab", "Tab"), 49: (" ", "Space"), 50: (nil, "Backquote"), 51: ("Backspace", "Backspace"),
+  53: ("Escape", "Escape"), 76: ("Enter", "NumpadEnter"), 115: ("Home", "Home"),
+  116: ("PageUp", "PageUp"), 117: ("Delete", "Delete"), 119: ("End", "End"),
+  121: ("PageDown", "PageDown"), 123: ("ArrowLeft", "ArrowLeft"), 124: ("ArrowRight", "ArrowRight"),
+  125: ("ArrowDown", "ArrowDown"), 126: ("ArrowUp", "ArrowUp"), 122: ("F1", "F1"),
+  120: ("F2", "F2"), 99: ("F3", "F3"), 118: ("F4", "F4"), 96: ("F5", "F5"), 97: ("F6", "F6"),
+  98: ("F7", "F7"), 100: ("F8", "F8"), 101: ("F9", "F9"), 109: ("F10", "F10"),
+  103: ("F11", "F11"), 111: ("F12", "F12"), 105: ("F13", "F13"),
+]
+
 func macKeyCodeToW3C(_ keyCode: UInt16) -> (String?, String) {
-  switch keyCode {
-  case 0: return (nil, "KeyA")
-  case 1: return (nil, "KeyS")
-  case 2: return (nil, "KeyD")
-  case 3: return (nil, "KeyF")
-  case 4: return (nil, "KeyH")
-  case 5: return (nil, "KeyG")
-  case 6: return (nil, "KeyZ")
-  case 7: return (nil, "KeyX")
-  case 8: return (nil, "KeyC")
-  case 9: return (nil, "KeyV")
-  case 11: return (nil, "KeyB")
-  case 12: return (nil, "KeyQ")
-  case 13: return (nil, "KeyW")
-  case 14: return (nil, "KeyE")
-  case 15: return (nil, "KeyR")
-  case 16: return (nil, "KeyY")
-  case 17: return (nil, "KeyT")
-  case 18: return (nil, "Digit1")
-  case 19: return (nil, "Digit2")
-  case 20: return (nil, "Digit3")
-  case 21: return (nil, "Digit4")
-  case 22: return (nil, "Digit6")
-  case 23: return (nil, "Digit5")
-  case 24: return (nil, "Equal")
-  case 25: return (nil, "Digit9")
-  case 26: return (nil, "Digit7")
-  case 27: return (nil, "Minus")
-  case 28: return (nil, "Digit8")
-  case 29: return (nil, "Digit0")
-  case 30: return (nil, "BracketRight")
-  case 31: return (nil, "KeyO")
-  case 32: return (nil, "KeyU")
-  case 33: return (nil, "BracketLeft")
-  case 34: return (nil, "KeyI")
-  case 35: return (nil, "KeyP")
-  case 36: return ("Enter", "Enter")
-  case 37: return (nil, "KeyL")
-  case 38: return (nil, "KeyJ")
-  case 39: return (nil, "Quote")
-  case 40: return (nil, "KeyK")
-  case 41: return (nil, "Semicolon")
-  case 42: return (nil, "Backslash")
-  case 43: return (nil, "Comma")
-  case 44: return (nil, "Slash")
-  case 45: return (nil, "KeyN")
-  case 46: return (nil, "KeyM")
-  case 47: return (nil, "Period")
-  case 48: return ("Tab", "Tab")
-  case 49: return (" ", "Space")
-  case 50: return (nil, "Backquote")
-  case 51: return ("Backspace", "Backspace")
-  case 53: return ("Escape", "Escape")
-  case 76: return ("Enter", "NumpadEnter")
-  case 115: return ("Home", "Home")
-  case 116: return ("PageUp", "PageUp")
-  case 117: return ("Delete", "Delete")
-  case 119: return ("End", "End")
-  case 121: return ("PageDown", "PageDown")
-  case 123: return ("ArrowLeft", "ArrowLeft")
-  case 124: return ("ArrowRight", "ArrowRight")
-  case 125: return ("ArrowDown", "ArrowDown")
-  case 126: return ("ArrowUp", "ArrowUp")
-  case 122: return ("F1", "F1")
-  case 120: return ("F2", "F2")
-  case 99: return ("F3", "F3")
-  case 118: return ("F4", "F4")
-  case 96: return ("F5", "F5")
-  case 97: return ("F6", "F6")
-  case 98: return ("F7", "F7")
-  case 100: return ("F8", "F8")
-  case 101: return ("F9", "F9")
-  case 109: return ("F10", "F10")
-  case 103: return ("F11", "F11")
-  case 111: return ("F12", "F12")
-  case 105: return ("F13", "F13")
-  default: return (nil, "")
-  }
+  macKeyCodes[keyCode] ?? (nil, "")
 }
 
 extension NSWindow {
@@ -438,11 +383,13 @@ final class ExactWindow: NSWindow {
   }
 
   override func selectKeyView(following view: NSView) {
+    defer { revealMacKeyView(sessionView, from: view) }
     if sessionView?.traverseContent(from: view, forward: true) == true { return }
     super.selectKeyView(following: view)
   }
 
   override func selectKeyView(preceding view: NSView) {
+    defer { revealMacKeyView(sessionView, from: view) }
     if sessionView?.traverseContent(from: view, forward: false) == true { return }
     super.selectKeyView(preceding: view)
   }
@@ -470,6 +417,5 @@ final class ExactWindow: NSWindow {
     super.resignKey()
     // Update visual window key state without blurring logical text-field focus (`LLP 1252` D3.3).
     sessionView?.isWindowKey = false
-    if let sessionView { deactivateAppWindowMenus(sessionView) }
   }
 }

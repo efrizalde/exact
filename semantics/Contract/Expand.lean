@@ -14,9 +14,9 @@ component-level semantics (`Contract.CompSem`).
     a dependency read twice on every path bound once by a `let` (derives.rs).
   * `inlineNodes`: uses inlined, props substituted, injects filled from
     the nearest `provide`, a fill inlined at each `children`, a child's states and
-    actions lifted into the root as `name#n` with their owners, props
-    captured as hidden action parameters `@capture:n:i` (inline.rs).
-  * `ownCalls`, `callMarked`, `resolveCalls`, `hygiene`: action calls
+    actions lifted into the root as `name#n` with their owners. Each action
+    captures the props it reads as hidden parameters `@capture:n:i`.
+  * `ownCalls`, `bindCalls`, `resolveCalls`, `hygiene`: action calls
     (calls.rs, LLP 1089). A call stays a `call`, as `contract lean` emits
     it; its caller's parameters and binders are renamed as Rust's hygiene
     renames them.
@@ -380,7 +380,7 @@ def freshenFields : List (String × Expr) → StateM Nat (List (String × Expr))
 end
 
 mutual
-/-- The derives `e` reads as values; call heads and record shapes are not reads. -/
+/-- Free value reads of indexed derives or props. -/
 def dependencies (idx : String → Option Nat) : Expr → List Nat
   | .var n => (idx n).toList
   | .call _ args => dependenciesList idx args
@@ -389,9 +389,10 @@ def dependencies (idx : String → Option Nat) : Expr → List Nat
   | .member o _ | .named _ o | .typed o _ | .some o | .unary _ o => dependencies idx o
   | .binary _ a b => dependencies idx a ++ dependencies idx b
   | .ternary a b c => dependencies idx a ++ dependencies idx b ++ dependencies idx c
-  | .matchOpt s _ a b => dependencies idx s ++ dependencies idx a ++ dependencies idx b
-  | .letE _ v b => dependencies idx v ++ dependencies idx b
-  | .arrow _ b => dependencies idx b
+  | .matchOpt s x a b =>
+    dependencies idx s ++ dependencies (fun n => if n == x then .none else idx n) a ++ dependencies idx b
+  | .letE x v b => dependencies idx v ++ dependencies (fun n => if n == x then .none else idx n) b
+  | .arrow ps b => dependencies (fun n => if ps.contains n then .none else idx n) b
   | .template parts => dependenciesList idx parts
   | .list items => dependenciesList idx items
   | .num _ | .str _ | .bool _ | .none => []
@@ -580,18 +581,26 @@ def readOutsideDerives (c : CComponent) : List String :=
     (c.provides.flatMap fun (_, e) => exprNames e) ++ (c.actions.flatMap fun a => stmtsNames a.body)
 
 /-- Dependency order, dependencies first; a cycle is refused. -/
-def visitOrder (reads : List (List Nat)) (names : List String) : Nat → Nat → List Nat × List Nat →
+def visitOrder (kind : String) (reads : List (List Nat)) (names : List String) :
+    Nat → Nat → List Nat × List Nat →
     Except String (List Nat × List Nat)
   | 0, _, acc => .ok acc
   | fuel + 1, i, (state, order) =>
     match state.getD i 0 with
     | 2 => .ok (state, order)
-    | 1 => .error s!"cannot resolve `{names.getD i ""}`: it depends on itself through other derives"
+    | 1 => .error s!"cannot resolve `{names.getD i ""}`: it depends on itself through other {kind}"
     | _ => do
       let state := state.set i 1
       let deps := ((reads.getD i []).eraseDups).mergeSort (· ≤ ·)
-      let (state, order) ← deps.foldlM (fun acc d => visitOrder reads names fuel d acc) (state, order)
+      let (state, order) ← deps.foldlM (fun acc d => visitOrder kind reads names fuel d acc) (state, order)
       pure (state.set i 2, order ++ [i])
+
+def dependencyOrder (kind : String) (names : List String) (reads : List (List Nat)) :
+    Except String (List Nat) := do
+  let n := names.length
+  let (_, order) ← (List.range n).foldlM (fun acc i => visitOrder kind reads names (n + 1) i acc)
+    (List.replicate n 0, [])
+  pure order
 
 /-- The derives of `c` that its view, states, provides or actions read,
 each resolved (derives.rs `resolved_derives`). -/
@@ -605,8 +614,7 @@ def resolvedDerives (c : CComponent) : Except String (List (String × Expr)) := 
       let b ← freshen d.body
       pure (acc ++ [b])) [] : StateM Nat (List Expr)).run 0
   let reads := bodies.map (dependencies idx)
-  let (_, order) ← (List.range n).foldlM (fun acc i => visitOrder reads names (n + 1) i acc)
-    (List.replicate n 0, [])
+  let order ← dependencyOrder "derives" names reads
   let rank := (List.range n).map fun i => order.idxOf i
   let sums := order.foldl (fun sums i => sums.set i (summarize n idx sums (bodies.getD i .none)))
     (List.replicate n (Summary.new n))
@@ -615,7 +623,7 @@ def resolvedDerives (c : CComponent) : Except String (List (String × Expr)) := 
   pure ((c.derives.zipIdx.filter fun (d, _) => read.contains d.name).map fun (d, i) =>
     (d.name, place cx (1 <<< 20) [] true (bodies.getD i .none)))
 
-/-! ## Calls (calls.rs, and inline.rs `with_captures`, `call_marked`)
+/-! ## Calls (calls.rs, and inline.rs `bind_captures`, `call_marked`)
 
 `contract lean` emits a call by its callee and whole argument list, never
 the body Rust expanded (LLP 1089 D9), so only what decides those is
@@ -625,28 +633,23 @@ the arguments, and the names hygiene draws. -/
 /-- A prop or inject call between lifting and `resolveCalls`. -/
 def callMark : String := "@call:"
 
-/-- A lifted body whose same-component calls pass the instance's captures
-first (inline.rs `with_captures`). -/
-def withCaptures (captures : List String) : List Stmt → List Stmt
+/-- Pass the callee's captures before its written arguments. Calls through
+props and injects carry their curried arguments and a mark for `resolveCalls`. -/
+def bindCalls (held : List (String × List Expr)) (called : List (String × String × List Expr)) :
+    List Stmt → List Stmt
   | [] => []
-  | .call a args :: rest => .call a (captures.map .var ++ args) :: withCaptures captures rest
-  | .ifS c a b :: rest => .ifS c (withCaptures captures a) (withCaptures captures b) :: withCaptures captures rest
-  | .matchS s x a b :: rest =>
-    .matchS s x (withCaptures captures a) (withCaptures captures b) :: withCaptures captures rest
-  | st :: rest => st :: withCaptures captures rest
-
-/-- A lifted body whose calls of an action prop or injected action, at
-every position, are marked with the action it named, its curried
-arguments first (inline.rs `call_marked`). -/
-def callMarked (called : List (String × String × List Expr)) : List Stmt → List Stmt
-  | [] => []
+  | .call a args :: rest =>
+    let first := ((held.find? (·.1 == a)).map (·.2)).getD []
+    .call a (first ++ args) :: bindCalls held called rest
   | .command n args :: rest =>
     (match called.find? (·.1 == n) with
-      | .some (_, target, held) => .call (callMark ++ target) (held ++ args)
-      | .none => .command n args) :: callMarked called rest
-  | .ifS c a b :: rest => .ifS c (callMarked called a) (callMarked called b) :: callMarked called rest
-  | .matchS s x a b :: rest => .matchS s x (callMarked called a) (callMarked called b) :: callMarked called rest
-  | st :: rest => st :: callMarked called rest
+      | .some (_, target, first) => .call (callMark ++ target) (first ++ args)
+      | .none => .command n args) :: bindCalls held called rest
+  | .ifS c a b :: rest =>
+    .ifS c (bindCalls held called a) (bindCalls held called b) :: bindCalls held called rest
+  | .matchS s x a b :: rest =>
+    .matchS s x (bindCalls held called a) (bindCalls held called b) :: bindCalls held called rest
+  | st :: rest => st :: bindCalls held called rest
 
 /-- Every marked call pointed at the action it names (calls.rs `resolve`). -/
 def resolveCalls (actions : List ActionDecl) : List Stmt → Except String (List Stmt)
@@ -661,11 +664,11 @@ def resolveCalls (actions : List ActionDecl) : List Stmt → Except String (List
     pure (.matchS s v (← resolveCalls actions x) (← resolveCalls actions y) :: (← resolveCalls actions rest))
   | st :: rest => do pure (st :: (← resolveCalls actions rest))
 
-def hasCall : List Stmt → Bool
-  | [] => false
-  | .call .. :: _ => true
-  | .ifS _ a b :: rest | .matchS _ _ a b :: rest => hasCall a || hasCall b || hasCall rest
-  | _ :: rest => hasCall rest
+def callees : List Stmt → List String
+  | [] => []
+  | .call a _ :: rest => a :: callees rest
+  | .ifS _ a b :: rest | .matchS _ _ a b :: rest => callees a ++ callees b ++ callees rest
+  | _ :: rest => callees rest
 
 abbrev TailM := StateT Nat (Except String)
 
@@ -737,7 +740,7 @@ def drawn (actions : List ActionDecl) : Nat → List Stmt → Nat
 def hygiene (records : List String) (actions : List ActionDecl) : TailM (List ActionDecl) := do
   let fuel := actions.foldl (fun n a => n + stmtsSize a.body) 1
   actions.mapM fun a => do
-    if !hasCall a.body then return a
+    if (callees a.body).isEmpty then return a
     modify (· + 1)
     let k ← get
     let ren := fun (p : String) => if p.contains '@' then p else s!"{p}@c{k}"
@@ -889,6 +892,8 @@ def withDerives (records values : List String) (m : SMap) (derives : List (Strin
 /-- Repeated prop reads share one evaluation within each binding, using the
 same guaranteed-evaluation rule as derives. -/
 def shareProps (names : List String) (e : Expr) : Expr := Id.run do
+  -- A binding that reads no shared prop keeps its original binder names.
+  if (dependencies names.idxOf? e).isEmpty then return e
   let names := names.mergeSort (· ≤ ·)
   let n := names.length
   let (e, _) := (freshen e).run 0
@@ -1067,11 +1072,38 @@ def inlineNode (p : CProgram) : Nat → Subst → CNode → ExM (List Node)
           held := held ++ [Expr.var hidden]
           captures := captures ++ [((hidden, .unknown), arg, "")]
         called := called ++ [(pd.name, target, held)]
-      for a in c.actions do
-        child := child.insert a.name (.call (nameOf a.name) (captures.map (·.2.1)))
       let derives ← match resolvedDerives c with
         | .ok ds => pure ds
         | .error e => refuse e
+      -- Lean keeps sibling calls by name. Bind callees first so the
+      -- caller's reads include every capture it must forward.
+      if !c.actions.isEmpty then
+        let actionNames := c.actions.map (·.name)
+        let calls := c.actions.map fun a => (callees a.body).filterMap actionNames.idxOf?
+        let order ← match dependencyOrder "actions" actionNames calls with
+          | .ok order => pure order
+          | .error e => refuse e
+        let mut act : SMap := []
+        for ((param, _), _, src) in captures do
+          if src != "" then act := act.insert src (.var param)
+        for st in c.states do
+          act := act.insert st.name (.var (nameOf st.name))
+        for r in c.deviceResources do
+          act := act.insert r.name (.var (hoisted c.name r.name))
+        let scope := withDerives p.records (valueNames c) act derives
+        let mut held := []
+        let mut actions := c.actions
+        for i in order do
+          let .some a := c.actions[i]? | refuse "missing component action"
+          let localMap := a.params.foldl (fun m (q, _) => m.erase q) scope.map
+          let body := bindCalls held called (substStmts { scope with map := localMap } names a.body)
+          let reads := stmtsNames body
+          let own := captures.filter fun ((param, _), _, _) => reads.contains param
+          let name := nameOf a.name
+          held := (name, own.map fun ((param, _), _, _) => Expr.var param) :: held
+          child := child.insert a.name (.call name (own.map (·.2.1)))
+          actions := actions.set i { name, params := own.map (·.1) ++ a.params, body }
+        modify fun ctx => { ctx with extraActions := ctx.extraActions ++ actions }
       let cs := withDerives p.records (valueNames c) child derives
       let owner' : Option (Nat × Nat) := match owner with
         | .arm t a => Option.some (t, a)
@@ -1080,21 +1112,6 @@ def inlineNode (p : CProgram) : Nat → Subst → CNode → ExM (List Node)
         modify fun ctx => { ctx with extraStates := ctx.extraStates ++
           [{ name := nameOf st.name, ty := st.ty, init := substExpr cs st.init, owner := owner',
              late := owner == .instance }] }
-      for a in c.actions do
-        let mut act : SMap := []
-        for ((param, _), _, src) in captures do
-          if src != "" then act := act.insert src (.var param)
-        for st in c.states do
-          act := act.insert st.name (.var (nameOf st.name))
-        for r in c.deviceResources do
-          act := act.insert r.name (.var (hoisted c.name r.name))
-        let mut asub := withDerives p.records (valueNames c) act derives
-        for (q, _) in a.params do
-          asub := { asub with map := asub.map.erase q }
-        let body := callMarked called
-          (withCaptures (captures.map (·.1.1)) (substStmts asub names a.body))
-        modify fun ctx => { ctx with extraActions := ctx.extraActions ++
-          [{ name := nameOf a.name, params := captures.map (·.1) ++ a.params, body }] }
       if !fill.isEmpty && !c.slot then
         refuse s!"`{name}` declares no `slot`, so nothing can be indented under it"
       let renamed := renameNodes n [] c.view

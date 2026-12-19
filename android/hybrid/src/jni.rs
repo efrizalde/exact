@@ -15,6 +15,8 @@ mod dynamic_colours;
 mod gestures;
 #[cfg(exact_layout_motion)]
 mod layout;
+#[cfg(all(exact_native, exact_android_placement))]
+mod placement;
 mod raw;
 #[cfg(test)]
 mod strings_tests;

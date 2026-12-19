@@ -67,6 +67,9 @@ fn shared_archives_refuse_a_plan_that_requires_the_reader() {
 
 #[test]
 fn session_view_samples_and_releases_at_each_wake_boundary() {
+    let wake = include_str!("../swift/Wakelock.swift");
+    assert!(wake.contains("window.occlusionState.contains(.visible)"));
+    assert!(wake.contains("combiner.apply(current: assertion != nil)"));
     let source = include_str!("../swift/SessionView.swift");
     for (method, hook) in [
         ("viewDidMoveToWindow", "syncMacWakelock(self)"),

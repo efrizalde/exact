@@ -224,16 +224,28 @@ fn scan_content(source: &str, block: &Block, out: &mut inline::Out) {
 /// Keep every block for list renumbering. Inline syntax cannot cross a
 /// block boundary, so edits and toolbar queries need only the selected blocks.
 pub(crate) fn analyze_selection(source: &str, sel: &B) -> Analysis {
-    analyze(source, sel, None, &Atoms::default())
+    analyze(source, sel, None, &Atoms::default(), block::scan(source))
 }
 
 pub(crate) fn analyze_with(source: &str, reveal: Option<B>, atoms: &Atoms) -> Analysis {
-    analyze(source, &(0..source.len()), reveal, atoms)
+    analyze(
+        source,
+        &(0..source.len()),
+        reveal,
+        atoms,
+        block::scan(source),
+    )
 }
 
-fn analyze(source: &str, scope: &B, reveal: Option<B>, atoms: &Atoms) -> Analysis {
+fn analyze(
+    source: &str,
+    scope: &B,
+    reveal: Option<B>,
+    atoms: &Atoms,
+    blocks: Vec<Block>,
+) -> Analysis {
     let mut analysis = Analysis {
-        blocks: block::scan(source),
+        blocks,
         ..Analysis::default()
     };
     let blocks = &mut analysis.blocks;
@@ -421,6 +433,21 @@ fn in_atom(found: &[atoms::Found], r: &B) -> bool {
 pub fn style_with(source: &str, reveal: Option<Range>, atoms: &Atoms) -> Styled {
     let offsets = Offsets::new(source);
     let analysis = analyze_with(source, reveal.map(|r| offsets.range8(r)), atoms);
+    styled(source, &offsets, analysis, atoms)
+}
+
+/// Style the visible source of a single table row without its line ending.
+/// The caller has already established its context with [crate::source_lines].
+pub fn style_table_row(source: &str) -> Styled {
+    let range = 0..source.len();
+    let mut row = Block::new(BlockKind::Table, range.clone());
+    row.content.push(range.clone());
+    let atoms = Atoms::default();
+    let analysis = analyze(source, &range, Some(range.clone()), &atoms, vec![row]);
+    styled(source, &Offsets::new(source), analysis, &atoms)
+}
+
+fn styled(source: &str, offsets: &Offsets, analysis: Analysis, atoms: &Atoms) -> Styled {
     // A link's label is scanned before the link, so an image in it comes first.
     let mut links: Vec<LinkSyntax> = analysis
         .constructs

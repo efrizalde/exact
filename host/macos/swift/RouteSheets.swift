@@ -116,7 +116,7 @@ final class AppRouteSheets {
         guard let root = entries.first, let node = snapshot.node(root.node) else { break }
         if index == windows.count {
           let parent = front ?? document
-          let available = parent.contentView?.bounds.size ?? host.bounds.size
+          let available = parent.contentView?.frame.size ?? host.frame.size
           let size = CGSize(
             width: min(available.width, max(1, CGFloat(node.width))),
             height: min(available.height, max(1, CGFloat(node.height))))
@@ -308,11 +308,13 @@ final class MacRouteSheet: NSWindow {
   override func selectKeyView(following view: NSView) {
     guard let host = inputHost else { return }
     if !host.traverseContent(from: view, forward: true) { super.selectKeyView(following: view) }
+    revealMacKeyView(host, from: view)
   }
 
   override func selectKeyView(preceding view: NSView) {
     guard let host = inputHost else { return }
     if !host.traverseContent(from: view, forward: false) { super.selectKeyView(preceding: view) }
+    revealMacKeyView(host, from: view)
   }
 
   override func selectNextKeyView(_ sender: Any?) {

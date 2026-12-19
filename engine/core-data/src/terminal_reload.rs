@@ -18,12 +18,22 @@ pub struct SettledResourceArgs {
     pub args: Vec<Value>,
 }
 
-fn as_terminal_data(book: &dyn Book) -> Option<&Data<true, true, true, true>> {
-    (book as &dyn Any).downcast_ref::<Data<true, true, true, true>>()
+struct Snapshot<'a> {
+    resources: &'a [super::Resource],
+    live: &'a super::HashMap<u64, (super::Capability, super::Target)>,
+    queued: usize,
 }
 
-fn as_terminal_data_mut(book: &mut dyn Book) -> Option<&mut Data<true, true, true, true>> {
-    (book as &mut dyn Any).downcast_mut::<Data<true, true, true, true>>()
+fn as_terminal_data(book: &dyn Book) -> Option<Snapshot<'_>> {
+    fn snapshot<const F: usize>(book: &dyn Book) -> Option<Snapshot<'_>> {
+        let data = (book as &dyn Any).downcast_ref::<Data<true, true, true, true, F>>()?;
+        Some(Snapshot {
+            resources: &data.resources,
+            live: &data.live,
+            queued: data.issued.len() + data.http.len(),
+        })
+    }
+    snapshot::<0>(book).or_else(|| snapshot::<1>(book))
 }
 
 /// Extract settled non-family, non-sampled resource indices and their canonical asked arguments.
@@ -65,18 +75,11 @@ pub fn drain_live_tickets(book: &dyn Book) -> Vec<u64> {
 
 /// Return the number of currently queued (un-taken) app calls + HTTP requests in `Data`.
 pub fn queued_work_count(book: &dyn Book) -> usize {
-    let Some(data) = as_terminal_data(book) else {
-        return 0;
-    };
-    data.issued.len() + data.http.len()
+    as_terminal_data(book).map_or(0, |data| data.queued)
 }
 
 /// Seed the initial `exactSurface("terminal")` sample inside `Data` *before* `derives` and
 /// `boot_question` execute during a terminal boot or reload (LLP 1211.003 D3).
 pub fn set_initial_terminal_surface(book: &mut dyn Book, sample: terminal_surface::Sample) {
-    if let Some(data) = as_terminal_data_mut(book) {
-        if let Some(ts) = data.terminal_surface.as_mut() {
-            ts.sample = sample;
-        }
-    }
+    book.replace_terminal_surface(sample);
 }

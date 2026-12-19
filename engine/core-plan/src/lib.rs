@@ -77,7 +77,10 @@ pub fn text_method(name: &str) -> Option<TextMethod> {
 
 /// Commands whose host is an AppKit window. Bare focus is shared with other hosts.
 pub fn appkit_command(name: &str) -> bool {
-    matches!(name, "hideWindow" | "setWindowOpacity" | "exitFullscreen")
+    matches!(
+        name,
+        "hideWindow" | "setWindowOpacity" | "exitFullscreen" | PAGE_ZOOM_COMMAND
+    )
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -111,7 +114,7 @@ pub use exact_scroll_placement::{
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
+    boot_linked, boot_product, boot_selected, direct, geometry_chrome, geometry_keyboard,
     geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
     types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
     TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
@@ -183,10 +186,10 @@ pub use links::{
     KeptLinks, LaunchRoute, PlanInput, PlanRef, Product, RegionOccurrence, RegionOccurrences,
     RegionRender, RegionShape, Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink,
     BORDERS, BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS,
-    COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT,
-    HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED, LISTS,
-    LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, ORIENTATIONLOCK, PAGINATED,
-    PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
+    COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, DYNAMIC_SOURCES, GUARD_CALLS,
+    HIDDEN_TEXT, HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED,
+    LISTS, LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, ORIENTATIONLOCK,
+    PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
     SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME,
     TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
@@ -231,15 +234,32 @@ impl Decoder {
     }
 
     pub const fn new(properties: u32, paged: bool) -> Self {
+        Self::select(properties, paged, 0)
+    }
+
+    pub const fn with_failures(properties: u32, paged: bool) -> Self {
+        Self::select(properties, paged, exact_plan::table_id::FAILURE_MASK)
+    }
+
+    const fn select(properties: u32, paged: bool, extra: u128) -> Self {
         const BASE: u128 = Decoder::tables(0);
         const COMPONENT: u128 = Decoder::tables(DECODE_COMPONENTS);
         const RESOURCES: u128 = Decoder::tables(PAGINATED);
         const ALL: u128 = Decoder::tables(DECODE_COMPONENTS | PAGINATED);
-        let validate = match Self::tables(properties) {
+        const FAILURE: u128 = exact_plan::table_id::FAILURE_MASK;
+        let validate = match Self::tables(properties) | extra {
             BASE => Self::check::<BASE, BASE>,
             COMPONENT => Self::check::<COMPONENT, COMPONENT>,
             RESOURCES => Self::check::<BASE, RESOURCES>,
             ALL => Self::check::<COMPONENT, ALL>,
+            m if m == BASE | FAILURE => Self::check::<{ BASE | FAILURE }, { BASE | FAILURE }>,
+            m if m == COMPONENT | FAILURE => {
+                Self::check::<{ COMPONENT | FAILURE }, { COMPONENT | FAILURE }>
+            }
+            m if m == RESOURCES | FAILURE => {
+                Self::check::<{ BASE | FAILURE }, { RESOURCES | FAILURE }>
+            }
+            m if m == ALL | FAILURE => Self::check::<{ COMPONENT | FAILURE }, { ALL | FAILURE }>,
             _ => unreachable!(),
         };
         Self { validate, paged }
@@ -371,7 +391,12 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        Decoder::tables(self.property_mask)
+        let tables = Decoder::tables(self.property_mask);
+        if matches!(self.data, Some(d) if d.failures) {
+            tables | exact_plan::table_id::FAILURE_MASK
+        } else {
+            tables
+        }
     }
 
     pub const fn selection(&self) -> u32 {
@@ -425,6 +450,11 @@ impl Links {
         } else {
             exact_plan::table_id::ALL_MASK
         };
+        let tables = if matches!(self.data, Some(d) if d.failures) {
+            tables
+        } else {
+            tables & !exact_plan::table_id::FAILURE_MASK
+        };
         if self.admits_pages::<SELECT>() {
             tables
         } else {
@@ -443,10 +473,10 @@ impl Links {
     }
 
     fn admission_host(self) -> AdmissionHost {
-        // Linux builds with embedded views use native rows and still select GTK.
-        #[cfg(any(not(exact_native), target_os = "linux"))]
-        if let Some(native) = self.native {
-            return native.host;
+        // The test runner can select UIKit without a presenter. Linux can select GTK.
+        #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
+        if let Some(host) = self.native.and_then(|t| t.host) {
+            return host;
         }
         AdmissionHost::CURRENT
     }
@@ -459,20 +489,23 @@ impl Links {
         self,
         host: AdmissionHost,
     ) -> impl Fn(&str) -> Option<Lower> {
+        let host = host.presenter();
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
         let image_errors = uikit
             || appkit
             || host == AdmissionHost::Gtk
+            || (host == AdmissionHost::AndroidCanvas
+                && (IMAGE_NODES || SELECT & self.property_mask & IMAGES != 0))
             || (host == AdmissionHost::Portable && self.property_mask & IMAGE_ERRORS != 0);
         move |key| {
             // Only the authored runner installs UIKIT_TEST. A native presenter
             // still needs its own source of resize events.
-            #[cfg(not(exact_native))]
+            #[cfg(any(not(exact_native), not(exact_core_product)))]
             if host == AdmissionHost::UIKit
                 && key == "handlers.event.resize"
-                && self.native.is_some_and(|t| t.host == AdmissionHost::UIKit)
+                && self.native.and_then(|t| t.host) == Some(AdmissionHost::UIKit)
             {
                 return Some(Lower::Metadata);
             }
@@ -489,7 +522,7 @@ impl Links {
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
-                        && (appkit || uikit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
+                        && (host != AdmissionHost::Portable || uikit || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
                 .or_else(|| {
@@ -519,6 +552,7 @@ impl Links {
                     .then_some(Lower::Metadata)
                 })
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
+                .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
                 .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())
                 .or_else(|| (selected & LISTS != 0).then(|| lists::lookup(key)).flatten())
@@ -630,6 +664,7 @@ impl Links {
 pub mod lists;
 mod rows;
 mod support;
+pub use support::PAGE_ZOOM_COMMAND;
 mod tags;
 mod terminal;
 mod translate;

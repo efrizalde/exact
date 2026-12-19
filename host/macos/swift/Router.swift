@@ -39,6 +39,8 @@ final class AppRouteRoots {
 
   func contains(_ node: UInt32) -> Bool { nodes.contains(node) }
 
+  func hides(_ node: UInt32) -> Bool { nodes.contains(node) && !visible.contains(node) }
+
   @MainActor func update(
     _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision
   ) -> Set<UInt32> {
@@ -81,9 +83,9 @@ final class AppRouteRoots {
     nodes = next
     for id in changed where !next.contains(id) {
       coveredFocus[id] = nil
-      host.views[id]?.isHidden = false
     }
-    return changed
+    // A push or tab switch can change visibility without changing either node.
+    return changed.union(before.symmetricDifference(visible))
   }
 
   // A split shows one page per column,
@@ -145,19 +147,6 @@ final class AppRouteRoots {
 }
 
 extension SessionView {
-  /// Sync hidden state of non-top entry subtrees so route pushes/tabs mount only the active screen
-  /// while preserving offscreen tab state cleanly without detaching views (`Exact2 Trap 23`).
-  func syncEntryVisibility(in snapshot: Snapshot) {
-    let entries = snapshot.entries
-    guard !entries.isEmpty else { return }
-    let active = routeRoots.visible
-    for e in entries where e.node != 0 {
-      guard let view = views[e.node] else { continue }
-      let hide = !active.contains(e.node) || macRouteCollapsed(snapshot, e.node)
-      if view.isHidden != hide { view.isHidden = hide }
-    }
-  }
-
   func performNavigationBack() -> Bool {
     guard let session, !routeSheets.transitioning else { return false }
     let button = appToolbarBack(self)

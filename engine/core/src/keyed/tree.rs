@@ -654,7 +654,13 @@ fn populate_one<V>(
         }
         s.begin_keyed(base)
     })?;
-    let id = turn.mount_row(parent, parent, label, node.kind, None)?;
+    let id = turn.mount_row(
+        parent,
+        &mut InsertPoint::Before(parent),
+        label,
+        node.kind,
+        None,
+    )?;
     turn.body_paint(id, Some(node.declaration))?;
     turn.text_present(id, row.text.is_some())?;
     if let Some(name) = name {

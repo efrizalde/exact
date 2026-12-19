@@ -364,6 +364,7 @@ fn due_label(plan: &Plan, due: exact_core_plan::Due) -> (&'static str, exact_pla
         exact_core_plan::Due::Then(i) => {
             ("then", plan.action(plan.mutations[i].then.unwrap()).name)
         }
+        exact_core_plan::Due::Completion(_, action) => ("completion", plan.action(action).name),
         exact_core_plan::Due::Queue(i) => ("queue", plan.mutations[i].name),
         exact_core_plan::Due::Timer(i) => ("task", plan.action(plan.timers[i].action).name),
         exact_core_plan::Due::Poll(i) => ("poll", plan.resources[i].name),
@@ -477,13 +478,9 @@ fn land(
             return Ok(());
         }
     }
-    let pending_land = session.due().is_some_and(|(at, d)| {
-        at <= session.now()
-            && matches!(
-                d,
-                exact_core_plan::Due::Then(_) | exact_core_plan::Due::Queue(_)
-            )
-    });
+    let pending_land = session
+        .due()
+        .is_some_and(|(at, d)| at <= session.now() && d.is_mutation());
     if pending_land {
         Err("# refused: too many timer fires".into())
     } else {

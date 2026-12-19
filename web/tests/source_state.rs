@@ -683,9 +683,7 @@ component Card(id: string):
 "#;
 const MOUNTED_APP: &str =
     r#"{"name":"Mounted","app":{"id":"dev.exact.web.mounted","name":"Mounted"}}"#;
-/// The published page of `source` with `manifest`, its requests at boot
-/// read first so that the steps name the instance's.
-fn mounted_page(source: &str, manifest: &str, development: bool) -> Value {
+fn mounted_html(source: &str, manifest: &str, development: bool) -> String {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
     std::fs::write(temp.path().join("app.json"), manifest).unwrap();
@@ -696,7 +694,11 @@ fn mounted_page(source: &str, manifest: &str, development: bool) -> Value {
         fragment: None,
     });
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    std::fs::read_to_string(temp.path().join("site/index.html")).unwrap()
+}
+/// Read the requests at boot so the steps name the instance's request.
+fn mounted_page(source: &str, development: bool) -> Value {
+    let html = mounted_html(source, MOUNTED_APP, development);
     let booted = hostless(&json!({"html":html,"steps":[],"ids":MOUNTED_IDS})).unwrap();
     json!({"html":html,"steps":mounted_at(&booted["requests"]),"ids":MOUNTED_IDS})
 }
@@ -714,7 +716,7 @@ fn an_unmounted_instance_retires_on_the_web_as_on_the_engine() {
         assert_eq!(want["requests"].as_array().unwrap().len(), 3, "{want}");
         assert_eq!(want["cancellations"], 1, "{want}");
         assert_eq!(remounted(&want["frames"]), Vec::<String>::new(), "{want}");
-        let page = mounted_page(source, MOUNTED_APP, development);
+        let page = mounted_page(source, development);
         let html = page["html"].as_str().unwrap();
         assert_eq!(html.matches(STAND_IN_BACK).count(), 1, "{development}");
         assert_eq!(hostless(&page).unwrap(), want, "development: {development}");
@@ -729,7 +731,7 @@ fn kept_the_old_answer(found: &[String]) -> bool {
 fn seeded_web_unmount_that_keeps_the_old_answer_is_refused() {
     let want = journey(MOUNTED, &mounted_steps(0, 1), MOUNTED_IDS);
     for development in [false, true] {
-        let mut page = mounted_page(MOUNTED, MOUNTED_APP, development);
+        let mut page = mounted_page(MOUNTED, development);
         let html = page["html"].as_str().unwrap();
         assert_eq!(html.matches(STAND_IN_BACK).count(), 1, "the seed's anchor");
         page["html"] = json!(html.replace(STAND_IN_BACK, "this.kept="));
@@ -754,7 +756,7 @@ const KEYED_BACK: &str = "resources[i].value=this.initial()";
 fn seeded_a_keyed_page_retires_an_unmounted_instance_as_the_engine_does() {
     let source = keyed_mounted();
     for development in [false, true] {
-        let page = mounted_page(&source, MOUNTED_APP, development);
+        let page = mounted_page(&source, development);
         let html = page["html"].as_str().unwrap();
         assert_eq!(html.matches(KEYED_BACK).count(), 1, "{development}");
         assert_eq!(html.matches(STAND_IN_BACK).count(), 0, "{development}");
@@ -791,26 +793,52 @@ fn account_mounted() -> String {
     let source = MOUNTED.replace(anchor, &format!("{anchor}{account}"));
     format!("{shape}{source}")
 }
-/// The account runtime's two gate wrappers, each calling with the row.
-const ACCOUNT_GATE: &str = "gate.call(row,p0)";
+const ACCOUNT_GATE: &str = "gate.call(this,item)";
 #[test]
 fn seeded_an_account_wrapped_gate_puts_the_stand_in_back_on_remount() {
     let source = account_mounted();
     let manifest = include_str!("auth-cookie/app.json");
+    // Only the session is asked at boot. The component asks on confirmation.
+    let mut steps = mounted_steps(1, 2);
+    let session = json!({"reply":0,"headers":{"Exact-Login":"none","Cache-Control":"no-store"},"body":{"state":"signed-out","subject":"","error":""}});
+    steps.as_array_mut().unwrap().insert(0, session);
+    let run = |html: &str| {
+        let mut seen = hostless(&json!({"html":html,"steps":steps,"ids":MOUNTED_IDS})).unwrap();
+        assert_eq!(seen["requests"][0], "https://app.example/auth/session");
+        assert_eq!(seen["requests"][1], "https://cards.example/a");
+        seen["frames"].as_array_mut().unwrap().remove(0);
+        assert_eq!(seen["cancellations"], 1, "{seen}");
+        remounted(&seen["frames"])
+    };
     for development in [false, true] {
-        let page = mounted_page(&source, manifest, development);
-        let html = page["html"].as_str().unwrap();
-        assert_eq!(html.matches(ACCOUNT_GATE).count(), 2, "{development}");
+        let html = mounted_html(&source, manifest, development);
+        assert_eq!(html.matches(ACCOUNT_GATE).count(), 1, "{development}");
         assert_eq!(html.matches(STAND_IN_BACK).count(), 1, "{development}");
-        let seen = hostless(&page).unwrap();
-        let found = remounted(&seen["frames"]);
-        assert_eq!(found, Vec::<String>::new(), "{development}: {seen}");
-        assert_eq!(seen["cancellations"], 1, "{development}: {seen}");
-        // Seed: wrappers that call the gate without its row.
-        let mut seeded = page.clone();
-        seeded["html"] = json!(html.replace(ACCOUNT_GATE, "gate(p0)"));
-        let found = remounted(&hostless(&seeded).unwrap()["frames"]);
+        assert_eq!(run(&html), Vec::<String>::new(), "{development}");
+        // Seed a wrapper that loses the row when calling its gate.
+        let found = run(&html.replace(ACCOUNT_GATE, "gate(item)"));
         assert!(kept_the_old_answer(&found), "{development}: {found:?}");
+    }
+}
+/// The login generation goes only to the page's own origin (LLP 1172.009 E5). The page
+/// double's `fetch` refuses a request to another origin that carries it, so a seeded runtime
+/// that sends it everywhere never asks the other origin.
+#[test]
+fn seeded_a_login_generation_sent_to_another_origin_is_refused() {
+    let source = account_mounted();
+    let manifest = include_str!("auth-cookie/app.json");
+    let session = json!({"reply":0,"headers":{"Exact-Login":"none","Cache-Control":"no-store"},"body":{"state":"signed-out","subject":"","error":""}});
+    let asked = |html: &str| {
+        let input = json!({"html":html,"steps":[session],"ids":MOUNTED_IDS});
+        hostless(&input).unwrap()["requests"].clone()
+    };
+    let guard = "if(url.origin!==location.origin)return send();";
+    for development in [false, true] {
+        let html = mounted_html(&source, manifest, development);
+        assert_eq!(html.matches(guard).count(), 1, "{development}");
+        let own = "https://app.example/auth/session";
+        assert_eq!(asked(&html), json!([own, "https://cards.example/a"]));
+        assert_eq!(asked(&html.replace(guard, "")), json!([own]));
     }
 }
 /// P9: a plan with no component-owned resource under a region arm has no
@@ -956,7 +984,7 @@ fn a_mounted_scalar_read_tracks_inputs_as_the_engine_does() {
     assert_eq!(expected["frames"][2]["got"], "b:");
     assert_eq!(expected["frames"][8]["got"], "b:remounted");
     for development in [false, true] {
-        let mut page = mounted_page(&source, MOUNTED_APP, development);
+        let mut page = mounted_page(&source, development);
         page["steps"] = steps.clone();
         assert_eq!(
             hostless(&page).unwrap(),
@@ -970,7 +998,7 @@ fn a_mounted_scalar_read_tracks_inputs_as_the_engine_does() {
     let expected = journey(&same_url, &reuse, MOUNTED_IDS);
     assert_eq!(expected["cancellations"], 0);
     assert_eq!(expected["requests"].as_array().unwrap().len(), 2);
-    let mut page = mounted_page(&same_url, MOUNTED_APP, false);
+    let mut page = mounted_page(&same_url, false);
     page["steps"] = reuse;
     assert_eq!(hostless(&page).unwrap(), expected);
 }

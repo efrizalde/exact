@@ -23,7 +23,9 @@ source me() -> Profile:
   url "https://app.example.org/api/me"
 ```
 
-Call `me()` from a resource gated on `account.state == "signed-in"`. Send writes to the same backend using a declared source and mutation. A `{secret:…}` source header is refused by the web publisher. The current cookie-session publisher supports an interactive page without Contract routes. See the [account manifest](tests/auth-cookie/app.json) and [working Contract reads and writes](tests/auth-cookie/app.contract).
+Read `exactAccount()` in a resource named `account` and gate the `me()` resource on `account.state == "signed-in"`. The manifest alone leaves requests anonymous. Send writes to the same backend using a declared source and mutation. The web publisher refuses a `{secret:…}` source header.
+
+All routes in a live, whole document share the session. A routed account page keeps drafts in memory and refuses `persist`. Use the [login middleware](tests/auth-cookie/login.mjs) on every same-origin source and both account POSTs. It checks the reserved `Exact-Login` header against the cookie before calling the API and confirms the same login on every accepted answer. Follow the [backend contract](../contract/reference/APP-JSON.md#web-cookie-sessions) even on pages without routes. See the [account manifest](tests/auth-cookie/app.json), [Contract reads and writes](tests/auth-cookie/app.contract) and [two-route example](tests/auth-cookie/routed.contract).
 
 ### Porting an Exact 2 data module
 

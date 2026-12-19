@@ -163,8 +163,7 @@ func accessibilityContainerView(_ object: NSObject) -> UIView? {
   }
   return current as? UIView
 }
-@inline(__always)
-private func updateTabBarTestIdentifierHook<T: UIView>(_: T, _: UInt32, _: String?) {}
+private func updateTabBarTestIdentifierHook(_: some UIView, _: UInt32, _: String?) {}
 @available(iOS 17.0, *)
 @MainActor
 @inline(__always)

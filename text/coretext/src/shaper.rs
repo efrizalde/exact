@@ -97,7 +97,7 @@ pub struct CoreTextShaper {
     /// (`target == context`, 1 Unicode scalar), exact on all faces including
     /// AAT and emoji because no neighbor context exists.
     single_char_cache: HashMap<(FontId, Lang, BidiLevel, FeatureSetId, char), ShapedRun>,
-    /// Bounded session-local cache of OpenType-certified space-delimited words.
+    /// Exact isolated runs and words certified for assembly across spaces.
     word_cache: WordCache,
     /// Cached Core Text typesetter option dictionaries: `[None, Some(0), Some(1)]`.
     typesetter_opts: [Option<CfDictionary>; 3],
@@ -512,7 +512,7 @@ impl Shaper for CoreTextShaper {
             }
         }
         if is_isolated && single_char.is_none() {
-            if let Some(cached) = self.try_shape_single_word(req) {
+            if let Some(cached) = self.try_shape_isolated_run(req) {
                 return cached;
             }
             if !rtl {
@@ -644,6 +644,7 @@ impl Shaper for CoreTextShaper {
                 .insert((req.font, req.lang, req.level, req.features, ch), template);
         } else if is_isolated && resolved_font == req.font {
             let slice = &req.paragraph[req.target.clone()];
+            let mut harvested = false;
             if !rtl && single_clean_run && slice.as_bytes().contains(&b' ') {
                 let sp_gid = self
                     .fonts
@@ -657,7 +658,7 @@ impl Shaper for CoreTextShaper {
                         level: req.level,
                         features: req.features,
                     };
-                    self.harvest_ltr_words_from_run(
+                    harvested = self.harvest_ltr_words_from_run(
                         key,
                         sp_gid,
                         slice,
@@ -666,8 +667,9 @@ impl Shaper for CoreTextShaper {
                         shaped.unsafe_to_break.as_deref(),
                     );
                 }
-            } else if !slice.as_bytes().contains(&b' ') {
-                self.insert_isolated_word(req, &shaped);
+            }
+            if !harvested {
+                self.insert_isolated_run(req, &shaped);
             }
         }
         shaped
@@ -687,20 +689,25 @@ impl Shaper for CoreTextShaper {
         let requested = self
             .fonts
             .resolve_font(style.font, style.size, style.weight);
-        if text.is_ascii() && self.fonts.covers_printable_ascii(requested, text) {
-            return vec![(0..text.len(), requested)];
-        }
         if let Some(mask) = self.fonts.ascii_cmap_mask(requested) {
-            let all_covered_western = text.chars().all(|ch| {
-                if ch.is_ascii() {
-                    let b = ch as u8;
-                    (0x20..=0x7E).contains(&b)
-                        && (mask[(b as usize) >> 6] & (1u64 << ((b as usize) & 63))) != 0
-                } else {
-                    is_western_typography_punct(ch) && self.fonts.covers_char(requested, ch)
-                }
-            });
-            if all_covered_western {
+            // Layout handles tabs and line breaks without a font glyph.
+            let covered = |b: u8| {
+                matches!(b, b'\n' | b'\r' | b'\t')
+                    || ((0x20..=0x7E).contains(&b)
+                        && mask[usize::from(b >> 6)] & (1u64 << (b & 63)) != 0)
+            };
+            let all_covered = if text.is_ascii() {
+                text.bytes().all(covered)
+            } else {
+                text.chars().all(|ch| {
+                    if ch.is_ascii() {
+                        covered(ch as u8)
+                    } else {
+                        is_western_typography_punct(ch) && self.fonts.covers_char(requested, ch)
+                    }
+                })
+            };
+            if all_covered {
                 return vec![(0..text.len(), requested)];
             }
         }

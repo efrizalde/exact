@@ -20,7 +20,8 @@ pub(crate) struct Reading {
     keyboard: Option<Keyboard>,
     adjusted: Option<[f32; 4]>,
     guide: Option<[i32; 4]>,
-    vertical_bar_edge: u16,
+    vertical_bar_edge: u8,
+    sidebar_available: u8,
     generation: u64,
 }
 
@@ -64,7 +65,7 @@ pub fn geometry_view(plan: &Plan) -> bool {
     plan.resources.iter().any(|row| view_fields(plan, row) != 0)
 }
 
-fn wants_vertical_bar(plan: &Plan, row: &ResourcesRow) -> bool {
+fn wants_chrome(plan: &Plan, row: &ResourcesRow, name: &str) -> bool {
     plan.str(row.source) == "exactGeometry"
         && plan.type_(row.ty).fields.iter().any(|id| {
             let field = plan.field(id);
@@ -73,15 +74,19 @@ fn wants_vertical_bar(plan: &Plan, row: &ResourcesRow) -> bool {
                     plan.type_(ty)
                         .fields
                         .iter()
-                        .any(|i| plan.str(plan.field(i).name) == "verticalBarEdge")
+                        .any(|i| plan.str(plan.field(i).name) == name)
                 })
         })
 }
 
-pub fn geometry_vertical_bar(plan: &Plan) -> bool {
-    plan.resources
-        .iter()
-        .any(|row| wants_vertical_bar(plan, row))
+/// Select edge observation and sidebar availability independently.
+pub fn geometry_chrome(plan: &Plan) -> (bool, bool) {
+    let reads = |name| {
+        plan.resources
+            .iter()
+            .any(|row| wants_chrome(plan, row, name))
+    };
+    (reads("verticalBarEdge"), reads("sidebarAvailable"))
 }
 
 /// A keyboard read can be the only reason to sample a mounted controller.
@@ -250,19 +255,29 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
                 _ => None,
             })
         }),
-        "chrome" => fields.optional(ty, reading.vertical_bar_edge != 0, |ty| {
-            record(plan, ty, |field, ty| match field {
-                "verticalBarEdge" => fields.optional(ty, reading.vertical_bar_edge != 0, |_| {
-                    Some(Value::str(
-                        ["", "unspecified", "leading", "trailing"]
-                            .get(reading.vertical_bar_edge as usize)?,
-                    ))
-                }),
-                "overscan" => fields.optional(ty, false, |_| Some(Value::str(""))),
-                "sidebarAvailable" => fields.optional(ty, false, |_| Some(Value::Bool(false))),
-                _ => None,
-            })
-        }),
+        "chrome" => fields.optional(
+            ty,
+            reading.vertical_bar_edge != 0 || reading.sidebar_available != 0,
+            |ty| {
+                record(plan, ty, |field, ty| match field {
+                    "verticalBarEdge" => {
+                        fields.optional(ty, reading.vertical_bar_edge != 0, |_| {
+                            Some(Value::str(
+                                ["", "unspecified", "leading", "trailing"]
+                                    .get(reading.vertical_bar_edge as usize)?,
+                            ))
+                        })
+                    }
+                    "overscan" => fields.optional(ty, false, |_| Some(Value::str(""))),
+                    "sidebarAvailable" => {
+                        fields.optional(ty, reading.sidebar_available != 0, |_| {
+                            Some(Value::Bool(reading.sidebar_available == 2))
+                        })
+                    }
+                    _ => None,
+                })
+            },
+        ),
         _ => None,
     })
 }
@@ -299,6 +314,7 @@ struct Entry {
     target: Option<SlotId>,
     wants_scroll: bool,
     wants_edge: bool,
+    wants_sidebar: bool,
     adjustment: Option<(u32, [f32; 4])>,
     reading: Reading,
     answer: Value,
@@ -327,8 +343,9 @@ impl Samples {
         let mut chain = false;
         for (index, row) in plan.resources.iter().enumerate() {
             if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
-                let wants_edge = wants_vertical_bar(plan, row);
-                chain |= plan.str(row.source) == "exactNativeChain" || wants_edge;
+                let wants_edge = wants_chrome(plan, row, "verticalBarEdge");
+                let wants_sidebar = wants_chrome(plan, row, "sidebarAvailable");
+                chain |= plan.str(row.source) == "exactNativeChain" || wants_edge || wants_sidebar;
                 safe |= plan
                     .type_(row.ty)
                     .fields
@@ -359,6 +376,7 @@ impl Samples {
                         target: None,
                         view: request,
                         wants_edge,
+                        wants_sidebar,
                         wants_scroll: plan.str(row.source) == "exactGeometry"
                             && plan
                                 .type_(row.ty)
@@ -628,6 +646,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             adjusted: None,
             guide: None,
             vertical_bar_edge: 0,
+            sidebar_available: 0,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
             minimum: frame.owner.and_then(|owner| {
@@ -699,11 +718,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .and_then(|id| self.read_box(id, document))
                         .unwrap_or_default()
                 };
-                if entry.wants_edge && reading.frame.is_some() {
-                    reading.vertical_bar_edge = target
+                if (entry.wants_edge || entry.wants_sidebar) && reading.frame.is_some() {
+                    if let Some(owner) = target
                         .and_then(|id| self.native_chain(id, bands.as_ref()))
-                        .and_then(|chain| chain.first().map(|e| e.vertical_bar_edge))
-                        .unwrap_or_default();
+                        .and_then(|chain| chain.first().copied())
+                    {
+                        if entry.wants_edge {
+                            reading.vertical_bar_edge = owner.vertical_bar_edge;
+                        }
+                        if entry.wants_sidebar {
+                            reading.sidebar_available = owner.sidebar_available;
+                        }
+                    }
                 }
                 // A recycled row can retain its slot while changing mount generation.
                 let current = |generation: u32| {
@@ -753,6 +779,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         view: entry.view,
                         wants_scroll: entry.wants_scroll,
                         wants_edge: entry.wants_edge,
+                        wants_sidebar: entry.wants_sidebar,
                         adjustment,
                         answer: project(&reading),
                         reading,

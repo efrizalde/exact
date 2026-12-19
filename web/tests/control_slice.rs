@@ -225,14 +225,17 @@ fn missing_choice_sequences_publish() {
         "choice-removed",
         &source.replace("state choices = [\"a\",\"b\"]", "state choices = [\"a\"]"),
     );
-    publish("choice-static-missing", "component App\n  view\n    select value=\"missing\" aria-label=\"Control\"\n      option \"Alpha\" value=\"a\"\n      option \"Beta\" value=\"b\"\n");
+    let missing = publish("choice-static-missing", "component App\n  view\n    select value=\"missing\" aria-label=\"Control\"\n      option \"Alpha\" value=\"a\"\n      option \"Beta\" value=\"b\"\n");
+    assert!(missing
+        .iter()
+        .all(|page| page.contains("hidden disabled selected>")));
     publish("choice-empty", "component App\n  state choice = \"\"\n  action edit(v: string)\n    choice = v\n  view\n    select value=choice input=edit aria-label=\"Control\"\n      option \"Empty\" value=\"\" disabled=true\n      option \"Other\" value=\"other\"\n");
 }
 #[test]
 fn resource_options_follow_region_ownership() {
     let source="type Choice = {\n  id: string,\n  value: string,\n}\nsource load() -> Choice[]:\n  url \"https://controls.example/options\"\ncomponent App:\n  resource choices = load() as shape Choice[] else empty()\n  state shown = true\n  action reload:\n    refresh choices\n  action toggle:\n    shown = !shown\n  view:\n    column:\n      select value=\"b\" aria-label=\"Control\":\n        for c in choices key=c.id:\n          option c.value value=c.value\n      button press=reload testId=\"reload\":\n        text \"Reload\"\n      button press=toggle testId=\"toggle\":\n        text \"Toggle\"\n";
     publish("options-resource", source);
-    publish("options-conditional",&source.replace("        for c in choices key=c.id\n          option c.value value=c.value", "        if shown\n          for c in choices key=c.id\n            option c.value value=c.value"));
+    publish("options-conditional",&source.replace("        for c in choices key=c.id:\n          option c.value value=c.value", "        if shown:\n          for c in choices key=c.id:\n            option c.value value=c.value"));
 }
 #[test]
 fn range_step_base_agrees_with_the_runner() {

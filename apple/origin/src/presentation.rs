@@ -8,6 +8,8 @@ use crate::probe::{EditDoor, Probe, ProbeWake};
 use crate::OriginEngine;
 use exact_apple_session::identifiers::{self, Cursor, Receive};
 use exact_engine_api::{Engine, Event, Verdict, Viewport};
+#[cfg(exact_native)]
+use exact_engine_api::{ShownIdentity, ShownInputs};
 use exact_scene::{Acknowledgement, Observation, Target};
 #[cfg(any(test, feature = "timer"))]
 use std::collections::VecDeque;
@@ -20,6 +22,8 @@ pub(super) struct Presentation {
     started: Certified,
     #[cfg(feature = "startup-probe")]
     started: exact_origin_start::Started<OriginEngine, EditDoor>,
+    #[cfg(exact_native)]
+    identity: ShownIdentity,
     error: String,
     output: String,
     #[cfg(any(test, feature = "timer"))]
@@ -47,7 +51,7 @@ struct HostClock {
 /// One posted arrival, at its session-clock reading.
 #[cfg(any(test, feature = "timer"))]
 enum Arrival {
-    /// A press or text on its displayed target.
+    /// An input on its displayed target.
     Input {
         at: f64,
         target: Target,
@@ -78,7 +82,11 @@ impl Presentation {
             let answers = started.answers();
             started.with_door(|writer| EditDoor::new(writer, answers, probe_wake))
         };
+        #[cfg(exact_native)]
+        let mut started = started;
         Box::into_raw(Box::new(Self {
+            #[cfg(exact_native)]
+            identity: started.engine.0.shown_identity(),
             started,
             error: String::new(),
             output: String::new(),
@@ -236,7 +244,7 @@ impl Presentation {
         self.started.engine.0.slot(name)
     }
 
-    /// Post a press or text. A timed origin records it with its arrival for the deferred run.
+    /// A timed origin records input with its arrival for the deferred run.
     fn input(&mut self, target: Target, input: Event) -> bool {
         #[cfg(any(test, feature = "timer"))]
         if let Some(at) = self.arrival() {
@@ -249,21 +257,19 @@ impl Presentation {
     }
 
     fn post_input(&mut self, target: Target, input: Event) -> bool {
+        #[cfg(exact_native)]
+        let identity = self.identity;
         self.verdict(
             "post input against its displayed target",
             |engine| {
-                engine.post(match input {
-                    // AppKit activation already carries its displayed target.
-                    #[cfg(all(exact_native, exact_host_appkit))]
-                    Event::Native {
-                        kind: exact_scene::NativeEvent::Activate,
-                        ..
-                    } => input,
-                    _ => Event::Shown {
-                        revision: target.revision,
-                        generation: target.generation,
-                        input: Box::new(input),
-                    },
+                // Capturing the session retires direct posts, even for a targeted Activate.
+                #[cfg(exact_native)]
+                return engine.post_shown(identity, target.revision, target.generation, input);
+                #[cfg(not(exact_native))]
+                engine.post(Event::Shown {
+                    revision: target.revision,
+                    generation: target.generation,
+                    input: Box::new(input),
                 })
             },
             &[Verdict::Queued],
@@ -628,30 +634,13 @@ entry!(exact_origin_view_acknowledge_dialogs(
     s,
     ack: *const Acknowledgement,
     context: *mut c_void,
-    receive: extern "C" fn(*mut c_void, u32, bool)
+    receive: exact_apple_session::captured_session::DialogReceiver
 ) -> bool {
-    match s.started.engine.0.acknowledge_dialogs(*ack) {
-        Ok(commands) => {
-            for cmd in commands {
-                if matches!(
-                    cmd.action,
-                    exact_engine_api::DialogAction::ShowModal
-                        | exact_engine_api::DialogAction::Close
-                ) {
-                    receive(
-                        context,
-                        cmd.target,
-                        cmd.action == exact_engine_api::DialogAction::ShowModal,
-                    );
-                }
-            }
-            true
-        }
-        Err(verdict) => {
-            s.error = format!("dialog acknowledgement {verdict:?}; acknowledge the applied revision");
-            false
-        }
-    }
+    s.call(|engine| {
+        let commands = engine.acknowledge_dialogs(*ack)
+            .map_err(|v| format!("dialog acknowledgement {v:?}; acknowledge the applied revision"))?;
+        exact_apple_session::captured_session::deliver_dialog_commands(commands, context, receive)
+    }).is_some()
 });
 
 #[cfg(exact_native)]

@@ -132,3 +132,60 @@ fn page_resources_and_scroll_actions_select_independent_links() {
         }
     }
 }
+
+#[test]
+fn failure_handlers_alone_select_the_extension_and_scheduler() {
+    let plain = r#"source store() -> number:
+  url "https://requests.example/save"
+component App:
+  state note = ""
+  mutation saved as shape number
+  action save:
+    send saved = store()
+  view:
+    column:
+      button "Save" press=save
+      text note
+"#;
+    let arm = plain.replace(
+        "  action save:",
+        "    on failed(e):\n      note = e.reason\n  action save:",
+    );
+    let plan = contract::compile(&arm).unwrap();
+    let base = contract::compile(plain).unwrap();
+    for (p, enabled) in [(&plan, true), (&base, false)] {
+        let product = exact_core_link::emit(p).unwrap();
+        for selected in [
+            ".with_failures()",
+            "Decoder::with_failures",
+            "FAILURE_RECORDS",
+            "SCHEDULED_HTTP_SENDS",
+        ] {
+            assert_eq!(
+                product.contains(selected),
+                enabled,
+                "{selected} in {product}"
+            );
+        }
+        assert_eq!(
+            p.populated_tables_mask() & exact_plan::table_id::FAILURE_MASK != 0,
+            enabled
+        );
+        let bytes = p.encode();
+        assert_eq!(
+            exact_plan::Plan::decode_admitted::<{ exact_plan::table_id::BASE_MASK }>(&bytes)
+                .is_err(),
+            enabled
+        );
+        assert_eq!(exact_plan::Plan::decode(&bytes).unwrap().encode(), bytes);
+    }
+    let mut invalid = plan.clone();
+    invalid
+        .mutation_failures
+        .push(plan.mutation_failures[0].clone());
+    assert!(invalid.validate().is_err());
+    invalid.mutation_failures.pop();
+    invalid.mutation_failures[0].action = plan.handlers[0].action;
+    assert!(invalid.validate().is_err());
+    assert_failure_reader(&arm);
+}

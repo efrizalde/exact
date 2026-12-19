@@ -584,25 +584,16 @@ where
     #[doc(hidden)]
     pub fn finish_journal_replay(&mut self) -> bool {
         #[cfg(exact_native)]
-        {
-            if self.view.dialogs.discard_replay() {
-                if let Ok(fresh) = self
-                    .receiver
-                    .epoch
-                    .construction(self.view.scene.session())
-                    .stamp
-                    .scene_generation()
-                {
-                    self.view.generation = fresh;
-                    if let Ok(scene) = Scene::new(self.view.scene.session(), fresh) {
-                        self.view.scene = scene;
-                    }
-                }
-                return true;
+        if self.view.dialogs.selected {
+            let presentation = self.receiver.epoch.construction(self.view.scene.session());
+            if let Ok(fresh) = presentation.stamp.scene_generation() {
+                self.restore_scene_generation(fresh);
             }
-            return false;
+            self.view.dialogs.clear_open();
+            self.view.status.restart_presentation();
+            self.view.last = None;
+            return true;
         }
-        #[cfg(not(exact_native))]
         false
     }
 

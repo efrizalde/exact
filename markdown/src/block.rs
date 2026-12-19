@@ -58,7 +58,7 @@ pub(crate) struct Block {
 }
 
 impl Block {
-    fn new(kind: BlockKind, range: B) -> Self {
+    pub(crate) fn new(kind: BlockKind, range: B) -> Self {
         Self {
             kind,
             group: range.clone(),
@@ -280,18 +280,79 @@ pub fn has_fence_marker(source: &str) -> bool {
     source.lines().any(|line| fence(line).is_some())
 }
 
-/// Byte offsets of actual fence lines, including any leading spaces.
-/// Use the block pass alone so indexing a document need not style its text.
-pub fn fence_byte_offsets(source: &str) -> impl Iterator<Item = usize> {
-    let blocks = if has_fence_marker(source) {
+/// Whether a line continues an existing table. Even an escaped pipe
+/// keeps the line in the table. The cell pass handles escapes.
+pub fn continues_table(line: &str) -> bool {
+    line.contains('|')
+}
+
+/// Whether a line could separate a table header from its rows.
+pub fn has_table_rule(source: &str) -> bool {
+    source.contains('|') && source.lines().any(table_rule)
+}
+
+/// The context an editor needs to style a hard line in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceLine {
+    /// A line that can need other lines for inline styling.
+    Text,
+    /// A blank separator outside code.
+    Blank,
+    /// An opening code fence.
+    OpenFence,
+    /// A line between fences, including an empty one.
+    Code,
+    /// A closing code fence.
+    CloseFence,
+    /// The alignment line belongs with its table header.
+    TableRule,
+    /// A data row. Each cell has its own inline scope.
+    TableRow,
+}
+
+/// Classify lines without scanning inline markup. Include the empty
+/// line after a final newline. A table can consume apparent fences.
+pub fn source_lines(source: &str) -> impl Iterator<Item = SourceLine> + '_ {
+    use SourceLine::*;
+
+    let blocks = if has_fence_marker(source) || has_table_rule(source) {
         scan(source)
     } else {
         Vec::new()
     };
-    blocks
-        .into_iter()
-        .filter(|block| block.kind == BlockKind::Fence)
-        .map(|block| block.range.start)
+    let mut blocks = blocks.into_iter().peekable();
+    let mut inside = false;
+    let mut offset = 0;
+    source.split('\n').map(move |line| {
+        let start = offset;
+        offset += line.len() + 1;
+        while blocks.peek().is_some_and(|b| b.range.end < start) {
+            blocks.next();
+        }
+        if let Some(block) = blocks.peek() {
+            match block.kind {
+                BlockKind::Fence if block.range.start == start => {
+                    inside = !inside;
+                    return if inside { OpenFence } else { CloseFence };
+                }
+                BlockKind::Table if start >= block.content[1].start => {
+                    return if start == block.content[1].start {
+                        TableRule
+                    } else {
+                        TableRow
+                    };
+                }
+                _ => {}
+            }
+        }
+        if inside {
+            Code
+        } else if is_blank_line(line) {
+            Blank
+        } else {
+            Text
+        }
+    })
 }
 
 #[test]
@@ -303,9 +364,18 @@ fn seeded_table_rows_and_code_are_not_fences() {
     assert!(has_fence_marker(table));
     let code = "   ````rust\r\n```\r\n~~~\r\n````more\r\n";
     let source = format!("{table}{code}  `````");
+    use SourceLine::*;
     assert_eq!(
-        fence_byte_offsets(&source).collect::<Vec<_>>(),
-        [table.len(), table.len() + code.len()]
+        source_lines(&source).collect::<Vec<_>>(),
+        [Text, TableRule, TableRow, OpenFence, Code, Code, Code, CloseFence]
+    );
+    assert_eq!(
+        source_lines("~~~\n\n").collect::<Vec<_>>(),
+        [OpenFence, Code, Code]
+    );
+    assert_eq!(
+        source_lines("--- | ---\n").collect::<Vec<_>>(),
+        [Text, Blank]
     );
 }
 
@@ -441,10 +511,7 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
         {
             block.kind = BlockKind::Table;
             let mut last = i + 1;
-            while lines
-                .get(last + 1)
-                .is_some_and(|l| l.text.contains('|') && !l.text.trim().is_empty())
-            {
+            while lines.get(last + 1).is_some_and(|l| continues_table(l.text)) {
                 last += 1;
             }
             block.range = start..lines[last].start + lines[last].text.len();

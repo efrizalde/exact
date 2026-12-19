@@ -39,7 +39,8 @@ pub mod wire;
 
 pub use atoms::{Atom, AtomFace, AtomForm, AtomKind, AtomRole, Atoms};
 pub use block::{
-    fence_byte_offsets, has_fence_marker, is_blank_line, starts_list_item, starts_marked_block,
+    continues_table, has_fence_marker, has_table_rule, is_blank_line, source_lines,
+    starts_list_item, starts_marked_block, SourceLine,
 };
 pub use edit::{edit, Command, Edit};
 pub use pieces::{pieces, pieces_with, spoken, AtomPiece, Piece, Role};
@@ -50,8 +51,8 @@ pub use segment::{
 };
 pub use selection::{selection, Selection};
 pub use style::{
-    style, style_with, Footnote, LinkSyntax, Paragraph, ParagraphKind, Replaced, Replacement, Span,
-    Styled,
+    style, style_table_row, style_with, Footnote, LinkSyntax, Paragraph, ParagraphKind, Replaced,
+    Replacement, Span, Styled,
 };
 
 /// Bold.

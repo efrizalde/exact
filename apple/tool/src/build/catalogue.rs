@@ -48,14 +48,6 @@ fn fixture_directory(name: &str) -> PathBuf {
         .join(format!("{name}-{}", std::process::id()))
 }
 
-fn names(simulator: bool) -> (&'static str, &'static str, &'static str) {
-    if simulator {
-        ("simulator", "iphonesimulator", "cache:apple-simulator")
-    } else {
-        ("device", "iphoneos", "cache:apple-device")
-    }
-}
-
 pub(super) fn declared(name: &str) -> bool {
     std::env::var("EXACT_HOURLY_PREBUILT")
         .is_ok_and(|names| names.split_whitespace().any(|candidate| candidate == name))

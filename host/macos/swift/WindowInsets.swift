@@ -1,15 +1,12 @@
 import AppKit
 
 struct WindowSample: Equatable {
-  var content: SIMD4<Float>?
-  var screen: SIMD4<Float>?
+  var content, screen: SIMD4<Float>?
   var frames: Frames?
   var scheme = SchemeReading()
 
   struct Frames: Equatable {
-    let session: CGRect
-    let content: CGRect
-    let display: CGRect
+    let session, content, display: CGRect
     let safe: SIMD4<Float>
   }
 
@@ -81,18 +78,22 @@ final class WindowSource: NSObject {
       height: rect.height)
   }
 
-  func sample(_ host: NSView, safe hostSafe: NSEdgeInsets) -> WindowSample {
+  func sample(
+    _ host: NSView, safe hostSafe: NSEdgeInsets, _ zoom: MacPageZoom = MacPageZoom()
+  ) -> WindowSample {
     if window !== host.window { observe(host) }
     var result = WindowSample(scheme: scheme.reading)
     guard let window else { return result }
+    // Page zoom maps both window-point readings to the session's logical points.
     if readsWindowContent, let content = window.contentView {
-      let bounds = content.bounds
-      let rect = content.convert(window.contentLayoutRect, from: nil)
-      let low = max(0, rect.minY - bounds.minY)
-      let high = max(0, bounds.maxY - rect.maxY)
+      let frame = content.convert(content.bounds, to: nil)
+      let rect = window.contentLayoutRect
+      let safe = zoom.insets(
+        NSEdgeInsets(
+          top: max(0, frame.maxY - rect.maxY), left: max(0, rect.minX - frame.minX),
+          bottom: max(0, rect.minY - frame.minY), right: max(0, frame.maxX - rect.maxX)))
       result.content = SIMD4(
-        Float(content.isFlipped ? low : high), Float(max(0, bounds.maxX - rect.maxX)),
-        Float(content.isFlipped ? high : low), Float(max(0, rect.minX - bounds.minX)))
+        Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left))
     }
     if readsNativeChain, let content = window.contentView {
       let safe = content === host ? hostSafe : content.safeAreaInsets
@@ -106,7 +107,7 @@ final class WindowSource: NSObject {
         safe: SIMD4(Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left)))
     }
     if readsScreen, let display = window.screen {
-      let safe = display.safeAreaInsets
+      let safe = zoom.insets(display.safeAreaInsets)
       result.screen = SIMD4(
         Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left))
     }

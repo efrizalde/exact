@@ -764,7 +764,8 @@ fn when_publishes_just_the_selected_arm() {
 }
 
 #[test]
-fn window_start_accepts_only_the_literal_default() {
+fn window_start_requires_a_literal_and_a_presenter_for_end() {
+    use exact_core_plan::AdmissionHost as Host;
     use exact_plan::{BindingKind, BindingsRow};
     use exact_schema::PropId;
 
@@ -795,8 +796,17 @@ fn window_start_accepts_only_the_literal_default() {
             .missing;
         assert_eq!(missing.get("list.window-policy"), Some(&1), "{missing:?}");
     };
+    let end = contract::compile(&source.replace(start, r#"scroll-start="end""#)).unwrap();
+    let places = matches!(Host::CURRENT, Host::UIKit | Host::AndroidHybrid);
+    assert_eq!(exact_core_link::emit(&end).is_ok(), places);
+    assert_eq!(
+        exact_core_link::emit_module_development(&end, false, false).is_ok(),
+        places
+    );
+    if !places {
+        refused(&end);
+    }
     for option in [
-        r#"scroll-start="end""#,
         r#"scroll-start="start" scroll-restoration="manual""#,
         r#"scroll-start="start" keep-mounted=[79]"#,
     ] {

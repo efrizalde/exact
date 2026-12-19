@@ -425,21 +425,21 @@ fn build_dialog_tail(
 pub(crate) fn encode_dialog_tail(
     buf: &mut Vec<u8>,
     whole: bool,
-    force_emit: bool,
     snapshot: &Snapshot,
     test_ids: &std::collections::HashMap<u32, String>,
     state: &mut DialogHostState,
 ) {
+    let force_emit = std::mem::take(&mut state.pending_tail_sync) || whole;
     if state.hidden_roots.is_empty() && state.open.is_empty() && state.last_tail.is_none() {
         state.projection_dirty = false;
         return;
     }
-    if !whole && !force_emit && !state.projection_dirty && state.last_tail.is_some() {
+    if !force_emit && !state.projection_dirty && state.last_tail.is_some() {
         return;
     }
     let tail = build_dialog_tail(snapshot, state, test_ids);
     state.projection_dirty = false;
-    if !whole && !force_emit && state.last_tail.as_ref() == Some(&tail) {
+    if !force_emit && state.last_tail.as_ref() == Some(&tail) {
         return;
     }
     let is_empty_tail = tail.dialogs.is_empty() && tail.open_stack.is_empty();
