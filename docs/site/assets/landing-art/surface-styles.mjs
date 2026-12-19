@@ -28,7 +28,8 @@ export function createSurfaceStyles(uniforms) {
     float lighting(vec3 n) {
       float key = max(0.0, dot(n, normalize(vec3(-0.65, 0.8, 0.9))));
       float rim = pow(1.0 - max(n.z, 0.0), 3.0);
-      return clamp(0.20 + key * 0.64 + rim * 0.12, 0.0, 1.0);
+      return clamp(mix(0.20, 0.36, lightMode) + key * mix(0.64, 0.58, lightMode)
+        + rim * mix(0.12, 0.08, lightMode), 0.0, 1.0);
     }
     vec3 blockNormal(float cellSize) {
       float cell = max(1.0, cellSize * pixelScale);
@@ -59,7 +60,7 @@ export function createSurfaceStyles(uniforms) {
       float highlight = pow(max(dot(n, normalize(vec3(-0.4, 0.6, 1.0))), 0.0), 24.0);
       float shade = clamp(lighting(n) + relief + highlight * 0.16, 0.035, 0.97);
       float ink = step(threshold(cell), shade);
-      gl_FragColor = vec4(vec3(mix(0.005, 0.94, ink)), 1.0);
+      gl_FragColor = vec4(vec3(mix(mix(0.005, 0.055, lightMode), mix(0.94, 0.98, lightMode), ink)), 1.0);
       #include <colorspace_fragment>
     }
   `);

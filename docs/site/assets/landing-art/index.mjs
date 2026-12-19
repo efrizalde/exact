@@ -194,9 +194,9 @@ class LandingArt {
       this.scene = new Scene();
       this.camera = new PerspectiveCamera(40, 522 / 524.411, 1, 2000);
       this.camera.position.z = 760;
-      this.blend = styleBlend(this.renderer);
-      this.warmed = false;
       this.flowers = bloom(this.renderer);
+      this.blend = styleBlend(this.renderer, this.flowers.uniforms.lightMode);
+      this.warmed = false;
       // Match the innermost SVG ring's center at the stage's reference size.
       this.flowers.group.position.set(0.631395988, -0.631923470, 0);
       this.scene.add(this.flowers.group);

@@ -4,12 +4,12 @@ import { createSurfaceStyles } from './surface-styles.mjs';
 import { createTactileStyles } from './tactile-styles.mjs';
 import { createPokeBall } from './poke-ball.mjs';
 
-function studioReflection(renderer, polished = false) {
+function studioReflection(renderer, polished = false, lightMode = false) {
   const studio = new Scene();
   const geometry = new SphereGeometry(40, 32, 16);
   const material = new ShaderMaterial({
     side: BackSide, toneMapped: false,
-    uniforms: { polished: { value: polished ? 1 : 0 } },
+    uniforms: { polished: { value: polished ? 1 : 0 }, lightMode: { value: lightMode ? 1 : 0 } },
     vertexShader: `
       varying vec3 direction;
       void main() {
@@ -20,14 +20,16 @@ function studioReflection(renderer, polished = false) {
     fragmentShader: `
       varying vec3 direction;
       uniform float polished;
+      uniform float lightMode;
       void main() {
         vec3 n = normalize(direction);
         float key = dot(n, normalize(vec3(-0.65, 0.8, 0.9))) * 0.5 + 0.5;
         float fill = pow(max(dot(n, normalize(vec3(0.8, 0.2, -0.5))), 0.0), 2.0);
-        float value = 0.12 + key * 0.78 + fill * 0.18;
+        float value = mix(0.12, 0.36, lightMode) + key * mix(0.78, 1.15, lightMode) + fill * 0.18;
         float upper = smoothstep(-0.25, 0.45, n.y * 0.9 - n.x * 0.2);
         float edge = smoothstep(0.35, 0.98, -n.z);
-        float silver = 0.055 + upper * 0.78 + smoothstep(0.325, 0.875, key) * 0.24 + edge * 0.42;
+        float silver = mix(0.055, 0.24, lightMode) + upper * mix(0.78, 1.10, lightMode)
+          + smoothstep(0.325, 0.875, key) * 0.24 + edge * 0.42;
         gl_FragColor = vec4(vec3(mix(value, silver, polished)), 1.0);
       }
     `,
@@ -185,6 +187,8 @@ function skeletonSphere(radius, uniforms) {
 export function pearl(uniforms, renderer) {
   const environment = studioReflection(renderer);
   const chromeEnvironment = studioReflection(renderer, true);
+  const lightEnvironment = studioReflection(renderer, false, true);
+  const lightChromeEnvironment = studioReflection(renderer, true, true);
   const radius = 142.164;
   const surface = new SphereGeometry(radius, 64, 48);
   const material = new MeshStandardMaterial({
@@ -210,6 +214,8 @@ export function pearl(uniforms, renderer) {
     new Mesh(surface, painted.pixel), new Mesh(surface, painted.ascii), voxel.mesh,
     new Mesh(surface, painted.oil), skeleton.mesh, tactile.clay, tactile.cell,
     pokeBall.mesh, new Mesh(surface, painted.pixelHologram)];
+  const physicalMaterials = [holographic, voxel.material, ...tactile.materials, ...pokeBall.materials];
+  let currentLightMode;
   const sphere = new Group();
   sphere.add(...modes);
   modes.forEach((mesh, index) => { mesh.visible = index === 0; });
@@ -221,6 +227,16 @@ export function pearl(uniforms, renderer) {
       if (mode === 2) tactile.balloon.quaternion.copy(rotation).invert();
     },
     update(rotation, mode = 0) {
+      const lightMode = uniforms.lightMode.value > 0.5;
+      if (currentLightMode !== lightMode) {
+        currentLightMode = lightMode;
+        material.envMap = (lightMode ? lightChromeEnvironment : chromeEnvironment).texture;
+        for (const surface of physicalMaterials) surface.envMap = (lightMode ? lightEnvironment : environment).texture;
+        holographic.color.setHex(lightMode ? 0xb8b8b8 : 0x707070);
+        holographic.iridescence = lightMode ? 0.78 : 1;
+        holographic.envMapIntensity = lightMode ? 1.35 : 1.8;
+        voxel.material.color.setHex(lightMode ? 0xd4d4d4 : 0xc7c7c7);
+      }
       const reveal = uniforms.reveal.value;
       const progress = Math.max(0, Math.min(1, reveal / 0.3));
       const growth = progress * progress * (3 - 2 * progress);
@@ -243,6 +259,7 @@ export function pearl(uniforms, renderer) {
       thickness.dispose();
       voxel.dispose(); skeleton.dispose(); tactile.dispose();
       environment.dispose(); chromeEnvironment.dispose();
+      lightEnvironment.dispose(); lightChromeEnvironment.dispose();
     },
   };
 }

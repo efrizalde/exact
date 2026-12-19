@@ -9,7 +9,7 @@ const halftoneKernel = HalftoneShader.fragmentShader
   .replace(/\bgl_FragColor\b/g, 'halftoneResult')
   .replace(/texture2D\(\s*tDiffuse,/g, 'halftoneSample(tDiffuse,');
 
-export function styleBlend(renderer) {
+export function styleBlend(renderer, lightMode) {
   if (!renderer.extensions.has('EXT_color_buffer_float')) {
     return {
       resize() {},
@@ -31,6 +31,7 @@ export function styleBlend(renderer) {
   });
   const uniforms = {
     ...UniformsUtils.clone(HalftoneShader.uniforms),
+    lightMode,
     firstPixelated: { value: 0 }, secondPixelated: { value: 0 },
     firstLayer: { value: targets[0].texture }, secondLayer: { value: targets[1].texture },
     mixAmount: { value: 0 }, firstToneMapped: { value: 1 }, secondToneMapped: { value: 1 },
@@ -52,6 +53,7 @@ export function styleBlend(renderer) {
       uniform sampler2D firstLayer; uniform sampler2D secondLayer;
       uniform float mixAmount; uniform float firstToneMapped; uniform float secondToneMapped;
       uniform float firstPixelated; uniform float secondPixelated;
+      uniform float lightMode;
       varying vec2 samplePosition;
       uniform mat3 surfaceRotation;
       #include <tonemapping_pars_fragment>
@@ -75,7 +77,9 @@ export function styleBlend(renderer) {
           float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
           vec3 pastel = mix(color / max(peak, 0.03), vec3(1.0), 0.18);
           pastel *= mix(0.40, 0.95, sqrt(clamp(luminance, 0.0, 1.0)));
-          vec3 dots = mix(vec3(0.0025), pastel, halftoneResult.r);
+          vec3 ground = mix(vec3(0.0025), vec3(0.94, 0.96, 0.98), lightMode);
+          vec3 ink = pastel * mix(1.0, 0.42, lightMode);
+          vec3 dots = mix(ground, ink, halftoneResult.r);
           return vec4(dots * value.a, value.a);
         }
         vec3 color = value.rgb / max(value.a, 0.00001);

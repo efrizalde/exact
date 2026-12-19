@@ -130,9 +130,8 @@ function cellSphere(radius, environment, membraneTexture) {
   });
   group.add(new Mesh(membraneGeometry, material));
   return {
-    group, material,
-    update(rotation, time) {
-      for (const inner of innerMaterials) inner.envMapRotation.copy(rotation);
+    group, materials: [material, ...innerMaterials],
+    update(time) {
       for (const [index, blob] of blobs.entries()) {
         const form = forms[index], phase = index * 2.1;
         const drift = time * 0.55 + phase;
@@ -171,11 +170,11 @@ export function createTactileStyles(radius, surface, environment) {
     envMap: environment.texture, envMapIntensity: 1,
   });
   const cell = cellSphere(radius, environment, clayMaps.bump);
-  const materials = [clayMaterial, cell.material, balloonMaterial];
+  const materials = [clayMaterial, ...cell.materials, balloonMaterial];
   return {
-    clay: new Mesh(surface, clayMaterial), cell: cell.group, balloon: new Mesh(surface, balloonMaterial),
+    materials, clay: new Mesh(surface, clayMaterial), cell: cell.group, balloon: new Mesh(surface, balloonMaterial),
     update(rotation, time, animateCell) {
-      if (animateCell) cell.update(rotation, time);
+      if (animateCell) cell.update(time);
       for (const material of materials) material.envMapRotation.copy(rotation);
     },
     dispose() {
