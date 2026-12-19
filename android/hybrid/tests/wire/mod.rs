@@ -60,6 +60,7 @@ pub struct Node {
     pub text: String,
     pub label: String,
     pub test_id: String,
+    pub image_url: String,
     pub placeholder: String,
     pub picker: Option<(u8, i32, i32)>,
     pub field_insets: [f32; 4],
@@ -262,7 +263,7 @@ impl Mirror {
             if mask & MASK_META_STR != 0 {
                 node.label = r.string();
                 node.test_id = r.string();
-                let _image = r.string();
+                node.image_url = r.string();
                 node.placeholder = r.string();
                 let has_hints = r.u8();
                 node.picker = None;

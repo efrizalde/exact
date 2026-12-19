@@ -329,6 +329,21 @@ pub(super) fn emit_for(
     )
 }
 
+pub(super) fn supports_open_paint(
+    host: AdmissionHost,
+    id: exact_kernel_style::StyleId,
+    field: Option<exact_core_plan::paint::PaintField>,
+) -> bool {
+    use exact_core_plan::paint::PaintField as F;
+    field.is_some_and(F::supports_open_scalar)
+        || host == AdmissionHost::AppKit
+            && (id == exact_kernel_style::StyleId::PlaceholderColor
+                || matches!(
+                    field,
+                    Some(F::Fill | F::Stroke | F::CaretColor | F::ColorScheme)
+                ))
+}
+
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
 
 pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {

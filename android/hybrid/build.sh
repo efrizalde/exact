@@ -333,10 +333,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-scroll-snap --has-layout-motion --has-list-reveals "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_scroll_snap has_layout_motion has_list_reveals has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_field_sizing < "$stage/plan-flags"
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events < "$stage/plan-flags"
 if [ "$material_sp" != 0 ]; then
     has_font_typography=1
     cp "$root/android/hybrid/app/src/material/WindowFont.kt" "$stage/WindowFont.kt"
@@ -767,6 +767,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$has_images" = "1" ] && [ "$base" = "ExactSymbolStub.kt" ]; then
         continue
     fi
+    if [ "$has_image_events" = "1" ] && [ "$base" = "ImageEventsStub.kt" ]; then
+        continue
+    fi
     if [ "$has_images" = "1" ] && [ "$base" = "ImageStoreStub.kt" ]; then
         continue
     fi
@@ -894,6 +897,12 @@ fi
 if [ "$has_images" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/symbols/ExactSymbolRenderer.kt"
     for imf in "$root"/android/hybrid/app/src/main/java/exact/android/images/*.kt; do
+        if [ "$has_image_events" != "1" ]; then
+            case "${imf##*/}" in
+                ImageEvents.kt) continue ;;
+                ImageResults.kt) imf="$root/android/hybrid/compile/ImageResultsStub.kt" ;;
+            esac
+        fi
         set -- "$@" "$imf"
     done
 fi
@@ -1069,6 +1078,9 @@ compile_host() {
             rm "$stage/classes/exact/android/ExactProtocolKt.class"
         fi
     fi
+    # The image event stub has only a constant and unreachable extension functions.
+    rm -f "$stage/classes/exact/android/ImageEventsStubKt.class" \
+        "$stage/classes/exact/android/images/ImageResultsStubKt.class"
     # The default activity base is a compile-time Kotlin type alias.
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \

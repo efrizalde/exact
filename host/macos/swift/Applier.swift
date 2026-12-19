@@ -1,6 +1,13 @@
 import AppKit
 import QuartzCore
 
+extension Snapshot {
+  func displayNone(_ id: UInt32) -> Bool {
+    let authored: ExactSceneAuthored? = row(id, .authored)
+    return (authored?.state ?? 0) & macDisplayNoneMask != 0
+  }
+}
+
 /// Cumulative device-pixel edge snapping (1/64 pt layout units snapped half-up to backing scale)
 /// so adjacent boxes never hairline-gap on Retina or 1x displays (`LLP 1252` D1/D4).
 struct PixelGrid {
@@ -356,7 +363,6 @@ extension SessionView {
       if !preTriggers.isEmpty { markScrollAncestors(preTriggers) }
     }
     restoreMacCovers(self, snapshot, revision, &inertRoots)
-    restoreMacScaleVisibility(self, snapshot, revision)
     let positions = ScrollPositionWrites(revision, snapshot)
     accessibilityRoots += try snapshot.apply(revision)
     fades.retire(self, snapshot, removed, whole) { appRowRecycleContainsOld(recyclePlan, $0) }
@@ -509,7 +515,11 @@ extension SessionView {
       let projected = node.kind == SceneKind.field.rawValue && isAppToolbarChromeNode(snapshot, id)
       let tier =
         projected ? SceneTier.nothing : (routeRoots.contains(id) ? .view : snapshot.tier(node))
-      if tier == .nothing {
+      // A layout-only box needs a view while hidden to contain its mounted descendants.
+      if tier == .nothing,
+        !(node.kind == SceneKind.box.rawValue && snapshot.firstChild(id) != nil
+          && snapshot.displayNone(id))
+      {
         if let old = views[id] {
           if !whole { movedParents.insert(id) }
           retireAppBoxShadow(self, id)
@@ -528,8 +538,11 @@ extension SessionView {
       let (view, fresh) = ensureView(
         for: id, node: node, snapshot: snapshot, pool: &pool,
         dirtyParentViews: &dirtyParentViews, focusChanged: &focusTopologyChanged)
-      if previous === view, placementOnly.contains(id) {
-        if view is SceneTextView || type(of: view) == SceneBoxView.self { continue }
+      if previous === view, placementOnly.contains(id), !changedRoots.contains(id),
+        view is SceneTextView || type(of: view) == SceneBoxView.self,
+        !view.isHidden, !macScaleCollapsed(snapshot, id)
+      {
+        continue
       }
       if previous == nil { newlyMountedIds.append(id) }
       let nextZ = try configureView(
@@ -658,7 +671,6 @@ extension SessionView {
       ? 0
       : reorderSubviews(
         in: snapshot, revision: revision, onlyParents: whole ? nil : dirtyParentViews)
-    if macosHasRouter { syncEntryVisibility(in: snapshot) }
     transitions.apply(self, snapshot)
     fades.apply(self, snapshot, updates)
     let reordered = !reorderedParents.isEmpty
@@ -701,6 +713,7 @@ extension SessionView {
   @discardableResult
   private func retireView(_ id: UInt32, detach: Bool = true, recycle: Bool = false) -> NSView? {
     MacImageResults.reset(self, id: id)
+    hiddenByScene.remove(id)
     guard let view = views.removeValue(forKey: id) else { return nil }
     fieldMaterials.remove(id)
     retireMacNativeView(view)
@@ -933,6 +946,18 @@ extension SessionView {
   ) throws -> CGFloat {
     let disabled = (node.flags & SceneFlag.disabled) != 0
     let inert = snapshot.inert(id)
+    let closedDialog = macosHasDialogs && isClosedAppDialog(self, id, snapshot)
+    if closedDialog {
+      hiddenByScene.remove(id)
+      if !view.isHidden { view.isHidden = true }
+    } else if snapshot.displayNone(id) || routeRoots.hides(id) || macScaleCollapsed(snapshot, id) {
+      if !view.isHidden {
+        view.isHidden = true
+        hiddenByScene.insert(id)
+      }
+    } else if hiddenByScene.remove(id) != nil {
+      view.isHidden = false
+    }
     // AppKit can draw a button bezel beyond a zero-size projected header.
     if inert, fresh || !view.isHidden, macHeaderCovered(snapshot, id) { view.isHidden = true }
     let axHidden = inert || snapshot.hiddenByAuthor(id)
@@ -1056,10 +1081,7 @@ extension SessionView {
         box.needsDisplay = true
       }
 
-      // Hide closed `<dialog>` subtrees until opened by `MacDialogHost`.
-      let closed = macosHasDialogs && isClosedAppDialog(self, id, snapshot)
-      if closed { box.isHidden = true }
-      if macosHasMaterial { applyAppMaterialOnBox(box, id, snapshot, self, closed: closed) }
+      if macosHasMaterial { applyAppMaterialOnBox(box, id, snapshot, self, closed: closedDialog) }
       if !fresh { applyAppBoxShadow(box, id, snapshot, self) }
 
       var (role, subrole) = mapAppKitRole(

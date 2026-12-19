@@ -173,7 +173,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 state
                     .data
                     .as_ref()
-                    .map(|data| data.mutations(&self.plan, sends, &writes, head, mutation_reply))
+                    .map(|data| {
+                        data.mutations(&self.plan, sends, &mut writes, head, mutation_reply)
+                    })
                     .transpose()?
                     .flatten()
             } else {

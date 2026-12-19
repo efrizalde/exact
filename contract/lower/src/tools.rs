@@ -158,10 +158,9 @@ fn walk(root: &Component, body: &[Stmt], next: &mut Vec<usize>, out: &mut Vec<(S
         match s {
             Stmt::Command { name, span, .. } => out.push((name.clone(), *span)),
             Stmt::Send { target, .. } => {
-                let then = (root.mutations.iter().find(|m| &m.name == target))
-                    .and_then(|m| m.then.as_ref())
-                    .and_then(|(name, _)| action(name));
-                next.extend(then);
+                if let Some(m) = root.mutations.iter().find(|m| &m.name == target) {
+                    next.extend(m.continuations().filter_map(|(name, _)| action(name)));
+                }
             }
             Stmt::If {
                 then, otherwise, ..

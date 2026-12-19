@@ -6,10 +6,10 @@
 use super::*;
 
 impl Parser<'_> {
-    /// `mutation NAME as shape T [queue | parallel] [refreshes a, b] [then action]`. The
+    /// `mutation NAME as shape T [queue | parallel] [refreshes a, b] [then action] [on failed(e)]`. The
     /// clauses after the shape may continue on deeper-indented lines, in the same order
     /// (`then` on the next line was `syntax-expected-section`).
-    pub(super) fn mutation(&mut self) -> R<MutationDecl> {
+    pub(super) fn mutation(&mut self, actions: &mut Vec<Action>) -> R<MutationDecl> {
         let span = self.expect_word("mutation")?;
         let name = self.named_ident(span)?;
         let shape = if self.at_ident("as") {
@@ -68,7 +68,7 @@ impl Parser<'_> {
         }
         if !refreshes.is_empty()
             && matches!(self.peek_kind(), TokenKind::Ident(word)
-                if !matches!(word.as_str(), "queue" | "parallel" | "refreshes" | "then"))
+                if !matches!(word.as_str(), "queue" | "parallel" | "refreshes" | "then" | "on"))
         {
             return self.err(
                 "syntax-expected-newline",
@@ -101,12 +101,35 @@ impl Parser<'_> {
                 ),
             );
         }
-        self.newline()?;
+        let failed = if self.clause_ahead("on", &mut continued) {
+            let at = self.next().span;
+            self.expect_word("failed")?;
+            self.expect_punct("(")?;
+            let (param, binder) = self.ident()?;
+            self.expect_punct(")")?;
+            let (requires, body) = self.action_body(at)?;
+            let handler = format!("@failed:{name}");
+            actions.push(Action {
+                name: handler.clone(),
+                params: vec![Param {
+                    name: param,
+                    ty: Some(TypeExpr::Named("Failure".into(), binder)),
+                    span: binder,
+                }],
+                requires,
+                body,
+                span: at,
+            });
+            Some((handler, at))
+        } else {
+            self.newline()?;
+            None
+        };
         if continued && !matches!(self.peek_kind(), TokenKind::Dedent | TokenKind::Eof) {
             return self.err(
                 "syntax-expected",
                 format!(
-                    "a mutation's continued lines hold `queue` or `parallel`, `refreshes …` and `then …`, in that order; found {}",
+                    "a mutation's continued lines hold `queue` or `parallel`, `refreshes …`, `then …` and `on failed(e)`, in that order; found {}",
                     describe(self.peek_kind())
                 ),
             );
@@ -120,6 +143,7 @@ impl Parser<'_> {
             mode,
             refreshes,
             then,
+            failed,
             span,
         })
     }

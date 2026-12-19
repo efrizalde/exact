@@ -43,7 +43,8 @@ pub fn translate(plan: &Plan, space: Constraints, links: Links) -> Result<Vec<u8
 
 /// Link transport diagnostics only for plans that inspect failure records.
 pub fn needs_failure_records(used: &Counts) -> bool {
-    used.contains_key("opcode.FailureMutation")
+    used.contains_key("table.mutation_failures")
+        || used.contains_key("opcode.FailureMutation")
         || used.contains_key("opcode.FailureResource")
         || used.contains_key("opcode.FailureMoreResource")
 }

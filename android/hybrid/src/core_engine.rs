@@ -77,10 +77,11 @@ fn from_plan(
     }
     #[cfg(all(not(exact_core_product), not(exact_canvas_images)))]
     if exact_core_link::plan_uses_images(plan) {
-        return Err(
-            "plan uses node.Image, which requires --cfg exact_canvas_images on android/hybrid"
-                .into(),
-        );
+        return Err("node.Image requires --cfg exact_canvas_images on Android".into());
+    }
+    #[cfg(all(not(exact_core_product), exact_canvas_images, not(exact_native)))]
+    if exact_core_link::plan_uses_image_events(plan) {
+        return Err("Android image handlers require --cfg exact_native".into());
     }
     #[cfg(all(not(exact_core_product), not(exact_video)))]
     if exact_core_link::plan_uses_video(plan) {

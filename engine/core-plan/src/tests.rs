@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, path::Path};
 mod admission_tests;
 #[path = "code_pool_tests.rs"]
 mod code_pool_tests;
+#[path = "computed_tests.rs"]
+mod computed_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
@@ -27,7 +29,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
-    decoder: Decoder::new(u32::MAX, true),
+    decoder: Decoder::with_failures(u32::MAX, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -82,6 +84,7 @@ pub(crate) const DYNAMIC: Links = Links {
     data: Some(
         &SOURCES
             .with_members()
+            .with_failures()
             .with_viewport()
             .with_host_facts()
             .with_page(),
@@ -582,6 +585,7 @@ component App:
             .map(|op| format!("opcode.{op:?}")),
     );
     positive.insert("opcode.Call".into());
+    positive.insert("table.mutation_failures".into());
     positive.extend(
         Stdlib::ALL
             .into_iter()
@@ -719,6 +723,8 @@ fn image_errors_require_a_provider_and_an_image_target() {
         (AdmissionHost::AppKit, DYNAMIC),
         (AdmissionHost::Gtk, DYNAMIC),
         (AdmissionHost::Portable, driver),
+        (AdmissionHost::AndroidCanvas, images),
+        (AdmissionHost::AndroidCanvas, driver),
     ] {
         let inspect = |plan: &Plan| links.admit_on(host, plan, |_, _| {}).unwrap();
         let accepted = inspect(&image);
@@ -733,12 +739,17 @@ fn image_errors_require_a_provider_and_an_image_target() {
     for (host, links) in [
         (AdmissionHost::Portable, DYNAMIC),
         (AdmissionHost::Portable, images),
-        (AdmissionHost::AndroidCanvas, DYNAMIC),
-        (AdmissionHost::AndroidCanvas, driver),
     ] {
         let refused = links.admit_on(host, &image, |_, _| {}).unwrap();
         assert_eq!(refused.missing.get("handlers.event.error"), Some(&1));
     }
+    let android = DYNAMIC
+        .admit_on(AdmissionHost::AndroidCanvas, &image, |_, _| {})
+        .unwrap();
+    assert_eq!(
+        android.missing.contains_key("handlers.event.error"),
+        !IMAGE_NODES
+    );
 }
 
 #[test]

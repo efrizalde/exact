@@ -1030,6 +1030,7 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
         (Value::str("40.0000001px"), Set(Length(2560))),
         (Value::Number(0.), Set(Factor(0))),
         (Value::Number(1.5), Set(Factor(1.5_f32.to_bits()))),
+        (Value::str("1.5em"), Set(Factor(1.5_f32.to_bits()))),
         (Value::str("1.25REM"), Set(Rem(1.25_f32.to_bits()))),
         (
             Value::str("2.1267e37rem"),
@@ -1083,7 +1084,7 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
 }
 
 #[test]
-fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
+fn open_text_lengths_subscribe_only_when_a_body_unit_can_arrive() {
     for (expression, required) in [
         ("size", false),
         ("`${size}px`", false),
@@ -1108,6 +1109,13 @@ fn open_line_height_subscribes_only_when_a_body_unit_can_arrive() {
         let links = exact_core_link::emit(&plan).unwrap();
         assert!(links.contains("LineHeights::PLAIN"), "{expression}");
         assert_eq!(links.contains("BODY_READERS"), required, "{expression}");
+        let spacing = contract::compile(&source.replace("line-height", "letter-spacing")).unwrap();
+        let links = exact_core_link::emit(&spacing).unwrap();
+        assert_eq!(
+            links.contains("BODY_READERS"),
+            required,
+            "spacing {expression}"
+        );
     }
 }
 

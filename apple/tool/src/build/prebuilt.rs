@@ -970,15 +970,14 @@ pub(super) fn stamp_with_session<'a>(
     ))
 }
 
-pub(super) fn compile_clock_object(
+/// Compile the clock for the selected SDK. The caller chooses which link step consumes it.
+pub fn compile_clock_object(
     sdk_name: &str,
     triple: &str,
     sdk: &str,
     out: &Path,
-    compile_only: bool,
     reuse: bool,
-    args: &mut Vec<String>,
-) -> Result<()> {
+) -> Result<PathBuf> {
     let mut clock = strings(&[
         "--sdk",
         sdk_name,
@@ -987,7 +986,7 @@ pub(super) fn compile_clock_object(
         triple,
         "-isysroot",
         sdk,
-        "-Oz",
+        if sdk_name == "macosx" { "-O2" } else { "-Oz" },
         "-c",
     ]);
     clock.extend([
@@ -996,15 +995,12 @@ pub(super) fn compile_clock_object(
         root().join("apple/include").display().to_string(),
     ]);
     if reuse {
-        super::native_views::reuse::clock_object(out, &clock)?;
-    } else {
-        clock.extend(["-o".into(), out.join("Clock.o").display().to_string()]);
-        run("xcrun", &clock)?;
+        return super::native_views::reuse::clock_object(out, &clock);
     }
-    if !compile_only {
-        args.push(out.join("Clock.o").display().to_string());
-    }
-    Ok(())
+    let object = out.join("Clock.o");
+    clock.extend(["-o".into(), object.display().to_string()]);
+    run("xcrun", &clock)?;
+    Ok(object)
 }
 
 #[cfg(test)]
