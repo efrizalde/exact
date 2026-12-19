@@ -63,7 +63,8 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
     - `seeded = "cargo test -p exact-macos seeded_"`,
     - Initial Slice 1a `ceiling = 3500` (tracked `.rs` + `.swift` non-test source lines under `host/macos/`, grown explicitly via `grow` pairs per slice `W2`).
   - **Gate vs. hardware units (`loop/tables/units/`):**
-    - Blocking fast unit `loop/tables/units/macos-host.toml` (`gate = true`, runs on both macOS and Linux — gating `xcrun swift-format` checks under `#[cfg(target_os = "macos")]` just like `apple/tests/source_contract.rs:155`, and declaring every cross-package input path under `paths = [...]` per `loop/README.md:103-108`).
+    - `macos-host.toml` blocks on named tests for selection, scene and wire formats, Swift source contracts, packaging and Fieldbook. Share the compiled plan and bytecode within the test binary. Each test owns its app state and store. The revision check formats changed Swift lines on macOS.
+    - `macos-host-full.toml` runs the full default suite hourly on macOS. It formats all host and benchmark sources and runs the native probes with their own Swift bindings. A new window probe enters this suite by default. Keep its selection and refusal cases in the gate (LLP 1172.025 B1).
     - Hourly/manual hardware qualification unit `loop/tables/units/macos-host-appkit.toml` (`gate = false`, `platform = "macos"`) compiling, signing, launching, and verifying real `.app` bundles outside the process (`P16`).
   - **`Governs:` rule (`llp/AGENTS.md:15`):** `host/macos/` will be appended to `**Governs:**` in the same commit that adds tracked files under `host/macos/` (and this RFC gets its row in `llp/0000-exact3.explainer.md` immediately).
 - **Distribution & `P18` note:** Slice 1 (`exact build macos`) uses `HostBuildMode::LocalXcode` (`toolchain/api/src/release_matrix.rs:144-150`) to compile per-plan `exact-apple-session` staticlibs via local Rust/Xcode for in-tree development and hardware measurement. Author-machine checkout-free distribution (`P18`, no `rustc` required on author machines) enters via prebuilt stampable macOS host packs (`macos-dev-host` on `exact_core_dynamic`, mirroring `LLP 1242` D2) in Slice 2 / `exact dev macos` and prebuilt macOS release catalogues in Slice 3 (`LLP 1209.010` D3).
@@ -92,6 +93,7 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
    - Remove the `#[cfg(exact_core_product)] { false }` stub in `apple/inputs/captured.rs:525-529` (which exports `exact_clock_shown_scroll_quiet` on the `inputs` archive selected for scrolling/list apps, matching iOS `swift_link.rs:381-391`) and `apple/inputs/entries.rs:59-63`, forwarding directly to `e.engine.scroll_quiet_interval(node)` (`engine/core-engine/src/input.rs:984-999`). Quiet-band queries on macOS are strictly routed through captured `inputs` recipes (never expected on plain `session`/`transport` archives).
 4. **Shared UIKit-free Darwin Swift:**
    - Reuse compilation of unchanged Swift host inputs across per-app builds and relink each generation with its selected archives (LLP 1258.002 D2, D3).
+   - Both Mac builders use the shared Apple build tool to compile `Clock.c`. Keep `-O2` for macOS and `-Oz` for iOS. Only the link step consumes `Clock.o`.
    - Reuse verbatim (declared in `loop/tables/units/macos-host.toml` `paths`): generated `Scene.h`, `Scene.swift`, `ExglWire.swift`, `apple/include/Session.h`, `apple/include/Clock.h`, `apple/swift/Clock.c`, and (in Slice 1c) `apple/transport/Carrier.h` + `apple/transport/Carrier.swift`.
    - Do **not** compile `SceneAccessibility.swift` (which hardcodes `import UIKit`, `scene/build.rs:406`) into `host/macos/`.
    - Do **not** string-slice `apple/image-pipeline/{ImageDecodeScheduler,ImageDiskCache}.swift`; in Slice 1c, extract their pure CoreGraphics/ImageIO core cleanly so both iOS and macOS share one tested implementation without breaking `apple/tests/source_contract.rs`.
@@ -101,7 +103,9 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
 The macOS CLI checks the SDK in `DEVELOPER_DIR`, then the selected developer directory
 when no override is set. An explicit selection takes precedence over the default Xcode bundle.
 A plan without navigation chrome has no dependency on the covered-header scene table.
-Origin windows omit the text-scale entry that requires a Core or worker session.
+Both Apple hosts share the Origin session bindings and select the clock and
+identifier entries only when needed. Origin windows omit the text-scale entry
+that requires a Core or worker session.
 While AppKit installs a toolbar, its content layout rectangle bounds pointer hits.
 
 The [native view recipe](../contract/reference/docs/recipes/native-views.md) describes the
@@ -154,6 +158,29 @@ declared resources under `Contents/Resources` before signing. It compares source
 at admission and copy time, rejects links and special files, and reserves host paths
 and case-equivalent destinations. A failed build leaves the last published bundle intact.
 
+Both macOS builders keep an ordinary `plan.bin` in raw `EXPL` form unless
+LZFSE saves at least 32 KiB including the 16-byte header. This reserves two
+arm64 pages for the decoder and signed metadata. In a signed release of
+`apps/hello`, compressing 257 bytes to 201 added 20,400 executable bytes.
+In paired signed builds, keeping the raw plan and omitting the decoder
+left Hello unchanged at 1,254,105 bytes. Reusable development hosts and
+apps accepting signed updates always include the reader because the next
+plan can differ.
+
+The header is `EXACTZ1\0` followed by the original byte count as an unsigned
+little-endian 64-bit integer. Reject empty output, lengths above 512 MiB,
+a size mismatch or a missing `EXPL` prefix. Larger plans stay raw. Delivery
+hashes the stored bytes. The plan digest identifies the original bytes.
+For a framed resource, both builders sign that digest with the app in
+`Info.plist` as `ExactPlanSHA256`.
+
+Keep one expanded file in the app's cache directory. Verify its length and
+digest before use. On a miss, verify the decoded bytes and atomically replace
+the file so running apps retain their existing mappings. If the cache is
+unavailable, keep the read-only memory mapping. The primary window releases
+the last delivery reply at first pixel. A framed update borrows its expanded
+bytes only for the duration of the native call.
+
 ### D2. `scene/` ABI Fix, Explicit `exact_scene_colours` Control, and Host Admission (`P11`, `P13`, `P15`)
 
 Use the `macos` package target for both checking and building ordinary apps and local collections. For ordinary apps, `exact check macos` uses the AppKit admission rules for the plan, including scroll padding and scroll margins. The package declaration decides whether a keyboard overlay operation is available. A native text field needs no overlay package.
@@ -190,6 +217,10 @@ For each reachable node, check every possible explicit role against the AppKit s
 
 ### D3. Performance-First AppKit Architecture & AppKit-Correct Mechanics
 
+AppKit hides a view for `display: none`, zero scale, an inactive route or a closed dialog before attaching outer shadows. A hidden view has no outer shadow carriers. These siblings could draw independently and trigger a needless ordering pass on first mount. A layout-only box with children gets a view while hidden so its mounted descendants stay inside it.
+
+An entry change reconfigures each root whose visibility changed even if its node stayed the same. The session restores only views it hid, once all three display, scale and route conditions allow it. Retirement drops that record before reuse. The dialog host controls when a closed dialog opens.
+
 Every structural bottleneck observed in exact2's AppKit host is prevented by design while respecting AppKit's actual view, layer, responder, scrolling, and accessibility contracts:
 
 1. **Lazy `nextKeyView` Tab-loop rebuild (hooked at AppKit's actual traversal entry points):**
@@ -203,6 +234,8 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
    - Space presses the focused control. Return and keypad Enter activate a link. For a button or pressable, read the nearest ancestor's `-exact-return-presses` from the displayed scene, including groups with no native view. Under `descendants`, activate it as for Space. Under `none` or with no declaration, leave Return to the responder chain. A modified key remains available to the shortcut or key handler. Link the ancestor lookup only for plans that use the property.
    - Select the native `KeyboardHints` rank reader when the plan uses `tabindex`. Keep negative ranks out of the key-view loop without changing explicit focus, click handling or accessibility order. Visit positive ranks first, in ascending order with ties in reading order. Follow with zero and implicit stops in reading order. Sort only the positive ranks. Adding, changing or removing a rank invalidates the loop for its next traversal. From a focused negative rank, resume at the next eligible stop in reading order in the requested direction. Leave native validation to AppKit.
    - When the window or its content view holds focus, offer Tab and Shift-Tab to the app once, before AppKit routes the event to a toolbar with Keyboard Navigation on. A handled key leaves the loop untouched. Otherwise start Tab at the first eligible control and Shift-Tab at the last. Follow the declared key-view links between scene buttons, including inside sheets. A segmented control takes the row’s place. Route Tab and Shift-Tab from that control through the owning window’s forward and backward traversal commands. Leave editor traversal to AppKit. The navigation exercises check both origins with key events and window commands. The mail key exercises check that a list can handle Tab without rebuilding the loop.
+   - After Tab or Shift-Tab changes focus, reveal the mounted control in its own window or sheet. Ask AppKit to scroll each enclosing document from the inside out. Convert the control’s bounds again after each move. AppKit accounts for the clip insets, so extend the rectangle only by the safe area the document supplies (LLP 1263.000 D5.1). Before moving any document, check every enclosing scene scroll view. During live scrolling, transfer focus and keep all scroll positions unchanged.
+   - In the navigation exercise, put Pause halfway behind the toolbar. Shift-Tab from Edit must bring Pause to the safe edge within half a point with automatic insets and with document padding. A live scroll keeps its position. Tab back to the visible Edit button must leave the clip still. Moving back to the draft must expose the multiline editor at the same safe edge. In the sheet, start a live scroll in the horizontal strip and then in its enclosing vertical list. In both cases Shift-Tab from the root must focus Done without moving either list. After the gesture ends, repeat Shift-Tab and require Done to be visible in both lists.
    - The navigation exercises change ranks on the same controls and restore natural order. A click on a focused Back control with `tabindex=-1` removes it while the mounted inbox retains the same list, row and native offset. The field exercises skip a negative rank with Tab and Shift-Tab and focus the same editor explicitly.
    - Keep the platform focus ring unless the control declares `outline="none"` or `outline-style="none"`. Apply `suppressFocusRing` to the wrapper and its native focus target, including the document view of a text area. Restore the normal ring when a recycled view loses the flag. Tab traversal and focus events are independent of this visual choice.
    - Rebuild the closed `nextKeyView` cycle only for sequential focus traversal. Prepare it when an editor receives `insertTab:` or `insertBacktab:` because AppKit checks the next valid view before calling the window. The window also prepares the cycle for `selectKeyView(following:)`, `selectKeyView(preceding:)`, `selectNextKeyView(_:)` and `selectPreviousKeyView(_:)`, covering Full Keyboard Access and VoiceOver traversal. Fieldbook checks the first Tab from title to tags. The mail composer checks both directions between To and Cc.
@@ -267,6 +300,18 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      already claimed through either lookup cannot be claimed again.
      The AppKit wire and reuse test claims one of 32 siblings through
      the other parent and takes the other 31 in order.
+   - **First mount.** Assemble new subtrees from the leaves up in sibling
+     order. On a whole revision into an empty host this already gives the
+     final paint order unless a nonzero z rank, an outer shadow or a
+     material can interleave views. In those cases run the usual ordering
+     pass. Only newly allocated views can rely on AppKit defaults.
+     The cold mount window compares pixels and accessibility with a full
+     refresh and checks focus after moving a field and opening a modal.
+     With 664 list rows in `ColdMount.contract` (2,016 views), the median
+     time from the first apply through layout, display and Core Animation
+     flush fell from 63.0 to 55.6 ms across 24 alternating pairs of fresh
+     offscreen release processes. The median paired reduction in retired
+     instructions was 13.6%.
    - **Detached leaves.** After matching rows, keep up to 128 plain boxes,
      128 static labels and 128 glyph views per session. Reuse only detached
      leaves whose drawing, input and accessibility state the host can reset.
@@ -779,8 +824,8 @@ drag live across resizes even if the axis switches back before
 delivery. Compare the pending position and maximum with the
 clip even while its origin is negative inside the leading inset.
 Settle the drag when the gesture ends. Growing the document below
-a stationary row preserves its hover target. When the nearest
-enclosing scene scroll view is live, a revision leaves hover
+a stationary row preserves its hover target. When any enclosing
+scene scroll view is live, a revision leaves hover
 and cursor alone under a resting pointer. A moving row can
 still send a leave before reuse. Pointer motion updates the
 target immediately. Scroll settlement checks it again. Select this
@@ -1098,6 +1143,16 @@ changes in a fixed-size window.
 
 Plans without viewport support and the size-only local origin archive retain the size callback. They install no observer.
 
+#### Window page zoom
+
+Select `setPageZoom` through the window command drain (LLP 1021, LLP 1047.001). Kinds 74 and 75 carry the low and high words of the double in order. Reserve 61 through 65 for text replacement and 66 through 73 for selection (LLP 1258.001 D3), even in windows without an editor. Each session starts at actual size. Refuse a nonpositive or nonfinite factor, clamp positive values to 0.25 through 5 and snap values within 1e-9 of a menu step. Skip a repeated factor.
+
+Keep window chrome and separate sheets in window points. Divide the content frame and safe edges by the factor to report one logical viewport (LLP 1123). Use the same bounds transform for hit testing, accessibility, native children and overlays. Give a page popover its own matching transform and keep its content in logical points during native resize. Leave menu bar popovers in window points. Keep the clip origin in document coordinates, subject to backing pixel alignment (LLP 1057.001.000). Multiply the display scale by the factor for text and raster placement without changing the window backing scale. Refresh that scale even when a simultaneous window resize preserves the logical viewport.
+
+Preserve the content frame when the toolbar changes and use it to size new windows. Snap each page and its descendants to the presenting window’s pixel grid. Recompute their edges on a change of grid even when the page origin stays fixed. The raw hierarchy in LLP 1263.000 D6 reports window points independently of the logical viewport.
+
+The `page_zoom` tests exercise selection, two independent windows, toolbar and auxiliary window sizing, sheet placement, raw insets, pointer conversion, native child geometry, scroll position and reset. At 150% zoom, `status_popover_follows_its_button` checks that the same 240-point popover stays 240 points wide on the menu bar and spans 360 points on the page, including after a resize.
+
 #### External links
 
 The builder takes the built-in `href` schemes from Contract (LLP 1191 D2.4). AppKit hands admitted URLs to `NSWorkspace` so the system chooses the handler. Internal links stay in the session.
@@ -1194,7 +1249,16 @@ A burst of scripted reveals inside the quiet range reports the final offset once
   1. Async HTTP transport via reused `apple/transport/Carrier.swift` + `EXLS`/`EXKP` kept answers (single `transport`/`inputs` archive).
   2. Shared CoreGraphics/ImageIO `ImageDiskCache` / `ImageDecodeScheduler` core (cleanly factored out of `apple/image-pipeline/` without touching `apple/swift/`), `CGImage` image layers + `exact_session_image_sizes` intrinsic sizing, `SceneVectorView` (`exact_vector::bake_uikit`), and route `Entry` stack/tab switching.
      A vector paint row with no resolved colour uses the current appearance’s label colour (LLP 1177.019 §6). An explicit zero RGBA value is transparent. The bitmap cache skips drawings that depend on the system label colour.
-     Bound shapes keep their layers live and outside the bitmap cache. Each view owns its outline and metrics. Only a bound `d` selects the path reader in the per-app archive and the Swift presenter. Bound radii and strokes select the metric updates independently. The shared vector development host includes both.
+     For fixed geometry, defer the first paint until display so the window
+     supplies the scale and appearance. Put a cached image directly on the
+     backing layer. Build shape layers only on a cache miss and release
+     them once the image is cached. Snapshot capture flushes pending paint.
+     Create layers for bound shapes before reading their rows, even before
+     the view has a frame. Keep them live and outside the bitmap cache.
+     Each view owns its outline and metrics. Only a bound `d` selects the
+     path reader in the per-app archive and the Swift presenter. Bound radii
+     and strokes select the metric updates independently. The shared vector
+     development host includes both.
   3. `exact dev macos` (`MacosRunner` backed by a fast-reloading dynamic-core macOS host so `.contract` edits do not trigger a fat-LTO Rust relink, updating `cli/tables/operations.toml`, `help_bytes`, and `cli/REFERENCE.md`).
   4. **Measured Slice 1c Apps:** `apps/apple-list` (against local fixture server), `apps/notes`, and `apps/shop`.
 
@@ -1653,10 +1717,10 @@ prebuilt hosts, signed update plans and plans requiring direct session
 access keep Core on main.
 
 The host keeps one immutable mapping of the bundled plan for the process
-lifetime. When the base address and length both match, the worker can
-borrow that mapping across startup. The decoder borrows node rows,
-bytecode, data and validated string spans from it (LLP 1248 D4).
-Delivered plans and decoded compressed bundles retain their own bytes.
+lifetime, using the verified expansion for a framed resource (D1). When
+the base address and length both match, the worker can borrow that mapping
+across startup. The decoder borrows node rows, bytecode, data and validated
+string spans from it (LLP 1248 D4). A staged update retains its own bytes.
 Both paths validate the input before admission. Validation of a stored
 plan uses one private page and leaves the dispatch cache unchanged.
 

@@ -696,6 +696,13 @@ impl KeyedCollection {
         });
     }
 }
+/// A consecutive insertion advances the mixed rank while keeping
+/// the same following box, even across a zero-width site marker.
+pub(crate) enum InsertPoint {
+    Before(SlotId),
+    Next { at: u32, following: Option<SlotId> },
+}
+
 #[derive(Clone)]
 pub(crate) struct Collections {
     session: u64,
@@ -801,8 +808,12 @@ impl Turn<'_> {
                 s.keyed.orders.clone(),
             )?;
             s.scratch.journal.before_keyed(&s.keyed)?;
-            let order = s.keyed.children(parent);
-            order.insert_in_turn(order.len(), parent, 0)?;
+            if collection.binding.declared_kind.is_none()
+                || s.keyed.parents.get(parent.bits()).is_some()
+            {
+                let order = s.keyed.children(parent)?;
+                order.insert_in_turn(order.len(), parent, 0)?;
+            }
             s.keyed.items.put(parent.bits(), collection);
             Ok(())
         })
@@ -863,7 +874,14 @@ impl Turn<'_> {
                 .get(p)
                 .ok_or(CoreFault::StaleBase)?
                 .validate(base, edits)?;
-            s.begin_keyed(base)
+            s.begin_keyed(base)?;
+            // A removal changes the source before it detaches the child.
+            if s.keyed.parents.get(p.bits()).is_none()
+                && edits.iter().any(|e| !matches!(e, KeyedEdit::Update { .. }))
+            {
+                s.keyed.children(p)?;
+            }
+            Ok(())
         })?;
         let result = self.apply_edits(p, edits, inserted);
         if let Err(e) = result {
@@ -896,7 +914,7 @@ impl Turn<'_> {
     fn mount_row(
         &mut self,
         p: SlotId,
-        before: SlotId,
+        before: &mut InsertPoint,
         text: &str,
         kind: LayoutKind,
         site: Option<StyleSite>,
@@ -969,7 +987,9 @@ impl Turn<'_> {
             .render_with_position
             .is_some();
         let detached = self.session.detach_leading_rows(p, edits, positioned)?;
+        let mut next = None;
         for (i, edit) in edits.drain(..).enumerate() {
+            let prior = next.take();
             let c = self.session.keyed.get(p).unwrap();
             let n = c.order.len();
             let mut positions = 0..0;
@@ -978,7 +998,10 @@ impl Turn<'_> {
                     let text = c.label(&fields, at, 0)?;
                     let named = c.binding.named_text;
                     let is_declared = c.binding.declared_kind.is_some();
-                    let anchor = c.order.select_logical(at).ok();
+                    let mut point = match prior {
+                        Some((index, point)) if index == at => point,
+                        _ => InsertPoint::Before(c.order.select_logical(at).unwrap_or(p)),
+                    };
                     let (kind, site) = if let Some(index) = c.binding.declared_kind {
                         let Some(Scalar::U32(tag)) = fields.get(usize::from(index)) else {
                             return Err(CoreFault::TypeMismatch);
@@ -988,7 +1011,8 @@ impl Turn<'_> {
                     } else {
                         (LayoutKind::Text, Some(StyleSite::default()))
                     };
-                    let id = self.mount_row(p, anchor.unwrap_or(p), &text, kind, site)?;
+                    let id = self.mount_row(p, &mut point, &text, kind, site)?;
+                    next = Some((at + 1, point));
                     if named {
                         self.stage_row_name::<true>(id, &fields)?;
                     }

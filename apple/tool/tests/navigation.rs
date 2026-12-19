@@ -185,7 +185,7 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
             (
                 "direct",
                 "viewport-loses-scroll-origin",
-                "restored scroll starts at its origin under the bar",
+                "stage 4 large title row edges",
             ),
             ("direct", "control", ""),
             ("uncover", "release", ""),
@@ -213,9 +213,9 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                 }
                 // Each of six stages also holds the two outlet comparisons, plus two Detail bar readout checks.
                 let counts = if reset == "direct" {
-                    (74, 11)
+                    (74, 16)
                 } else {
-                    (75, 12)
+                    (75, 17)
                 };
                 if !f.is_empty()
                     || row["comparisons"] != counts.0

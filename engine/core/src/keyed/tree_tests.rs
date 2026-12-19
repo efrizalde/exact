@@ -356,3 +356,87 @@ fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
         assert_eq!(live.fields(id), &[(Field::Role, Some(String::from(key)))]);
     }
 }
+
+#[test]
+fn declared_child_uses_its_source_order_until_a_sibling_arrives() {
+    let mut s = CoreSession::new(1);
+    s.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let node = |name: &str| Node {
+        row: Row {
+            key: name.into(),
+            text: Some(String::from(name)),
+            test_id: None,
+        },
+        declaration: 1,
+        kind: LayoutKind::Text,
+        fields: Vec::new(),
+        children: Vec::new(),
+    };
+    let put = |turn: &mut Turn<'_>, parent, rows| {
+        reconcile(
+            turn,
+            parent,
+            rows,
+            &Instances::default(),
+            &mut Instances::default(),
+            String::as_str,
+            String::eq,
+            |_, _, _, _| Ok(()),
+        )
+    };
+    let parent = s
+        .turn(|turn| {
+            let p = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            put(turn, p, vec![node("a")])?;
+            Ok(p)
+        })
+        .unwrap();
+    let held = s.reader();
+    let a = held.child_order(parent).get(0).unwrap();
+    assert!(s.keyed.parents.get(parent.bits()).is_none());
+    // A deletion needs the old rendered rank even after the source changes.
+    assert!(s
+        .turn(|turn| {
+            assert_eq!(put(turn, parent, vec![]), Ok(()));
+            Err::<(), _>(CoreFault::TypeMismatch)
+        })
+        .is_err());
+    assert!(s.keyed.parents.get(parent.bits()).is_none());
+    assert_eq!(s.collection(parent).unwrap().iter().next(), Some(a));
+    let append = |turn: &mut Turn<'_>| {
+        assert_eq!(turn.document_order(a)?, [0]);
+        turn.layout_node(
+            "tail",
+            Some(parent),
+            LayoutKind::Text,
+            Constraints::default(),
+            StyleSite::default(),
+        )
+    };
+    assert!(s
+        .turn(|turn| {
+            append(turn)?;
+            Err::<(), _>(CoreFault::TypeMismatch)
+        })
+        .is_err());
+    assert!(s.keyed.parents.get(parent.bits()).is_none());
+    let tail = s.turn(append).unwrap();
+    s.turn(|turn| {
+        put(turn, parent, vec![node("a"), node("b")])?;
+        assert_eq!(turn.document_order(a)?, [0]);
+        assert_eq!(turn.document_order(tail)?, [2]);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.reader().child_order(parent).get(2), Some(tail));
+    assert_eq!(held.child_order(parent).len(), 1);
+    assert_eq!(held.child_order(parent).get(0), Some(a));
+}

@@ -96,6 +96,7 @@ def android(app, work, dest, meta, icon):
 def device_product(app, work, meta):
     symbols = work / "App.app.dSYM"
     env = dict(os.environ, EXACT_DEVICE_DSYM=str(symbols),
+               EXACT_DEVICE_ICON_OWNER="xcode" if meta["product"] == "ios" else "linker",
                CARGO_PROFILE_RELEASE_DEBUG="line-tables-only")
     # Resolve the SDK's pinned Rust toolchain even when called from a job directory.
     command = ["cargo", "run", "--offline", "--quiet", "--profile", "host-dev",
@@ -195,6 +196,8 @@ def package_device(copied, symbols, work, dest, meta, icon, privacy):
           and executable == Path(executable).name and (copied / executable).is_file(),
           "unexpected device executable")
     check(re.fullmatch(r"[0-9]+\.[0-9]+", info["MinimumOSVersion"]), "invalid device version")
+    check(not (copied / "Assets.car").exists() and "CFBundleIcons" not in info,
+          "a prelinked icon would overwrite the archive icon")
     check(re.fullmatch(r"[A-Za-z0-9.-]+", meta["id"]), "invalid Apple bundle identifier")
     check(isinstance(plistlib.loads(privacy.read_bytes()), dict), "supply a privacy manifest")
     folder = work / "Package"

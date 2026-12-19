@@ -238,6 +238,7 @@ class ExactActivity : WakeActivity() {
                     Native.destroy(h)
                     return@post
                 }
+                if (LIST_PLACEMENT) PlacementNative.scale(h, windowInsets.density)
                 sized = initialWindow
                 // Before the first revision is taken: a plan without cover is laid out in the safe area.
                 syncViewportFit(h)
@@ -276,6 +277,7 @@ class ExactActivity : WakeActivity() {
         images = ImageStore(this, assets, httpTransport, preloadCache::rewriteOrigin) {
             canvasView.postOnAnimation(flushImagesRunnable)
         }
+        if (IMAGE_EVENTS) images.bindImageEvents(scene, owner, { sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi)
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
         rootLayout = FieldScrollLayout(this)
@@ -296,6 +298,22 @@ class ExactActivity : WakeActivity() {
                 if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.syncNativeViewHost()
             },
         )
+        if (LIST_PLACEMENT) scene.placements.attach({ report ->
+            owner.post {
+                val h = sessionHandle
+                if (h == 0L) return@post
+                if (report.sequence == null) scrollWakeCount += 1
+                report.send(h, nowMs())
+                drainOwner()
+                if (report.live) postOwnerResult { scene.placements.delivered(scene, report) }
+            }
+        }) { node ->
+            val sheet = if (::dialogHost.isInitialized) dialogHost.sheetCanvasFor(node) else null
+            with(sheet ?: canvasView) {
+                scrolledLocally(node)
+                invalidate()
+            }
+        }
         scene.layoutMotion.onFrame {
             canvasView.layoutFrame()
             if (::dialogHost.isInitialized) dialogHost.layoutFrame()
@@ -1059,8 +1077,9 @@ class ExactActivity : WakeActivity() {
                 canvasView.syncAccessibilityTrackingBeforeDelta()
                 if (::dialogHost.isInitialized) dialogHost.syncAccessibilityTrackingBeforeDelta()
                 val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
+                var reveals: ByteBuffer? = null
                 var applied = try {
-                    scene.applyDelta(delta)
+                    reveals = scene.applyDelta(delta)
                     true
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
@@ -1095,7 +1114,9 @@ class ExactActivity : WakeActivity() {
                     }
                 }
                 if (applied) {
+                    if (LIST_PLACEMENT) scene.placements.commit(scene)
                     consecutiveDecodeFailures = 0
+                    canvasView.applyAuthoredScroll()
                     syncSceneImages()
                     if (::videoHost.isInitialized) {
                         videoHost.sync()
@@ -1109,11 +1130,18 @@ class ExactActivity : WakeActivity() {
                     if (scene.editableChanged || scene.editableIds.isNotEmpty()) {
                         syncNativeFields()
                     }
+                    if (LIST_REVEALS && reveals != null) {
+                        val canvas = if (::dialogHost.isInitialized && dialogHost.hasOpenDialog()) {
+                            dialogHost.topCanvas()
+                        } else canvasView
+                        canvas?.revealRows(reveals)
+                    }
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true
                         window.setBackgroundDrawable(null)
                     }
                     canvasView.onSceneUpdated()
+                    if (::dialogHost.isInitialized) dialogHost.onSceneUpdated()
                     if (ExactPredictiveBack.ENABLED) {
                         canvasView.onPredictiveBackSceneUpdated(
                             ::dialogHost.isInitialized && dialogHost.hasOpenDialog(),

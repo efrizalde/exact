@@ -114,7 +114,7 @@ fn open_with_kept(store: &Store, plan: &exact_plan::Plan, kept: Option<&[u8]>) -
     .unwrap()
 }
 
-fn press(session: &mut Session, time: u64) {
+fn press(session: &mut Session, time: u64) -> (u32, u32) {
     fn button(snap: &exact_scene::Snapshot, id: u32) -> Option<(u32, u32)> {
         let item = snap.item(id)?;
         if item.node.flags & exact_scene::flag::PRESSABLE != 0 {
@@ -130,6 +130,49 @@ fn press(session: &mut Session, time: u64) {
         .find_map(|&root| button(snapshot, root))
         .unwrap();
     assert!(session.press(snapshot.header.revision, id, generation, time));
+    (id, generation)
+}
+
+#[cfg(all(exact_android_open_url, exact_list_reveals))]
+#[test]
+fn a_row_reveal_keeps_urls_for_acknowledgement_and_command_only_turns() {
+    let plan = contract::compile(
+        r#"component App:
+  state label = "Jump"
+  action go:
+    label = "Again"
+    openURL("app-settings:")
+    scrollIntoView("chapters", "five")
+    openURL("https://example.com")
+  view:
+    column width=320 height="100%":
+      button label press=go
+      list id="chapters" virtualized=true estimated-item-height=250 listStyle="none" height=350:
+        for chapter in ["one", "two", "three", "four", "five", "six"] key=chapter:
+          column height=250:
+            text chapter
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    let (button, generation) = press(&mut session, 1);
+    let urls = ["app-settings:", "https://example.com"];
+    session.take_delta().unwrap();
+    assert!(session.open_urls.1.is_empty());
+    assert!(session.acknowledge_in_flight());
+    assert_eq!(session.open_urls.1, urls);
+    session.open_urls.1.clear();
+
+    let revision = session.snapshot().header.revision;
+    assert!(session.press(revision, button, generation, 2));
+    session
+        .take_delta()
+        .expect("the mounted row still needs a reveal");
+    assert_eq!(session.snapshot().header.revision, revision);
+    assert_eq!(session.open_urls.1, urls);
+    assert!(session.acknowledge_in_flight());
+    assert!(session.take_delta().is_none());
+    assert_eq!(session.open_urls.1, urls);
 }
 
 #[cfg(not(exact_android_open_url))]

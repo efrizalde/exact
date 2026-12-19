@@ -11,8 +11,14 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 40] {
+) -> [(PathBuf, &'static str, bool); 41] {
     [
+        (
+            "indicator_keyboard",
+            "old.keyboard ? CGFloat(old.keyboardDepth) : nil, CGFloat(bottom)",
+            "old.keyboard ? old.indicators.bottom : nil, indicators.bottom",
+            "changing the indicator policy reclaimed a manual scroll",
+        ),
         (
             "clipped_title",
             "bar.setNeedsLayout()",

@@ -71,7 +71,7 @@ extension ExactMacAppDelegate {
       guard let id = find(name), let view = host.views[id], let snapshot = host.snapshot else {
         fatalError("missing rotated control")
       }
-      let (parent, layout, _) = host.placement(id, in: snapshot)
+      let (parent, layout, _, _) = host.placement(id, in: snapshot)
       let mid = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
       let centre = view.convert(mid, to: parent)
       let tip = view.convert(CGPoint(x: mid.x + 15, y: mid.y), to: parent)

@@ -424,11 +424,11 @@ impl Pages {
     }
 }
 
-pub(super) fn prepare(
+pub(super) fn prepare<const F: usize>(
     index: usize,
     resource: &mut Resource,
     update: Box<dyn Any>,
-    prepared: &mut Prepared,
+    prepared: &mut Prepared<F>,
 ) -> Result<Option<(Question, bool)>, CoreFault> {
     let mut change = update
         .downcast::<Change>()

@@ -156,7 +156,7 @@ pub(super) fn lift(
         });
         ctx.extra_resources.push(lifted);
     }
-    let mut thens = Vec::new();
+    let mut wrappers = Vec::new();
     for m in &c.mutations {
         let refreshes = (m.refreshes.iter())
             .map(|(r, at)| {
@@ -165,21 +165,31 @@ pub(super) fn lift(
                 (root, *at)
             })
             .collect();
-        // A lifted action takes its use's captured props first; the root
-        // runs a `then` with no arguments, so a captured one is called
-        // from an action of its own that holds them.
-        let then = m.then.as_ref().map(|(a, at)| match subst.get(a) {
+        // A lifted action takes its captured props before the argument
+        // supplied by the scheduler. A wrapper supplies those props.
+        let mut continuation = |(a, at): &(String, crate::Span), failed: bool| match subst.get(a) {
             Some(Expr::Call(f, held, _)) if !held.is_empty() => {
-                let wrapper = lifted(&format!("@then:{}", m.name), n);
-                thens.push(Action {
+                let kind = if failed { "failedWrapper" } else { "then" };
+                let wrapper = lifted(&format!("@{kind}:{}", m.name), n);
+                let mut args = held.clone();
+                let mut params = Vec::new();
+                if failed {
+                    params.push(Param {
+                        name: "@error".into(),
+                        ty: Some(crate::TypeExpr::Named("Failure".into(), *at)),
+                        span: *at,
+                    });
+                    args.push(Expr::Ident("@error".into(), *at));
+                }
+                wrappers.push(Action {
                     name: wrapper.clone(),
-                    params: Vec::new(),
+                    params,
                     requires: Vec::new(),
                     body: vec![Stmt::Call {
                         action: format!("{}{f}", calls::MARK),
-                        args: held.clone(),
+                        args,
                         body: Vec::new(),
-                        authored: 0,
+                        authored: usize::from(failed),
                         curried: 0,
                         binding: None,
                         span: *at,
@@ -190,15 +200,16 @@ pub(super) fn lift(
             }
             Some(Expr::Call(f, _, _)) => (f.clone(), *at),
             _ => (a.clone(), *at),
-        });
+        };
         ctx.extra_mutations.push(MutationDecl {
             name: owned[&m.name].clone(),
             refreshes,
-            then,
+            then: m.then.as_ref().map(|a| continuation(a, false)),
+            failed: m.failed.as_ref().map(|a| continuation(a, true)),
             ..m.clone()
         });
     }
-    Some(thens)
+    Some(wrappers)
 }
 
 impl ResourceDecl {

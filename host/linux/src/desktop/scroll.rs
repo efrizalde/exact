@@ -348,6 +348,17 @@ fn layers(field: &Widget) -> impl Iterator<Item = Layer> {
     })
 }
 
+// Otherwise GTK can reveal the first offscreen row on its next frame.
+pub(super) fn retire_press(button: &Widget, parent: &Fixed) {
+    let port = parent
+        .downcast_ref::<Layer>()
+        .filter(|l| !button.has_visible_focus() && l.imp().rows.bounds.get().is_some())
+        .and_then(|l| l.ancestor(ScrolledWindow::static_type()));
+    if let Some((root, port)) = button.root().zip(port) {
+        root.set_focus(Some(&port));
+    }
+}
+
 pub(super) fn watch_caret(field: &Widget, applying: Rc<Cell<bool>>) -> impl Fn(bool) {
     let weak = field.downgrade();
     let pending = Rc::new(Cell::new(false));

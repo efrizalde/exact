@@ -645,7 +645,10 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
 final class MacPopoverHost: NSObject, NSPopoverDelegate {
   private var active: [UInt32: (popover: NSPopover, onClose: (UInt32) -> Void)] = [:]
 
-  func show(_ id: UInt32, content: NSView, anchor: NSView, onClose: @escaping (UInt32) -> Void) {
+  typealias Anchor = (view: NSView, rect: NSRect)
+  func show(_ id: UInt32, content: NSView, anchor: Anchor, onClose: @escaping (UInt32) -> Void)
+    -> Bool
+  {
     close(id)
     content.removeFromSuperview()
     let vc = NSViewController()
@@ -654,15 +657,22 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     pop.behavior = .transient
     pop.delegate = self
     pop.contentViewController = vc
+    pop.show(relativeTo: anchor.rect, of: anchor.view, preferredEdge: .maxY)
+    guard pop.isShown else { return false }
     active[id] = (pop, onClose)
-    pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    return true
   }
 
+  var popovers: [NSPopover] { active.values.map(\.popover) }
+
   func resize(_ id: UInt32, to size: NSSize) {
-    guard let pop = active[id]?.popover, size.width > 0, size.height > 0,
-      pop.contentSize != size
+    guard let pop = active[id]?.popover, let view = pop.contentViewController?.view,
+      size.width > 0, size.height > 0
     else { return }
-    pop.contentSize = size
+    // A page-zoomed container keeps its bounds in session points.
+    let points = view.convert(NSRect(origin: .zero, size: size), to: nil).size
+    guard pop.contentSize != points else { return }
+    pop.contentSize = points
   }
 
   func close(_ id: UInt32) {

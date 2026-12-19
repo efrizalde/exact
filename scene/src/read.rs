@@ -185,7 +185,7 @@ impl Snapshot {
             return Some(name);
         }
         let mut in_paragraph = false;
-        self.walk_preorder(node, live, &mut || {}, &mut |item| {
+        self.walk_preorder(node, live, &mut |_| {}, &mut |item| {
             let id = item.node.node;
             if id != node
                 && self.row::<Authored>(id).is_some_and(|(r, _)| r.state & state::HIDDEN != 0)
@@ -360,7 +360,7 @@ impl Snapshot {
 
     fn preorder_visiting(&self, node: u32, live: bool, visit: &mut impl FnMut()) -> Vec<u32> {
         let mut out = Vec::new();
-        self.walk_preorder(node, live, visit, &mut |item| {
+        self.walk_preorder(node, live, &mut |_| visit(), &mut |item| {
             out.push(item.node.node);
             true
         });
@@ -373,20 +373,24 @@ impl Snapshot {
         &self,
         node: u32,
         live: bool,
-        visit: &mut impl FnMut(),
+        visit: &mut impl FnMut(usize),
         enter: &mut impl FnMut(&Item) -> bool,
     ) {
         if live && self.authored_inert != 0 {
             return self.preorder_live(node, visit, enter);
         }
-        let mut stack = vec![node];
-        while let Some(id) = stack.pop() {
-            visit();
+        // Keep only later siblings on the stack. A single caption can
+        // descend through its entire chain without reserving any slots.
+        let mut next = Some(node);
+        let mut stack = Vec::new();
+        while let Some(id) = next.take().or_else(|| stack.pop()) {
+            visit(stack.capacity());
             if let Some(item) =
                 self.items.get(&id).filter(|_| !live || !self.covered_at(id, None, None))
             {
                 if enter(item) {
-                    stack.extend(item.children.iter().rev());
+                    next = item.children.first().copied();
+                    stack.extend(item.children.iter().skip(1).rev());
                 }
             }
         }
@@ -395,7 +399,7 @@ impl Snapshot {
     fn preorder_live(
         &self,
         node: u32,
-        visit: &mut impl FnMut(),
+        visit: &mut impl FnMut(usize),
         enter: &mut impl FnMut(&Item) -> bool,
     ) {
         let parent = self.parent(node);
@@ -403,16 +407,18 @@ impl Snapshot {
             return;
         }
         let inherited = parent.is_some_and(|id| self.inert(id));
-        let mut stack = vec![(node, inherited)];
-        while let Some((id, inherited)) = stack.pop() {
-            visit();
+        let mut next = Some((node, inherited));
+        let mut stack = Vec::new();
+        while let Some((id, inherited)) = next.take().or_else(|| stack.pop()) {
+            visit(stack.capacity());
             let Some(item) = self.item(id).filter(|_| !self.covered_at(id, None, None)) else {
                 continue;
             };
             let inert = self.authored_in_walk(item, inherited);
             let descend = if inert { !self.modals.is_empty() } else { enter(item) };
             if descend {
-                stack.extend(item.children.iter().rev().map(|&child| (child, inert)));
+                next = item.children.first().map(|&child| (child, inert));
+                stack.extend(item.children.iter().skip(1).rev().map(|&child| (child, inert)));
             }
         }
     }

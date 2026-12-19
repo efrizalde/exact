@@ -4,6 +4,7 @@
 use crate::host_manifest::{RequiredPrivacyApi, SdkMetadata};
 use crate::StampError;
 use exact_plan::Plan;
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -401,6 +402,8 @@ pub struct PlistOptions {
     pub icon_files: Vec<String>,
     pub asset_icon: Option<String>,
     pub app_fonts: Vec<String>,
+    pub background_modes: Vec<String>,
+    pub background_task_identifiers: Vec<String>,
     pub sdk: Option<SdkMetadata>,
     pub usage_descriptions: BTreeMap<String, String>,
 }
@@ -511,6 +514,30 @@ impl PlistOptions {
         self
     }
 
+    /// Derive `UIBackgroundModes` and deduplicated physical `BGTaskSchedulerPermittedIdentifiers`
+    /// slots from `background_tasks`.
+    pub fn with_background_tasks(
+        mut self,
+        manifest: &contract::Manifest,
+    ) -> Result<Self, StampError> {
+        let tasks = background_tasks_from_manifest(&self.bundle_id, manifest)?;
+        let slots = ios_background_slots(&tasks);
+        let mut modes = BTreeSet::new();
+        for slot in &slots {
+            modes.insert(
+                if slot.processing {
+                    "processing"
+                } else {
+                    "fetch"
+                }
+                .to_owned(),
+            );
+        }
+        self.background_modes = modes.into_iter().collect();
+        self.background_task_identifiers = slots.into_iter().map(|s| s.identifier).collect();
+        Ok(self)
+    }
+
     pub fn minimal(bundle_id: impl Into<String>, bundle_name: impl Into<String>) -> Self {
         Self {
             bundle_id: bundle_id.into(),
@@ -540,6 +567,8 @@ impl PlistOptions {
             icon_files: Vec::new(),
             asset_icon: None,
             app_fonts: Vec::new(),
+            background_modes: Vec::new(),
+            background_task_identifiers: Vec::new(),
             sdk: None,
             usage_descriptions: BTreeMap::new(),
         }
@@ -681,6 +710,11 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     }
     w.str_array("LSApplicationQueriesSchemes", &opts.query_schemes);
     w.str_array("UIAppFonts", &opts.app_fonts);
+    w.str_array("UIBackgroundModes", &opts.background_modes);
+    w.str_array(
+        "BGTaskSchedulerPermittedIdentifiers",
+        &opts.background_task_identifiers,
+    );
     if let Some(name) = &opts.asset_icon {
         let _ = writeln!(
             w.0,
@@ -1034,12 +1068,15 @@ pub(crate) fn options_from_manifest(
         icon_files: Vec::new(),
         asset_icon: None,
         app_fonts: Vec::new(),
+        background_modes: Vec::new(),
+        background_task_identifiers: Vec::new(),
         sdk,
         usage_descriptions: BTreeMap::new(),
     }
     .with_app_preferences(manifest)
     .with_url_schemes(manifest)
-    .with_open_url_schemes(manifest);
+    .with_open_url_schemes(manifest)
+    .with_background_tasks(manifest)?;
     let entitlements = EntitlementsOptions {
         associated_domains,
         keychain_access_groups: Vec::new(),
@@ -1104,6 +1141,193 @@ fn apple_category(raw: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("public.app-category.{suffix}"))
+}
+
+/// One validated logical background task declaration derived from `app.json` (`LLP 1266.003`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundTaskSpec {
+    pub id: String,
+    pub handler: String,
+    pub slot_identifier: String,
+    pub processing: bool,
+    pub requires_network: bool,
+    pub requires_external_power: bool,
+}
+
+/// One deduplicated physical iOS `BGTaskScheduler` slot derived from `background_tasks`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IosBackgroundSlot {
+    pub identifier: String,
+    pub processing: bool,
+    pub requires_network: bool,
+    pub requires_external_power: bool,
+}
+
+/// Deduplicate physical iOS `BGTaskScheduler` slots in deterministic sorted identifier order.
+pub fn ios_background_slots(tasks: &[BackgroundTaskSpec]) -> Vec<IosBackgroundSlot> {
+    let mut slots = BTreeMap::new();
+    for task in tasks {
+        slots
+            .entry(task.slot_identifier.clone())
+            .or_insert_with(|| IosBackgroundSlot {
+                identifier: task.slot_identifier.clone(),
+                processing: task.processing,
+                requires_network: task.requires_network,
+                requires_external_power: task.requires_external_power,
+            });
+    }
+    slots.into_values().collect()
+}
+
+fn valid_task_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 128
+        && raw.split('.').all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+}
+
+fn valid_handler_name(raw: &str) -> bool {
+    let mut bytes = raw.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || matches!(first, b'_' | b'$'))
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+}
+
+fn physical_slot_suffix(
+    processing: bool,
+    requires_network: bool,
+    requires_external_power: bool,
+) -> &'static str {
+    if !processing {
+        "refresh"
+    } else {
+        match (requires_network, requires_external_power) {
+            (false, false) => "processing",
+            (true, false) => "processing.network",
+            (false, true) => "processing.power",
+            (true, true) => "processing.network-power",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum RawBackgroundKind {
+    Refresh,
+    Processing,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum RawNetworkConstraint {
+    Any,
+    #[default]
+    Connected,
+    Unmetered,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIosConstraints {
+    #[serde(default, rename = "requiresExternalPower")]
+    requires_external_power: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RawAndroidConstraints {
+    #[serde(default)]
+    charging: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBackgroundConstraints {
+    #[serde(default)]
+    network: RawNetworkConstraint,
+    #[serde(default)]
+    ios: RawIosConstraints,
+    #[serde(default)]
+    #[allow(dead_code)]
+    android: RawAndroidConstraints,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBackgroundTask {
+    id: String,
+    kind: RawBackgroundKind,
+    handler: String,
+    #[serde(default)]
+    constraints: RawBackgroundConstraints,
+}
+
+/// Validate `background_tasks` in `manifest` and return sorted logical task specifications
+/// mapped to deduplicated physical iOS `BGTaskScheduler` slots (`LLP 1266.003`).
+pub fn background_tasks_from_manifest(
+    bundle_id: &str,
+    manifest: &contract::Manifest,
+) -> Result<Vec<BackgroundTaskSpec>, StampError> {
+    let invalid = |msg: String| StampError::new("stamp.invalid-background-tasks", msg);
+    let Some(raw) = manifest.json.get("background_tasks") else {
+        return Ok(Vec::new());
+    };
+    let entries = raw
+        .as_array()
+        .ok_or_else(|| invalid("background_tasks must be an array of task declarations".into()))?;
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    validate_bundle_id(bundle_id)?;
+    let mut specs = BTreeMap::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let task = RawBackgroundTask::deserialize(entry)
+            .map_err(|err| invalid(format!("background_tasks[{idx}]: {err}")))?;
+        if !valid_task_id(&task.id) {
+            return Err(invalid(format!(
+                "background_tasks[{idx}].id must be dot-separated ASCII labels"
+            )));
+        }
+        if !valid_handler_name(&task.handler) {
+            return Err(invalid(format!(
+                "background_tasks[{idx}].handler must be a valid exported identifier"
+            )));
+        }
+        let processing = task.kind == RawBackgroundKind::Processing;
+        let requires_network = task.constraints.network != RawNetworkConstraint::Any;
+        let requires_external_power = task.constraints.ios.requires_external_power;
+        if requires_external_power && !processing {
+            return Err(invalid(format!(
+                "background_tasks[{idx}] sets requiresExternalPower on a refresh task; use kind \"processing\""
+            )));
+        }
+        let slot_identifier = format!(
+            "{bundle_id}.{}",
+            physical_slot_suffix(processing, requires_network, requires_external_power)
+        );
+        let spec = BackgroundTaskSpec {
+            id: task.id,
+            handler: task.handler,
+            slot_identifier,
+            processing,
+            requires_network,
+            requires_external_power,
+        };
+        if let Some(prev) = specs.insert(spec.id.clone(), spec) {
+            return Err(StampError::new(
+                "stamp.duplicate-background-task",
+                format!("duplicate background task id {:?}", prev.id),
+            ));
+        }
+    }
+    Ok(specs.into_values().collect())
 }
 
 #[cfg(test)]

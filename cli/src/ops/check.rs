@@ -357,7 +357,7 @@ pub(super) fn check_source(
             let admission_host = match host {
                 "macos" => AdmissionHost::AppKit,
                 "ios" => AdmissionHost::UIKit,
-                "android" => AdmissionHost::AndroidCanvas,
+                "android" => AdmissionHost::AndroidHybrid,
                 _ => AdmissionHost::CURRENT,
             };
             let admission = links.admit_on(admission_host, &plan, |id, key| {

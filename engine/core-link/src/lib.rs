@@ -5,16 +5,14 @@
 #![forbid(unsafe_code)]
 use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
-    Admission, Declaration, Direction, GridLink, Links, Session, StyleColumn, StyleUnit,
-    StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES,
+    binding_closed_values, grid_column_count, grid_guard_in_scope, grid_template_id,
+    grid_templates, native_tables::NativeTables, paint, parse_scalar_open, style_operand,
+    theme_fixed_literal, Admission, AdmissionHost, Declaration, Direction, GridLink, Links,
+    Session, StyleColumn, StyleUnit, StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES, THEME,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
 
-use exact_core_plan::{
-    binding_closed_values, grid_column_count, grid_guard_in_scope, grid_template_id,
-    grid_templates, paint, parse_scalar_open, style_operand, theme_fixed_literal, THEME,
-};
 mod android_url;
 #[cfg(test)]
 mod android_url_tests;
@@ -27,7 +25,6 @@ pub(crate) use exact_core_plan::literal_value;
 use layout::driver;
 pub use layout::layout_link;
 mod native;
-use exact_core_plan::{native_tables::NativeTables, AdmissionHost};
 pub use native::{
     admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
     emit_appkit, emit_appkit_development, emit_module_development, emit_native,
@@ -49,11 +46,11 @@ pub use predicates::{
     literal_gesture, plan_uses_accent_color, plan_uses_android_transforms,
     plan_uses_border_patterns, plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs,
     plan_uses_element_scroll, plan_uses_field_commands, plan_uses_growing_textarea,
-    plan_uses_host_commands, plan_uses_hrefs, plan_uses_images, plan_uses_material,
-    plan_uses_native_tab_bar, plan_uses_native_views, plan_uses_open_window, plan_uses_paragraphs,
-    plan_uses_refresh, plan_uses_scroll_edge, plan_uses_set_scheme, plan_uses_standalone_translate,
-    plan_uses_vectors, plan_uses_video, plan_uses_video_controls, plan_uses_window_commands,
-    refresh_sites, video_control_sites,
+    plan_uses_host_commands, plan_uses_hrefs, plan_uses_image_events, plan_uses_images,
+    plan_uses_material, plan_uses_native_tab_bar, plan_uses_native_views, plan_uses_open_window,
+    plan_uses_paragraphs, plan_uses_refresh, plan_uses_scroll_edge, plan_uses_set_scheme,
+    plan_uses_standalone_translate, plan_uses_vectors, plan_uses_video, plan_uses_video_controls,
+    plan_uses_window_commands, refresh_sites, video_control_sites,
 };
 pub use style::paint_values::{
     animation_bindings, plan_uses_animations, plan_uses_box_shadow, plan_uses_foreground_blur,
@@ -133,7 +130,10 @@ const DYNAMIC_STYLES: StyleUnit = StyleUnit {
 /// no metric column and refuses a value one decides; [`dynamic`] is these links for a
 /// session in a column.
 pub const DYNAMIC: Links = Links {
-    decoder: exact_core_plan::Decoder::new(u32::MAX, exact_plan::code_pool::PAGING_AVAILABLE),
+    decoder: exact_core_plan::Decoder::with_failures(
+        u32::MAX,
+        exact_plan::code_pool::PAGING_AVAILABLE,
+    ),
     product: None,
     clipboard: Some(exact_core_plan::admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -295,9 +295,7 @@ const TERMINAL_STYLES: StyleUnit = StyleUnit {
     ..DYNAMIC_STYLES
 };
 
-const TERMINAL_DATA: exact_core_plan::SourceLinks = exact_core_plan::SOURCES
-    .with_members()
-    .with_pages()
+const TERMINAL_DATA: exact_core_plan::SourceLinks = exact_core_plan::DYNAMIC_SOURCES
     .with_viewport()
     .with_terminal_surface();
 
@@ -380,9 +378,10 @@ pub fn boot_at_with_facts(
 // The Android build uses the general emitters. Its compiled configuration
 // selects the canvas tables. An explicit terminal or Apple target takes precedence.
 fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Result<String, String> {
-    let canvas = (cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas)
+    let canvas = (cfg!(exact_native)
+        && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas)
         .then_some(NativeTarget {
-            host: AdmissionHost::AndroidCanvas,
+            host: AdmissionHost::CURRENT,
             scene_admission: None,
         });
     let images = images || exact_core_plan::IMAGE_NODES;
@@ -475,7 +474,8 @@ fn emit_for_with_sites(
     module_development: bool,
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
 ) -> Result<(String, bool), String> {
-    let host = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
+    let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
+    let host = target.presenter();
     // Admission and product emission must ask the same metric reader.
     let (style_links, column) = match (terminal_surface, literal_colours, host) {
         (true, _, _) => (terminal(), StyleColumn::Terminal),
@@ -489,7 +489,7 @@ fn emit_for_with_sites(
     }
     let providers = native::provider_mask(host, p);
     base_links.property_mask |= providers;
-    let admission = base_links.admit_on(host, p, |_, _| {})?;
+    let admission = base_links.admit_on(target, p, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     let used = &admission.used;
     let has = |key: &str| used.contains_key(key);
@@ -612,12 +612,18 @@ fn emit_for_with_sites(
         exact_core_plan::needs_offset_bases(used),
         terminal_surface,
         style_links,
+        host,
         paint_gaps,
     )
     .unwrap_or_else(|| "None".into());
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
     }
+    let decoder = if p.mutation_failures.is_empty() {
+        "new"
+    } else {
+        "with_failures"
+    };
     let mut data = "None".to_owned();
     if uses_data {
         let local = p
@@ -645,6 +651,9 @@ fn emit_for_with_sites(
         }
         if !p.resource_pages.is_empty() {
             selectors.push_str(".with_pages()");
+        }
+        if !p.mutation_failures.is_empty() {
+            selectors.push_str(".with_failures()");
         }
         development::layout_readers(&mut selectors, &admission);
         if terminal_surface && has("resource.exactSurface") {
@@ -759,13 +768,14 @@ fn emit_for_with_sites(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
             || android_url
+            || host == AdmissionHost::AndroidCanvas && plan::list_seek_required(p)
             || apple
                 && (plan_uses_element_scroll(p) || has("command.share") || has("command.openURL")),
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     writeln!(
         out,
-        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::new({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
+        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder}({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
     )
     .unwrap();
     Ok((out, uses_data))
@@ -788,6 +798,7 @@ pub fn linked_styles(p: &Plan) -> Option<String> {
         exact_core_plan::needs_offset_bases(&DYNAMIC.admit(p).ok()?.used),
         false,
         DYNAMIC,
+        AdmissionHost::CURRENT,
         &mut Vec::new(),
     )
 }
@@ -801,6 +812,7 @@ fn style_entries(
     offsets: bool,
     terminal_surface: bool,
     base_links: Links,
+    host: AdmissionHost,
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
 ) -> Option<String> {
     use exact_kernel_style::StyleId;
@@ -874,7 +886,7 @@ fn style_entries(
         }
         let id = StyleId::from_bit(u32::from(b.id))?;
         let literal = exact_core_plan::literal_value(p, &b);
-        if id == StyleId::LineHeight {
+        if matches!(id, StyleId::LineHeight | StyleId::LetterSpacing) {
             body |= matches!(
                 literal.as_ref().and_then(|v| parse_fn(p, &b, v)),
                 Some(Declaration::Set(StyleValue::Rem(_)))
@@ -1105,14 +1117,14 @@ fn style_entries(
         let forms = exact_core_plan::guarded_forms::<STYLE_CHOICES>;
         let Some(forms) = forms(p, &b, parse_fn) else {
             if literal.is_none() {
-                if let Some(field) = field.filter(|f| f.supports_open_scalar()) {
+                if native::supports_open_paint(host, id, field) {
                     paints = true;
                     bound_paint = true;
                     open_paint = true;
-                    root_paint |= matches!(field, F::Corner(_));
+                    root_paint |= matches!(field, Some(F::Corner(_)));
                     open_srgb |= matches!(
                         field,
-                        F::Background | F::PressBackgroundColor | F::Border(_)
+                        Some(F::Background | F::PressBackgroundColor | F::Border(_))
                     );
                     open_scalar = true;
                 } else if paint {
@@ -1158,6 +1170,9 @@ fn style_entries(
                             "if b.id == {} && b.written == {} {{ if let Some(px) = exact_core_plan::math_px(v, {prefix:?}, {suffix:?}, {subtract}) {{ return Some(Set(MathPx({root}, px))); }} }}",
                             b.id, b.written
                         ));
+                    }
+                    if id == StyleId::LetterSpacing {
+                        body |= exact_core_plan::may_return_unit(p, &b, "rem");
                     }
                     if edge {
                         painted_edges.insert(b.id);

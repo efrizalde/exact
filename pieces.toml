@@ -634,6 +634,7 @@ grow = [
   [14, "Require a linked UIKit writer for authored margins (LLP 1263.000 D5.2)."],
   [1, "Select the per-app controller margin writer (LLP 1263.000 D5.3)."],
   [226, "Derive PRODUCT_NAME and NFC Unicode XID Swift module names, ICU case-folded APFS checks, XML 1.0 plist validation for linked and stamped bundles, manifest_display_entry, and parameterized UISceneDelegateClassName."],
+  [199, "Validate manifest background_tasks once to derive UIBackgroundModes and deduplicated physical BGTaskSchedulerPermittedIdentifiers slots while leaving plain apps unchanged (LLP 1266.003)."],
 ]
 
 [[piece]]
@@ -1373,6 +1374,7 @@ grow = [
   [16, "Keep the outgoing tab visible during a native crossfade of the shared navigation stack (LLP 1172.007 E7)."],
   [53, "Pin requested scroll identities and prior clip readings to the displayed AppKit worker frame (LLP 1263.000 D5)."],
   [79, "Read the preferred vertical bar edge with its UIKit owner and omit the hierarchy walk for edge-only readers (LLP 1263.000 D5)."],
+  [40, "Read sidebar availability on request and coalesce changes with the mounted UIKit page report (LLP 1263.000 D5)."],
   [131, "Read requested margin regions and guide frames from mounted UIKit views (LLP 1263.000 D5)."],
   [81, "Apply native view margins on demand and restore original inputs on reuse (LLP 1263.000 D5.2)."],
   [9, "Select UIKit view sampling and mounting for local margin and readable styles (LLP 1263.000 D2)."],
@@ -1402,6 +1404,12 @@ grow = [
   [24, "Keep full-height UIKit strips on the mounted pixel grid and retain the last visible card through rotation (LLP 1245.000 S3)."],
   [10, "Preserve a compact UIKit gallery position while the fitted span excludes trailing padding (LLP 1245.000 S3)."],
   [76, "Reveal an inline UIKit caret beside a floating keyboard within existing scroll ranges (LLP 1263.002 D2)."],
+  [8, "Keep the active UIKit caret inside nested clipping views and adjusted scroll bounds (LLP 1263.002 D2)."],
+  [34, "Read the undocked UIKit keyboard guide on empty frame notifications and preserve its position through edits (LLP 1263.002 D2)."],
+  [20, "Keep local keyboard depth independent of the indicator tracks and reveal inline editors inside credited scroll edges (LLP 1263.000 D5.1 and LLP 1263.002 D2)."],
+  [9, "Respect UIKit gestures along the editor’s scroll path before revealing a docked caret (LLP 1263.002 D2)."],
+  [174, "Emit opt-in pre-scene AppDelegate BGTaskScheduler slot registration hooks and physical slot tables in exact-apple-tool while refusing prebuilt hosts (LLP 1266.003)."],
+  [233, "Link ExactBackgroundAdapter and apple/background/BackgroundHost.swift, validate declared handlers and bundled app.ibc exports against compiled Contract app sources, and report refused BGTaskScheduler slot registration (LLP 1266.003)."],
 ]
 
 [[piece]]
@@ -2179,6 +2187,7 @@ grow = [
   [15, "Share the validated pre-mount reading across admission, fixed answers and web publication (LLP 1263.000 D5)."],
   [30, "Project scroll readings with the frame and admit revision-bound updates through the existing worker queue (LLP 1263.000 D5)."],
   [39, "Keep the measured controller edge separate from document preference and physical layout (LLP 1263.000 D5)."],
+  [30, "Keep sidebar availability independent of the bar edge and omit unmeasured chrome fields (LLP 1263.000 D5)."],
   [190, "Share native view measurements across geometry readers and retire stale mounts (LLP 1263.000 D5)."],
   [24, "Publish physical and directional margins together with the two UIKit inheritance settings (LLP 1263.000 D5.2)."],
   [190, "Share mounted view measurements with local style readers and commit changed edges together (LLP 1263.000 D2)."],
@@ -3409,6 +3418,7 @@ seeded = "cargo test -p exact-android"
 interface = "engine/api/src/lib.rs"
 ceiling = 1400
 grow = [
+  [151, "Publish measured list ranges and placement requests and return gesture epochs, scroll reports and answers through JNI (LLP 1172.002.001)."],
   [-3, "Consolidate Android window entry points for app-owned previews and products (LLP 1172.008.003 D4)."],
   [4, "Carry native view measurements through the current layout and motion paths (LLP 1172.008.003 D4)."],
   [750, "Publish Android widgets and deliver native events and single-use replies through the session (LLP 1172.008.003 D4–D5)."],
@@ -3473,6 +3483,7 @@ grow = [
   [211, "Seed and refresh standalone Android exactTime wall clock, UTC offset, time zone, and locale behind P9 exact_wall_clock (LLP 1027.000.000)."],
   [15, "Carry the sizing bit in Android field hints and reject growing textareas when the editor is absent (LLP 1245.001 D3)."],
   [37, "Release URL commands after a successful frame acknowledgement or a command-only turn (LLP 1247.000 D2)."],
+  [92, "Send the active gradient ramp to Android when the gradient or its colour scheme changes (LLP 1066)."],
 ]
 
 [[piece]]

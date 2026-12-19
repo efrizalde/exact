@@ -215,6 +215,7 @@ fn frame_reveals_leave_ordered_commands_on_the_worker() {
         ack,
         vec![DialogCommand {
             target: 3,
+            popover: None,
             action: DialogAction::Close,
         }],
     ));
