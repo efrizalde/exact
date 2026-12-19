@@ -1,0 +1,7 @@
+check = "RUSTFLAGS='--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence' cargo test -p exact-android --test predictive_back -- --ignored --nocapture --exact jvm::android_predictive_back_jvm_compile_and_regressions"
+unavailable_exit = 77
+gate = false
+package = "exact-android"
+paths = ["android/hybrid/app/src/main/java", "android/hybrid/tests/jvm", "android/hybrid/tests/predictive_back", "android/hybrid/tests/wire"]
+
+reason = "Compare the Kotlin targets with live engine transitions each hour. Use the dialog configuration and run the JVM test alone so a missing tool cannot interrupt the Rust suite."

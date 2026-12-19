@@ -3,6 +3,39 @@
 use super::*;
 
 impl swift_hooks::SwiftHooks {
+    pub(super) fn emit_media_hooks(&self, out: &mut String) {
+        use std::fmt::Write;
+        if self.video || self.audio {
+            let kind = match (self.audio, self.video) {
+                (true, true) => "view.audioType(id) ?? SceneVideoView.self",
+                (true, false) => "SceneAudioView.self",
+                _ => "SceneVideoView.self",
+            };
+            let on_audio = |body: &'static str| if self.audio { body } else { "" };
+            let on_video = |body: &'static str| if self.video { body } else { "" };
+            let sync = on_audio("view.syncAudio(id)\n");
+            let stop = on_audio("(child as? SceneAudioView)?.stop()\n");
+            let dispose = on_audio(
+                "for case let audio as SceneAudioView in view.views.values { audio.stop() }\n",
+            );
+            writeln!(out, "@MainActor @inline(__always) func videoViewType(_ view: SessionView, _ id: UInt32) -> UIView.Type? {{ {kind} }}
+@MainActor @inline(__always) func videoFace(_ view: SessionView, _ id: UInt32) {{ {sync}{} }}
+@MainActor @inline(__always) func retireVideo(_ view: SessionView, _ child: UIView, keepingDisplay: Bool) {{ {stop}{} }}
+@MainActor @inline(__always) func disposeVideoViews(_ view: SessionView) {{ {dispose}{} }}
+@MainActor @inline(__always) func resetRecycledVideo(_ view: SessionView, _ child: UIView) {{ {stop}{} }}",
+                on_video("view.syncVideoFace(id)"),
+                on_video("view.retireVideoView(child, keepingDisplay: keepingDisplay)"),
+                on_video("view.disposeAllVideoViews()"),
+                on_video("view.resetRecycledVideoView(child)")).unwrap();
+        }
+        if self.video {
+            out.push_str(
+                "@MainActor @inline(__always) func clipVideoCornersHook(_ view: SessionView, _ id: UInt32, _ layer: CALayer?) { view.clipVideoCorners(id, layer) }\n\
+                 @MainActor @inline(__always) func isVideoViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVideoView }\n",
+            );
+        }
+    }
+
     pub(super) fn emit_scroll_links(&self, out: &mut String) {
         out.push_str(if self.typography {
             "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self || type == PlainTypographyLabel.self }\n"
@@ -184,30 +217,22 @@ pub(super) fn select_opt_in_hosts(
     sources: &mut Vec<PathBuf>,
     own: &mut core_product::Selected,
 ) -> Result<OptInHosts> {
-    use exact_core_link::{
-        plan_uses_material, plan_uses_native_tab_bar, plan_uses_refresh, plan_uses_video,
-    };
-    let reloadable = resident || dynamic_core;
-    let native = |used, bundled, feature: &str| -> Result<bool> {
+    if own.audio {
+        sources.push(root().join("apple/video/Audio.swift"));
+    }
+    let host = |used: bool, name: &str| -> Result<bool> {
         if canvas && used {
             return Err(format!(
-                "plans combining Canvas and {feature} are not yet supported on Apple"
+                "plans combining Canvas and {name} are not yet supported on Apple"
             )
             .into());
         }
-        Ok(!canvas && (bundled || used))
+        Ok(!canvas && (resident || used))
     };
-    let video = native(plan_uses_video(plan), resident, "<video>")?;
+    let video = host(exact_core_link::plan_uses_video(plan), "<video>")?;
     if video {
         sources.push(root().join("apple/video/VideoView.swift"));
-        if resident
-            || plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_schema::PropId::Controls as u16
-                    && exact_core_plan::literal_value(plan, &b)
-                        != Some(exact_plan::Value::Bool(false))
-            })
-        {
+        if resident || exact_core_link::plan_uses_video_controls(plan) {
             sources.push(root().join("apple/video/PlaybackControls.swift"));
         }
     }
@@ -216,12 +241,16 @@ pub(super) fn select_opt_in_hosts(
         own.packages.enable_installed_abi();
     }
     let native_views = own.packages.views;
-    let select_control = crate::selection::select_control(plan, canvas, reloadable);
-    let slider = crate::selection::slider(plan, canvas, reloadable);
-    let switch_control = crate::selection::switch_control(plan, canvas, reloadable);
-    let file_picker = crate::selection::file_picker(plan, canvas, reloadable);
-    let date_picker = crate::selection::DatePickers::select(plan, canvas, reloadable);
-    let radio_segments = reloadable || crate::selection::radio_segments(plan);
+    let select_control = crate::selection::select_control(plan, canvas, resident || dynamic_core);
+    let slider = crate::selection::slider(plan, canvas, resident || dynamic_core);
+    let switch_control = crate::selection::switch_control(plan, canvas, resident || dynamic_core);
+    let file_picker = crate::selection::file_picker(plan, canvas, resident || dynamic_core);
+    let date_picker = crate::selection::DatePickers::select(plan, canvas, resident || dynamic_core);
+    let radio_segments = resident || dynamic_core || crate::selection::radio_segments(plan);
+    let material = host(
+        exact_core_link::plan_uses_material(plan),
+        "native glass/materials",
+    )?;
     for (selected, source) in [
         (radio_segments, "apple/controls/RadioSegments.swift"),
         (native_views, "apple/native-views/NativeViewHost.swift"),
@@ -237,15 +266,12 @@ pub(super) fn select_opt_in_hosts(
         (date_picker.any(), "apple/scene/PickerValue.swift"),
         (date_picker.day, "apple/swift/DatePicker.swift"),
         (date_picker.time, "apple/swift/TimePicker.swift"),
+        (material, "apple/glass/ButtonConfiguration.swift"),
+        (material, "apple/glass/GlassHost.swift"),
     ] {
         if selected {
             sources.push(root().join(source));
         }
-    }
-    let material = native(plan_uses_material(plan), resident, "native glass/materials")?;
-    if material {
-        sources.push(root().join("apple/glass/ButtonConfiguration.swift"));
-        sources.push(root().join("apple/glass/GlassHost.swift"));
     }
     let uses_transform = crate::selection::uses_box_transforms(plan);
     let (box_shadow, transform, scroll_edge) = swift_hooks::window_hooks::attach_effect_hosts(
@@ -260,25 +286,25 @@ pub(super) fn select_opt_in_hosts(
     if motion && box_shadow {
         sources.push(root().join("apple/motion/ShadowExit.swift"));
     }
-    let refresh = native(plan_uses_refresh(plan), reloadable, "pull-to-refresh")?;
-    if refresh {
-        sources.push(root().join("apple/refresh/RefreshHost.swift"));
-    }
-    let native_tab_bar = native(
-        plan_uses_native_tab_bar(plan),
-        resident,
+    let refresh = host(exact_core_link::plan_uses_refresh(plan), "pull-to-refresh")?
+        || (!canvas && dynamic_core);
+    let native_tab_bar = host(
+        exact_core_link::plan_uses_native_tab_bar(plan),
         "native UITabBarController",
     )?;
-    if native_tab_bar {
-        sources.push(root().join("apple/tabs/TabBarHost.swift"));
-    }
     let app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app_dir, plan);
     let uses_custom_fonts = !app_fonts.is_empty()
         || exact_core_link::plan_uses_custom_fonts(plan)
         || exact_core_link::plan_uses_font_typography(plan);
-    let custom_fonts = reloadable || uses_custom_fonts;
-    if custom_fonts {
-        sources.push(root().join("apple/fonts/FontsHost.swift"));
+    let custom_fonts = resident || dynamic_core || uses_custom_fonts;
+    for (selected, source) in [
+        (refresh, "apple/refresh/RefreshHost.swift"),
+        (native_tab_bar, "apple/tabs/TabBarHost.swift"),
+        (custom_fonts, "apple/fonts/FontsHost.swift"),
+    ] {
+        if selected {
+            sources.push(root().join(source));
+        }
     }
     Ok(OptInHosts {
         radio_segments,
@@ -318,6 +344,7 @@ pub(super) fn deployment_target(
 }
 
 pub(super) struct SwiftLinkInputs<'a> {
+    pub shared_host: bool,
     pub app: &'a str,
     pub app_dir: &'a Path,
     pub manifest: &'a contract::Manifest,
@@ -495,6 +522,18 @@ pub(super) fn compile_and_link(
             separate.then_some(&mut link),
         )?;
     }
+    if ctx.own.background_tasks {
+        sources.push(root().join("apple/background/BackgroundHost.swift"));
+        super::swift_hooks::background::attach(
+            ctx.out,
+            ctx.sdk,
+            ctx.triple,
+            ctx.swift_cache_root,
+            ctx.own.clipboard_writer,
+            &mut args,
+            separate.then_some(&mut link),
+        )?;
+    }
     let package_build = native_views::local::Build {
         out: ctx.out,
         cache: ctx.swift_cache_root,
@@ -502,7 +541,7 @@ pub(super) fn compile_and_link(
         sdk: ctx.sdk,
         sdk_name: ctx.sdk_name,
         triple: ctx.triple,
-        clipboard: ctx.own.clipboard_writer,
+        has_exact_modules: ctx.own.clipboard_writer || ctx.own.background_tasks,
     };
     if separate {
         link.extend(
@@ -647,15 +686,12 @@ pub(super) fn compile_and_link(
     }
     ctx.own.mark(&mut sources);
     if ctx.observed || ctx.notes_checks || ctx.launch_marks {
-        prebuilt::compile_clock_object(
-            ctx.sdk_name,
-            ctx.triple,
-            ctx.sdk,
-            ctx.out,
-            ctx.compile_only,
-            separate,
-            if separate { &mut link } else { &mut args },
-        )?;
+        let clock =
+            prebuilt::compile_clock_object(ctx.sdk_name, ctx.triple, ctx.sdk, ctx.out, separate)?;
+        if !ctx.compile_only {
+            let inputs = if separate { &mut link } else { &mut args };
+            inputs.push(clock.display().to_string());
+        }
     }
     prebuilt::status_observation(simulator, ctx.app, ctx.app_dir, &mut sources, &mut args);
     seed_patches::stage_development_sources(development, &mut sources, ctx.out)?;
@@ -687,7 +723,7 @@ pub(super) fn compile_and_link(
         run_swift(&args, ctx.swift_cache_root)?;
         return Ok(None);
     }
-    link_and_finalize(ctx, piece, &names, args, action)
+    link_and_finalize(ctx, &package_build, piece, &names, args, action)
 }
 
 fn dsym_path(executable: &Path) -> PathBuf {
@@ -727,6 +763,7 @@ fn select_piece(ctx: &SwiftLinkInputs<'_>) -> &'static str {
 
 fn link_and_finalize(
     ctx: &SwiftLinkInputs<'_>,
+    package_build: &native_views::local::Build<'_>,
     piece: &str,
     names: &publication::ProductNames,
     mut args: Vec<String>,
@@ -815,7 +852,7 @@ fn link_and_finalize(
     }
     args.extend(strings(SWIFT_FRAMEWORKS));
     let mut framework = |name| args.extend(strings(&["-framework", name]));
-    if hosts.video {
+    if hosts.video || own.audio {
         framework("AVFoundation");
         framework("CoreMedia");
     }
@@ -924,6 +961,9 @@ fn link_and_finalize(
     if !hosts.date_picker.time && index.has_root("SceneTimePicker") {
         return Err("an app without time inputs reaches SceneTimePicker".into());
     }
+    if symbols.contains("SceneAudioView") != own.audio {
+        return Err("SceneAudioView must link exactly when the plan declares audio".into());
+    }
     if !hosts.video && !video_roots.is_empty() {
         return Err(format!("an app without video reaches {video_roots:?}; select VideoView.swift and AVFoundation only by use").into());
     }
@@ -1008,7 +1048,7 @@ fn link_and_finalize(
         ctx.multiple_scenes,
         hosts.app_fonts.clone(),
         ctx.manifest,
-    );
+    )?;
     names.apply(&mut opts);
     opts.minimum_os = ctx.minimum_os.to_owned();
     opts.usage_descriptions
@@ -1016,6 +1056,12 @@ fn link_and_finalize(
     opts.authentication_schemes = own.packages.callbacks.iter().cloned().collect();
     for scheme in own.packages.url_schemes() {
         opts.add_url_scheme(&scheme);
+    }
+    // The store archive compiles its own --icon before copying the linked files.
+    let archive_icon =
+        !simulator && std::env::var("EXACT_DEVICE_ICON_OWNER").as_deref() == Ok("xcode");
+    if !ctx.shared_host && !archive_icon {
+        module_pack::compile_icon(ctx.manifest, ctx.app_dir, package_build, &mut opts)?;
     }
     let plist = own.named(exact_apple_stamp::plist::render_info_plist(&opts));
     Ok(Some(publication::finalize_bundle(

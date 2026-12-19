@@ -189,6 +189,25 @@ fn grouped_list_browser_products() {
             }
         }
         emit(
+            format!("fixed-inset-{development}"),
+            r#"component App:
+  view:
+    row width=669 height=600:
+      list listStyle="inset-grouped" cardInset=8 flex=1 min-width=1 margin-left=16 margin-right=16:
+        section:
+          header:
+            text "Amount"
+          row:
+            text "One serving"
+          row:
+            text "Two servings"
+          footer padding-left=7:
+            text "Per person"
+      column flex=1 min-width=1
+"#
+            .into(),
+        );
+        emit(
             format!("symbols-{development}"),
             r#"component App:
   state presses = 0

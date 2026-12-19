@@ -66,6 +66,7 @@ How the app appears outside its own window: the system's menus, share sheets, li
 | `watch` | `{ source, component }` | The app's Apple Watch screen: a Contract file beside `app.contract` and its root component, compiled to its own live plan. |
 | `purchases` | `{ catalog }` | In-app purchases: `catalog` is a JSON file of products, relative to `app.json`, whose ids are the products set up in App Store Connect and Play Console. |
 | `audio_session` | `ambient`, `playback` or `playback-mix` | The audio session the app's sounds share. `ambient` (default) mixes with other apps and obeys the silent switch, `playback` ignores the switch and interrupts other audio, and `playback-mix` ignores the switch and mixes with other audio. |
+| `background_tasks` | list of `{ id, kind, handler, constraints }` | Background sync tasks (`LLP 1266.003`). `kind` is `refresh` or `processing`; `handler` names the exported zero-argument app source; `constraints` fixes network (`any`, `connected`, `unmetered`) and platform power flags (`ios.requiresExternalPower`, `android.charging`). iOS derives `UIBackgroundModes`, physical `BGTaskSchedulerPermittedIdentifiers` slots, and pre-scene registration from this list. See [`@exact/background`](../../modules/PACKAGES.md#exactbackground). |
 
 ### Tool metadata on iOS
 
@@ -129,7 +130,7 @@ The table includes the streams and views declared by each package. Contract can 
 | Capability | Package | Needed by |
 |---|---|---|
 | `auth.callback` | `@exact/auth-session` | `openAuthSession`. On the web, also add `"auth.callback <callback URL>"` to the same array. |
-| `background.sync` | `@exact/background` | `registerSync` and `unregisterSync` |
+| `background.sync` | `@exact/background` | `queryAvailability`, `registerSync`, `requestSync` and `unregisterSync` |
 | `background.transfer` | `@exact/background` | `enqueueTransfer` and the `transferProgress` stream (`enqueueTransfer` also needs a URL-origin grant) |
 | `clipboard.read` | `@exact/clipboard` | `readText` |
 | `clipboard.write` | `@exact/clipboard` | `writeText`, `writeHtml`, `writePng`, and the built-in `copyText` |
@@ -301,6 +302,15 @@ Per-platform host settings, how people install the app and where its updates com
 | `toolchainTrustMigrated` | boolean | Set by trust enrollment and by an update verified through the app's trust state. |
 
 Do not edit the four `toolchain` keys by hand.
+
+### macOS window size
+
+All four dimensions in `host.macos.window` measure the content area in points. A standard title bar takes additional space above it.
+
+- `width` and `height` set the main window's opening size. They default to 900 by 640.
+- `minWidth` and `minHeight` set the minimum size for the main window and windows opened by name, including Settings. They default to 320 by 240.
+
+Each dimension must be positive. The minimum width and height cannot exceed the corresponding opening dimensions.
 
 ## Static web build
 

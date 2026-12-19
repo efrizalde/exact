@@ -77,6 +77,7 @@ pub(crate) struct Sources {
     /// a row's written place against it (LLP 1122 D6), never the disk.
     pub(crate) texts: Vec<std::sync::Arc<str>>,
     pub(crate) manifest: Option<crate::Manifest>,
+    pub(crate) fetch_grants: Option<Box<crate::grants::FetchGrants>>,
     pub(crate) manifest_bytes: Vec<u8>,
     pub(crate) package_admission: Vec<crate::module_targets::SavedPackage>,
     pub(crate) linked_locals: std::collections::BTreeSet<String>,
@@ -720,6 +721,7 @@ impl<'a, 'b> Loader<'a, 'b> {
                 homes: Vec::new(),
                 texts: vec![src.into()],
                 manifest: None,
+                fetch_grants: None,
                 manifest_bytes: Vec::new(),
                 package_admission: Vec::new(),
                 linked_locals: Default::default(),

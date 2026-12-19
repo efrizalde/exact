@@ -21,6 +21,10 @@ pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool
     hit
 }
 
+pub fn open_url_required(plan: &Plan) -> bool {
+    any_command(plan, |name, n| name == "openURL" && n == 1)
+}
+
 /// Whether `plan` declares any native dialog / alertdialog / popover / commandfor bindings.
 /// Shared between `engine/core-engine` (dialog row projection) and `engine/core-link`
 /// (`--has-dialogs` product selection) (`P11`).
@@ -56,7 +60,8 @@ pub fn root_font_command_required(plan: &Plan) -> bool {
 /// Select the native dialog action carrier from executable plan rows.
 pub fn dialog_commands_required(plan: &Plan) -> bool {
     any_command(plan, |name, argc| {
-        name == "showModal" || (name == "close" && argc != 0)
+        matches!(name, "showModal" | "showPopover" | "hidePopover")
+            || (name == "close" && argc != 0)
     })
 }
 
@@ -139,6 +144,7 @@ pub fn never_wakes(plan: &Plan) -> bool {
         ok
     });
     plan.timers.is_empty()
+        && plan.mutation_failures.is_empty()
         && plan
             .mutations
             .iter()

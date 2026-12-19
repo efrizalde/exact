@@ -298,6 +298,7 @@ impl Emitter<'_> {
 
     fn program(&mut self, name: &str) -> Result<(), CompileError> {
         let root = self.root();
+        self.check_mutations()?;
         let types = &self.checked.types;
         let ct = &types.components[0];
         let mut o = String::new();
@@ -628,6 +629,16 @@ impl Emitter<'_> {
             ));
         }
         Ok(format!("[{}]", resources.join(",\n    ")))
+    }
+
+    fn check_mutations(&self) -> Result<(), CompileError> {
+        if let Some((_, span)) = self.root.mutations.iter().find_map(|m| m.failed.as_ref()) {
+            return Err(refuse(
+                "Lean cannot represent `on failed(e)`. Check the handler with a hostless test",
+                *span,
+            ));
+        }
+        Ok(())
     }
 
     fn mutations_list(&self, root: &Component, ct: &contract_types::ComponentTypes) -> String {

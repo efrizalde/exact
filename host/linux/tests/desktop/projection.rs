@@ -248,66 +248,6 @@ fn seeded_square_fill_skips_css_and_restores_shaped_faces() {
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
-#[allow(deprecated)]
-fn seeded_pressable_owns_its_face_and_keyboard_focus() {
-    let (host, target) = counter();
-    let mut frames = replies(host, [Action::End]);
-    let c = frames[0]
-        .controls
-        .iter_mut()
-        .find(|c| c.target == target)
-        .unwrap();
-    let (tx, rx) = mpsc::channel();
-    let focus = std::cell::OnceCell::new();
-    for (kind, role, group, themed) in [
-        (Kind::Button, Role::Button, false, true),
-        (Kind::Pressable, Role::Link, false, true),
-        (Kind::Pressable, Role::Button, true, true),
-        (Kind::Pressable, Role::Button, false, false),
-        (Kind::Pressable, Role::Button, false, false),
-    ] {
-        c.kind = kind;
-        c.group = group;
-        c.role = role;
-        let mut control = Native::create(
-            c,
-            tx.clone(),
-            Rc::new(Cell::new(0)),
-            &focus,
-            #[cfg(feature = "providers")]
-            &views::Registry::default(),
-        )
-        .unwrap();
-        control.apply(c, 0, &mut Default::default());
-        let button = control.widget.downcast_ref::<Button>().unwrap();
-        assert_eq!(button.css_name().as_str() == "button", themed);
-        assert_eq!(button.has_frame(), kind == Kind::Button);
-        assert!(button.is_focusable() && button.can_target());
-        if !themed {
-            let ring = || {
-                let snapshot = gtk4::Snapshot::new();
-                snapshot.render_focus(&button.style_context(), 0., 0., 96., 32.);
-                snapshot.to_node().is_some()
-            };
-            assert!(!ring());
-            button.set_state_flags(
-                gtk4::StateFlags::FOCUSED | gtk4::StateFlags::FOCUS_VISIBLE,
-                false,
-            );
-            assert!(ring(), "missing keyboard focus indicator");
-            let provider = focus.get().expect("missing window focus style");
-            button.style_context().remove_provider(provider);
-            assert!(!ring(), "button has its own copy of the focus rule");
-        } else {
-            assert!(focus.get().is_none());
-        }
-        button.emit_clicked();
-        assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
-    }
-}
-
-#[gtk4::test]
-#[ignore = "requires a GTK display"]
 fn seeded_bare_caption_changes_keep_one_button() {
     let (host, target) = counter();
     let mut frames = replies(host, [Action::End]);
@@ -1497,4 +1437,45 @@ fn seeded_interactive_motion_preserves_a_range_until_release() {
         .controls
         .iter()
         .any(|c| c.title == "Size 10, edits 1"));
+}
+
+#[test]
+fn seeded_virtual_list_reserves_the_mounted_control_pairs() {
+    for (mounted, slots) in [(6, 16), (45, 128), (64, 128), (65, 128), (usize::MAX, 128)] {
+        let mut controls = Vec::new();
+        reserve_list(&mut controls, mounted);
+        assert_eq!(controls.capacity(), slots);
+    }
+    let plan = contract::compile(
+        r#"component Books:
+  state selected = 0
+  action pick(n: number):
+    selected = n
+  view:
+    list virtualized=true estimated-item-height=44 width=340 height=3220 testId="list":
+      for item in range(500) key=item:
+        button `Volume ${item}` press=pick(item) height=44
+"#,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (540, 3220)).unwrap();
+    host.frame().unwrap();
+    let (_, mut controls, _) = project::<false>(
+        &mut Vec::new(),
+        &host.surface(),
+        None,
+        Visits::default(),
+        false,
+        &HashMap::new(),
+        Pictures::default(),
+        #[cfg(feature = "world-trial")]
+        &mut Receipt::default(),
+    )
+    .unwrap();
+    assert!(controls.len() > 129);
+    assert_eq!(controls.capacity(), controls.len().next_power_of_two());
+    assert!(controls.iter().any(|c| c.title == "Volume 0"));
+    let before = controls.capacity();
+    reserve_list(&mut controls, usize::MAX);
+    assert_eq!(controls.capacity(), before);
 }

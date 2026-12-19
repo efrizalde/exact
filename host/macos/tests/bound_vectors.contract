@@ -1,0 +1,10 @@
+component App:
+  state pathData = "M0 0 L12 12"
+  state w = 2
+  state op = 0.4
+  state rad = 6
+  state hot = true
+  view:
+    svg width=24 height=24 viewBox="0 0 24 24" aria-label="Dynamic icon":
+      path d=pathData stroke-width=w stroke-opacity=op stroke="currentColor" fill="none"
+      circle cx=12 cy=12 r=rad fill=(hot ? "#ff0000" : "#0000ff")

@@ -21,12 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
+    tool.ancestors().nth(2).unwrap().to_owned()
 }
 
 struct SimulatorLease {
@@ -513,6 +509,7 @@ final class FakeRootView: UIView {
 final class SessionView: UIView {
   let identity: UInt64
   var viewportCover = true
+  var rotatingFrom: CGSize?
   var lastResize: CGRect = .zero
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
@@ -669,20 +666,18 @@ struct ViewportKeyboardMain {
 fn viewport_cover_applies_keyboard_avoidance_and_refuses_bypass_seed() {
     let sdk = sim_sdk();
     let triple = sim_target();
-    let app_src = fs::read_to_string(repo_root().join("apple/swift/App.swift"))
-        .unwrap()
-        .replacen(
-            "@main\nfinal class AppDelegate",
-            "final class AppDelegate",
-            1,
-        );
+    let app_src = include_str!("../../swift/App.swift").replacen("@main\n", "", 1);
+    let (rotation, _) = include_str!("../../swift/Viewport.swift")
+        .split_once("#if SCROLL && VIEWPORT")
+        .unwrap();
 
+    let harness = format!("{rotation}\n{VIEWPORT_KB_HARNESS_SWIFT}");
     let compile = |dir: &Path, src: &str, name: &str| -> PathBuf {
         let app_path = dir.join("App.swift");
         let harness_path = dir.join("Harness.swift");
         let bin_path = dir.join(name);
         fs::write(&app_path, src).unwrap();
-        fs::write(&harness_path, VIEWPORT_KB_HARNESS_SWIFT).unwrap();
+        fs::write(&harness_path, &harness).unwrap();
         let out = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -996,7 +991,7 @@ struct DisposeMain {
     view.entryByNode[1] = ExactSceneEntry(node: 1, visit: 1, outlet: 1)
     view.orderIndex = [ObjectIdentifier(view): [ObjectIdentifier(field): 0]]
     view.orderKeeps = [ObjectIdentifier(view): [ObjectIdentifier(field)]]
-    view.rowArchetypePool[1] = [UIView()]
+    view.recyclePool = NSObject()
     view.navigation[1] = nav
     view.routeDetents[1] = [.medium()]
     view.windowHost = delegateObj
@@ -1012,7 +1007,7 @@ struct DisposeMain {
     check(view.windowHost == nil, "dispose must clear windowHost")
     check(view.entryByNode.isEmpty, "dispose must clear entryByNode")
     check(view.orderIndex == nil && view.orderKeeps.isEmpty, "dispose must clear orderIndex/orderKeeps")
-    check(view.rowArchetypePool.isEmpty, "dispose must clear rowArchetypePool")
+    check(view.recyclePool == nil, "dispose must release the view and layer pool")
     check(view.routeDetents.isEmpty, "dispose must clear routeDetents")
     check(view.fieldValues.isEmpty && view.dirtyFields.isEmpty && view.composingFields.isEmpty, "dispose must clear orphaned field maps")
     check(view.dialogues.controllers.isEmpty && view.dialogues.handlers.isEmpty && view.dialogues.actionShapes.isEmpty, "dispose must dispose DialogHost collections")
@@ -1497,3 +1492,6 @@ fn check_simulator_probe(source: &str, success: &str) {
     );
     assert!(String::from_utf8_lossy(&result.stdout).contains(success));
 }
+
+#[path = "audio/playback.rs"]
+mod playback;

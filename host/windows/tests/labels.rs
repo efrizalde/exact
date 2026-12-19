@@ -2,7 +2,7 @@ use exact_windows::Program;
 
 const BLOCKS: &str = r##"component App:
   view:
-    column(width=360, height=48, position="relative", overflow="hidden", background-color="#ffffff", border-radius=0):
+    column(testId="base", width=360, height=48, position="relative", overflow="hidden", background-color="#ffffff", border-radius=0):
       text("██████████████████", position="absolute", left=-3, top=-20, width=900, font-size=72, opacity=0.5, color="#ff0000")
       box(position="absolute", left=92, top=0, width=22, height=48, background-color="#0000ff")
 "##;
@@ -59,6 +59,17 @@ mod native {
     use super::{compile, program, BLOCKS};
     use exact_windows::{Display, Frame, Input::*};
 
+    #[track_caller]
+    fn show(display: &mut Display, input: exact_windows::Input) -> &display::paint::Painted {
+        display.dispatch(input, |f, _| Ok(f)).unwrap();
+        display.host.presented().unwrap()
+    }
+
+    fn click(display: &mut Display, x: i32, y: i32) {
+        show(display, Down(x, y));
+        show(display, Up(x, y));
+    }
+
     fn colored(frame: &Frame) -> bool {
         frame.pixels.iter().any(|pixel| {
             let [_, r, g, b] = pixel.to_be_bytes();
@@ -70,12 +81,10 @@ mod native {
     fn seeded_color_glyph_and_click_after_reflow() {
         let open = |plan: &_| Display::open(plan, (620, 460), 96, || {}).unwrap();
         let mut bitmap = open(&program());
-        bitmap.dispatch(Expose, |f, _| Ok(f)).unwrap();
-        assert!(!colored(&bitmap.host.presented().unwrap().frame));
+        assert!(!colored(&show(&mut bitmap, Expose).frame));
         let mut display = open(&program().with_directwrite());
         let mut send = |input| {
-            display.dispatch(input, |f, _| Ok(f)).unwrap();
-            let image = display.host.presented().unwrap();
+            let image = show(&mut display, input);
             assert!(colored(&image.frame), "lost the color globe");
             image.controls[0].rect
         };
@@ -91,14 +100,20 @@ mod native {
     }
 
     fn render(source: &str) -> Frame {
+        render_at(source, (372, 320), 96)
+    }
+
+    #[track_caller]
+    fn render_at(source: &str, pixels: (u32, u32), dpi: u32) -> Frame {
         let program = compile(source).with_directwrite();
-        let mut display = Display::open(&program, (372, 320), 96, || {}).unwrap();
+        let mut display = Display::open(&program, pixels, dpi, || {}).unwrap();
         let mut shown = None;
         display
             .composed(
                 display.targets().capture(Expose),
                 None,
-                |base, commands, _| {
+                |base, commands, dest| {
+                    assert_eq!((base.width, base.height), dest);
                     assert!(commands.is_empty());
                     shown = Some(base.clone());
                     Ok((base, commands))
@@ -106,6 +121,28 @@ mod native {
             )
             .unwrap();
         shown.unwrap()
+    }
+
+    #[test]
+    fn measured_and_painted_lines_share_the_authored_height() {
+        let source = r##"component App:
+  view:
+    column(font-size=14, white-space="pre", color="#000000"):
+      text("Oak\nOak", height=64, line-height="19px")
+      text("Oak\nOak", height=64, line-height="27px")
+      text("Oak\nOak", line-height="22px")
+      box(width=1, height=1, background-color="#0000ff")
+"##;
+        let frame = render(source);
+        let ink = |y| (0..40).any(|x| frame.pixel(x, y).unwrap() & 0xff < 128);
+        let tops: Vec<_> = (0..172)
+            .filter(|&y| ink(y) && (y == 0 || !ink(y - 1)))
+            .collect();
+        assert_eq!(tops.len(), 6);
+        for (pair, height) in tops.chunks_exact(2).zip([19, 27, 22]) {
+            assert_eq!(pair[1] - pair[0], height);
+        }
+        assert_eq!(frame.pixel(0, 172), Some(0xff0000ff));
     }
 
     #[test]
@@ -135,6 +172,54 @@ mod native {
             assert!(expected.iter().any(|&p| p != 0xffffffff));
             assert!(expected == &full.pixels[i * line..][..line], "row {i}");
         }
+    }
+
+    #[test]
+    fn seeded_field_stays_centered_after_matching_text() {
+        use display::paint::{paint_native, Surface};
+        use exact_windows::{Host, Labels};
+
+        let source = r#"component App:
+  view:
+    column:
+      text("Ticket", white-space="pre", font-size=16, width=112, height=46)
+      input placeholder="Ticket" aria-label="Ticket" font-size=16 width=120 height=48
+"#;
+        let mut labels = Labels::new().unwrap();
+        let plan = contract::compile(source).unwrap();
+        let host: Host = Host::boot(plan, "/", (), (), (120, 94)).unwrap();
+        let frame = paint_native(&host.view(), Surface::default(), &mut labels).frame;
+        labels.check().unwrap();
+        let first_ink = |y| {
+            (0..46)
+                .position(|dy| (12..80).any(|x| frame.pixel(x, y + dy) != frame.pixel(97, y + dy)))
+                .unwrap()
+        };
+        assert!(first_ink(47) > first_ink(0) + 5);
+    }
+
+    #[test]
+    fn seeded_native_ink_preserves_coverage_over_a_backdrop() {
+        use display::paint::{paint_native, Surface};
+        use exact_windows::{Host, Labels};
+
+        let mut labels = Labels::new().unwrap();
+        let plan = contract::compile(BLOCKS).unwrap();
+        let size = (372, 320);
+        let links = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Neutral);
+        let host: Host =
+            Host::boot_measured(plan, "/", (), (), size, links, labels.platform()).unwrap();
+        let surface = Surface {
+            backdrop: Some(host.find("base").unwrap()),
+            dark: false,
+        };
+        let frame = paint_native(&host.view(), surface, &mut labels).frame;
+        labels.check().unwrap();
+        let [a, r, g, b] = frame.pixel(8, 24).unwrap().to_be_bytes();
+        assert_eq!((a, g, b), (r, 0, 0));
+        assert!((126..=130).contains(&a));
+        assert_eq!(frame.pixel(100, 24), Some(0xff0000ff));
+        assert_eq!(frame.pixel(365, 24), Some(0xffffffff));
     }
 
     #[test]
@@ -184,8 +269,7 @@ mod native {
     fn seeded_dpi_changes_repaint_from_layout_and_commit_on_success() {
         let program = compile(include_str!("tally.contract")).with_directwrite();
         let mut display = Display::open(&program, (320, 240), 96, || {}).unwrap();
-        display.dispatch(Expose, |f, _| Ok(f)).unwrap();
-        let first = display.host.presented().unwrap().clone();
+        let first = show(&mut display, Expose).clone();
         let button = first.controls[0].rect;
         let old = display
             .targets()
@@ -230,16 +314,9 @@ mod native {
             })
             .unwrap();
         display.deliver(old, |f, _| Ok(f)).unwrap();
-        display
-            .dispatch(Up((button.x + 8) * 2, (button.y + 8) * 2), |f, _| Ok(f))
-            .unwrap();
+        show(&mut display, Up((button.x + 8) * 2, (button.y + 8) * 2));
         assert_eq!(display.host.text("total").as_deref(), Some("Total: 0"));
-        for input in [
-            Down(2 * (button.x + 12), 2 * (button.y + 10)),
-            Up(2 * (button.x + 12), 2 * (button.y + 10)),
-        ] {
-            display.dispatch(input, |f, _| Ok(f)).unwrap();
-        }
+        click(&mut display, 2 * (button.x + 12), 2 * (button.y + 10));
         assert_eq!(display.host.text("total").as_deref(), Some("Total: 1"));
     }
 
@@ -249,7 +326,7 @@ mod native {
         let source = include_str!("tally.contract").replace("padding=16", "padding=5");
         let program = compile(&source).with_directwrite();
         let mut display = Display::open(&program, (401, 299), 120, || {}).unwrap();
-        display.dispatch(Expose, |f, _| Ok(f)).unwrap();
+        show(&mut display, Expose);
         assert_eq!(display.host.size(), (321, 239));
         let first = display.host.presented().unwrap();
         let button = first.controls[0].rect;
@@ -259,10 +336,7 @@ mod native {
         assert_eq!((normal.width, normal.height), (401, 299));
         assert_eq!(normal.pixel(5, y), Some(0xffffffff));
         assert_eq!(normal.pixel(6, y), Some(0xff000000));
-        display
-            .dispatch(Stroke("Tab", Held::default(), false), |f, _| Ok(f))
-            .unwrap();
-        let focused = &display.host.presented().unwrap().frame;
+        let focused = &show(&mut display, Stroke("Tab", Held::default(), false)).frame;
         let mut title = 0;
         for x in 0..401 {
             let pixel = normal.pixel(x, y).unwrap();
@@ -274,9 +348,7 @@ mod native {
         }
         assert!(title > 0);
         for (x, expected) in [(5, "Total: 0"), (6, "Total: 1")] {
-            for input in [Down(x, y), Up(x, y)] {
-                display.dispatch(input, |f, _| Ok(f)).unwrap();
-            }
+            click(&mut display, x, y);
             assert_eq!(display.host.text("total").as_deref(), Some(expected));
         }
     }
@@ -288,34 +360,22 @@ mod native {
             .replace("width=360", "width=1440")
             .replace("width=900", "width=1800")
             .replace('█', "██");
-        let program = compile(&source).with_directwrite();
-        let mut display = Display::open(&program, (2196, 480), 144, || {}).unwrap();
-        display
-            .composed(
-                display.targets().capture(Expose),
-                None,
-                |frame, commands, dest| {
-                    assert_eq!((frame.width, frame.height), dest);
-                    assert!(commands.is_empty());
-                    assert_eq!(frame.pixel(1, 1), Some(0xffffffff));
-                    for x in [
-                        137, 138, 170, 171, 254, 255, 256, 257, 510, 511, 512, 513, 1022, 1023,
-                        1024, 1025, 2046, 2047, 2048, 2049,
-                    ] {
-                        let [_, r, g, b] = frame.pixel(x, 36).unwrap().to_be_bytes();
-                        if (138..171).contains(&x) {
-                            assert_eq!([r, g, b], [0, 0, 255]);
-                        } else {
-                            assert!(
-                                r == 255 && g == b && (126..=130).contains(&g),
-                                "blank at {x}"
-                            );
-                        }
-                    }
-                    assert_eq!(frame.pixel(270, 72), Some(0xffffffff));
-                    Ok((frame, commands))
-                },
-            )
-            .unwrap();
+        let frame = render_at(&source, (2196, 480), 144);
+        assert_eq!(frame.pixel(1, 1), Some(0xffffffff));
+        for x in [
+            137, 138, 170, 171, 254, 255, 256, 257, 510, 511, 512, 513, 1022, 1023, 1024, 1025,
+            2046, 2047, 2048, 2049,
+        ] {
+            let [_, r, g, b] = frame.pixel(x, 36).unwrap().to_be_bytes();
+            if (138..171).contains(&x) {
+                assert_eq!([r, g, b], [0, 0, 255]);
+            } else {
+                assert!(
+                    r == 255 && g == b && (126..=130).contains(&g),
+                    "blank at {x}"
+                );
+            }
+        }
+        assert_eq!(frame.pixel(270, 72), Some(0xffffffff));
     }
 }

@@ -114,6 +114,10 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-18)
 
+- **Mutation failure handlers** (LLP 1217.000 D4, LLP 1172.013 E11), granted 2026-12-18 under the owner's delegation, pending ratification.
+  The waiver covers only `on failed(e)` on mutations. Answers keep `then`.
+  Cancellation arms and sending the same mutation from its handler remain deferred.
+
 - **Live decimal numbers on the web** (LLP 1172.011 E1 and E10). Granted
   on 2026-12-18 under the owner's delegation for the backlog run, pending
   the owner's ratification. A changing value may use `formatNumber(n, "decimal")`
@@ -126,6 +130,12 @@ Without one of the two, a reviewer refuses the change.
   prefix and optional method from its first launch and check for a header
   name on the last match. The waiver covers only these assertions in the
   test syntax and driver. Header values remain inaccessible.
+
+- **Fixed card insets in inset-grouped lists** (LLP 1245.000 S3 and LLP 1263.004 D6),
+  granted 2026-12-18 under the owner's delegation, pending ratification.
+  The two-column meal editor in the interactions guide uses a literal
+  `cardInset` to keep rounded cards within the panel’s own margins. Automatic
+  insets remain the default.
 
 - **Accessible names in hostless tests** (LLP 1172.025.000 §1.3). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
@@ -308,6 +318,14 @@ Without one of the two, a reviewer refuses the change.
   (`ExactModule` / `ExactNativeInstance` / `NativeViewHost`), plus pay-for-use Web `<video>` /
   `<audio>` playback, media events, local asset hashing, and gallery/route transition pause/cleanup,
   preserving `+0 B` on `apps/hello` (`P9`) and session-scoped isolation (`P12`).
+- **Cross-platform background tasks (`@exact/background`, `background_tasks` manifest, and host adapters)**
+  ([LLP 1266.003](../llp/1266.003-background-launch-and-ownership.rfc.md) D1–D5; owner waiver
+  2026-12-18): extends `@exact/background` beyond the Notes durable outbox wake (`LLP 1209.003` D2)
+  with single-source `background_tasks` manifest declarations, opt-in iOS pre-scene
+  `BGTaskScheduler` registration and bundled zero-argument handler dispatch, Android `WorkManager`
+  scheduling, macOS `NSBackgroundActivityScheduler` coordination, and the Windows/Linux
+  `AppBackgroundScheduler` / `DesktopBackgroundHost` state machine, preserving `+0 B` and zero
+  background plist keys or symbols on plain apps (`P9`, `P12`).
 
 ## Named debt carried past M2
 

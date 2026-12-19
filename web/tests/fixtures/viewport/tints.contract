@@ -1,0 +1,20 @@
+use Badge from "exact:content"
+
+theme:
+  ocean="#123456"
+  sky="#abcdef"
+
+component App:
+  state fill = "ocean"
+  state active = false
+  action change:
+    fill = active ? "ocean" : "sky"
+    active = !active
+  view:
+    column:
+      button "Change" press=change
+      view width=40 height=40 background-color=fill testId="swatch"
+      Badge(label="State", tint=some(fill))
+      Badge(label="Token", tint=(active ? some("sky") : none))
+      Badge(label="Hex", tint=(active ? none : some("#123456")))
+      Badge(label="Default", tint=none)

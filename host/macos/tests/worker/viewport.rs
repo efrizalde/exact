@@ -38,6 +38,7 @@ component App:
             assert_eq!(header.contains(&entry), reads);
             assert_eq!(swift.contains(&entry), reads);
             assert_eq!(swift.contains("NSApp.observe("), reads);
+            assert_eq!(swift.contains("guard app.appearance == nil"), reads);
         }
     }
 }

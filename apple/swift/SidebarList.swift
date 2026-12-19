@@ -1,6 +1,8 @@
 import UIKit
 
 @MainActor final class SidebarLists {
+  fileprivate var inspectorScroll: UInt32 = 0
+  fileprivate var inspectorCards: [UInt32: UIView] = [:]
   fileprivate var columns: [ObjectIdentifier: SidebarColumn] = [:]
 }
 
@@ -150,10 +152,55 @@ import UIKit
   }
 }
 
+// Only the compiler's card enclosing a marked row gets the system background.
+// Keep the color dynamic so UIKit can resolve it against the inspector material.
+@MainActor func refreshInspectorCards(
+  _ host: SessionView, _ scroll: UInt32, force: Bool = false
+) {
+  let lists = host.groupedLines.sidebars
+  guard force || lists.inspectorScroll != scroll else { return }
+  var cards = Set<UInt32>()
+  if scroll != 0, let scene = host.snapshot {
+    for section in scene.children(scroll) {
+      for card in scene.children(section) {
+        if scene.children(card).contains(where: { row in
+          guard let site: ExactSceneSite = scene.row(row, .site) else { return false }
+          return site.grouped_edges & 1 != 0
+        }) {
+          cards.insert(card)
+        }
+      }
+    }
+  }
+  lists.inspectorScroll = scroll
+  for id in cards.symmetricDifference(lists.inspectorCards.keys) {
+    if let plate = lists.inspectorCards.removeValue(forKey: id) {
+      plate.removeFromSuperview()
+    } else {
+      let plate = UIView()
+      plate.isUserInteractionEnabled = false
+      plate.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      plate.backgroundColor = .secondarySystemGroupedBackground
+      lists.inspectorCards[id] = plate
+    }
+    host.style(id)
+  }
+}
+
+@MainActor func resetInspectorCard(_ host: SessionView, _ id: UInt32, _ view: UIView) {
+  if let plate = host.groupedLines.sidebars.inspectorCards[id], plate.superview === view {
+    plate.removeFromSuperview()
+  }
+}
+
 @MainActor func updateSidebars(
   _ host: SessionView, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>
 ) {
-  for column in host.groupedLines.sidebars.columns.values {
+  let lists = host.groupedLines.sidebars
+  if lists.inspectorScroll != 0, ancestors.contains(lists.inspectorScroll) {
+    refreshInspectorCards(host, lists.inspectorScroll, force: true)
+  }
+  for column in lists.columns.values {
     guard let primary = column.primary else { continue }
     // Moving the viewport alone leaves the card contents and selection intact.
     let descendants = ancestors.contains(column.scroll)
@@ -172,8 +219,16 @@ import UIKit
 @MainActor func adjustSidebarPaint(
   _ host: SessionView, _ id: UInt32, _ paint: inout ExactScenePaint
 ) {
-  if host.groupedLines.sidebars.columns.values.contains(where: { $0.fills.contains(id) }) {
-    paint.background_light = 0
-    paint.background_dark = 0
+  let lists = host.groupedLines.sidebars
+  if let plate = lists.inspectorCards[id], let card = host.views[id] {
+    if plate.superview !== card {
+      plate.frame = card.bounds
+      card.insertSubview(plate, at: 0)
+    }
+    plate.layer.cornerRadius = CGFloat(paint.top_left_x)
+  } else if !lists.columns.values.contains(where: { $0.fills.contains(id) }) {
+    return
   }
+  paint.background_light = 0
+  paint.background_dark = 0
 }

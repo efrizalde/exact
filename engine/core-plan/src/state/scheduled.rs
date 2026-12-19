@@ -6,6 +6,18 @@ use super::*;
 use crate::vocab::no_std_prelude::*;
 use exact_core_data::{Capability, Due};
 
+fn book<const DATA: bool, const SELECT: u32>(
+    session: &mut Session<DATA, SELECT>,
+) -> &mut dyn exact_core_data::Book {
+    session
+        .state
+        .as_mut()
+        .unwrap()
+        .data
+        .as_deref_mut()
+        .expect("armed mutation")
+}
+
 #[inline(never)]
 pub(super) fn step<const DATA: bool, const SELECT: u32>(
     session: &mut Session<DATA, SELECT>,
@@ -13,28 +25,26 @@ pub(super) fn step<const DATA: bool, const SELECT: u32>(
     due: Due,
 ) -> Result<Vec<SlotsId>, ActionError> {
     match due {
-        crate::Due::Then(index) => {
-            let id = session.plan.mutations[index]
-                .then
-                .expect("armed continuation");
-            let set_follow = |s: &mut Session<DATA, SELECT>, armed, time| {
-                s.state
-                    .as_mut()
-                    .expect("armed session")
-                    .data
-                    .as_mut()
-                    .expect("armed mutation")
-                    .set_follow(index, armed, time);
+        Due::Then(index) | Due::Completion(index, _) => {
+            let id = due.action(&session.plan).expect("armed continuation");
+            let now = session.now_ms;
+            let data = book(session);
+            let arg = match due {
+                Due::Completion(..) => data.next_failure(index).cloned(),
+                _ => None,
             };
-            set_follow(session, false, session.now_ms);
-            let result = session.invoke(id, &[], Context::default(), |_, _| Ok(()));
+            data.set_follow(index, false, now);
+            let result = session.invoke(id, arg.as_slice(), Context::default(), |_, _| Ok(()));
             if matches!(
                 result,
                 Err(ActionError::Core(
                     CoreVerdict::ResourceExhausted | CoreVerdict::Door(_)
                 ))
             ) {
-                set_follow(session, true, at);
+                book(session).set_follow(index, true, at);
+            } else if matches!(due, Due::Completion(..)) {
+                let now = session.now_ms;
+                book(session).finish_follow(index, now);
             }
             result
         }
@@ -75,13 +85,11 @@ pub(super) fn deliver<const SELECT: u32>(
     let mut before: BTreeMap<_, _> = old.into_iter().collect();
     let writes = &mut receipt.writes;
     session.visit_due(session.now(), |session, _, due| {
-        if !matches!(due, crate::Due::Then(_) | crate::Due::Queue(_)) {
+        if !due.is_mutation() {
             return false;
         }
-        if let crate::Due::Then(index) = due {
-            let id = session.plan.mutations[index]
-                .then
-                .expect("armed continuation");
+        let action = due.action(&session.plan);
+        if let Some(id) = action {
             for i in session.plan.action(id).writes.iter() {
                 let slot = session.plan.write(i).slot;
                 before
@@ -97,13 +105,7 @@ pub(super) fn deliver<const SELECT: u32>(
             }
             Ok(_) => (),
             Err(error) => {
-                let id = match due {
-                    crate::Due::Then(index) => session.plan.mutations[index].then,
-                    crate::Due::Queue(_) => None,
-                    crate::Due::Timer(index) => Some(session.plan.timers[index].action),
-                    crate::Due::Poll(_) | crate::Due::LiveTime => None,
-                };
-                receipt.refused.get_or_insert((id, error));
+                receipt.refused.get_or_insert((action, error));
                 return false;
             }
         }

@@ -49,6 +49,7 @@ final class SessionView: NSView {
   let readerPreparation = AppReaderPreparation()
   var externalLinks = AppExternalLinks()
   var installedColourScopes: Set<UInt32> = []
+  var hiddenByScene: Set<UInt32> = []
   var lastContextMenuItems:
     [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)] = []
   let appHandle: UnsafeMutableRawPointer?
@@ -110,6 +111,7 @@ final class SessionView: NSView {
 
   private func retirePointerAndSheets() {
     viewport.stop()
+    retireAppPopovers(self)
     if let area = rootTrackingArea {
       pointerRoot.removeTrackingArea(area)
       rootTrackingArea = nil
@@ -272,9 +274,8 @@ final class SessionView: NSView {
         createAppSessionInApp(
           self, appHandle, sessionId, isPrimaryWindow, rootedWindow, w, h, font, startURL)
       } else {
-        planData.withUnsafeBytes { buf in
-          createAppSession(
-            buf.bindMemory(to: UInt8.self).baseAddress, buf.count, sessionId, w, h, font, false)
+        withDecodedPlanBytes(planData) { buf in
+          createAppSession(buf.baseAddress, buf.count, sessionId, w, h, font, false)
         }
       }
     guard let raw else { return presentRefusal("exact_session_create returned null") }
@@ -569,6 +570,9 @@ final class SessionView: NSView {
     }
     if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
     let ok = owner.makeFirstResponder(responderView)
+    if ok, node.kind == SceneKind.field.rawValue {
+      revealMacKeyView(self, expecting: v)
+    }
     if notifyEngine && (ok || ProcessInfo.processInfo.arguments.contains("--exact-background")) {
       deliverMacNodeFocus(nodeId, focused: true)
     }
@@ -773,7 +777,9 @@ final class SessionView: NSView {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if v.wantsUpdateLayer && v.layer != nil && (v is SceneTextView || v is SceneBoxView) {
+      if v.wantsUpdateLayer && v.layer != nil
+        && (v is SceneTextView || v is SceneBoxView || isMacVectorView(v))
+      {
         v.updateLayer()
       }
       materials.prepare(v)

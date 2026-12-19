@@ -26,11 +26,6 @@ fn bounds(r: Rect) -> D2D_RECT_F {
     }
 }
 
-fn color(rgba: u32) -> D2D1_COLOR_F {
-    let [r, g, b, a] = rgba.to_be_bytes().map(|v| f32::from(v) / 255.);
-    D2D1_COLOR_F { r, g, b, a }
-}
-
 impl DeviceText {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         unsafe {
@@ -58,10 +53,7 @@ impl DeviceText {
                 &back.cast::<IDXGISurface>()?,
                 Some(&D2D1_BITMAP_PROPERTIES1 {
                     bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                    },
+                    pixelFormat: PREMULTIPLIED_BGRA,
                     dpiX: 96.,
                     dpiY: 96.,
                     ..Default::default()

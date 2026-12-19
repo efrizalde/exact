@@ -17,9 +17,14 @@ func queryAppNativeDecisionAllowed(
 func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {
   guard let dialogs = host.dialogHostStorage as? MacDialogHost else { return }
   if update.request == 0 {
-    dialogs.applyDialogCommands([(update.arg, update.value)])
+    dialogs.applyDialogCommands([
+      MacDialogCommand(
+        target: update.arg, action: update.value, generation: update.generation,
+        source: update.source, sourceGeneration: update.sourceGeneration)
+    ])
   } else {
     dialogs.resolveClose(
-      update.arg, request: update.request, generation: update.generation, allowed: update.value)
+      update.arg, request: update.request, generation: update.generation, allowed: update.value != 0
+    )
   }
 }

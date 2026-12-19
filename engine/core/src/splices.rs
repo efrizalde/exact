@@ -369,6 +369,69 @@ pub enum SpliceEdit {
         dest_after_removal: u32,
     },
 }
+// A parent often has a single edit. Keep that edit in the turn's reusable
+// batch buffer until an additional edit needs a separate slice.
+pub(crate) enum StagedEdits {
+    One(SpliceEdit),
+    Many(Vec<SpliceEdit>),
+}
+impl StagedEdits {
+    pub(crate) fn append<const N: usize>(
+        &mut self,
+        edits: [SpliceEdit; N],
+    ) -> Result<(), CoreFault> {
+        match self {
+            Self::Many(v) if v.is_empty() && N == 1 => {
+                *self = Self::One(edits.into_iter().next().unwrap());
+            }
+            Self::Many(v) => {
+                v.try_reserve(N)?;
+                v.extend(edits);
+            }
+            Self::One(_) => {
+                let mut all = Vec::new();
+                all.try_reserve(1 + N)?;
+                let Self::One(first) = core::mem::replace(self, Self::Many(Vec::new())) else {
+                    unreachable!()
+                };
+                all.push(first);
+                all.extend(edits);
+                *self = Self::Many(all);
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn last_mut(&mut self) -> Option<&mut SpliceEdit> {
+        match self {
+            Self::One(edit) => Some(edit),
+            Self::Many(v) => v.last_mut(),
+        }
+    }
+    pub(crate) fn truncate(&mut self, len: usize) {
+        match self {
+            Self::One(_) if len == 0 => *self = Self::Many(Vec::new()),
+            Self::One(_) => {}
+            Self::Many(v) => v.truncate(len),
+        }
+    }
+}
+impl core::ops::Deref for StagedEdits {
+    type Target = [SpliceEdit];
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::One(edit) => core::slice::from_ref(edit),
+            Self::Many(v) => v,
+        }
+    }
+}
+#[cfg(test)]
+impl<'a> IntoIterator for &'a StagedEdits {
+    type Item = &'a SpliceEdit;
+    type IntoIter = core::slice::Iter<'a, SpliceEdit>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
 pub struct TurnSplices<'a> {
     pub base: SceneBase,
     pub parent: SlotId,

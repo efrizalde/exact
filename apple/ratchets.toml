@@ -11,7 +11,8 @@
 # One step covers grouped sidebar paint and selection across native column changes (LLP 1263.001).
 # One step covers retained navigation, scroll placement and strip sizing before a pane widens.
 # One step covers passive header status readout projection into UIKit navigation bars.
-applier_lines = 18500
+# One step covers scroll attachment during gallery resizing and inline editor focus changes (LLP 1245.000 S3 and LLP 1263.002 D2).
+applier_lines = 19000
 # The full Swift host also covers keyboard layout, gesture delivery and scroll reporting.
 # One step covers the share presenter and bar menus. Device product byte ceilings live in apple/ledger.toml.
 # One step covers native link context menus and their shared action reader.
@@ -27,7 +28,8 @@ applier_lines = 18500
 # One step covers sorted sheet detents and bar refresh settling exclusions.
 # One step covers foldable posture spring coordination, paint layer handoffs and target reconciliation (LLP 1245.000).
 # One step covers independent date and time controls and shared picker presentation (LLP 1172.001).
-swift_lines = 27000
+# One step covers inline caret placement beside floating keyboards on either scroll axis (LLP 1263.002 D2).
+swift_lines = 27500
 
 [device.hello]
 owed = 3781968

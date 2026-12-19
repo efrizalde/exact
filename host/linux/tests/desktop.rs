@@ -478,6 +478,18 @@ fn seeded_vector_catalogue_requires_bound_geometry_and_paint() {
     assert!(decode(&encode(&info, &plan).unwrap()).is_err());
     info.vectors.clear();
     assert!(decode(&encode(&info, &plan).unwrap()).is_err());
+
+    let bound = contract::compile(
+        r#"component App:
+  state label = "Food"
+  view:
+    svg width=30 height=30 aria-label=label:
+      circle cx=15 cy=15 r=10
+"#,
+    )
+    .unwrap();
+    let error = describe(&root, &bound, false).unwrap_err();
+    assert!(error.contains("accessible name"), "{error}");
 }
 
 #[test]

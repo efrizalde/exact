@@ -45,7 +45,7 @@ pub fn button_fits(style: &BoxStyle, parent: Option<Display>) -> bool {
         && matches!(parent, Some(Display::Block | Display::InlineBlock))
 }
 
-type MakeFrame = Box<dyn Fn(&QuestionKind) -> Result<Box<dyn SolverFrame>, LayoutRefusal>>;
+type MakeFrame = dyn Fn(&QuestionKind) -> Result<Box<dyn SolverFrame>, LayoutRefusal>;
 
 /// A frame whose solver refused to be built: it refuses at its first step.
 struct Refused(LayoutRefusal);
@@ -60,19 +60,17 @@ fn build(make: &MakeFrame, kind: &QuestionKind) -> Box<dyn SolverFrame> {
     make(kind).unwrap_or_else(|refusal| Box::new(Refused(refusal)))
 }
 
-enum Pass {
-    /// The box at its max-content, then min-content, inline size.
-    Measure(Available),
-    Final,
+struct Fitting {
+    kind: QuestionKind,
+    make: Box<MakeFrame>,
+    offer: LayoutUnit,
+    max: Option<LayoutUnit>,
 }
 
-/// A frame for a button, around the adapter's block frame.
+/// A frame for a button around its own block, flex or grid frame.
 pub struct ButtonFrame {
     inner: Box<dyn SolverFrame>,
-    kind: QuestionKind,
-    make: MakeFrame,
-    pass: Pass,
-    widths: Vec<LayoutUnit>,
+    fitting: Option<Box<Fitting>>,
     checked: bool,
     allow_clamped_labels: bool,
 }
@@ -85,32 +83,34 @@ impl ButtonFrame {
         fits: bool,
         make: impl Fn(&QuestionKind) -> Result<Box<dyn SolverFrame>, LayoutRefusal> + 'static,
     ) -> Self {
-        let make: MakeFrame = Box::new(make);
-        let measure = match kind {
+        let offer = match kind {
             QuestionKind::Layout(space) | QuestionKind::Measure(space)
-                if fits
-                    && space.fragmentainer.is_none()
-                    && space.fixed[0].is_none()
-                    && matches!(space.available[0], Available::Definite(_)) =>
+                if fits && space.fragmentainer.is_none() && space.fixed[0].is_none() =>
             {
-                Some(Available::MaxContent)
+                match space.available[0] {
+                    Available::Definite(available) => Some((space, available)),
+                    _ => None,
+                }
             }
             _ => None,
         };
-        let first = match (measure, kind) {
-            (Some(available), QuestionKind::Layout(space) | QuestionKind::Measure(space)) => {
-                let mut space = space.clone();
-                space.available[0] = available;
-                QuestionKind::Layout(space)
-            }
-            _ => kind.clone(),
+        let (inner, fitting) = if let Some((space, offer)) = offer {
+            let mut first = space.clone();
+            first.available[0] = Available::MaxContent;
+            let inner = build(&make, &QuestionKind::Layout(first));
+            let fit = Fitting {
+                kind: kind.clone(),
+                make: Box::new(make),
+                offer,
+                max: None,
+            };
+            (inner, Some(Box::new(fit)))
+        } else {
+            (build(&make, kind), None)
         };
         Self {
-            inner: build(&make, &first),
-            kind: kind.clone(),
-            make,
-            pass: measure.map_or(Pass::Final, Pass::Measure),
-            widths: Vec::new(),
+            inner,
+            fitting,
             checked: false,
             allow_clamped_labels: false,
         }
@@ -122,35 +122,6 @@ impl ButtonFrame {
     pub fn with_clamped_labels(mut self) -> Self {
         self.allow_clamped_labels = true;
         self
-    }
-
-    /// The border-box inline size the containing block offers the button:
-    /// block flow has already taken its inline margins off.
-    fn offer(&self) -> Option<LayoutUnit> {
-        let (QuestionKind::Layout(space) | QuestionKind::Measure(space)) = &self.kind else {
-            return None;
-        };
-        match space.available[0] {
-            Available::Definite(available) => Some(available),
-            _ => None,
-        }
-    }
-
-    /// The final question: the original one, its inline size fixed to
-    /// `min(max-content, max(min-content, offer))` when the measuring passes ran.
-    fn fitted(&self) -> QuestionKind {
-        let mut kind = self.kind.clone();
-        let offer = self.offer();
-        if let (
-            QuestionKind::Layout(space) | QuestionKind::Measure(space),
-            [max, rest @ ..],
-            Some(offer),
-        ) = (&mut kind, self.widths.as_slice(), offer)
-        {
-            let min = rest.first().copied().unwrap_or(*max);
-            space.fixed[0] = Some(((*max).min(offer).max(min), Definite(true)));
-        }
-        kind
     }
 }
 
@@ -171,22 +142,22 @@ impl SolverFrame for ButtonFrame {
         let FrameStep::Finish(FrameAnswer::Layout(id)) = step else {
             return step;
         };
-        if let Pass::Measure(available) = self.pass {
+        if let Some(mut fit) = self.fitting.take() {
             let width = ctx.arena.get(id).size.width;
             ctx.arena.release(id);
-            self.widths.push(width);
-            let fits = self.offer().is_some_and(|offer| width <= offer);
-            if available == Available::MaxContent && !fits {
-                let mut kind = self.kind.clone();
-                if let QuestionKind::Layout(space) | QuestionKind::Measure(space) = &mut kind {
-                    space.available[0] = Available::MinContent;
-                    kind = QuestionKind::Layout(space.clone());
-                }
-                self.pass = Pass::Measure(Available::MinContent);
-                self.inner = build(&self.make, &kind);
+            let (QuestionKind::Layout(space) | QuestionKind::Measure(space)) = &mut fit.kind else {
+                unreachable!()
+            };
+            if fit.max.is_none() && width > fit.offer {
+                fit.max = Some(width);
+                let mut min = space.clone();
+                min.available[0] = Available::MinContent;
+                self.inner = build(&*fit.make, &QuestionKind::Layout(min));
+                self.fitting = Some(fit);
             } else {
-                self.pass = Pass::Final;
-                self.inner = build(&self.make, &self.fitted());
+                let inline = fit.max.map_or(width, |max| max.min(fit.offer).max(width));
+                space.fixed[0] = Some((inline, Definite(true)));
+                self.inner = build(&*fit.make, &fit.kind);
             }
             return FrameStep::Continue;
         }

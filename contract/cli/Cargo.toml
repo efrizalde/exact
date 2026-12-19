@@ -22,6 +22,7 @@ required-features = ["ts-imports"]
 default = ["ts-imports"]
 # Scan TypeScript data modules for package imports; disabled on runtime products (P9).
 ts-imports = [
+    "dep:exact-js-admit",
     "dep:oxc_allocator",
     "dep:oxc_ast",
     "dep:oxc_ast_visit",
@@ -49,6 +50,7 @@ exact-core-plan = { path = "../../engine/core-plan" }
 exact-core-route = { path = "../../engine/core-route" }
 exact-data-seam = { path = "../../data/seam" }
 exact-grants = { path = "../../grants" }
+exact-js-admit = { path = "../../js/admit", optional = true }
 exact-num = { path = "../../num" }
 exact-plan = { path = "../../plan" }
 exact-plan-analysis = { path = "../../plan/analysis" }

@@ -387,8 +387,16 @@ pub(super) fn finite_lower(
         } else if let Some(id) = cx.scope.swatch {
             *cx.traps = true;
             let name = crate::projection::styles::css_name(id);
+            let mut tokens = String::new();
+            if let Some(slot) = value.slot.filter(|_| !cx.plan.theme.is_empty()) {
+                for token in crate::option_color::tokens(cx.plan, slot) {
+                    let css = map(&Value::str(token))?;
+                    let key = crate::resource::quote(token);
+                    tokens.push_str(&format!("if(v==={key})return {css};"));
+                }
+            }
             Ok(format!(
-                "((v)=>{{if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';'}})({})",
+                "((v)=>{{{tokens}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';'}})({})",
                 value.js
             ))
         } else {

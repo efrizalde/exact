@@ -31,6 +31,52 @@ fn refused(request: &Build, feature: &str) -> Diagnostic {
 }
 
 #[test]
+fn mutable_background_resolves_forma_tokens_in_the_snapshot_and_script() {
+    use crate::component_factories::component_dom;
+
+    let html = crate::expr_tests::build(
+        r##"theme:
+  ocean="#123456"
+  sky="#abcdef"
+  unused="#fedcba"
+
+component App:
+  state fill = "ocean"
+  action change:
+    fill = "sky"
+  view:
+    column:
+      button "Change" press=change
+      view background-color=fill
+"##,
+    )
+    .unwrap();
+    let (snapshot, _) = html.rsplit_once("<script>").unwrap();
+    assert!(snapshot.contains("background-color:#123456"));
+    assert!(!html.contains("#fedcba"));
+    component_dom::run(
+        &component_dom::extract_scripts(&html),
+        r#"
+const swatch = root.firstElementChild.children[1];
+function expectColor(hex) {
+  const style = swatch.getAttribute('style');
+  if (!style.includes('background-color:' + hex)) throw Error(style);
+}
+expectColor('#123456');
+buttons(root)[0].onclick(ev());
+expectColor('#abcdef');
+"#,
+    );
+}
+
+#[test]
+fn conditional_badge_tints_publish_the_payload_of_each_present_arm() {
+    let source = include_str!("../tests/fixtures/viewport/tints.contract");
+    let html = crate::expr_tests::build(source).unwrap();
+    assert!(html.contains(">Token<") && html.contains(">Hex<"));
+}
+
+#[test]
 fn badge_selects_only_custom_contrast() {
     let badge = r#"use Badge from "exact:content"
 component App:

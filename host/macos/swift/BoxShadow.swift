@@ -71,7 +71,7 @@ private final class MacOuterShadowView: NSView {
 final class MacBoxShadowHost {
   private struct Carriers {
     var outer: [MacOuterShadowView] = []
-    var inset: [CALayer] = []
+    var inset: [CAShapeLayer] = []
   }
 
   private var entries: [UInt32: Carriers] = [:]
@@ -79,10 +79,6 @@ final class MacBoxShadowHost {
   /// Returns the ordered outer shadow carrier views owned by `id`, if any (`Applier` z-ordering).
   func outerCarriers(for id: UInt32) -> [NSView] {
     entries[id]?.outer ?? []
-  }
-
-  func isShadowCarrier(_ view: NSView) -> Bool {
-    view is MacOuterShadowView
   }
 
   func sync(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView) {
@@ -97,7 +93,7 @@ final class MacBoxShadowHost {
       retire(id)
       return
     }
-    let outerSpecs = parsed.filter { !$0.inset }
+    let outerSpecs = view.isHidden ? [] : parsed.filter { !$0.inset }
     let insetSpecs = parsed.filter { $0.inset }
 
     var entry = entries[id] ?? Carriers()
@@ -178,22 +174,12 @@ final class MacBoxShadowHost {
       let localBounds = CGRect(origin: .zero, size: view.bounds.size)
       let baseCorner = maxCornerRadius(paint, for: localBounds.size, spread: 0)
       for (idx, spec) in insetSpecs.reversed().enumerated() {
-        let layer = entry.inset[idx]
+        let shape = entry.inset[idx]
         // Even-odd inverse shadow path: `CAShapeLayer` fills the outer frame minus the rounded
         // cutout (`fillRule = .evenOdd`) and casts a shadow inward onto the box, clipped by
         // `layer.masksToBounds = true` + `layer.cornerRadius = baseCorner`.
         // Apply `rgba.a` directly to `fillColor` when `spread > 0` so inner solid spread matches
         // CSS inset spread alpha, and keep `shadowOpacity = Float(rgba.a)` for the blurred edge.
-        let shape: CAShapeLayer
-        if let existing = layer as? CAShapeLayer {
-          shape = existing
-        } else {
-          let created = CAShapeLayer()
-          created.actions = macNoAnimActions
-          layer.removeFromSuperlayer()
-          entry.inset[idx] = created
-          shape = created
-        }
         shape.frame = localBounds
         shape.backgroundColor = nil
         shape.masksToBounds = true
@@ -243,14 +229,6 @@ final class MacBoxShadowHost {
     guard let entry = entries.removeValue(forKey: id) else { return }
     for v in entry.outer { v.removeFromSuperview() }
     for l in entry.inset { l.removeFromSuperlayer() }
-  }
-
-  func detachAll() {
-    for entry in entries.values {
-      for v in entry.outer { v.removeFromSuperview() }
-      for l in entry.inset { l.removeFromSuperlayer() }
-    }
-    entries.removeAll()
   }
 
   private func maxCornerRadius(_ p: ExactScenePaint?, for size: CGSize, spread: CGFloat) -> CGFloat

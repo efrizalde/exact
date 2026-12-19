@@ -1,6 +1,6 @@
 //! The window owns the STA. Each successful activation and push is paired
 //! with its inverse even if a later step fails.
-use super::{conversion::Watch, Store};
+use super::{conversion::Watch, EditTarget, Store};
 use std::cell::Cell;
 use windows::Win32::{
     Foundation::{LPARAM, WPARAM},
@@ -28,7 +28,7 @@ pub struct Binding {
     client: u32,
     active: Active,
     store: ComObject<Store>,
-    high: Cell<Option<u16>>,
+    high: PendingChar,
 }
 
 impl Binding {
@@ -127,7 +127,7 @@ impl Binding {
         if self.store.is_read_only() {
             return Ok(false);
         }
-        let Some(ch) = character(&self.high, unit) else {
+        let Some(ch) = character(&self.high, unit, &self.store) else {
             return Ok(false);
         };
         self.store.insert_repeated(ch, count, super::Kind::Typing)?;
@@ -160,17 +160,22 @@ impl Drop for Binding {
     }
 }
 
-pub fn character(pending: &Cell<Option<u16>>, unit: u16) -> Option<char> {
+pub type PendingChar = Cell<Option<(u16, EditTarget)>>;
+
+/// A supplementary character belongs to the selection that received
+/// its first unit. A service can change that selection between messages.
+pub fn character(pending: &PendingChar, unit: u16, store: &Store) -> Option<char> {
     let high = pending.take();
-    if (0xd800..=0xdbff).contains(&unit) {
-        pending.set(Some(unit));
-        return None;
+    match unit {
+        0..=31 | 127 => None,
+        0xd800..=0xdbff => {
+            pending.set(Some((unit, store.input_target())));
+            None
+        }
+        0xdc00..=0xdfff => {
+            let (first, _) = high.filter(|(_, at)| *at == store.input_target())?;
+            char::decode_utf16([first, unit]).next()?.ok()
+        }
+        _ => char::from_u32(unit.into()),
     }
-    if unit < 32 || unit == 127 {
-        return None;
-    }
-    let prefix = high.filter(|_| (0xdc00..=0xdfff).contains(&unit));
-    char::decode_utf16(prefix.into_iter().chain([unit]))
-        .next()?
-        .ok()
 }

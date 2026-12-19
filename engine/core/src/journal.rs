@@ -440,6 +440,69 @@ pub(crate) enum Write {
     Property(SlotId, crate::scene_delta::PropertyWrite),
     Remove(SlotId),
 }
+impl crate::CoreSession {
+    /// Adjacent properties share one preimage. A checkpoint or a write to
+    /// another generation ends the run before it can touch the next node.
+    pub(crate) fn prepare_writes(
+        &mut self,
+        range: core::ops::Range<usize>,
+        epoch: u64,
+    ) -> Result<(), CoreFault> {
+        for run in self.scratch.writes[range]
+            .chunk_by(|a, b| matches!((a,b), (Write::Property(x,_),Write::Property(y,_)) if x == y))
+        {
+            let write = &run[0];
+            let id = match write {
+                Write::Create(id, _)
+                | Write::Set(id, _)
+                | Write::Property(id, _)
+                | Write::Remove(id) => *id,
+            };
+            #[cfg(debug_assertions)]
+            {
+                self.counters.arena_row_visits += 1;
+            }
+            if !self.arena.contains(id) {
+                return Err(CoreFault::StaleSlot);
+            }
+            if self.scratch.journal.before_node(id.slot, &mut self.nodes)? {
+                self.scratch.touched.try_reserve(1)?;
+                self.scratch.touched.push(id);
+            }
+            match write {
+                Write::Create(_, text) => {
+                    self.nodes.insert(id, (text.clone(), Default::default()))?
+                }
+                Write::Set(_, text) => {
+                    let (_, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
+                    self.nodes.insert(id, (text.clone(), fields.clone()))?;
+                }
+                Write::Property(..) => {
+                    let (text, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
+                    let changes = run.iter().map(|w| {
+                        let Write::Property(_, field) = w else {
+                            unreachable!()
+                        };
+                        field
+                    });
+                    let next = self.properties.update_run(fields, changes)?;
+                    self.nodes.insert(id, (text.clone(), next))?;
+                }
+                Write::Remove(_) => {
+                    self.nodes.remove(id).ok_or(CoreFault::StaleSlot)?;
+                    if self.scene.visible(id) {
+                        self.arena
+                            .quarantine_slot(id, epoch, &mut self.scratch.journal)?;
+                    } else {
+                        self.arena.recycle(id, &mut self.scratch.journal)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TurnScratch {
     pub document: Option<SlotId>,
@@ -508,11 +571,12 @@ impl TurnScratch {
         pop_vec(&mut self.timers, w.timers, &mut budget);
         while self.splices.len() > w.splices && budget > 0 {
             if let Some(last) = self.splices.last_mut() {
+                let edits = last.edits.len();
+                let cut = edits.min(budget);
+                last.edits.truncate(edits - cut);
+                budget -= cut;
                 if !last.edits.is_empty() {
-                    pop_vec(&mut last.edits, 0, &mut budget);
-                    if !last.edits.is_empty() {
-                        break;
-                    }
+                    break;
                 }
             }
             self.splices.pop();

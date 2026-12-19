@@ -82,11 +82,14 @@ pub fn appkit_command(name: &str) -> bool {
 
 #[cfg(not(exact_core_no_std))]
 mod queries;
+
+/// The hybrid builder selects the same bridge for the emitter and the Android library.
+pub const ANDROID_URL_BRIDGE: bool = cfg!(exact_android_open_url);
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
     haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    root_font_command_required, surface_resource_reads,
+    open_url_required, root_font_command_required, surface_resource_reads,
 };
 mod regions;
 mod sites;
@@ -180,10 +183,10 @@ pub use links::{
     KeptLinks, LaunchRoute, PlanInput, PlanRef, Product, RegionOccurrence, RegionOccurrences,
     RegionRender, RegionShape, Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink,
     BORDERS, BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS,
-    COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT,
-    HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED, LISTS,
-    LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, ORIENTATIONLOCK, PAGINATED,
-    PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
+    COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, DYNAMIC_SOURCES, GUARD_CALLS,
+    HIDDEN_TEXT, HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED,
+    LISTS, LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, ORIENTATIONLOCK,
+    PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
     SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME,
     TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
@@ -228,15 +231,32 @@ impl Decoder {
     }
 
     pub const fn new(properties: u32, paged: bool) -> Self {
+        Self::select(properties, paged, 0)
+    }
+
+    pub const fn with_failures(properties: u32, paged: bool) -> Self {
+        Self::select(properties, paged, exact_plan::table_id::FAILURE_MASK)
+    }
+
+    const fn select(properties: u32, paged: bool, extra: u128) -> Self {
         const BASE: u128 = Decoder::tables(0);
         const COMPONENT: u128 = Decoder::tables(DECODE_COMPONENTS);
         const RESOURCES: u128 = Decoder::tables(PAGINATED);
         const ALL: u128 = Decoder::tables(DECODE_COMPONENTS | PAGINATED);
-        let validate = match Self::tables(properties) {
+        const FAILURE: u128 = exact_plan::table_id::FAILURE_MASK;
+        let validate = match Self::tables(properties) | extra {
             BASE => Self::check::<BASE, BASE>,
             COMPONENT => Self::check::<COMPONENT, COMPONENT>,
             RESOURCES => Self::check::<BASE, RESOURCES>,
             ALL => Self::check::<COMPONENT, ALL>,
+            m if m == BASE | FAILURE => Self::check::<{ BASE | FAILURE }, { BASE | FAILURE }>,
+            m if m == COMPONENT | FAILURE => {
+                Self::check::<{ COMPONENT | FAILURE }, { COMPONENT | FAILURE }>
+            }
+            m if m == RESOURCES | FAILURE => {
+                Self::check::<{ BASE | FAILURE }, { RESOURCES | FAILURE }>
+            }
+            m if m == ALL | FAILURE => Self::check::<{ COMPONENT | FAILURE }, { ALL | FAILURE }>,
             _ => unreachable!(),
         };
         Self { validate, paged }
@@ -327,6 +347,11 @@ pub fn sets_root_font(used: &Counts) -> bool {
     used.contains_key(support::ROOT_FONT_KEY)
 }
 
+#[inline]
+fn android_opener(host: AdmissionHost) -> bool {
+    support::URL_ROWS && host == AdmissionHost::AndroidCanvas
+}
+
 impl Links {
     /// Dynamic hosts and products accepting replacement plans can receive larger pools.
     pub const fn paged_code(&self) -> bool {
@@ -363,7 +388,12 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        Decoder::tables(self.property_mask)
+        let tables = Decoder::tables(self.property_mask);
+        if matches!(self.data, Some(d) if d.failures) {
+            tables | exact_plan::table_id::FAILURE_MASK
+        } else {
+            tables
+        }
     }
 
     pub const fn selection(&self) -> u32 {
@@ -417,6 +447,11 @@ impl Links {
         } else {
             exact_plan::table_id::ALL_MASK
         };
+        let tables = if matches!(self.data, Some(d) if d.failures) {
+            tables
+        } else {
+            tables & !exact_plan::table_id::FAILURE_MASK
+        };
         if self.admits_pages::<SELECT>() {
             tables
         } else {
@@ -457,6 +492,8 @@ impl Links {
         let image_errors = uikit
             || appkit
             || host == AdmissionHost::Gtk
+            || (host == AdmissionHost::AndroidCanvas
+                && (IMAGE_NODES || SELECT & self.property_mask & IMAGES != 0))
             || (host == AdmissionHost::Portable && self.property_mask & IMAGE_ERRORS != 0);
         move |key| {
             // Only the authored runner installs UIKIT_TEST. A native presenter
@@ -481,7 +518,7 @@ impl Links {
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
-                        && (appkit || uikit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
+                        && (host != AdmissionHost::Portable || uikit || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
                 .or_else(|| {
@@ -506,10 +543,12 @@ impl Links {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
                             || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
+                            || (android_opener(host) && key == "command.openURL")
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
+                .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
                 .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())
                 .or_else(|| (selected & LISTS != 0).then(|| lists::lookup(key)).flatten())
@@ -636,10 +675,10 @@ pub use exact_core::vm::{Admission, Counts};
 
 pub use style_selection::{
     grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
-    measures_typography, needs_offset_bases, needs_paint_order, plain_text_style, selectable_group,
-    selectable_text, selection_binding, style_operand, suppress_focus_ring, uikit_inert,
-    unread_rows, unread_style, unsupported_blocks, uses_selectable_paragraph, uses_selection_group,
-    uses_text_selection, OffsetLink, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    measures_typography, needs_offset_bases, needs_paint_order, selectable_group, selectable_text,
+    selection_binding, style_operand, suppress_focus_ring, unread_rows, unread_style,
+    unsupported_blocks, uses_focus_ring_override, uses_selectable_paragraph, uses_selection_group,
+    uses_text_selection, OffsetLink, StyleOptOuts, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{linked_declaration, linked_literal, names_text_style};
 mod style_selection;
@@ -649,12 +688,11 @@ pub(crate) use terminal::style as terminal_style;
 mod display_scope;
 pub use display_scope::{display_in_scope, DisplayScope};
 mod inspection;
-use inspection::inspect_selected;
 pub use native_tables::{is_refresh_owner, node_binds_refreshing};
 mod admission_support;
 pub(crate) use admission_support::boot_refused;
-use admission_support::inspect;
 pub use admission_support::AdmissionSite;
+use admission_support::{inspect, inspect_selected};
 pub use admission_support::{
     needs_data, needs_failure_records, require_supported, translate, uses_data,
 };

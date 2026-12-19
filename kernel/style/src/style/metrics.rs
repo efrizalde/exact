@@ -38,6 +38,49 @@ use crate::style::{roles, StyleValue};
 pub use exact_schema::metrics::{length_in, named, number_in, value, Column};
 use std::sync::atomic::{AtomicU8, Ordering};
 
+/// Default section label padding on a card with a fixed outer inset.
+/// Keep the row metric symbolic until the product selects its column.
+pub fn grouped_label(inset: f64) -> String {
+    if inset == 0. {
+        "-exact-grouped-row-inset".into()
+    } else {
+        format!("-exact-grouped-row-inset+{inset}")
+    }
+}
+
+/// A compiler sheet value, including the fixed part of a section label's padding.
+pub struct SheetMetric {
+    /// The platform metric.
+    pub row: &'static crate::generated::Metric,
+    /// The distance between the section and the card, in points.
+    pub inset: f64,
+}
+
+impl SheetMetric {
+    /// Resolve the sheet in the selected column.
+    pub fn value(&self, column: Column) -> MetricValue {
+        match value(self.row, column) {
+            MetricValue::Number(n) => MetricValue::Number(n + self.inset),
+            other => other,
+        }
+    }
+}
+
+/// Only the compiler's grouped row inset can carry a fixed card margin.
+pub fn sheet(text: &str) -> Option<SheetMetric> {
+    let (name, inset) = match text.strip_prefix("-exact-grouped-row-inset+") {
+        Some(s) => (
+            "-exact-grouped-row-inset",
+            exact_num::css_f64(s).filter(|n| *n >= 0.)?,
+        ),
+        None => (text, 0.),
+    };
+    Some(SheetMetric {
+        row: named(name)?,
+        inset,
+    })
+}
+
 /// The column this process said. One platform a process, so one switch.
 static COLUMN: AtomicU8 = AtomicU8::new(0);
 
@@ -101,13 +144,13 @@ pub fn of(id: StyleId, value: &StyleValue) -> Option<Option<StyleValue<'static>>
     let StyleValue::Text(text) = value else {
         return None;
     };
-    let metric = named(text)?;
+    let metric = sheet(text)?;
     let column = column();
-    let mut value = self::value(metric, column);
+    let mut value = metric.value(column);
     if column == Column::Mac {
         // These measured AppKit surfaces differ from the roles' defaults;
         // a theme replaces them without changing an unthemed form.
-        let role = match metric.name {
+        let role = match metric.row.name {
             "grouped-card-fill" => Some("-exact-secondary-grouped-background"),
             "grouped-separator" => Some("-exact-separator"),
             _ => None,

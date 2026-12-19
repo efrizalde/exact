@@ -284,6 +284,7 @@ mod tests {
     }
 
     include!("border_tests.rs");
+    include!("literal_tests.rs");
 
     #[test]
     fn bitmask_cascade_and_mount_memo_match_fresh_styles_and_invalidate() {

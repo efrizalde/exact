@@ -434,6 +434,7 @@ pub(super) unsafe fn check_recovery(window: &Window) -> Result<()> {
         assert_eq!(GetFocus(), message.hwnd);
         assert_eq!(store.value()?, format!("Hi {start}"));
     }
+    restore_fields(window, &selected, pixels)?;
     assert!(store.undo()?);
     assert_eq!(store.value()?, start);
     Ok(())
@@ -563,9 +564,12 @@ pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
 }
 
 pub(super) fn run(source: &str, trial: Trial<'_>) -> Result<()> {
-    let _desktop = isolated::enter()?;
     let plan = contract::compile(source).unwrap();
-    let plan = FormPlan::decode(&plan.encode()).unwrap();
+    run_plan(FormPlan::decode(&plan.encode()).unwrap(), trial)
+}
+
+pub(super) fn run_plan(plan: FormPlan, trial: Trial<'_>) -> Result<()> {
+    let _desktop = isolated::enter()?;
     unsafe {
         exact_windows::with_window(Some(root), |hwnd| {
             check_form(HWND(hwnd), plan, trial).map_err(|e| e.to_string())
@@ -576,7 +580,7 @@ pub(super) fn run(source: &str, trial: Trial<'_>) -> Result<()> {
     Ok(())
 }
 
-unsafe fn press_key(
+pub(super) unsafe fn press_key(
     window: &Window,
     note: &Control,
     key: VIRTUAL_KEY,

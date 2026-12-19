@@ -9,7 +9,7 @@
 //! decides; [`metric`], and the parser of a session's links, first write it as a named
 //! column has it ([`in_column`]), and the setter then reads a value no column decides.
 use super::{Declaration, Direction, StyleValue};
-use exact_core_plan::supports_colour_roles;
+use exact_core_plan::{presentation::UIKIT_GROUPED_ROW_INSET, supports_colour_roles};
 use exact_kernel_style::style::metrics::Column;
 use exact_plan::{BindingsRow, Plan, Value};
 
@@ -61,7 +61,7 @@ pub(crate) fn parse_with_roles_and_themes(
 ) -> Option<(Declaration, Vec<Box<str>>)> {
     use exact_kernel_style::style::{metrics, scale, theme};
     // The setter reads a metric's name in the process's column, whoever wrote the row.
-    if value.as_str().and_then(metrics::named).is_some() {
+    if value.as_str().and_then(metrics::sheet).is_some() {
         return None;
     }
     // Reject any fallback to the process scale. The column reader substitutes
@@ -94,22 +94,20 @@ pub(super) fn in_column(
     use exact_kernel_style::style::{metrics, scale, theme, StyleValue as K};
     let id = exact_kernel_style::StyleId::from_bit(u32::from(b.id))?;
     let text = value.as_str()?;
-    if let Some(row) = metrics::named(text) {
+    if let Some(metric) = metrics::sheet(text) {
         if b.written {
             return None;
         }
-        let val = match (column, row.name) {
+        let val = match (column, metric.row.name) {
             (Column::Ios, "grouped-row-inset" | "grouped-row-padding-end") => {
-                metrics::MetricValue::Number(
-                    exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET as _,
-                )
+                metrics::MetricValue::Number(f64::from(UIKIT_GROUPED_ROW_INSET) + metric.inset)
             }
-            _ => metrics::value(row, column),
+            _ => metric.value(column),
         };
         if column == Column::Mac && id == exact_kernel_style::StyleId::BackgroundColor {
             // The named Mac surface is a tint over the window or sheet. Its
             // opaque fallback is for hosts that cannot resolve the name.
-            let surface = match row.name {
+            let surface = match metric.row.name {
                 "grouped-card-fill" => Some((
                     "-exact-secondary-grouped-background",
                     "light-dark(#00000008, #ffffff08)",
@@ -612,6 +610,7 @@ fn set(
                 exact_kernel_style::Dimension::Viewport(axis, amount),
             )),
             Some((Unit::Rem, n)) if n >= 0. && n.is_finite() => StyleValue::Rem(n.to_bits()),
+            Some((Unit::Em, n)) if n >= 0. && n.is_finite() => StyleValue::Factor(n.to_bits()),
             _ if id == K::LineHeight => match patch.line_height {
                 exact_kernel_style::LineHeight::Normal => StyleValue::Auto,
                 exact_kernel_style::LineHeight::Number(n) if n.is_finite() && n >= 0. => {
@@ -622,7 +621,6 @@ fn set(
                 }
                 _ => return None,
             },
-            Some((Unit::Em, n)) if n >= 0. && n.is_finite() => StyleValue::Factor(n.to_bits()),
             Some((Unit::TextStyle(i), 1.)) => StyleValue::NamedFont(u16::from(i)),
             Some((Unit::TextStyleAtMost(i), cap)) => {
                 StyleValue::CappedFont(u16::from(i), cap.to_bits())
@@ -663,6 +661,9 @@ pub(super) fn appkit_metric(
     // A grouped card uses the Mac surface and the gap between rows.
     // Its list still shares the other Apple layout metrics.
     let column = match (column, b.written, value.as_str()) {
+        (Column::Web, false, Some(text)) if text.starts_with("-exact-grouped-row-inset") => {
+            Column::Mac
+        }
         (
             Column::Web,
             false,
@@ -673,7 +674,6 @@ pub(super) fn appkit_metric(
                 | "-exact-grouped-card-radius"
                 | "-exact-grouped-separator-gap"
                 | "-exact-grouped-card-inset"
-                | "-exact-grouped-row-inset"
                 | "-exact-grouped-row-padding-end"
                 | "-exact-grouped-row-padding-block"
                 | "-exact-grouped-row-min-height"
@@ -751,7 +751,7 @@ fn parse_metric(
             };
             StyleValue::ControllerPadding(
                 exact_core::layout_seam::point_units(card as f32).ok()?,
-                exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET * 64,
+                UIKIT_GROUPED_ROW_INSET * 64,
             )
         }
         _ => return Some(parsed),
@@ -783,7 +783,7 @@ pub(super) fn metric_with_roles(
         && !b.written
         && value
             .as_str()
-            .and_then(exact_kernel_style::style::metrics::named)
+            .and_then(exact_kernel_style::style::metrics::sheet)
             .is_some();
     match parse_metric(plan, b, value, &written, column, allow_roles)? {
         d @ Declaration::Clear => Some(d),
@@ -837,7 +837,7 @@ pub(super) fn set_binding_style(
     if binding.written
         && value
             .as_str()
-            .is_some_and(|t| style::metrics::named(t).is_some())
+            .is_some_and(|t| style::metrics::sheet(t).is_some())
     {
         return Err(());
     }
