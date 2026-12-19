@@ -259,6 +259,18 @@ fn emit_window_page(selected: &SelectedPlan, header: &mut String, swift: &mut St
 }
 
 fn emit_video_and_world_links(selected: &SelectedPlan, swift: &mut String) {
+    if selected.video_controls {
+        swift.push_str("func presentMacVideoControls(_ view: SceneVideoView, _ shown: Bool) { view.presentPlaybackControls(shown) }\n");
+    } else {
+        swift.push_str(
+            r#"@inline(__always) func macVideoKeyView(_ view: NSView) -> NSView? { nil }
+@inline(__always) func macVideoBlocksFocus(_ responder: NSResponder?) -> Bool { false }
+"#,
+        );
+        if selected.video {
+            swift.push_str("@inline(__always) func presentMacVideoControls(_ view: SceneVideoView, _ shown: Bool) {}\n");
+        }
+    }
     swift.push_str(if selected.video {
         r#"@inline(__always) func isVideoSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.video.rawValue }
 func makeMacVideoView(_ id: UInt32) -> NSView { SceneVideoView(nodeId: id, frame: .zero) }
@@ -272,8 +284,14 @@ func closeMacVideos(_ host: SessionView) {
 func resetRecycledMacVideo(_ view: NSView, newId: UInt32) {
   (view as? SceneVideoView)?.resetForRecycle(newId: newId)
 }
-func configureMacVideoView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ testId: String?) -> Bool {
+func configureMacVideoView(_ view: NSView, _ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ testId: String?, _ disabled: Bool, _ pointerNone: Bool) -> Bool {
   guard let vid = view as? SceneVideoView else { return false }
+  let previous = vid.controls
+  let focused = previous.map { (view.window?.firstResponder as? NSView)?.isDescendant(of: $0) == true } ?? false
+  let enabledChanged = vid.disabled != disabled
+  vid.disabled = disabled
+  if focused && disabled { view.window?.makeFirstResponder(nil) }
+  vid.pointerNone = pointerNone
   let row: ExactSceneVideoMedia? = snapshot.row(id, .videomedia)
   let src = row == nil ? "" : stringBytes {
     exact_snapshot_side_text(snapshot.raw, SceneTable.videomedia.rawValue, UInt64(id), $0)
@@ -282,6 +300,10 @@ func configureMacVideoView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _
   vid.axHidden = snapshot.isAccessibilityHidden(id)
   vid.configure(
     source: src, flags: row?.flags ?? 1, fit: row?.fit ?? 0, label: snapshot.name(id), paint: paint)
+  if enabledChanged || previous !== vid.controls {
+    host.keyViewLoopDirty = true
+    if focused { host.restoreRootResponder() }
+  }
   vid.setAccessibilityIdentifier(testId ?? "")
   return true
 }
@@ -296,7 +318,7 @@ func prepareMacVideoSnapshot(_ view: NSView) {
 @inline(__always) func retireMacVideo(_ view: NSView) {}
 @inline(__always) func closeMacVideos(_ host: SessionView) {}
 @inline(__always) func resetRecycledMacVideo(_ view: NSView, newId: UInt32) {}
-@inline(__always) func configureMacVideoView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ testId: String?) -> Bool { false }
+@inline(__always) func configureMacVideoView(_ view: NSView, _ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ testId: String?, _ disabled: Bool, _ pointerNone: Bool) -> Bool { false }
 @inline(__always) func prepareMacVideoSnapshot(_ view: NSView) {}
 "#
     });

@@ -262,7 +262,7 @@ where
             );
         }
         let (did_reset, opened) =
-            Self::collect_window_commit(session, &mut self.view, &self.window);
+            Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
         self.view.status.changed(routed);
         self.apply_window_commit(routed, did_reset, opened);
         Ok(())
@@ -338,8 +338,12 @@ where
                         &self.view.covered,
                     );
                 }
-                let (did_reset, opened) =
-                    Self::collect_window_commit(session, &mut self.view, &self.window);
+                let (did_reset, opened) = Self::collect_window_commit(
+                    session,
+                    &mut self.view,
+                    &mut self.window,
+                    &self.plan,
+                );
                 self.view.status.changed(routed);
                 let recorded: Vec<Write> = changed
                     .into_iter()

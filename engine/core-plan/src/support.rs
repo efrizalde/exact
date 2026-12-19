@@ -80,14 +80,15 @@ pub(crate) fn carried(prop: u16) -> Option<K> {
     })
 }
 
-// Host tools and hostless sessions know both grammars. Each device archive
-// admits only the screen requests selected by its plan.
+// Host tools can check plans for other hosts. Each device archive admits
+// only the providers selected by its plan.
 const HOST_TOOL: bool = !cfg!(any(
     target_os = "ios",
     target_os = "android",
     target_family = "wasm",
     exact_host_appkit
 ));
+pub(crate) const URL_ROWS: bool = HOST_TOOL || crate::ANDROID_URL_BRIDGE;
 pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
 pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationlock);
 

@@ -995,6 +995,12 @@ pub fn uses_audio(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| is_audio(plan, &node))
 }
 
+pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {
+    binding.kind == BindingKind::Prop
+        && binding.id == crate::vocab::PropId::Controls as u16
+        && crate::literal_value(plan, binding) != Some(exact_plan::Value::Bool(false))
+}
+
 /// Only a per-app UIKit archive can carry the foreground player.
 pub fn foreground_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     use crate::vocab::PropId::*;
@@ -1008,9 +1014,7 @@ pub fn foreground_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
                         SemanticTag | Src | Paused | Autoplay | Loop | Muted | Volume
                         | PlaybackRate | Id | TestId | AccessibilityLabel,
                     ) => true,
-                    Some(Controls) => {
-                        crate::literal_value(plan, &b) == Some(exact_plan::Value::Bool(false))
-                    }
+                    Some(Controls) => !requests_playback_controls(plan, &b),
                     _ => false,
                 }
         })

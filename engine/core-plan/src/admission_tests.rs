@@ -404,6 +404,37 @@ fn apple_dialog_sheets_admit_closed_heights_and_grabbers() {
 }
 
 #[test]
+fn android_open_url_needs_the_command_drain() {
+    let compile = |args: &str| {
+        contract::compile(&format!(
+            "component App:\n  action go:\n    openURL({args})\n  view:\n    button id=\"status\" press=go:\n      text \"Open\"\n"
+        )).unwrap()
+    };
+    let open = compile("\"app-settings:\"");
+    let reply = compile("\"https://example.com\", \"status\"");
+    assert!(open_url_required(&open) && !open_url_required(&reply));
+    for host in [AdmissionHost::AndroidCanvas, AdmissionHost::Portable] {
+        for drain in [false, true] {
+            let mut links = DYNAMIC;
+            links.property_mask |= TEXT_ROOT | IMAGE_ERRORS | ORIENTATIONLOCK;
+            if drain {
+                links.property_mask |= HOST_COMMANDS;
+            }
+            let missing =
+                |plan: &exact_plan::Plan| links.admit_on(host, plan, |_, _| {}).unwrap().missing;
+            let bridge = host == AdmissionHost::AndroidCanvas && support::URL_ROWS;
+            assert_eq!(
+                missing(&open).contains_key("command.openURL"),
+                !(bridge && drain)
+            );
+            let refused = missing(&reply);
+            assert_eq!(refused.contains_key("command.openURL.reply"), bridge);
+            assert_eq!(refused.contains_key("command.openURL"), !bridge);
+        }
+    }
+}
+
+#[test]
 fn orientationlock_requires_its_own_consumer_and_a_wired_host() {
     let plan = contract::compile(
         "component App\n  view\n    column orientationlock=\"current\"\n      text \"a\"\n",

@@ -679,7 +679,10 @@ func configureMacNativeView(_ v: NSView, _ h: SessionView, _ n: ExactSceneNode, 
 func configureMacReader(
   _ v: NSView, _ id: UInt32, _ n: ExactSceneNode, _ s: Snapshot, _ h: SessionView, _ i: String?
 ) -> Bool { false }
-func configureMacVideoView(_ v: NSView, _ id: UInt32, _ s: Snapshot, _ i: String?) -> Bool { false }
+func configureMacVideoView(
+  _ v: NSView, _ host: SessionView, _ id: UInt32, _ s: Snapshot, _ i: String?, _ disabled: Bool,
+  _ pointerNone: Bool
+) -> Bool { false }
 func configureMacWorldView(
   _ v: NSView, _ id: UInt32, _ s: Snapshot, _ h: SessionView, _ i: String?
 ) -> Bool { false }

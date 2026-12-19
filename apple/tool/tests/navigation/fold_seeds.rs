@@ -179,7 +179,7 @@ pub fn viewport_seeds(
             "changed_inspector",
             "scroll.contentSize.height == prior.size.height + growth",
             "growth.isFinite",
-            "an append kept the old inspector clamp",
+            "the returning list followed an append",
         ),
         (
             "inspector_frame",

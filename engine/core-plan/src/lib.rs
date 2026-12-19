@@ -82,11 +82,14 @@ pub fn appkit_command(name: &str) -> bool {
 
 #[cfg(not(exact_core_no_std))]
 mod queries;
+
+/// The hybrid builder selects the same bridge for the emitter and the Android library.
+pub const ANDROID_URL_BRIDGE: bool = cfg!(exact_android_open_url);
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
     haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    root_font_command_required, surface_resource_reads,
+    open_url_required, root_font_command_required, surface_resource_reads,
 };
 mod regions;
 mod sites;
@@ -327,6 +330,11 @@ pub fn sets_root_font(used: &Counts) -> bool {
     used.contains_key(support::ROOT_FONT_KEY)
 }
 
+#[inline]
+fn android_opener(host: AdmissionHost) -> bool {
+    support::URL_ROWS && host == AdmissionHost::AndroidCanvas
+}
+
 impl Links {
     /// Dynamic hosts and products accepting replacement plans can receive larger pools.
     pub const fn paged_code(&self) -> bool {
@@ -506,6 +514,7 @@ impl Links {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
                             || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
+                            || (android_opener(host) && key == "command.openURL")
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })

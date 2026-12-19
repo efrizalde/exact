@@ -1,0 +1,67 @@
+component App:
+  state rows = range(80)
+  state shown = false
+  state playing = false
+  state mounted = true
+  state looping = false
+  state quiet = true
+  state frozen = true
+  action toggle:
+    shown = !shown
+  action play:
+    playing = !playing
+  action remove:
+    mounted = !mounted
+  action cycle:
+    looping = !looping
+  action swap:
+    looping = !looping
+    playing = !playing
+    quiet = !quiet
+  action thaw:
+    frozen = !frozen
+  view:
+    column width=320 height=640:
+      button press=toggle testId="toggle":
+        text "Controls"
+      button press=play testId="play":
+        text "Play"
+      button press=remove testId="mount":
+        text "Mount"
+      button press=cycle testId="loop":
+        text "Loop"
+      button press=swap testId="swap":
+        text "Swap"
+      button press=thaw testId="thaw":
+        text "Thaw"
+      row height=48:
+        video(
+          src="assets/clip.mp4", muted=true, controls=true, pointer-events="none",
+          width=64, height=48, testId="untouchable"
+        )
+        video(
+          src="assets/clip.mp4", muted=true, controls=true, disabled=true,
+          width=64, height=48, testId="disabled"
+        )
+        column inert=frozen:
+          video(src="assets/clip.mp4", muted=true, controls=true, width=64, height=48, testId="frozen")
+        column aria-hidden=frozen:
+          video(src="assets/clip.mp4", muted=true, controls=true, width=64, height=48, testId="hidden")
+      video(src="assets/clip.mp4", muted=true, controls=false, width=160, height=90, testId="plain")
+      video(
+        src="assets/clip.mp4", paused=(!playing), muted=quiet, loop=looping, controls=shown,
+        object-fit="cover",
+        width=160, height=90, testId="bound"
+      )
+      if mounted:
+        list id="clips" virtualized=true listStyle="none" width=320 height=160 estimated-item-height=80 testId="rows":
+          for i in rows key=`r${i}`:
+            row height=80:
+              if i == 0:
+                video(
+                  src="assets/clip.mp4", muted=true, controls=true, object-fit="none",
+                  width=96, height=64, testId=`clip-${i}`
+                )
+              if i == 30:
+                video(src="assets/clip.mp4", muted=true, width=96, height=64, testId=`clip-${i}`)
+              text(`Row ${i}`, width=128, height=36, testId=`row-${i}`)

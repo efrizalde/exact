@@ -360,9 +360,24 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
     );
     assert!(mac.iter().any(|arg| arg.contains("exact_wall_clock")));
     assert!(
-        !mac.iter()
-            .any(|arg| arg.contains("exact_file_input") || arg.contains("exact_bound_path")),
+        mac.iter().any(|arg| arg.contains("exact_bound_path")),
         "{mac:?}"
+    );
+    assert!(
+        !mac.iter()
+            .any(|arg| arg.contains("exact_file_input") || arg.contains("exact_key_routes")),
+        "{mac:?}"
+    );
+    let mac_plain = dynamic_recipe(
+        "out",
+        "aarch64-apple-darwin",
+        "rust",
+        "inputs",
+        &["exact_host_appkit"],
+    );
+    assert!(
+        !mac_plain.iter().any(|arg| arg.contains("exact_bound_path")),
+        "{mac_plain:?}"
     );
 }
 

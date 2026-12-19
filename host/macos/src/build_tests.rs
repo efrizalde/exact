@@ -34,6 +34,120 @@ fn seeded_non_utf8_work_path_reports_the_fix() {
 }
 
 #[test]
+fn seeded_shared_development_host_links_no_playback_controls() {
+    let shared = crate::select::dynamic_dev_selection(crate::DEFAULT_MIN_OS);
+    assert!(shared.video && !shared.video_controls);
+    assert!(!shared.capabilities().contains("video_controls"));
+    let work = std::path::Path::new("/work");
+    let shared_sources = super::host_sources(&shared, work, false);
+    assert!(shared_sources
+        .iter()
+        .any(|p| p.ends_with("VideoView.swift")));
+    assert!(!shared_sources
+        .iter()
+        .any(|p| p.ends_with("VideoControls.swift")));
+    let shared_frameworks = super::frameworks(&shared);
+    assert!(shared_frameworks.iter().any(|f| f == "AVFoundation"));
+    assert!(!shared_frameworks.iter().any(|f| f == "AVKit"));
+    let (_, links) = super::emit_links(&shared);
+    assert!(
+        links.contains("func presentMacVideoControls(_ view: SceneVideoView, _ shown: Bool) {}")
+    );
+    assert!(!links.contains("presentPlaybackControls"));
+}
+
+#[test]
+fn video_controls_require_a_dedicated_development_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let config = super::MacosAppConfig::defaults_for("Clips");
+    for (props, dedicated) in [
+        ("", false),
+        ("controls=false", false),
+        ("controls=true", true),
+        ("controls=shown", true),
+    ] {
+        fs::write(
+            dir.join("app.contract"),
+            format!(
+                "component App:\n  state shown = false\n  view:\n    video src=\"https://media.example/clip.mp4\" {props} width=320 height=180\n"
+            ),
+        )
+        .unwrap();
+        let compiled = super::compile_presented_app(dir, None).unwrap();
+        for release in [false, true] {
+            let selected = super::select_for_plan(&compiled.plan, &config, release);
+            let sources = super::host_sources(&selected, dir, false);
+            let frameworks = super::frameworks(&selected);
+            assert_eq!(
+                sources
+                    .iter()
+                    .filter(|p| p.ends_with("VideoControls.swift"))
+                    .count(),
+                usize::from(dedicated),
+                "{props}"
+            );
+            assert_eq!(
+                frameworks.iter().filter(|f| *f == "AVKit").count(),
+                usize::from(dedicated),
+                "{props}"
+            );
+        }
+        let (compatible, report) =
+            super::compatibility::requirements(&compiled, &config, dir, false);
+        assert_eq!(compatible, !dedicated, "{props}: {report}");
+        let expected = if dedicated {
+            serde_json::json!(["video_controls"])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(report["missing"], expected, "{props}: {report}");
+    }
+}
+
+#[test]
+fn origin_build_reports_audio_and_only_the_videos_that_request_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("app.contract"),
+        r#"type Clip = { id: string, sort: number }
+collection clips: Clip key id origin:
+  order (sort desc)
+
+component App:
+  state shown = false
+  view:
+    column:
+      audio "assets/song.mp3" controls=true
+      video "assets/clip.mp4" controls=false
+      video "assets/clip.mp4" controls=shown
+      video "assets/clip.mp4" controls=true
+      list virtualized=true height=160 estimated-item-height=40:
+        for c in clips:
+          row height=40:
+            text c.id
+"#,
+    )
+    .unwrap();
+    let Err(super::BuildError::Presentation(failure)) =
+        super::compile_presented_app(dir.path(), None)
+    else {
+        panic!("the Origin build must refuse unsupported media before packaging");
+    };
+    let sites = |key| {
+        failure
+            .refusals
+            .iter()
+            .find(|r| r.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key} in {failure:?}"))
+            .sites
+            .len()
+    };
+    assert_eq!(sites("node.Audio"), 1);
+    assert_eq!(sites("host.macos.video-controls"), 2);
+}
+
+#[test]
 fn seeded_mac_swift_job_requires_all_cache_options() {
     let work = std::path::Path::new("/work/one");
     let flags = [
@@ -271,6 +385,8 @@ use crate::select::dynamic_dev_selection;
 #[test]
 fn missing_native_features_prevent_reuse() {
     let host = dynamic_dev_selection("14.0");
+    assert!(host.capabilities().contains("core.bound_path"));
+    assert!(host.capabilities().contains("vector_metrics"));
     let mut app = host.clone();
     app.dialog_commands = false;
     assert!(app.capabilities().is_subset(&host.capabilities()));

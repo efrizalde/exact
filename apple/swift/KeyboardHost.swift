@@ -55,6 +55,61 @@ final class KeyboardHost: NSObject {
       reveal(input, in: scroll)
     }
 
+    // Leave the surrounding page in place. The innermost scroll view with
+    // room to uncover the caret takes the shortest available path.
+    static func revealFloating(_ input: UIView & UITextInput, in owner: SessionView) {
+      guard input.isFirstResponder, let window = input.window, window.isKeyWindow, !window.isHidden,
+        let screen = window.rootViewController as? ScreenController,
+        let host = attached(to: screen), host.laidOutMinY == nil,
+        let rect = host.observedFrame, !rect.isEmpty,
+        let id = UInt32(exactly: input.tag), owner.views[id] === input,
+        !nativeSearchField(input), let end = input.selectedTextRange?.end
+      else { return }
+      let caret = input.caretRect(for: end)
+      guard !caret.isEmpty,
+        !input.convert(caret, to: window.screen.coordinateSpace).intersection(rect).isEmpty
+      else { return }
+      var parent = input.superview
+      while let view = parent, view !== owner {
+        parent = view.superview
+        guard let scroll = view as? UIScrollView, let key = UInt32(exactly: view.tag),
+          owner.views[key] === scroll
+        else { continue }
+        guard !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+        guard scroll.isScrollEnabled else { continue }
+        let cursor = input.convert(caret, to: scroll)
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+        guard visible.contains(cursor) else { continue }
+        let keys = scroll.convert(rect, from: window.screen.coordinateSpace)
+        let scale = max(1, scroll.traitCollection.displayScale)
+        var best: CGFloat = .infinity
+        var target = scroll.contentOffset
+        func tryMove(_ distance: CGFloat, horizontal: Bool) {
+          let step = (distance * scale).rounded(.awayFromZero) / scale
+          guard abs(step) < best else { return }
+          let dx = horizontal ? step : 0
+          let dy = horizontal ? 0 : step
+          let next = visible.offsetBy(dx: dx, dy: dy)
+          guard next.contains(cursor) else { return }
+          if horizontal {
+            guard next.minX >= 0, next.maxX <= scroll.contentSize.width else { return }
+          } else {
+            guard next.minY >= 0, next.maxY <= scroll.contentSize.height else { return }
+          }
+          best = abs(step)
+          target = CGPoint(x: scroll.contentOffset.x + dx, y: scroll.contentOffset.y + dy)
+        }
+        tryMove(cursor.maxY - keys.minY, horizontal: false)
+        tryMove(cursor.minY - keys.maxY, horizontal: false)
+        tryMove(cursor.maxX - keys.minX, horizontal: true)
+        tryMove(cursor.minX - keys.maxX, horizontal: true)
+        if best.isFinite {
+          scroll.setContentOffset(target, animated: false)
+          return
+        }
+      }
+    }
+
     fileprivate static func reveal(_ input: UIView & UITextInput, in scroll: UIScrollView) {
       guard scroll.isScrollEnabled, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
         let end = input.selectedTextRange?.end
@@ -123,6 +178,9 @@ final class KeyboardHost: NSObject {
         (end.origin.x + end.origin.y + end.size.width + end.size.height).isFinite ? end : .zero
     }
     if onRest != nil { cancelPending() }
+    #if FIELD && SCROLL
+      let moved = observedFrame != rect
+    #endif
     observedFrame = rect
     guard let controller, let root = controller.viewIfLoaded else { return }
     let minY = openKeyboardMinY(in: root)
@@ -134,9 +192,20 @@ final class KeyboardHost: NSObject {
     {
       pendingWindow = window
     }
-    guard minY != laidOutMinY else { return }
-    root.setNeedsLayout()
-    if root.window != nil { root.layoutIfNeeded() }
+    if minY != laidOutMinY {
+      root.setNeedsLayout()
+      if root.window != nil { root.layoutIfNeeded() }
+    }
+    #if FIELD && SCROLL
+      if moved, minY == nil, !rect.isEmpty, let window = root.window,
+        window.isKeyWindow, !window.isHidden,
+        let input = activeEditor(in: window) as? (UIView & UITextInput),
+        let id = UInt32(exactly: input.tag),
+        let session = controller.sessions.first(where: { $0.views[id] === input })
+      {
+        Self.revealFloating(input, in: session)
+      }
+    #endif
   }
 
   // UIKit may mount a search field or a sheet outside the session's subtree.
@@ -304,6 +373,7 @@ final class KeyboardHost: NSObject {
     guard area.isFirstResponder, let window = area.window, window.isKeyWindow, !window.isHidden,
       let id = UInt32(exactly: area.tag), owner.views[id] === area
     else { return }
+    KeyboardHost.revealFloating(area, in: owner)
     var parent = area.superview
     while let view = parent, view !== owner {
       if let scroll = view as? UIScrollView, let id = UInt32(exactly: view.tag),

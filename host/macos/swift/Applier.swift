@@ -943,7 +943,7 @@ extension SessionView {
       || configureMacVectorView(view, id, snapshot, self, identifier)
       || configureMacNativeView(view, self, node, disabled || inert || pointerNone)
       || configureMacReader(view, id, node, snapshot, self, identifier)
-      || configureMacVideoView(view, id, snapshot, identifier)
+      || configureMacVideoView(view, self, id, snapshot, identifier, disabled || inert, pointerNone)
       || configureMacWorldView(view, id, snapshot, self, identifier)
     {
       return

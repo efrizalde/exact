@@ -42,7 +42,7 @@ fn admitted_keyframes(plan: &Plan, binding: &BindingsRow) -> bool {
         .is_some_and(|forms| forms.iter().all(|(_, d)| supported(d)))
 }
 
-fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
+fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRefusal>, bool) {
     let mut out = Vec::new();
     let mut report = |sites: BTreeSet<_>, key: &str, message: &str, repair: &str| {
         if sites.is_empty() {
@@ -62,6 +62,14 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
         "macOS native host does not yet present pull-to-refresh (`refresh=` / `refreshing=`)",
         "remove `refresh=`/`refreshing=` on macOS or target iOS",
     );
+    if is_origin {
+        report(
+            exact_core_link::video_control_sites(plan).collect(),
+            "video-controls",
+            "macOS Origin products do not yet present native video playback controls (`controls`)",
+            "set `controls=false` or remove `controls` in a macOS Origin app",
+        );
+    }
     let presses = report(
         exact_core_link::press_feedback_bindings(plan).map(AdmissionSite::Binding).collect(),
         "press-feedback",
@@ -79,7 +87,7 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
     );
     if exact_core_link::plan_uses_vectors(plan) {
         let (_, issues) =
-            exact_vector::lower::lower_catalogue(plan, None, exact_vector::Catalogue::Desktop);
+            exact_vector::lower::lower_catalogue(plan, None, exact_vector::Catalogue::Uikit);
         for issue in issues {
             let node = exact_plan::NodesId(issue.site);
             let site = issue.binding.map_or(AdmissionSite::Node(node), |id| {
@@ -131,6 +139,13 @@ pub(super) fn plan_refusals(
                 });
             r.sites.insert(AdmissionSite::Node(id));
         };
+        if is_origin && exact_core_plan::native_tables::is_audio(plan, &node) {
+            refuse(
+                "node.Audio".into(),
+                "AppKit cannot play audio elements.".into(),
+                "Remove the audio element from the macOS view.",
+            );
+        }
         if node.node_type == NodeType::TextInput as u8 {
             if let Some(word) = last_prop(plan, &node, PropId::Type)
                 .and_then(|b| exact_core_plan::native_tables::unsupported_field_type(plan, &b))
@@ -170,7 +185,7 @@ pub(super) fn plan_refusals(
             );
         }
     }
-    let (mut out, has_motion) = presentation_refusals(plan);
+    let (mut out, has_motion) = presentation_refusals(plan, is_origin);
     out.extend(refusals.into_values());
     if exact_core_plan::clipboard_writer_required(plan) {
         use exact_apple_tool::build::clipboard::clipboard_writer;

@@ -9,7 +9,7 @@ pub enum Catalogue {
     Uikit,
 }
 
-/// AppKit and GTK need a literal name and fixed geometry.
+/// GTK needs a literal name and fixed geometry.
 pub fn bake(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(plan, Catalogue::Desktop)
 }
@@ -19,7 +19,7 @@ pub fn bake_android(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(plan, Catalogue::Android)
 }
 
-/// UIKit also reads bound names and updates retained shape layers from the scene.
+/// UIKit and AppKit also read bound names and update retained shape layers from the scene.
 pub fn bake_uikit(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(plan, Catalogue::Uikit)
 }
