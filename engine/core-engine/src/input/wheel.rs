@@ -14,18 +14,17 @@ pub(super) fn parse(kind: NativeEvent, value: &str) -> Option<(EventKind, Vec<Va
     let (event, record) = match kind {
         NativeEvent::Wheel => {
             let w = WheelPayload::parse(value)?;
-            let mut fields: Vec<Value> = [w.x, w.y, w.dx, w.dy, w.mode.into()]
-                .into_iter()
-                .map(Value::Number)
-                .collect();
+            let mut fields = Vec::with_capacity(11);
+            fields.extend([w.x, w.y, w.dx, w.dy, w.mode.into()].map(Value::Number));
             fields.extend((0..4).map(|b| Value::Bool(w.flags & (1 << b) != 0)));
             fields.extend([Value::str(w.phase), Value::Bool(w.momentum)]);
             (EventKind::Wheel, fields)
         }
         NativeEvent::HistorySwipe => {
             let s = HistorySwipePayload::parse(value)?;
-            let mut fields = vec![Value::str(s.phase), Value::str(s.direction)];
-            fields.extend([s.amount, s.x, s.y].into_iter().map(Value::Number));
+            let mut fields = Vec::with_capacity(5);
+            fields.extend([Value::str(s.phase), Value::str(s.direction)]);
+            fields.extend([s.amount, s.x, s.y].map(Value::Number));
             (EventKind::Historyswipe, fields)
         }
         _ => return None,

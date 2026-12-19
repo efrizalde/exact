@@ -162,6 +162,16 @@ fn owned_decode_compresses_cold_bytecode_while_mapped_stays_borrowed() {
 }
 
 #[test]
+fn wheel_policy_keeps_the_action_pool_paged() {
+    let plan = large_action_plan(4, 20_000);
+    let paged =
+        Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&plan.encode()).unwrap();
+    assert!(paged.is_code_paged());
+    assert_eq!(crate::wheel_consumption(&paged, ActionsId(2)), Some(false));
+    assert!(!paged.is_code_materialized());
+}
+
+#[test]
 fn resuming_a_paged_plan_appends_without_warming_the_original() {
     let plan = large_action_plan(4, 20_000);
     let paged =

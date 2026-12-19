@@ -4,10 +4,10 @@ use exact_plan::Opcode;
 /// A wheel veto must be known before AppKit starts native scrolling. A branch
 /// before the command requires a decision the host cannot make locally.
 pub fn wheel_consumption(plan: &exact_plan::Plan, id: exact_plan::ActionsId) -> Option<bool> {
-    let (bytes, _) = plan.read_code(plan.code(plan.action(id).body));
+    let (bytes, _) = plan.read_code_at(plan.action(id).body);
     let mut straight = true;
     let mut policy = Some(false);
-    Scan::default().walk(bytes, |ins| match ins.op {
+    Scan::default().walk(&bytes, |ins| match ins.op {
         Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Return => {
             straight = false
         }
