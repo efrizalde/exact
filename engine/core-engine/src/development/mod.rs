@@ -693,6 +693,7 @@ where
                     exact_scene::NativeEvent::IntrinsicSize => return None,
                     exact_scene::NativeEvent::Submit => EventKind::Submit,
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
+                    exact_scene::NativeEvent::ScrollDragStart => EventKind::Scrolldragstart,
                 },
             ),
             Event::KeyboardHeight { points }

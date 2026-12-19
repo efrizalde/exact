@@ -182,7 +182,13 @@ pub const DYNAMIC: Links = Links {
     )),
     theme: Some(development::dynamic_theme(exact_core_plan::THEME)),
     columns: Some(&exact_core_plan::TAB_COLUMNS),
-    native: Some(const { &NativeTables::select::<{ u8::MAX }>().with_selection(true, true) }),
+    native: Some(
+        const {
+            &NativeTables::select::<{ u8::MAX }>()
+                .with_selection(true, true)
+                .with_sheet_headers()
+        },
+    ),
 };
 
 /// Dynamic links rejecting platform colour roles for literal-colour product admission
@@ -492,6 +498,9 @@ fn emit_for_with_sites(
     let session = exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, module_development)?;
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
+    let sheet_headers =
+        host == AdmissionHost::UIKit && exact_core_plan::native_tables::needs_sheet_headers(p);
+    let flex = flex || sheet_headers;
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
     let (layout, layout_mask) = if terminal_surface {
         ("Some(exact_core_layout::driver_terminal)", 0)
@@ -686,13 +695,16 @@ fn emit_for_with_sites(
     let selection = has("style.user_select");
     let paragraphs = selection && exact_core_plan::uses_selectable_paragraph(p);
     let groups = selection && exact_core_plan::uses_selection_group(p);
-    let native = if native_mask == 0 && !paragraphs && !groups {
+    let native = if native_mask == 0 && !paragraphs && !groups && !sheet_headers {
         "None".to_owned()
     } else {
         let mut tables =
             format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
         if paragraphs || groups {
             write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
+        }
+        if sheet_headers {
+            tables.push_str(".with_sheet_headers()");
         }
         format!("Some(const {{ &{tables} }})")
     };
@@ -708,7 +720,7 @@ fn emit_for_with_sites(
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
     use exact_core_plan as plan;
-    use exact_plan::EventKind::{Scroll, Scrollend};
+    use exact_plan::EventKind::{Scroll, Scrolldragstart, Scrollend};
     let mut property_mask = layout_mask
         | (choices & DISPLAY_CHOICES)
         | providers
@@ -728,7 +740,7 @@ fn emit_for_with_sites(
         plan::SCROLL_ACTIONS,
         p.handlers
             .iter()
-            .any(|h| matches!(h.event, Scroll | Scrollend)),
+            .any(|h| matches!(h.event, Scroll | Scrollend | Scrolldragstart)),
     );
     select(plan::DELIVERED, delivers);
     select(plan::PAINT_ORDER, plan::needs_paint_order(used));
@@ -917,38 +929,14 @@ fn style_entries(
                         (F::Background, V::Pair(c)) => format!("background({c:?})"),
                         (F::Border(i), V::Pair(c)) => format!("border({i}, {c:?})"),
                         (F::Border(i), V::Current) => format!("border_current({i})"),
-                        (F::Fill, V::None) => {
-                            "fill(exact_core_plan::paint::VectorColor::None)".into()
+                        (F::Fill, c @ (V::None | V::Current | V::Pair(_) | V::Role(_))) => {
+                            format!("fill(exact_core_plan::paint::VectorColor::{c:?})")
                         }
-                        (F::Fill, V::Current) => {
-                            "fill(exact_core_plan::paint::VectorColor::Current)".into()
+                        (F::Stroke, c @ (V::None | V::Current | V::Pair(_) | V::Role(_))) => {
+                            format!("stroke(exact_core_plan::paint::VectorColor::{c:?})")
                         }
-                        (F::Fill, V::Pair(c)) => {
-                            format!("fill(exact_core_plan::paint::VectorColor::Pair({c:?}))")
-                        }
-                        (F::Fill, V::Role(r)) => {
-                            format!("fill(exact_core_plan::paint::VectorColor::Role({r}))")
-                        }
-                        (F::Stroke, V::None) => {
-                            "stroke(exact_core_plan::paint::VectorColor::None)".into()
-                        }
-                        (F::Stroke, V::Current) => {
-                            "stroke(exact_core_plan::paint::VectorColor::Current)".into()
-                        }
-                        (F::Stroke, V::Pair(c)) => {
-                            format!("stroke(exact_core_plan::paint::VectorColor::Pair({c:?}))")
-                        }
-                        (F::Stroke, V::Role(r)) => {
-                            format!("stroke(exact_core_plan::paint::VectorColor::Role({r}))")
-                        }
-                        (F::Tint, V::Current) => {
-                            "tint(exact_core_plan::paint::Tint::Current)".into()
-                        }
-                        (F::Tint, V::Role(r)) => {
-                            format!("tint(exact_core_plan::paint::Tint::Role({r}))")
-                        }
-                        (F::Tint, V::Pair(c)) => {
-                            format!("tint(exact_core_plan::paint::Tint::Pair({c:?}))")
+                        (F::Tint, c @ (V::Current | V::Pair(_) | V::Role(_))) => {
+                            format!("tint(exact_core_plan::paint::Tint::{c:?})")
                         }
                         (F::ZIndex, V::Index(z)) => format!("z_index({z:?})"),
                         (F::VectorMetric(i), V::Points(n)) => format!("vector_metric({i},{n})"),
@@ -1015,6 +1003,9 @@ fn style_entries(
                     s.layers()
                 ),
                 Declaration::Palette(p) => format!("Palette(vec!{p:?}.into())"),
+                Declaration::Transition(list) => format!(
+                    "{{ use exact_core_plan::presentation::{{CssList, TransitionTiming}}; Transition(CssList(std::borrow::Cow::Borrowed(&{:?}))) }}", list.0
+                ),
                 Declaration::EmptyShadow => "EmptyShadow".into(),
                 Declaration::KeyframeAnims(a) => style::paint_values::render_anim_list(&a),
                 Declaration::EmptyAnim(is_exit) => format!("EmptyAnim({is_exit})"),

@@ -212,6 +212,9 @@ final class Revision {
   var paintorders: [UInt32: ExactScenePaintOrder] = [:]
   var presented: [UInt32] = []
   var raising: [UInt32] = []
+  struct Transform { let node: UInt32 }
+  var transforms: [Transform] = []
+  var roles: [ExactSceneAuthored] = []
 }
 
 final class Snapshot {
@@ -405,8 +408,9 @@ let macValuedMask: UInt32 = 1
 
 struct MacBackground {
   var active = false
-  mutating func configure(_ s: Snapshot, _ n: ExactSceneNode) {}
-  mutating func reset() {}
+  var configurations = 0
+  mutating func configure(_ s: Snapshot, _ n: ExactSceneNode) { configurations += 1 }
+  mutating func reset() { configurations = 0 }
   mutating func detach() {}
   func painted(_ l: CALayer) {}
 }
@@ -477,15 +481,18 @@ final class AppSceneControl: SceneControlView {}
 final class SceneTextView: SceneIdentifiedView {
   struct Label { var runs = MacInlineRuns() }
   var label: Label?
+  var configurations = 0
   var axHidden = false
   var backgroundTransition = MacBackground()
   func configure(
     text: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool,
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
     clamp: Int, ellipsis: Bool, whitespace: UInt32, paint: ExactScenePaint?, runs: MacInlineRuns
-  ) {}
+  ) {
+    configurations += 1
+  }
   func refreshAppearance(font: NSFont, decoration: UInt32, spacing: Float) {}
-  func resetForRecycle() {}
+  func resetForRecycle() { configurations = 0 }
 }
 
 final class SceneLinkTextView: SceneControlView {
@@ -1194,12 +1201,15 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   verifyPlacementParity("final")
 
   // Direct rows keep their frames in the document while its bounds move.
-  func moveRows(_ top: Float, whole: Bool = false, height: Float = 44) {
+  func moveRows(_ top: Float, whole: Bool = false, height: Float = 44, left: Float = 0) {
     try! host.apply(
       makeRevision(&revNum, whole: whole, roots: [40]) { rev, add in
-        if whole { add(40, .scroll, SceneFlag.scrolls, 0, 0, 320, 200, [201, 202]) }
-        add(201, .pressable, SceneFlag.pressable, 0, top, 120, height, [])
-        add(202, .box, SceneFlag.nativeHover, 0, top + height, 320, 500, [])
+        if whole {
+          add(40, .scroll, SceneFlag.scrolls, 0, 0, 320, 200, [201, 202])
+          rev.scroll_extents = [ExactSceneScrollExtent(node: 40, width: 404)]
+        }
+        add(201, .pressable, SceneFlag.pressable, left, top, 120, height, [])
+        add(202, .box, SceneFlag.nativeHover, left, top + height, 320, 500, [])
       })
   }
   moveRows(106, whole: true)
@@ -1233,6 +1243,90 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(list.flippedDoc.bounds.origin == .zero)
   precondition(button.convert(button.bounds, to: list).minY == 58)
   precondition(row.convert(row.bounds, to: list).minY == 118)
+
+  // Move an 84-point margin between edges while reading below the start.
+  list.contentView.scroll(to: CGPoint(x: 16, y: 40))
+  let original = button.accessibilityFrame()
+  let position = list.contentView.bounds.origin
+  precondition(position == CGPoint(x: 16, y: 40))
+  let resting = button.frame
+  func hitsButton(_ x: CGFloat) -> Bool {
+    list.hitTest(list.convert(CGPoint(x: x, y: 80), to: list.superview)) === button
+  }
+  precondition(hitsButton(24) && !hitsButton(144))
+  moveRows(98, height: 60, left: 84)
+  precondition(host.lastApplyPlacementCount == 1, "side clearance placed individual rows")
+  precondition(button.frame == resting && list.contentView.bounds.origin == position)
+  precondition(button.accessibilityFrame() == original.offsetBy(dx: 84, dy: 0))
+  precondition(!hitsButton(24) && hitsButton(144))
+  verifyPlacementParity("side clearance")
+  moveRows(106, height: 60, left: 84)
+  precondition(button.accessibilityFrame() == original.offsetBy(dx: 84, dy: -8))
+  moveRows(98, height: 60)
+  precondition(host.lastApplyPlacementCount == 1 && list.flippedDoc.bounds.origin == .zero)
+  precondition(
+    button.accessibilityFrame() == original && list.contentView.bounds.origin == position)
+  precondition(hitsButton(24) && !hitsButton(144))
+
+  // Two rows moving different distances still need their own placements.
+  try! host.apply(
+    makeRevision(&revNum, whole: false, roots: [40]) { _, add in
+      add(201, .pressable, SceneFlag.pressable, 84, 106, 120, 60, [])
+      add(202, .box, SceneFlag.nativeHover, 42, 166, 320, 500, [])
+    })
+  precondition(list.flippedDoc.bounds.origin == .zero)
+  precondition(button.accessibilityFrame() == original.offsetBy(dx: 84, dy: -8))
+  precondition(row.convert(row.bounds, to: list).minX == 26)
+
+  // The tick and both labels move. Only one label also changes its paint.
+  func labels(_ offset: Float, whole: Bool = false, paint: ExactScenePaint? = nil) {
+    try! host.apply(
+      makeRevision(&revNum, whole: whole, roots: [1]) { rev, add in
+        if whole {
+          add(1, .box, 0, 0, 0, 240, 100, [2, 3, 4])
+          rev.paints[4] = cardPaint
+        }
+        add(2, .text, 0, offset, 0, 40, 20, [])
+        add(3, .text, 0, 60, offset, 40, 20, [])
+        add(4, .box, 0, offset, 24, 1, 10, [])
+        if let paint {
+          rev.paints[3] = paint
+          rev.presented = [3]
+          rev.raising = [3]
+        } else if !whole && snap.paints[3] != nil {
+          rev.removals.append(ExactSceneRemoval(table: SceneTable.paint.rawValue, key: 3))
+        }
+      })
+  }
+  labels(0, whole: true)
+  let horizontal = host.views[2] as! SceneTextView
+  let vertical = host.views[3] as! SceneTextView
+  let tick = host.views[4] as! SceneBoxView
+  labels(1)
+  precondition(horizontal.frame.minX == 1 && vertical.frame.minY == 1)
+  precondition(
+    horizontal.configurations == 1 && vertical.configurations == 1,
+    "moving a label configured its text again")
+  labels(2, paint: cardPaint)
+  labels(3)
+  precondition(horizontal.frame.minX == 3 && vertical.frame.minY == 3)
+  precondition(horizontal.configurations == 1 && vertical.configurations == 3)
+  precondition(
+    tick.frame.minX == 3 && tick.backgroundTransition.configurations == 1,
+    "tick at \(tick.frame.minX) configured \(tick.backgroundTransition.configurations) times")
+
+  try! host.apply(
+    makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
+      rev.transforms = [.init(node: 2)]
+      rev.raising = [2]
+    })
+  precondition(host.lastApplyPlacementCount == 1 && horizontal.configurations == 1)
+  try! host.apply(
+    makeRevision(&revNum, whole: false, roots: [1]) { _, add in
+      add(1, .box, SceneFlag.authoredInert, 0, 0, 240, 100, [2, 3, 4])
+      add(2, .text, 0, 4, 0, 40, 20, [])
+    })
+  precondition(horizontal.frame.minX == 4 && horizontal.axHidden && vertical.axHidden)
 }
 
 MainActor.assumeIsolated {

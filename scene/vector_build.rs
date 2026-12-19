@@ -3,11 +3,6 @@ use serde_json::Value;
 pub fn select(table: &Value, enabled: bool, flavor: u64) -> Value {
     let mut out = table.clone();
     if enabled {
-        for row in out["roles"].as_array_mut().unwrap() {
-            if row["name"] == "image" {
-                row["feature"] = Value::Null;
-            }
-        }
         version(&mut out, table, flavor);
         for row in out["kinds"].as_array_mut().unwrap() {
             if let Some(replacement) =

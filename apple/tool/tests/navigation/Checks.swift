@@ -540,7 +540,7 @@ final class NavigationChecks {
     check(
       last + sides.left == 80 && strip.contentOffset.x == last,
       "strip extent \(strip.contentSize), insets \(sides), offset \(strip.contentOffset)")
-    check(label == "across:80:0:80", "inset-only travel reported \(label ?? "nothing")")
+    check(label == "across:80:0:80:0", "programmatic travel reported \(label ?? "nothing")")
     let status = snapshot.all.map { snapshot.text($0) }.first { $0.hasPrefix("read:") }
     check(adjusted.top + adjusted.bottom > 0, "needs adjusted travel")
     check(abs(scroll.contentOffset.y - end) < 0.5, "did not reach the end")
@@ -566,10 +566,17 @@ final class NavigationChecks {
       check(host.reports.lastOffset[id]?.raw.y == 60, "invalid range changed movement history")
       host.reports.retire(id)
       host.views[id] = scroll
+      strip.delegate?.scrollViewWillBeginDragging?(strip)
+      DispatchQueue.main.async {
+        let live = host.snapshot
+        let grabbed = live?.all.contains { live?.text($0) == "across:80:0:80:1" }
+        self.check(grabbed == true, "expected one drag start on the strip")
+        self.finish()
+      }
     #else
       check(false, "scroll range requires a reporting scroll view")
+      finish()
     #endif
-    finish()
   }
   private func windowPadding(_ host: SessionView) {
     guard let window = host.window, let root = window.rootViewController,

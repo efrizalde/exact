@@ -9,6 +9,16 @@ impl swift_hooks::SwiftHooks {
         } else {
             "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self }\n"
         });
+        if self.owner.scroll_drag_start {
+            out.push_str(
+                r#"@MainActor func scrollDragStartHook(_ view: SessionView, _ id: UInt32) {
+  guard let snapshot = view.snapshot, let row: ExactSceneScrollExtent = snapshot.row(id, .scrollextent),
+    row.drag_start != 0, let target = snapshot.nativeTarget(id) else { return }
+  view.nativeInput(target, .scrolldragstart)
+}
+"#,
+            );
+        }
         if self.scroll && self.native_hints {
             out.push_str(include_str!("../../../swift/ScrollPositionAxes.swift"));
             out.push_str(include_str!("../../../swift/ScrollPosition.swift"));

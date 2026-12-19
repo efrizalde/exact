@@ -113,7 +113,7 @@ fn before_ios_17_identifier_containers_leave_the_voiceover_projection_alone() {
     assert!(!projection(&seed));
     assert!(identifiers.contains("view.accessibilityIdentifier = identifier"));
     let access = include_str!("../swift/Accessibility.swift");
-    assert!(access.contains("return [element] + (role.control ? [] : children())"));
+    assert!(access.contains("return [element] + (role.hidesChildren ? [] : children())"));
 }
 
 #[test]

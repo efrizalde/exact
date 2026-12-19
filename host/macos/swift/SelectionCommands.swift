@@ -46,10 +46,8 @@ struct MacFieldCommand {
     let value = draft.draftText as NSString
     func boundary(_ offset: UInt32) -> Int {
       let n = min(Int(offset), value.length)
-      if n > 0 && n < value.length && UTF16.isTrailSurrogate(value.character(at: n)) {
-        return n - 1
-      }
-      return n
+      return n > 0 && n < value.length && UTF16.isTrailSurrogate(value.character(at: n))
+        ? n - 1 : n
     }
     let end = boundary(words[5])
     var range = NSRange(min(end, boundary(words[4]))..<end)

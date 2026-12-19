@@ -526,7 +526,7 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
-        let mut changed = self.orders_changed(epoch)?;
+        let mut changed = false;
         for write in &self.scratch.writes[mark.writes..] {
             let id = match write {
                 Write::Create(id, _)
@@ -628,6 +628,11 @@ impl CoreSession {
                 #[cfg(debug_assertions)]
                 &mut self.counters,
             )?;
+        }
+        // Every splice has already been validated and staged. Comparing
+        // orders again matters only if no node advanced the head.
+        if !changed {
+            changed = self.orders_changed(epoch)?;
         }
         self.timers.try_reserve(self.scratch.timers.len())?;
         let additional = self.scratch.effects.len() - mark.effects;

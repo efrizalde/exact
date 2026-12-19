@@ -976,7 +976,7 @@ impl SizeIndex {
         Ok((offset, prefix - anchor.prefix))
     }
 
-    fn band(&self, start: f64, end: f64) -> Range<usize> {
+    pub(crate) fn band(&self, start: f64, end: f64) -> Range<usize> {
         let first = self.tree.find(start, false).unwrap_or(self.len());
         if start >= end {
             return first..first;

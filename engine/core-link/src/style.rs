@@ -258,19 +258,20 @@ fn set(
         )));
     }
     if matches!(id, K::Transition | K::LayoutTransition) {
-        let text = exact_core_plan::presentation::transition_text(value)?;
-        if text != "none" {
-            // A layout choice carries its duration; the plan fixed the rest of its timing.
-            let seconds = (id == K::LayoutTransition)
-                .then(|| exact_core_plan::presentation::layout_duration(text))
-                .flatten();
-            return Some(seconds.map_or(Declaration::Clear, |s| {
-                Declaration::Paint(super::paint::PaintOp::layout_duration(s.to_bits()))
-            }));
-        }
-        return Some(Declaration::Paint(super::paint::PaintOp::skip_transition(
-            id == K::LayoutTransition,
-        )));
+        use super::paint::PaintOp;
+        use exact_core_plan::presentation::{css_declaration, layout_duration, transition_text};
+        let text = transition_text(value)?;
+        return if text == "none" {
+            Some(Declaration::Paint(PaintOp::skip_transition(
+                id == K::LayoutTransition,
+            )))
+        } else if id == K::Transition {
+            css_declaration(plan, binding, value)
+        } else {
+            Some(layout_duration(text).map_or(Declaration::Clear, |s| {
+                Declaration::Paint(PaintOp::layout_duration(s.to_bits()))
+            }))
+        };
     }
     if id == K::ControlSize {
         use exact_core::style_ir::{

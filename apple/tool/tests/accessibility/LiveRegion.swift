@@ -44,6 +44,7 @@ enum SceneRole: UInt32 {
   case button = 3
   case alert = 4
   case separator = 5
+  case image = 6
   var control: Bool { self == .button }
   func traits(for kind: @autoclosure () -> UInt32?) -> UIAccessibilityTraits {
     self == .button ? .button : .staticText

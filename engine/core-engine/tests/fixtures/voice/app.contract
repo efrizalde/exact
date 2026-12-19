@@ -1,0 +1,7 @@
+component App:
+  state pressed = false
+  derive motion = pressed ? "opacity 110ms linear" : "opacity 500ms ease-out"
+  action toggle:
+    pressed = !pressed
+  view:
+    button "Voice" press=toggle opacity=(pressed ? 0.5 : 1) transition=motion

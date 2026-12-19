@@ -29,6 +29,13 @@ mod action_bodies;
 mod duo_lab;
 
 #[test]
+fn watch_buttons_can_disable_reset_at_zero() {
+    let source = include_str!("../../../host/trials/watchos/Counter.contract");
+    let counter = contract_syntax::parse(source).unwrap();
+    contract::watch::check(&counter).unwrap();
+}
+
+#[test]
 fn conditional_description_uses_the_runner_region_links() {
     use exact_engine_api::{Engine, Viewport};
     let plan = contract::compile(

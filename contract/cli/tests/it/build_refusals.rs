@@ -8,7 +8,7 @@ const BUILD: &[&str] = &["app.contract", "--json", "-o", "out.plan", "--map"];
 const MAP: &str = "out.plan.map.json";
 
 #[test]
-fn typescript_requires_tools_and_widget_entries_refuse_the_module() {
+fn typescript_requires_tools_and_names_the_entry_that_refuses_the_module() {
     let app = App::new("typescript-unsupported");
     app.write(
         "app.contract",
@@ -33,18 +33,14 @@ fn typescript_requires_tools_and_widget_entries_refuse_the_module() {
     let msg = errors[0]["message"].as_str().unwrap();
     assert!(msg.contains("EXACT_TS_TOOLS_DIR") && msg.contains("bin/exact-ts-build"));
     assert!(!msg.contains("toolchain install"));
-    let widget = app.run(&[
-        "app.contract",
-        "--json",
-        "--entry",
-        "widget",
-        "-o",
-        "out.plan",
-    ]);
-    assert_eq!(
-        diagnostics(&widget, 1)[0]["id"],
-        "contract-typescript-unsupported"
-    );
+    for kind in ["watch", "widget"] {
+        let output = app.run(&["app.contract", "--json", "--entry", kind, "-o", "out.plan"]);
+        let errors = diagnostics(&output, 1);
+        assert_eq!(errors[0]["id"], "contract-typescript-unsupported");
+        let message = errors[0]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("{kind} entry")), "{message}");
+        assert!(!app.0.join("out.plan").exists());
+    }
     assert_eq!(
         fs::read(app.0.join("app.contract.d.ts")).unwrap(),
         b"original"

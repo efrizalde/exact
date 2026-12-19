@@ -1,4 +1,4 @@
-check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-apple-session --test native"
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography --cfg exact_switch_control' cargo test -p exact-apple-session --test native"
 
 gate = false
 
@@ -6,4 +6,4 @@ package = "exact-apple-session"
 
 paths = ["apple", "scene", "engine", "apps/apple-alerts"]
 
-reason = "The optional native input door runs authored activation, close and cancellable close requests and rejects stale generations."
+reason = "Check fitted switch geometry on the first layout, native event delivery and stale target rejection."

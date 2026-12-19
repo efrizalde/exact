@@ -39,7 +39,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         };
         // Only declaration facts are shared. A control's live role and value
         // still select its kind each time the row is projected.
-        #[cfg(exact_host_appkit)]
+        #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             return *self
                 .repeated

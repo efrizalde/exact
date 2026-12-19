@@ -129,12 +129,15 @@ fn flat_rows_share_the_document_translation() {
         root.join("app.contract"),
         r##"component Rows:
   state shifted = false
+  state left = false
   state count = 100
   state hit = false
   action point(over: bool):
     hit = over
   action shift:
     shifted = !shifted
+  action swap:
+    left = !left
   action expand:
     count = 800
   view:
@@ -143,7 +146,9 @@ fn flat_rows_share_the_document_translation() {
         text (hit ? "Hit" : "More")
       button testId="shift" press=shift:
         text (shifted ? "Moved" : "Move")
-      scroll testId="rows" width=390 height=420 box-sizing="border-box" padding-top=(shifted ? 98 : 106):
+      button testId="swap" press=swap:
+        text (left ? "Left" : "Right")
+      scroll testId="rows" width=390 height=420 box-sizing="border-box" padding-top=(shifted ? 98 : 106) padding-left=(left ? 84 : 0) padding-right=(left ? 0 : 84):
         button testId="first" width=120 height=44 hover=point press=shift:
           text "First"
         text "Measured row"
@@ -156,9 +161,14 @@ fn flat_rows_share_the_document_translation() {
     let app = build_app(root, &release_in(output)).unwrap();
     let run =
         |steps| run_with_probe_and_script(&app.executable, &root.join("rows.json"), Some(steps));
-    for (steps, rows) in [("press:shift", 100), ("press:expand;press:shift", 800)] {
+    for (steps, rows, label) in [
+        ("press:shift", 100, "Moved"),
+        ("press:expand;press:shift", 800, "Moved"),
+        ("press:swap", 100, "Left"),
+        ("press:expand;press:swap", 800, "Left"),
+    ] {
         let report = run(steps);
-        assert!(probe_texts(&report).contains(&"Moved"));
+        assert!(probe_texts(&report).contains(&label));
         assert!(report["view_count"].as_u64().unwrap() >= rows);
         assert_eq!(report["last_apply_placements"], 2, "{steps}");
     }
