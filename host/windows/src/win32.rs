@@ -41,7 +41,7 @@ use mpsc::{sync_channel as channel, Receiver, SyncSender as Sender};
 
 struct App {
     program: Program,
-    animation: Option<Animation>,
+    animation: Option<Animation<crate::ModuleCalls, ()>>,
 }
 
 pub fn run(plan: Plan) -> Result<(), String> {
@@ -58,7 +58,10 @@ pub fn run_program(program: Program) -> Result<(), String> {
 }
 
 #[cfg(feature = "quads")]
-pub fn run_animated(plan: Plan, animation: Animation) -> Result<(), String> {
+pub fn run_animated(
+    plan: Plan,
+    animation: Animation<crate::ModuleCalls, ()>,
+) -> Result<(), String> {
     launch(App {
         program: Program::admit(plan, "/")?,
         animation: Some(animation),

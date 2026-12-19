@@ -29,26 +29,30 @@ pub use labels::{Measurer as LabelMeasurer, Style as LabelStyle};
 mod wheel;
 use display::paint::Effects;
 
-type Sample = dyn FnMut(&Host<ModuleCalls, ()>, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
+type Sample<C, H> = dyn FnMut(&Host<C, H>, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
     + Send
     + std::panic::UnwindSafe;
 
 /// A window samples its animation on the engine thread. The next deadline
 /// and displayed commands change together after successful presentation.
-pub struct Animation {
-    sample: Option<Box<Sample>>,
+pub struct Animation<C = (), H = ()> {
+    sample: Option<Box<Sample<C, H>>>,
     next: Option<Duration>,
     projected: Option<u64>,
     effects: HashMap<u32, Effect>,
     pending: Vec<Quad>,
 }
 
-impl Animation {
+impl<C: display::Calls, H: display::Http> Animation<C, H> {
     /// Each sample receives the live scene and elapsed window time. Use current
     /// node ids only. Return the next absolute sample time or None to sleep
     /// until the scene changes. Late samples skip directly to the current time.
     pub fn new(
-        sample: impl FnMut(&Host<ModuleCalls, ()>, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
+        sample: impl FnMut(
+                &Host<C, H>,
+                Duration,
+                &mut HashMap<u32, Effect>,
+            ) -> Result<Option<Duration>, String>
             + Send
             + std::panic::UnwindSafe
             + 'static,
@@ -63,9 +67,7 @@ impl Animation {
     }
 
     /// Use the engine clock and its committed offsets for passive keyed leaves.
-    pub fn from_contract<C: display::Calls, H: display::Http>(
-        host: &mut Host<C, H>,
-    ) -> Option<Self> {
+    pub fn from_contract(host: &mut Host<C, H>) -> Option<Self> {
         host.project_positions()?;
         Some(Self {
             sample: None,
@@ -80,7 +82,7 @@ impl Animation {
         self.next
     }
 
-    pub fn dispatch<C: display::Calls, H: display::Http>(
+    pub fn dispatch(
         &mut self,
         host: &mut Host<C, H>,
         input: Input,
@@ -428,7 +430,7 @@ impl Display {
     pub fn composed_text(
         &mut self,
         message: Message,
-        animation: Option<(&mut Animation, Duration)>,
+        animation: Option<(&mut Animation<ModuleCalls, ()>, Duration)>,
         show: impl FnMut(Frame, Vec<Quad>, (u32, u32), TextLayer) -> Result<(Frame, Vec<Quad>), String>,
     ) -> Result<bool, String> {
         let Some(input) = self.view.accept(&message) else {
@@ -449,7 +451,7 @@ impl Display {
     pub fn composed(
         &mut self,
         message: Message,
-        animation: Option<(&mut Animation, Duration)>,
+        animation: Option<(&mut Animation<ModuleCalls, ()>, Duration)>,
         mut show: impl FnMut(Frame, Vec<Quad>, (u32, u32)) -> Result<(Frame, Vec<Quad>), String>,
     ) -> Result<bool, String> {
         let Some(input) = self.view.accept(&message) else {
@@ -507,7 +509,7 @@ pub fn dispatch_composed<C: display::Calls, H: display::Http>(
     input: Input,
     spare: &mut Vec<u32>,
     batch: &mut Vec<Quad>,
-    animation: Option<(&mut Animation, Duration)>,
+    animation: Option<(&mut Animation<C, H>, Duration)>,
     mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
     dispatch_frame::<_, _, true, false>(
@@ -554,7 +556,7 @@ fn dispatch_frame<
     input: Input,
     spare: &mut Vec<u32>,
     mut batch: Option<&mut Vec<Quad>>,
-    mut animation: Option<(&mut Animation, Duration)>,
+    mut animation: Option<(&mut Animation<C, H>, Duration)>,
     mut view: Option<&mut Viewport>,
     mut show: impl FnMut(Frame, Vec<Quad>, (u32, u32), TextLayer) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
