@@ -15,8 +15,8 @@ pub struct Record {
     pub align: Align,
     /// `preserveAspectRatio`'s `slice` (otherwise `meet`).
     pub slice: bool,
-    /// The accessible name. `Some` is an image with that label; `None` is
-    /// decorative and hidden from assistive technology.
+    /// The literal accessible name, if present. UIKit reads bound names
+    /// from the scene so instances can share a drawing.
     pub label: Option<String>,
     /// Groups and shapes in document order.
     pub nodes: Vec<Node>,

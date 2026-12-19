@@ -1007,6 +1007,34 @@ color paragraphs had no consistent gain. Korean with emoji took
 44.89 and 43.87 ms for insertion, with 18 of 32 pairs faster.
 These times exclude input delivery and display refresh.
 
+For a field with several paragraphs, [repaint the changed runs](../host/windows/editor/src/tsf/viewport.rs)
+when exactly one layout changes and every paragraph keeps its origin.
+This includes the first paragraph even if its first lines have scrolled
+above the field. A new wrap that moves a later paragraph requires a full
+repaint. Unchanged paragraphs can have ink inside the damaged rectangle.
+Draw that ink in its original order.
+
+[Edit the first paragraph](../host/windows/form/tests/desktop/device.rs)
+above stacked accents, Japanese, emoji and flags. Include a replacement
+that wraps, then shorten the line again. Scroll the start of a wrapped
+paragraph out of view and change the last digit. Compare the pixels,
+caret, selection bounds and visible ranges with a fresh paint at 96,
+120, 144 and 192 DPI on software and hardware Direct2D. Reusing the
+old glyphs for the edited line must fail both comparisons.
+
+On one Windows 11 x64 PC, replace the digit in `Plan 0` above 12
+copies of a line in a 406 × 220 field. Use `英🇬🇧日🇯🇵韓🇰🇷米🇺🇸`,
+`불🔥떡🍡호랑이🐯콩🌱` and `North end of the lake trail`. Alternate
+1 and 0. Run four pairs of optimized builds, with the updated build
+first in the middle two. At 96 and 144 DPI on each painter, discard
+two warmups and measure ten edits per build and line in each pair.
+
+All 320 paired edits above color text and 154 of 160 above English
+finished sooner. At 96 DPI above the Korean line, the 95th percentile
+of 40 edits fell from 16.04 to 1.66 ms in software and from 18.96 to
+3.09 ms on hardware. Time from insertion through GDI flush excludes
+keyboard delivery and display refresh.
+
 If a wrapped color paragraph exceeds the field height both before
 and after an edit, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
 Match font, size, origin, direction, measuring mode, glyphs, advances and offsets.
@@ -3108,11 +3136,22 @@ before publishing the frame or its targets.
 
 Keep up to 32 recent DirectWrite layouts per window for labels of at most
 256 UTF-8 bytes each. A scroll can reuse a label when the source text,
-style, logical width and height, button role and alignment all match.
+style, logical width and height, horizontal and vertical alignment all match.
 Set alignment only on creation because a displayed frame can still hold
 that layout. Recompute ink bounds, scale, placement, clip and color for
 each draw. Compare repeated titles against a fresh paint after changing
-the text, size, alignment, width or color.
+the text, size, alignment, width or color. Check a centered field after
+plain text with the same content, style and inner box.
+
+For a host that owns its scene, create one `Labels` on the window thread.
+Give its `platform()` to layout and its grid to the shared CPU painter
+(LLP 1231 D3). Blend coverage as well as color over a system backdrop.
+When a paragraph sets line height, measure and paint at that height.
+Split added or removed leading equally above and below the natural line.
+Include line height when reusing a layout. Two equal-sized boxes can
+contain the same text with different line spacing.
+Check a half-opaque red glyph on clear pixels and an opaque sibling over
+that glyph. Call `check()` before presenting the frame.
 
 [Check](../host/windows/tests/labels.rs) the globe, Hebrew label and Arabic
 title, a click after wrapping at 150% scale, a rounded clip, half opacity

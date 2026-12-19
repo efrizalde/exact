@@ -70,3 +70,53 @@ fn conditional_description_uses_the_runner_region_links() {
 
 #[path = "it/app_json.rs"]
 mod app_json;
+
+#[test]
+fn notification_targets_admit_only_bound_operations() {
+    let path = std::path::Path::new("tests/fixtures/standard_modules/reminders.contract");
+    let mut admitted = Vec::new();
+    for (imports, action) in [
+        (
+            "scheduleLocal",
+            r#"  action notify:
+    scheduleLocal(id="note", title="Review note")"#,
+        ),
+        (
+            "PushSubscription, subscribePush",
+            "  mutation registered as shape PushSubscription
+  action notify:
+    send registered = subscribePush()",
+        ),
+        (
+            "unsubscribePush",
+            "  action notify:
+    unsubscribePush()",
+        ),
+    ] {
+        let source = format!(
+            r#"use {imports} from "@exact/notifications"
+component App:
+{action}
+  view:
+    button "Notify" press=notify
+"#
+        );
+        let (plan, map) = contract::compile_path_source_mapped(path, &source).unwrap();
+        for target in ["web", "windows", "macos", "linux"] {
+            match contract::check_plan_target(&plan, target, Some(&map), path) {
+                Ok(()) => admitted.push((target, imports)),
+                Err(errors) => {
+                    assert_eq!(errors.len(), 1, "{errors:?}");
+                    let error = &errors[0];
+                    assert_eq!(error.id, "contract-module-target-unsupported");
+                    assert!(error.message.contains(target), "{error}");
+                    if target == "web" {
+                        assert!(error.message.contains("Remote push"), "{error}");
+                        assert!(error.message.contains("scheduleLocal"), "{error}");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(admitted, [("web", "scheduleLocal")]);
+}

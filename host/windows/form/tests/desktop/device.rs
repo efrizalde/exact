@@ -949,6 +949,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     let joined = " 👩🏾‍🔬 e\u{301} 12 z ".repeat(45);
     let colors = "👍👍🏾👍🏻❤️🎶🤝".repeat(14);
     let changes = &["1", "2", "東", "🦊", ""][..];
+    let scrolled = "Trail ".repeat(70);
     for (wrap, head, edits, after) in [
         (false, "🦊 A 👩🏾‍🔬 ", changes, ""),
         (false, "A ", changes, " 🦊 e\u{301} אבג"),
@@ -958,6 +959,13 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
         (true, "Paris ", changes, joined.as_str()),
         (true, "👍", changes, colors.as_str()),
         (true, "Paris ", changes, wrapped.as_str()),
+        (true, scrolled.as_str(), &["1", "2", "3"][..], "\nNext"),
+        (
+            true,
+            "Plan ",
+            &end[..],
+            "\ne\u{301}\u{302}\u{303}\u{304} 東京 👍🏾\n英🇬🇧日🇯🇵韓🇰🇷米🇺🇸",
+        ),
         (
             true,
             "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n",
@@ -994,6 +1002,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
                 let (cursor, selection, expected) = sample(hwnd, &reference, &full, dpi)?;
                 assert_eq!(caret, cursor);
                 assert_eq!(bounds, selection);
+                assert_eq!(store.visible_spans()?, reference.visible_spans()?);
                 assert_eq!(actual.len(), expected.len());
                 if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
                     panic!(

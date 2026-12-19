@@ -339,6 +339,28 @@ pub fn action_stream_item(event: &NotificationActionEvent) -> Json {
 }
 
 pub fn schema() -> ModuleSchema {
+    let local_only = |target, binding: &str, reason: &str| TargetSupport {
+        target,
+        supported: true,
+        min_os: None,
+        refusal_reason: Some(reason.into()),
+        binding: Some(binding.into()),
+        predicates: vec![SupportPredicate {
+            field: SLICE_PREDICATE.into(),
+            allowed_values: vec!["local".into()],
+        }],
+        receipt_class: ReceiptClass::Unattended,
+    };
+    let refused = |target, reason: &str| TargetSupport {
+        target,
+        supported: false,
+        min_os: None,
+        refusal_reason: Some(reason.into()),
+        binding: None,
+        predicates: vec![],
+        receipt_class: ReceiptClass::Unattended,
+    };
+    let desktop = "This host has no provider for local notifications or remote push.";
     ModuleSchema {
         package_id: PACKAGE_ID.into(),
         kind: ModuleKind::FirstParty,
@@ -427,14 +449,7 @@ pub fn schema() -> ModuleSchema {
         ],
         providers: vec![ProviderDecl {
             name: "default".into(),
-            default_for_targets: vec![
-                Target::Ios,
-                Target::Macos,
-                Target::Android,
-                Target::Web,
-                Target::Linux,
-                Target::Windows,
-            ],
+            default_for_targets: vec![Target::Ios, Target::Android, Target::Web],
             targets: vec![
                 TargetSupport {
                     target: Target::Ios,
@@ -445,67 +460,20 @@ pub fn schema() -> ModuleSchema {
                     predicates: vec![],
                     receipt_class: ReceiptClass::Unattended,
                 },
-                TargetSupport {
-                    target: Target::Macos,
-                    supported: true,
-                    min_os: None,
-                    refusal_reason: None,
-                    binding: Some("UNUserNotificationCenter".into()),
-                    predicates: vec![],
-                    receipt_class: ReceiptClass::Unattended,
-                },
-                TargetSupport {
-                    target: Target::Android,
-                    supported: true,
-                    min_os: None,
-                    refusal_reason: Some(
-                        "Android serves local notifications only; push delivery has no Android adapter.".into(),
-                    ),
-                    binding: Some("NotificationManagerFcm".into()),
-                    predicates: vec![SupportPredicate {
-                        field: SLICE_PREDICATE.into(),
-                        allowed_values: vec!["local".into()],
-                    }],
-                    receipt_class: ReceiptClass::Unattended,
-                },
-                TargetSupport {
-                    target: Target::Web,
-                    supported: true,
-                    min_os: None,
-                    refusal_reason: None,
-                    binding: Some("ServiceWorkerPushNotifications".into()),
-                    predicates: vec![],
-                    receipt_class: ReceiptClass::Unattended,
-                },
-                TargetSupport {
-                    target: Target::Linux,
-                    supported: true,
-                    min_os: None,
-                    refusal_reason: None,
-                    binding: Some("XdgNotificationsPortal".into()),
-                    predicates: vec![],
-                    receipt_class: ReceiptClass::Unattended,
-                },
-                TargetSupport {
-                    target: Target::Windows,
-                    supported: true,
-                    min_os: None,
-                    refusal_reason: None,
-                    binding: Some("WindowsToastNotificationManager".into()),
-                    predicates: vec![],
-                    receipt_class: ReceiptClass::Unattended,
-                },
-                TargetSupport {
-                    target: Target::Tvos,
-                    supported: false,
-                    min_os: None,
-                    refusal_reason: Some(
-                        "tvOS does not show interactive notification banners.".into(),
-                    ),
-                    binding: None,
-                    predicates: vec![],
-                    receipt_class: ReceiptClass::Unattended,
-                },
+                local_only(
+                    Target::Android,
+                    "NotificationManagerFcm",
+                    "Android serves local notifications only; push delivery has no Android adapter.",
+                ),
+                local_only(
+                    Target::Web,
+                    "createNotificationsSession",
+                    "Remote push is not available on the web yet. `scheduleLocal` remains available for local reminders.",
+                ),
+                refused(Target::Macos, desktop),
+                refused(Target::Linux, desktop),
+                refused(Target::Windows, desktop),
+                refused(Target::Tvos, "tvOS does not show interactive notification banners."),
             ],
             contributions: vec![],
             required_config_keys: vec![],

@@ -177,10 +177,8 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
   }
 }
 
-/// Multi-window manager for `ExactApp` + `exact_session_take_window_intent` (`LLP 1212.000`,
-/// `LLP 1252` Slice 2, `LLP 1258.001` D2/D3). Owns zero process-wide globals (`P12`), sets
-/// `isReleasedWhenClosed = false`, reuses windows by `targetId`, and syncs app-level scheme
-/// across all live windows.
+/// Reuse windows by target and apply the app's appearance across sessions
+/// (LLP 1212.000, LLP 1252, LLP 1258.001 D2/D3).
 final class MacWindowRegistry: NSObject, NSWindowDelegate {
   private var windows: [UInt64: ExactWindow] = [:]
   // A link can request reuse even when the route has no window policy.
@@ -192,7 +190,6 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   func register(_ window: ExactWindow, sessionId: UInt64 = 0) -> UInt64 {
     let id = sessionId != 0 ? sessionId : nextId
     nextId = max(nextId, id + 1)
-    window.isReleasedWhenClosed = false
     window.delegate = self
     windows[id] = window
     return id
@@ -243,11 +240,12 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
     reuse: Bool, epoch: UInt64
   ) -> ExactWindow {
+    let named = targetId?.hasPrefix("exact:window:") == true
     let settings = targetId == "exact:window:settings"
     if reuse, let targetId, !targetId.isEmpty {
       let existingSid = findAppWindowByTarget(appHandle, targetId)
       if let existing = findWindow(sessionId: existingSid, targetId: targetId) {
-        if targetId.hasPrefix("exact:window:"), let host = existing.sessionView,
+        if named, let host = existing.sessionView,
           let session = host.session, !(settings && requests[host.sessionId]?.url == url),
           stringBytes({ exact_session_url(session, $0) }) != url
         {
@@ -256,7 +254,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
           }
           if opened { host.take() }
         }
-        if !ProcessInfo.processInfo.arguments.contains("--exact-background") {
+        if !ExactWindow.headless {
           existing.makeKeyAndOrderFront(nil)
           NSApp.activate(ignoringOtherApps: true)
         }
@@ -265,18 +263,12 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
     let sessionId = nextId
     nextId += 1
-    let rect = NSRect(origin: .zero, size: size)
     let win = ExactWindow(
-      contentRect: rect,
-      styleMask: settings
+      title: title, contentRect: NSRect(origin: .zero, size: size),
+      style: settings
         ? [.titled, .closable, .resizable] : [.titled, .closable, .miniaturizable, .resizable],
-      backing: .buffered,
-      defer: ProcessInfo.processInfo.arguments.contains("--exact-background"))
-    win.title = title
-    win.isRestorable = false
-    win.isReleasedWhenClosed = false
-    win.autorecalculatesKeyViewLoop = false
-    win.center()
+      named: named)
+    var frame = win.frame
     var startURL = url
     if settings {
       win.tabbingMode = .disallowed
@@ -284,11 +276,18 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       win.standardWindowButton(.zoomButton)?.isEnabled = false
       if let saved = lastSettings, saved.epoch == epoch, saved.root == url {
         startURL = saved.pane
-        win.setFrame(saved.frame, display: false)
+        frame = saved.frame
       }
     }
+    if named {
+      // setFrame bypasses AppKit's minimum for an inherited or restored frame.
+      let minimum = win.minSize
+      frame.size.width = max(frame.width, minimum.width)
+      frame.size.height = max(frame.height, minimum.height)
+      if frame != win.frame { win.setFrame(frame, display: false) }
+    }
     let view = SessionView(
-      planData: planData, startURL: startURL, frame: settings ? win.contentLayoutRect : rect,
+      planData: planData, startURL: startURL, frame: win.contentLayoutRect,
       appHandle: appHandle,
       sessionId: sessionId,
       isPrimary: false, rooted: true)
@@ -304,9 +303,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     requests[sessionId] = (targetId, url, epoch)
     MainActor.assumeIsolated { installMacWorkspace(win, view) }
     view.bootIfNeeded()
-    if windows[sessionId] != nil
-      && !ProcessInfo.processInfo.arguments.contains("--exact-background")
-    {
+    if windows[sessionId] != nil && !ExactWindow.headless {
       win.makeKeyAndOrderFront(nil)
     }
     return win
