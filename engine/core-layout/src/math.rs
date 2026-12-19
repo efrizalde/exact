@@ -30,7 +30,8 @@ pub struct MathEnv<'a> {
     local: [i32; 5],
     regional: Option<&'a [[i32; 4]; 5]>,
     extension: [i32; 4],
-    container: [Option<i32>; 2],
+    pane: Option<&'a observations::PaneQuery>,
+    rtl: bool,
     read: Option<&'a Cell<InsetReads>>,
 }
 
@@ -44,7 +45,8 @@ impl<'a> From<&'a LayoutEnv> for MathEnv<'a> {
             local: [0; 5],
             regional: None,
             extension: [0; 4],
-            container: [None; 2],
+            pane: None,
+            rtl: false,
             read: None,
         }
     }
@@ -105,7 +107,9 @@ impl MathEnv<'_> {
     fn container_length(&self, axis: ViewportAxis, n: f64) -> f64 {
         self.mark_read(|r| r.container = true);
         let size = core::array::from_fn(|i| {
-            self.container[i].map_or(self.viewport[i], |v| v as f32 / 64.)
+            self.pane
+                .and_then(|q| q.size[i])
+                .map_or(self.viewport[i], |v| v as f32 / 64.)
         });
         f64::from(vp_basis(axis, size)) * n / 100.
     }
@@ -202,6 +206,8 @@ pub enum MathOp {
     /// Display (true) or content layout rect (false), physical edge and optional fallback.
     WindowInset(bool, u8, Option<f32>),
     KeyboardBottom,
+    /// Navigation width at inline start (false) or end (true).
+    Bar(bool),
     /// `env(-exact-<region>-inset-<edge>)`: `(region 0..5, edge 0..4)`.
     Region(u8, u8),
     /// `env(-exact-<region>-inset-<edge>) + plus`: compact form `(region, edge, plus)`.
@@ -305,6 +311,11 @@ fn px_leaf(op: MathOp, env: &MathEnv<'_>) -> Option<Option<f64>> {
         MathOp::WindowInset(screen, edge, fallback) => env.window_inset(screen, edge, fallback),
         MathOp::LocalRegion(region, edge) => env.region_depth(region, edge),
         MathOp::KeyboardBottom => env.depth(4),
+        MathOp::Bar(end) => {
+            env.mark_read(|r| r.container = true);
+            let side = usize::from(end != env.rtl);
+            Some(f64::from(env.pane.map_or(0, |q| q.bar[side])) / 64.)
+        }
         MathOp::EnvInset(edge) => env.window_edge(edge),
         MathOp::Region(region, edge) => env
             .regions
@@ -738,7 +749,7 @@ impl CoreLayoutDriver {
             },
         };
         let read = Cell::new(InsetReads::default());
-        let slot = self.math_slot;
+        let slot = self.math_slot.map(|(id, _)| id);
         let reader = slot.and_then(|s| self.observations.as_ref()?.readers.get(&s));
         let mut local = reader.map(|r| r.insets).unwrap_or_default();
         if by != [0; 4] {
@@ -747,12 +758,10 @@ impl CoreLayoutDriver {
             }
             local[4] = (local[4] - by[2]).max(0);
         }
-        let container = slot
-            .and_then(|s| self.observations.as_ref()?.queries.get(&s).map(|q| q.size))
-            .unwrap_or_default();
         let input = MathEnv {
             input_px,
-            container,
+            pane: slot.and_then(|s| self.observations.as_ref()?.queries.get(&s)),
+            rtl: self.math_slot.is_some_and(|(_, rtl)| rtl),
             document: &env,
             root_font: math.root.points(),
             font: None,

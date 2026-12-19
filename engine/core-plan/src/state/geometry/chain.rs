@@ -40,6 +40,17 @@ pub struct NativeBand {
 }
 
 impl NativeBand {
+    /// Physical left and right widths in layout units on a validated allocation.
+    pub fn bar_widths(&self) -> Option<[i32; 2]> {
+        let width = (f64::from(self.bar_width) * 64. + 0.5) as i32;
+        match self.bar_side {
+            1 => Some([0; 2]),
+            2 => Some([width, 0]),
+            3 => Some([0, width]),
+            _ => None,
+        }
+    }
+
     pub fn valid_chain(entries: &[Self]) -> bool {
         let mut seen = 0u32;
         for (index, e) in entries.iter().enumerate() {

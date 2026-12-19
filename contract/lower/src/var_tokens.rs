@@ -725,6 +725,7 @@ pub(crate) fn host_property(name: &str) -> bool {
             .is_some()
     };
     name == env::KEYBOARD_BOTTOM.trim_start_matches('-')
+        || env::BAR_INSETS.iter().any(|v| name == &v[2..])
         || edge(env::LOCAL_PREFIX)
         || edge(env::WINDOW_PREFIX)
         || edge(env::SCREEN_PREFIX)

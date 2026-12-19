@@ -880,13 +880,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 keys.follow(&owner, frame);
                             }
                         }
-                        if entry.wants_bar && owner.bar_side != 0 {
-                            let width = (f64::from(owner.bar_width) * 64. + 0.5) as i32;
-                            reading.bar = Some(match owner.bar_side {
-                                2 => [0, 0, 0, width],
-                                3 => [0, width, 0, 0],
-                                _ => [0; 4],
-                            });
+                        if entry.wants_bar {
+                            reading.bar =
+                                owner.bar_widths().map(|[left, right]| [0, right, 0, left]);
                         }
                         if entry.wants_edge {
                             reading.vertical_bar_edge = owner.vertical_bar_edge;

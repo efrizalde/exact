@@ -557,7 +557,10 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     let chain = crate::selection::native_chain(plan);
-    let bar_width = exact_core_plan::geometry_bar(plan);
+    let bar_width = exact_core_plan::geometry_bar(plan)
+        || crate::selection::style_reads(plan, |_, _, s| {
+            exact_kernel_style::style::env::reads_bar_inset(s)
+        });
     let (vertical_bar, sidebar) = exact_core_plan::geometry_chrome(plan);
     let scroll_policy =
         crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);

@@ -32,7 +32,8 @@ fn window_and_screen_keep_their_css_fallbacks() {
     let source = r#"
 component App
   view
-    column height="var(--exact-window-content-safe-area-inset-top, 1px)" width="var(--exact-screen-safe-area-inset-right, 9px)"
+    column padding-left="var(--exact-bar-inset-start, 3px)" padding-right="var(--exact-bar-inset-end, 5px)"
+      height="var(--exact-window-content-safe-area-inset-top, 1px)" width="var(--exact-screen-safe-area-inset-right, 9px)"
 "#;
     for development in [false, true] {
         let (dir, result) = publish(source, development);
@@ -41,6 +42,8 @@ component App
         for (name, fallback) in [
             ("window-content-safe-area-inset-top", 1),
             ("screen-safe-area-inset-right", 9),
+            ("bar-inset-start", 3),
+            ("bar-inset-end", 5),
         ] {
             assert!(document.contains(&format!("var(--exact-{name}, {fallback}px)")));
             assert!(!document.contains(&format!("--exact-{name}:")));

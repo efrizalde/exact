@@ -594,6 +594,10 @@ component Facts:
       row gap=8 align-items="baseline":
         text "Side bar" class=Note padding=0
         text bar class=Fact testId="fact-bar"
+      row height=3 width="100%" background-color="-exact-secondary-background":
+        column height=3 width="var(--exact-bar-inset-start, 0px)" background-color="AccentColor" testId="fact-bar-start"
+        column flex=1
+        column height=3 width="var(--exact-bar-inset-end, 0px)" background-color="AccentColor" testId="fact-bar-end"
 
 component ItemList:
   props:

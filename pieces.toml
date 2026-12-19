@@ -69,6 +69,7 @@ seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
 ceiling = 46250
 grow = [
+  [2, "Preserve CSS fallbacks for the two logical bar widths (LLP 1263.000 D2)."],
   [19, "Bind local calls to the active resource and dispatch typed providers alongside browser module exports (LLP 1172.008.003 D2)."],
   [79, "Cancel idle streams and retire per-resource TypeScript calls while keeping local code out of legacy hosts (LLP 1172.008.003 D4)."],
   [28, "Keep eligible local providers on shared route documents and guard pinned imports (LLP 1172.008.003 D5–D6)."],
@@ -644,6 +645,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [3, "Select adjacent navigation measurements for logical style readers (LLP 1263.000 D2)."],
   [9, "Refresh mounted pane measurements when the keyboard or viewport fit changes at fixed bounds (LLP 1245.000 S3)."],
   [15, "Keep the first card when a fitting gallery gains side bands and honor horizontal requests at a clamp (LLP 1245.000 S3)."],
   [6, "Honor a changed scrollTop when a UIKit inspector fits without moving its offset (LLP 1245.000 S3)."],
@@ -1493,6 +1495,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [24, "Resolve controller navigation widths in the reading direction before layout (LLP 1263.000 D2)."],
   [9, "Keep measured content in controller coordinates across static ancestors and recheck its origin on attachment and withdrawal (LLP 1245.000 S3)."],
   [76, "Read ordered text commands and drain them independently of collection dialogs (LLP 1231.000 D22)."],
   [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
@@ -3230,6 +3233,7 @@ seeded = "cargo test -p exact-core --test slot_identity seeded_refused_turn"
 interface = "engine/api"
 ceiling = 28000
 grow = [
+  [2, "Carry adjacent navigation with the owner allocation (LLP 1263.000 D2)."],
   [24, "Check current turn text before allocating an equal replacement."],
   [49, "Safe-area visibility subscriptions, per-axis grid limits and compact text measurement."],
   [45, "Read candidate document order and prepare instance retirements before commit."],

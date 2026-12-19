@@ -6,6 +6,7 @@ use exact_core::layout_seam::OwnerBlock;
 pub(super) struct PaneQuery {
     pub size: [Option<i32>; 2],
     pub minimum_margins: Option<[i32; 2]>,
+    pub bar: [i32; 2],
 }
 
 #[derive(Clone, Default)]
@@ -119,8 +120,9 @@ impl CoreLayoutDriver {
                     if let Some((w, h)) = declared {
                         query.size = [Some(w), h.or(query.size[1])];
                         // Only a fitted height can inherit through a nearer pane.
-                        query.minimum_margins =
-                            state.owners.get(&id).and_then(|o| o.minimum_margins);
+                        let owner = state.owners.get(&id);
+                        query.minimum_margins = owner.and_then(|o| o.minimum_margins);
+                        query.bar = owner.map_or([0; 2], |o| o.bar);
                     }
                     cache.insert(id, query);
                 }
@@ -378,6 +380,7 @@ impl CoreLayoutDriver {
             band: self.safe_area,
             cover: true,
             keyboard: None,
+            bar: [0; 2],
             reserved: 0,
             minimum_margins: None,
             regions: observations

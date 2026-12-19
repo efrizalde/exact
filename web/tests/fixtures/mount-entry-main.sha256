@@ -10,8 +10,8 @@
 # bounded release resource.js history, and auth.js peer-leave TTL + CommitRefused backoff (LLP 1184).
 # Cookie sessions confirm Exact-Login before accepting a same-origin answer (LLP 1172.009 E5 and E15).
 6f0e5e3ddb2762ca44637ed335a203aca637325bbdb51f674353f7a465dc9d56  root-false
-a0e774a5e2af47f8cfa9868e450fc86afa705218735cf53be472f26871c93b5c  root-true
+d5d1c8f8f4dc391c152e4f751893864d90d92af78c1df4d497075598cea60772  root-true
 85665112633a4e3c6f353b0dfeeae4804cf12972d27f733c77d511ddcdb12958  keyed-false
-264d2e8b42aafc60716179f3f8fda59b492d21e4f8816723dc2b6f2bede3a66f  keyed-true
+3d52d95c31df46ab10960c20522de70a3cffae949bec6a89f9699ccdf412c070  keyed-true
 3d204996ce38ccf2aac30333f9c4e8adec05a7ff5d486401fbf1e7a8c196dfad  auth-false
-a5961a3b10fe82df1882e180902e1fd96a1329073bc61acc90d35ca99c09565b  auth-true
+70ee938bf62d94af7a2aeca6f46ebfd3233ffe4194154fbd48e3a43fdc31d3b8  auth-true

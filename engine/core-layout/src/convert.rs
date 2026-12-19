@@ -95,7 +95,7 @@ impl CoreLayoutDriver {
             StyleValue::ControllerPadding(x, y) => (x, y),
             _ => return self.box_length(value, true, LengthValue::Px(0.)),
         };
-        let slot = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
+        let (slot, _) = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
         self.observe_query(slot);
         let minimum = self.observations.as_ref().unwrap().queries[&slot].minimum_margins;
         let units = minimum
@@ -359,7 +359,7 @@ impl CoreLayoutDriver {
             crate::table::apply_cell_padding(style, self.terminal_tables, &mut out);
         }
         if out.is_scroll_container() && self.math.is_some() {
-            if let Some(slot) = self.math_slot {
+            if let Some((slot, _)) = self.math_slot {
                 self.record_padding(slot, limits);
             }
         }

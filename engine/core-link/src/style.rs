@@ -470,6 +470,7 @@ fn set(
             }) && lower.contains("-exact-")
                 && !lower.contains("env(-exact-")
                 && !lower.contains("var(--exact-safe-area-inset-")
+                && !exact_kernel_style::style::env::reads_bar_inset(&lower)
                 && !exact_kernel_style::style::env::reads_local_region(&lower)
                 && !exact_kernel_style::style::env::reads_window_insets(&lower)
                 && !lower.contains(exact_kernel_style::style::env::KEYBOARD_BOTTOM))

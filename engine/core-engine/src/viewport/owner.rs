@@ -303,6 +303,9 @@ where
                 return Verdict::AppRefused;
             };
             block.regions = regions;
+            if let Some(widths) = chain.first().and_then(|b| b.bar_widths()) {
+                block.bar = widths;
+            }
             if let Some(height) = keyboard {
                 if !height.is_finite() || height < 0. || height > sample.height {
                     return Verdict::AppRefused;

@@ -131,6 +131,12 @@ pub(super) fn env(term: EnvTerm, out: &mut String) {
         out.push(')');
         return;
     }
+    if let EnvTerm::Bar(end) = term {
+        out.push_str("var(");
+        out.push_str(super::super::env::BAR_INSETS[usize::from(end)]);
+        out.push(')');
+        return;
+    }
     if term == EnvTerm::KeyboardBottom {
         out.push_str("var(");
         out.push_str(super::super::env::KEYBOARD_BOTTOM);
@@ -179,7 +185,8 @@ pub(super) fn env(term: EnvTerm, out: &mut String) {
                 p => value(f64::from(p), Unit::Percent, out),
             }
         }
-        EnvTerm::KeyboardBottom
+        EnvTerm::Bar(_)
+        | EnvTerm::KeyboardBottom
         | EnvTerm::Local(_)
         | EnvTerm::LocalRegion(..)
         | EnvTerm::WindowInset(..) => {

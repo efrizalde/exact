@@ -720,6 +720,13 @@ pub const ENV_NAMES: [(&str, &str); 8] = [
 pub const LOCAL_PREFIX: &str = "--exact-safe-area-inset-";
 /// The keyboard overlap remaining at the reading box's bottom edge.
 pub const KEYBOARD_BOTTOM: &str = "--exact-keyboard-inset-bottom";
+/// Navigation next to a controller, in the reading box's inline direction.
+pub const BAR_INSETS: [&str; 2] = ["--exact-bar-inset-start", "--exact-bar-inset-end"];
+
+/// Whether an authored value refers to either logical navigation width.
+pub fn reads_bar_inset(text: &str) -> bool {
+    BAR_INSETS.iter().any(|name| text.contains(name))
+}
 
 /// Physical edges of the window content layout rectangle and its display.
 pub const WINDOW_PREFIX: &str = "--exact-window-content-safe-area-inset-";

@@ -1304,3 +1304,86 @@ component App
     band.available = 0;
     assert!(!NativeBand::valid_chain(&[band]));
 }
+
+#[test]
+fn logical_bar_lengths_follow_the_readers_direction_through_scroll_and_clear_on_hide() {
+    use exact_core_plan::NativeBand;
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+    detail "/detail" modal detents="large"
+component App
+  state reverse = true
+  action flip
+    reverse = !reverse
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "home"
+          column navigationKey=`${e.id}` position="absolute" inset=0
+            column testId="outside" width="calc(1px + var(--exact-bar-inset-end, 123px))" height=21
+        else
+          column navigationKey=`${e.id}` position="absolute" inset=0 testId="detail"
+            scroll height=400 width=320
+              column direction=(reverse ? "rtl" : "ltr") width=300
+                column testId="rtl" width="calc(1px + var(--exact-bar-inset-start, 123px))" height="calc(2px + var(--exact-bar-inset-end, 123px))"
+                column testId="ltr" direction="ltr" width="calc(1px + var(--exact-bar-inset-start, 123px))" height="calc(2px + var(--exact-bar-inset-end, 123px))"
+            button testId="flip" press=flip "Reverse"
+"#,
+    );
+    let sample = sample_at(800., 900.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    engine.open("/detail").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let detail = mounted(&mut engine, &scene, "detail");
+    let report = OwnerSample {
+        width: 420.,
+        height: 640.,
+        cover: 0,
+        safe_area: SafeAreaInsets {
+            left: 21.,
+            right: 44.,
+            ..Default::default()
+        },
+    };
+    for (side, width, left, right) in [(3, 69., 0., 69.), (2, 84.5, 84.5, 0.), (1, 0., 0., 0.)] {
+        let band = NativeBand {
+            available: 1,
+            bar_side: side,
+            bar_width: width,
+            ..Default::default()
+        };
+        let update = |engine: &mut CoreEngine| {
+            engine.update_controller_chain(
+                detail,
+                report,
+                None,
+                [0.; 2],
+                Default::default(),
+                &[band],
+            )
+        };
+        assert_eq!(update(&mut engine), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        for (id, start, end) in [("rtl", right, left), ("ltr", left, right)] {
+            let (_, _, w, h) = node_frame(&mut engine, &scene, id);
+            assert_eq!((w, h), (start + 1., end + 2.), "{id}");
+        }
+        assert_eq!(node_frame(&mut engine, &scene, "outside").2, 1.);
+        assert_eq!(update(&mut engine), Verdict::Idle);
+        if side == 3 {
+            let node = node_id(&mut engine, "flip");
+            for expected in [(1., 71.), (70., 2.)] {
+                engine.post(exact_engine_api::Event::Press { node });
+                assert_eq!(engine.run(), Verdict::Accepted);
+                sync_snapshot(&mut engine, &mut scene);
+                let (_, _, w, h) = node_frame(&mut engine, &scene, "rtl");
+                assert_eq!((w, h), expected);
+                let (_, _, w, h) = node_frame(&mut engine, &scene, "ltr");
+                assert_eq!((w, h), (1., 71.));
+            }
+        }
+    }
+}

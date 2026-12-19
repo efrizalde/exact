@@ -72,8 +72,10 @@ impl LengthReads {
                             None
                         }
                         Ok(name) => {
-                            if exact_kernel_style::style::env::window_inset(&name).is_some() {
-                                // A browser has neither AppKit coordinate space. Leave the fallback intact.
+                            if exact_kernel_style::style::env::window_inset(&name).is_some()
+                                || exact_kernel_style::style::env::BAR_INSETS.contains(&name.as_ref())
+                            {
+                                // Leave the fallback intact for measurements the browser doesn't supply.
                                 None
                             } else if let Some((region, edge)) = name.strip_prefix('-').and_then(Region::from_name) {
                                 self.local_inset |= region_bit(region, edge);

@@ -182,7 +182,7 @@ pub struct CoreLayoutDriver {
     covered: BTreeSet<SlotId>,
     covered_before: Option<BTreeSet<SlotId>>,
     math: Option<Box<math::BoxMath>>,
-    math_slot: Option<SlotId>,
+    math_slot: Option<(SlotId, bool)>,
     observations: Option<Rc<observations::Observations>>,
     observations_before: Option<Rc<observations::Observations>>,
     /// HTML table grids, allocated lazily only when a session mounts table parts.
@@ -730,7 +730,7 @@ impl CoreLayoutDriver {
         style: &ComputedStyle,
         space: Constraints,
     ) -> Result<Option<BoxStyle>, CoreFault> {
-        self.math_slot = Some(id);
+        self.math_slot = Some((id, style.direction == exact_core::style_ir::Direction::Rtl));
         let is_math = self.math.is_some() && math::has_math(style);
         self.set_math_tracked(id, is_math);
         if !self.covered.is_empty() && self.covered.contains(&id) {

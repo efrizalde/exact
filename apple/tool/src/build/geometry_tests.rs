@@ -538,3 +538,24 @@ component App
     assert!(!policy.chain && !policy.sidebar && !policy.keyboard_guide);
     assert!(!policy.regions && !policy.inset_padding);
 }
+
+#[test]
+fn logical_bar_style_selects_width_without_safe_padding_or_hierarchy() {
+    for value in [
+        "var(--exact-bar-inset-start, 0px)",
+        "max(1px, var(--exact-bar-inset-end))",
+    ] {
+        let plan = contract::compile(&format!(
+            r#"
+component App
+  view
+    column padding-left="{value}"
+"#
+        ))
+        .unwrap();
+        let policy = owner_policy(&plan);
+        assert!(policy.enabled && policy.bar_width && policy.samples_bands());
+        assert!(!policy.chain && !policy.sidebar && !policy.keyboard_guide);
+        assert!(!policy.regions && !policy.inset_padding);
+    }
+}
