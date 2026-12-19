@@ -22,20 +22,25 @@ pub(super) fn height_release_allowed<const DATA: bool, const SELECT: u32>(
     }
 }
 
-fn numbers<const N: usize>(s: &str) -> Option<[f64; N]> {
+fn parse_n(s: &str, expected: usize) -> Option<Vec<f64>> {
     if s.len() > 256 {
         return None;
     }
-    let mut parts = s.split(',');
-    let mut out = [0.0_f64; N];
-    for v in &mut out {
-        *v = parts.next()?.parse().ok()?;
+    let mut out = Vec::with_capacity(expected);
+    for part in s.split(',') {
+        let v = part.parse::<f64>().ok()?;
+        if !v.is_finite() {
+            return None;
+        }
+        out.push(v);
     }
-    (parts.next().is_none() && out.iter().all(|v| v.is_finite())).then_some(out)
+    (out.len() == expected).then_some(out)
 }
 
 pub(super) fn mouse(value: &str) -> Option<Value> {
-    let [x, y, flags, detail] = numbers(value)?;
+    let [x, y, flags, detail] = parse_n(value, 4)?[..] else {
+        return None;
+    };
     if !(x as f32).is_finite()
         || !(y as f32).is_finite()
         || !(0.0..=15.0).contains(&flags)
@@ -76,28 +81,20 @@ pub(super) fn parse_core_gesture_commit(
     kind: exact_scene::NativeEvent,
     value: &str,
 ) -> Option<(exact_plan::EventKind, Vec<Value>)> {
-    use exact_plan::EventKind;
-    use exact_scene::NativeEvent;
-    fn numeric<const N: usize>(
-        kind: EventKind,
-        value: &str,
-        valid: impl FnOnce([f64; N]) -> bool,
-    ) -> Option<(EventKind, Vec<Value>)> {
-        let args = numbers(value)?;
-        valid(args).then(|| (kind, args.into_iter().map(Value::Number).collect()))
-    }
+    use exact_scene::NativeEvent::*;
+    let event = super::native_kind(kind)?;
     let pixel = |v: f64| (v as f32).is_finite();
-    let empty = |event| value.is_empty().then(|| (event, Vec::new()));
-    match kind {
-        NativeEvent::SwipeRight => empty(EventKind::Swiperight),
-        NativeEvent::SwipeLeft => empty(EventKind::Swipeleft),
-        NativeEvent::DoubleTap => empty(EventKind::Dblclick),
-        NativeEvent::LongPress => empty(EventKind::Longpress),
-        NativeEvent::PanCancel => empty(EventKind::Pancancel),
+    let args = match kind {
+        SwipeRight | SwipeLeft | DoubleTap | LongPress | PanCancel if value.is_empty() => {
+            Vec::new()
+        }
         #[cfg(exact_host_appkit)]
-        NativeEvent::PointerDown | NativeEvent::PointerMove | NativeEvent::PointerUp => {
-            let [x, y, client_x, client_y, pressure, buttons, flags] = numbers(value)?;
-            if ![x, y, client_x, client_y].into_iter().all(pixel)
+        PointerDown | PointerMove | PointerUp => {
+            let nums = parse_n(value, 7)?;
+            let [x, y, client_x, client_y, pressure, buttons, flags] = nums[..] else {
+                return None;
+            };
+            if !nums[..4].iter().copied().all(pixel)
                 || !(0.0..=1.0).contains(&pressure)
                 || !(0.0..=15.0).contains(&flags)
                 || flags.fract() != 0.0
@@ -105,10 +102,10 @@ pub(super) fn parse_core_gesture_commit(
             {
                 return None;
             }
-            let (event, button) = match kind {
-                NativeEvent::PointerDown if buttons == 1.0 => (EventKind::Pointerdown, 0.0),
-                NativeEvent::PointerMove => (EventKind::Pointermove, -1.0),
-                NativeEvent::PointerUp if buttons == 0.0 => (EventKind::Pointerup, 0.0),
+            let button = match kind {
+                PointerDown if buttons == 1.0 => 0.0,
+                PointerMove => -1.0,
+                PointerUp if buttons == 0.0 => 0.0,
                 _ => return None,
             };
             let modifier = |mask: u8| Value::Bool(flags as u8 & mask != 0);
@@ -127,26 +124,32 @@ pub(super) fn parse_core_gesture_commit(
                 modifier(4),
                 modifier(8),
             ]);
-            Some((event, vec![record]))
+            vec![record]
         }
-        NativeEvent::Pan => numeric(EventKind::Pan, value, |[x, y]| pixel(x) && pixel(y)),
-        NativeEvent::PanRelease => numeric::<2>(EventKind::Panrelease, value, |_| true),
-        NativeEvent::DetentRelease => numeric(EventKind::Detentrelease, value, |[h, _]| pixel(h)),
-        NativeEvent::HeightRelease => numeric(EventKind::Heightrelease, value, |[h, _]| {
-            (0.0..=f32::MAX as f64).contains(&h)
-        }),
-        NativeEvent::TransformGeometry => {
-            numeric::<4>(EventKind::Transformgeometry, value, |args| {
-                args.into_iter().all(|n| pixel(n) && n >= 0.0)
-            })
+        _ => {
+            let count = match kind {
+                Pan | PanRelease | DetentRelease | HeightRelease => 2,
+                TransformGeometry => 4,
+                TransformRelease => 6,
+                _ => return None,
+            };
+            let nums = parse_n(value, count)?;
+            let valid = match kind {
+                Pan => nums.iter().copied().all(pixel),
+                PanRelease => true,
+                DetentRelease => pixel(nums[0]),
+                HeightRelease => (0.0..=f32::MAX as f64).contains(&nums[0]),
+                TransformGeometry => nums.iter().all(|&n| pixel(n) && n >= 0.0),
+                TransformRelease => nums[..3].iter().copied().all(pixel) && nums[2] as f32 > 0.0,
+                _ => unreachable!(),
+            };
+            if !valid {
+                return None;
+            }
+            nums.into_iter().map(Value::Number).collect()
         }
-        NativeEvent::TransformRelease => numeric(
-            EventKind::Transformrelease,
-            value,
-            |[x, y, scale, _, _, _]| pixel(x) && pixel(y) && pixel(scale) && (scale as f32) > 0.0,
-        ),
-        _ => None,
-    }
+    };
+    Some((event, args))
 }
 
 #[cfg(test)]

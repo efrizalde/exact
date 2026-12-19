@@ -1466,6 +1466,10 @@ fn worker_deferred_open_reports_clock_refusals_and_anchors_frame_wakes() {
     }
 }
 
+#[cfg(all(exact_native, exact_geometry_observers))]
+#[path = "worker_geometry_tests.rs"]
+mod geometry;
+
 #[cfg(exact_wakelock)]
 #[path = "worker_wakelock_tests.rs"]
 mod wakelock;
