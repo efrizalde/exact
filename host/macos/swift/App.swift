@@ -5,7 +5,8 @@ import Foundation
 // buffer borrowed through withUnsafeBytes alone ends with the closure.
 private let bundledPlan: NSData? = {
   guard let planURL = Bundle.main.url(forResource: "plan", withExtension: "bin") else { return nil }
-  return try? NSData(contentsOf: planURL, options: .mappedIfSafe)
+  guard let raw = try? NSData(contentsOf: planURL, options: .mappedIfSafe) else { return nil }
+  return loadBundledPlan(raw)
 }()
 
 @_cdecl("exact_mac_bundled_plan")
@@ -85,7 +86,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       planData = Data()
     } else {
       guard let bundledPlan else {
-        fputs("exact-macos: missing Resources/plan.bin\n", stderr)
+        fputs("exact-macos: cannot read Resources/plan.bin. Rebuild the app.\n", stderr)
         NSApp.terminate(nil)
         return
       }

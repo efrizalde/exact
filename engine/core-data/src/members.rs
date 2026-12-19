@@ -429,12 +429,13 @@ impl Edit {
         const CALLS: bool,
         const MEMBERS: bool,
         const PAGINATED: bool,
+        const F: usize,
     >(
-        data: &Data<SENDS, CALLS, MEMBERS, PAGINATED>,
+        data: &Data<SENDS, CALLS, MEMBERS, PAGINATED, F>,
         plan: &Plan,
         changes: Vec<(usize, Box<dyn core::any::Any>)>,
         turn: &mut Turn<'_>,
-        prepared: &mut Prepared,
+        prepared: &mut Prepared<F>,
         repeats: &BTreeMap<usize, usize>,
         reads: &dyn Fn(usize) -> Option<RootReads<'a>>,
     ) -> Result<(), CoreFault> {

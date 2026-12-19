@@ -23,6 +23,20 @@ fn resolving_a_reused_slot_leaves_the_text_pool_alone() {
         assert_eq!(held.resolve(old), Some(first));
         assert_eq!(current.resolve(old), None);
         assert_eq!(current.resolve(new), Some(next));
+        assert_eq!(held.with_resolved(old, |row| row.id), Some(first));
+        assert_eq!(
+            current.with_resolved(old, |_| panic!("retired mount")),
+            None::<()>
+        );
+        assert_eq!(current.with_resolved(0, |_| ()), None);
+        #[cfg(debug_assertions)]
+        let before = current.nodes.row_reads.get();
+        assert_eq!(
+            current.with_resolved(new, |row| (row.id, row.number)),
+            Some((next, new))
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(current.nodes.row_reads.get() - before, 1);
     });
 }
 

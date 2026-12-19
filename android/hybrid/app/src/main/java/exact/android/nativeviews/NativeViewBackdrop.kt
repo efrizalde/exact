@@ -746,7 +746,7 @@ private fun collectSubtreeBackdropShapes(
     val isLiveVideo = isVideoSurface && isVideoUnderlay(id)
     val emitClear = !opaqueOnly && (n.kind == KIND_NATIVE_VIEW || isLiveVideo)
     val emitsFill = if (opaqueOnly) {
-        !isVideoSurface && bgAlpha == 255
+        !isVideoSurface && scene.hasOpaqueBackground(n, 255)
     } else {
         n.kind != KIND_NATIVE_VIEW && !isVideoSurface && bgAlpha != 0
     }

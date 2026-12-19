@@ -14,12 +14,11 @@ extension PixelGrid {
 
   mutating func collect(
     _ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode,
-    _ row: ExactSceneNode, _ grid: PixelGrid
+    _ row: ExactSceneNode
   ) {
     guard
       row.kind == SceneKind.box.rawValue || row.kind == SceneKind.button.rawValue
         || row.kind == SceneKind.pressable.rawValue || row.kind == SceneKind.text.rawValue,
-      !grid.changesAlignment(from: before, to: row),
       let doc = host.views[row.node]?.superview, let port = macScrollDocumentNode(doc),
       snapshot.parent(row.node) == Int64(port)
     else { return }
@@ -32,13 +31,20 @@ extension PixelGrid {
 
   // Only a complete set of direct rows can move the document coordinate system.
   // Merge side-table updates afterwards so controls still receive content changes.
-  func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>) {
+  func apply(
+    _ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>,
+    _ sharedGrid: PixelGrid?
+  ) {
     for (port, shift) in shifts {
       guard shift.rows.count > 1, snapshot.childCount(port) == shift.rows.count,
         let scroll = host.views[port], let doc = macScrollDocumentContainer(scroll),
         snapshot.node(port)?.kind == SceneKind.scroll.rawValue,
         doc.subviews.count == shift.rows.count,
         shift.rows.allSatisfy({ snapshot.parent($0) == Int64(port) })
+      else { continue }
+      let surface = sharedGrid ?? host.placement(port, in: snapshot).grid
+      guard surface.snap(shift.delta.x) == shift.delta.x,
+        surface.snap(shift.delta.y) == shift.delta.y
       else { continue }
       doc.setBoundsOrigin(
         CGPoint(x: doc.bounds.minX - shift.delta.x, y: doc.bounds.minY - shift.delta.y))

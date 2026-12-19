@@ -45,7 +45,7 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
     );
     viewport_sample.preferences = inputs.viewport_preferences;
     let viewport_sample = viewport_sample.with_host_body(
-        crate::AdmissionHost::CURRENT.uikit_viewport(links.style_column),
+        links.admission_host().uikit_viewport(links.style_column),
         inputs.body.points(),
     );
     let mut session = Session {
@@ -159,7 +159,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let initial = admitted
             .reload_router
             .as_deref()
-            .map_or(initial, |r| routes.value(r));
+            .map_or(initial, |r| (link.operations.reload_value)(&routes, r));
         // The launch router is installed by the check every later router passes.
         if !link.admits(p, &routes, &initial) {
             return Err("the route link refuses the launch router".into());
@@ -889,7 +889,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 kept_links: region_links.kept,
                 #[cfg(not(exact_core_product))]
                 hostless_lists: region_links.hostless_lists,
-                uikit: crate::AdmissionHost::CURRENT.uikit_viewport(links.style_column),
+                uikit: links.admission_host().uikit_viewport(links.style_column),
                 live,
                 program,
                 position: RegionPosition { parent, cut },

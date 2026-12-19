@@ -1091,6 +1091,68 @@
       },
       "x-ios-impact": "native-binary"
     },
+    "background_tasks": {
+      "type": "array",
+      "uniqueItems": true,
+      "description": "Declared background tasks (LLP 1266.003). Each entry binds a logical task id to its exported handler, task kind (`refresh` or `processing`), and fixed platform constraints. iOS derives `UIBackgroundModes`, deduplicated physical `BGTaskSchedulerPermittedIdentifiers` slots, and pre-scene launch registration from this single declaration.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "handler"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+            "x-hint": "use dot-separated ASCII labels, such as \"vehicle\" or \"outbox\""
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["refresh", "processing"],
+            "description": "Task class: `refresh` for short periodic checks (`BGAppRefreshTask` on iOS) or `processing` for longer maintenance (`BGProcessingTask` on iOS)."
+          },
+          "handler": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*$",
+            "description": "Exported background task handler identifier invoked when the OS schedules this task."
+          },
+          "constraints": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "network": {
+                "type": "string",
+                "enum": ["any", "connected", "unmetered"],
+                "description": "Network requirement for this task. Defaults to `connected`. Android WorkManager enforces all three modes; iOS `processing` maps both `connected` and `unmetered` to `requiresNetworkConnectivity`, and iOS `refresh` has no OS network flag."
+              },
+              "ios": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "requiresExternalPower": {
+                    "type": "boolean",
+                    "description": "Require external power on iOS `processing` tasks (`BGProcessingTaskRequest.requiresExternalPower`)."
+                  }
+                }
+              },
+              "android": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "charging": {
+                    "type": "boolean",
+                    "description": "Require external power on Android WorkManager."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "x-ios-impact": "native-binary"
+    },
     "open_url": {
       "type": "object",
       "additionalProperties": false,

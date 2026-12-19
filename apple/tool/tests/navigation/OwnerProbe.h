@@ -1,0 +1,21 @@
+#include "Session.h"
+void probe_set_column_rects(const ExactColumnRect *cols, size_t count);
+void probe_set_sample_result(int32_t r);
+int probe_sample_calls(void);
+void probe_contain(void);
+void probe_cover(void);
+int probe_owner_calls(void);
+int probe_second_calls(void);
+float probe_owner_keyboard(void);
+float probe_min_left(void);
+float probe_min_right(void);
+ExactOwnerSample probe_owner(void);
+ExactLayoutRegions probe_regions(void);
+ExactLayoutRegions probe_view_regions(void);
+ExactSafeAreaInsets probe_guide(void);
+ExactNativeBand probe_band(size_t);
+int probe_insets_calls(void);
+ExactViewportSample probe_last_sample(void);
+void probe_scroll_fields(uint8_t);
+ExactScrollMeasurement probe_scroll(void);
+int probe_scroll_calls(void);

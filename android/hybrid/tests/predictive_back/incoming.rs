@@ -24,6 +24,7 @@ fn mark_back_incoming_matches_scene_entry_index_and_inspector_dismiss_group() {
 
     // 1. Tabbed modal over mounted col-0 A + unmounted col-1 B (outlet=0, higher visit):
     //    after M pops, B is the highest selected entry with outlet=0 (`pending = true`), so A stays covered.
+    #[cfg(exact_native)]
     let mut multi_col_pending = vec![
         row(1, 10, 100, 320.0, 0, 0, 0, false),
         row(2, 0, 0, 0.0, 0, 0, 1, false),
@@ -37,7 +38,6 @@ fn mark_back_incoming_matches_scene_entry_index_and_inspector_dismiss_group() {
             "pending unmounted col-1 entry must keep col-0 A covered when modal pops"
         );
     }
-    let _ = &multi_col_pending;
 
     // 2. Live inspector dismiss_group: Back pops BOTH M1 (visit=2) and Inspector (visit=3),
     //    so base A (visit=1) becomes incoming while dismissed M1 does NOT.
@@ -318,4 +318,31 @@ fn mark_back_incoming_matches_scene_entry_index_and_inspector_dismiss_group() {
     encode_entries_tail(&mut buf, &inspector_group);
     let decoded = decode_entries_tail(&buf).expect("decode ENTR with bit 4");
     assert_eq!(decoded, inspector_group);
+    for end in 0..buf.len() {
+        assert_eq!(
+            decode_entries_tail(&buf[..end]),
+            None,
+            "prefix of {end} bytes"
+        );
+    }
+    buf[0] ^= 1;
+    assert_eq!(decode_entries_tail(&buf), None, "wrong ENTR tag");
+
+    // Kotlin reads bit 2 while Rust identifies placeholders by visit.
+    let mut detail = row(2, 20, 100, 320.0, 1, 0, 0, true);
+    for placeholder in [false, true] {
+        if placeholder {
+            detail.visit |= exact_route::PLACEHOLDER_VISIT_BIT;
+            detail.is_back_top = false;
+        }
+        buf.clear();
+        encode_entries_tail(&mut buf, &[detail]);
+        assert_eq!(decode_entries_tail(&buf).unwrap(), [detail]);
+        buf[8 + 34] ^= 1 << 2;
+        assert_eq!(
+            decode_entries_tail(&buf),
+            None,
+            "placeholder flag disagrees with the visit"
+        );
+    }
 }

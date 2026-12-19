@@ -745,8 +745,8 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         "W1 seed 5 isBeingPresented anchor missed"
     );
     let dialog_present_race_seed_src = dialog_present_race_s1.replacen(
-        "    if stillPresented && !controller.isBeingDismissed {",
-        "    if false, stillPresented && !controller.isBeingDismissed {",
+        "    if isPresented() && !controller.isBeingDismissed {",
+        "    if false, isPresented() && !controller.isBeingDismissed {",
         1,
     );
     assert_ne!(

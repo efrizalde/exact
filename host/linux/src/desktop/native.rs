@@ -205,7 +205,7 @@ impl WidgetImpl for PressableData {
 }
 
 impl Pressable {
-    fn update_caption(&self, c: &Control) -> bool {
+    fn update_caption(&self, c: &Control, sources: &mut raster::Sources) -> bool {
         let caption = &self.imp().caption;
         // Keep a label when its words add to the accessible name.
         if c.symbol.is_some()
@@ -228,13 +228,11 @@ impl Pressable {
             self.set_child(None::<&Widget>);
         }
         let run = c.runs.first().filter(|_| c.runs.len() == 1).copied();
-        let attrs = std::cell::OnceCell::new();
+        let attrs = LazyCell::new(|| sources.caption(c, run));
         if !caption.borrow().as_ref().is_some_and(|(title, list, old)| {
-            *title == c.title
-                && (run.is_some() && run == *old || list == attrs.get_or_init(|| text::attrs(c)))
+            *title == c.title && (run.is_some() && run == *old || list == &*attrs)
         }) {
-            let attrs = attrs.into_inner().unwrap_or_else(|| text::attrs(c));
-            caption.replace(Some((c.title.clone(), attrs, run)));
+            caption.replace(Some((c.title.clone(), attrs.clone(), run)));
             self.queue_draw();
         }
         true
@@ -706,6 +704,9 @@ pub(super) fn restack<'a>(
             .filter_map(|w| w.downcast::<Fixed>().ok())
             .find(|parent| siblings.contains_key(parent))
         {
+            if flags.contains(Flags::ACTIVE) && gone.is::<Button>() && gone.is_focus() {
+                scroll::retire_press(gone, &parent);
+            }
             *pending.entry(parent).or_insert(Flags::empty()) |= flags;
         }
     }
@@ -1384,7 +1385,7 @@ impl Native {
             forms::apply(w, form);
             self.applying.set(false);
         }
-        if pressable.is_some_and(|button| button.update_caption(c)) {
+        if pressable.is_some_and(|button| button.update_caption(c, sources)) {
             // The button draws this caption itself. It still needs its name below.
         } else if c.kind == Kind::Button
             && !c.title.is_empty()

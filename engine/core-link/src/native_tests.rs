@@ -59,10 +59,6 @@ fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
 
 #[test]
 fn android_links_refuse_missing_canvas_effects() {
-    let canvas = Some(NativeTarget {
-        host: AdmissionHost::AndroidCanvas,
-        scene_admission: None,
-    });
     for (style, reason) in [
         (r#"transition="translate -exact-spring()""#, "translate"),
         (r#"transition="all 1s, translate 0s""#, "opacity"),
@@ -81,7 +77,43 @@ fn android_links_refuse_missing_canvas_effects() {
 "#
         ))
         .unwrap();
-        let message = require_presenters(&plan, canvas).expect_err(style);
-        assert!(message.contains(reason), "{style} received {message}");
+        for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid] {
+            let target = NativeTarget {
+                host,
+                scene_admission: None,
+            };
+            let message = require_presenters(&plan, Some(target)).expect_err(style);
+            assert!(message.contains(reason), "{style} received {message}");
+        }
     }
+}
+
+#[test]
+fn android_placement_keeps_the_screen_and_clipboard_providers() {
+    let plan = contract::compile(
+        r#"component App:
+  action copy:
+    copyText("hi")
+  view:
+    column wakelock="screen"
+      button "Copy" press=copy
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        provider_mask(AdmissionHost::AndroidCanvas, &plan),
+        exact_core_plan::WAKELOCK | exact_core_plan::CLIPBOARD_WRITER
+    );
+    // A build without screen support must refuse the same plan on both targets.
+    let links = |host| {
+        let target = NativeTarget {
+            host,
+            scene_admission: None,
+        };
+        emit_for(&plan, false, false, false, Some(target), false, false)
+    };
+    assert_eq!(
+        links(AdmissionHost::AndroidCanvas),
+        links(AdmissionHost::AndroidHybrid)
+    );
 }

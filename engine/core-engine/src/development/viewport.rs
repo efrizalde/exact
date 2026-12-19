@@ -47,10 +47,7 @@ where
         verdict: Verdict,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        if verdict != Verdict::Accepted
-            || self.session.is_none()
-            || !self.inspect.dev.as_ref().is_some_and(|d| d.authored)
-        {
+        if verdict != Verdict::Accepted || self.session.is_none() || !self.authored_test() {
             return verdict;
         }
         let mut image_rounds = 0;

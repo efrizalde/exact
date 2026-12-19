@@ -933,30 +933,7 @@ exact_apple_session::native_input_installers!(
 );
 
 #[cfg(exact_native)]
-pub fn deliver_dialog_commands(
-    commands: Vec<DialogCommand>,
-    context: *mut c_void,
-    receive: extern "C" fn(*mut c_void, u32, bool),
-) -> Result<(), String> {
-    if commands.iter().any(|command| {
-        !matches!(
-            command.action,
-            DialogAction::ShowModal | DialogAction::Close
-        )
-    }) {
-        return Err(
-            "dialog acknowledgement returned a popover action; publish ShowModal or Close".into(),
-        );
-    }
-    for command in commands {
-        receive(
-            context,
-            command.target,
-            command.action == DialogAction::ShowModal,
-        );
-    }
-    Ok(())
-}
+pub use exact_apple_session::captured_session::{deliver_dialog_commands, DialogReceiver};
 
 #[cfg(exact_native)]
 pub fn select_dialog_carrier(
@@ -1039,7 +1016,7 @@ pub(crate) mod dialogs {
         raw: *mut c_void,
         ack: *const Acknowledgement,
         context: *mut c_void,
-        receive: extern "C" fn(*mut c_void, u32, bool),
+        receive: DialogReceiver,
     ) -> bool {
         let session = &mut *raw.cast::<DialogSession>();
         let result = session.engine().and_then(|loaded| {

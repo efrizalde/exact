@@ -280,15 +280,91 @@ impl Rule {
     }
 }
 
-struct Rules;
+// CSS Values 4 §6.1.2 assumes absent scrollbars in media queries.
+// Integer dimensions in these units are exact at the replay viewport.
+fn viewport_query(input: &mut Parser<'_>) -> Result<bool, ParseError<String>> {
+    let dimension = match input.expect_ident()?.to_ascii_lowercase().as_str() {
+        "width" => crate::VIEWPORT[0],
+        "height" => crate::VIEWPORT[1],
+        _ => return Err(ParseError::unexpected_token()),
+    };
+    input.expect_delim('=')?;
+    let Token::Dimension {
+        int_value: Some(n),
+        unit,
+        ..
+    } = input.next()?
+    else {
+        return Err(ParseError::unexpected_token());
+    };
+    let scale = values::viewport_unit_px(&unit.to_ascii_lowercase())
+        .ok_or_else(ParseError::unexpected_token)?;
+    if !(0..=1_000_000).contains(n) {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(dimension == *n as f32 * scale)
+}
+
+#[derive(Default)]
+struct Rules {
+    styles: Vec<Rule>,
+    in_media: bool,
+}
+
 impl<'i> AtRuleParser<'i> for Rules {
-    type Prelude = ();
-    type AtRule = Rule;
+    type Prelude = bool;
+    type AtRule = ();
+    type Error = String;
+
+    fn parse_prelude(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+    ) -> Result<bool, ParseError<String>> {
+        if self.in_media || !name.eq_ignore_ascii_case("media") {
+            return Err(ParseError::unexpected_token());
+        }
+        input.expect_parenthesis_block()?;
+        input.parse_nested_block(viewport_query)
+    }
+
+    fn parse_block(
+        &mut self,
+        matches: bool,
+        _: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<(), ParseError<String>> {
+        let mut group = Rules {
+            in_media: true,
+            ..Rules::default()
+        };
+        for parsed in RuleBodyParser::new(input, &mut group) {
+            parsed.map_err(|(error, _, _)| error)?;
+        }
+        if matches {
+            self.styles.extend(group.styles);
+        }
+        Ok(())
+    }
+}
+
+impl<'i> DeclarationParser<'i> for Rules {
+    type Declaration = ();
     type Error = String;
 }
+
+impl<'i> RuleBodyItemParser<'i, (), String> for Rules {
+    fn parse_declarations(&self) -> bool {
+        false
+    }
+    fn parse_qualified(&self) -> bool {
+        true
+    }
+}
+
 impl<'i> QualifiedRuleParser<'i> for Rules {
     type Prelude = Selectors;
-    type QualifiedRule = Rule;
+    type QualifiedRule = ();
     type Error = String;
 
     fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<Selectors, ParseError<String>> {
@@ -300,10 +376,12 @@ impl<'i> QualifiedRuleParser<'i> for Rules {
         selectors: Selectors,
         _: &ParserState,
         input: &mut Parser<'i>,
-    ) -> Result<Rule, ParseError<String>> {
+    ) -> Result<(), ParseError<String>> {
         // Finish the block even when declaration collection stops at its first error.
         let source = raw(input);
-        Ok(Rule(selectors, declarations(&mut Parser::new(source))))
+        self.styles
+            .push(Rule(selectors, declarations(&mut Parser::new(source))));
+        Ok(())
     }
 }
 
@@ -325,18 +403,17 @@ pub fn sheet(source: &str) -> Result<(bool, Vec<Rule>), String> {
         }
         ahem = true;
     }
-    let rules = StyleSheetParser::new(&mut parser, &mut Rules)
-        .map(|result| {
-            result.map_err(|(error, source, _)| match error.kind {
-                cssparser::ParseErrorKind::Custom(reason) => reason,
-                _ => format!(
-                    "stylesheet rule {}",
-                    source.trim().split_whitespace().next().unwrap_or("empty")
-                ),
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((ahem, rules))
+    let mut rules = Rules::default();
+    for parsed in StyleSheetParser::new(&mut parser, &mut rules) {
+        parsed.map_err(|(error, source, _)| match error.kind {
+            cssparser::ParseErrorKind::Custom(reason) => reason,
+            _ => format!(
+                "stylesheet rule {}",
+                source.trim().split_whitespace().next().unwrap_or("empty")
+            ),
+        })?;
+    }
+    Ok((ahem, rules.styles))
 }
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]

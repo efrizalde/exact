@@ -1443,7 +1443,7 @@ internal class CanvasAccessibility(
             if (isExposableNode(node)) {
                 return node.id
             }
-            val opaqueBarrier = ((node.bgColor ushr 24) and 0xFF) >= OPAQUE_ALPHA_THRESHOLD && effAlpha >= OPAQUE_OPACITY_THRESHOLD
+            val opaqueBarrier = scene.hasOpaqueBackground(node, OPAQUE_ALPHA_THRESHOLD) && effAlpha >= OPAQUE_OPACITY_THRESHOLD
             return if (opaqueBarrier) OPAQUE_BARRIER_SENTINEL else HOST_VIEW_ID
         }
 

@@ -433,6 +433,14 @@ fn compile_loaded_lowered_with_holes(
             let options = &manifest.json["web_routes"];
             let reserved = options["reserved_literals"] == true;
             if reserved && sources.allow_web_options {
+                if let Some(why) = crate::reserved_literals_refusal(plan) {
+                    let err = contract_lower::LowerError {
+                        id: "route-pattern",
+                        message: why.into(),
+                        span: routes.span,
+                    };
+                    return Err(vec![sources.resolve(err.into())]);
+                }
                 contract_types::routes::check_reserved_paths(&file)
                     .map_err(|error| vec![sources.resolve(error.into())])?;
             }
@@ -446,7 +454,7 @@ fn compile_loaded_lowered_with_holes(
                     || (documents && plan.str(r.pattern).contains(':'))
             }) {
                 exact_core_route::check_open_patterns(plan)
-            } else if sources.allow_web_options && reserved && plan.route_params.is_empty() {
+            } else if sources.allow_web_options && reserved {
                 let patterns: Vec<_> = routes
                     .rows
                     .iter()

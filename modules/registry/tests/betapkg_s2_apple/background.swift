@@ -33,6 +33,18 @@ final class FlakyStore: ExactBackgroundRegistrationStore, @unchecked Sendable {
     if failRemove { throw CocoaError(.fileWriteUnknown) }
     try inner.remove(taskId: taskId)
   }
+  func loadSlotCursor(slotIdentifier: String) throws -> String? {
+    try inner.loadSlotCursor(slotIdentifier: slotIdentifier)
+  }
+  func saveSlotCursor(slotIdentifier: String, taskId: String) throws {
+    try inner.saveSlotCursor(slotIdentifier: slotIdentifier, taskId: taskId)
+  }
+  func loadAccountEpoch(accountId: String) throws -> UInt64 {
+    try inner.loadAccountEpoch(accountId: accountId)
+  }
+  func bumpAccountEpoch(accountId: String) throws -> UInt64 {
+    try inner.bumpAccountEpoch(accountId: accountId)
+  }
 }
 
 /// A store owner whose outbox holds three entries, each claimed under the wake's authority.
@@ -52,7 +64,9 @@ final class Owner: ExactBackgroundStoreOwnerWake, @unchecked Sendable {
       return beforeDrain
     }
     hook?()
-    while !isExpired() {
+    // Keep claiming until `wake.claim` refuses or the outbox empties, so even a store owner
+    // that ignores `isExpired()` cannot commit after sign-out or takeover.
+    while true {
       let claimed: String?? = wake.claim {
         lock.withLock { outbox.isEmpty ? nil : outbox.removeFirst() }
       }
@@ -60,7 +74,6 @@ final class Owner: ExactBackgroundStoreOwnerWake, @unchecked Sendable {
       guard claimed != nil else { return .drained }
       lock.withLock { drained.append(wake.accountId) }
     }
-    return .unknown
   }
   func recordInterruptedUnknown(taskId: String, reason: String) {}
 }
@@ -102,7 +115,8 @@ struct Probe {
     // it refused is not kept.
     let platformStore = ExactBackgroundFileRegistrationStore(
       file: root.appendingPathComponent("platform.json"))
-    let platform = ExactBackgroundSession(sessionId: 9, generation: 1, store: platformStore)
+    let platformCoord = ExactBackgroundCoordinator(store: platformStore)
+    let platform = ExactBackgroundSession(sessionId: 9, generation: 1, coordinator: platformCoord)
     checks.that(
       fails { try platform.registerSync(sync("undeclared", "acct-a"), context: ctx(9, 1)) },
       "the platform scheduler accepted an undeclared task")
@@ -111,10 +125,15 @@ struct Probe {
       "a registration the scheduler refused was kept")
 
     // A saved registration is on disk before the submit: a fresh store reads it back.
+    final class ClockBox: @unchecked Sendable {
+      var nowMs: Int64 = 10_000
+    }
+    let clock = ClockBox()
     let scheduler = Scheduler()
     let store = ExactBackgroundFileRegistrationStore(file: file)
-    let session = ExactBackgroundSession(
-      sessionId: 2, generation: 1, store: store, scheduler: scheduler)
+    let coordinator = ExactBackgroundCoordinator(
+      store: store, scheduler: scheduler, clockMs: { clock.nowMs })
+    let session = ExactBackgroundSession(sessionId: 2, generation: 1, coordinator: coordinator)
     try? session.registerSync(sync("t", "acct-a"), context: ctx(2, 1))
     let persisted = try? ExactBackgroundFileRegistrationStore(file: file).load(taskId: "t")
     checks.that(persisted?.request.accountId == "acct-a", "the registration is not on disk")
@@ -134,9 +153,11 @@ struct Probe {
       "a failed replacement took the task from its first owner")
 
     // A wake drains for the persisted account; after sign-out it drains nothing.
+    clock.nowMs = 1_000_000
     let owner = Owner()
     checks.that(wake(session, "t", owner) == true, "the wake did not complete")
     checks.that(owner.drained == ["acct-a", "acct-a", "acct-a"], "drained \(owner.drained)")
+    clock.nowMs = 2_000_000
     let signedOut = Owner()
     signedOut.beforeDrain = { _ = try? session.cancelSchedules(forAccount: "acct-a") }
     let signedOutCompleted = wake(session, "t", signedOut)
@@ -146,48 +167,40 @@ struct Probe {
 
     // Another session takes the task over before the drain: the old wake drains nothing.
     try? session.registerSync(sync("t", "acct-a"), context: ctx(2, 3))
-    let other = ExactBackgroundSession(
-      sessionId: 3, generation: 1, store: store, scheduler: scheduler)
+    let other = ExactBackgroundSession(sessionId: 3, generation: 1, coordinator: coordinator)
+    clock.nowMs = 3_000_000
     let replaced = Owner()
     replaced.beforeDrain = { try? other.registerSync(sync("t", "acct-b"), context: ctx(3, 1)) }
     checks.that(wake(session, "t", replaced) == false, "a replaced wake reported success")
     checks.that(replaced.drained.isEmpty, "a wake drained for a replaced registration")
 
-    // Destroying the first session leaves the task the second session took.
-    checks.that(session.destroy() == 0, "teardown left a task")
+    // Destroying a scene releases only that scene's call lease and preserves app-owned schedules.
+    session.destroy()
     checks.that(
       (try? store.load(taskId: "t"))??.request.accountId == "acct-b",
-      "teardown deleted another session's registration")
+      "scene teardown deleted an app-owned registration")
     checks.that(
       fails { try session.registerSync(sync("u", "acct-a"), context: ctx(2, 4)) },
       "a destroyed session registered a task")
 
-    // A failed unregister keeps the schedule and its ownership, so teardown still deletes it.
+    // A failed unregister keeps the schedule untouched; once storage recovers, unregister removes it.
     let flaky = FlakyStore(file: root.appendingPathComponent("flaky.json"))
     let flakyScheduler = Scheduler()
-    let unregistering = ExactBackgroundSession(
-      sessionId: 6, generation: 1, store: flaky, scheduler: flakyScheduler)
+    let flakyCoord = ExactBackgroundCoordinator(store: flaky, scheduler: flakyScheduler)
+    let unregistering = ExactBackgroundSession(sessionId: 6, generation: 1, coordinator: flakyCoord)
     try? unregistering.registerSync(sync("u", "acct-a"), context: ctx(6, 1))
     flaky.failRemove = true
     checks.that(
       fails { _ = try unregistering.unregisterSync(taskId: "u", context: ctx(6, 2)) },
       "a failed delete was not reported")
-    checks.that(flakyScheduler.cancelled.isEmpty, "a failed unregister cancelled the schedule")
+    checks.that(flakyScheduler.cancelled.isEmpty, "a failed unregister canceled the schedule")
     flaky.failRemove = false
-    checks.that(unregistering.destroy() == 0, "teardown left a task")
     checks.that(
-      (try? flaky.load(taskId: "u")) == .some(nil), "a failed unregister dropped ownership")
-
-    // Teardown whose delete fails still cancels the OS request and keeps the task for a retry.
-    let tearing = ExactBackgroundSession(
-      sessionId: 7, generation: 1, store: flaky, scheduler: flakyScheduler)
-    try? tearing.registerSync(sync("d", "acct-a"), context: ctx(7, 1))
-    flaky.failRemove = true
-    let left = tearing.destroy()
-    checks.that(flakyScheduler.cancelled.contains("d"), "teardown did not cancel the OS request")
-    checks.that(left == 1, "teardown did not keep a failed delete for a retry")
-    flaky.failRemove = false
-    checks.that(tearing.destroy() == 0, "the retry left a task")
+      (try? unregistering.unregisterSync(taskId: "u", context: ctx(6, 3))) == true,
+      "retry unregister failed")
+    checks.that(
+      (try? flaky.load(taskId: "u")) == .some(nil), "unregister left the record behind")
+    checks.that(flakyScheduler.cancelled.contains("u"), "unregister did not cancel the OS request")
 
     try? FileManager.default.removeItem(at: root)
     checks.finish()

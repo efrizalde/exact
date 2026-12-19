@@ -1,0 +1,7 @@
+component App:
+  view:
+    column height=844 width=390:
+      list virtualized=true listStyle="none" estimated-item-height=44 flex=1 min-height=0:
+        for i in range(400) key=i:
+          row height=44:
+            text `Food ${i}`

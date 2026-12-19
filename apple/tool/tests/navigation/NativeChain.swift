@@ -43,15 +43,16 @@ extension SessionView {
   }
 }
 
+typealias GeometryScrollBase = UIScrollView
 let readsNativeHierarchy = true
 let readsVerticalBarEdge = true
 
-@MainActor private func expectedBarEdge(_ view: UIView) -> UInt16 {
+@MainActor private func expectedBarEdge(_ view: UIView) -> UInt8 {
   let traits = view.traitCollection
   if hasHingeSDK, traits.responds(to: NSSelectorFromString("verticalBarEdge")),
     let raw = traits.value(forKey: "verticalBarEdge") as? NSNumber
   {
-    return raw.uint16Value + 1
+    return raw.uint8Value + 1
   }
   return 0
 }
@@ -76,6 +77,7 @@ extension FoldHostProbeMain {
     window.isHidden = false
     defer { window.isHidden = true }
     navigation.view.layoutIfNeeded()
+    verifyScrollGuides(in: child.view)
     child.additionalSafeAreaInsets.top = 13
     child.view.layoutIfNeeded()
     var sample = probe_owner()
@@ -96,6 +98,44 @@ extension FoldHostProbeMain {
       probe_band(2).relation == 2 && probe_band(3).relation == 3 && probe_band(4).relation == 4
         && probe_band(4).available == 1 && probe_band(4).frame.width == Float(window.bounds.width),
       "related views did not follow parents")
+    check(probe_band(0).sidebar_available == 0, "invented a sidebar outside tabs")
+    #if compiler(>=6.4)
+      if #available(iOS 27.0, *), hasHingeSDK {
+        let page = SceneContent(frame: child.view.bounds)
+        page.tag = 7
+        child.view = page
+        let tabs = UITabBarController()
+        tabs.mode = .tabSidebar
+        window.rootViewController = tabs
+        tabs.viewControllers = [navigation]
+        tabs.view.layoutIfNeeded()
+        for hidden in [true, false] {
+          tabs.sidebar.isHidden = hidden
+          _ = reportController(
+            host, child, host.session!, ExactContentOwnerId(node: 7, generation: 2),
+            &sample, 0, 0, nil, &regions)
+          check(tabs.sidebar.delegate === host, "missing availability observer")
+          check(
+            probe_band(0).sidebar_available == (tabs.sidebar.isAvailable ? 2 : 1)
+              && probe_band(1).sidebar_available == 0, "wrong owner sidebar availability")
+        }
+        let previous = host.controllers[42]
+        host.controllers[42] = child
+        page.host = host
+        defer {
+          page.host = nil
+          host.controllers[42] = previous
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let before = probe_owner_calls()
+        for _ in 0..<3 {
+          host.tabBarController(tabs, sidebarAvailabilityDidChange: tabs.sidebar)
+        }
+        check(probe_owner_calls() == before, "reentered layout from sidebar callback")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        check(probe_owner_calls() == before + 1, "sidebar changes did not coalesce")
+      }
+    #endif
   }
 }
 
@@ -297,5 +337,68 @@ extension FoldHostProbeMain {
     resetViewMargins(host, card)
     check(restored(), "reused view retained margins")
     host.snapshot?.margins = nil
+  }
+}
+
+extension FoldHostProbeMain {
+  static func verifyScrollGuides(in parent: UIView) {
+    let host = SessionView(frame: parent.bounds)
+    let scroll = GeometryScroll(frame: CGRect(x: 4, y: 12, width: 240, height: 120))
+    scroll.tag = 94
+    host.views[94] = scroll
+    parent.addSubview(scroll)
+    defer {
+      scroll.removeFromSuperview()
+      probe_scroll_fields(0)
+    }
+    func settle() {
+      scroll.layoutIfNeeded()
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    }
+    scroll.contentInsetAdjustmentBehavior = .never
+    scroll.contentInset.top = 13
+    scroll.contentSize = CGSize(width: 240, height: 504.5)
+    settle()
+    probe_scroll_fields(6)
+    sampleScrollGeometry(host)
+    settle()
+    let initial = probe_scroll()
+    check(initial.frame.height == 120 && initial.content.height == 504.5, "lost manual scroll size")
+    check(initial.adjusted.top == 0, "sampled unrequested adjustment")
+    let before = probe_scroll_calls()
+    scroll.contentOffset.y = 40
+    settle()
+    check(probe_scroll_calls() == before, "size-only reader followed offset")
+    probe_scroll_fields(31)
+    sampleScrollGeometry(host)
+    let reported = probe_scroll_calls()
+    scroll.contentOffset.y = 80
+    settle()
+    let moved = probe_scroll()
+    check(
+      probe_scroll_calls() > reported
+        && moved.frame.y == Float(scroll.frameLayoutGuide.layoutFrame.origin.y)
+        && moved.adjusted.top == Float(scroll.adjustedContentInset.top),
+      "stale scroll frame or adjustment")
+    let item = UIView()
+    item.translatesAutoresizingMaskIntoConstraints = false
+    scroll.addSubview(item)
+    let guide = scroll.contentLayoutGuide
+    NSLayoutConstraint.activate([
+      item.topAnchor.constraint(equalTo: guide.topAnchor),
+      item.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+      item.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+      item.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+      item.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+      item.heightAnchor.constraint(equalToConstant: 620),
+    ])
+    parent.layoutIfNeeded()
+    settle()
+    check(
+      guide.layoutFrame.height == 620 && probe_scroll().content.height == 620,
+      "missed native content guide change")
+    scroll.removeFromSuperview()
+    settle()
+    check(probe_scroll().frame.height == 0, "kept detached scroll measurement")
   }
 }

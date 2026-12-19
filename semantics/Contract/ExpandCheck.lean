@@ -106,6 +106,29 @@ private def listPanel : CProgram :=
   | .ok { view := [.element _ _ _ _ [.element "list" _ _ _ [.each ..]]], .. } => true
   | _ => false
 
+-- The label is only for the button. The handler forwards the value to
+-- write through a sibling call, even though only the derive reads it.
+private def siblingCaptures : CProgram :=
+  { root := { name := "App", view := [
+      .use 0 "Child" [("label", .str "Save"), ("value", .str "x")] []] },
+    components := [{
+      name := "Child",
+      props := [{ name := "label", ty := .string }, { name := "value", ty := .string }],
+      states := [{ name := "saved", ty := .string, init := .str "" }],
+      derives := [{ name := "result", ty := .string, body := .var "value" }],
+      actions := [
+        { name := "save", params := [], body := [.command "clear" [], .command "write" []] },
+        { name := "clear", params := [], body := [.assign "saved" (.str "")] },
+        { name := "write", params := [], body := [.assign "saved" (.var "result")] }],
+      view := [.element "button" [.var "label"] [] [("press", "save", [])] []] }] }
+
+#guard match Expand.expand siblingCaptures with
+  | .ok { actions := [save, clear, write],
+          view := [.element _ _ _ [("press", "save#1", [.str "x"])] _], .. } =>
+    save.params == [("@capture:1:1", .string)] && clear.params.isEmpty && write.params == save.params &&
+    (save.body matches [.call "clear#1" [], .call "write#1" [.var "@capture:1:1"]])
+  | _ => false
+
 -- The corpus's fixed device facts cannot reveal a refresh sent to the
 -- wrong resource. Check the component action's effects before settlement.
 private def childFacts : CProgram :=

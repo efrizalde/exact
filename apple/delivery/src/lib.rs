@@ -220,11 +220,10 @@ pub unsafe extern "C" fn exact_delivery_status(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> bool {
-    if raw.is_null() {
+    let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() else {
         clear_out(out_ptr, out_len);
         return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    };
     let Some(session) = holder.session.as_ref() else {
         let msg = holder.error.clone();
         return holder.fail(msg, Some(out_ptr), Some(out_len));
@@ -243,11 +242,10 @@ pub unsafe extern "C" fn exact_delivery_open_asset(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> bool {
-    if raw.is_null() {
+    let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() else {
         clear_out(out_ptr, out_len);
         return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    };
     let asset_name = match borrowed_str(name, name_len) {
         Ok(s) => s,
         Err(msg) => return holder.fail(msg, Some(out_ptr), Some(out_len)),
@@ -287,6 +285,12 @@ unsafe fn change_launch(
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_mark_first_pixel(raw: *mut c_void, now_ms: u64) -> bool {
+    // AppKit has copied the launch assets and keeps the embedded plan mapped.
+    // The last borrowed reply can otherwise hold the entire plan until an update.
+    #[cfg(target_os = "macos")]
+    if let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() {
+        holder.reply = Vec::new();
+    }
     change_launch(raw, |session| session.mark_first_pixel(now_ms))
 }
 
@@ -442,11 +446,10 @@ pub unsafe extern "C" fn exact_delivery_report_unhealthy(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> bool {
-    if raw.is_null() {
+    let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() else {
         clear_out(out_ptr, out_len);
         return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    };
     let reason_str = match borrowed_str(reason, reason_len) {
         Ok(s) => s,
         Err(msg) => return holder.fail(msg, Some(out_ptr), Some(out_len)),
@@ -477,11 +480,10 @@ pub unsafe extern "C" fn exact_delivery_stage_metadata(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
 ) -> bool {
-    if raw.is_null() {
+    let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() else {
         clear_out(out_ptr, out_len);
         return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    };
     let bytes = match borrowed_slice(metadata, metadata_len) {
         Ok(b) if !b.is_empty() => b,
         Ok(_) => {
@@ -690,3 +692,6 @@ pub unsafe extern "C" fn exact_delivery_close(raw: *mut c_void) {
         drop(Box::from_raw(raw.cast::<AppleDeliveryHost>()));
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;

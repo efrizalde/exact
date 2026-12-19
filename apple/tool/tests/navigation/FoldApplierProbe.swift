@@ -143,7 +143,10 @@ final class Snapshot {
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
   func pixelRect(_ box: CGRect, in parent: Int64) -> CGRect { box }
   func inert(_ id: UInt32) -> Bool { false }
-  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { nil }
+  var extent: ExactSceneScrollExtent?
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    table == .scrollextent && extent?.node == id ? extent as? T : nil
+  }
   func subtree(_ roots: [UInt32]) -> [UInt32] {
     var out: [UInt32] = []
     var stack = Array(roots.reversed())
@@ -220,6 +223,8 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
   _ movedChildren: inout [UInt32], _ removed: [UInt32]
 ) {}
 @MainActor func vectorAccessibilitySeed(_ view: UIView) {}
+func appliedScrollMarginWidth(_: SessionView, _: UInt32) -> CGFloat { 0 }
+func hasRefreshControl(_: SessionView, _: UIScrollView) -> Bool { false }
 @MainActor func applyScrollIndicators(_ view: UIView, _ node: ExactSceneNode) {}
 @MainActor func applyTextAreaGate(
   _ host: SessionView, _ view: UIView, enabled: Bool, node: ExactSceneNode
@@ -684,6 +689,23 @@ struct FoldApplierProbeMain {
     flatRows(98, 10, narrow: true)
     check(label.bounds.width == 222, "the narrower label kept its old width")
     check(list.updates == [101, 103], "the narrower label needs a content update")
+    // The strip's height is inferred from its cards. Only the frame is pixel aligned.
+    let gallery = SessionView(frame: window.bounds)
+    let galleryScene = Snapshot()
+    let strip = UIScrollView(frame: CGRect(x: 0, y: 0, width: 669, height: 550.0 / 3))
+    gallery.views[7] = strip
+    galleryScene.nodes[7] = .init(node: 7, width: 669, height: 183.390625)
+    galleryScene.kids[7] = [8]
+    for extra: Float in [0, 1] {
+      galleryScene.nodes[8] = .init(node: 8, height: 183.390625 + extra)
+      galleryScene.extent = .init(node: 7, width: 840, height: 0)
+      var ids: Set<UInt32> = [7]
+      gallery.syncScrollExtents(&ids, removals: [ExactSceneRemoval](), snapshot: galleryScene) {
+        scroll, _, size in scroll.contentSize = size
+      }
+      let expected = extra == 0 ? strip.bounds.height : 184.390625
+      check(strip.contentSize.height == expected, "strip gained travel from pixel alignment")
+    }
     print("DIRECT_ROWS_PASSED")
   }
 }

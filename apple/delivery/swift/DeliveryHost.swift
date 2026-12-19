@@ -442,7 +442,7 @@ public final class DeliveryHost: @unchecked Sendable {
     }
   }
 
-  private var runsStaged: Bool {
+  var runsStaged: Bool {
     queue.sync { exact_delivery_is_staged(raw) }
   }
 

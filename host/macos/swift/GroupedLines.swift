@@ -60,7 +60,7 @@ import QuartzCore
 }
 
 @MainActor func applyMacGroupedLines(
-  _ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32], _ grid: PixelGrid
+  _ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32]
 ) {
   func marked(_ id: UInt32) -> Bool {
     let site: ExactSceneSite? = snapshot.row(id, .site)
@@ -79,7 +79,8 @@ import QuartzCore
   }
   for id in cards {
     guard let box = host.views[id] as? SceneBoxView else { continue }
-    box.groupedLines.bind(id, snapshot, grid, host.placement(id, in: snapshot).2)
+    let (_, _, origin, grid) = host.placement(id, in: snapshot)
+    box.groupedLines.bind(id, snapshot, grid, origin)
     box.needsDisplay = true
   }
 }

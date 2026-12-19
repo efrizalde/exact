@@ -1,6 +1,6 @@
 import UIKit
 
-@inline(__always) private func refreshUnpublishedPadding<T: UIView>(_: T) {}
+private func refreshUnpublishedPadding(_: some UIView) {}
 
 extension SessionView {
   @inline(__always)
@@ -9,16 +9,12 @@ extension SessionView {
       wake.rearm(self)
     #endif
   }
-  @inline(__always)
   @discardableResult
   private func applyFieldCommands<T>(_ session: T, _ ack: ExactSceneAcknowledgement?) -> Bool {
     false
   }
-  @inline(__always)
   private func applyAutofocus<T>(_ ids: T, owner: UnsafeMutableRawPointer) {}
-  @inline(__always)
   func fieldCompletionAcknowledged<T>(_ accepted: T) {}
-  @inline(__always)
   func fieldCompletionDidRun<T>(_ session: T, reported: Bool? = nil) {}
 
   #if RESIDENT
@@ -340,7 +336,7 @@ extension SessionView {
             else { return nil }
             return node.node
           }
-          self.dispatchPress(node, captured: captured, shown: shown)
+          self.dispatchPress(node, target: captured, shown: shown)
         }
         return
       }
@@ -348,29 +344,26 @@ extension SessionView {
     dispatchPress(n.node, generation: n.generation, snapshot: snapshot)
   }
 
-  @inline(__always)
   private func pressTarget(_ node: UInt32, _ generation: UInt32, in snapshot: Snapshot)
     -> ExactSceneTarget
   {
     ExactSceneTarget(revision: snapshot.header.revision, node: node, generation: generation)
   }
 
-  @inline(__always)
-  func dispatchPress(
-    _ node: UInt32?, generation: UInt32 = 0, snapshot: Snapshot? = nil,
-    captured: ExactSceneTarget? = nil, shown: CapturedPress? = nil
+  func dispatchPress(_ node: UInt32, generation: UInt32, snapshot: Snapshot) {
+    let target = pressTarget(node, generation, in: snapshot)
+    dispatchPress(node, target: target, snapshot: snapshot)
+  }
+
+  private func dispatchPress(
+    _ node: UInt32?, target: ExactSceneTarget, snapshot: Snapshot? = nil,
+    shown: CapturedPress? = nil
   ) {
     if let node {
       if followHref(node) { return }
       #if ALERTS
         if dialogues.activate(node) { return }
       #endif
-    }
-    guard
-      let target = captured
-        ?? (node.flatMap { n in snapshot.map { pressTarget(n, generation, in: $0) } })
-    else {
-      return
     }
     #if DEVELOPMENT
       pressSink?(target)
@@ -472,28 +465,23 @@ extension SessionView {
 }
 
 // Without `delivery.json` there is no first-pixel hook; `Links.swift`'s outranks this one.
-@inline(__always)
-private func markDeliveryFirstPixel<T: UIView>(_: T) {}
-@inline(__always)
-private func pumpIbexCarrier<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func drainDeliveryChecks<T: UIView>(_: T) {}
-@inline(__always) private func drainHapticCommands<T: UIView>(_: T) {}
-@MainActor @inline(__always)
-private func resumeImageLoadHost<T: UIView>(_: T) {}
-@MainActor @inline(__always)
-private func beginRefreshPostedTurnHook<T: UIView>(_: T) -> UInt64 { 0 }
-@MainActor @inline(__always)
-private func reconcileRefreshHost<T: UIView>(_: T, _: UInt64) {}
-@inline(__always) private func sampleScrollGeometry<T: UIView>(_: T) {}
-@inline(__always) private func renewNearbyImagesHook<T: UIView>(_: T) {}
-@inline(__always) private func applyListPlacementsHook<T: UIView>(_: T) {}
+private func markDeliveryFirstPixel(_: some UIView) {}
+private func pumpIbexCarrier(_: some UIView) -> Bool { false }
+private func drainDeliveryChecks(_: some UIView) {}
+private func drainHapticCommands(_: some UIView) {}
+@MainActor private func resumeImageLoadHost(_: some UIView) {}
+@MainActor private func beginRefreshPostedTurnHook(_: some UIView) -> UInt64 { 0 }
+@MainActor private func reconcileRefreshHost(_: some UIView, _: UInt64) {}
+private func sampleScrollGeometry(_: some UIView) {}
+private func renewNearbyImagesHook(_: some UIView) {}
+private func applyListPlacementsHook(_: some UIView) {}
 
-@inline(__always) private func drainClipboardWrites<T: UIView>(_: T) {}
+private func drainClipboardWrites(_: some UIView) {}
 
-@inline(__always) private func completeModuleCommands<T: UIView>(_: T, _: Bool) {}
+private func completeModuleCommands(_: some UIView, _: Bool) {}
 
-@inline(__always) private func activateNativeModules<T: UIView>(_: T) {}
+private func activateNativeModules(_: some UIView) {}
 
-@MainActor @inline(__always) private func syncScreenRequests<T: UIView>(_: T) {}
-@inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+@MainActor private func syncScreenRequests(_: some UIView) {}
+private func sampleViewGeometry(_: some UIView) -> Bool { false }
 @MainActor @inline(__always) func settleFoldDisplay<T: UIView>(_: T) {}

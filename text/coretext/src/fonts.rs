@@ -411,17 +411,6 @@ impl Fonts {
             .and_then(|d| cmap_gid(d.bytes(), ch as u32))
             .is_some()
     }
-    /// Returns `true` when every byte of `text` is printable ASCII (`0x20..=0x7E`)
-    /// and mapped to a non-zero glyph ID in the face's OpenType `cmap` table.
-    pub(crate) fn covers_printable_ascii(&mut self, id: FontId, text: &str) -> bool {
-        let Some(mask) = self.ascii_cmap_mask(id) else {
-            return false;
-        };
-        text.bytes().all(|b| {
-            (0x20..=0x7E).contains(&b)
-                && (mask[(b as usize) >> 6] & (1u64 << ((b as usize) & 63))) != 0
-        })
-    }
     /// The catalogue id of a font Core Text reports for a run. The
     /// catalogue retains it.
     pub(crate) fn intern(&mut self, font: &CtFont) -> FontId {

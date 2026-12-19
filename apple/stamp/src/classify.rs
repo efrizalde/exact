@@ -15,7 +15,7 @@ use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
 use exact_plan::{BindingKind, BindingsRow, NodesId, NodesRow, Plan};
-use exact_schema::{PropId, StyleId};
+use exact_schema::StyleId;
 use exact_toolchain_api::{plan_ios_build_mode, HostBuildMode, HostEnvironment, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -481,7 +481,7 @@ fn classify_native_key(
         }
         "worlds" if value.as_object().is_some_and(|m| m.is_empty()) => {}
         "modules" | "launch" | "widgets" | "live_activities" | "shortcuts" | "file_handlers"
-        | "protocol_handlers" | "data"
+        | "protocol_handlers" | "data" | "background_tasks"
             if value.as_array().is_some_and(Vec::is_empty) => {}
         _ => push(
             reasons,
@@ -569,10 +569,7 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
             !id.starts_with("local/") && *id != exact_core_plan::clipboard_identity::PACKAGE_ID
         })
         || exact_core_link::admit_ios(plan, false).is_err()
-        || plan
-            .nodes
-            .iter()
-            .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
+        || exact_core_link::plan_uses_images(plan)
         || exact_core_plan::native_tables::uses_audio(plan)
         || exact_core_link::plan_uses_video(plan)
         || exact_core_link::plan_uses_material(plan)
@@ -635,7 +632,7 @@ pub fn unlinked_orientationlock(plan: &Plan) -> Option<(&'static str, &'static s
     ))
 }
 
-fn uses_any_prop(plan: &Plan, props: &[PropId]) -> bool {
+fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
     plan.bindings
         .iter()
         .any(|b| b.kind == BindingKind::Prop && props.iter().any(|&prop| prop as u16 == b.id))
@@ -643,6 +640,7 @@ fn uses_any_prop(plan: &Plan, props: &[PropId]) -> bool {
 
 /// Only a linked UIKit host installs controller preferences (LLP 1105).
 pub fn system_bars(plan: &Plan) -> bool {
+    use exact_schema::PropId;
     uses_any_prop(plan, &[PropId::StatusBarStyle, PropId::SystemBarsHidden])
 }
 
@@ -720,7 +718,10 @@ fn classify_plan(
         );
     }
     if uses_any_prop(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
-        || uses_any_prop(plan, &[PropId::RespectsSystemMinimumLayoutMargins])
+        || uses_any_prop(
+            plan,
+            &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
+        )
     {
         contract_reason(
             reasons,
@@ -795,12 +796,7 @@ fn classify_plan(
         }
     }
     let images = linked("exact/images", "image");
-    if !images
-        && plan
-            .nodes
-            .iter()
-            .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
-    {
+    if !images && exact_core_link::plan_uses_images(plan) {
         contract_reason(reasons, "images_unsupported", link_error("image loading"));
     }
     if exact_core_link::plan_uses_video(plan) && !linked("exact/video", "video") {

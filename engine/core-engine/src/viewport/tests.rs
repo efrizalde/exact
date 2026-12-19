@@ -110,3 +110,80 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
         ]
     );
 }
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn page_zoom_drains_in_order_and_repeated_geometry_is_idle() {
+    use crate::failure_tests::grid_engine;
+    use crate::{Acknowledgement, DataPath, Engine, HostCommand, Verdict, Viewport};
+    let plan = contract::compile(
+        r#"component App
+  action zoom
+    setPageZoom(1.25)
+    setPageZoom(0.75)
+    setPageZoom(1)
+  task ready mount
+    after(10, zoom)
+  view
+    text "Zoom"
+"#,
+    )
+    .unwrap();
+    let mut host = grid_engine(&plan, 7, 180.);
+    host.open("/").unwrap();
+    let h = host.take_revision().unwrap().unwrap().header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(host.acknowledge(ack), Verdict::Accepted);
+    assert_eq!(host.clock_due(Some(10.)), Some(Verdict::Accepted));
+    assert!(host.take_revision().unwrap().is_none());
+    assert_eq!(
+        host.take_host_commands(),
+        [1.25_f64, 0.75, 1.0].map(|z| HostCommand::SetPageZoom(z.to_bits()))
+    );
+    let logical = Viewport {
+        width: 256.,
+        height: 144.,
+        font: 16.,
+    };
+    assert_eq!(host.set_text_scale(2.5), Verdict::Accepted);
+    assert_eq!(host.resize(logical), Verdict::Accepted);
+    let h = host.take_revision().unwrap().unwrap().header;
+    assert_eq!(
+        host.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    assert_eq!(host.set_text_scale(2.5), Verdict::Idle);
+    assert_eq!(host.resize_viewport::<false>(logical, None), Verdict::Idle);
+    assert!(host.take_revision().unwrap().is_none());
+}
+
+#[test]
+fn page_zoom_keeps_native_chain_edges_in_window_points() {
+    use exact_core::layout_seam::LayoutEnv;
+    use exact_engine_api::{SafeAreaInsets, SegmentRect, WindowFrames};
+
+    for zoom in [0.25, 0.5, 1., 1.25, 2., 5.] {
+        let session = SegmentRect::new(0., 0., 800., 600.);
+        let mut frames = WindowFrames {
+            session,
+            content: session,
+            content_safe: SafeAreaInsets {
+                top: 48.,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let env = LayoutEnv {
+            viewport: [800. / zoom, 600. / zoom],
+            safe_area: [48. / zoom, 0., 0., 0.],
+            window_content: Some([32. / zoom, 0., 0., 0.]),
+            screen: Some([24. / zoom, 0., 0., 0.]),
+            ..Default::default()
+        };
+        for root in [48., 64.] {
+            frames.content_safe.top = root;
+            let bands = super::window::appkit_bands(frames, &env);
+            assert_eq!(bands.map(|b| b.insets[0]), [48., 48., root, root, 32., 24.]);
+        }
+    }
+}

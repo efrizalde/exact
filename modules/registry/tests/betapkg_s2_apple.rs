@@ -40,7 +40,10 @@ pub const SLICES: &[Slice] = &[
         dir: "background",
         slice: "sync",
         schema: exact_pkg_background::schema,
-        swift: &["swift/ExactBackground.swift"],
+        swift: &[
+            "swift/ExactBackgroundStore.swift",
+            "swift/ExactBackground.swift",
+        ],
     },
     Slice {
         dir: "clipboard",

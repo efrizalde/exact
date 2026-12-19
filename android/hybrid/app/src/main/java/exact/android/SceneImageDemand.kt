@@ -23,10 +23,11 @@ internal fun syncSceneImageDemands(
     }
     val specs = ArrayList<ImageDemandSpec>(scene.imageNodesByUrl.size)
     for ((url, ids) in scene.imageNodesByUrl) {
-        if (url.isEmpty() || url.startsWith("exact-vec:")) continue
+        if (url.isEmpty() || (!IMAGE_EVENTS && url.startsWith("exact-vec:"))) continue
         for (id in ids) {
             val n = scene.nodes[id] ?: continue
-            if (n.isCovered || (n.isDialogRoot && !isDialogOpen(id)) || n.width <= 0f || n.height <= 0f) continue
+            if (n.isCovered || (n.isDialogRoot && !isDialogOpen(id))) continue
+            if (!IMAGE_EVENTS && (n.width <= 0f || n.height <= 0f)) continue
             var absX = if (n.isDialogRoot) 0f else n.x + (scene.columnOf(id)?.colX ?: 0f)
             var absY = if (n.isDialogRoot) 0f else n.y
             var hidden = false
@@ -35,7 +36,8 @@ internal fun syncSceneImageDemands(
             var depth = 0
             while (pid != 0 && depth < MAX_SCENE_DEPTH) {
                 val p = scene.nodes[pid]
-                if (p == null || p.isCovered || p.opacity <= 0f) {
+                // A load handler can reveal a parent whose opacity starts at zero.
+                if (p == null || p.isCovered || (!IMAGE_EVENTS && p.opacity <= 0f)) {
                     hidden = true
                     break
                 }
@@ -78,6 +80,7 @@ internal fun syncSceneImageDemands(
                     priority = if (visible) HTTP_PRIORITY_HIGH else HTTP_PRIORITY_NORMAL,
                 ),
             )
+            if (IMAGE_EVENTS) specs.last().captureImageNode(id)
         }
     }
     images.syncSceneNodes(specs)

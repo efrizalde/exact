@@ -110,7 +110,14 @@ fn rust_type(ty: &str, count: usize) -> String {
 }
 
 /// A record in Rust and C (which Swift imports), with a constructor of its plain fields.
-fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value], extra: &[Value]) {
+fn record(
+    rust: &mut String,
+    c: &mut String,
+    name: &str,
+    fields: &[Value],
+    extra: &[Value],
+    defaults: &[Value],
+) {
     let all: Vec<_> = fields.iter().chain(extra).flat_map(stored).collect();
     let plain: Vec<_> =
         fields.iter().filter(|f| !matches!(s(&f[1]), "str" | "list")).flat_map(stored).collect();
@@ -119,7 +126,11 @@ fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value], extra
     let names = plain.iter().map(|(f, ..)| format!("{f}, ")).collect::<String>();
     let rest = if plain.len() < all.len() { "..Self::default()" } else { "" };
     let derive = "Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize";
-    let pub_fields = lines(&all, |(f, ty, n)| format!("pub {f}: {},", rust_type(ty, *n)));
+    let pub_fields = lines(&all, |(f, ty, n)| {
+        let attr =
+            if defaults.iter().any(|field| field[0] == *f) { "#[serde(default)]\n" } else { "" };
+        format!("{attr}pub {f}: {},", rust_type(ty, *n))
+    });
     w!(
         rust,
         "#[derive({derive})]\n\
@@ -684,6 +695,16 @@ fn main() {
     fs::write(out.join("MotionWire.swift"), motion_swift).unwrap();
     fs::copy("src/revision.rs", out.join("body-images.rs")).unwrap();
     let mut table = read_table("tables/scene.json");
+    if env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some() {
+        let events = table["geometry_events"].take();
+        table["native_events"].as_array_mut().unwrap().extend(list(&events).iter().cloned());
+        for row in table["tables"].as_array_mut().unwrap() {
+            if let Some(fields) = row["geometry_fields"].take().as_array() {
+                row["native_fields"].as_array_mut().unwrap().extend(fields.iter().cloned());
+                row["default_fields"] = Value::Array(fields.clone());
+            }
+        }
+    }
     table["uikit_styles"]["native"] = Value::Array(
         table["native_style_groups"]
             .as_object()
@@ -877,7 +898,7 @@ fn focus_extension_layouts(table: &Value) {
     let layouts = codegen_layout::records(list(&focus["records"]), false);
     for (row, layout) in list(&focus["records"]).iter().zip(layouts) {
         let (name, fields) = (s(row), list(&row["fields"]));
-        record(&mut rust, &mut c, name, fields, &[]);
+        record(&mut rust, &mut c, name, fields, &[], &[]);
         layout.rust(&mut rust);
     }
     codegen_layout::rust_catalogue(
@@ -1220,7 +1241,23 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let mut layout_code = String::new();
     for (r, layout) in rows().zip(layouts) {
         let extra = r["native_fields"].as_array().filter(|_| native);
-        record(&mut rust, &mut c, s(r), list(&r["fields"]), extra.map_or(&[], Vec::as_slice));
+        let extra = extra.map_or(&[][..], Vec::as_slice);
+        let geometry = r["geometry_fields"].as_array().filter(|_| native);
+        if let Some(fields) = geometry {
+            w!(c, "#ifdef EXACT_GEOMETRY_OBSERVERS\n");
+            let expanded = [extra, fields.as_slice()].concat();
+            record(&mut String::new(), &mut c, s(r), list(&r["fields"]), &expanded, &[]);
+            for event in list(&table["geometry_events"]) {
+                let name = s(&event[0]).to_uppercase();
+                w!(c, "#define EXACT_GEOMETRY_{name} {}U\n", event[1]);
+            }
+            w!(c, "#else\n");
+        }
+        let defaults = r["default_fields"].as_array().map_or(&[][..], Vec::as_slice);
+        record(&mut rust, &mut c, s(r), list(&r["fields"]), extra, defaults);
+        if geometry.is_some() {
+            w!(c, "#endif\n");
+        }
         layout.rust(&mut layout_code);
         if let Some(flags) = r["order_flags"].as_object() {
             let name = s(r);
