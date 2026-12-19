@@ -533,6 +533,9 @@ fn page_zoom_template_provides_the_command_and_popover_transform() {
 #[test]
 fn missing_native_features_prevent_reuse() {
     let host = dynamic_dev_selection("14.0");
+    assert!(host.video);
+    assert!(host.dialog_commands);
+    assert!(host.archive_plan.appkit_host);
     assert!(host.capabilities().contains("core.bound_path"));
     assert!(host.capabilities().contains("vector_metrics"));
     let mut app = host.clone();
