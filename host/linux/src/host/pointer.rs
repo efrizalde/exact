@@ -61,10 +61,90 @@ where
         self.settle()
     }
 
-    /// Files dropped at a point: the topmost control there hears
-    /// the drop, where it declares a drop handler.
+    /// The innermost drop target at a point: the topmost painted
+    /// control there that declares a drop or drag handler. A field
+    /// inside a drop target does not shadow it.
+    fn drag_target(&self, x: f32, y: f32) -> Option<u32> {
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        let controls = &self.presented.as_ref()?.controls;
+        controls
+            .iter()
+            .rev()
+            .filter(|control| control.rect.intersect(control.clip).contains(x, y))
+            .map(|control| control.node)
+            .find(|node| {
+                self.companion
+                    .nodes
+                    .get(node)
+                    .is_some_and(|meta| meta.has_drop || meta.has_drag)
+            })
+    }
+
+    /// A file drag is over a point: the target it entered hears
+    /// dragenter, the one it left hears dragleave, and the target
+    /// under it hears dragover. The shell reports the dragged
+    /// paths, so handlers see the same files a drop would deliver.
+    pub fn drag_files_over(&mut self, x: f32, y: f32, files: &[String]) -> Result<(), String> {
+        let target = self.drag_target(x, y);
+        if target != self.drag_over.map(|(node, ..)| node) {
+            if let Some((left, ..)) = self.drag_over.take() {
+                self.engine.terminal_drag(
+                    left,
+                    x as f64,
+                    y as f64,
+                    files,
+                    exact_plan::EventKind::Dragleave,
+                )?;
+                self.posted = true;
+            }
+            self.drag_over = target.map(|node| (node, x, y));
+            if let Some(entered) = target {
+                self.engine.terminal_drag(
+                    entered,
+                    x as f64,
+                    y as f64,
+                    files,
+                    exact_plan::EventKind::Dragenter,
+                )?;
+                self.posted = true;
+            }
+        }
+        if let Some(node) = target {
+            self.drag_over = Some((node, x, y));
+            self.engine.terminal_drag(
+                node,
+                x as f64,
+                y as f64,
+                files,
+                exact_plan::EventKind::Dragover,
+            )?;
+            self.posted = true;
+        }
+        self.settle()
+    }
+
+    /// A file drag left the window or was cancelled: the target it
+    /// was over hears dragleave, and nothing stays lit.
+    pub fn drag_files_leave(&mut self, files: &[String]) -> Result<(), String> {
+        if let Some((left, x, y)) = self.drag_over.take() {
+            self.engine.terminal_drag(
+                left,
+                x as f64,
+                y as f64,
+                files,
+                exact_plan::EventKind::Dragleave,
+            )?;
+            self.posted = true;
+        }
+        self.settle()
+    }
+
+    /// Files dropped at a point: the innermost drop target there
+    /// hears the drop. A drop ends the drag, so no dragleave
+    /// follows it.
     pub fn drop_files(&mut self, x: f32, y: f32, files: &[String]) -> Result<(), String> {
-        let Some(node) = self.hit(x, y) else {
+        self.drag_over = None;
+        let Some(node) = self.drag_target(x, y) else {
             return Ok(());
         };
         self.engine.terminal_drop(node, x as f64, y as f64, files)?;

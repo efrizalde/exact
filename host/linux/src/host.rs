@@ -304,6 +304,9 @@ pub struct Host<
     pan_at: Option<(f32, f32)>,
     /// The finger on the display.
     contact: Option<pointer::Contact>,
+    /// The drop target a file drag is over, and where it last was,
+    /// between enter and leave.
+    drag_over: Option<(u32, f32, f32)>,
 }
 
 impl<C: Calls, H: Http> Host<C, H> {

@@ -260,6 +260,12 @@ pub enum Input {
     Char(char),
     /// Clipboard text (Ctrl+V): appended to the focused field.
     Paste(String),
+    /// A file drag over the window at client coordinates, with
+    /// the dragged paths (OLE DragEnter/DragOver).
+    DragOver(i32, i32, Vec<String>),
+    /// A file drag left the window or was cancelled (OLE
+    /// DragLeave), with the dragged paths.
+    DragLeave(Vec<String>),
     /// Files dropped on the window at client coordinates.
     DropFiles(i32, i32, Vec<String>),
     Expose,
@@ -689,6 +695,11 @@ fn dispatch_frame<
                 host.notify_selection(field)?;
             }
         }
+        Input::DragOver(px, py, files) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.drag_files_over(x, y, &files)?;
+        }
+        Input::DragLeave(files) => host.drag_files_leave(&files)?,
         Input::DropFiles(px, py, files) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.drop_files(x, y, &files)?;
@@ -1285,5 +1296,107 @@ mod fetch_paste_tests {
             display.host.text("dropped").as_deref(),
             Some("C:\\tmp\\a.txt")
         );
+    }
+
+    #[test]
+    fn drag_over_lights_and_clears() {
+        let plan = contract::compile(
+            "component App\n\
+             \x20 state draft = \"\"\n\
+             \x20 state enters = 0\n\
+             \x20 state overs = 0\n\
+             \x20 state leaves = 0\n\
+             \x20 state drops = \"none\"\n\
+             \x20 action editDraft(v: string)\n\
+             \x20   draft = v\n\
+             \x20 action onEnter(e: DragEvent)\n\
+             \x20   enters = enters + 1\n\
+             \x20 action onOver(e: DragEvent)\n\
+             \x20   overs = overs + 1\n\
+             \x20 action onLeave(e: DragEvent)\n\
+             \x20   leaves = leaves + 1\n\
+             \x20 action onDrop(e: DragEvent)\n\
+             \x20   drops = e.files.join(\",\")\n\
+             \x20 view\n\
+             \x20   column\n\
+             \x20     column height=60 dragenter=onEnter dragover=onOver \
+             dragleave=onLeave drop=onDrop testId=\"zone\" aria-label=\"Drop\"\n\
+             \x20       textarea value=draft input=editDraft testId=\"composer\" \
+             aria-label=\"Message\" height=30\n\
+             \x20     text enters testId=\"enters\"\n\
+             \x20     text overs testId=\"overs\"\n\
+             \x20     text leaves testId=\"leaves\"\n\
+             \x20     text drops testId=\"drops\"\n",
+        )
+        .unwrap();
+        let program = Program::admit_with(plan, "/", false).expect("drag-over plan admits");
+        let mut display = Display::open(&program, (640, 480), 96, || {}).unwrap();
+        let mut show = |frame: Frame, _pixels: (u32, u32)| Ok(frame);
+        display.dispatch(Input::Expose, &mut show).unwrap();
+        let rect_of = |display: &Display, test_id: &str| {
+            let node = display.host.find(test_id).expect("node exists");
+            display
+                .host
+                .presented()
+                .and_then(|painted| {
+                    painted
+                        .controls
+                        .iter()
+                        .find(|control| control.node == node)
+                        .map(|control| control.rect)
+                })
+                .expect("node is painted as a control")
+        };
+        // Over the field inside the zone: the zone still hears the
+        // drag, as the composer border must light over its field.
+        let field = rect_of(&display, "composer");
+        let files = vec!["C:\\tmp\\a.txt".to_string()];
+        let over =
+            |display: &mut Display,
+             show: &mut dyn FnMut(Frame, (u32, u32)) -> Result<Frame, String>| {
+                display
+                    .dispatch(
+                        Input::DragOver(field.x + 4, field.y + 4, files.clone()),
+                        show,
+                    )
+                    .unwrap();
+            };
+        over(&mut display, &mut show);
+        assert_eq!(display.host.text("enters").as_deref(), Some("1"));
+        assert_eq!(display.host.text("overs").as_deref(), Some("1"));
+        assert_eq!(display.host.text("leaves").as_deref(), Some("0"));
+        // Still over it: dragover again, no second enter.
+        over(&mut display, &mut show);
+        assert_eq!(display.host.text("enters").as_deref(), Some("1"));
+        assert_eq!(display.host.text("overs").as_deref(), Some("2"));
+        // Off the zone: dragleave clears it.
+        display
+            .dispatch(Input::DragOver(4, 400, files.clone()), &mut show)
+            .unwrap();
+        assert_eq!(display.host.text("leaves").as_deref(), Some("1"));
+        // Back over it, then the drag leaves the window entirely.
+        over(&mut display, &mut show);
+        assert_eq!(display.host.text("enters").as_deref(), Some("2"));
+        display
+            .dispatch(Input::DragLeave(files.clone()), &mut show)
+            .unwrap();
+        assert_eq!(display.host.text("leaves").as_deref(), Some("2"));
+        // Over it once more and drop: the drop lands on the zone
+        // through its field, and no dragleave follows the drop.
+        over(&mut display, &mut show);
+        display
+            .dispatch(
+                Input::DropFiles(field.x + 4, field.y + 4, files.clone()),
+                &mut show,
+            )
+            .unwrap();
+        assert_eq!(
+            display.host.text("drops").as_deref(),
+            Some("C:\\tmp\\a.txt")
+        );
+        display
+            .dispatch(Input::DragLeave(files), &mut show)
+            .unwrap();
+        assert_eq!(display.host.text("leaves").as_deref(), Some("2"));
     }
 }

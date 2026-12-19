@@ -178,6 +178,7 @@ pub struct TerminalNodeMeta {
     pub has_hover: bool,
     pub has_pan: bool,
     pub has_drop: bool,
+    pub has_drag: bool,
     pub sticky: bool,
     pub has_key: bool,
     pub has_submit: bool,
@@ -974,6 +975,20 @@ where
         y: f64,
         files: &[String],
     ) -> Result<(), String> {
+        self.terminal_drag(node, x, y, files, exact_plan::EventKind::Drop)
+    }
+
+    /// A file drag entered, moved over, or left a node (or dropped
+    /// on it): the matching handler hears the DragEvent with the
+    /// dragged paths as file handles.
+    pub fn terminal_drag(
+        &mut self,
+        node: u32,
+        x: f64,
+        y: f64,
+        files: &[String],
+        event: exact_plan::EventKind,
+    ) -> Result<(), String> {
         use exact_plan::Value;
         let record = Value::record(vec![
             Value::Number(x),
@@ -988,7 +1003,7 @@ where
             Value::list(vec![Value::str("Files")]),
             Value::list(Vec::new()),
         ]);
-        self.companion_event(node, exact_plan::EventKind::Drop, Some(record))
+        self.companion_event(node, event, Some(record))
     }
 
     pub fn terminal_hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
@@ -1210,6 +1225,9 @@ where
                             exact_plan::EventKind::Hover => meta.has_hover = true,
                             exact_plan::EventKind::Pan => meta.has_pan = true,
                             exact_plan::EventKind::Drop => meta.has_drop = true,
+                            exact_plan::EventKind::Dragenter
+                            | exact_plan::EventKind::Dragover
+                            | exact_plan::EventKind::Dragleave => meta.has_drag = true,
                             exact_plan::EventKind::Key => meta.has_key = true,
                             exact_plan::EventKind::Submit => meta.has_submit = true,
                             _ => {}
