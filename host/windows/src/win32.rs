@@ -331,7 +331,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             SetCapture(hwnd);
         }
         WM_MOUSEMOVE => {
-            if wparam & MK_LBUTTON as usize != 0 {
+            if wparam & 0x0001 != 0 {
                 post(Input::Move(x, y));
             }
         }
