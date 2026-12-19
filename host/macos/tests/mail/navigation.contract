@@ -38,6 +38,10 @@ component App:
       focus("message")
     else:
       keys = keys + "E" + k
+  action focusDraft:
+    focus("draft")
+  action selectDraft:
+    selectText("draft")
   action messageKey(k: string):
     if k == "Escape":
       blur()
@@ -262,7 +266,7 @@ component App:
             scroll id="conversation" testId="contents" width=320 height=200 padding-inline=0 padding-top=(fixed ? "32px" : minimum ? "max(140px, env(safe-area-inset-top))" : "env(safe-area-inset-top)"):
               column height=600:
                 text "Message body" testId="body"
-                textarea(value=draft, input=compose, aria-label="Draft", testId="draft", width=220, height=50)
+                textarea(id="draft", value=draft, input=compose, aria-label="Draft", testId="draft", width=220, height=50)
                 button press=pause tabindex=0 testId="pause":
                   text "Pause"
                 button press=edit tabindex=0 testId="edit":
@@ -281,3 +285,7 @@ component App:
               button press=edit tabindex=(ranked ? 2 : 0) testId="last":
                 text "Edit"
             text (ranked ? "Ranked" : "Natural") testId="order"
+            button press=focusDraft tabindex=-1 testId="focus-draft":
+              text "Write"
+            button press=selectDraft tabindex=-1 testId="select-draft":
+              text "Select draft"

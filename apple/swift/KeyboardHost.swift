@@ -41,10 +41,10 @@ final class KeyboardHost: NSObject {
   #if FIELD && SCROLL
     private var undockedFrame: CGRect?
 
-    // On iPad a drag can deliver the same zero-height notification at
-    // both ends. Read the moving guide after UIKit updates its frame.
+    // A drag can keep reporting the original floating rectangle or a
+    // zero-height line. UIKit moves the guide in both cases.
     @objc private func guideChanged(_ note: NSNotification) {
-      guard let reported = observedFrame, reported.isEmpty, reported != .zero,
+      guard let reported = observedFrame, reported != .zero, laidOutMinY == nil,
         let root = controller?.viewIfLoaded, let window = root.window,
         Self.belongs(note, to: window)
       else { return }
@@ -57,7 +57,7 @@ final class KeyboardHost: NSObject {
       // the window. Keep the last measured horizontal position until it moves.
       guard guide.width < root.bounds.width else { return }
       let frame = root.convert(guide, to: window.screen.coordinateSpace)
-      guard frame != undockedFrame else { return }
+      guard frame != (undockedFrame ?? reported) else { return }
       undockedFrame = frame
       revealActive(in: window)
     }
@@ -225,8 +225,8 @@ final class KeyboardHost: NSObject {
     }
     if onRest != nil { cancelPending() }
     #if FIELD && SCROLL
-      let moved = observedFrame != rect
-      if !rect.isEmpty || rect == .zero { undockedFrame = nil }
+      let moved = observedFrame != rect && undockedFrame != rect
+      if rect == .zero || (moved && !rect.isEmpty) { undockedFrame = nil }
     #endif
     observedFrame = rect
     guard let controller, let root = controller.viewIfLoaded else { return }

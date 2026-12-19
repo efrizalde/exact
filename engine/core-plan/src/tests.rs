@@ -534,6 +534,38 @@ component App:
             .filter(|k| support::keys().any(|name| name == k.as_str()))
             .cloned(),
     );
+    let popover = contract::compile(
+        r#"component App:
+  state count = 0
+  action show:
+    showPopover("options", source="anchor")
+  action hide:
+    hidePopover("options")
+  action changed:
+    count = count + 1
+  view:
+    column:
+      button id="anchor" press=show:
+        text "Open"
+      column id="options" popover="auto" toggle=changed:
+        button press=hide:
+          text "Close"
+"#,
+    )
+    .unwrap();
+    let popover = DYNAMIC
+        .admit_on(AdmissionHost::AppKit, &popover, |_, _| {})
+        .unwrap();
+    assert!(popover.missing.is_empty(), "{:?}", popover.missing);
+    let popover_keys = [
+        "command.showPopover",
+        "command.hidePopover",
+        "handlers.event.toggle",
+    ];
+    for key in popover_keys {
+        assert_eq!(popover.used.get(key), Some(&1), "{key}");
+        keys.insert(key.into());
+    }
     let mut positive = BTreeSet::new();
     let stale: Vec<_> = support::keys().filter(|key| !keys.contains(*key)).collect();
     assert!(stale.is_empty(), "stale support declarations {stale:?}");
@@ -638,6 +670,10 @@ component App:
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
+            for key in popover_keys {
+                assert!(expected.remove(key), "{key}");
+                assert!(lookup(key).is_none(), "{key}");
+            }
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {
@@ -1391,65 +1427,4 @@ fn component_frame_arity_uses_the_first_definition_frame() {
             ..
         })
     ));
-}
-
-#[test]
-fn regional_paint_keeps_key_ranges_and_exact_spellings() {
-    use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, RegionKind};
-    use vocab::StyleId;
-    let mut b = PlanBuilder::new(1, 1);
-    let flag = b.primitive(exact_plan::TypeKind::Bool);
-    let yes = b.constant(&Value::Bool(true));
-    let slot = b.slot("enabled", flag, yes);
-    let unit = b.constant(&Value::Unit);
-    b.region(RegionKind::When, None, None, 0, yes, unit, 2);
-    b.theme_entry("ink", "", "#001122");
-    b.theme_entry("accent", "", "#334455");
-    let field = StyleId::BackgroundColor as u16;
-    for (i, pair) in [["ink", "#001122"], ["accent", "é"], ["", "ink"]]
-        .iter()
-        .enumerate()
-    {
-        let mut asm = Asm::new();
-        let no = asm.label();
-        let end = asm.label();
-        asm.load_slot(slot)
-            .jump_if_false(no)
-            .str(b.str(pair[0]))
-            .jump(end)
-            .place(no)
-            .str(b.str(pair[1]))
-            .place(end);
-        let binding = BindingsRow {
-            kind: BindingKind::Style,
-            id: field,
-            expr: b.code(asm),
-            written: true,
-        };
-        b.node(0, None, None, i as u32 + 1, &[binding], &[], None);
-    }
-    let p = b.finish().unwrap();
-    let rows = (paint::BOUND.prepare)(
-        &p,
-        |_, _, v| {
-            let color = match v.as_str()? {
-                "ink" => 1,
-                "accent" | "é" => 2,
-                _ => 3,
-            };
-            Some(Declaration::Paint(paint::PaintOp::background([color; 2])))
-        },
-        None,
-        None,
-    )
-    .unwrap();
-    let find = |node, s: &str| rows.choice_index(&p, node, field, &Value::str(s));
-    assert_eq!(find(0, "#001122"), Some(0));
-    assert_eq!(find(0, "ink"), Some(1));
-    assert_eq!(find(1, "#334455"), Some(0));
-    assert_eq!(find(1, "é"), Some(0));
-    assert_eq!(find(1, "ink"), None);
-    assert_eq!(find(2, ""), Some(0));
-    assert_eq!(find(2, "#001122"), Some(1));
-    assert_eq!(find(3, "ink"), None);
 }

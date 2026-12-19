@@ -128,6 +128,23 @@ extension ExactMacAppDelegate {
           window.firstResponder === draft.textArea,
           abs(draft.convert(draft.bounds, to: pane).minY - top) <= 0.5
         else { fatalError("Shift-Tab did not expose the draft below the toolbar") }
+        func draftTop() -> CGFloat { draft.convert(draft.bounds, to: pane).minY }
+        func send(_ command: String) {
+          precondition(host.performAccessiblePress(find(command)!))
+          until(command) { window.firstResponder === draft.textArea && macEditsSettled(host) }
+        }
+        for command in ["focus-draft", "select-draft"] {
+          precondition(window.makeFirstResponder(host))
+          pane.moveClip(to: saved)
+          precondition(draftTop() < top)
+          send(command)
+          guard abs(draftTop() - top) <= 0.5 else {
+            fatalError("\(command) left the draft at \(draftTop()) under a \(top) point toolbar")
+          }
+          pane.moveClip(to: saved)
+          send("focus-draft")
+          precondition(pane.contentView.bounds.origin == saved, "repeat focus reclaimed a scroll")
+        }
         precondition(window.makeFirstResponder(host))
         pane.moveClip(to: saved)
       }

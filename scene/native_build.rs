@@ -36,6 +36,22 @@ pub fn generate(table: &Value, rust: &mut String, swift: &mut String) {
         w!(swift, "#if CANVAS_FIELD_EVENTS\n{field_swift}#else\n{core_swift}#endif\n");
     }
     if let Some(commands) = table["native_commands"].as_object() {
+        let actions = [
+            ("ShowModal", "show-modal"),
+            ("Close", "close"),
+            ("Show", "show-popover"),
+            ("Hide", "hide-popover"),
+            ("Toggle", "toggle-popover"),
+        ];
+        w!(
+            rust,
+            "pub fn dialog_command(action: exact_schema::DialogAction) -> u32 {{ match action {{"
+        );
+        for (action, name) in actions {
+            let id = commands[name].as_u64().unwrap();
+            w!(rust, "exact_schema::DialogAction::{action} => {id},");
+        }
+        w!(rust, "}} }}\n");
         let cases =
             commands.iter().map(|(name, id)| format!("{name:?} => Ok({id}),")).collect::<String>();
         w!(rust,"pub fn native_command(value:&str) -> Result<u32,String> {{ match value.to_ascii_lowercase().as_str() {{ {cases}_ => Err(format!(\"command `{{value}}` has no native presentation; use show-modal, close, request-close or a popover command\")) }} }}\n");

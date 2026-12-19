@@ -471,9 +471,12 @@ struct MacSectionHeaders {
         swift.push_str(
             r#"@MainActor func macScrollIsLive(_ view: NSView) -> Bool { (view as? SceneScrollView)?.isLiveScrolling == true }
 func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
-@MainActor func revealMacKeyView(_ host: SessionView?, from origin: NSView) {
+@MainActor func revealMacKeyView(
+  _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
+) {
   guard let host, let id = host.activeFocusedMacNodeId(), let target = host.views[id],
-    !origin.isDescendant(of: target), !target.isHiddenOrHasHiddenAncestor,
+    field == nil || field === target, origin?.isDescendant(of: target) != true,
+    !target.isHiddenOrHasHiddenAncestor,
     let window = target.window, window === macInputWindow(host)
   else { return }
   var parent = target.enclosingScrollView
@@ -617,7 +620,9 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
     } else {
         swift.push_str(
             r#"@inline(__always) func macScrollIsLive(_ view: NSView) -> Bool { false }
-@inline(__always) func revealMacKeyView(_ host: SessionView?, from origin: NSView) {}
+@inline(__always) func revealMacKeyView(
+  _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
+) {}
 @inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
 @inline(__always) func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }
 @inline(__always) func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
@@ -799,14 +804,6 @@ func followAppHref(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> B
     }
 }
 
-pub(crate) fn emit_worker_dialogs(header: &mut String, swift: &mut String) {
-    header.push_str(
-        r#"int32_t exact_worker_set_presented_dialogs(void *, const uint32_t *, size_t);
-"#,
-    );
-    swift.push_str(include_str!("../swift/WorkerDialogs.swift"));
-}
-
 fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     if selected.status_items {
         swift.push_str(include_str!("../swift/StatusItems.swift"));
@@ -823,9 +820,30 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
 "#,
         );
     }
-    if (selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus)
-        && selected.native_hints
-    {
+    let has_menu_host =
+        selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
+    if (has_menu_host || selected.nav_chrome) && selected.native_hints {
+        swift.push_str(
+            r#"private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
+  let bytes = Array(raw.utf8)
+  var pos = 0
+  func nextPart() -> String {
+    var colon = pos
+    while colon < bytes.count && bytes[colon] != 58 { colon += 1 }
+    guard colon < bytes.count,
+      let len = Int(String(decoding: bytes[pos..<colon], as: UTF8.self)),
+      len >= 0, colon + 1 + len <= bytes.count
+    else { return "" }
+    let start = colon + 1
+    pos = start + len
+    return String(decoding: bytes[start..<pos], as: UTF8.self)
+  }
+  return (nextPart(), nextPart(), nextPart())
+}
+"#,
+        );
+    }
+    if has_menu_host && selected.native_hints {
         swift.push_str(if selected.dock {
             include_str!("../swift/Dock.swift")
         } else {
@@ -837,13 +855,8 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
   guard let menuHost = host.menuHostStorage as? MacMenuHost,
     let delegate = NSApp?.delegate as? ExactMacAppDelegate
   else { return }
-  let controller =
-    (delegate.mainMenuControllerStorage as? MacMainMenuController)
-    ?? {
-      let c = MacMainMenuController()
-      delegate.mainMenuControllerStorage = c
-      return c
-    }()
+  let controller = (delegate.mainMenuControllerStorage as? MacMainMenuController) ?? MacMainMenuController()
+  delegate.mainMenuControllerStorage = controller
   controller.activate(menuHost)
 }
 @MainActor func syncAppEditorKeys(_ window: ExactWindow) {
@@ -856,22 +869,6 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     let controller = delegate.mainMenuControllerStorage as? MacMainMenuController
   else { return }
   controller.deactivate(menuHost)
-}
-private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
-  let bytes = Array(raw.utf8)
-  var pos = 0
-  func nextPart() -> String {
-    var colon = pos
-    while colon < bytes.count && bytes[colon] != 58 { colon += 1 }
-    guard colon < bytes.count,
-      let len = Int(String(decoding: bytes[pos..<colon], as: UTF8.self)),
-      colon + 1 + len <= bytes.count
-    else { return "" }
-    let start = colon + 1
-    pos = start + len
-    return String(decoding: bytes[start..<pos], as: UTF8.self)
-  }
-  return (nextPart(), nextPart(), nextPart())
 }
 @MainActor func syncAppMenuCommands(
   _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool,
@@ -953,6 +950,9 @@ private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
         });
         swift.push_str(
             r#"func appDialogRowsChanged(_ revision: Revision) -> Bool { !revision.dialogs.isEmpty }
+func retireAppPopovers(_ host: SessionView) {
+  (host.dialogHostStorage as? MacDialogHost)?.retirePopovers()
+}
 func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { row.table == SceneTable.dialog.rawValue }
 func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool {
   (host.dialogHostStorage as? MacDialogHost)?.isExternallyHostedDialog(dialogId) ?? false
@@ -978,7 +978,7 @@ func isInsideOpenAppDialog(_ host: SessionView, _ nodeId: UInt32, _ snapshot: Sn
 func syncAppDialogs(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {
   (host.dialogHostStorage as? MacDialogHost)?.syncDialogs(in: snapshot, revision: revision)
 }
-func applyAppDialogCommands(_ host: SessionView, _ commands: [(UInt32, Bool)]) {
+func applyAppDialogCommands(_ host: SessionView, _ commands: [MacDialogCommand]) {
   (host.dialogHostStorage as? MacDialogHost)?.applyDialogCommands(commands)
 }
 func isClosedAppDialog(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
@@ -1043,6 +1043,7 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
     } else {
         swift.push_str(
             r#"@inline(__always) func appDialogRowsChanged(_ revision: Revision) -> Bool { false }
+@inline(__always) func retireAppPopovers(_ host: SessionView) {}
 @inline(__always) func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { false }
 @inline(__always) func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool { false }
 @inline(__always) func macInputWindow(_ host: SessionView) -> NSWindow? { host.routeSheets.front ?? host.window }
@@ -1052,7 +1053,7 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
 @inline(__always) func requestCloseTopmostAppDialog(_ host: SessionView) {}
 @inline(__always) func isInsideOpenAppDialog(_ host: SessionView, _ nodeId: UInt32, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func syncAppDialogs(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
-@inline(__always) func applyAppDialogCommands(_ host: SessionView, _ commands: [(UInt32, Bool)]) {}
+@inline(__always) func applyAppDialogCommands<T>(_ host: SessionView, _ commands: [T]) {}
 @inline(__always) func isClosedAppDialog(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func handleAppDialogPress(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ mouseValue: String = "") -> Bool { false }
 @inline(__always) func queryAppNativeDecisionAllowed(_ session: UnsafeMutableRawPointer, _ reqId: UInt64, _ nodeId: UInt32) -> Bool { true }
@@ -1143,37 +1144,14 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
             "@inline(__always) private func syncNavigationScroll(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, _ th: MacToolbarHost, whole: Bool) {}\n"
         });
         swift.push_str(
-            r#"private func decodeMacChromeSpec(_ raw: String) -> (String, String, String) {
-  let bytes = Array(raw.utf8)
-  var pos = 0
-  func readField() -> String {
-    var len = 0
-    let start = pos
-    while pos < bytes.count, bytes[pos] >= 48, bytes[pos] <= 57 {
-      len = len &* 10 &+ Int(bytes[pos] - 48)
-      pos += 1
-    }
-    guard pos > start, pos < bytes.count, bytes[pos] == 58 else { return "" }
-    pos += 1
-    guard len >= 0, pos + len <= bytes.count else { return "" }
-    let slice = bytes[pos..<(pos + len)]
-    pos += len
-    return String(decoding: slice, as: UTF8.self)
-  }
-  return (readField(), readField(), readField())
-}
-@MainActor func syncAppToolbarChrome(
+            r#"@MainActor func syncAppToolbarChrome(
   _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool,
   changed: Set<UInt32>, removed: [UInt32], reordered: Bool
 ) {
   guard let win = host.window else { return }
-  let th: MacToolbarHost
-  if let existing = host.toolbarHostStorage as? MacToolbarHost {
-    th = existing
-  } else {
-    th = MacToolbarHost(identifier: "exact.macos.toolbar.\(ObjectIdentifier(host).hashValue)", host: host)
-    host.toolbarHostStorage = th
-  }
+  let th = (host.toolbarHostStorage as? MacToolbarHost)
+    ?? MacToolbarHost(identifier: "exact.macos.toolbar.\(ObjectIdentifier(host).hashValue)", host: host)
+  host.toolbarHostStorage = th
   syncNavigationScroll(host, snapshot, revision, th, whole: whole)
   var candidates = Set(revision.chrome_items.map(\.node))
   var routesChanged = !revision.entries.isEmpty || !revision.chrome.isEmpty
@@ -1206,7 +1184,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
     let raw = stringBytes {
       exact_snapshot_side_text(snapshot.raw, SceneTable.chromeitem.rawValue, UInt64(id), $0)
     }
-    let (title, symbol, label) = decodeMacChromeSpec(raw)
+    let (title, symbol, label) = decodeLenPrefixed3(raw)
     let display = title.isEmpty ? (label.isEmpty ? "Action" : label) : title
     // The native action replaces its covered header. Scene admission excludes
     // that cover alone while retaining disabled, authored inert and modal checks.

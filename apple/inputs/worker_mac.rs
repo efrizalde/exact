@@ -530,27 +530,28 @@ pub unsafe extern "C" fn exact_worker_take_window_updates(
     raw: *mut c_void,
     shown: *const Acknowledgement,
     ctx: *mut c_void,
-    receive: extern "C" fn(*mut c_void, u32, u32, bool, u64, u32),
+    receive: extern "C" fn(*mut c_void, u32, u32, u32, u64, u32, u32, u32),
 ) {
     let session = &*raw.cast::<WorkerSession>();
     if let Some(ack) = shown.as_ref() {
         let wire = session.meta.0.lock().unwrap().appkit.take_reveals(*ack);
         for (kind, arg) in wire {
-            receive(ctx, kind, arg, false, 0, 0);
+            receive(ctx, kind, arg, 0, 0, 0, 0, 0);
         }
         return;
     }
     let updates = std::mem::take(&mut session.meta.0.lock().unwrap().appkit.updates);
     for update in updates {
         match update {
-            WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, false, 0, 0),
-            WindowUpdate::Menu(request) => receive(ctx, 4, 0, false, request, 0),
-            WindowUpdate::Shortcut(request) => receive(ctx, 9, 0, false, request, 0),
+            WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0),
+            WindowUpdate::Menu(request) => receive(ctx, 4, 0, 0, request, 0, 0, 0),
+            WindowUpdate::Shortcut(request) => receive(ctx, 9, 0, 0, request, 0, 0, 0),
             WindowUpdate::Dialog(c) => {
-                receive(ctx, 0, c.target, c.action == DialogAction::ShowModal, 0, 0)
+                let (action, generation, source, mount) = c.native_arguments();
+                receive(ctx, 0, c.target, action, 0, generation, source, mount)
             }
             WindowUpdate::Decision(d) => {
-                receive(ctx, 0, d.node, d.allowed != 0, d.request, d.generation)
+                receive(ctx, 0, d.node, d.allowed, d.request, d.generation, 0, 0)
             }
         }
     }

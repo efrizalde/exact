@@ -56,6 +56,7 @@ fn selected(mut engine: CoreEngine, url: &str) -> (CoreEngine, Presented) {
 fn show(target: u32) -> DialogCommand {
     DialogCommand {
         target,
+        popover: None,
         action: DialogAction::ShowModal,
     }
 }
@@ -63,6 +64,7 @@ fn show(target: u32) -> DialogCommand {
 fn close(target: u32) -> DialogCommand {
     DialogCommand {
         target,
+        popover: None,
         action: DialogAction::Close,
     }
 }

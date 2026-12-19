@@ -339,10 +339,8 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     wv.surfaceName = surface
     wv.onRecord = { [weak host] json in
       guard let host, let s = host.session else { return }
-      let nb = Array(surface.utf8)
-      let jb = Array(json.utf8)
-      let ok = nb.withUnsafeBufferPointer { np in
-        jb.withUnsafeBufferPointer { jp in
+      let ok = Array(surface.utf8).withUnsafeBufferPointer { np in
+        Array(json.utf8).withUnsafeBufferPointer { jp in
           exact_session_set_surface_record(s, np.baseAddress, np.count, jp.baseAddress, jp.count)
         }
       }
@@ -711,8 +709,7 @@ func destroyMacExactApp(_ app: UnsafeMutableRawPointer) {
 }
 func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) -> UInt64 {
   guard let app else { return 0 }
-  let bytes = Array(targetId.utf8)
-  return bytes.withUnsafeBufferPointer {
+  return Array(targetId.utf8).withUnsafeBufferPointer {
     exact_app_find_window_by_target(app, $0.baseAddress, $0.count)
   }
 }
@@ -1220,7 +1217,7 @@ struct MacPointerInput {
     if selected.worker_engine
         && (selected.host_commands || selected.dialogs || selected.ordered_keys)
     {
-        header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, bool, uint64_t, uint32_t));\n");
+        header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t, uint32_t, uint32_t));\n");
         swift.push_str(include_str!("../swift/WorkerWindowUpdates.swift"));
         if !selected.dialogs {
             swift.push_str("@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n");

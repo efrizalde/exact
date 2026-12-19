@@ -110,6 +110,7 @@ final class SessionView: NSView {
 
   private func retirePointerAndSheets() {
     viewport.stop()
+    retireAppPopovers(self)
     if let area = rootTrackingArea {
       pointerRoot.removeTrackingArea(area)
       rootTrackingArea = nil
@@ -569,6 +570,9 @@ final class SessionView: NSView {
     }
     if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
     let ok = owner.makeFirstResponder(responderView)
+    if ok, node.kind == SceneKind.field.rawValue {
+      revealMacKeyView(self, expecting: v)
+    }
     if notifyEngine && (ok || ProcessInfo.processInfo.arguments.contains("--exact-background")) {
       deliverMacNodeFocus(nodeId, focused: true)
     }
