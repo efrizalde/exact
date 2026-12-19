@@ -315,7 +315,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         let due = activity::next_deadline(self.activities.as_deref_mut(), due);
         #[cfg(feature = "wall-clock")]
         if let Some(clock) = &self.wall {
-            return Some(due.map_or(clock.next, |at| at.min(clock.next)));
+            return clock.poll.deadline(due);
         }
         due
     }

@@ -1,0 +1,6 @@
+check = "RUSTFLAGS='--cfg exact_native --cfg exact_back_fence' cargo test -p exact-android --features back-to-first-tab --test predictive_back"
+gate = false
+package = "exact-android"
+paths = ["android/hybrid/tests/predictive_back", "android/hybrid/tests/jvm/tools.rs", "android/hybrid/tests/wire"]
+
+reason = "Check the Back fence when Back can return to the first tab."

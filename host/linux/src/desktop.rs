@@ -55,7 +55,7 @@ pub mod views;
 #[cfg(feature = "showcase")]
 pub use vector::draw_static;
 mod entry;
-#[cfg(feature = "wall-clock")]
+#[cfg(any(feature = "wall-clock", feature = "origin"))]
 pub(crate) mod wall;
 #[cfg(feature = "commands")]
 mod windows;
@@ -665,32 +665,6 @@ impl WindowState {
         }
         Ok(())
     }
-}
-
-#[cfg(any(feature = "origin", feature = "wall-clock"))]
-fn wall_time(
-    start: std::time::Instant,
-) -> Result<(exact_origin_state::time::WallTime, glib::DateTime, f64), String> {
-    let elapsed = || start.elapsed().as_secs_f64() * 1000.;
-    let before = elapsed();
-    let now = glib::DateTime::now_local().map_err(|e| e.to_string())?;
-    let after = elapsed();
-    Ok((wall_at(&now, before, after)?, now, after))
-}
-
-#[cfg(any(feature = "origin", feature = "wall-clock"))]
-fn wall_at(
-    now: &glib::DateTime,
-    before: f64,
-    after: f64,
-) -> Result<exact_origin_state::time::WallTime, String> {
-    let unix = now.to_unix() as f64 * 1000. + f64::from(now.microsecond()) / 1000.;
-    let time = exact_origin_state::time::WallTime {
-        epoch_at_zero: unix - (before + after) / 2.,
-        utc_offset: now.utc_offset().as_microseconds() as f64 / 60_000_000.,
-    };
-    time.validate().map_err(|_| "invalid desktop clock")?;
-    Ok(time)
 }
 
 #[cfg(feature = "origin")]

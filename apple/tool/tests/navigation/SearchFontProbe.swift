@@ -79,8 +79,8 @@ enum SearchFontProbe {
 
   @MainActor static func main() {
     if let error = check() {
-      print(error)
-      exit(1)
+      fputs("FAIL: \(error)\n", stderr)
+      exit(2)
     }
     print("Search fonts passed")
   }

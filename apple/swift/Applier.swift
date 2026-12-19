@@ -940,6 +940,14 @@ final class SessionView: UIView {
           let clearance = inset.left + inset.right - appliedScrollMarginWidth(self, id)
           size.width = min(size.width, max(0, scroll.bounds.width - clearance))
         }
+        // With no declared vertical travel, full-height cards and their
+        // strip share one edge. Use its mounted height after pixel alignment.
+        if scroll.maximumZoomScale == 1, let scrollRow, scrollRow.height == 0,
+          scrollRow.width > 0, size.height != scroll.bounds.height,
+          snapshot.node(id)?.frame.height == size.height
+        {
+          size.height = scroll.bounds.height
+        }
         resize(scroll, id, size)
         #if APPEARANCE
           (scroll as? SceneScroll)?.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
@@ -948,26 +956,20 @@ final class SessionView: UIView {
     }
   #endif
 }
-@inline(__always)
 private func appliedScrollMarginWidth<T: UIView>(_: T, _: UInt32) -> CGFloat { 0 }
-@inline(__always)
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
 
 // Delivery hooks for an app without `delivery.json`; an app with it gets non-generic hooks in
 // `Links.swift`, which outrank these. The host hangs off the view, so an app without it keeps
 // no stored property for one.
-@inline(__always)
 private func prepareDeliveryHost<T: UIView>(_: T) {}
 
-@inline(__always)
 private func loadDeliveryPlan<T: UIView>(_: T) -> Data? { nil }
 
-@inline(__always)
 private func closeDeliveryHost<T: UIView>(_: T) {}
 
 // The sign-in host's close for an app that does not sign in; an app that does gets the
 // non-generic hook in `Links.swift`, which ends the view's open sheet.
-@inline(__always)
 private func closeAuthHost<T: UIView>(_: T) {}
 
 @inline(__always) private func closeRowRasterHost<T: UIView>(_: T) {}

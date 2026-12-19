@@ -65,16 +65,14 @@ final class MacBoxShadowHost {
   private struct Carriers {
     var outer: [MacOuterShadowView] = []
     var inset: [CAShapeLayer] = []
-    func detach() {
-      for v in outer { v.removeFromSuperview() }
-      for l in inset { l.removeFromSuperlayer() }
-    }
   }
 
   private var entries: [UInt32: Carriers] = [:]
 
-  func outerCarriers(for id: UInt32) -> [NSView] { entries[id]?.outer ?? [] }
-  func isShadowCarrier(_ view: NSView) -> Bool { view is MacOuterShadowView }
+  /// Returns the ordered outer shadow carrier views owned by `id`, if any (`Applier` z-ordering).
+  func outerCarriers(for id: UInt32) -> [NSView] {
+    entries[id]?.outer ?? []
+  }
 
   func sync(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView) {
     guard snapshot.row(id, .boxshadow) as ExactSceneBoxShadow? != nil else { return retire(id) }
@@ -196,11 +194,10 @@ final class MacBoxShadowHost {
     entries[id] = entry
   }
 
-  func retire(_ id: UInt32) { entries.removeValue(forKey: id)?.detach() }
-
-  func detachAll() {
-    for entry in entries.values { entry.detach() }
-    entries.removeAll()
+  func retire(_ id: UInt32) {
+    guard let entry = entries.removeValue(forKey: id) else { return }
+    for v in entry.outer { v.removeFromSuperview() }
+    for l in entry.inset { l.removeFromSuperlayer() }
   }
 
   private func maxCornerRadius(_ p: ExactScenePaint?, for size: CGSize, spread: CGFloat) -> CGFloat

@@ -1398,6 +1398,8 @@ grow = [
   [-6, "Share selection checks and generated tier rules while refreshing moved UIKit highlights (LLP 1172.023.000)."],
   [61, "Resolve compiler-supplied grouped cards against UIKit inspector material and restore scene colors on release or reuse (LLP 1263.001)."],
   [3, "Size native view clips from the published allocation before UIKit placement (LLP 1172.001)."],
+  [24, "Keep full-height UIKit strips on the mounted pixel grid and retain the last visible card through rotation (LLP 1245.000 S3)."],
+  [10, "Preserve a compact UIKit gallery position while the fitted span excludes trailing padding (LLP 1245.000 S3)."],
 ]
 
 [[piece]]
@@ -3467,6 +3469,7 @@ grow = [
   [294, "Sample committed layout boxes for painting, touch and accessibility in apps that select Android layout motion (LLP 1172.012 E4)."],
   [181, "Deliver committed clipboard writes in order and discard requests from a previous foreground session."],
   [211, "Seed and refresh standalone Android exactTime wall clock, UTC offset, time zone, and locale behind P9 exact_wall_clock (LLP 1027.000.000)."],
+  [15, "Carry the sizing bit in Android field hints and reject growing textareas when the editor is absent (LLP 1245.001 D3)."],
 ]
 
 [[piece]]
@@ -4052,6 +4055,8 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [63, "Restore a horizontal strip after AppKit clamps its reading position during a pane or safe area resize (LLP 1252 D3)."],
+  [2, "Include the focused AppKit segmented control in window Tab traversal (LLP 1252 D3)."],
   [1, "Keep the focused AppKit view with a moving inspector while identifying shared field editors separately (LLP 1263.001 D1)."],
   [3, "Translate the AppKit document on both axes for uniform safe area changes (LLP 1253.000 D1)."],
   [2, "Honor a changed scrollTop when the AppKit inspector has no vertical travel (LLP 1252 D3)."],

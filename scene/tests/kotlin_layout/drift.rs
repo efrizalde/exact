@@ -109,6 +109,7 @@ pub(super) fn expected() -> Vec<(&'static RecordLayout, Vec<Getter>)> {
     let rust: Records = RECORD_LAYOUTS
         .iter()
         .chain(exact_scene::focus_record_layouts::FOCUS_RECORD_LAYOUTS)
+        .filter(|r| !cfg!(exact_audio) || r.name != "AudioPlayback")
         .map(|r| (r.name, r))
         .collect();
     assert!(
@@ -165,10 +166,16 @@ fn check_selection(
     for (id, _) in Array::SPELLINGS.split(' ').enumerate() {
         let id = u32::try_from(id).unwrap();
         if let Some(array) = Array::of(id) {
+            // UIKit adds one array. Android numbers the following arrays without it.
+            #[cfg(exact_audio)]
+            let id = match array {
+                Array::AudioPlayback => continue,
+                _ => id - u32::from(id > Array::AudioPlayback as u32),
+            };
             declarations += 1;
             let kotlin = constant(&format!("{array:?}"));
             if arrays.get(kotlin.as_str()).and_then(|number| number.parse().ok()) != Some(id) {
-                errors.push(format!("SceneArray.{kotlin} does not equal Rust {id}"));
+                errors.push(format!("SceneArray.{kotlin} should be {id} on Android"));
             }
         }
     }
@@ -269,6 +276,8 @@ pub(super) fn seed(source: &str, anchor: &str, replacement: &str) -> String {
 #[test]
 fn kotlin_layout_matches_rust_and_refuses_omitted_getter_offset_and_stride() {
     let (source, _) = kotlin();
+    assert!(!source.contains("SceneAudioPlayback"));
+    assert!(!source.contains("AUDIO_PLAYBACK"));
     check(&source).unwrap();
     let missing = "    fun generation(range: SceneReader.Range<SceneNode>, index: Int): UInt =\n        range.bytes.getInt(rowOffset(index, STRIDE, SceneNode.OFFSET_GENERATION)).toUInt()\n";
     let mutant = seed(&source, missing, "");
@@ -276,10 +285,17 @@ fn kotlin_layout_matches_rust_and_refuses_omitted_getter_offset_and_stride() {
     let mutant = seed(&mutant, order, &order.replace("24", "20"));
     let getter = "rowOffset(index, STRIDE, ScenePaintOrder.OFFSET_RANK)";
     let mutant = seed(&mutant, getter, "rowOffset(index, STRIDE, ScenePaintOrder.OFFSET_NODE)");
+    let children = getters(&source)["Array"].1["CHILDREN"].parse::<u32>().unwrap();
+    let array = format!("const val CHILDREN: Int = {children}");
+    let mutant = seed(&mutant, &array, &format!("const val CHILDREN: Int = {}", children + 1));
     let errors = check(&mutant).unwrap_err();
     assert!(errors.contains("SceneNode.generation getter is missing"), "{errors}");
     assert!(errors.contains("ScenePaintOrder.STRIDE does not equal Rust 24"), "{errors}");
     assert!(errors.contains("ScenePaintOrder.rank: Kotlin Long at 0; Rust Long at 8"), "{errors}");
+    assert!(
+        errors.contains(&format!("SceneArray.CHILDREN should be {children} on Android")),
+        "{errors}"
+    );
     println!("{errors}");
 }
 

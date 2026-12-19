@@ -6,11 +6,12 @@ pub const STRIPS: &str = concat!(
     include_str!("../../../swift/ScrollPosition.swift"),
     include_str!("../ScrollPositionScene.swift"),
     include_str!("InsetStrips.swift"),
+    include_str!("CompactStrip.swift"),
 );
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 36] {
+) -> [(PathBuf, &'static str, bool); 40] {
     [
         (
             "clipped_title",
@@ -103,6 +104,18 @@ pub fn viewport_seeds(
             "idle gallery wrote its offset",
         ),
         (
+            "gallery_end",
+            "prior.sameCardsAtEnd,",
+            "false,",
+            "taller gallery misplaced reader at 40.0",
+        ),
+        (
+            "gallery_append",
+            "right && sameChildren &&",
+            "right &&",
+            "taller gallery misplaced reader at 110.0",
+        ),
+        (
             "trailing_strip",
             "guard next.width != bounds.width",
             "guard next.width > bounds.width",
@@ -121,9 +134,21 @@ pub fn viewport_seeds(
             "sidebar resize expected 0.0 at 40.0 points of travel, got 21.0",
         ),
         (
+            "compact_rotation",
+            "guard fitting || scrolled,",
+            "guard fitting,",
+            "compact gallery at width 648.0 expected 10.0, got 0.0",
+        ),
+        (
+            "compact_padding",
+            "saved.size == contentSize || fits,",
+            "saved.size == contentSize,",
+            "compact gallery at width 375.0 expected 54.0, got 0.0",
+        ),
+        (
             "fresh_strip",
-            "rect.width < bounds.width, contentSize.width == bounds.width",
-            "rect.width > bounds.width, contentSize.width == bounds.width",
+            "guard fitting || scrolled,",
+            "guard scrolled,",
             "sidebar resize expected 0.0 at 40.0 points of travel, got 40.0",
         ),
         (
@@ -572,6 +597,12 @@ pub fn compile_applier_probe(
     // Also verify omitting the reversal apply or disabling its animation fails FoldApplierProbe.
     let probe_src = fs::read_to_string(&probe_path).unwrap();
     for (name, old, new, expected) in [
+        (
+            "explicit_strip_height",
+            "width: 840, height: 0",
+            "width: 840, height: 183.390625",
+            "strip gained travel from pixel alignment",
+        ),
         (
             "fold_applier_seed_skip_reverse",
             "sendFold(active: false)\n    _ = try! hostView.apply(r3)",

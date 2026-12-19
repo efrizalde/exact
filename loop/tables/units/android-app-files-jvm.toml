@@ -1,0 +1,14 @@
+check = "cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact app_files_resolve_like_apple_and_refuse_each_seed"
+hourly_seconds = 6.0
+unavailable_exit = 77
+gate = false
+daily = true
+package = "exact-android"
+paths = [
+    "android/hybrid/app/src/main/java/exact/android/images/AppFiles.kt",
+    "android/hybrid/tests/jvm/AppFilesTest.kt",
+    "android/hybrid/tests/jvm/tools.rs",
+    "android/hybrid/tests/jvm_regressions.rs",
+]
+
+reason = "Run the app file and image retention checks on the JVM even when the Android SDK is unavailable."

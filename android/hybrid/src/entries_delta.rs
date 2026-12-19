@@ -211,14 +211,10 @@ pub fn encode_entries_tail(buf: &mut Vec<u8>, entries: &[EntryDeltaRow]) {
 
 /// Decode a previously encoded `entries` tail slice (mirroring `Scene.kt`'s decoder).
 pub fn decode_entries_tail(bytes: &[u8]) -> Option<Vec<EntryDeltaRow>> {
-    if bytes.len() < 8 {
+    if !bytes.starts_with(&ENTRIES_TAIL_MAGIC.to_le_bytes()) {
         return None;
     }
-    let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    if magic != ENTRIES_TAIL_MAGIC {
-        return None;
-    }
-    let count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let count = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
     let mut pos = 8usize;
     let mut out = Vec::with_capacity(count.min(256));
     for _ in 0..count {
@@ -235,6 +231,9 @@ pub fn decode_entries_tail(bytes: &[u8]) -> Option<Vec<EntryDeltaRow>> {
         let column = bytes[pos + 32];
         let presentation = bytes[pos + 33];
         let flags = bytes[pos + 34];
+        if (flags & 4 != 0) != (visit & PLACEHOLDER_VISIT_BIT != 0) {
+            return None;
+        }
         pos += 36;
         out.push(EntryDeltaRow {
             visit,

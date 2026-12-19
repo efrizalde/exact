@@ -622,3 +622,55 @@ fn seeded_appkit_sheet_check_and_build_agree_on_every_branch() {
     assert!(!swift.contains("dialogAttributes("));
     assert!(!swift.contains("MacSheetHeight"));
 }
+
+#[test]
+fn wall_clock_follows_the_resource_even_without_a_timer() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
+    let config = MacosAppConfig::load(&app).unwrap();
+    for source in [
+        "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n",
+        "component App:\n  view:\n    text \"Hello\"\n",
+    ] {
+        let plan = contract::compile(source).unwrap();
+        admit_plan(&plan, &app, false).unwrap();
+        for release in [true, false] {
+            let mut selected = select_for_plan(&plan, &config, release);
+            let enabled = !plan.resources.is_empty();
+            let (header, links) = emit_links(&selected);
+            assert_eq!(selected.archive_plan.wall_clock, enabled);
+            assert_eq!(header.contains("exact_session_refresh_wall_clock"), enabled);
+            for event in [
+                "didWakeNotification",
+                "NSSystemTimeZoneDidChange",
+                "NSSystemClockDidChange",
+            ] {
+                assert_eq!(links.contains(event), enabled);
+            }
+            assert_eq!(links.contains("observeWallClock(host)"), enabled);
+            for path in [None, Some("links.rs")] {
+                let recipe = exact_apple_tool::build::core_archive_recipe(
+                    "target",
+                    &selected.archive_plan,
+                    path,
+                )
+                .unwrap();
+                assert_eq!(
+                    recipe.iter().any(|a| a.contains("exact_wall_clock")),
+                    enabled
+                );
+            }
+            selected.worker_engine = true;
+            let (header, _) = emit_links(&selected);
+            assert_eq!(header.contains("exact_worker_refresh_wall_clock"), enabled);
+            assert!(!header.contains("exact_session_refresh_wall_clock"));
+            selected.worker_engine = false;
+            selected.origin = true;
+            let (header, _) = emit_links(&selected);
+            assert_eq!(
+                header.contains("exact_origin_view_refresh_wall_clock"),
+                enabled
+            );
+            assert!(!header.contains("exact_session_refresh_wall_clock"));
+        }
+    }
+}

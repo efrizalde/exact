@@ -185,6 +185,43 @@ fn duplicate_handles_and_transactional_refusal() {
 }
 
 #[test]
+fn adjacent_deletions_share_the_rank_path_in_both_orders() {
+    let (mut s, p) = mount(false);
+    // Give the first leaf space to lose twelve rows without merging.
+    let edits = (0..34)
+        .map(|i| insert(i, i))
+        .chain((34..46).map(|i| insert(0, i)));
+    apply(&mut s, p, edits.collect());
+    settle(&mut s);
+    let mut ids: Vec<_> = s.collection(p).unwrap().iter().collect();
+    let held = s.reader();
+    #[cfg(debug_assertions)]
+    let before = s.order_counters(p);
+    let gone: Vec<_> = ids.drain(2..14).collect();
+    apply(
+        &mut s,
+        p,
+        gone.iter().copied().map(KeyedEdit::Delete).collect(),
+    );
+    #[cfg(debug_assertions)]
+    assert_eq!(s.order_counters(p).tree_steps - before.tree_steps, 4);
+    let c = s.collection(p).unwrap();
+    let order = s.reader().child_order(p);
+    assert!(c.iter().eq(ids.iter().copied()));
+    assert_eq!(order.len() as usize, ids.len());
+    for (at, id) in ids.into_iter().enumerate() {
+        assert_eq!(order.get(at as u32), Some(id));
+        assert_eq!(c.order().rank_logical(id), Ok(at as u32));
+        assert_eq!(c.order().rank_rendered(id), Ok(at as u32));
+    }
+    for id in gone {
+        assert!(held.get(id).is_some());
+        assert!(s.reader().get(id).is_none());
+        assert!(c.row(id).is_none());
+    }
+}
+
+#[test]
 fn deletion_runs_stop_at_a_move_and_leave_later_positions_current() {
     let (mut s, p) = mount(true);
     apply(&mut s, p, (0..8).map(|i| insert(i, i)).collect());

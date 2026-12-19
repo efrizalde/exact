@@ -99,11 +99,8 @@ private fun encodeExnvStrings(
 object NativeViewHostTest {
     @JvmStatic
     fun main(args: Array<String>) {
-        val expectedOrdinals = if (args.size == 10) {
-            args.map { it.toInt() }
-        } else {
-            listOf(0, 4, 5, 6, 7, 8, 20, 21, 22, 23)
-        }
+        require(args.size == 10) { "Expected ten NativeEvent ordinals from Rust" }
+        val expectedOrdinals = args.map { it.toInt() }
         testExnvTailParsingAndFailureGuards()
         testDecodeNativeViewPropsRfc8259()
         testNativeEventsWireOrdinals(expectedOrdinals)

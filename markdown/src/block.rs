@@ -100,21 +100,27 @@ pub(crate) struct ListMarker {
 
 /// Leading `>` markers: their count, their ranges, and where the rest begins.
 pub(crate) fn quote_prefix(line: &str) -> (u8, Vec<B>, usize) {
+    let mut markers = Vec::new();
+    let (depth, offset) = scan_quotes(line, |range| markers.push(range));
+    (depth, markers, offset)
+}
+
+fn scan_quotes(line: &str, mut marker: impl FnMut(B)) -> (u8, usize) {
     let b = line.as_bytes();
-    let (mut depth, mut markers, mut i) = (0u8, Vec::new(), 0);
+    let (mut depth, mut i) = (0u8, 0);
     loop {
         let mut j = i;
         while j < b.len() && b[j] == b' ' && j - i < 3 {
             j += 1;
         }
         if j >= b.len() || b[j] != b'>' || depth == u8::MAX {
-            return (depth, markers, i);
+            return (depth, i);
         }
         let mut end = j + 1;
         if end < b.len() && b[end] == b' ' {
             end += 1;
         }
-        markers.push(j..end);
+        marker(j..end);
         depth += 1;
         i = end;
     }
@@ -144,19 +150,28 @@ fn rule(s: &str) -> bool {
         && t.chars().filter(|&c| c == first).count() >= 3
 }
 
+fn after_quotes(line: &str) -> &str {
+    let (_, offset) = scan_quotes(line, |_| {});
+    &line[offset..]
+}
+
+/// Whether a line ends a paragraph outside fenced code, including
+/// a line containing only quote prefixes and whitespace.
+pub fn is_blank_line(line: &str) -> bool {
+    after_quotes(line).trim().is_empty()
+}
+
 /// Whether a single source line starts a list item outside tables
 /// and fenced code. Pass the line without its line ending.
 pub fn starts_list_item(line: &str) -> bool {
-    let (_, _, offset) = quote_prefix(line);
-    let rest = &line[offset..];
+    let rest = after_quotes(line);
     !rule(rest) && list_marker(rest).is_some()
 }
 
 /// Whether a marker starts a fresh block outside tables and fenced code.
 /// Pass a single line without its line ending.
 pub fn starts_marked_block(line: &str) -> bool {
-    let (_, _, offset) = quote_prefix(line);
-    let rest = &line[offset..];
+    let rest = after_quotes(line);
     heading(rest).is_some()
         || rule(rest)
         || footnote_def(rest).is_some()
@@ -167,6 +182,9 @@ pub fn starts_marked_block(line: &str) -> bool {
 fn seeded_marked_starts_agree_with_block_parsing() {
     for prefix in ["", "  ", "\t", "> ", " > > "] {
         for body in [
+            "",
+            " \t\u{2003}",
+            "\u{200b}",
             "- ",
             "+ [ ] todo",
             "* [X] done",
@@ -189,6 +207,7 @@ fn seeded_marked_starts_agree_with_block_parsing() {
         ] {
             let line = format!("{prefix}{body}");
             let blocks = scan(&line);
+            assert_eq!(is_blank_line(&line), blocks.is_empty(), "{line:?}");
             let list = blocks.first().is_some_and(|b| {
                 matches!(
                     b.kind,
@@ -254,6 +273,40 @@ pub(crate) fn list_marker(s: &str) -> Option<ListMarker> {
         }
     }
     Some(marker)
+}
+
+/// Whether any line could open a fence outside a table or code block.
+pub fn has_fence_marker(source: &str) -> bool {
+    source.lines().any(|line| fence(line).is_some())
+}
+
+/// Byte offsets of actual fence lines, including any leading spaces.
+/// Use the block pass alone so indexing a document need not style its text.
+pub fn fence_byte_offsets(source: &str) -> impl Iterator<Item = usize> {
+    let blocks = if has_fence_marker(source) {
+        scan(source)
+    } else {
+        Vec::new()
+    };
+    blocks
+        .into_iter()
+        .filter(|block| block.kind == BlockKind::Fence)
+        .map(|block| block.range.start)
+}
+
+#[test]
+fn seeded_table_rows_and_code_are_not_fences() {
+    for line in ["    ~~~", "> ~~~", "```a`b", "## ```code```"] {
+        assert!(!has_fence_marker(line), "{line}");
+    }
+    let table = "City | Visits\r\n--- | ---\r\n~~~ | 東京\r\n";
+    assert!(has_fence_marker(table));
+    let code = "   ````rust\r\n```\r\n~~~\r\n````more\r\n";
+    let source = format!("{table}{code}  `````");
+    assert_eq!(
+        fence_byte_offsets(&source).collect::<Vec<_>>(),
+        [table.len(), table.len() + code.len()]
+    );
 }
 
 /// An opening or closing fence: (character, length, info string).
