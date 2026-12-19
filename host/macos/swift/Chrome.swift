@@ -228,11 +228,8 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   }
 
   func applyAppSchemeToAllWindows(_ scheme: UInt8) {
-    let appearance = macSchemeAppearance(UInt32(scheme))
     for win in windows.values {
-      win.appearance = appearance
-      win.sessionView?.appearance = appearance
-      win.sessionView?.refreshAllAppearances()
+      win.sessionView?.applyWindowScheme(UInt32(scheme))
     }
   }
 
@@ -323,7 +320,6 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
         let pane = stringBytes { exact_session_url(session, $0) }
         lastSettings = (request.url, pane, win.frame, request.epoch)
       }
-      deactivateAppWindowMenus(sv)
       sv.retireWindow()
       (NSApp.delegate as? ExactMacAppDelegate)?.releasePrimaryWindow(win)
     }

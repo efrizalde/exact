@@ -316,8 +316,8 @@ final class MailLive: NSObject {
       }
       cpu = clock()
       began = CACurrentMediaTime()
-      posts = appScrollPostedCount(host)
-      quiet = appScrollQuietHits(host)
+      posts = host.scrollReports.postedCount
+      quiet = host.scrollReports.quietHitCount
     }
     if hidden {
       precondition(!window.isVisible)
@@ -425,8 +425,7 @@ final class MailLive: NSObject {
 
   private var settled: Bool {
     !list.isLiveScrolling && host.scrollReports.pending.isEmpty
-      && !host.scrollReports.settle.contains(list.nodeId)
-      && !host.scrollReports.skipped.contains(list.nodeId)
+      && host.scrollReports.due[list.nodeId] == nil
       && host.session.map { mailSessionSettled($0) } == true
   }
 
@@ -437,7 +436,7 @@ final class MailLive: NSObject {
     let duration = CACurrentMediaTime() - began
     let activeCPU = 100 * Double(clock() - cpu) / (Double(CLOCKS_PER_SEC) * duration)
     let revision = host.snapshot!.header.revision
-    let posted = appScrollPostedCount(host)
+    let posted = host.scrollReports.postedCount
     let displacement = list.mainAxis().offset - initialOffset
     let roundTrip = mailRoundTrip(travel, displacement, list.contentView.bounds.height)
     let validScroll =
@@ -468,7 +467,7 @@ final class MailLive: NSObject {
       "late_with_mounts": cadence.lateWithMounts, "deferred_mount_frames": deferredMountFrames,
       "missed_moves": missed, "uncovered_frames": uncovered,
       "offset": list.mainAxis().offset, "scroll_posted": posted - posts,
-      "scroll_quiet": appScrollQuietHits(host) - quiet,
+      "scroll_quiet": host.scrollReports.quietHitCount - quiet,
     ]
     for (key, timing) in timings { report[key] = timing.report }
     if let keys = timings["repeat"]?.commit, let first = keys.first {
@@ -491,14 +490,14 @@ final class MailLive: NSObject {
       report["idle_cpu_pct"] = 100 * Double(clock() - idleCPU) / (Double(CLOCKS_PER_SEC) * elapsed)
       report["idle_seconds"] = elapsed
       report["idle_loop_wakes"] = wakes
-      report["idle_scroll_posts"] = appScrollPostedCount(host) - posted
+      report["idle_scroll_posts"] = host.scrollReports.postedCount - posted
       report["idle_revision_changed"] = host.snapshot!.header.revision != revision
       report["idle_wheels"] = idleEvents
       try! JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
         .write(to: URL(fileURLWithPath: "report.json"))
       let ok =
         missed == 0 && uncovered == 0 && validScroll && inactiveFrames == 0 && idleEvents == 0
-        && host.snapshot!.header.revision == revision && appScrollPostedCount(host) == posted
+        && host.snapshot!.header.revision == revision && host.scrollReports.postedCount == posted
       window.orderOut(nil)
       if !ok { exit(1) }
       if hidden { exit(0) }

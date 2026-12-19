@@ -3,7 +3,7 @@ use super::{Trap, Value};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap as HashMap;
+use alloc::collections::BTreeMap;
 use exact_plan::bytecode::{MAX_STRING, MAX_VALUE_DEPTH, MAX_VALUE_NODES};
 #[derive(Clone, Copy)]
 pub struct Size {
@@ -38,12 +38,25 @@ impl Size {
         Ok(())
     }
 }
+fn scalar(v: &Value) -> Size {
+    Size {
+        nodes: 1,
+        bytes: v.text_len(),
+        depth: 0,
+    }
+}
 pub(crate) fn size(value: &Value, pc: usize) -> Result<Size, Trap> {
+    if !matches!(
+        value,
+        Value::Option(Some(_)) | Value::List(_) | Value::Record(_)
+    ) {
+        return Ok(scalar(value));
+    }
     fn measure(
         v: &Value,
         level: usize,
         through_option: bool,
-        seen: &mut HashMap<usize, Size>,
+        seen: &mut BTreeMap<usize, Size>,
         pc: usize,
     ) -> Result<Size, Trap> {
         if level > MAX_VALUE_DEPTH as usize {
@@ -59,8 +72,17 @@ pub(crate) fn size(value: &Value, pc: usize) -> Result<Size, Trap> {
                 if let Some(size) = seen.get(&xs.addr()) {
                     return Ok(*size);
                 }
+                if !xs.is_empty() && level == MAX_VALUE_DEPTH as usize {
+                    return Err(Trap::ValueTooDeep { pc });
+                }
                 for item in xs.iter() {
-                    out.add(measure(item, level + 1, false, seen, pc)?, pc)?
+                    let child = match item {
+                        Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
+                            measure(item, level + 1, false, seen, pc)?
+                        }
+                        v => scalar(v),
+                    };
+                    out.add(child, pc)?;
                 }
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.
@@ -75,7 +97,7 @@ pub(crate) fn size(value: &Value, pc: usize) -> Result<Size, Trap> {
         }
         Ok(out)
     }
-    measure(value, 0, false, &mut HashMap::new(), pc)
+    measure(value, 0, false, &mut BTreeMap::new(), pc)
 }
 pub(crate) fn check(value: &Value, pc: usize) -> Result<(), Trap> {
     size(value, pc).map(|_| ())

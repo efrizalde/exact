@@ -74,10 +74,14 @@ macro_rules! roster {
     (@steps $($id:ident => $name:ident),+) => {
         $(pub fn $name(f: &mut Frame<'_>, step: &Step) -> Result<(), Trap> {
             let n = Stdlib::$id.arity();
-            let at = f.stack.len().checked_sub(n).ok_or(Trap::Arity { pc: step.pc, expected: n })?;
+            let at = f.arguments(n).ok_or(Trap::Arity { pc: step.pc, expected: n })?;
             let value = Args { scope: f.scope, values: &f.stack[at..], pc: step.pc, steps: &mut f.fuel.lists }.$name()?;
-            f.stack.truncate(at);
-            f.stack.push(value);
+            if n > 0 {
+                f.stack[at] = value;
+                f.stack.truncate(at + 1);
+            } else {
+                f.stack.push(value);
+            }
             Ok(())
         })+
     };
@@ -88,26 +92,20 @@ fn text_of(v: &Value) -> Option<Value> {
             if n.is_finite() && *n >= -9_999_999.0 && *n <= 9_999_999.0 {
                 let i = *n as i32;
                 if f64::from(i) == *n {
-                    let mut buf = [0u8; 12];
-                    let mut idx = buf.len();
-                    let neg = i < 0;
-                    let mut u = i.unsigned_abs();
-                    if u == 0 {
+                    let (mut buf, mut idx, mut u) = ([0u8; 12], 12, i.unsigned_abs());
+                    loop {
                         idx -= 1;
-                        buf[idx] = b'0';
-                    } else {
-                        while u > 0 {
-                            idx -= 1;
-                            buf[idx] = b'0' + (u % 10) as u8;
-                            u /= 10;
-                        }
-                        if neg {
-                            idx -= 1;
-                            buf[idx] = b'-';
+                        buf[idx] = b'0' + (u % 10) as u8;
+                        u /= 10;
+                        if u == 0 {
+                            break;
                         }
                     }
-                    let s = core::str::from_utf8(&buf[idx..]).unwrap();
-                    return Some(Value::str(s));
+                    if i < 0 {
+                        idx -= 1;
+                        buf[idx] = b'-';
+                    }
+                    return Some(Value::str(core::str::from_utf8(&buf[idx..]).unwrap()));
                 }
             }
             Value::str(&exact_num::js(*n))
@@ -336,9 +334,34 @@ impl Args<'_> {
         Ok(n.map_or(Value::NONE, |n| Value::some(Value::Number(n as f64))))
     }
     /// A mapping that changes nothing answers with its argument, as the current engine does.
-    fn mapped(&self, map: fn(&str, usize) -> Option<String>) -> Result<Value, Trap> {
+    fn mapped_ascii(
+        &self,
+        needs: fn(&u8) -> bool,
+        conv: fn(&u8) -> u8,
+        fallback: fn(&str, usize) -> Option<String>,
+    ) -> Result<Value, Trap> {
         let text = self.text(0)?;
-        let out = map(text, MAX_STRING).ok_or(Trap::StringTooLong { pc: self.pc })?;
+        if text.is_ascii() {
+            if text.len() > MAX_STRING {
+                return Err(Trap::StringTooLong { pc: self.pc });
+            }
+            let bytes = text.as_bytes();
+            if !bytes.iter().any(needs) {
+                return Ok(self.values[0].clone());
+            }
+            if bytes.len() <= 256 {
+                let mut buf = [0u8; 256];
+                for (d, b) in buf[..bytes.len()].iter_mut().zip(bytes) {
+                    *d = conv(b);
+                }
+                return Ok(Value::str(
+                    core::str::from_utf8(&buf[..bytes.len()]).unwrap(),
+                ));
+            }
+            let out: Vec<u8> = bytes.iter().map(conv).collect();
+            return Ok(Value::str(core::str::from_utf8(&out).unwrap()));
+        }
+        let out = fallback(text, MAX_STRING).ok_or(Trap::StringTooLong { pc: self.pc })?;
         Ok(if out == text {
             self.values[0].clone()
         } else {
@@ -346,10 +369,18 @@ impl Args<'_> {
         })
     }
     fn to_lower_case(&self) -> Result<Value, Trap> {
-        self.mapped(exact_stdlib::text::lowercase_bounded)
+        self.mapped_ascii(
+            u8::is_ascii_uppercase,
+            u8::to_ascii_lowercase,
+            exact_stdlib::text::lowercase_bounded,
+        )
     }
     fn to_upper_case(&self) -> Result<Value, Trap> {
-        self.mapped(exact_stdlib::text::uppercase_bounded)
+        self.mapped_ascii(
+            u8::is_ascii_lowercase,
+            u8::to_ascii_uppercase,
+            exact_stdlib::text::uppercase_bounded,
+        )
     }
     fn sin(&self) -> Result<Value, Trap> {
         Ok(Value::Number(math::sin(self.number(0)?)))
@@ -374,7 +405,10 @@ impl Args<'_> {
     fn length(&mut self) -> Result<Value, Trap> {
         let n = match &self.values[0] {
             Value::List(xs) => xs.len(),
-            _ => exact_stdlib::text::length(self.text(0)?),
+            _ => match self.text(0)? {
+                t if t.is_ascii() => t.len(),
+                t => exact_stdlib::text::length(t),
+            },
         };
         Ok(Value::Number(n as f64))
     }
@@ -400,10 +434,19 @@ impl Args<'_> {
         let (items, separator) = (self.items(0)?, self.text(1)?);
         if let [only] = items {
             if only.is_str() {
+                if only.text_len() > MAX_STRING {
+                    return Err(Trap::StringTooLong { pc: self.pc });
+                }
                 return Ok(only.clone());
             }
         }
-        let mut out = String::new();
+        let est = items.iter().fold(
+            separator
+                .len()
+                .saturating_mul(items.len().saturating_sub(1)),
+            |n, v| n.saturating_add(v.text_len().max(4)),
+        );
+        let mut out = String::with_capacity(est.min(MAX_STRING).min(4096));
         lists::join_into(items, separator, MAX_STRING, &mut out).map_err(|e| match e {
             lists::JoinError::Type => self.mismatch(),
             lists::JoinError::TooLong => Trap::StringTooLong { pc: self.pc },
@@ -417,7 +460,21 @@ impl Args<'_> {
             self.step(kept.len())?;
             keep_list(kept.to_vec(), self.pc)
         } else {
-            Ok(Value::str(&strings::slice(self.text(0)?, start, end)))
+            let text = self.text(0)?;
+            if !text.is_ascii() {
+                return Ok(Value::str(&strings::slice(text, start, end)));
+            }
+            let (from, to) = (
+                strings::clamp(start, text.len()),
+                strings::clamp(end, text.len()),
+            );
+            Ok(if from >= to {
+                Value::str("")
+            } else if from == 0 && to == text.len() {
+                self.values[0].clone()
+            } else {
+                Value::str(&text[from..to])
+            })
         }
     }
     fn includes(&mut self) -> Result<Value, Trap> {
@@ -509,9 +566,13 @@ impl Args<'_> {
         })
     }
     fn replace_all(&mut self) -> Result<Value, Trap> {
-        let result = strings::replace_all(self.text(0)?, self.text(1)?, self.text(2)?, MAX_STRING)
-            .map_err(|_| Trap::StringTooLong { pc: self.pc })?;
-        Ok(Value::str(&result))
+        let result =
+            strings::replace_all_opt(self.text(0)?, self.text(1)?, self.text(2)?, MAX_STRING)
+                .map_err(|_| Trap::StringTooLong { pc: self.pc })?;
+        Ok(match result {
+            Some(text) => Value::str(&text),
+            None => self.values[0].clone(),
+        })
     }
     fn sort_by(&mut self) -> Result<Value, Trap> {
         let descending = self.values[2].as_bool().ok_or_else(|| self.mismatch())?;
@@ -539,7 +600,7 @@ impl Args<'_> {
         let xs = self.items(0)?;
         let n = lists::flat_len(xs).ok_or_else(|| self.mismatch())?;
         self.step(xs.len().saturating_add(n))?;
-        keep_list(lists::flat(self.items(0)?), self.pc)
+        keep_list(lists::flat_with_cap(self.items(0)?, n), self.pc)
     }
     fn sum(&mut self) -> Result<Value, Trap> {
         self.step(self.items(0)?.len())?;

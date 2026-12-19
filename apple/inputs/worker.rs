@@ -64,8 +64,8 @@ struct SharedClock {
     last_ms: f64,
 }
 
-impl SharedClock {
-    fn new() -> Self {
+impl Default for SharedClock {
+    fn default() -> Self {
         Self {
             now_fn: None,
             boot: std::time::Instant::now(),
@@ -73,7 +73,9 @@ impl SharedClock {
             last_ms: 0.0,
         }
     }
+}
 
+impl SharedClock {
     fn set_host(&mut self, now: unsafe extern "C" fn() -> f64) -> Result<(), &'static str> {
         let host_now = exact_apple_session::validate_live_clock_sample(unsafe { now() })?;
         self.now_fn = Some(now);
@@ -167,6 +169,12 @@ struct WorkerCore {
     live_exchanges: BTreeMap<Ticket, Exchange>,
 }
 
+fn take_fixtures(rx: &Mutex<Option<Vec<u8>>>) -> Option<Faults> {
+    let bytes = rx.lock().unwrap().take()?;
+    let rows = parse_fixture_rows(core::str::from_utf8(&bytes).ok()?).ok()?;
+    Faults::new(rows).ok()
+}
+
 impl WorkerCore {
     fn new_input(&mut self) {
         #[cfg(any(exact_host_appkit, test))]
@@ -230,16 +238,9 @@ impl WorkerCore {
     }
 
     fn apply_pending_fixtures(&mut self) {
-        let maybe_bytes = self.fixtures_rx.lock().unwrap().take();
-        let Some(bytes) = maybe_bytes else { return };
-        if let Ok(text) = core::str::from_utf8(&bytes) {
-            if let Ok(rows) = parse_fixture_rows(text) {
-                if let Ok(faults) = Faults::new(rows) {
-                    self.loaded.faults = faults;
-                    let now = self.loaded.now();
-                    self.loaded.settle(now);
-                }
-            }
+        if let Some(faults) = take_fixtures(&self.fixtures_rx) {
+            self.loaded.faults = faults;
+            self.loaded.settle(self.loaded.now());
         }
     }
 
@@ -527,6 +528,7 @@ impl Engine for WorkerCore {
 }
 
 /// Main-thread handle to an off-main `CoreEngine` session (`LLP 1250.001`).
+#[derive(Default)]
 pub struct WorkerSession {
     worker: Option<Worker<WorkerCore>>,
     meta: Arc<(Mutex<PublishedMeta>, Condvar)>,
@@ -544,10 +546,28 @@ pub struct WorkerSession {
     #[cfg(any(exact_host_appkit, test))]
     edits: BTreeMap<u32, (u32, u64)>,
     last_scroll_offset: BTreeMap<u32, f64>,
+    #[cfg(exact_host_appkit)]
+    scroll_interactive: bool,
     viewport_height: f64,
 }
 
 impl WorkerSession {
+    // Report even a full queue as an error. Retryable placement answers use post_window.
+    fn post_required(
+        &mut self,
+        name: &str,
+        send: impl FnOnce(&Worker<WorkerCore>) -> Result<u64, Verdict>,
+    ) -> bool {
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        if let Err(error) = send(worker) {
+            self.error = format!("worker {name} {error:?}");
+            return false;
+        }
+        true
+    }
+
     fn queue_signal(&self, signal: WorkerSignal) -> Result<u64, Verdict> {
         let worker = self.worker.as_ref().ok_or(Verdict::Ended)?;
         let mut pending = self.pending_signals.lock().unwrap();
@@ -556,49 +576,21 @@ impl WorkerSession {
         })
     }
 
-    fn failed(error: String) -> Self {
-        Self {
-            worker: None,
-            meta: Arc::new((Mutex::new(PublishedMeta::default()), Condvar::new())),
-            fixtures_rx: Arc::new(Mutex::new(None)),
-            clock: Arc::new(Mutex::new(SharedClock::new())),
-            pending_signals: Arc::new(Mutex::new(VecDeque::new())),
-            pending_shown: Arc::new(Mutex::new(VecDeque::new())),
-            pending_kept_seed: Arc::new(Mutex::new(None)),
-            output: String::new(),
-            error,
-            work_queue: VecDeque::new(),
-            cancelled_queue: VecDeque::new(),
-            pending_replies: VecDeque::new(),
-            wait_next_take_ms: 0,
-            #[cfg(any(exact_host_appkit, test))]
-            edits: BTreeMap::new(),
-            last_scroll_offset: BTreeMap::new(),
-            viewport_height: 844.0,
-        }
-    }
-
     fn start(
         construct: impl FnOnce(Mailbox<WorkerCapability>) -> Result<CoreEngine, String> + Send + 'static,
         open_at_creation: bool,
         viewport_height: f64,
     ) -> Self {
-        let meta = Arc::new((Mutex::new(PublishedMeta::default()), Condvar::new()));
-        let fixtures_rx: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let clock = Arc::new(Mutex::new(SharedClock::new()));
-        let pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let meta_construct = meta.clone();
-        let fixtures_construct = fixtures_rx.clone();
-        let clock_construct = clock.clone();
-        let clock_core = clock.clone();
-        let signals_construct = pending_signals.clone();
-        let shown_construct = pending_shown.clone();
-        let kept_construct = pending_kept_seed.clone();
-        let meta_wake = meta.clone();
+        let mut session = Self::default();
+        session.viewport_height = viewport_height;
+        let meta_construct = session.meta.clone();
+        let fixtures_construct = session.fixtures_rx.clone();
+        let clock_construct = session.clock.clone();
+        let clock_core = session.clock.clone();
+        let signals_construct = session.pending_signals.clone();
+        let shown_construct = session.pending_shown.clone();
+        let kept_construct = session.pending_kept_seed.clone();
+        let meta_wake = session.meta.clone();
 
         let started = Worker::start_with_host(
             WORKER_QUEUE_CAPACITY,
@@ -629,19 +621,11 @@ impl WorkerSession {
                         panic!("worker core construction failed");
                     }
                 };
+                let faults = take_fixtures(&fixtures_construct).unwrap_or_default();
                 let mut loaded: SessionLoader<CoreEngine> =
-                    Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
+                    Loaded::with_turn_count(engine, faults, BODY_CEILING, |e| {
                         e.next_turn_index() as usize
                     });
-                if let Some(bytes) = fixtures_construct.lock().unwrap().take() {
-                    if let Ok(text) = core::str::from_utf8(&bytes) {
-                        if let Ok(rows) = parse_fixture_rows(text) {
-                            if let Ok(faults) = Faults::new(rows) {
-                                loaded.faults = faults;
-                            }
-                        }
-                    }
-                }
                 if open_at_creation {
                     let _ = loaded.open("/");
                     loaded.settle(0);
@@ -697,27 +681,10 @@ impl WorkerSession {
         );
 
         match started {
-            Ok(worker) => Self {
-                worker: Some(worker),
-                meta,
-                fixtures_rx,
-                clock,
-                pending_signals,
-                pending_shown,
-                pending_kept_seed,
-                output: String::new(),
-                error: String::new(),
-                work_queue: VecDeque::new(),
-                cancelled_queue: VecDeque::new(),
-                pending_replies: VecDeque::new(),
-                wait_next_take_ms: 0,
-                #[cfg(any(exact_host_appkit, test))]
-                edits: BTreeMap::new(),
-                last_scroll_offset: BTreeMap::new(),
-                viewport_height,
-            },
-            Err(e) => Self::failed(format!("start Apple worker thread: {e}")),
+            Ok(worker) => session.worker = Some(worker),
+            Err(e) => session.error = format!("start Apple worker thread: {e}"),
         }
+        session
     }
 
     fn set_wake(
@@ -902,7 +869,10 @@ pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(
 }
 
 fn failed_worker(msg: &str) -> *mut c_void {
-    Box::into_raw(Box::new(WorkerSession::failed(msg.into()))).cast()
+    let mut session = WorkerSession::default();
+    session.viewport_height = 844.0;
+    session.error = msg.into();
+    Box::into_raw(Box::new(session)).cast()
 }
 
 unsafe fn start_styled(
@@ -1025,16 +995,7 @@ pub unsafe extern "C" fn exact_worker_acknowledge(
     ack: *const Acknowledgement,
 ) -> bool {
     let s = &mut *raw.cast::<WorkerSession>();
-    let Some(ref worker) = s.worker else {
-        return false;
-    };
-    match worker.acknowledge(*ack) {
-        Ok(_) => true,
-        Err(v) => {
-            s.error = format!("worker acknowledge {v:?}");
-            false
-        }
-    }
+    s.post_required("acknowledge", |worker| worker.acknowledge(*ack))
 }
 
 #[no_mangle]
@@ -1043,16 +1004,7 @@ pub unsafe extern "C" fn exact_worker_refuse(
     ack: *const Acknowledgement,
 ) -> bool {
     let s = &mut *raw.cast::<WorkerSession>();
-    let Some(ref worker) = s.worker else {
-        return false;
-    };
-    match worker.refuse(*ack) {
-        Ok(_) => true,
-        Err(v) => {
-            s.error = format!("worker refuse {v:?}");
-            false
-        }
-    }
+    s.post_required("refuse", |worker| worker.refuse(*ack))
 }
 
 #[no_mangle]
@@ -1082,6 +1034,12 @@ pub unsafe extern "C" fn exact_worker_scrolled(
         maximum,
         completed,
     );
+    // The gesture can end on main before the worker reads this sample.
+    #[cfg(exact_host_appkit)]
+    let record = Observation {
+        interaction: u32::from(s.scroll_interactive),
+        ..record
+    };
     let event = Event::Observed { record, value };
     let result = if cfg!(exact_host_appkit) && !completed {
         worker.post_scroll_or_wake(event)
@@ -1133,7 +1091,10 @@ pub unsafe extern "C" fn exact_worker_scroll_quiet(
 
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_scroll_interactive(_raw: *mut c_void, _active: bool) {
-    // The worker detects jumps from the accepted samples in exact_worker_scrolled.
+    #[cfg(exact_host_appkit)]
+    {
+        (*_raw.cast::<WorkerSession>()).scroll_interactive = _active;
+    }
 }
 
 #[no_mangle]
@@ -1223,6 +1184,17 @@ pub unsafe extern "C" fn exact_worker_shown_identity(raw: *mut c_void) -> *mut S
         .map_or(ptr::null_mut(), |id| Box::into_raw(Box::new(id)))
 }
 
+#[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+fn geometry_observation(input: &Event) -> bool {
+    matches!(
+        input,
+        Event::Native {
+            kind: exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect,
+            ..
+        }
+    )
+}
+
 impl WorkerSession {
     fn shown(&self) -> Option<ShownIdentity> {
         let m = self.meta.0.lock().unwrap();
@@ -1251,6 +1223,8 @@ impl WorkerSession {
         };
         #[cfg(any(exact_host_appkit, test))]
         let editing = matches!(input, Event::Text { .. });
+        #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+        let geometry = geometry_observation(&input);
         let event = Event::Shown {
             revision: target.revision,
             generation: target.generation,
@@ -1258,7 +1232,14 @@ impl WorkerSession {
         };
         let mut identities = self.pending_shown.lock().unwrap();
         identities.push_back(identity);
-        match worker.post_pointer_coalesced(event) {
+        let post = || {
+            #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+            if geometry {
+                return worker.post_before_revision(event).map(|seq| (seq, false));
+            }
+            worker.post_pointer_coalesced(event)
+        };
+        match post() {
             Ok((_sequence, replaced)) => {
                 if replaced {
                     // The replaced move's identity is the one before this.
@@ -1274,6 +1255,12 @@ impl WorkerSession {
                     *q = true
                 }
                 true
+            }
+            // The observer keeps the unposted reading and reports it on a later pass.
+            #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+            Err(Verdict::QueueFull | Verdict::Dropped) if geometry => {
+                identities.pop_back();
+                false
             }
             Err(v) => {
                 identities.pop_back();

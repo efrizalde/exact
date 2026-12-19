@@ -5,7 +5,8 @@ use super::{zero, Plan, TypeKind, TypesId, Value};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
+use alloc::borrow::Cow;
+use alloc::collections::{BTreeMap, BTreeSet};
 use exact_plan::{page::Page, Opcode, ResourcesRow, StrId};
 
 const MAX_JSON_DEPTH: usize = 32;
@@ -28,23 +29,21 @@ pub fn validate_surface_record(plan: &Plan, name: &str, text: &str) -> bool {
     if text.len() > MAX_SURFACE_BYTES {
         return false;
     }
-    let Some(Json::Object(map)) = parse_json(text) else {
-        return false;
-    };
-    let json = Json::Object(map);
+    let mut matched = false;
     for row in &plan.resources {
         if row.each.len == 0
             && plan.str(row.source) == "exactSurface"
             && surface_name(plan, row) == Some(name)
         {
+            matched = true;
             if plan.type_(row.ty).kind != TypeKind::Record
-                || decode_surface(plan, row.ty, Some(&json), 0).is_none()
+                || JsonReader::run(plan, Some(row.ty), text, None, false).is_none()
             {
                 return false;
             }
         }
     }
-    true
+    matched || JsonReader::run(plan, None, text, None, false).is_some()
 }
 
 /// Host-supplied delivery metadata observed by `exactDelivery()`.
@@ -308,186 +307,57 @@ fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value
 }
 
 fn project_activities(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
-    let mut obj = match facts.activities_json.as_deref() {
-        Some(text) => match parse_json(text)? {
-            Json::Object(map) => map,
-            _ => return None,
-        },
-        None => {
-            let mut map = BTreeMap::new();
-            map.insert("activities".into(), Json::Array(Vec::new()));
-            map.insert("frequentPushesEnabled".into(), Json::Bool(false));
-            map
-        }
-    };
-    obj.insert("linked".into(), Json::Bool(facts.activities_linked));
-    decode_strict(plan, ty, &Json::Object(obj), 0)
+    let text = facts
+        .activities_json
+        .as_deref()
+        .unwrap_or(r#"{"activities":[],"frequentPushesEnabled":false}"#);
+    JsonReader::run(plan, Some(ty), text, Some(facts.activities_linked), true)
 }
 
 fn project_surface(plan: &Plan, ty: TypesId, text: Option<&str>) -> Option<Value> {
     if plan.type_(ty).kind != TypeKind::Record {
         return None;
     }
-    let json = match text {
-        None => None,
-        Some(text) => match parse_json(text)? {
-            Json::Object(map) => Some(Json::Object(map)),
-            _ => return None,
-        },
-    };
-    decode_surface(plan, ty, json.as_ref(), 0)
-}
-
-fn decode_strict(plan: &Plan, ty: TypesId, v: &Json, depth: usize) -> Option<Value> {
-    if depth > MAX_JSON_DEPTH {
-        return None;
+    match text {
+        None => zero(plan, ty),
+        Some(text) => JsonReader::run(plan, Some(ty), text, None, true),
     }
-    let row = plan.type_(ty);
-    Some(match row.kind {
-        TypeKind::Number => match v {
-            Json::Number(n) if n.is_finite() => Value::Number(*n),
-            _ => return None,
-        },
-        TypeKind::Bool => match v {
-            Json::Bool(b) => Value::Bool(*b),
-            _ => return None,
-        },
-        TypeKind::String => match v {
-            Json::Str(s) => {
-                let value = Value::str(s);
-                return value.conforms(plan, ty).then_some(value);
-            }
-            _ => return None,
-        },
-        TypeKind::Unit if matches!(v, Json::Null) => Value::Unit,
-        TypeKind::Option if matches!(v, Json::Null) => Value::NONE,
-        TypeKind::Option => Value::some(decode_strict(plan, row.elem?, v, depth + 1)?),
-        TypeKind::List => {
-            let Json::Array(items) = v else {
-                return None;
-            };
-            if plan.list_length_violation(ty, items.len()).is_some() {
-                return None;
-            }
-            let elem = row.elem?;
-            Value::list(
-                items
-                    .iter()
-                    .map(|item| decode_strict(plan, elem, item, depth + 1))
-                    .collect::<Option<Vec<_>>>()?,
-            )
-        }
-        TypeKind::Record => {
-            let Json::Object(map) = v else {
-                return None;
-            };
-            let fields = row
-                .fields
-                .iter()
-                .map(|id| {
-                    let field = plan.field(id);
-                    let item = map.get(plan.str(field.name))?;
-                    decode_strict(plan, field.ty, item, depth + 1)
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Value::record(fields)
-        }
-        _ => return None,
-    })
-}
-
-fn decode_surface(plan: &Plan, ty: TypesId, v: Option<&Json>, depth: usize) -> Option<Value> {
-    if depth > MAX_JSON_DEPTH {
-        return None;
-    }
-    let Some(v) = v else {
-        return zero(plan, ty);
-    };
-    let row = plan.type_(ty);
-    match row.kind {
-        TypeKind::Option => match v {
-            Json::Null => Some(Value::NONE),
-            other => Some(Value::some(decode_surface(
-                plan,
-                row.elem?,
-                Some(other),
-                depth + 1,
-            )?)),
-        },
-        TypeKind::Number => match v {
-            Json::Number(n) if n.is_finite() => Some(Value::Number(*n)),
-            _ => None,
-        },
-        TypeKind::Bool => match v {
-            Json::Bool(b) => Some(Value::Bool(*b)),
-            _ => None,
-        },
-        TypeKind::String => match v {
-            Json::Str(s) => {
-                let value = Value::str(s);
-                value.conforms(plan, ty).then_some(value)
-            }
-            _ => None,
-        },
-        TypeKind::Unit => matches!(v, Json::Null).then_some(Value::Unit),
-        TypeKind::List => {
-            let Json::Array(items) = v else {
-                return None;
-            };
-            if plan.list_length_violation(ty, items.len()).is_some() {
-                return None;
-            }
-            let elem = row.elem?;
-            Some(Value::list(
-                items
-                    .iter()
-                    .map(|item| decode_surface(plan, elem, Some(item), depth + 1))
-                    .collect::<Option<Vec<_>>>()?,
-            ))
-        }
-        TypeKind::Record => {
-            let Json::Object(map) = v else {
-                return None;
-            };
-            let fields = row
-                .fields
-                .iter()
-                .map(|id| {
-                    let field = plan.field(id);
-                    let entry = map.get(plan.str(field.name));
-                    decode_surface(plan, field.ty, entry, depth + 1)
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(Value::record(fields))
-        }
-    }
-}
-
-enum Json {
-    Null,
-    Bool(bool),
-    Number(f64),
-    Str(String),
-    Array(Vec<Json>),
-    Object(BTreeMap<String, Json>),
-}
-
-fn parse_json(text: &str) -> Option<Json> {
-    let mut r = JsonReader {
-        bytes: text.as_bytes(),
-        at: 0,
-    };
-    let val = r.value(0)?;
-    r.ws();
-    (r.at == r.bytes.len()).then_some(val)
 }
 
 struct JsonReader<'a> {
+    plan: &'a Plan,
     bytes: &'a [u8],
     at: usize,
+    /// Activity records require every field. Only the host supplies root linkage.
+    linked: Option<bool>,
+    build: bool,
+    scratch: String,
 }
 
 impl<'a> JsonReader<'a> {
+    fn run(
+        plan: &'a Plan,
+        ty: Option<TypesId>,
+        text: &'a str,
+        linked: Option<bool>,
+        build: bool,
+    ) -> Option<Value> {
+        let mut r = Self {
+            plan,
+            bytes: text.as_bytes(),
+            at: 0,
+            linked,
+            build,
+            scratch: String::new(),
+        };
+        r.ws();
+        if r.peek()? != b'{' {
+            return None;
+        }
+        let val = r.value(ty, 0, 0)?;
+        r.ws();
+        (r.at == r.bytes.len()).then_some(val)
+    }
     fn ws(&mut self) {
         while self.at < self.bytes.len()
             && matches!(self.bytes[self.at], b' ' | b'\t' | b'\n' | b'\r')
@@ -498,187 +368,383 @@ impl<'a> JsonReader<'a> {
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.at).copied()
     }
-    fn value(&mut self, depth: usize) -> Option<Json> {
-        if depth > MAX_JSON_DEPTH {
+    fn lit(&mut self, s: &[u8]) -> Option<()> {
+        if !self.bytes[self.at..].starts_with(s) {
             return None;
         }
+        self.at += s.len();
+        Some(())
+    }
+    fn more(&mut self, close: u8) -> Option<bool> {
         self.ws();
         match self.peek()? {
-            b'{' => self.object(depth + 1),
-            b'[' => self.array(depth + 1),
-            b'"' => self.string().map(Json::Str),
-            b't' => self.literal(b"true").map(|()| Json::Bool(true)),
-            b'f' => self.literal(b"false").map(|()| Json::Bool(false)),
-            b'n' => self.literal(b"null").map(|()| Json::Null),
-            b'-' | b'0'..=b'9' => self.number().map(Json::Number),
+            b',' => {
+                self.at += 1;
+                Some(true)
+            }
+            b if b == close => {
+                self.at += 1;
+                Some(false)
+            }
             _ => None,
         }
     }
-    fn literal(&mut self, lit: &[u8]) -> Option<()> {
-        if self.bytes.get(self.at..self.at + lit.len()) == Some(lit) {
-            self.at += lit.len();
-            Some(())
+    fn keep(&self, f: impl FnOnce() -> Value) -> Value {
+        if self.build {
+            f()
         } else {
-            None
+            Value::Unit
         }
     }
-    fn object(&mut self, depth: usize) -> Option<Json> {
-        self.at += 1;
-        self.ws();
-        let mut map = BTreeMap::new();
-        if self.peek() == Some(b'}') {
-            self.at += 1;
-            return Some(Json::Object(map));
+    fn value(
+        &mut self,
+        ty: Option<TypesId>,
+        json_depth: usize,
+        type_depth: usize,
+    ) -> Option<Value> {
+        if json_depth > MAX_JSON_DEPTH || type_depth > MAX_JSON_DEPTH {
+            return None;
         }
-        loop {
-            self.ws();
-            if self.peek() != Some(b'"') {
-                return None;
-            }
-            let key = self.string()?;
-            self.ws();
-            if self.peek() != Some(b':') {
-                return None;
-            }
-            self.at += 1;
-            let val = self.value(depth)?;
-            if map.insert(key, val).is_some() {
-                return None;
-            }
-            self.ws();
-            match self.peek()? {
-                b',' => self.at += 1,
-                b'}' => {
-                    self.at += 1;
-                    return Some(Json::Object(map));
+        self.ws();
+        let row = ty.map(|t| self.plan.type_(t));
+        match (row.map(|r| r.kind), self.peek()?) {
+            (Some(TypeKind::Option), b'n') => self.lit(b"null").map(|()| Value::NONE),
+            (Some(TypeKind::Option), _) => self
+                .value(Some(row?.elem?), json_depth, type_depth + 1)
+                .map(|v| self.keep(|| Value::some(v))),
+            (None | Some(TypeKind::Record), b'{') => self.object(ty, json_depth, type_depth),
+            (None | Some(TypeKind::List), b'[') => self.array(ty, json_depth, type_depth),
+            (None | Some(TypeKind::String), b'"') => {
+                let s = self.str_span()?.unwrap_or(self.scratch.as_str());
+                let Some(row) = row else {
+                    return Some(Value::Unit);
+                };
+                if !row.fields.is_empty()
+                    && !row
+                        .fields
+                        .iter()
+                        .any(|f| self.plan.str(self.plan.field(f).name) == s)
+                {
+                    return None;
                 }
-                _ => return None,
+                Some(self.keep(|| Value::str(s)))
             }
+            (None | Some(TypeKind::Number), b'-' | b'0'..=b'9') => self.number().map(Value::Number),
+            (None | Some(TypeKind::Bool), b't') => self.lit(b"true").map(|()| Value::Bool(true)),
+            (None | Some(TypeKind::Bool), b'f') => self.lit(b"false").map(|()| Value::Bool(false)),
+            (None | Some(TypeKind::Unit), b'n') => self.lit(b"null").map(|()| Value::Unit),
+            _ => None,
         }
     }
-    fn array(&mut self, depth: usize) -> Option<Json> {
+    fn array(
+        &mut self,
+        ty: Option<TypesId>,
+        json_depth: usize,
+        type_depth: usize,
+    ) -> Option<Value> {
+        let elem = match ty {
+            Some(t) => Some(self.plan.type_(t).elem?),
+            None => None,
+        };
         self.at += 1;
         self.ws();
-        let mut items = Vec::new();
+        let (mut items, mut count) = (Vec::new(), 0usize);
         if self.peek() == Some(b']') {
             self.at += 1;
-            return Some(Json::Array(items));
-        }
-        loop {
-            items.push(self.value(depth)?);
-            self.ws();
-            match self.peek()? {
-                b',' => self.at += 1,
-                b']' => {
-                    self.at += 1;
-                    return Some(Json::Array(items));
+        } else {
+            loop {
+                let v = self.value(elem, json_depth + 1, type_depth + 1)?;
+                count += 1;
+                if self.build && ty.is_some() {
+                    items.push(v);
                 }
-                _ => return None,
+                if !self.more(b']')? {
+                    break;
+                }
             }
         }
+        let Some(ty) = ty else {
+            return Some(Value::Unit);
+        };
+        self.plan
+            .list_length_violation(ty, count)
+            .is_none()
+            .then(|| self.keep(|| Value::list(items)))
     }
-    fn string(&mut self) -> Option<String> {
-        self.at += 1;
-        let mut out = String::new();
-        while self.at < self.bytes.len() {
-            let b = self.bytes[self.at];
-            if b == b'"' {
-                self.at += 1;
-                return Some(out);
-            }
-            if b == b'\\' {
-                self.at += 1;
-                let esc = *self.bytes.get(self.at)?;
-                self.at += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000c}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let cp = self.hex4()?;
-                        let ch = if (0xD800..=0xDBFF).contains(&cp) {
-                            if self.bytes.get(self.at..self.at + 2) != Some(b"\\u") {
-                                return None;
-                            }
-                            self.at += 2;
-                            let low = self.hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return None;
-                            }
-                            char::from_u32(
-                                0x10000 + (((cp - 0xD800) as u32) << 10) + ((low - 0xDC00) as u32),
-                            )?
-                        } else {
-                            char::from_u32(cp as u32)?
-                        };
-                        out.push(ch);
-                    }
-                    _ => return None,
-                }
-            } else if b < 0x20 {
+    fn object(
+        &mut self,
+        ty: Option<TypesId>,
+        json_depth: usize,
+        type_depth: usize,
+    ) -> Option<Value> {
+        let fields = ty.map_or(&[][..], |t| {
+            let range = self.plan.type_(t).fields;
+            &self.plan.fields[range.start as usize..][..range.len as usize]
+        });
+        let index = |key: &str| {
+            fields
+                .iter()
+                .position(|field| self.plan.str(field.name) == key)
+        };
+        let mut slots = if self.build {
+            vec![None; fields.len()]
+        } else {
+            Vec::new()
+        };
+        let linked = self
+            .linked
+            .filter(|_| json_depth == 0)
+            .and_then(|val| index("linked").map(|i| (i, val)));
+        if let Some((i, val)) = linked {
+            if self.plan.type_(fields[i].ty).kind != TypeKind::Bool {
                 return None;
-            } else {
-                let start = self.at;
-                while self.at < self.bytes.len() {
-                    let c = self.bytes[self.at];
-                    if c == b'"' || c == b'\\' || c < 0x20 {
-                        break;
-                    }
-                    self.at += 1;
+            }
+            if self.build {
+                slots[i] = Some(Value::Bool(val));
+            }
+        }
+        // Most records fit the mask. A tree bounds the cost of out-of-order
+        // keys in wider records and in objects the schema does not read.
+        let mut mask = 0u64;
+        let mut extras = BTreeSet::new();
+        let mut seen = usize::from(linked.is_some());
+        self.at += 1;
+        self.ws();
+        if self.peek() == Some(b'}') {
+            self.at += 1;
+        } else {
+            loop {
+                self.ws();
+                if self.peek()? != b'"' {
+                    return None;
                 }
-                out.push_str(core::str::from_utf8(&self.bytes[start..self.at]).ok()?);
+                let span = self.str_span()?;
+                self.ws();
+                self.lit(b":")?;
+                let matched = index(span.unwrap_or(&self.scratch));
+                if let Some(i) = matched.filter(|&i| i < 64) {
+                    if mask & (1u64 << i) != 0 {
+                        return None;
+                    }
+                    mask |= 1u64 << i;
+                } else {
+                    let key = span.map_or_else(|| Cow::Owned(self.scratch.clone()), Cow::Borrowed);
+                    if !extras.insert(key) {
+                        return None;
+                    }
+                }
+                if let Some(i) = matched.filter(|&i| linked.is_none_or(|(slot, _)| slot != i)) {
+                    seen += 1;
+                    let value = self.value(Some(fields[i].ty), json_depth + 1, type_depth + 1)?;
+                    if self.build {
+                        slots[i] = Some(value);
+                    }
+                } else {
+                    self.value(None, json_depth + 1, 0)?;
+                }
+                if !self.more(b'}')? {
+                    break;
+                }
+            }
+        }
+        if seen < fields.len() && (self.linked.is_some() || type_depth == MAX_JSON_DEPTH) {
+            return None;
+        }
+        if !self.build || ty.is_none() {
+            return Some(Value::Unit);
+        }
+        let out = slots
+            .into_iter()
+            .zip(fields)
+            .map(|(slot, field)| slot.or_else(|| zero(self.plan, field.ty)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Value::record(out))
+    }
+    /// Borrow plain text directly. Escaped text stays in scratch until the next string.
+    fn str_span(&mut self) -> Option<Option<&'a str>> {
+        self.at += 1;
+        let (bytes, start) = (self.bytes, self.at);
+        let mut at = start;
+        while at < bytes.len() && !matches!(bytes[at], b'"' | b'\\' | 0..=0x1f) {
+            at += 1;
+        }
+        if at < bytes.len() && bytes[at] == b'"' {
+            self.at = at + 1;
+            return Some(Some(core::str::from_utf8(&bytes[start..at]).ok()?));
+        }
+        self.scratch.clear();
+        self.scratch
+            .push_str(core::str::from_utf8(&bytes[start..at]).ok()?);
+        self.at = at;
+        while self.at < bytes.len() {
+            match bytes[self.at] {
+                b'"' => {
+                    self.at += 1;
+                    return Some(None);
+                }
+                b'\\' => {
+                    self.at += 1;
+                    let esc = *bytes.get(self.at)?;
+                    self.at += 1;
+                    let ch = match esc {
+                        b'"' | b'\\' | b'/' => esc as char,
+                        b'b' => '\u{0008}',
+                        b'f' => '\u{000c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => {
+                            let cp = self.hex4()?;
+                            if (0xD800..=0xDBFF).contains(&cp) {
+                                self.lit(b"\\u")?;
+                                let lo = self.hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&lo) {
+                                    return None;
+                                }
+                                char::from_u32(
+                                    0x10000
+                                        + (((cp - 0xD800) as u32) << 10)
+                                        + ((lo - 0xDC00) as u32),
+                                )?
+                            } else {
+                                char::from_u32(cp as u32)?
+                            }
+                        }
+                        _ => return None,
+                    };
+                    self.scratch.push(ch);
+                }
+                0..=0x1f => return None,
+                _ => {
+                    let start = self.at;
+                    while self.at < bytes.len()
+                        && !matches!(bytes[self.at], b'"' | b'\\' | 0..=0x1f)
+                    {
+                        self.at += 1;
+                    }
+                    self.scratch
+                        .push_str(core::str::from_utf8(&bytes[start..self.at]).ok()?);
+                }
             }
         }
         None
     }
     fn hex4(&mut self) -> Option<u16> {
-        let slice = self.bytes.get(self.at..self.at + 4)?;
+        let s = core::str::from_utf8(self.bytes.get(self.at..self.at + 4)?).ok()?;
         self.at += 4;
-        let s = core::str::from_utf8(slice).ok()?;
+        // from_str_radix also accepts a leading plus sign.
+        if s.starts_with('+') {
+            return None;
+        }
         u16::from_str_radix(s, 16).ok()
     }
-    fn number(&mut self) -> Option<f64> {
-        let start = self.at;
-        if self.peek() == Some(b'-') {
+    fn digits(&mut self) -> Option<()> {
+        let s = self.at;
+        while self.peek().is_some_and(|b| b.is_ascii_digit()) {
             self.at += 1;
         }
+        (self.at > s).then_some(())
+    }
+    fn number(&mut self) -> Option<f64> {
+        let (bytes, start) = (self.bytes, self.at);
+        let neg = self.peek() == Some(b'-');
+        if neg {
+            self.at += 1;
+        }
+        let (mut integer, mut digits) = (0u64, 1usize);
         match self.peek()? {
             b'0' => self.at += 1,
-            b'1'..=b'9' => {
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
+            d @ b'1'..=b'9' => {
+                integer = u64::from(d - b'0');
+                self.at += 1;
+                while let Some(c @ b'0'..=b'9') = self.peek() {
+                    if digits < 15 {
+                        integer = integer * 10 + u64::from(c - b'0');
+                    }
+                    digits += 1;
                     self.at += 1;
                 }
             }
             _ => return None,
         }
+        let float = matches!(self.peek(), Some(b'.' | b'e' | b'E'));
         if self.peek() == Some(b'.') {
             self.at += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return None;
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.at += 1;
-            }
+            self.digits()?;
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
             self.at += 1;
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.at += 1;
             }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return None;
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.at += 1;
-            }
+            self.digits()?;
         }
-        let s = core::str::from_utf8(&self.bytes[start..self.at]).ok()?;
-        let n = s.parse::<f64>().ok()?;
+        if !float && digits <= 15 {
+            return Some(if neg {
+                -(integer as f64)
+            } else {
+                integer as f64
+            });
+        }
+        let n = core::str::from_utf8(&bytes[start..self.at])
+            .ok()?
+            .parse::<f64>()
+            .ok()?;
         n.is_finite().then_some(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_plan::builder::PlanBuilder;
+
+    #[test]
+    fn surface_validation_and_projection_agree_on_nested_and_ignored_fields() {
+        let mut b = PlanBuilder::new(0, 0);
+        let mode = b.string_enum(&["on".into(), "off".into()]);
+        let row = b.record("Row", &[("mode", mode)]);
+        let rows = b.list_with_maximum(row, core::num::NonZeroU32::new(1));
+        let ty = b.record("Hud", &[("rows", rows)]);
+        let name = b.constant(&Value::str("world"));
+        b.resource("hud", "exactSurface", &[name], ty, None);
+        let plan = b.plan();
+        let valid = r#"{"\u0072ows":[{}],"ignored":[{"a":1,"b":"\uD83D\uDE80"}]}"#;
+        assert!(validate_surface_record(plan, "world", valid));
+        let row = Value::record(vec![Value::str("on")]);
+        assert_eq!(
+            project_surface(plan, ty, Some(valid)),
+            Some(Value::record(vec![Value::list(vec![row])]))
+        );
+        for text in [
+            r#"{"rows":[{},{}]}"#,
+            r#"{"rows":[{"mode":"other"}]}"#,
+            r#"{"rows":[],"\u0072ows":[]}"#,
+            r#"{"ignored":{"b":1,"a":2,"\u0062":3}}"#,
+            r#"{"ignored":"\u+041"}"#,
+        ] {
+            assert!(!validate_surface_record(plan, "world", text), "{text}");
+            assert!(project_surface(plan, ty, Some(text)).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn activities_require_the_declared_fields_and_take_linkage_from_the_host() {
+        let mut b = PlanBuilder::new(0, 0);
+        let flag = b.primitive(TypeKind::Bool);
+        let ty = b.record(
+            "Facts",
+            &[("linked", flag), ("frequentPushesEnabled", flag)],
+        );
+        let mut facts = HostFacts {
+            activities_linked: true,
+            ..HostFacts::default()
+        };
+        let expected = Some(Value::record(vec![Value::Bool(true), Value::Bool(false)]));
+        assert_eq!(project_activities(b.plan(), ty, &facts), expected);
+        facts.activities_json = Some(r#"{"frequentPushesEnabled":false,"linked":false}"#.into());
+        assert_eq!(project_activities(b.plan(), ty, &facts), expected);
+        facts.activities_json = Some("{}".into());
+        assert_eq!(project_activities(b.plan(), ty, &facts), None);
     }
 }

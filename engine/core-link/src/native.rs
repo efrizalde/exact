@@ -454,8 +454,12 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
         if let Some(issue) = android_style_refusals(p).next() {
             return Err(format!("{} {}", issue.message, issue.repair));
         }
-        if exact_core_plan::any_command(p, |name, argc| name == "scrollIntoView" && argc != 7) {
+        let wrong = |cmd, n| exact_core_plan::any_command(p, |name, argc| name == cmd && argc != n);
+        if wrong("scrollIntoView", 7) {
             return Err("Android supports only keyed scrollIntoView on a virtualized list".into());
+        }
+        if wrong("focus", 1) || wrong("blur", 0) {
+            return Err("Android field commands require focus(id) or blur()".into());
         }
     }
     if !presents_gradients_and_rotation && p.bindings.iter().any(|b| rotates(&b)) {

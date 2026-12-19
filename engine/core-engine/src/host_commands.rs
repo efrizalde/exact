@@ -196,13 +196,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// The canvas needs row coordinates with the frame. Keep URLs subject
-    /// to acknowledgement, refusal and account changes until settlement.
-    #[cfg(exact_list_reveals)]
-    pub fn take_list_reveals(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
+    /// Deliver reveals and focus in action order with the frame. URLs still
+    /// wait for acknowledgement and the account check.
+    #[cfg(any(exact_list_reveals, exact_field_commands))]
+    pub fn take_scene_commands(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
         if let Some((ack, commands)) = &mut self.window.in_flight_host_commands {
             if *ack == shown {
-                out.extend(commands.extract_if(.., |c| matches!(c, Reveal(..) | RevealInsets(..))));
+                out.extend(commands.extract_if(.., |c| match c {
+                    Reveal(..) | RevealInsets(..) => cfg!(exact_list_reveals),
+                    Focus(_) | Blur => cfg!(exact_field_commands),
+                    _ => false,
+                }));
             }
         }
     }
@@ -212,14 +216,15 @@ where
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return;
         }
+        // The authored viewport settles element and keyed list reveals itself.
+        let authored = self.authored_test();
         let Some(session) = self.session.as_mut() else {
             return;
         };
         let apple = cfg!(any(exact_host_appkit, target_os = "ios"));
         let hostless_lists = Self::HOST_REVEALS && session.hostless_lists();
         let drained = session.drain_command_overloads(|name, n| {
-            // The authored list settles keyed reveals after measuring its rows.
-            if hostless_lists && n == 7 && name == "scrollIntoView" {
+            if name == "scrollIntoView" && (authored || (hostless_lists && n == 7)) {
                 return false;
             }
             matches!(name, "setScheme" | "focus" | "blur")

@@ -1318,12 +1318,10 @@ impl Native {
             reader.present(c.document.as_deref());
         }
         w.set_opacity(f64::from(c.meta.opacity.clamp(0., 1.)));
-        let name = if c.name.is_empty() && c.kind != Kind::Field {
-            &c.title
-        } else {
-            &c.name
-        };
-        content::set_flags(w, c.hidden, c.state & state::BUSY != 0);
+        let use_title = c.name.is_empty() && c.kind != Kind::Field;
+        let name = if use_title { &c.title } else { &c.name };
+        let accessible = w.upcast_ref::<gtk4::Accessible>();
+        content::set_flags(accessible, c.hidden, c.state & state::BUSY != 0);
         // GTK 4.14 collapses several distinct roles in the AT-SPI bridge.
         // Changing a region's name must not replace the editors it contains.
         match c.role {
@@ -1493,6 +1491,6 @@ impl Native {
             text::apply(text, c);
         }
         // Setting a label's text can replace its accessible name.
-        content::set_name(w, name);
+        content::set_name(accessible, name);
     }
 }

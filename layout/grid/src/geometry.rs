@@ -23,17 +23,10 @@ pub(crate) fn physical_offset(
     if writing.mode == WritingMode::VerticalRl {
         block = i64::from(parent[1].raw()) - block - i64::from(child[1].raw());
     }
-    let [inline, block] = [unit(inline), unit(block)];
-    if writing.mode == WritingMode::HorizontalTb {
-        LayoutPoint {
-            x: inline,
-            y: block,
-        }
-    } else {
-        LayoutPoint {
-            x: block,
-            y: inline,
-        }
+    let LayoutSize { width, height } = physical_size(writing, [unit(inline), unit(block)]);
+    LayoutPoint {
+        x: width,
+        y: height,
     }
 }
 
@@ -353,26 +346,20 @@ pub(crate) fn item_alignment(
     let container = &parent.grid_container;
     let item = &child.grid_item;
     let auto = GridAlignment::default();
-    let (own, default, fallback) = if axis == 0 {
+    let inherit = |own, default| if own == auto { default } else { own };
+    let (value, fallback) = if axis == 0 {
         (
-            item.justify_self,
-            container.justify_items,
+            inherit(item.justify_self, container.justify_items),
             AlignSelf::Normal,
         )
     } else if item.align_self == auto && child.align_self != AlignSelf::Auto {
-        (
-            GridAlignment::Standard(child.align_self),
-            auto,
-            AlignSelf::Normal,
-        )
+        (GridAlignment::Standard(child.align_self), AlignSelf::Normal)
     } else {
         (
-            item.align_self,
-            container.align_items,
+            inherit(item.align_self, container.align_items),
             as_self(parent.align_items),
         )
     };
-    let value = if own == auto { default } else { own };
     resolve_alignment(value, fallback, axis, parent.writing, child.writing)
 }
 

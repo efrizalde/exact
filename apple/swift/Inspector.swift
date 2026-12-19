@@ -270,10 +270,10 @@ private func adjacentSplitColumns(_ frames: [CGRect]) -> Bool {
   return shared
 }
 
-@inline(__always) private func preserveSidebarEdit<T: UIViewController>(_ primary: T) {}
+private func preserveSidebarEdit<T: UIViewController>(_ primary: T) {}
 
-@inline(__always) private func refreshSidebar<T: UIView>(
-  _: T, _: UINavigationController, _: UINavigationController?, force: Bool
+private func refreshSidebar(
+  _: some UIView, _: UINavigationController, _: UINavigationController?, force: Bool
 ) {}
 
 @MainActor func makeColumnContainer(_ host: SessionView, _ nav: UINavigationController)
@@ -361,6 +361,5 @@ private func adjacentSplitColumns(_ frames: [CGRect]) -> Bool {
   return mounted
 }
 
-@inline(__always)
-private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
-{}
+private func refreshInspectorPaint(_: some UIView, _: UINavigationController, _: ExactSceneEntry?) {
+}

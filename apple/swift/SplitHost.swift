@@ -280,11 +280,11 @@ final class SplitHost {
   }
 }
 
-@inline(__always) private func emptyDetailFrames<T: UIView>(
+private func emptyDetailFrames<T: UIView>(
   _ host: T, outlet: UInt32, projected: () -> [CGRect]
 ) -> [CGRect]? { nil }
 
-@inline(__always) private func shareSplitColumns<T: UIViewController>(
+private func shareSplitColumns<T: UIViewController>(
   _ primary: T, _ secondary: T, _ frames: [CGRect]
 ) -> Bool { false }
 
@@ -296,14 +296,13 @@ final class SplitHost {
 }
 
 // Default zero-cost split column rect hook when `FoldHost.swift` is not linked (`P9`).
-@inline(__always)
-private func engineSplitColumnFrames<T: UIView>(
-  _: T, activeCols: [UInt32], height: CGFloat
-) -> [CGRect] { [] }
+private func engineSplitColumnFrames(_: some UIView, activeCols: [UInt32], height: CGFloat)
+  -> [CGRect]
+{ [] }
 
-@inline(__always) private func searchDetailStack<T: UINavigationController>(
+private func searchDetailStack<T: UINavigationController>(
   _ nav: T, _ pages: [UIViewController]
 ) -> [UIViewController]? { nil }
-@inline(__always) private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
+private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {
   nil
 }

@@ -219,6 +219,34 @@ extension ExactMacAppDelegate {
     }
     checkOwner(send)
     checkMuted(false)
+    let center = NotificationCenter.default
+    func resign(_ name: Notification.Name) {
+      center.post(name: name, object: NSApp)
+      window.resignKey()
+    }
+    func reactivate() {
+      window.becomeKey()
+      center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    }
+
+    resign(NSApplication.willResignActiveNotification)
+    precondition(!handler.validateMenuItem(mark))
+    choose(mark)
+    reactivate()
+    checkTitles(false)
+    checkMuted(false)
+    precondition(mark.menu === edit && handler.validateMenuItem(mark))
+
+    // A change while hidden must update the same items and transfer both shortcuts.
+    resign(NSApplication.willHideNotification)
+    precondition(host.performAccessiblePress(UInt32(mute.tag)))
+    reactivate()
+    checkMuted(true)
+    checkOwner(retry)
+    precondition(selectAll.keyEquivalent == "a" && forwardItem.keyEquivalent.isEmpty)
+    choose(mute)
+    checkMuted(false)
+    checkOwner(send)
     choose(mute)
     checkMuted(true)
     checkOwner(retry)
@@ -399,6 +427,35 @@ extension ExactMacAppDelegate {
     handler.setProjectedMenuItems(replacement)
     precondition(!handler.validateMenuItem(stale))
     handler.publishCommands()
+    let retainedMark = edit.items.first { $0.title == "Mark read" }!
+    resign(NSApplication.willHideNotification)
+    handler.setProjectedMenuItems(replacement)
+    reactivate()
+    precondition(!handler.validateMenuItem(retainedMark))
+    handler.publishCommands()
+
+    // A panel can become key before the app reactivates.
+    let beforePanel = edit.items.first { $0.title == "Mark read" }!
+    resign(NSApplication.willResignActiveNotification)
+    let foreignPanel = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+      styleMask: [.titled], backing: .buffered, defer: true)
+    center.post(name: NSWindow.didBecomeKeyNotification, object: foreignPanel)
+    checkWindowMenu(active: false)
+    precondition(selectAll.keyEquivalent == "a" && bar.items.elementsEqual(standard, by: ===))
+    reactivate()
+    guard contains(edit, "Mark read"), !handler.validateMenuItem(beforePanel) else {
+      fatalError("reactivating after a foreign panel did not reinstall menus")
+    }
+    checkWindowMenu(active: true)
+
+    // The app may also return with no key window.
+    resign(NSApplication.willResignActiveNotification)
+    center.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    checkWindowMenu(active: false)
+    precondition(bar.items.elementsEqual(standard, by: ===))
+    window.becomeKey()
+    checkTitles(false)
     window.resignKey()
     checkWindowMenu(active: false)
     let inactiveDock = dock(false)
@@ -412,5 +469,13 @@ extension ExactMacAppDelegate {
     for (menu, original) in zip([app, edit, windows], builtIns) {
       precondition(menu.items.elementsEqual(original, by: ===))
     }
+
+    // A standalone window can close without a registry or a window delegate.
+    window.becomeKey()
+    resign(NSApplication.willResignActiveNotification)
+    checkWindowMenu(active: true)
+    window.close()
+    checkWindowMenu(active: false)
+    precondition(bar.items.elementsEqual(standard, by: ===))
   }
 }

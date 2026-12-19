@@ -2,15 +2,15 @@ import assert from 'node:assert/strict';
 import {test} from 'bun:test';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 
-export function transferCases({source, redirectSource, variant, drive, serve, eventually, replaceOnce, engines, release}) {
+export function transferCases({records, recordDeparture, source, redirectSource, variant, drive, serve, eventually, replaceOnce, engines, release}) {
   async function wrongPress(engine, wrong, seed) {
     const site = release();
     const start = performance.now();
+    const errors = engine === 'webkit' && wrong === 2 ? ['Cannot load script due to integrity mismatch'] : [];
     await drive(engine, site, async ({page, open, requested, ended, arrived}) => {
       page.setDefaultTimeout(3000);
-      const records = () => page.evaluate(() => navigation.entries().map(entry => entry.getState()));
       await page.getByTestId('increment').click();
-      const before = await records();
+      const before = await records(page);
       await page.evaluate(() => {
         self.refusal = null;
         navigation.addEventListener('navigateerror', event => { self.refusal = event.message; });
@@ -22,8 +22,8 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
       await eventually(() => requested().length === 2, 'the same click requests a fresh body after the invalid press');
       if (wrong === 2) {
         await eventually(() => page.evaluate(() => self.refusal !== null), 'the second invalid body refuses the click');
-        assert.equal(new URL(page.url()).pathname, '/');
-        assert.deepEqual(await records(), before);
+        await eventually(() => new URL(page.url()).pathname === '/', 'the invalid body restores the cold address');
+        recordDeparture(before, await records(page));
         await page.evaluate(() => document.querySelector('[data-testid=increment]').click());
         await page.evaluate(() => document.querySelector('[data-testid=open]').click());
       }
@@ -31,7 +31,7 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
       assert.equal(await page.getByTestId('count').textContent(), String(wrong));
       assert.deepEqual(requested().map(row => row.status), Array(wrong + 1).fill(200));
       console.info('WRONG_PRESS_WORK', JSON.stringify({engine, wrong, requests:requested().length, ms:performance.now()-start}));
-    }, {policy:'uncacheable', seed, reply(row, transfers) {
+    }, {policy:'uncacheable', seed, errors, reply(row, transfers) {
       if (row.path === site.regions.templates.item && transfers.filter(r => r.path === row.path).length <= wrong) {
         return new Response(wrong === 1 ? '<html>Sign in</html>' : 'void 0', {
           headers:{'content-type':wrong === 1 ? 'text/html' : 'text/javascript', 'cache-control':'no-store'},
@@ -51,14 +51,14 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
       entries: navigation.entries().map(entry => [new URL(entry.url).pathname + new URL(entry.url).search, entry.getState()])}));
     try {
       await drive(engine, site, async ({page, arrived, requested, transfers, responses}) => {
-        const before = await page.evaluate(() => navigation.entries().map(entry => entry.getState()));
+        const before = await records(page);
         await page.mouse.down();
         await eventually(() => requested().length === 1, 'the press reaches the held response');
         await page.mouse.up();
         await eventually(() => transfers.some(row => row.path === site.regions.continuation), 'the first click is pending');
         assert.equal(requested().length, 1);
-        assert.equal(new URL(page.url()).pathname, '/');
-        assert.deepEqual(await page.evaluate(() => navigation.entries().map(entry => entry.getState())), before);
+        assert.equal(await page.evaluate(() => location.pathname), '/items/one');
+        recordDeparture(before, await records(page));
         await page.evaluate(() => {
           self.marker = 'same document';
           self.arrivals = 0;
@@ -71,10 +71,7 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
             document.body.prepend(a);
           });
           await page.getByTestId('elsewhere').click();
-          // WebKit cancels the held fetch when the press elsewhere starts, so the first
-          // navigation's own retry is served and commits before the press elsewhere does.
-          const arrivals = engine === 'webkit' ? 2 : 1;
-          await eventually(() => page.evaluate(n => self.arrivals === n && !navigation.transition, arrivals),
+          await eventually(() => page.evaluate(() => self.arrivals === 1 && !navigation.transition),
             'the press elsewhere arrives while the first body is held');
           assert.equal((await shown(page)).url, '/');
           assert.equal((await shown(page)).marker, 'same document', 'the press elsewhere navigates in place');
@@ -283,19 +280,19 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
   }, 15000);
 
   for (const routes of [3, 24]) {
-    test(`a missing required redirect is requested, refused and retried/${routes}`, async () => {
+    test(`a failed redirect loads the linked document and the next attempt retries it/${routes}`, async () => {
       const code = action(redirectSource, '    nav = go(nav, target)').replace('  state count = 0',
         '  state count = 0\n  state target = "/other"');
       const site = variant('redirect-demand', extended(code, routes));
       const target = site.regions.templates.other;
       await drive('chromium', site, async ({page, transfers}) => {
         await page.getByTestId('increment').click();
-        const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
+        const before = await records(page);
         const start = performance.now();
-        assert.ok((await navigate(page, '/items/one')).includes(target), 'the refused demand names its template');
-        assert.equal(new URL(page.url()).pathname, '/');
-        assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
-        assert.equal(await page.getByTestId('count').textContent(), '1');
+        await fallback(page, '/items/one', 'item');
+        recordDeparture(before, await records(page));
+        await page.goto(new URL('/', page.url()).href);
+        await page.getByTestId('increment').click();
         assert.equal(transfers.length, 4, 'one demand follows the first link’s three required transfers');
         await navigate(page, '/items/one');
         assert.equal(new URL(page.url()).pathname, '/other');
@@ -309,7 +306,7 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
 
   const staticHints = [
     ['local', action(redirectSource, '    let target = "/other"\n    nav = go(nav, target)')],
-    ['constant function', 'fn redirectPath(id: string): string = "/other"\n\n' + action(redirectSource, '    nav = go(nav, redirectPath(url))')],
+    ['constant function', 'fn redirectPath(id: string) -> string = "/other"\n\n' + action(redirectSource, '    nav = go(nav, redirectPath(url))')],
     ['branch join', action(redirectSource, '    nav = go(nav, count > 0 ? "/other" : "/")')],
   ];
   for (const [shape, code] of staticHints) {
@@ -356,10 +353,12 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
       '    nav = select(nav, name)').replace('  state count = 0', '  state count = 0\n  state name = "other"'), '/other'],
     ['map', action(nested, '    let routes = [url].map(address => go(nav, address))\n    nav = match routes.at(0) { case some(value) => value, case none => nav }'), '/items/one'],
   ]) {
-    test(`only selected templates are required for a navigate ${name}`, async () => {
-      const site = variant('navigate-shape', code);
+    for (const dev of [false, true]) test(`a navigate ${name} stamps the selected route/${dev ? 'dev' : 'release'}`, async () => {
+      const site = variant('navigate-shape', code, dev);
       await drive('chromium', site, async ({page, transfers}) => {
         assert.equal(await navigate(page, '/items/one'), want);
+        assert.equal(await page.evaluate(() => navigation.currentEntry.getState().router.stack.at(-1)[2]), want);
+        if (dev) return;
         const allowed = [site.regions.templates.item, site.regions.templates.home, site.regions.continuation];
         if (want==='/other') allowed.push(site.regions.templates.other);
         assert.deepEqual(transfers.map(row => row.path).sort(), allowed.sort());
@@ -390,10 +389,10 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
     const target = site.regions.templates.other;
     try {
       await drive('chromium', site, async ({page, transfers}) => {
-        const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
+        const before = await records(page);
         const arrived = navigate(page, '/items/one');
         await demanded.promise;
-        assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
+        recordDeparture(before, await records(page));
         await page.getByTestId('increment').click();
         assert.equal(await page.getByTestId('count').textContent(), '1');
         held.resolve();
@@ -421,10 +420,10 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
     const target = site.regions.templates.item;
     await drive('chromium', site, async ({page, transfers}) => {
       await page.getByTestId('arm').click();
-      const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
-      assert.ok((await navigate(page, '/items/one')).includes(target), 'the refused body names its template');
-      assert.equal(new URL(page.url()).pathname, '/');
-      assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
+      const before = await records(page);
+      assert.ok((await navigate(page, '/items/one')).endsWith(target.slice(1)), 'the refused body names its template');
+      await eventually(() => new URL(page.url()).pathname === '/', 'the failed factory restores the cold address');
+      recordDeparture(before, await records(page));
       await page.getByTestId('increment').click();
       await page.evaluate(() => clockAdvance(40));
       const counts = await page.evaluate(() => ['count', 'ticks'].map(id =>
@@ -437,15 +436,18 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
       transfers.filter(r => r.path === target).length === 1 ? script('throw Error("Cold template threw")') : undefined});
   }, 15000);
 
-  test('a noncallable live factory is refused and the repaired body is requested', async () => {
+  test('an invalid live factory falls back to a document and the next attempt requests the repaired body', async () => {
     const site = variant('factory-live', withOther);
     const target = site.regions.templates.other;
     await drive('chromium', site, async ({page, transfers}) => {
       assert.equal(await navigate(page, '/items/one'), '/items/one');
-      const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
-      assert.ok((await navigate(page, '/other')).includes(target), 'the refused body names its template');
-      assert.equal(new URL(page.url()).pathname, '/items/one');
-      assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
+      const before = await records(page);
+      await fallback(page, '/other', 'other');
+      const states = await records(page);
+      assert.equal(states.length, before.length + 1);
+      assert.deepEqual(states.at(-2).router, before.at(-1).router);
+      await page.goto(new URL('/', page.url()).href);
+      assert.equal(await navigate(page, '/items/one'), '/items/one');
       assert.equal(await navigate(page, '/other'), '/other');
       assert.equal(await page.getByTestId('other').textContent(), 'Other');
       assert.equal(transfers.filter(row => row.path === target).length, 2);
@@ -460,6 +462,7 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
         await page.getByTestId('arm').click();
         await page.evaluate(() => clockAdvance(20));
         await navigate(page, '/items/one');
+        await page.getByTestId('open').waitFor();
         await page.evaluate(() => clockAdvance(39));
         assert.equal(await page.getByTestId('ticks').textContent(), '0');
         await page.evaluate(() => clockAdvance(40));
@@ -471,13 +474,13 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
   test('a page with only a navigate handler still redirects in release', async () => {
     const code = redirectSource
       .replace('home "/" render=build', 'home "/" render=request')
-      .replace('  state count = 0\n  action increment\n    count = count + 1\n', '')
-      .replace('      button press=increment testId="increment"\n        text count.toString() testId="count"\n', '');
+      .replace('  state count = 0\n  action increment:\n    count = count + 1\n', '')
+      .replace('      button press=increment testId="increment":\n        text count.toString() testId="count"\n', '');
     for (const development of [true, false]) {
       const site = variant('only-navigate', code, development);
       await drive('chromium', site, async ({page}) => {
         await page.evaluate(() => document.querySelector('[data-testid=open]').click());
-        await eventually(() => new URL(page.url()).pathname !== '/', 'the link finishes');
+        await eventually(() => new URL(page.url()).pathname === '/other', 'the redirect finishes');
         assert.equal(new URL(page.url()).pathname, '/other', development ? 'development route' : 'release route');
         assert.equal(await page.getByTestId('other').textContent(), 'Other');
       });
@@ -526,7 +529,14 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
 
 }
 
-function navigate(page, path) {
+async function fallback(page, path, pane) {
+  const loaded = page.waitForResponse(r => r.request().isNavigationRequest() && new URL(r.url()).pathname === path);
+  await navigate(page, path);
+  assert.equal((await loaded).status(), 200);
+  await page.getByTestId(pane).waitFor();
+}
+
+export function navigate(page, path) {
   return page.evaluate(raw => {
     const {committed, finished} = navigation.navigate(raw);
     committed.catch(() => {});

@@ -22,6 +22,7 @@ pub fn param(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     f.stack.push(f.scope.param(s.operand as u16, s.pc)?);
     Ok(())
 }
+#[inline]
 fn scope_depth(f: &Frame<'_>, s: &Step) -> Result<u16, Trap> {
     f.cut
         .checked_add(s.operand as u16)
@@ -48,40 +49,50 @@ pub fn bound(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
 }
 
 pub fn field(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let Value::Record(fields) = f.pop(s.pc)? else {
+    let top = f.top_mut(s.pc)?;
+    let Value::Record(fields) = top else {
         return Err(s.mismatch(Opcode::Field));
     };
     let index = s.operand as u16;
-    f.stack.push(
-        fields
-            .get(index as usize)
-            .cloned()
-            .ok_or_else(|| Trap::BadField { pc: s.pc, index })?,
-    );
+    let value = fields
+        .get(index as usize)
+        .cloned()
+        .ok_or_else(|| Trap::BadField { pc: s.pc, index })?;
+    *top = value;
     Ok(())
 }
 pub fn concat(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let b = f.pop(s.pc)?;
-    let a = f.pop(s.pc)?;
-    let (Some(a), Some(b)) = (a.as_str(), b.as_str()) else {
+    let top = f.top_mut(s.pc)?;
+    if !top.is_str() || !b.is_str() {
         return Err(s.mismatch(Opcode::Concat));
-    };
-    let total = a.len().saturating_add(b.len());
+    }
+    let a_len = top.text_len();
+    let b_len = b.text_len();
+    let total = a_len.saturating_add(b_len);
     if total > MAX_STRING {
         return Err(Trap::StringTooLong { pc: s.pc });
     }
-    if total <= 32 {
-        let mut buf = [0u8; 32];
-        buf[..a.len()].copy_from_slice(a.as_bytes());
-        buf[a.len()..total].copy_from_slice(b.as_bytes());
-        // SAFETY: `a` and `b` are valid UTF-8 strings.
+    if b_len == 0 {
+        return Ok(());
+    }
+    if a_len == 0 {
+        *top = b;
+        return Ok(());
+    }
+    let (a, b) = (top.text(), b.text());
+    if total <= 256 {
+        let mut buf = [0u8; 256];
+        buf[..a_len].copy_from_slice(a.as_bytes());
+        buf[a_len..total].copy_from_slice(b.as_bytes());
+        // `a` and `b` are valid UTF-8 strings.
         let joined = core::str::from_utf8(&buf[..total]).unwrap();
-        f.stack.push(Value::str(joined));
+        *top = Value::str(joined);
     } else {
         let mut s = alloc::string::String::with_capacity(total);
         s.push_str(a);
         s.push_str(b);
-        f.stack.push(Value::str(&s));
+        *top = Value::str(&s);
     }
     Ok(())
 }
@@ -92,9 +103,7 @@ fn arithmetic(
     binary: fn(f64, f64) -> f64,
 ) -> Result<(), Trap> {
     let b = f.pop(s.pc)?;
-    let Some(a) = f.stack.last_mut() else {
-        return Err(Trap::StackUnderflow { pc: s.pc });
-    };
+    let a = f.top_mut(s.pc)?;
     let (Value::Number(a), Value::Number(b)) = (a, b) else {
         return Err(s.mismatch(op));
     };
@@ -113,30 +122,38 @@ pub fn div(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     arithmetic(f, s, Opcode::Div, |a, b| a / b)
 }
 pub fn neg(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let n = f
-        .pop(s.pc)?
-        .as_number()
-        .ok_or_else(|| s.mismatch(Opcode::Neg))?;
-    f.stack.push(Value::Number(-n));
+    let Value::Number(n) = f.top_mut(s.pc)? else {
+        return Err(s.mismatch(Opcode::Neg));
+    };
+    *n = -*n;
     Ok(())
 }
 pub fn equal(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let same_requested = s.operand == 0;
+    let b = f.pop(s.pc)?;
+    let top = f.top_mut(s.pc)?;
     let op = if same_requested {
         Opcode::Eq
     } else {
         Opcode::Ne
     };
-    let b = f.pop(s.pc)?;
-    let a = f.pop(s.pc)?;
-    let same = compare(&a, &b, false).ok_or_else(|| s.mismatch(op))?;
-    f.stack.push(Value::Bool(same == same_requested));
+    let same = compare(top, &b, false).ok_or_else(|| s.mismatch(op))?;
+    *top = Value::Bool(same == same_requested);
     Ok(())
 }
 pub(crate) fn compare(a: &Value, b: &Value, bits: bool) -> Option<bool> {
     Some(match (a, b) {
         (Value::Number(a), Value::Number(b)) if bits => a.to_bits() == b.to_bits(),
         (Value::Number(a), Value::Number(b)) => a == b,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (exact_plan::str_value!(), exact_plan::str_value!()) => {
+            a.text_len() == b.text_len() && (Value::same_str(a, b) || a == b)
+        }
+        (Value::Unit, Value::Unit) => true,
+        (Value::Option(Some(a)), Value::Option(Some(b))) => {
+            bits && alloc::rc::Rc::ptr_eq(a, b) || compare(a, b, bits)?
+        }
+        (Value::Option(a), Value::Option(b)) => a.is_none() && b.is_none(),
         // One allocation holds the same bits; equality must still read a NaN.
         (Value::List(a), Value::List(b)) | (Value::Record(a), Value::Record(b))
             if bits && exact_plan::Items::ptr_eq(a, b) =>
@@ -154,16 +171,12 @@ pub(crate) fn compare(a: &Value, b: &Value, bits: bool) -> Option<bool> {
             }
             true
         }
-        (Value::Option(Some(a)), Value::Option(Some(b))) => compare(a, b, bits)?,
-        (Value::Option(a), Value::Option(b)) => a.is_none() && b.is_none(),
-        (Value::Unit, Value::Unit) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        _ => a.as_str()? == b.as_str()?,
+        _ => return None,
     })
 }
 pub fn jump(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let next = s.operand as usize;
-    if next < f.next || f.callbacks.last().is_some_and(|c| next > c.end) {
+    if next < f.next || f.active_callback().is_some_and(|c| next > c.end) {
         return Err(Trap::BadJump {
             pc: s.pc,
             target: f.wire(next),
@@ -184,9 +197,10 @@ pub fn none(f: &mut Frame<'_>, _: &Step) -> Result<(), Trap> {
     Ok(())
 }
 pub fn some(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let v = Value::some(f.pop(s.pc)?);
+    let top = f.top_mut(s.pc)?;
+    let v = Value::some(core::mem::take(top));
     bounds::check(&v, s.pc)?;
-    f.stack.push(v);
+    *top = v;
     Ok(())
 }
 fn collect(
@@ -195,11 +209,7 @@ fn collect(
     count: usize,
     build: fn(exact_plan::Items) -> Value,
 ) -> Result<(), Trap> {
-    let at = f
-        .stack
-        .len()
-        .checked_sub(count)
-        .ok_or_else(|| Trap::StackUnderflow { pc })?;
+    let at = f.arguments(count).ok_or(Trap::StackUnderflow { pc })?;
     let value = build(f.stack.drain(at..).into());
     bounds::check(&value, pc)?;
     f.stack.push(value);
@@ -218,18 +228,14 @@ pub fn greater(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     ordered(f, s, Opcode::Gt, f64::gt, core::cmp::Ordering::is_gt)
 }
 pub fn not(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let Value::Bool(value) = f.pop(s.pc)? else {
+    let Value::Bool(value) = f.top_mut(s.pc)? else {
         return Err(s.mismatch(Opcode::Not));
     };
-    f.stack.push(Value::Bool(!value));
+    *value = !*value;
     Ok(())
 }
 pub fn if_none(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    match f
-        .stack
-        .last()
-        .ok_or_else(|| Trap::StackUnderflow { pc: s.pc })?
-    {
+    match f.top_mut(s.pc)? {
         Value::Option(None) => jump(f, s),
         Value::Option(Some(_)) => Ok(()),
         _ => Err(s.mismatch(Opcode::JumpIfNone)),
@@ -239,13 +245,15 @@ pub fn pop(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     f.pop(s.pc).map(drop)
 }
 pub fn unwrap(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let value = match f.pop(s.pc)? {
-        Value::Option(Some(value)) => (*value).clone(),
-        Value::Option(None) => return Err(Trap::UnwrapNone { pc: s.pc }),
-        _ => return Err(s.mismatch(Opcode::Unwrap)),
-    };
-    f.stack.push(value);
-    Ok(())
+    let top = f.top_mut(s.pc)?;
+    match core::mem::take(top) {
+        Value::Option(Some(value)) => {
+            *top = alloc::rc::Rc::unwrap_or_clone(value);
+            Ok(())
+        }
+        Value::Option(None) => Err(Trap::UnwrapNone { pc: s.pc }),
+        _ => Err(s.mismatch(Opcode::Unwrap)),
+    }
 }
 /// IEEE subtraction, as the current engine and the reference subtract.
 pub fn sub(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
@@ -283,15 +291,15 @@ fn ordered(
     texts: fn(core::cmp::Ordering) -> bool,
 ) -> Result<(), Trap> {
     let right = f.pop(s.pc)?;
-    let left = f.pop(s.pc)?;
-    let holds = match (&left, &right) {
+    let left = f.top_mut(s.pc)?;
+    let holds = match (&*left, &right) {
         (Value::Number(a), Value::Number(b)) => numbers(a, b),
         _ => texts(strings::order(
             left.as_str().ok_or_else(|| s.mismatch(op))?,
             right.as_str().ok_or_else(|| s.mismatch(op))?,
         )),
     };
-    f.stack.push(Value::Bool(holds));
+    *left = Value::Bool(holds);
     Ok(())
 }
 pub fn less(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
@@ -305,56 +313,5 @@ pub fn at_least(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::rem_f64;
-
-    #[test]
-    fn rem_f64_matches_fmod_on_integers_signs_and_edges() {
-        let cases: &[f64] = &[
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            2.0,
-            -2.0,
-            3.0,
-            -3.0,
-            5.0,
-            -5.0,
-            6.0,
-            -6.0,
-            17.0,
-            -17.0,
-            0.5,
-            -0.5,
-            2.5,
-            -2.5,
-            9_007_199_254_740_991.0,
-            -9_007_199_254_740_991.0,
-            9_007_199_254_740_992.0,
-            -9_007_199_254_740_992.0,
-            1e20,
-            -1e20,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NAN,
-        ];
-        for &a in cases {
-            for &b in cases {
-                let got = rem_f64(a, b);
-                let want = a % b;
-                if want.is_nan() {
-                    assert!(got.is_nan(), "expected NaN for {a:?} % {b:?}, got {got:?}");
-                } else {
-                    assert_eq!(
-                        got.to_bits(),
-                        want.to_bits(),
-                        "mismatch for {a:?} % {b:?}: got {got:?} ({:#x}), want {want:?} ({:#x})",
-                        got.to_bits(),
-                        want.to_bits(),
-                    );
-                }
-            }
-        }
-    }
-}
+#[path = "expressions_tests.rs"]
+mod tests;

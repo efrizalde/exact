@@ -33,7 +33,7 @@ use exact_core::scene_delta::{Field, StringProperty};
 use exact_core::{SlotId, Turn};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_core_regions::template::gated::{self, Gate, Stand};
-use exact_core_regions::template::{Forest, Hook, Keyed, Rendered, Sole, SoleSite};
+use exact_core_regions::template::{address, Forest, Hook, Keyed, Rendered, Sole, SoleSite};
 use exact_plan::{BindingKind, NodesId, Opcode, Plan, StrId, Value};
 
 /// The region link with the tab panels: the plan's program wrapped with its panels, its
@@ -315,12 +315,6 @@ impl<'a> Blocks<'a> {
     }
 }
 
-/// The address of the occurrence `identity` of the region at `path`.
-#[inline]
-fn address(path: &str, identity: &str) -> String {
-    format!("{path}:{}:{identity}", identity.len())
-}
-
 /// Passes each keyed region an occurrence's render keeps to the rows' own hook, and records
 /// its site.
 struct Holes<'a, 'h> {
@@ -337,6 +331,13 @@ impl Sole for Holes<'_, '_> {
 
     fn tracks_owned(&self) -> bool {
         self.keep.tracks_owned()
+    }
+
+    fn row_style(
+        &mut self,
+        region: u32,
+    ) -> Option<&mut Option<exact_core_regions::template::RowStyle>> {
+        self.keep.row_style(region)
     }
 
     fn entered_fill(&self) {
@@ -466,27 +467,46 @@ fn lower<const ROWS: u32, const WINDOWS: bool>(
         kids.sort_unstable_by_key(|&c| mounted[c].order);
         mounted[i].kids = kids;
     }
+    let windows: Vec<u32> = if WINDOWS {
+        (0..p.nodes.len() as u32)
+            .filter(|&n| crate::lists::enabled(p, NodesId(n)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let window_link = (WINDOWS
+        && !windows.is_empty()
+        && (root
+            || windows.binary_search(&span.parent.0).is_ok()
+            || forest(program.as_ref())
+                .map_err(|_| "regions.container")?
+                .any_binding_under(p, &windows, |id| informs_tabs(p, id))))
+    .then_some(WindowLink(window_selection));
     Ok(Box::new(Tabbed {
         forest: program,
         panels,
-        windows: if WINDOWS {
-            (0..p.nodes.len() as u32)
-                .filter(|&n| crate::lists::enabled(p, NodesId(n)))
-                .collect()
-        } else {
-            Vec::new()
-        },
-        window_link: if WINDOWS {
-            Some(WindowLink(window_selection))
-        } else {
-            None
-        },
+        windows,
+        window_link,
         mounted,
         parent: span.parent,
         first: span.first,
         root,
         seen: RefCell::default(),
     }))
+}
+
+// An id affects selection only on a panel. A dynamic role can become a panel on any turn.
+fn informs_tabs(p: &Plan, id: exact_plan::BindingsId) -> bool {
+    let b = p.binding(id);
+    if b.kind != BindingKind::Prop {
+        return false;
+    }
+    match READ.iter().position(|r| *r as u16 == b.id) {
+        Some(ROLE) => crate::direct(&p.code_at(b.expr), Opcode::Str)
+            .is_none_or(|s| matches!(p.str(StrId(s)), "tab" | "tablist" | "tabpanel")),
+        Some(ID) | None => false,
+        Some(_) => true,
+    }
 }
 
 /// Holds an unmade panel's children back; a panel made or asked for at its site is made.
@@ -1020,24 +1040,19 @@ fn facts_of(
         let kept = hole.is_some();
         // A contextual host can keep a declared virtual list as eager keyed rows.
         let window = !kept && tabbed.windows.binary_search(&n.declaration).is_ok();
-        let below = match read || kept || window {
-            true => {
-                out.push(Fact {
-                    up,
-                    direct,
-                    strings: entry.strings,
-                    selected: entry.selected,
-                    site: panel.then(|| n.row.key.clone()),
-                    contents: if window {
-                        Some(n.row.key.clone())
-                    } else {
-                        hole
-                    },
-                    window,
-                });
-                (Some(out.len() as u32 - 1), true)
-            }
-            false => (up, false),
+        let below = if read || kept || window {
+            out.push(Fact {
+                up,
+                direct,
+                strings: entry.strings,
+                selected: entry.selected,
+                site: panel.then(|| n.row.key.clone()),
+                contents: window.then(|| n.row.key.clone()).or(hole),
+                window,
+            });
+            (Some(out.len() as u32 - 1), true)
+        } else {
+            (up, false)
         };
         if !kept {
             stack.extend(n.children.iter().rev().map(|c| (c, below.0, below.1)));

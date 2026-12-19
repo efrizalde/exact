@@ -239,6 +239,16 @@ When the last live reader leaves a derive, retire its reverse subscriptions and 
 
 The keyed collection link unit maintains a **fixed-fanout counted order tree**, with fanout 32, over stable occurrence slots. Each internal entry carries logical occurrence count and rendered-child count. Leaves include zero-width filtered or conditional occurrences and the rendered widths of contributions that produce multiple children. Each rendered parent accounts for all its child contributions, including static and conditional siblings. A slot resolves to a leaf and its path by bounded-width parent references. Splitting or merging a node repairs at most one fixed-width block per level. When siblings merge or redistribute entries, only entries crossing the old boundary change their row locator or child block’s parent. A snapshot keeps sharing the locators of rows that stayed in their leaf. The turn journal retains the committed orders once. Each shared directory node and block is copied on its first write. Further edits to that path use its private storage. A refusal restores the journaled collection and mixed child order together. A standalone order edit retains its own root until all reservations succeed. A single leaf finds a slot among its at most 32 entries. The first split installs locators and gives each half its own entry buffer. The first directory node lives in the order’s shared arena. Further nodes use pages of one, two, four and up to 64 slots. A radix directory allocates only the branches that lead to those pages. Releasing the last node returns the page and its empty directory branches. Discarding a prepared extension restores the directory’s prior allocation even when the original order already spans several pages. An insertion descends once, recording each block and the widths before the row: while no block splits, each block above the leaf counts the row under the child it holds, and the row's rank is the width the descent read. A slot that has a locator is refused where its locator would be placed, with nothing changed, so an insertion into an order of several blocks reads the slot's place once. A whole reconcile whose wanted rows repeat the parent's keys in order compares each row with the one at its place and indexes no key, and an empty parent takes every row as an insertion. That comparison is one pass, which reads each held row once through the collection's counted accessor and charges each comparison where it is made, the pairs before a mismatch included: 1,000 rows whose last key alone changed count 2,999 comparisons to the mismatch and 3,000 for the matching by key that follows, and each row read twice. The parent of a declared tree keeps no index of its keys, which a receipt's matcher asks only of a source's rows. A turn's insertions that each begin where the one before ends are coalesced as one span of the parent's order.
 
+The collection directory groups sixteen consecutive parent slots so
+nearby parents share one directory entry. A group holds its first
+collection inline. When a second parent arrives, the group switches to
+an array of shared references until it empties. Each slot has one live
+owner. Lookup, edit and removal check the full handle, including its
+generation. With a retained root, a write copies the directory path
+and the changed collection. Other collections keep their storage.
+Thirty-three consecutive parents starting at slot zero use three entries
+(`nearby_collections_share_a_page_but_keep_their_generations`).
+
 A newly declared parent with a single child and no other site uses
 its source order as the rendered order. The trailing site marker has
 zero width. Before a structural receipt or a new sibling changes that
@@ -1092,6 +1102,24 @@ Window hooks keep their own accounting. With a 91-item selection projected
 to flags, changing two flags skips 89 three-node rows even when the header
 appears or disappears (`selection_reuses_unchanged_items_beside_a_conditional_header`).
 
+A window beside the loop keeps its own charge and subscriptions. In a
+30-item loop, changing two flags skips the other 28 three-node rows.
+A conditional with one container and an empty alternative can keep that
+container’s children separately when its arm owns no local slots. Closing
+the arm discards those subscriptions. A component with one container can
+do the same if its arguments are lazy or it has no arguments or local
+slots. A window that can affect tab selection still supplies its rows’
+panel facts. Check reachable component definitions and slot fills at mount.
+
+A mounted window row can recheck up to 16 bindings and conditions in the
+row’s scope. Reuse requires equal values, the same cell reads and no
+other consumer of the changed inputs in the row. Entering a branch shifts
+the depth of the loop item, so the row can recheck the condition alone.
+An expression that starts reading an enclosing item must track that read
+even if its value stays equal. Moving the hover between two rows in the
+60-item fixture evaluates at most eight nodes
+(`window_row_with_multiple_reactive_checks_skips_unchanged_hover_rows`).
+
 When a stateless row has one wrapper with invariant fields and one
 conditional child, a changed cell can leave the wrapper empty. Recheck
 the guard with the current item and index. Keep the wrapper only if the
@@ -1154,12 +1182,17 @@ style cascade. Commit the new charges, cached fields and subscriptions
 together. A refused update leaves all three intact
 (`a_refused_translation_keeps_the_old_charge_and_can_retry`).
 
-During one such refresh, the evaluator can use the same operand and
-local buffers for successive expressions. Each expression starts with
-empty stacks, fresh execution limits and its own scope. Return only
+A region render or refresh owns the operand and local buffers for its
+bindings. Nested derives and list callbacks share the execution limits
+and use only the operands above their own stack base. A derive sees only
+its own locals. A callback also sees its enclosing locals. Each binding
+starts with empty stacks, fresh execution limits and its own scope. Return only
 empty buffers to the group. Discard a failed frame in full. After
 warm-up, another numeric load, bind and return at the same depth makes
 zero stack allocations (`repeated_evaluation_reuses_capacity_only`).
+For 32 text rows that each read a derive and uppercase a short ASCII
+label, the render allocates at most one more time than the same rows
+with literal labels (`one_render_shares_the_stack_across_bindings_and_their_derives`).
 
 A presenter can keep a clipped group of passive boxes at their initial
 solver positions. Require one immutable collection with stable keys,

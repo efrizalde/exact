@@ -475,15 +475,12 @@ pub fn compile_applier_probe(
     let links_path = tmp.join("FoldLinks.swift");
     fs::write(&applier_path, &applier_src).unwrap();
     let applier = include_str!("../../../swift/Applier.swift");
-    let start = applier.find("  func childPositions<").unwrap();
-    let end = applier[start..].find("  func placeLayer(").unwrap();
-    let ordering = &applier[start..start + end];
     let extents = &applier[applier.find("    func preGrowScrollExtents").unwrap()..];
     let (extents, _) = extents.split_once("\n  #endif\n}").unwrap();
     let hooks = exact_apple_tool::build::emit_fold_hooks(true);
     fs::write(
         &links_path,
-        format!("{hooks}\nextension SessionView {{\n{ordering}\n{extents}}}\n"),
+        format!("{hooks}\nextension SessionView {{\n{extents}}}\n"),
     )
     .unwrap();
 

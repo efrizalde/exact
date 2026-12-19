@@ -426,3 +426,22 @@ fn node_marks_stay_dense_across_generations_and_handle_collisions() {
         assert!(!marks.contains(&collide));
     }
 }
+
+#[test]
+fn page_index_promotes_sparse_entry_when_dense_grows_past_it() {
+    let mut index = PageIndex::default();
+    index.insert(0, 10);
+    // Insert beyond dense_len + 16 so page 25 starts in the sparse tree.
+    index.insert(25, 250);
+    assert_eq!(index.get(25), Some(250));
+    // Advance dense_len past 25 in small steps so dense absorbs page 25.
+    index.insert(15, 150);
+    index.insert(30, 300);
+    assert_eq!(index.get(25), Some(250));
+    // Updating and removing page 25 must find it in dense rather than losing it.
+    index.update(25, 251);
+    assert_eq!(index.get(25), Some(251));
+    index.remove(25);
+    assert_eq!(index.get(25), None);
+    assert_eq!(index.get(30), Some(300));
+}

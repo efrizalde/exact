@@ -440,3 +440,68 @@ fn declared_child_uses_its_source_order_until_a_sibling_arrives() {
     assert_eq!(held.child_order(parent).len(), 1);
     assert_eq!(held.child_order(parent).get(0), Some(a));
 }
+
+#[test]
+fn nearby_collections_share_a_page_but_keep_their_generations() {
+    let mut s = CoreSession::new(1);
+    s.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let mount = |turn: &mut Turn<'_>| {
+        let parent = turn.layout_node(
+            "",
+            None,
+            LayoutKind::Container,
+            Constraints::default(),
+            StyleSite::default(),
+        )?;
+        attach(turn, parent)?;
+        Ok(parent)
+    };
+    let ids = s
+        .turn(|turn| (0..33).map(|_| mount(turn)).collect::<Result<Vec<_>, _>>())
+        .unwrap();
+    assert_eq!(s.keyed.items.iter().count(), 3);
+    let held = s.keyed.clone();
+    assert!(matches!(
+        held.items.get(2),
+        Some(CollectionGroup::One(c)) if c.base.parent == ids[32]
+    ));
+    let first = ids[0];
+    let stale = SlotId {
+        generation: first.generation + 1,
+        ..first
+    };
+    assert!(s.collection(stale).is_none());
+    s.keyed.detach(stale);
+    assert!(s.collection(first).is_some());
+    let change = |turn: &mut Turn<'_>| {
+        turn.remove(first)?;
+        let base = turn.collection(ids[1]).unwrap().base();
+        turn.apply_keyed(KeyedReceipt {
+            base,
+            edits: vec![],
+        })
+    };
+    assert!(s
+        .turn(|turn| {
+            change(turn)?;
+            Err::<(), _>(CoreFault::TypeMismatch)
+        })
+        .is_err());
+    assert!(s.collection(first).is_some());
+    assert_eq!(s.collection(ids[1]).unwrap().base().version, 0);
+    s.turn(change).unwrap();
+    assert!(s.collection(first).is_none());
+    assert_eq!(s.collection(ids[1]).unwrap().base().version, 1);
+    assert!(held.get(first).is_some());
+    assert_eq!(held.get(ids[1]).unwrap().base().version, 0);
+    assert!(core::ptr::eq(
+        held.get(ids[2]).unwrap(),
+        s.collection(ids[2]).unwrap()
+    ));
+    s.turn(|turn| ids[1..16].iter().try_for_each(|id| turn.remove(*id)))
+        .unwrap();
+    assert_eq!(s.keyed.items.iter().count(), 2);
+    assert!(ids[16..].iter().all(|id| s.collection(*id).is_some()));
+}

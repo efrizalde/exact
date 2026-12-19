@@ -436,10 +436,11 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        let hostless = test && exact_core_plan::lists::uses_window(&app.plan);
+        let plan = &app.plan;
+        let hostless = test && exact_core_plan::lists::uses_window(plan);
         let links = |column| {
             let mut links =
-                exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
+                exact_core_link::development(plan, column, accounts).with_wakelock(true);
             if let Some(regions) = &mut links.regions {
                 regions.hostless_lists = hostless;
             }
@@ -452,7 +453,7 @@ impl CoreEngine {
                 column,
             };
             if accounts || !matches!(column, StyleColumn::Web) {
-                return Self::selected(&app.plan, session, host, links);
+                return Self::selected(plan, session, host, links);
             }
             Self::product_with(app.plan.clone(), session, host, links, |plan, links| {
                 app.portable[usize::from(hostless)]
@@ -462,9 +463,8 @@ impl CoreEngine {
         };
         let portable = start(StyleColumn::Web, links(StyleColumn::Web));
         let mut engine = match (portable, test) {
-            #[cfg(not(exact_native))]
             (Err(_), true) => {
-                let writer = exact_core_link::app_clipboard_writer(&app.plan, &app.manifest)?;
+                let writer = exact_core_link::app_clipboard_writer(plan, &app.manifest)?;
                 let ios = Links {
                     native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
                     ..links(StyleColumn::Ios)
@@ -479,13 +479,14 @@ impl CoreEngine {
             if engine.admitted.used().contains_key("prop.autofocus") {
                 dev.autofocus = Some(Box::default());
             }
-            dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);
-            if app
-                .plan
-                .handlers
-                .iter()
-                .any(|h| h.event == EventKind::Resize)
+            dev.scroll_requests = authored_scroll::bound(plan).then(BTreeMap::new);
+            #[cfg(exact_native)]
             {
+                engine.select_declared_back_guards();
+                // The authored menu driver owns popovers, even without a UIKit presenter.
+                engine.view.sites.dialogs = false;
+            }
+            if plan.handlers.iter().any(|h| h.event == EventKind::Resize) {
                 dev.sizes = Some(Box::default());
             }
         }
@@ -626,14 +627,15 @@ where
         if listens(kind) {
             return kind;
         }
-        let authored = self.inspect.dev.as_ref().is_some_and(|dev| dev.authored);
+        let authored = self.authored_test();
         let root = self.view.sites.roots.first() == Some(&id);
         let control = self.view.sites.site(session.core(), id).map(|(k, _)| k);
         match (kind, control) {
             (Input, _) if authored && root && listens(Navigate) => Navigate,
             (Press, Some(Kind::Field)) if authored => Focus,
-            #[cfg(not(exact_native))]
-            (Press, Some(Kind::Checkbox | Kind::Switch)) => self.edit_kind(id).unwrap_or(kind),
+            (Press, Some(Kind::Checkbox | Kind::Switch)) if self.hostless_input() => {
+                self.edit_kind(id).unwrap_or(kind)
+            }
             _ => kind,
         }
     }
@@ -646,54 +648,7 @@ where
         let session = self.session.as_ref()?;
         let (node, kind) = match event {
             #[cfg(exact_native)]
-            Event::Native { target, kind, .. } => (
-                target.node,
-                match kind {
-                    exact_scene::NativeEvent::Activate => EventKind::Press,
-                    exact_scene::NativeEvent::Close => EventKind::Close,
-                    exact_scene::NativeEvent::Toggle => EventKind::Toggle,
-                    exact_scene::NativeEvent::RequestClose => EventKind::Cancel,
-                    exact_scene::NativeEvent::Navigate => EventKind::Navigate,
-                    exact_scene::NativeEvent::Key => EventKind::Key,
-                    exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave => {
-                        EventKind::Hover
-                    }
-                    exact_scene::NativeEvent::PointerDown => EventKind::Pointerdown,
-                    exact_scene::NativeEvent::PointerMove => EventKind::Pointermove,
-                    exact_scene::NativeEvent::PointerUp => EventKind::Pointerup,
-                    exact_scene::NativeEvent::SwipeRight => EventKind::Swiperight,
-                    exact_scene::NativeEvent::SwipeLeft => EventKind::Swipeleft,
-                    exact_scene::NativeEvent::DetentRelease => EventKind::Detentrelease,
-                    exact_scene::NativeEvent::HeightRelease => EventKind::Heightrelease,
-                    exact_scene::NativeEvent::TransformRelease => EventKind::Transformrelease,
-                    exact_scene::NativeEvent::TransformGeometry => EventKind::Transformgeometry,
-                    exact_scene::NativeEvent::DoubleTap => EventKind::Dblclick,
-                    exact_scene::NativeEvent::LongPress => EventKind::Longpress,
-                    exact_scene::NativeEvent::Pan => EventKind::Pan,
-                    exact_scene::NativeEvent::PanCancel => EventKind::Pancancel,
-                    exact_scene::NativeEvent::PanRelease => EventKind::Panrelease,
-                    exact_scene::NativeEvent::ReorderDrop => EventKind::Reorderdrop,
-                    exact_scene::NativeEvent::Focus => EventKind::Focus,
-                    exact_scene::NativeEvent::Blur => EventKind::Blur,
-                    exact_scene::NativeEvent::Contextmenu => EventKind::Contextmenu,
-                    exact_scene::NativeEvent::DragStart => EventKind::Dragstart,
-                    exact_scene::NativeEvent::DragEnd => EventKind::Dragend,
-                    exact_scene::NativeEvent::LocalDrop
-                    | exact_scene::NativeEvent::LocalDropPreviewed => EventKind::Drop,
-                    exact_scene::NativeEvent::LocalEnter => EventKind::Dragenter,
-                    exact_scene::NativeEvent::LocalOver => EventKind::Dragover,
-                    exact_scene::NativeEvent::LocalLeave => EventKind::Dragleave,
-                    exact_scene::NativeEvent::ControlInput => EventKind::Input,
-                    exact_scene::NativeEvent::ControlChange => EventKind::Change,
-                    exact_scene::NativeEvent::Load => EventKind::Load,
-                    exact_scene::NativeEvent::ImageError => EventKind::Error,
-                    exact_scene::NativeEvent::Message => EventKind::Message,
-                    exact_scene::NativeEvent::IntrinsicSize => return None,
-                    exact_scene::NativeEvent::Submit => EventKind::Submit,
-                    exact_scene::NativeEvent::Refresh => EventKind::Refresh,
-                    exact_scene::NativeEvent::ScrollDragStart => EventKind::Scrolldragstart,
-                },
-            ),
+            Event::Native { target, kind, .. } => (target.node, crate::input::native_kind(*kind)?),
             Event::KeyboardHeight { points }
                 if self
                     .window
@@ -1181,6 +1136,10 @@ where
         let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), self.links)?;
         let mut sites = publication::Sites::new(shared.clone(), admitted.used(), self.links)?;
         sites.back_guards = self.view.sites.back_guards;
+        #[cfg(exact_native)]
+        if self.authored_test() {
+            sites.dialogs = false;
+        }
         sites.drawn_bars = self.view.sites.drawn_bars;
         #[cfg(exact_canvas_images)]
         {

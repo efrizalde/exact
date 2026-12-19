@@ -55,7 +55,7 @@ pub enum WindowEvent {
     #[cfg(any(exact_host_appkit, test))]
     Owner(ContentOwnerId, Option<OwnerSample>),
     #[cfg(any(exact_host_appkit, test))]
-    ScrollGeometry(u64, ContentOwnerId, Option<SafeAreaInsets>),
+    ScrollGeometry(u64, ContentOwnerId, Option<ScrollMeasurement>),
     #[cfg(any(exact_host_appkit, test))]
     Sheet(ContentOwnerId, OwnerSample, Box<SheetGeometry>),
     #[cfg(any(exact_host_appkit, test))]
@@ -68,6 +68,10 @@ pub enum WindowEvent {
     ),
     #[cfg(exact_host_appkit)]
     TextScale(f32),
+    /// The host applies list placement requests, at this many points per
+    /// physical pixel (LLP 1172.002.001).
+    #[cfg(exact_host_appkit)]
+    PlaceLists(f64),
     PresentedDialogs(Vec<Node>),
 }
 enum Call<C> {
@@ -90,6 +94,8 @@ enum Admission {
     CoalesceScroll,
     ReserveOrWake,
     CoalescePointer,
+    #[cfg(any(test, exact_geometry_observers))]
+    BeforeRevision,
 }
 
 impl<C> Call<C> {
@@ -185,6 +191,8 @@ struct State<C> {
     next: Sequence,
     active: Option<Sequence>,
     in_turn: bool,
+    #[cfg(any(test, exact_geometry_observers))]
+    taking: bool,
     stopping: bool,
     notified: bool,
     pending_revision: bool,
@@ -393,6 +401,8 @@ where
                 next: 0,
                 active: None,
                 in_turn: true,
+                #[cfg(any(test, exact_geometry_observers))]
+                taking: false,
                 stopping: false,
                 notified: false,
                 pending_revision: false,
@@ -566,6 +576,12 @@ where
         if s.stopping {
             return Err(Verdict::Ended);
         }
+        #[cfg(any(test, exact_geometry_observers))]
+        if admission == Admission::BeforeRevision
+            && (s.taking || !matches!(s.published.revision, Ok(None)))
+        {
+            return Err(Verdict::Dropped);
+        }
         let replace = s.queue.back().is_some_and(|(_, tail)| match admission {
             Admission::CoalesceScroll | Admission::ReserveOrWake => {
                 call.follows_scroll(tail.changed_scroll())
@@ -636,6 +652,12 @@ where
     pub fn post_reserving_slot(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveSettlement)
     }
+    /// Reserve settlement and enqueue before the next take. A take in progress
+    /// or an unread revision returns Dropped so the host can sample again.
+    #[cfg(any(test, exact_geometry_observers))]
+    pub fn post_before_revision(&self, event: Event) -> Enqueued {
+        self.enqueue(Call::Post(event, None), Admission::BeforeRevision)
+    }
     /// Like post_reserving_slot, but a pointer move replaces a move for the same
     /// shown node at the queue's tail. True when it replaced that queued move.
     pub fn post_pointer_coalesced(&self, event: Event) -> Result<(Sequence, bool), Verdict> {
@@ -646,8 +668,9 @@ where
     pub fn post_scroll_coalesced(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::CoalesceScroll)
     }
-    /// Like post_scroll_coalesced, but on QueueFull wake the host to sample
-    /// the live view again when another input fits, even after a quiet turn.
+    /// Like post_scroll_coalesced, but on QueueFull wake the host when another
+    /// input fits, even after a quiet turn: it samples the live view again, or
+    /// sends again a placement answer, which nothing later replaces.
     pub fn post_scroll_or_wake(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveOrWake)
     }
@@ -697,6 +720,10 @@ where
     pub fn set_text_scale(&self, scale: f32) -> Enqueued {
         self.window(WindowEvent::TextScale(scale), Admission::ReserveSettlement)
     }
+    #[cfg(exact_host_appkit)]
+    pub fn place_lists(&self, pixel: f64) -> Enqueued {
+        self.window(WindowEvent::PlaceLists(pixel), Admission::ReserveSettlement)
+    }
 
     /// An owner can stop resizing after a refused report. Wake the host
     /// when it can retry without taking the settlement slot.
@@ -710,9 +737,9 @@ where
         &self,
         revision: u64,
         owner: ContentOwnerId,
-        adjusted: Option<SafeAreaInsets>,
+        sample: Option<ScrollMeasurement>,
     ) -> Enqueued {
-        let event = WindowEvent::ScrollGeometry(revision, owner, adjusted);
+        let event = WindowEvent::ScrollGeometry(revision, owner, sample);
         self.window(event, Admission::ReserveOrWake)
     }
 
@@ -834,7 +861,12 @@ fn publish<E: Engine>(
         if through.is_some() {
             s.pending_revision = !matches!(s.published.revision, Ok(None));
         }
-        through.filter(|_| !s.pending_revision)
+        let take = through.filter(|_| !s.pending_revision);
+        #[cfg(any(test, exact_geometry_observers))]
+        {
+            s.taking = take.is_some();
+        }
+        take
     };
     let revision = if take.is_some() {
         e.take_revision()
@@ -858,6 +890,10 @@ fn publish<E: Engine>(
     let actionable = actionable && !tests::quiet_delay(s.seed, notification.as_ref());
     s.active = None;
     s.in_turn = false;
+    #[cfg(any(test, exact_geometry_observers))]
+    {
+        s.taking = false;
+    }
     let retry = s.waiting_to_deliver && !s.full(true);
     if retry {
         s.waiting_to_deliver = false;

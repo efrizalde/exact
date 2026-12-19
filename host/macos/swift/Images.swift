@@ -711,9 +711,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
-    super.init(frame: frame)
-    wantsLayer = true
-    layerContentsRedrawPolicy = .onSetNeedsDisplay
+    super.init(frame: frame, autoresizes: true)
     imageLayer.actions = [
       "position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "contentsGravity": NSNull(),
     ]
@@ -721,16 +719,9 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     layer?.addSublayer(imageLayer)
   }
 
-  required init?(coder: NSCoder) {
-    preconditionFailure("create SceneImageView programmatically")
-  }
-
   deinit {
     if let (url, ticket) = interest { loader?.cancel(url, ticket) }
   }
-
-  override var isFlipped: Bool { true }
-  override var isOpaque: Bool { false }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     // Non-interactive images pass clicks through to enclosing buttons (`apps/shop`, `apps/apple-images`).
@@ -993,25 +984,16 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
 
   // AppKit can choose a single-resolution bitmap when drawing without a context.
   private func symbolBitmap(_ image: NSImage, size: CGSize, tint: NSColor?) -> CGImage? {
-    guard let width = Int(exactly: ceil(size.width * displayScale)),
-      let height = Int(exactly: ceil(size.height * displayScale)), width > 0, height > 0,
-      let space = CGColorSpace(name: CGColorSpace.sRGB),
-      let context = CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-    else { return nil }
-    context.scaleBy(x: displayScale, y: displayScale)
-    NSGraphicsContext.saveGraphicsState()
-    defer { NSGraphicsContext.restoreGraphicsState() }
-    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-    let rect = NSRect(origin: .zero, size: size)
-    image.draw(in: symbolRect(image.size, in: rect))
-    if let tint {
-      context.setBlendMode(.sourceIn)
-      context.setFillColor(tint.cgColor)
-      context.fill(rect)
+    guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    return macDrawBitmap(size, displayScale, space) { context in
+      let rect = NSRect(origin: .zero, size: size)
+      image.draw(in: symbolRect(image.size, in: rect))
+      if let tint {
+        context.setBlendMode(.sourceIn)
+        context.setFillColor(tint.cgColor)
+        context.fill(rect)
+      }
     }
-    return context.makeImage()
   }
 
   override func layout() {
@@ -1039,9 +1021,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     let h = cg.height
     guard w > 0, h > 0,
       let cs = CGColorSpace(name: CGColorSpace.sRGB),
-      let ctx = CGContext(
-        data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      let ctx = macBitmapContext(w, h, 1, cs)
     else { return cg }
     let rect = CGRect(x: 0, y: 0, width: w, height: h)
     ctx.draw(cg, in: rect)

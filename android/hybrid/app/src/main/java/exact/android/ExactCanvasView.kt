@@ -508,7 +508,7 @@ class ExactCanvasView(
         pendingScrolls = scene.queueScrollWrites(pendingScrolls, renderRootOverride)
     }
 
-    internal fun revealRows(buf: java.nio.ByteBuffer) {
+    internal fun revealRows(buf: java.nio.ByteBuffer, finalBatch: Boolean) {
         if (LIST_REVEALS) {
             val busy = dragging || gestures.isReorderAutoScrolling()
             val drag = if (busy) activeScrollId else 0
@@ -519,7 +519,7 @@ class ExactCanvasView(
                 // Stopping a swipe flushes its last offset. A reveal has already replaced it.
                 if (node.id == deferredScrollNodeId) deferredScrollNodeId = 0
                 stopFling(activeScrollId != node.id)
-                if (landing == null || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                if (landing == null || !finalBatch || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
                     applyScrollStep(node, ScrollStepResult(x, y))
                 } else {
                     pendingScrolls!!.remove(node.id)
@@ -756,11 +756,7 @@ class ExactCanvasView(
     private fun isOccludedByOpaqueChild(node: SceneNode, parentHasRadius: Boolean): Boolean {
         val pbOutId = if (ExactPredictiveBack.ENABLED && drawPbFrame != null) predictiveBack?.outgoingNodeId ?: 0 else 0
         return isNodeOccludedByOpaqueChild(
-            scene,
-            node,
-            parentHasRadius,
-            pbOutId,
-            nativeViewsEnabled,
+            scene, node, parentHasRadius, pbOutId, nativeViewsEnabled,
         ) { id -> gestures.transformFor(id) }
     }
 
@@ -1110,22 +1106,11 @@ class ExactCanvasView(
     }
 
     private fun invokePreLayerPunch(
-        punch: NativeViewPreLayerPunch?,
-        canvas: Canvas,
-        node: SceneNode,
-        wPx: Float,
-        hPx: Float,
+        punch: NativeViewPreLayerPunch?, canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float,
     ) {
         punch?.invoke(
-            canvas,
-            node,
-            wPx,
-            hPx,
-            density,
-            height.toFloat(),
-            gestures.hiddenReorderRowId,
-            gestures::transformFor,
-            ::punchVideoShape,
+            canvas, node, wPx, hPx, density, height.toFloat(),
+            gestures.hiddenReorderRowId, gestures::transformFor, ::punchVideoShape,
         )
     }
 
@@ -1137,6 +1122,12 @@ class ExactCanvasView(
     }
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (EXACT_VIDEO_CONTROLS_ENABLED && ax.isTouchExplorationActive() &&
+            event.actionMasked != MotionEvent.ACTION_HOVER_EXIT
+        ) {
+            val hit = hitTest(event.x / density, event.y / density)
+            if (hit.videoTap != null || hit.nativeViewId != 0 && scene.videoControls?.invoke(hit.nativeViewId) != null) return false
+        }
         if (ax.dispatchHoverEvent(event)) return true
         if (EXACT_NATIVE_VIEWS_ENABLED && ax.lastHoverWasNativePassthrough) return false
         if (super.dispatchHoverEvent(event)) return true
@@ -1207,7 +1198,7 @@ class ExactCanvasView(
                 val hitX = event.x / density
                 val hitY = event.y / density
                 val hits = fieldHit ?: hitTest(hitX, hitY)
-                if (nativeViewsEnabled && !handlingNativeHandoff && hits.nativeViewId != 0) {
+                if ((nativeViewsEnabled || EXACT_VIDEO_CONTROLS_ENABLED) && !handlingNativeHandoff && hits.nativeViewId != 0) {
                     downTargetId = 0
                     downTargetGen = 0
                     activeScrollId = 0
@@ -1230,7 +1221,9 @@ class ExactCanvasView(
                     gestures.onTouchEvent(event, hits.gestureChain(), hits.scrollId)
                 }
                 val pressed = scene.nodes[downTargetId]
-                if (downTargetId != 0 && pressed != null && hits.pressableW > 0f && hits.pressableH > 0f) {
+                if (downTargetId != 0 && pressed != null && hits.pressableW > 0f && hits.pressableH > 0f &&
+                    (!EXACT_VIDEO_CONTROLS_ENABLED || hits.videoTap == null)
+                ) {
                     rippleNodeId = downTargetId
                     rippleNodeGen = downTargetGen
                     rippleCorners[0] = pressed.radiusTL * density
@@ -1317,6 +1310,7 @@ class ExactCanvasView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                val video = if (EXACT_VIDEO_CONTROLS_ENABLED) downHit?.videoTap else null
                 if (claimedByGesture(event)) {
                     releaseVelocityTracker()
                     return true
@@ -1346,10 +1340,15 @@ class ExactCanvasView(
                         upX = event.x,
                         upY = event.y,
                         touchSlopPx = touchSlop.toFloat(),
+                        videoTap = video,
                     )
                 ) {
-                    ripple.release()
-                    onPress(downTargetRev, downTargetId, downTargetGen)
+                    if (video != null) {
+                        video.tap()
+                    } else {
+                        ripple.release()
+                        onPress(downTargetRev, downTargetId, downTargetGen)
+                    }
                 } else if (downTargetId != 0 && rippleNodeId == downTargetId) {
                     clearPressRipple()
                 }

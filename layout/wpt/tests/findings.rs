@@ -18,6 +18,18 @@ mod track_pairs;
 const AHEM: &str = r#"<link rel="stylesheet" href="/fonts/ahem.css">"#;
 const READY: &str = "<script>document.fonts.ready.then(()=>checkLayout('#t'))</script>";
 
+pub(crate) const TABLE_CAPTION: &str = r#"<style>
+        #t {display:flex;position:relative;align-items:baseline}
+        table {border-spacing:0}
+        #t > div,td {font-size:20px;line-height:0}
+        td {padding:4px}
+        span {display:inline-block;width:1em;height:1em}
+        </style><div id="t"><div data-offset-y="4"><span></span></div>
+        <table data-offset-y="0">
+          <caption style="block-size:24px;caption-side:bottom">Bottom</caption>
+          <tr style="vertical-align:baseline"><td><span></span><br><span></span></td></tr>
+        </table></div>"#;
+
 pub(crate) const INLINE_IMAGES: &str = r#"<div id="t">
     <div style="position:relative" data-expected-height="18">
         <img width="12" height="1" data-offset-y="13"></div>

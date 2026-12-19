@@ -77,3 +77,24 @@ int32_t exact_session_update_view_geometry(void *s, uint64_t revision, ExactCont
     view_guide = guide ? *guide : (ExactSafeAreaInsets){0};
     return changed;
 }
+
+static ExactScrollMeasurement g_scroll;
+static int g_scroll_calls;
+static uint8_t g_scroll_fields;
+void probe_scroll_fields(uint8_t fields) { g_scroll_fields = fields; }
+ExactScrollMeasurement probe_scroll(void) { return g_scroll; }
+int probe_scroll_calls(void) { return g_scroll_calls; }
+
+uint8_t exact_session_next_scroll_geometry(void *s, size_t *cursor, ExactContentOwnerId *id) {
+    if ((*cursor)++ != 0) return 0;
+    *id = (ExactContentOwnerId){.node = 94, .generation = 2};
+    return g_scroll_fields;
+}
+
+int32_t exact_session_update_scroll_geometry(void *s, uint64_t rev, ExactContentOwnerId id,
+                                             const ExactScrollMeasurement *sample) {
+    if (id.node != 94 || id.generation != 2) return -1;
+    g_scroll_calls++;
+    g_scroll = sample ? *sample : (ExactScrollMeasurement){0};
+    return 1;
+}

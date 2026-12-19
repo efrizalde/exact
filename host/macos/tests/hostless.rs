@@ -836,8 +836,9 @@ component Detail:
     assert!(video.contains("$0 == \"..\""));
     assert!(video.contains("queuePlayer.observe(\\.currentItem"));
     assert!(!video.contains("natural.width / scale"));
-    assert!(scroll.contains("pendingBeganDecision"));
-    assert!(scroll.contains("momentumChained"));
+    assert!(scroll.contains("wheelState.unsentBegan != nil"));
+    assert!(scroll.contains("momentum.isEmpty && wheelState.parentIncarnation != nil"));
+    assert!(scroll.contains("target.incarnation == incarnation"));
     assert!(scroll.contains("horizontalScroller?.hitPart == .knob"));
     assert!(scroll.contains("verticalScroller?.hitPart == .knob"));
     assert!(scroll.contains("axis == .horizontal && range.width > 0"));
@@ -1040,15 +1041,14 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
 
     // 5. Multi-window `MacMainMenuController` & `MacProjectedMenuItem` ownership (`LLP 1253.001` D2).
     let menus = read("swift/Menus.swift");
-    let chrome = read("swift/Chrome.swift");
     let links_opt = read("src/links_optional.rs");
     assert!(menus.contains("struct MacProjectedMenuItem: Equatable"));
     assert!(menus.contains("final class MacMainMenuController"));
     assert!(menus.contains("func setProjectedMenuItems(_ items: [MacProjectedMenuItem])"));
     assert!(input.contains("activateAppWindowMenus(sessionView)"));
-    assert!(chrome.contains("deactivateAppWindowMenus(sv)"));
+    assert!(menus.contains("NSWindow.willCloseNotification"));
     assert!(links_opt.contains("func activateAppWindowMenus(_ host: SessionView)"));
-    assert!(links_opt.contains("func deactivateAppWindowMenus(_ host: SessionView)"));
+    assert!(menus.contains("NSApplication.willResignActiveNotification"));
 
     // 6. WebView package AppKit slice, async policy decider, and isolated WKContentWorld height (`LLP 1253.002`).
     let webview = manifest_dir.join("../../modules/packages/webview/swift");
@@ -1148,7 +1148,7 @@ fn macos_wave5_dogfood_regressions_hold() {
 
     // 4. Horizontal scroll-snap (`SnapPort`/`SnapArea`), scroll extent clamp/resync, and
     //    stale hover-leave cleanup before scrolling or RowRecycle view reuse.
-    assert!(scroll.contains("func finishScrollSettle()"));
+    assert!(scroll.contains("func finishScrollSettle(scripted: Bool = true)"));
     assert!(scroll.contains("let snapped = snapMacScrollTarget(host, nodeId, self, cur)"));
     assert!(
         scroll.contains("let clamped = contentView.constrainBoundsRect(contentView.bounds).origin")

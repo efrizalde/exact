@@ -12,7 +12,7 @@ func macSchemeAppearance(_ scheme: UInt32) -> NSAppearance? {
 }
 
 /// One session owns the window's page and its single tracking area (LLP 1252 D3).
-final class SessionView: NSView {
+final class SessionView: SessionViewBase {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
@@ -142,7 +142,7 @@ final class SessionView: NSView {
     shortcutInput.cancel()
     pointerInput.cancel()
     retireMacStatusItems(self)
-    cancelAppScrollReports(self)
+    scrollReports.cancel()
     fieldStorage = nil
     retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
@@ -277,6 +277,7 @@ final class SessionView: NSView {
     guard let raw else { return presentRefusal("exact_session_create returned null") }
     session = raw
     updateWindowTextScale()
+    enableAppListPlacement(self, raw)
     guard startMacCalls(self, planData) else { return }
     applyAppFixturesIfRequested(raw)
     guard installAppInputs(raw) else { return presentRefusal(sessionError()) }
@@ -437,6 +438,7 @@ final class SessionView: NSView {
         defer { CATransaction.commit() }
         try apply(revision)
         let accepted = acknowledgeAppRevision(self, session, &ack)
+        geometryObservers.applied(self, revision, accepted)
         MacImageResults.finish(self, accepted)
         completeModuleCommands(self, accepted)
         settleMacAccessory(self)
@@ -470,6 +472,7 @@ final class SessionView: NSView {
         }
       }
     } catch {
+      geometryObservers.applied(self, revision, false)
       MacImageResults.finish(self, false)
       completeModuleCommands(self, false)
       // Other factories in this revision may already have queued events.
@@ -483,8 +486,8 @@ final class SessionView: NSView {
     }
   }
 
-  private func applyWindowScheme(_ scheme: UInt32) {
-    let next = macSchemeAppearance(scheme)
+  func applyWindowScheme(_ scheme: UInt32) {
+    let next = macSchemeAppearance(scheme) ?? macLaunchAppearance
     window?.appearance = next
     appearance = next
     refreshAllAppearances()
@@ -655,8 +658,9 @@ final class SessionView: NSView {
     }
     if let error = macProbeSettingsError(self) { return presentRefusal(error) }
     let script = probeArgument("--exact-script")
+    // The last observation can still be on the worker after the main queue drains.
     if script != nil || routeSheets.front != nil || routeSheets.transitioning
-      || nativeViewWorkPending
+      || nativeViewWorkPending || geometryObservers.hasListeners
     {
       runProbeScriptAsync(script ?? "") { [weak self] scriptMetrics in
         self?.finishProbeEmission(
@@ -700,7 +704,7 @@ final class SessionView: NSView {
     var payload: [String: Any] = [
       "launch_ms": launchMs, "node_count": snapshot?.all.count ?? 0, "view_count": views.count,
       "created_views": createdViewCount, "recycled_views": recycledViewCount,
-      "scroll_quiet_hits": appScrollQuietHits(self), "scroll_posted": appScrollPostedCount(self),
+      "scroll_quiet_hits": scrollReports.quietHitCount, "scroll_posted": scrollReports.postedCount,
       "dialogs_presented": appDialogsPresentedCount(self),
       "dialogs_open": appOpenDialogsCount(self),
       "tracking_areas": appOwnedTrackingAreas, "total_tracking_areas": trackingAreas,
@@ -768,8 +772,10 @@ final class SessionView: NSView {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if v.wantsUpdateLayer && v.layer != nil
-        && (v is SceneTextView || v is SceneBoxView || isMacVectorView(v))
+      if let text = v as? SceneTextView, text.layer != nil {
+        text.updateLayer(allowDefer: false)
+      } else if v.wantsUpdateLayer && v.layer != nil
+        && (v is MacButtonFace || v is SceneBoxView || isMacVectorView(v))
       {
         v.updateLayer()
       }
@@ -831,7 +837,9 @@ final class SessionView: NSView {
       while true {
         // Both the next target and the final report depend on the last local turn.
         // Worker wakes and app replies need the main queue to make progress.
-        if routeSheets.probePending || nativeViewWorkPending || !macLocalTurnsSettled(self) {
+        if routeSheets.probePending || nativeViewWorkPending || geometryObservers.scheduled
+          || !macLocalTurnsSettled(self)
+        {
           let limit = localDeadline ?? (.now() + 5)
           guard !retired, DispatchTime.now() < limit else {
             return presentRefusal(

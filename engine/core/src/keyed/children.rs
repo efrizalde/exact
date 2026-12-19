@@ -337,7 +337,7 @@ impl CoreSession {
                 self.stage_children(id, [cut(0, remove)])?
             }
             self.keyed.parents.remove(id.bits());
-            self.keyed.items.remove(id.bits());
+            self.keyed.detach(id);
         }
         Ok(())
     }

@@ -326,6 +326,7 @@ pub fn default_display(name: &str) -> Option<Display> {
         "table" => Display::Table,
         "tbody" | "tr" => Display::TableRow,
         "td" => Display::TableCell,
+        "caption" => Display::Block,
         _ if form_control(name) => Display::InlineBlock,
         "html" | "body" | "div" | "p" | "section" | "article" | "main" | "header" | "footer"
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
@@ -567,6 +568,16 @@ fn harness_after_head(html: &Html, source: &str) -> bool {
 }
 
 impl<'a> Document<'a> {
+    pub fn unique_id(&self, id: &str) -> Option<usize> {
+        let mut matches = self
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(_, element)| element.attrs.get("id").is_some_and(|value| value == id));
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    }
+
     pub fn ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(self.elements[index].parent, |&parent| {
             self.elements[parent].parent

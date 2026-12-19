@@ -1,7 +1,8 @@
 type Edges = { top: number, right: number, bottom: number, left: number }
 type Controller = { insets: Edges? }
 type Hierarchy = { entries: Controller[]? }
-type ScrollReading = { adjustedContentInset: Edges }
+type GuideSize = { height: number }
+type ScrollReading = { adjustedContentInset: Edges, frameLayoutGuide: GuideSize, contentLayoutGuide: GuideSize }
 type PortFrame = { y: number, height: number }
 type BarReading = { verticalBarEdge: string?, sidebarAvailable: bool? }
 type ViewRegions = { systemMinimumLayoutMargins: Edges?, layoutMargins: Edges?, readableContent: Edges?, readableContentGuide: Edges? }
@@ -82,6 +83,7 @@ component ScrollPolicies:
             text (match owner { case some(o) => `Expected top ${points(o.top + margin)}, bottom ${points(o.bottom + margin)}`, case none => "Needs a native scroll view" }) testId="sa-scroll-adjusted-expected"
             text result color=(result == "insets differ" ? "-exact-system-red" : "-exact-label") testId="sa-scroll-adjusted-verdict"
             text (match port.frame { case some(f) => `List top ${points(f.y)}, height ${points(f.height)}`, case none => "Frame unavailable" }) testId="sa-scroll-frame-value"
+            text (match port.scroll { case some(s) => `Frame height ${points(s.frameLayoutGuide.height)}, content height ${points(s.contentLayoutGuide.height)}`, case none => "Scroll guides unavailable" }) testId="sa-scroll-guides"
             text `View margins  ${measured(regions.layoutMargins)}` testId="sa-scroll-margins"
             text `Readable region  ${measured(regions.readableContent)}` testId="sa-scroll-readable"
             text `Readable guide  ${measured(regions.readableContentGuide)}` testId="sa-scroll-guide"

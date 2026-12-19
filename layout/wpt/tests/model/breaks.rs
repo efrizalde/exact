@@ -109,7 +109,8 @@ impl Build<'_, '_, '_> {
         if br_between_atomics {
             return Ok(None);
         }
-        if !matches!(style.display, Display::Block | Display::InlineBlock)
+        let cell_lines = style.display == Display::TableCell && style.table.baseline;
+        if !(matches!(style.display, Display::Block | Display::InlineBlock) || cell_lines)
             || white_space != WhiteSpace::Normal
         {
             return Err("br context".into());
