@@ -148,6 +148,16 @@ Use the [TSF document lock protocol](https://learn.microsoft.com/en-us/windows/w
 A TSF write returns its change directly. Only a host change calls
 [OnTextChange](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacpsink-ontextchange).
 
+For [InsertTextAtSelection](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-inserttextatselection)
+with `TS_IAS_QUERYONLY`, check the proposed text under a read lock.
+Apply the same rules as a write. Reject unpaired surrogates in either
+field and CR or LF in a single-line field. Leave the text, selection
+and Redo untouched. [Replace the second letter of ab](../host/windows/editor/tests/tsf.rs)
+with an emoji, a CRLF in a textarea and an empty string. Compare each
+query with the write and check Undo and Redo. In a TSF edit session
+during conversion, allow an emoji past the limit but refuse CR.
+Check the length again when the composition ends.
+
 For adjacent appends at the end of a multiline field, report one UTF-16
 range and one selection change to TSF per redraw. This reduces the work
 Windows does after a long burst. Keep the individual app edits, live
@@ -729,6 +739,19 @@ layouts. Keep the caret and screen geometry live. Discard saved
 pixels on selection, composition, a palette change or a change of
 drawing target. A failed copy leaves the editor free to paint again.
 
+A scroll within one tall wrapped paragraph can borrow the same two
+slots for color pixels. Keep the layout and horizontal origin fixed.
+When an edit starts, give up other scroll positions in that paragraph.
+An undo view or the starting width of a resize has first claim.
+
+[Scroll two rows and back](../host/windows/form/tests/desktop/device.rs)
+one row at a time in a 406 × 110 field. Use 55 and 450 copies of
+`불🔥떡🍡호랑이🐯콩🌱` at 96, 120, 144 and 192 DPI with both painters.
+Require both returns to restore the pixels, caret, selection, visible
+ranges, first row bounds and hit without measuring or drawing glyphs
+again. After one edit, require one return. After a second edit, require
+a repaint on return and reuse the saved pixels on both Undos.
+
 A shorter paragraph can also cost more to paint than to measure.
 After an edit, allow one locally measured paragraph that wraps past
 the bottom of the field to use the same history slots if its text
@@ -1007,6 +1030,34 @@ color paragraphs had no consistent gain. Korean with emoji took
 44.89 and 43.87 ms for insertion, with 18 of 32 pairs faster.
 These times exclude input delivery and display refresh.
 
+For a field with several paragraphs, [repaint the changed runs](../host/windows/editor/src/tsf/viewport.rs)
+when exactly one layout changes and every paragraph keeps its origin.
+This includes the first paragraph even if its first lines have scrolled
+above the field. A new wrap that moves a later paragraph requires a full
+repaint. Unchanged paragraphs can have ink inside the damaged rectangle.
+Draw that ink in its original order.
+
+[Edit the first paragraph](../host/windows/form/tests/desktop/device.rs)
+above stacked accents, Japanese, emoji and flags. Include a replacement
+that wraps, then shorten the line again. Scroll the start of a wrapped
+paragraph out of view and change the last digit. Compare the pixels,
+caret, selection bounds and visible ranges with a fresh paint at 96,
+120, 144 and 192 DPI on software and hardware Direct2D. Reusing the
+old glyphs for the edited line must fail both comparisons.
+
+On one Windows 11 x64 PC, replace the digit in `Plan 0` above 12
+copies of a line in a 406 × 220 field. Use `英🇬🇧日🇯🇵韓🇰🇷米🇺🇸`,
+`불🔥떡🍡호랑이🐯콩🌱` and `North end of the lake trail`. Alternate
+1 and 0. Run four pairs of optimized builds, with the updated build
+first in the middle two. At 96 and 144 DPI on each painter, discard
+two warmups and measure ten edits per build and line in each pair.
+
+All 320 paired edits above color text and 154 of 160 above English
+finished sooner. At 96 DPI above the Korean line, the 95th percentile
+of 40 edits fell from 16.04 to 1.66 ms in software and from 18.96 to
+3.09 ms on hardware. Time from insertion through GDI flush excludes
+keyboard delivery and display refresh.
+
 If a wrapped color paragraph exceeds the field height both before
 and after an edit, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
 Match font, size, origin, direction, measuring mode, glyphs, advances and offsets.
@@ -1074,6 +1125,22 @@ at the 95th percentile. With plain English and with mixed Latin,
 Hebrew and Arabic the one-row medians pooled across the two
 scales changed by at most 0.04 ms. The three-row hardware median for mixed text
 rose from 1.60 to 1.70 ms. These times exclude display refresh.
+
+To measure scroll returns, repeat that eight-step sequence with the
+two lengths of Korean above and 300 copies of `👩🏽‍🚒👨‍👩‍👧‍👦`. Use both
+painters and scales. In each of four pairs of optimized processes
+discard the first sequence and time four. Run the new build first in
+the middle two pairs. Measure each step through the graphics flush.
+
+On Windows 11 x64, 576 of the 768 backward steps reused pixels. The
+third one-row return fell outside the two saved positions. Across all
+backward steps the median fell from 7.21 to 0.08 ms and the 95th
+percentile from 18.32 to 9.64 ms. New positions still cost a full
+or partial draw. At 96 DPI the hardware 95th percentile for all steps
+was 20.68 ms. Neither plain text control reused pixels. The hardware
+median across scales went from 1.21 to 1.20 ms for English and rose
+from 1.24 to 1.40 ms for mixed Latin, Hebrew and Arabic. These times
+exclude input delivery and display refresh.
 
 To time a wrapping edit, append ` a few more words that wrap to the next row`
 and remove it in one edit. Run in the same two fields at 96 and
@@ -1542,6 +1609,41 @@ in code, so both paints must reuse its layout. Compare the caret,
 selection bounds, visible ranges and pixels with a fresh layout at
 96, 120, 144 and 192 DPI.
 
+[Keep the field fixed](../host/windows/form/tests/desktop/device.rs)
+and shrink the page until only the first row shows. For ordinary
+paint, a long paragraph below the page can wait if the document
+starts at the top of the field or the remaining hard lines must
+fill the field. Otherwise measure it. A short last paragraph can
+bring earlier rows back into view. Keep the full field height for
+navigation and the wrap width for layout.
+
+Repeat the fence edit and one-pixel reveal with the page clip at
+all four scales. Compare the visible text rectangles as well as the
+pixels. Start a scrolled field on its second paragraph. Give its
+last paragraph enough width to fit on one line. With room for two
+rows, defer the last paragraph until Down needs it. With room for
+another half row, measure it before paint and show the bottom half
+of the preceding row. Match a full layout for both caret positions
+and the selection after Down.
+
+[Clip the top of the field](../host/windows/form/tests/desktop/device.rs)
+and edit the second paragraph before the first paint. A preceding
+paragraph can wait if it ends above the visible area and the preceding
+hard lines, at one row each, fill the space above the edit. Otherwise
+measure it. When the first paragraph fits on one line, a field two
+and a half rows high must move the second row up by half a row.
+
+At all four scales, show only the last row of a two-row field. Check
+the edit without waiting, then reveal one pixel or press Up. Both
+need the preceding layout. Check the selection after Up. Compare
+pixels, the caret, selection bounds, visible ranges and text rectangles
+with a full layout on software and in the hardware field trial.
+For a scroll or explicit reveal, keep the first row of the full
+field available to anchor the reading position across a rewrap.
+Reveal the last line with the selection at the start of the
+document. Check that the hidden first line is measured and that
+the selection stays put.
+
 At a hard break, Right from the measured row enters the next paragraph
 at its first visual position. Down from column zero does the same. Left
 enters the last visual position of the previous paragraph. Apply the
@@ -1994,6 +2096,33 @@ A field holds only a weak reference to the target that painted its
 pixels. Reuse neither pixels nor selection layers across targets.
 If the target had completed a draw, allow one fresh attempt on the
 next paint. If creation or the first draw fails, stay on software.
+
+Use the visibility check for accessible text ranges to decide when
+ordinary fields may acquire hardware. Paint on software while an
+[ancestor is hidden](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible)
+or the [form is minimized](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-isiconic).
+Release the shared hardware target on hide or minimize. Let Windows
+send size and move messages through the [default window procedure](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-windowposchanged).
+Keep only [the target’s factory](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1resource-getfactory)
+for the next visible hardware draw. Share it across the form.
+Creating another factory on every restore delays the first frame.
+In Letter on Windows 11 x64, using each field’s software factory
+raised median private memory after hiding from 43 to 70 MiB.
+Discard the idle factory on display and connection changes. A failed
+first draw leaves the form on software across a hide and a restore.
+
+[Paint both fields](../host/windows/form/tests/desktop/services.rs)
+before showing Letter and again while hidden and minimized. Require
+zero live field targets before and after each hidden paint. On each
+restore, require hardware, the same selection and matching pixels.
+Undo the edit after both cycles. For timing, alternate hide and
+minimize. Measure from restore through the field update and GDI
+flush. Read [private bytes](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex)
+after each hide. Discard two cycles per process and keep ten.
+Run four build pairs, reversing the middle two. Check the selected
+pixels after each sample. Releasing a field target does
+not establish that the driver released a device. D4 still requires
+process memory and reveal measurements on the utility shell.
 
 In the trial, [subscribe](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)
 to connection changes for the window's session and unsubscribe before
@@ -2473,6 +2602,13 @@ dismissal against the picker window itself.
     decoder as [WM_CHAR](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-char).
     Ignore invalid scalars. Check the private field's input context
     on each UTF-16 unit.
+    Join a surrogate pair only if the text revision, selection, active end,
+    side of a wrap and composition range still match the first unit.
+    Preserve the revision in the private field's masked view. [Replace two
+    letters and reselect them](../host/windows/form/tests/desktop/actions.rs)
+    between units. The second unit must leave the new selection intact,
+    even when both masks look identical. [Check the same rule](../host/windows/editor/tests/tsf.rs)
+    when a text service reverses the selection or rolls back an edit.
   - Take the repeat count from the low word of the message flags.
     Treat zero as a single press. Apply repeats to the completed character
     in one typing edit, including when navigation has to wait for layout.
@@ -2574,11 +2710,17 @@ dismissal against the picker window itself.
     stop at the document edge. Stop scrolling on reentry, release,
     cancellation, focus transfer or capture loss. A [canceled timer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-killtimer)
     can leave a message behind. Give each new timer its own identifier.
+  - [Finish the selection](../host/windows/form/tests/desktop/actions.rs)
+    at the [button release position](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-lbuttonup)
+    even if the last mouse move stopped short. Skip a repeated position
+    so release at an edge cannot add a scroll step. For character and
+    word drags, release capture if an edit or another selection takes
+    over. [Check queued ticks](../host/windows/form/tests/desktop/services.rs)
+    after the button lifts in both single-line and multiline fields.
   - Double-clicking ordinary text selects a word. Keep capture while the
     second button press lasts. Extend by whole words and include the
-    starting word when reversing direction. Release capture if an edit
-    or another selection interrupts the gesture. The private field keeps
-    its single selection unit. [Test both directions](../host/windows/form/tests/desktop/services.rs)
+    starting word when reversing direction. The private field keeps its
+    single selection unit. [Test both directions](../host/windows/form/tests/desktop/services.rs)
     and check that the next single click restores character selection.
   - Publish Contract `maxlength` with the companion revision (LLP 1211
     D3), even when the limit is the only change. Count UTF-16 units after
@@ -2761,9 +2903,12 @@ dismissal against the picker window itself.
 
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
     after a closing fence or a blank line outside fenced code.
-    The [block parser](../markdown/src/block.rs) treats a line of
-    Unicode whitespace as blank. Use the same test when an edit adds
-    or removes a break inside a group. Reparse a changed closing fence
+    The [block parser](../markdown/src/block.rs) treats a line as blank
+    if only Unicode whitespace remains after any quote prefixes. Use
+    the same test when indexing the document and when deciding whether
+    an edit can keep the breaks in a group. Count up to three spaces
+    before each `>` and one optional space after it. Stop at 255 markers.
+    Further markers belong to the text. Reparse a changed closing fence
     from the preceding restart, even when the replacement is blank.
     The opening fence can now put all following lines in code.
     Record both fences and every code line between them, including
@@ -2785,14 +2930,39 @@ dismissal against the picker window itself.
   - Otherwise try breaks every 32 lines. Use them only if every group
     rules out escapes and quotes and the parser pairs every marker for
     emphasis, strikethrough or inline code within its group. If that
-    fails, split only at explicit markers. A pipe or possible fence
-    prevents both splits because a table or code can hide a marker.
-    A possible fence starts with at least three backticks or tildes
-    after any leading spaces. Leave the indentation limit, delimiter
-    length and closing rules to the block parser. In a heading, a run
-    of backticks can mark inline code. Keep the heading weight under
-    the inline color. Compare both with the full parse after replacing
-    the heading with a fence indented by three spaces and back again.
+    fails, split only at explicit markers. A possible fence or table
+    alignment line prevents both splits. A pipe in ordinary prose
+    alone does not. Use the block parser to check fence indentation
+    and backticks in the info string. When either kind of block is
+    possible, [classify the lines](../markdown/src/block.rs) before
+    scanning inline markup. A table row can contain an apparent
+    opening fence. A code sample can contain an entire table.
+  - A table header and alignment line stay together. Give each data
+    row its own layout group. [Style the cells](../markdown/src/style.rs)
+    with the same inline parser used for the whole table. Delimiters
+    cannot pair across cells. Keep these groups on a split or join
+    within the data rows if each resulting line still contains a pipe.
+    An escaped pipe counts for this purpose. Recheck the block when
+    a row loses its last pipe, the line after the table gains one or
+    the header or alignment line changes.
+    [Compare with a full parse](../host/windows/editor/tests/markdown.rs)
+    through each edit, including a row that becomes a code fence.
+    In a [1 MiB table](../host/windows/form/tests/desktop/device.rs)
+    of 16,384 lines at 96 DPI, replace one letter of the emphasized
+    first cell on the middle row. Require one line of context, one
+    new layout and identical pixels after restoring the letter.
+    On Windows 11 x64 the 95th percentile through the GDI flush fell
+    from 20.06 ms with 16,385 lines of context to 0.71 ms with one.
+    Use the four paired runs below. These times exclude display refresh.
+  - Group prose up to the opening fence using the usual rules for
+    headings and independent groups. Inline spans end at the opener,
+    so layout can stop there. Keep the preceding prose and
+    the fence together in the edit index. An edit to the opener or a
+    deletion across it can make the old closer open a new block.
+  - In a heading, a run of backticks can mark inline code. Keep the
+    heading weight under the inline color. Compare both with a full
+    parse after replacing the heading with a fence indented by three
+    spaces and back again.
     A code delimiter can include a padding space.
     Count only the backticks in that case. Two spaces could otherwise
     hide two unmatched markers and change the style of a later line.
@@ -2848,6 +3018,28 @@ dismissal against the picker window itself.
     nonbreaking space or em space separates an opener from a closer.
     Replacing that whitespace with U+200B or an emoji joins the text.
     Inside fenced code the blank line keeps the code style.
+  - [Edit a quoted reply](../host/windows/editor/tests/markdown.rs)
+    inside a list item. Replace the middle line with an empty quote
+    and then add text. Compare each style with a full parse. Check
+    nested quotes, the indentation and depth limits, zero-width space
+    and a line containing only quote markers inside fenced code.
+    In the [1 MiB edit](../host/windows/form/tests/desktop/device.rs),
+    prefix each line with `> ` and end each eight-line reply with a
+    quote marker, 61 spaces and CRLF. Require the same eight lines of
+    context, one rebuilt layout and restored pixels. On Windows 11 x64
+    at 96 DPI, using the four paired runs below, the 95th percentile
+    fell from 18.63 ms with all 16,385 lines as context to 0.67 ms
+    with eight. Timing ends at the GDI flush.
+  - [Edit the opening fence](../host/windows/editor/tests/markdown.rs)
+    after 80 two-line sections. Change its indentation and delimiter,
+    then delete across the opener into code. Compare styles with a full
+    parse, including an extra CR before a CRLF line ending.
+    In the [1 MiB outline](../host/windows/form/tests/desktop/device.rs)
+    enclose the final six lines of text in a fenced example. The middle
+    edit still requires eight lines and one new layout. Using the four
+    pairs below on Windows 11 x64 at 96 DPI, the 95th percentile through
+    the GDI flush fell from 24.76 ms with 16,377 lines of context to
+    0.67 ms with eight.
   - [Repeat the outline edit](../host/windows/form/tests/desktop/device.rs)
     with three backticks around two words in every heading. Keep eight
     lines of context and rebuild one layout. On Windows 11 x64 at 96 DPI,
@@ -3073,11 +3265,22 @@ before publishing the frame or its targets.
 
 Keep up to 32 recent DirectWrite layouts per window for labels of at most
 256 UTF-8 bytes each. A scroll can reuse a label when the source text,
-style, logical width and height, button role and alignment all match.
+style, logical width and height, horizontal and vertical alignment all match.
 Set alignment only on creation because a displayed frame can still hold
 that layout. Recompute ink bounds, scale, placement, clip and color for
 each draw. Compare repeated titles against a fresh paint after changing
-the text, size, alignment, width or color.
+the text, size, alignment, width or color. Check a centered field after
+plain text with the same content, style and inner box.
+
+For a host that owns its scene, create one `Labels` on the window thread.
+Give its `platform()` to layout and its grid to the shared CPU painter
+(LLP 1231 D3). Blend coverage as well as color over a system backdrop.
+When a paragraph sets line height, measure and paint at that height.
+Split added or removed leading equally above and below the natural line.
+Include line height when reusing a layout. Two equal-sized boxes can
+contain the same text with different line spacing.
+Check a half-opaque red glyph on clear pixels and an opaque sibling over
+that glyph. Call `check()` before presenting the frame.
 
 [Check](../host/windows/tests/labels.rs) the globe, Hebrew label and Arabic
 title, a click after wrapping at 150% scale, a rounded clip, half opacity

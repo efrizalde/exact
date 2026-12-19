@@ -197,6 +197,107 @@ fn seeded_probe_failures_do_not_claim_a_capture() {
 }
 
 #[test]
+#[ignore = "drives a packaged AppKit view that delivers its event on the next main queue turn"]
+fn seeded_probe_waits_only_for_the_named_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::create_dir_all(app.join("modules/apple")).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.example.probewait","name":"ProbeWait"},"modules":["sample-panel"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"component App:
+  state playing = false
+  state ready = false
+  state label = "Ready"
+  action play:
+    playing = true
+  action receive(value: string):
+    ready = value == "mounted"
+  action step:
+    label = "Resume"
+  view:
+    column:
+      button "Play" testId="playtest" press=play
+      sample-panel phase=playing message=receive width=50 height=50
+      if ready:
+        button "Step" testId="Step" press=step
+      text label
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("modules/apple/Panel.swift"),
+        r#"import AppKit
+let exactModule: ExactModule.Type = PanelModule.self
+final class PanelModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    ["sample-panel": ExactNativeFactory(for: PanelModule.self, firstFrame: true) { _, _, events in
+      Panel(events: events)
+    }]
+  }
+}
+final class Panel: ExactNativeInstance {
+  let box = NSView()
+  override var view: ExactNativeView { box }
+  override func setProps(_ props: [String: String]) throws {
+    DispatchQueue.main.async { [events] in events.message("mounted") }
+  }
+}
+"#,
+    )
+    .unwrap();
+    let cache = workspace_root().join("target/macos-probe-wait");
+    let host = exact_macos::build::build_or_stamp_dev_host(app, &cache).unwrap();
+    let run = |script: &str| {
+        run_with_probe_and_script(&host.executable, &app.join("report"), Some(script))
+    };
+
+    // An already mounted target must not yield to the queued callback.
+    let misses = [
+        "press:Step",
+        "wait-for:playtest",
+        "wait-for:playtest:5001",
+        "wait-for::25",
+    ];
+    let early = run(&format!(
+        "press:playtest;wait-for:playtest:5000;{}",
+        misses.join(";")
+    ));
+    let ready = run("press:playtest;wait-for:Step:2000;press:Step");
+    let late = run("wait-for:Step:25;press:playtest;wait-for:Step:2000;press:Step");
+    assert_eq!(
+        early["script"]["missed"],
+        serde_json::json!(misses),
+        "{early}"
+    );
+    assert_eq!(early["script"]["steps"], 2);
+    assert!(early["script"].get("timeouts").is_none());
+    assert!(probe_texts(&early).contains(&"Ready"));
+    assert_eq!(ready["script"]["missed"], serde_json::json!([]), "{ready}");
+    assert_eq!(ready["script"]["steps"], 3);
+    assert!(ready["script"].get("timeouts").is_none());
+    assert!(probe_texts(&ready).contains(&"Resume"), "{ready}");
+    assert_eq!(
+        late["script"]["missed"],
+        serde_json::json!(["wait-for:Step:25"]),
+        "{late}"
+    );
+    let timeouts = late["script"]["timeouts"].as_array().unwrap();
+    assert_eq!(timeouts.len(), 1);
+    assert_eq!(timeouts[0]["test_id"], "Step");
+    assert!(
+        (25..2000).contains(&timeouts[0]["waited_ms"].as_u64().unwrap()),
+        "{late}"
+    );
+    assert_eq!(late["script"]["steps"], 3);
+    assert!(probe_texts(&late).contains(&"Resume"), "{late}");
+}
+
+#[test]
 #[ignore = "packages a persisted counter and relaunches the same AppKit executable"]
 fn seeded_probe_settings_stay_in_the_selected_directory() {
     use std::os::unix::fs::PermissionsExt;

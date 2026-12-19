@@ -189,6 +189,7 @@ impl Sites {
         if !matches!(
             kind,
             EventKind::Navigate
+                | EventKind::Toggle
                 | EventKind::Keyboardgeometrychange
                 | EventKind::Dragenter
                 | EventKind::Dragover

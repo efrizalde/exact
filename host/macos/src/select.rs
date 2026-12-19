@@ -69,11 +69,7 @@ macro_rules! selection_flags {
                     mac_store, mac_store_package, mac_store_sources, $($core,)*
                 } = &self.archive_plan;
                 let mut flags = std::collections::BTreeSet::new();
-                let mut add = |name, enabled| {
-                    if enabled {
-                        flags.insert(name);
-                    }
-                };
+                let mut add = |name, enabled: bool| flags.extend(enabled.then_some(name));
                 $(add(stringify!($flag), self.$flag);)*
                 $(add(concat!("core.", stringify!($core)), *$core);)*
                 add("image_load", self.image_events.load);
@@ -109,15 +105,17 @@ selection_flags! {
         worker_haptics: false,
         wakelock: false,
         orientationlock: false,
+        audio: false,
         clipboard_writer: false,
         bar_menus: false,
         arrangement: false,
         key_routes: false,
         file_picker: false,
-        bound_path: false,
+        bound_path: true,
         date_picker: true,
         select_control: false,
-        wall_clock: false,
+        switch_control: false,
+        wall_clock: true,
         button_metrics: false,
         root_settings: false,
     }
@@ -162,6 +160,7 @@ selection_flags! {
         radio_strips: true,
         choice_states: true,
         vectors: true,
+        vector_metrics: true,
         transport: true,
         clock: true,
         frame_timers: true,
@@ -179,6 +178,7 @@ selection_flags! {
         retain_focus: true,
         dialogs: true,
         dialog_commands: true,
+        toggle_events: true,
         shortcuts: true,
         opening_keys: false,
         ordered_keys: false,
@@ -192,6 +192,7 @@ selection_flags! {
         open_url: true,
         reveal: true,
         window_commands: true,
+        page_zoom: true,
         nav_chrome: true,
         navigation_scroll: true,
         header_search: true,
@@ -216,6 +217,7 @@ selection_flags! {
         key_capture: true,
         focus_ring_override: true,
         video: true,
+        video_controls: false,
         webview: false,
         prewarm_reader: false,
         native_views: false,
@@ -413,6 +415,10 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
     )
 }
 
+pub(crate) fn uses_page_zoom(plan: &Plan) -> bool {
+    exact_core_plan::any_command(plan, |name, _| name == exact_core_plan::PAGE_ZOOM_COMMAND)
+}
+
 pub(crate) fn select_with_modules(
     plan: &Plan,
     config: &MacosAppConfig,
@@ -446,6 +452,7 @@ pub(crate) fn select_with_modules(
     use exact_plan::EventKind::*;
     let handles =
         |events: &[exact_plan::EventKind]| plan.handlers.iter().any(|h| events.contains(&h.event));
+    let toggle_events = handles(&[Toggle]);
     let context_menus = context_popover || handles(&[Contextmenu]);
     let tooltips = has_prop(PropId::Title);
     let tab_indices = has_prop(PropId::TabIndex);
@@ -456,7 +463,7 @@ pub(crate) fn select_with_modules(
         || has_prop(PropId::MenuPlacement)
         || has_prop(PropId::MenuRemove)
         || has_prop(PropId::MenuKeys);
-    let dialogs = selection::alerts(plan) || dialog_commands || context_popover;
+    let dialogs = selection::alerts(plan) || dialog_commands || toggle_events || context_popover;
     let form_controls = plan_uses_form_controls(plan);
     let nav_chrome = selection::navigation_chrome(plan);
     let hrefs = selection::hrefs(plan);
@@ -487,10 +494,15 @@ pub(crate) fn select_with_modules(
     let webview = crate::reader::selected(plan);
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
     let video = exact_core_link::plan_uses_video(plan);
+    let page_zoom = uses_page_zoom(plan);
+    let video_controls = video && exact_core_link::plan_uses_video_controls(plan);
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
     let system_scheme = selection::reads_resource(plan, "exactViewport", &["prefersColorScheme"]);
-    let viewport =
-        system_scheme || window_content_insets || screen_insets || selection::appkit_viewport(plan);
+    let viewport = page_zoom
+        || system_scheme
+        || window_content_insets
+        || screen_insets
+        || selection::appkit_viewport(plan);
     let mouse_press = plan.takes_mouse_record();
     let has_style = |id: StyleId| {
         plan.bindings
@@ -520,11 +532,7 @@ pub(crate) fn select_with_modules(
     let text_input_has = |prop| node_has(NodeType::TextInput, prop);
     let markdown_reader = node_has(NodeType::Text, PropId::Markup);
     let markdown_editor = text_input_has(PropId::Markup);
-    let focus_ring_override = config.store
-        || plan
-            .nodes
-            .iter()
-            .any(|node| exact_core_plan::suppress_focus_ring::<{ u32::MAX }>(plan, &node));
+    let focus_ring_override = config.store || exact_core_plan::uses_focus_ring_override(plan);
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
@@ -590,6 +598,8 @@ pub(crate) fn select_with_modules(
     let development = !release;
     let ibex_carrier = (!config.store || !config.store_sources.is_empty())
         && exact_core_plan::has_app_sources(plan);
+    let bound_path = vectors
+        && (0..plan.nodes.len() as u32).any(|i| exact_vector::lower::has_bound_path(plan, i));
     let mut archive_plan = CoreArchivePlan {
         target: macos_target_triple().to_owned(),
         deployment_target: Some(config.minimum_os.clone()),
@@ -619,15 +629,17 @@ pub(crate) fn select_with_modules(
         worker_haptics: false,
         wakelock: exact_core_plan::wakelock_required(plan),
         orientationlock: false,
+        audio: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bar_menus: false,
         arrangement: false,
         key_routes: false,
         file_picker: false,
-        bound_path: false,
+        bound_path,
         date_picker: selection::date_picker(plan, false, false),
         select_control: false,
-        wall_clock: false,
+        switch_control: false,
+        wall_clock: selection::reads_wall_clock(plan),
         button_metrics: false,
         root_settings: plan.root_settings_required(),
         mac_store: config.store.then(|| "store.rs".into()),
@@ -750,6 +762,15 @@ pub(crate) fn select_with_modules(
             ],
         ),
         vectors,
+        vector_metrics: vectors
+            && plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Style
+                    && matches!(
+                        StyleId::from_bit(b.id.into()),
+                        Some(StyleId::R | StyleId::StrokeWidth | StyleId::StrokeOpacity)
+                    )
+                    && exact_core_plan::literal_value(plan, &b).is_none()
+            }),
         transport,
         clock,
         frame_timers: plan.timers.iter().any(|t| t.frame),
@@ -774,6 +795,7 @@ pub(crate) fn select_with_modules(
         retain_focus,
         dialogs,
         dialog_commands,
+        toggle_events,
         shortcuts,
         opening_keys: worker_engine && (keyboard || can_focus),
         ordered_keys,
@@ -786,6 +808,7 @@ pub(crate) fn select_with_modules(
         share,
         open_url,
         reveal,
+        page_zoom,
         window_commands: exact_core_link::plan_uses_window_commands(plan),
         nav_chrome,
         navigation_scroll: nav_chrome && scroll && (viewport || has_prop(PropId::NavigationScroll)),
@@ -811,6 +834,7 @@ pub(crate) fn select_with_modules(
         editor_keys,
         focus_ring_override,
         video,
+        video_controls,
         webview,
         prewarm_reader: webview && config.prewarm_reader,
         reader_loads,

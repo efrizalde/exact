@@ -76,4 +76,8 @@
 # An href that starts with a backslash is read as its path and a scheme-relative one is refused; an inert pane
 # marks its route pane only while covered; a split page omits the covering script (+45 lines).
 # Lowered routed inputs and the commit's blur reading add 24 lines; the fragment-link file adds 7.
-lines = 4353
+# The typed URL codec replaces route-url.js and handles redirects and guards (+813).
+# Session, focus, capture and receipt handling add 265 lines of browser code.
+# Address checks, publication and retained visit placement add 258 Rust lines.
+# Route tests cover template hooks, split publication and scroller selection (+310).
+lines = 5999

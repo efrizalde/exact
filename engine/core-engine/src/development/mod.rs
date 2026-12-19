@@ -436,8 +436,7 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        let hostless =
-            test && exact_core_plan::PLACES && exact_core_plan::lists::uses_window(&app.plan);
+        let hostless = test && exact_core_plan::lists::uses_window(&app.plan);
         let links = |column| {
             let mut links =
                 exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
@@ -652,6 +651,7 @@ where
                 match kind {
                     exact_scene::NativeEvent::Activate => EventKind::Press,
                     exact_scene::NativeEvent::Close => EventKind::Close,
+                    exact_scene::NativeEvent::Toggle => EventKind::Toggle,
                     exact_scene::NativeEvent::RequestClose => EventKind::Cancel,
                     exact_scene::NativeEvent::Navigate => EventKind::Navigate,
                     exact_scene::NativeEvent::Key => EventKind::Key,
@@ -691,6 +691,7 @@ where
                     exact_scene::NativeEvent::IntrinsicSize => return None,
                     exact_scene::NativeEvent::Submit => EventKind::Submit,
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
+                    exact_scene::NativeEvent::ScrollDragStart => EventKind::Scrolldragstart,
                 },
             ),
             Event::KeyboardHeight { points }

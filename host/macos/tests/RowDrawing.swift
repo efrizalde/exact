@@ -101,13 +101,13 @@ private func checkDrawing() {
     v.configure(
       site: v === b ? 2 : 1, store: store, currentLight: 0, currentDark: 0,
       hasCurrent: v !== live, label: "Circle"
-    ) { _, _ in color.map { ($0, dark) } }
+    ) { _, _, _ in color.map { ($0, dark) } }
   }
   func apply(_ v: MacGlyphTextView) {
     v.apply(wire: wire, lightInk: 0x1122_33ff, darkInk: 0xeeee_eeff, hasInk: true, host: host)
   }
   func image(_ v: SceneVectorView) -> CGImage {
-    v.layer!.sublayers!.first!.contents as! CGImage
+    v.layer!.contents as! CGImage
   }
   for scale: CGFloat in [1, 2] {
     window.scale = scale
@@ -153,7 +153,16 @@ private func checkDrawing() {
   let held = image(a)
   configure(a, 0x9988_77ff)
   precondition(image(a) === held)
+  window.scale = 1
+  configure(a, 0x9988_77ff)
+  precondition(image(a).width == 24)
+  host.setBoundsSize(NSSize(width: 16, height: 16))
+  a.needsDisplay = false
+  a.layout()
+  precondition(a.needsDisplay, "a zoomed vector needs a new raster at the same logical size")
+  a.updateLayer()
+  precondition(a.bounds.size == frame.size && image(a).width == 36)
   a.resetForRecycle(newId: 4)
-  precondition(a.layer!.sublayers!.first!.contents == nil)
+  precondition(a.layer!.contents == nil)
 }
 checkDrawing()

@@ -117,7 +117,8 @@
       ],
       "linkUnit": "exact_pkg_notifications_push",
       "targetRefusals": {
-        "android": "Android serves local notifications only; push delivery has no Android adapter."
+        "android": "Android serves local notifications only; push delivery has no Android adapter.",
+        "web": "Remote push is not available on the web yet. `scheduleLocal` remains available for local reminders."
       }
     }
   },
@@ -162,7 +163,10 @@
     }
   },
   "targetRefusals": {
-    "tvos": "tvOS does not show interactive notification banners."
+    "linux": "This host has no provider for local notifications or remote push.",
+    "macos": "This host has no provider for local notifications or remote push.",
+    "tvos": "tvOS does not show interactive notification banners.",
+    "windows": "This host has no provider for local notifications or remote push."
   },
   "version": "0.1.0",
   "views": {}

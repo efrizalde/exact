@@ -376,6 +376,7 @@
     {
       "id": 5,
       "name": "disabled",
+      "watch": "admit",
       "kind": "bool"
     },
     {

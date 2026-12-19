@@ -251,6 +251,7 @@ impl LayoutJob {
             TxnUndo::Insert {
                 key,
                 grew_slots,
+                displaced,
                 parent_epoch,
             } => {
                 self.tree.undo_insert(key, grew_slots, walk);
@@ -262,6 +263,15 @@ impl LayoutJob {
                 self.state.leaf_memos.remove(&key);
                 self.state.arena.clear_natural(&key);
                 self.restore_root(key, None);
+                if let Some(saved) = displaced {
+                    let (old, cache, memo) = *saved;
+                    if let Some(cache) = cache {
+                        self.state.caches.insert(old, cache);
+                    }
+                    if let Some(memo) = memo {
+                        self.state.leaf_memos.insert(old, memo);
+                    }
+                }
             }
             TxnUndo::Fields {
                 key,

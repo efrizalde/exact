@@ -41,7 +41,7 @@ extension SceneNativeViewContainer {
     let mask = layer?.mask as? CAShapeLayer ?? CAShapeLayer()
     mask.frame = bounds
     mask.path = SceneBoxView.clipPath(clip, paint: paint)
-    if let scale = window?.backingScaleFactor { mask.contentsScale = scale }
+    if let window { mask.contentsScale = macRasterScale(self, window.backingScaleFactor) }
     if layer?.mask !== mask { layer?.mask = mask }
   }
 }

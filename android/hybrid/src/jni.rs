@@ -8,13 +8,15 @@ use exact_scene::text::ResolvedStyle;
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
-#[cfg(feature = "clipboard-writer")]
+#[cfg(all(target_os = "android", feature = "clipboard-writer"))]
 mod clipboard;
 #[cfg(exact_dynamic_colours)]
 mod dynamic_colours;
 mod gestures;
 #[cfg(exact_layout_motion)]
 mod layout;
+#[cfg(all(exact_native, exact_android_placement))]
+mod placement;
 mod raw;
 #[cfg(test)]
 mod strings_tests;
@@ -26,8 +28,6 @@ use raw::{find_class, new_byte_array, read_byte_array, throw_refusal};
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub(crate) mod tier2;
 mod window;
-
-pub use gestures::*;
 
 type JBoolean = u8;
 type JByte = i8;
@@ -1411,4 +1411,24 @@ pub unsafe extern "C" fn Java_exact_android_LocalCalls_sample(
     };
     (&mut *(handle as *mut Session)).publish_local_sample(ticket as u64, sequence as u64, &bytes)
         as JBoolean
+}
+
+#[cfg(exact_android_open_url)]
+#[no_mangle]
+pub unsafe extern "system" fn Java_exact_android_OpenUrlNative_take(
+    env: JNIEnv,
+    _: JClass,
+    handle: JLong,
+    epoch: JLong,
+) -> JObjectArray {
+    let Some(session) = (handle as *mut Session).as_mut() else {
+        return ptr::null_mut();
+    };
+    let (issued, urls) = &mut session.open_urls;
+    let mut result = ptr::null_mut();
+    if *issued == epoch as u64 && !urls.is_empty() {
+        result = new_string_array(env, urls);
+    }
+    urls.clear();
+    result
 }

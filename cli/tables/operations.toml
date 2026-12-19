@@ -1909,19 +1909,20 @@ refused = '{"type":"object","required":["checkpoint"],"additionalProperties":fal
 [[operation]]
 verb = "test"
 summary = "Run authored Contract tests in fresh hostless sessions."
-description = "Run the selected test file, or app.test.contract, one fresh session per test. Reports failures, injected replies and the journal checkpoint."
+description = "Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run."
 handler = "crate::ops::verify::test"
 target = { name = "file", required = false, help = "Test file or standalone component file." }
 hosts = []
 side_effects = ["writes-files", "spawns"]
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.refused", "verify.false"]
+refusals = ["session.no-app", "session.refused", "verify.false", "verify.incomplete"]
 output = """
 {"type":"object","required":["tests"],"additionalProperties":false,"properties":{
   "tests":{"type":"array","items":{"type":"object","additionalProperties":false,
     "required":["name","failures","injected","carrier_asks","inputs","checkpoint"],
     "properties":{"name":{"type":"string"},"failures":{"type":"array","items":{"type":"string"}},
+      "unknown":{"type":"string","description":"Why the test could not run."},
       "injected":{"type":"array","items":{"type":"object"}},"carrier_asks":{"type":"integer"},
       "inputs":{"type":"array","items":{"type":"string"}},"checkpoint":{"type":["string","null"]}}
   }}
@@ -2371,6 +2372,7 @@ refusals = [
   "build.host-unavailable",
   "build.stamp-refused",
   "check.finding",
+  "check.warning",
 ]
 output = '''
 {

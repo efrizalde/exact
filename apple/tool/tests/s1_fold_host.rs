@@ -11,12 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 struct SimulatorLease {
@@ -1327,9 +1322,14 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let sdk = sim_sdk();
     let source = exact_apple_tool::build::fold_sdk_source(&sdk).unwrap();
     let hinge = source.ends_with("FoldHinge.swift");
+    let sidebar = if hinge {
+        include_str!("../../swift/TabSidebar.swift")
+    } else {
+        ""
+    };
     fs::write(
         &harness_path,
-        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\n{STRIPS}\n{CLOCK}\n{sheets}\n{title}\n{chain}\n{anim}\nprivate let hasHingeSDK = {hinge}\n"),
+        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\n{STRIPS}\n{CLOCK}\n{sheets}\n{title}\n{chain}\n{sidebar}\n{anim}\nprivate let hasHingeSDK = {hinge}\n"),
     )
     .unwrap();
     let compile = |fold: &Path, out: &Path| {

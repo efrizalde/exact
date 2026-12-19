@@ -233,6 +233,21 @@ scope = "Scroll observation checks session, UI generation, displayed revision an
 finding = []
 
 [[row]]
+configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
+id = "b-placement"
+family = "B"
+kind = "input"
+protocol = ["exact_scene::Observed::Placement"]
+via = ["exact_engine_api::Event::Observed"]
+compares = { session = true, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "list placement observation"
+evidence = "engine/core-engine/src/input_scroll.rs; apple/list-placement/ListPlacement.swift"
+scope = "A native list reports its input epoch at drag start and answers placement requests against the displayed revision and node generation."
+finding = []
+
+[[row]]
 configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
 id = "b-shown"
 family = "B"
@@ -456,14 +471,14 @@ configuration = ["exact_native", "exact_typography+exact_native", "exact_native+
 id = "e-native-dialog"
 family = "E"
 kind = "input"
-protocol = ["exact_scene::NativeEvent::Close", "exact_scene::NativeEvent::RequestClose"]
+protocol = ["exact_scene::NativeEvent::Close", "exact_scene::NativeEvent::RequestClose", "exact_scene::NativeEvent::Toggle"]
 via = ["exact_engine_api::Event::Native", "exact_engine_api::ShownInputs::post_shown"]
 compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"
 interim = "native dialog"
 evidence = "engine/core-engine/src/submit.rs: queue_shown, admit_shown_input, dispatch_published_shown; engine/core-engine/src/input.rs: native_decision; apple/src/captured_native.rs: exact_session_native; apple/images/src/entries.rs: exact_images_native; apple/tool/tests/native_callbacks.rs: native_callbacks_match_their_publication"
-scope = "UIKit Close and RequestClose carry the presented dialog's issuing session and construction, a revision no newer than the publisher's held snapshot, and the live, uncovered node and generation. The image companion also checks its session and live projection. RequestClose dispatches Cancel. A standing commit with preventDefault or an unsupported command records a denial for that request. UIKit dismisses on a matching permission and clears an attempt that received no decision."
+scope = "AppKit Toggle carries the old and new visibility states for the live popover mount. UIKit Close and RequestClose carry the presented dialog's issuing session and construction, a revision no newer than the publisher's held snapshot, and the live, uncovered node and generation. The image companion also checks its session and live projection. RequestClose dispatches Cancel. A standing commit with preventDefault or an unsupported command records a denial for that request. UIKit dismisses on a matching permission and clears an attempt that received no decision."
 finding = []
 
 [[row]]
@@ -574,12 +589,12 @@ configuration = ["exact_native", "exact_typography+exact_native", "exact_native+
 id = "e-native-gesture-commit"
 family = "E"
 kind = "input"
-protocol = ["exact_scene::NativeEvent::SwipeRight", "exact_scene::NativeEvent::SwipeLeft", "exact_scene::NativeEvent::DetentRelease", "exact_scene::NativeEvent::HeightRelease", "exact_scene::NativeEvent::TransformRelease", "exact_scene::NativeEvent::TransformGeometry", "exact_scene::NativeEvent::DoubleTap", "exact_scene::NativeEvent::LongPress", "exact_scene::NativeEvent::Pan", "exact_scene::NativeEvent::PanCancel", "exact_scene::NativeEvent::PanRelease", "exact_scene::NativeEvent::ReorderDrop", "exact_scene::NativeEvent::Refresh"]
+protocol = ["exact_scene::NativeEvent::SwipeRight", "exact_scene::NativeEvent::SwipeLeft", "exact_scene::NativeEvent::DetentRelease", "exact_scene::NativeEvent::HeightRelease", "exact_scene::NativeEvent::TransformRelease", "exact_scene::NativeEvent::TransformGeometry", "exact_scene::NativeEvent::DoubleTap", "exact_scene::NativeEvent::LongPress", "exact_scene::NativeEvent::Pan", "exact_scene::NativeEvent::PanCancel", "exact_scene::NativeEvent::PanRelease", "exact_scene::NativeEvent::ReorderDrop", "exact_scene::NativeEvent::Refresh", "exact_scene::NativeEvent::ScrollDragStart"]
 via = ["exact_engine_api::Event::Native", "exact_engine_api::ShownInputs::post_shown"]
 compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"
 interim = "selected gesture commit receiver"
 evidence = "engine/core-engine/src/submit.rs: queue_shown, admit_shown_input; engine/core-engine/src/input.rs"
-scope = "Posting enforces empty refresh payloads with no request, 0-byte swipe payloads and 256-byte numeric tuple bounds. Delivery checks session, construction, displayed revision, live node generation, authored gesture commit handler, and finite domain payloads before dispatching into the runner. Disabled, inert, covered, and stale targets drop without running."
+scope = "Posting enforces empty refresh and scroll drag start payloads with no request, 0-byte swipe payloads and 256-byte numeric tuple bounds. Delivery checks session, construction, displayed revision, live node generation, authored gesture commit handler, and finite domain payloads before dispatching into the runner. Disabled, inert, covered, and stale targets drop without running."
 finding = []

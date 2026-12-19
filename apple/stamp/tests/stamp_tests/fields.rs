@@ -1,3 +1,48 @@
+use super::*;
+
+#[test]
+fn seeded_unpresented_kinds_block_both_uikit_templates() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"org.example.reader","name":"Reader"}}),
+    );
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let manifest = HostPackManifest::default_for(sdk);
+        let request = ClassifyRequest {
+            app_dir: app.path(),
+            overrides: Default::default(),
+            sdk,
+            host_target: Target::LinuxX64,
+            host_env: HostEnvironment::default(),
+            development_host: Some(DevelopmentHost {
+                manifest: &manifest,
+                part_pin: None,
+            }),
+        };
+        for (view, name) in [
+            (r#"iframe "data:text/html,Hello" sandbox="""#, "iframe"),
+            (r#"input type="checkbox" aria-label="Agree""#, "checkbox"),
+        ] {
+            fs::write(
+                app.path().join("app.contract"),
+                format!("component App:\n  view:\n    {view}\n"),
+            )
+            .unwrap();
+            let result = classify(&request).unwrap();
+            assert!(!result.stampable && !result.module_link, "{sdk:?} {view}");
+            assert!(
+                result
+                    .native_reasons
+                    .iter()
+                    .any(|r| r.kind == "uikit_kind_unsupported" && r.detail.contains(name)),
+                "{:?}",
+                result.native_reasons
+            );
+        }
+    }
+}
+
 #[test]
 fn uikit_text_fields_admit_only_a_literal_outline_reset() {
     for (node, accepted) in [

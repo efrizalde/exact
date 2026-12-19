@@ -20,7 +20,9 @@ The development copy keeps its data where the built app does, in `$HOME/Library/
 
 ## Window and system version
 
-Set the window's opening size, in points, and its smallest size in `host.macos.window` in `app.json`. Set the oldest macOS the app supports in `host.macos.minimumOS`. The default is macOS 14.0.
+In `app.json`, set `width` and `height` under `host.macos.window` to choose the main window's opening content size in points. The main window and windows opened by name share `minWidth` and `minHeight`. In this example, each window leaves at least 320 by 420 points for content below the title bar.
+
+Set the oldest macOS the app supports in `host.macos.minimumOS`. The default is macOS 14.0.
 
 ```json
 {
@@ -50,6 +52,20 @@ exact build macos --release --profile direct --dmg \
 ```
 
 `--release` adds a zip of the debug symbols. `--dmg` also writes a disk image. `--notary-profile` names a profile that `xcrun notarytool store-credentials` saved in your Keychain: the build submits the app to Apple, waits and staples the ticket. `--dmg`, `--sign-identity` and `--notary-profile` need `--release`.
+
+## Wait for a control in a background probe
+
+If a native view mounts a button after a callback, wait for its `testId` before pressing it. This example gives the `Step` button up to two seconds to appear.
+
+```sh
+.exact/build/macos/Probe.app/Contents/MacOS/Probe \
+  --exact-background --exact-probe report.json --exact-exit-after-probe \
+  --exact-script 'press:playtest;wait-for:Step:2000;press:Step'
+```
+
+`wait-for:<testId>:<milliseconds>` uses the same lookup as `press` and continues immediately if the target is mounted. Supply a whole number from 1 to 5000. A missing target name or invalid deadline puts the step in `script.missed` without waiting.
+
+On timeout, the probe adds the step to `script.missed` and records the target and elapsed time in `script.timeouts`, for example `[{"test_id":"Step","waited_ms":2000}]`. The remaining steps still run. Check `report.json` for the final state. A plain `press` tries once, and `wait:250` always waits for the full 250 milliseconds.
 
 ## Known limits
 

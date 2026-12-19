@@ -410,7 +410,7 @@ where
 {
     // A native reveal owns both the list window seek and the post-apply scroll.
     const HOST_REVEALS: bool = cfg!(all(
-        any(exact_host_appkit, target_os = "ios"),
+        any(exact_host_appkit, exact_list_reveals, target_os = "ios"),
         not(exact_core_no_std)
     )) && SELECT & exact_core_plan::HOST_COMMANDS != 0;
 
@@ -626,6 +626,20 @@ where
         store: alloc::sync::Arc<dyn exact_core_plan::RootSettings>,
     ) {
         self.admitted.set_root_settings(store);
+    }
+
+    /// Install the platform's fitted switch frame before the first open.
+    #[cfg(exact_switch_control)]
+    pub fn set_switch_size(&mut self, width: f32, height: f32) -> Result<(), &'static str> {
+        use exact_core::layout_seam::point_units;
+        let dimension = |points| {
+            point_units(points)
+                .ok()
+                .filter(|&units| units > 0)
+                .ok_or("supply a positive, finite switch frame in points")
+        };
+        self.host.switch_size = Some([dimension(width)?, dimension(height)?]);
+        Ok(())
     }
 
     /// Opt-in native button caption sizing policy (`LLP 1258.003` D1).
@@ -1266,7 +1280,9 @@ where
             self.expire_inspector();
         }
         #[cfg(exact_native)]
-        let moved = self.place_lists();
+        let moved = self
+            .place_lists()
+            .map_err(|v| format!("list viewport measurement refused: {v:?}"))?;
         #[cfg(any(exact_orientationlock, feature = "development"))]
         self.refresh_orientation();
         // Include rows prepared by list placement before the walk consumes them.

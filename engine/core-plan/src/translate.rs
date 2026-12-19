@@ -45,11 +45,9 @@ pub(super) fn first_word(rule: Lower, word: &str) -> bool {
         Lower::Property(Field::Role) => {
             word.trim().is_empty()
                 || word.split_ascii_whitespace().any(|token| {
-                    token.eq_ignore_ascii_case("img")
-                        || token.eq_ignore_ascii_case("image")
-                        || catalog::ROLES
-                            .iter()
-                            .any(|(name, _)| name.eq_ignore_ascii_case(token))
+                    catalog::ROLES
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case(token))
                 })
         }
         Lower::Property(Field::String(StringProperty::NavigationBar)) if cfg!(exact_native) => {
@@ -151,6 +149,8 @@ fn binding_in<const SELECT: u32>(
                     },
                     false,
                 )),
+                #[cfg(not(exact_core_no_std))]
+                crate::Declaration::Transition(_) => Some(Binding::NoLayout),
                 crate::Declaration::EmptyShadow
                 | crate::Declaration::EmptyAnim(_)
                 | crate::Declaration::Clear => Some(Binding::NoLayout),
@@ -224,14 +224,13 @@ fn binding_in<const SELECT: u32>(
                 && links.style_column == Some(crate::StyleColumn::Web)
                 && links.admission_host() == crate::AdmissionHost::UIKit
                 && (id == StylePropId::FONT_SIZE
-                    || matches!(
-                        original.as_str(),
-                        Some(
-                            "-exact-grouped-row-inset"
-                                | "-exact-grouped-row-padding-end"
-                                | "-exact-grouped-label-inset"
-                        )
-                    )) {
+                    || original.as_str().is_some_and(|s| {
+                        s.starts_with("-exact-grouped-row-inset")
+                            || matches!(
+                                s,
+                                "-exact-grouped-row-padding-end" | "-exact-grouped-label-inset"
+                            )
+                    })) {
                 Some(crate::StyleColumn::Ios)
             } else {
                 links.style_column

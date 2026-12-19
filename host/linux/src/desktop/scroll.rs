@@ -39,7 +39,7 @@ pub(super) fn mounted_rows(scene: &exact_scene::Snapshot, children: &[u32]) -> O
 }
 
 // Publish a new passive list item as soon as its first button has a name and size.
-pub(super) struct NewRow(Fixed, Widget, crate::Rect);
+pub(super) struct NewRow(Fixed, crate::Rect);
 
 impl NewRow {
     pub fn put(
@@ -64,14 +64,20 @@ impl NewRow {
                     && !old.contains_key(&child.target)
             })
         {
-            return Some(Self(parent.clone(), widget.clone(), row.rect));
+            return Some(Self(parent.clone(), row.rect));
         }
         parent.put(widget, 0., 0.);
         None
     }
 
-    pub fn show(self) {
-        self.0.put(&self.1, self.2.x.into(), self.2.y.into());
+    pub fn show(self, row: &Fixed, button: &Widget, rect: crate::Rect) {
+        // The fixed layout already starts a new child at the origin.
+        if rect.x == 0 && rect.y == 0 {
+            button.set_parent(row);
+        } else {
+            row.put(button, rect.x.into(), rect.y.into());
+        }
+        self.0.put(row, self.1.x.into(), self.1.y.into());
     }
 }
 
@@ -340,6 +346,17 @@ fn layers(field: &Widget) -> impl Iterator<Item = Layer> {
         next = layer.parent();
         Some(layer)
     })
+}
+
+// Otherwise GTK can reveal the first offscreen row on its next frame.
+pub(super) fn retire_press(button: &Widget, parent: &Fixed) {
+    let port = parent
+        .downcast_ref::<Layer>()
+        .filter(|l| !button.has_visible_focus() && l.imp().rows.bounds.get().is_some())
+        .and_then(|l| l.ancestor(ScrolledWindow::static_type()));
+    if let Some((root, port)) = button.root().zip(port) {
+        root.set_focus(Some(&port));
+    }
 }
 
 pub(super) fn watch_caret(field: &Widget, applying: Rc<Cell<bool>>) -> impl Fn(bool) {

@@ -72,7 +72,7 @@ fn seeded_macos_native_view_requires_swift_and_selects_only_its_own_host() {
         sdk: "",
         sdk_name: "macosx",
         triple: "arm64-apple-macos14.0",
-        clipboard: false,
+        has_exact_modules: false,
     };
     let mut sources = Vec::new();
     exact_apple_tool::build::native_views::local::macos(&plan, app)

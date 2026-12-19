@@ -93,10 +93,10 @@ internal class OcclusionSyncCache {
         val y1 = y0 + n.shownHeight
         val solid = !skipInert && (!requirePointerOpaque || !n.isPointerNone) && if (strictOpaqueUnrounded) {
             n.kind != KIND_VIDEO &&
-                (n.bgColor ushr 24) == 255 &&
+                scene.hasOpaqueBackground(n, 255) &&
                 n.radiusTL <= 0f && n.radiusTR <= 0f && n.radiusBR <= 0f && n.radiusBL <= 0f
         } else {
-            (n.bgColor ushr 24) >= OPAQUE_ALPHA_THRESHOLD
+            scene.hasOpaqueBackground(n, OPAQUE_ALPHA_THRESHOLD)
         }
         if (hasArea && solid) {
             val tol = if (strictOpaqueUnrounded) 1e-3f else 1f
@@ -356,10 +356,10 @@ internal class OcclusionSyncCache {
         val y0 = baseY + (n.shownY + scene.transforms.dy(n))
         val x1 = x0 + n.shownWidth
         val y1 = y0 + n.shownHeight
-        val bgAlpha = n.bgColor ushr 24
+        val opaque = scene.hasOpaqueBackground(n, 255)
         val isVideoUnderlay = videoUnderlaysEnabled && n.kind == KIND_VIDEO
         val isUnderlay = n.kind == KIND_NATIVE_VIEW || isVideoUnderlay
-        if ((isUnderlay || bgAlpha != 0) && n.shownWidth > 0f && n.shownHeight > 0f) {
+        if ((isUnderlay || opaque || (n.bgColor ushr 24) != 0) && n.shownWidth > 0f && n.shownHeight > 0f) {
             val loX = max(x0, clipL)
             val loY = max(y0, clipT)
             val hiX = min(x1, clipR)
@@ -370,7 +370,7 @@ internal class OcclusionSyncCache {
                 if (hiX > outBounds[2]) outBounds[2] = hiX
                 if (hiY > outBounds[3]) outBounds[3] = hiY
                 outFlags[0] = outFlags[0] or 1
-                if (!isVideoUnderlay && bgAlpha == 255 && effAlpha >= 0.999f && parentOpaque) {
+                if (!isVideoUnderlay && opaque && effAlpha >= 0.999f && parentOpaque) {
                     outFlags[0] = outFlags[0] or 2
                 }
             }

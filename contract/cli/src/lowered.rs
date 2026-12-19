@@ -327,7 +327,7 @@ fn compile_loaded_lowered_with_holes(
     file: File,
     mut sources: sources::Sources,
     (capture, surfaces, profile, port, tier): Target,
-    warned: Option<&mut Vec<CompileError>>,
+    mut warned: Option<&mut Vec<CompileError>>,
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
@@ -433,6 +433,14 @@ fn compile_loaded_lowered_with_holes(
             let options = &manifest.json["web_routes"];
             let reserved = options["reserved_literals"] == true;
             if reserved && sources.allow_web_options {
+                if let Some(why) = crate::reserved_literals_refusal(plan) {
+                    let err = contract_lower::LowerError {
+                        id: "route-pattern",
+                        message: why.into(),
+                        span: routes.span,
+                    };
+                    return Err(vec![sources.resolve(err.into())]);
+                }
                 contract_types::routes::check_reserved_paths(&file)
                     .map_err(|error| vec![sources.resolve(error.into())])?;
             }
@@ -446,7 +454,7 @@ fn compile_loaded_lowered_with_holes(
                     || (documents && plan.str(r.pattern).contains(':'))
             }) {
                 exact_core_route::check_open_patterns(plan)
-            } else if sources.allow_web_options && reserved && plan.route_params.is_empty() {
+            } else if sources.allow_web_options && reserved {
                 let patterns: Vec<_> = routes
                     .rows
                     .iter()
@@ -513,7 +521,7 @@ fn compile_loaded_lowered_with_holes(
         &serde_json::Value::Null
     };
     let assets = (Some(app_root.as_path()), Some(json));
-    let compiled = match warned {
+    let compiled = match warned.as_deref_mut() {
         Some(warned) => {
             let mut own = grants::check(&file, &app_root, strings.as_deref());
             own.extend(shortcut_warnings_with_manifest(
@@ -570,6 +578,9 @@ fn compile_loaded_lowered_with_holes(
     let lowered = match lowered {
         LoweredPlan::Ordinary(mut plan) => {
             finish(&mut plan)?;
+            if let (Some(warnings), Some(grants)) = (warned, &sources.fetch_grants) {
+                warnings.extend(grants.warning(&file, &plan, &app_root));
+            }
             LoweredPlan::Ordinary(plan)
         }
         LoweredPlan::Collection(collection, envelope)

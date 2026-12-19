@@ -182,6 +182,7 @@ pub(crate) struct Facts {
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
     pub(crate) changing_slots: OnceCell<BTreeSet<u32>>,
     pub(crate) length_stops: OnceCell<crate::bindings::stops::Stops>,
+    pub(crate) color_literals: RefCell<BTreeMap<u32, crate::option_color::Literals>>,
     pub(crate) fixed_values: RefCell<BTreeMap<(u32, u32), Option<exact_plan::Value>>>,
     pub(crate) bodies: Cell<crate::active::Bodies>,
     pub(crate) slot_reads: RefCell<BTreeMap<(u32, u32), BTreeSet<u32>>>,

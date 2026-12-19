@@ -252,7 +252,7 @@ fn publication_hashes_after(
     use sha2::{Digest, Sha256};
     let temp = tempfile::tempdir().unwrap();
     let out = temp.path().join("site");
-    let result = exact_static_web::build(&exact_static_web::Build {
+    let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
         app: source.into(),
         out: out.clone(),
         development: std::env::var("EXACT_ROOT_DEVELOPMENT").as_deref() == Ok("1"),
@@ -497,11 +497,16 @@ fn runner_state(r: &core_engine::TestRunner<Held>) -> String {
         .unwrap()
         .into()
 }
+
+const EVENT_SOURCE: &str = include_str!("../../apps/web-fixture/events/app.contract");
+
+fn event_plan() -> exact_plan::Plan {
+    contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap()
+}
+
 fn cases() -> serde_json::Value {
-    use core_engine::{ControlValue as C, KeyboardEvent as K, ScrollEvent, TestEvent as V};
-    let source = include_str!("../../apps/web-fixture/events/app.contract");
-    let plan =
-        contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
+    use core_engine::{ControlValue as C, KeyboardEvent as K, TestEvent as V};
+    let plan = event_plan();
     let mut actual: std::collections::BTreeSet<_> = plan
         .handlers
         .iter()
@@ -633,7 +638,7 @@ fn cases() -> serde_json::Value {
     )
     .unwrap();
     std::fs::write(media_app.join("app.contract"), media_events).unwrap();
-    let media_result = exact_static_web::build(&exact_static_web::Build {
+    let media_result = exact_static_web::build_unmeasured(&exact_static_web::Build {
         app: media_app.clone(),
         out: media_temp.path().join("site"),
         development: false,
@@ -687,6 +692,30 @@ fn cases() -> serde_json::Value {
         active_runner.dispatch(view, event).unwrap();
         active_states.push(runner_state(&active_runner));
     }
+    let (html, states) = event_trace(plan);
+    let mut active_source = events::replace_once(
+        EVENT_SOURCE,
+        "  resource entries = rows() as shape Row[] else empty()\n",
+        "",
+    )
+    .unwrap();
+    active_source = events::replace_once(&active_source, "      scroll scroll=moved height=100 width=200 overflow-x=\"auto\" overflow-y=\"auto\" testId=\"scroll\":\n        box height=800 width=600\n", "").unwrap();
+    active_source = events::replace_once(
+        &active_source,
+        "      text `${entries.length}` testId=\"rows\"\n",
+        "",
+    )
+    .unwrap();
+    serde_json::json!({
+        "html": html, "states": states,
+        "active_html": published_html(&active_source), "active_states": active_states,
+        "wheel_html": wheel_html, "toggle_html": published_html(TOGGLE_BUTTON),
+        "accepted_kinds": 12, "awaited_kinds": ["navigate", "submit"]
+    })
+}
+
+fn event_trace(plan: exact_plan::Plan) -> (String, Vec<String>) {
+    use core_engine::{ControlValue as C, KeyboardEvent as K, ScrollEvent, TestEvent as V};
     let mut r = core_engine::TestRunner::boot(plan, Held, Default::default(), "/").unwrap();
     let mut states = vec![runner_state(&r)];
     for (id, event) in [
@@ -730,30 +759,13 @@ fn cases() -> serde_json::Value {
         states.push(runner_state(&r));
     }
     assert_eq!(states.len(), 12);
-    let html = published_html(source);
+    let html = published_html(EVENT_SOURCE);
     for from in ["if(pending)return;", "const p0=e.key;write(4,p0);"] {
         assert_eq!(html.matches(from).count(), 1, "seed hook {from}");
     }
-    let mut active_source = events::replace_once(
-        source,
-        "  resource entries = rows() as shape Row[] else empty()\n",
-        "",
-    )
-    .unwrap();
-    active_source = events::replace_once(&active_source, "      scroll scroll=moved height=100 width=200 overflow-x=\"auto\" overflow-y=\"auto\" testId=\"scroll\":\n        box height=800 width=600\n", "").unwrap();
-    active_source = events::replace_once(
-        &active_source,
-        "      text `${entries.length}` testId=\"rows\"\n",
-        "",
-    )
-    .unwrap();
-    serde_json::json!({
-        "html": html, "states": states,
-        "active_html": published_html(&active_source), "active_states": active_states,
-        "wheel_html": wheel_html, "toggle_html": published_html(TOGGLE_BUTTON),
-        "accepted_kinds": 12, "awaited_kinds": ["navigate", "submit"]
-    })
+    (html, states)
 }
+
 #[test]
 fn events_browser_cases() {
     let data = cases();
@@ -766,9 +778,12 @@ fn events_browser_cases() {
 #[test]
 fn seeded_events_same_trace_refuses_wrong_value_and_extra_frame_work() {
     use std::io::Write;
-    let data = cases();
-    check_mechanism_costs(&data);
-    let html = data["html"].as_str().unwrap();
+    let plan = event_plan();
+    let (html, states) = event_trace(plan.clone());
+    check_mechanism_costs(&html, &plan);
+    let html = html.as_str();
+    let retired = states.last().unwrap().as_str();
+    let expected = serde_json::json!(states);
     let seeds = [
         ("duplicate scroll frame", "if(pending)return;", ""),
         (
@@ -808,24 +823,18 @@ fn seeded_events_same_trace_refuses_wrong_value_and_extra_frame_work() {
     );
     let traces: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(traces.len(), 5);
-    assert_eq!(traces[0]["states"], data["states"]);
-    assert_eq!(
-        traces[0]["retired"],
-        *data["states"].as_array().unwrap().last().unwrap()
-    );
+    assert_eq!(traces[0]["states"], expected);
+    assert_eq!(traces[0]["retired"], retired);
     for (i, (name, _, _)) in seeds.iter().enumerate() {
         assert_ne!(
             traces[i + 1]["states"],
-            data["states"],
+            expected,
             "{name} must fail the same comparison"
         );
         println!("events seed refused: {name}");
     }
-    assert_eq!(traces[4]["states"], data["states"]);
-    assert_ne!(
-        traces[4]["retired"],
-        *data["states"].as_array().unwrap().last().unwrap()
-    );
+    assert_eq!(traces[4]["states"], expected);
+    assert_ne!(traces[4]["retired"], retired);
     println!("events seed refused: detached mount delivers a queued frame");
 }
 
@@ -835,22 +844,16 @@ fn bytes(value: &[u8]) -> (usize, usize) {
     compressor.write_all(value).unwrap();
     (value.len(), compressor.into_inner().len())
 }
-#[test]
-fn events_mechanisms_stay_under_their_byte_rows() {
-    check_mechanism_costs(&cases());
-}
-fn check_mechanism_costs(data: &serde_json::Value) {
-    let html = data["html"].as_str().unwrap();
-    let plan =
-        contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
+
+fn check_mechanism_costs(html: &str, plan: &exact_plan::Plan) {
     let (controlled_helper, _) = events::row_wire(
-        &events::kinds(&plan),
+        &events::kinds(plan),
         false,
         false,
         false,
         &control_emission::RowHooks {
             control_dispatch: Some(true),
-            retired_events: events::hover(&plan),
+            retired_events: events::hover(plan),
             ..Default::default()
         },
         "",
@@ -1002,7 +1005,7 @@ fn development_surfaces<'a>(apps: impl IntoIterator<Item = &'a str>) -> usize {
     for app in apps {
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("site");
-        let result = exact_static_web::build(&exact_static_web::Build {
+        let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
             app: root().join(app),
             out: out.clone(),
             development: true,
@@ -1025,7 +1028,6 @@ fn development_surfaces<'a>(apps: impl IntoIterator<Item = &'a str>) -> usize {
     }
     pages
 }
-// Every published app, hourly: each development build compresses every page.
 #[test]
 fn development_publications_carry_one_surface_and_release_carries_none() {
     let expected: PageHashes = serde_json::from_value(recorded::json("events-baseline")).unwrap();
@@ -1049,7 +1051,7 @@ fn release_surface_seed_fails_the_publication_baseline() {
     let mut mutant = expected.clone();
     let temp = tempfile::tempdir().unwrap();
     let out = temp.path().join("site");
-    let result = exact_static_web::build(&exact_static_web::Build {
+    let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
         app: root().join("apps/hello"),
         out: out.clone(),
         development: false,

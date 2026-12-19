@@ -954,8 +954,7 @@ extension ExactMacAppDelegate {
       }
       let probe = SceneCheckboxView(nodeId: 0, frame: .zero)
       for mixed in [true, false] {
-        probe.configure(
-          checked: false, indeterminate: mixed, disabled: false, label: "Select", testId: nil)
+        probe.updateState(false, mixed: mixed)
         precondition(probe.button.state == (mixed ? .mixed : .off))
         probe.button.performClick(nil)
         precondition(probe.button.state == .on)

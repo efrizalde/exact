@@ -44,6 +44,7 @@ fn sides_visit() -> String {
                 Some("vectors") => "#[cfg(exact_vectors)] ".into(),
                 Some("sdui") => "#[cfg(any(not(target_os = \"android\"), exact_sdui))] ".into(),
                 Some("tier2_text") => "#[cfg(exact_tier2_text)] ".into(),
+                Some("audio") => "#[cfg(exact_audio)] ".into(),
                 Some(other) => panic!("map the scene feature {other} to its selection"),
             }
         };

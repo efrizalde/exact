@@ -71,7 +71,7 @@ fn run() -> Result<()> {
                 .map_err(|e| format!("read plan {}: {e}", Path::new(plan_file).display()))?;
             let plan = exact_plan::Plan::decode(&bytes)
                 .map_err(|e| format!("decode plan {}: {e}", Path::new(plan_file).display()))?;
-            let baked = exact_vector::bake(&plan)
+            let baked = exact_vector::bake_android(&plan)
                 .map_err(|e| format!("bake vectors {}: {e}", Path::new(plan_file).display()))?;
             std::fs::write(out_file, &baked)
                 .map_err(|e| format!("write vectors {}: {e}", Path::new(out_file).display()))?;

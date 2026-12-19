@@ -25,9 +25,9 @@ final class SessionView {
   var events = [String]()
 }
 func postMacControlValue(
-  host: SessionView?, nodeId: UInt32, value: String, emitInput: Bool, emitChange: Bool
+  host: SessionView?, nodeId: UInt32, value: String, emitChange: Bool = true
 ) {
-  if emitInput { host?.events.append("input \(nodeId) \(value)") }
+  host?.events.append("input \(nodeId) \(value)")
   if emitChange { host?.events.append("change \(nodeId) \(value)") }
 }
 

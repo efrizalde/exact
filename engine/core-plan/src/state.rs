@@ -66,6 +66,7 @@ struct MountedRegion {
     kept_links: Option<crate::KeptLinks>,
     #[cfg(not(exact_core_product))]
     hostless_lists: bool,
+    uikit: bool,
     live: Instances<Value>,
     position: RegionPosition,
     row_names: core::cell::OnceCell<bool>,
@@ -206,7 +207,7 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
-pub use geometry::{geometry_keyboard, geometry_vertical_bar, geometry_view, NativeBand};
+pub use geometry::{geometry_chrome, geometry_keyboard, geometry_view, NativeBand};
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;

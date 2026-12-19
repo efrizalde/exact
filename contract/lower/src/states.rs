@@ -343,7 +343,7 @@ const BASE: &str = "$state-base";
 /// list's ground), which no author's row may.
 pub(crate) fn metric_in(e: &Expr) -> bool {
     match e {
-        Expr::Str(t, _) => exact_kernel_style::style::metrics::named(t).is_some(),
+        Expr::Str(t, _) => exact_kernel_style::style::metrics::sheet(t).is_some(),
         Expr::Ternary(_, a, b, _) => metric_in(a) || metric_in(b),
         Expr::Match { some, none, .. } => metric_in(some) || metric_in(none),
         Expr::Let { body, .. } => metric_in(body),

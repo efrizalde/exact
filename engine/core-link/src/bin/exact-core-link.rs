@@ -4,7 +4,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-transforms --has-scroll-snap --has-layout-motion --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-events --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-list-placement --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-field-sizing"
         );
         process::exit(2);
     }
@@ -14,6 +14,7 @@ fn main() {
         let mut answers = Vec::new();
         for query in &args[1..args.len() - 1] {
             let flag = match query.as_str() {
+                "--has-image-events" => exact_core_link::plan_uses_image_events(&plan),
                 "--has-images" => exact_core_link::plan_uses_images(&plan),
                 "--has-wakelock" => exact_core_plan::wakelock_required(&plan),
                 "--has-root-settings" => plan.root_settings_required(),
@@ -21,8 +22,11 @@ fn main() {
                 "--has-wall-clock" => exact_origin_state::time::reads_wall_clock(&plan),
                 "--has-video" => exact_core_link::plan_uses_video(&plan),
                 "--has-transforms" => exact_core_link::plan_uses_android_transforms(&plan),
+                "--has-gradients" => exact_core_link::plan_uses_gradient(&plan),
                 "--has-scroll-snap" => exact_core_plan::native_tables::uses_scroll_snap(&plan),
+                "--has-list-placement" => exact_core_plan::lists::places(&plan),
                 "--has-layout-motion" => exact_core_plan::presentation::uses_layout_motion(&plan),
+                "--has-list-reveals" => exact_core_plan::list_seek_required(&plan),
                 flag if flag.starts_with("--has-clipboard-writer=") => {
                     let path = std::path::Path::new(flag.split_once('=').unwrap().1);
                     exact_core_link::app_clipboard_writer(&plan, path).unwrap_or_else(|reason| {
@@ -44,6 +48,7 @@ fn main() {
                 "--has-colour-roles" => exact_core_link::plan_uses_colour_roles(&plan),
                 "--has-date-picker" => exact_core_plan::needs_date_picker(&plan),
                 "--has-dialogs" => exact_core_link::plan_uses_dialogs(&plan),
+                "--has-field-sizing" => exact_core_link::plan_uses_growing_textarea(&plan),
                 "--has-paragraphs" => exact_core_link::plan_uses_paragraphs(&plan),
                 "--has-routes" => plan.router.is_some(),
                 "--has-tier2" => exact_core_link::plan_needs_tier2_text(&plan),

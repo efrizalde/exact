@@ -74,6 +74,9 @@ fn product(
         host.column = Column::Ios;
     }
     let plan = plan.into_input();
+    #[cfg(exact_switch_control)]
+    let switches = cfg!(all(exact_core_product, not(exact_core_dynamic)))
+        || exact_core_plan::needs_switch(plan.plan());
     #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
     let settings = !cfg!(exact_core_dynamic) || plan.plan().root_settings_required();
     #[cfg(any(
@@ -83,6 +86,16 @@ fn product(
     let shared = plan.plan().clone();
     let mut engine = Interim::product(plan, id, host, links)?;
     prepare_apple(&mut engine);
+    #[cfg(exact_switch_control)]
+    if switches {
+        unsafe extern "C" {
+            fn exact_uikit_switch_metrics(out: &mut Metrics);
+        }
+        let mut frame = Metrics::default();
+        // Switch products construct sessions on the main actor. Only the size enters layout.
+        unsafe { exact_uikit_switch_metrics(&mut frame) };
+        engine.set_switch_size(frame.width, frame.height)?;
+    }
     #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
     if settings {
         crate::settings::install(&mut engine);
@@ -256,7 +269,11 @@ fn wall_clock(
     Ok((epoch, offset))
 }
 
-#[cfg(any(all(exact_wall_clock, target_vendor = "apple"), all(test, unix)))]
+#[cfg(any(
+    all(exact_wall_clock, target_vendor = "apple"),
+    all(target_os = "macos", not(exact_core_product)),
+    all(test, unix)
+))]
 #[path = "clock_place.rs"]
 pub(super) mod clock_place;
 

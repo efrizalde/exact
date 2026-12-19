@@ -821,6 +821,7 @@ fn build_seeded_dropped_focus_apk(root: &Path, stage: &Path, unseeded_apk: &Path
     }
     kt_sources.push(seeded_kt);
     kt_sources.push(java_dir.join("dialogs/ExactDialogHost.kt"));
+    kt_sources.push(java_dir.join("dialogs/SheetDetentState.kt"));
     kt_sources.push(java_dir.join("dialogs/SheetPredictiveBackState.kt"));
 
     let compile_cp = format!(

@@ -249,8 +249,6 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   fileprivate let standard = MacStandardMenus()
   var allowsBack: Bool { standard.allowsBack }
   weak var host: SessionView?
-  private var trackingCount = 0
-  private var deferredVisibility: [(NSMenuItem, Bool)] = []
   struct Command: Equatable {
     let nodeId: UInt32
     let item: MacProjectedMenuItem?
@@ -278,8 +276,6 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   var locatingOwner = false
   private var menuRequest: UInt64 = 0
   private var context: (owner: UInt32, generation: UInt32, menu: UInt32, point: NSPoint)?
-
-  var isTracking: Bool { trackingCount > 0 }
 
   @MainActor
   func setProjectedMenuItems(_ items: [MacProjectedMenuItem]) {
@@ -462,30 +458,9 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     installedTopLevelItems.removeAll(keepingCapacity: true)
   }
 
-  func menuWillOpen(_ menu: NSMenu) {
-    trackingCount += 1
-  }
-
   func menuDidClose(_ menu: NSMenu) {
-    trackingCount = max(0, trackingCount - 1)
-    if trackingCount == 0 && !deferredVisibility.isEmpty {
-      let pending = deferredVisibility
-      deferredVisibility.removeAll(keepingCapacity: true)
-      for (item, hidden) in pending {
-        item.isHidden = hidden
-      }
-    }
     if activeContextMenu === menu {
       activeContextMenu = nil
-    }
-  }
-
-  /// Safely toggle `NSMenuItem.isHidden`, deferring while an `NSMenu` is tracking (`Trap 26`).
-  func setMenuItemHidden(_ item: NSMenuItem, _ hidden: Bool) {
-    if isTracking {
-      deferredVisibility.append((item, hidden))
-    } else if item.isHidden != hidden {
-      item.isHidden = hidden
     }
   }
 
@@ -670,7 +645,10 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
 final class MacPopoverHost: NSObject, NSPopoverDelegate {
   private var active: [UInt32: (popover: NSPopover, onClose: (UInt32) -> Void)] = [:]
 
-  func show(_ id: UInt32, content: NSView, anchor: NSView, onClose: @escaping (UInt32) -> Void) {
+  typealias Anchor = (view: NSView, rect: NSRect)
+  func show(_ id: UInt32, content: NSView, anchor: Anchor, onClose: @escaping (UInt32) -> Void)
+    -> Bool
+  {
     close(id)
     content.removeFromSuperview()
     let vc = NSViewController()
@@ -679,15 +657,22 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     pop.behavior = .transient
     pop.delegate = self
     pop.contentViewController = vc
+    pop.show(relativeTo: anchor.rect, of: anchor.view, preferredEdge: .maxY)
+    guard pop.isShown else { return false }
     active[id] = (pop, onClose)
-    pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    return true
   }
 
+  var popovers: [NSPopover] { active.values.map(\.popover) }
+
   func resize(_ id: UInt32, to size: NSSize) {
-    guard let pop = active[id]?.popover, size.width > 0, size.height > 0,
-      pop.contentSize != size
+    guard let pop = active[id]?.popover, let view = pop.contentViewController?.view,
+      size.width > 0, size.height > 0
     else { return }
-    pop.contentSize = size
+    // A page-zoomed container keeps its bounds in session points.
+    let points = view.convert(NSRect(origin: .zero, size: size), to: nil).size
+    guard pop.contentSize != points else { return }
+    pop.contentSize = points
   }
 
   func close(_ id: UInt32) {

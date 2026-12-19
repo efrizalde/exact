@@ -823,3 +823,21 @@ test('the generated shape check refuses a missing many-row section', async () =>
     console.info(`seed section floor/${development}: ${error}`);
   }
 });
+
+test('fixed card inset preserves separators and adds to default label padding', async () => {
+  for (const development of modes) {
+    await navigate(page, `fixed-inset-${development}`);
+    const edges = await page.evaluate(`[...document.querySelector('${list}>section').children].map(e=>{
+      const s=getComputedStyle(e);
+      return [s.marginLeft,s.marginRight,s.paddingLeft,s.paddingRight].map(parseFloat);
+    })`);
+    expect(edges).toEqual([[0, 0, 24, 24], [8, 8, 0, 0], [0, 0, 7, 24]]);
+    const [card] = await matrix(page, 'inset-grouped', false);
+    expect(card.borders).toEqual([1, 1, 1, 1]);
+    expect(card.cardInset).toBe(8);
+    expect(card.cardWidth).toBe(card.width - 16);
+    const readings = await page.evaluate(`(${rowReadings})(${literal(row)})`);
+    expect(readings).toHaveLength(2);
+    expect(await lines(page, row)).toEqual([expectedLine(readings[0], 16), null]);
+  }
+});

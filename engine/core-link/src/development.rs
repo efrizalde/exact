@@ -1,12 +1,10 @@
 use crate::dynamic;
 use exact_core_plan::{
-    tabs, Links, SourceLinks, StyleColumn, FULL_THEME, IMAGES, IMAGE_ERRORS, SOURCES, TABS,
+    tabs, Links, SourceLinks, StyleColumn, DYNAMIC_SOURCES, FULL_THEME, IMAGES, IMAGE_ERRORS, TABS,
 };
 use exact_plan::Plan;
 
-pub(super) const DATA: SourceLinks = SOURCES
-    .with_members()
-    .with_pages()
+pub(super) const DATA: SourceLinks = DYNAMIC_SOURCES
     .with_viewport()
     .with_geometry()
     .with_host_facts()

@@ -651,20 +651,18 @@ pub use exact_core_engine::HostCommand;
 pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32)> {
     let mut rest = [0; 4];
     let mut len = 0;
+    let mut fixed = |kind, first, words: &[u32]| {
+        rest[..words.len()].copy_from_slice(words);
+        len = words.len();
+        (kind, first)
+    };
     let mut parts = Vec::new();
     let first = match command {
         HostCommand::Share(None) => (15, 0),
         HostCommand::Share(Some(request)) => share::encode(*request, &mut parts),
-        HostCommand::RevealInsets(node, values) => {
-            rest = values.map(|v| v as u32);
-            len = 4;
-            (48, node)
-        }
-        HostCommand::ScrollBy(node, [x, y]) => {
-            rest[..2].copy_from_slice(&[x, y]);
-            len = 2;
-            (54, node)
-        }
+        HostCommand::RevealInsets(node, values) => fixed(48, node, &values.map(|v| v as u32)),
+        HostCommand::ScrollBy(node, deltas) => fixed(54, node, &deltas),
+        HostCommand::SetPageZoom(bits) => fixed(74, bits as u32, &[(bits >> 32) as u32]),
         // Start, one word per scalar, then the word that opens it.
         HostCommand::OpenUrl(url) => {
             parts.extend(url.chars().map(|c| (58, u32::from(c))));

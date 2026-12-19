@@ -55,7 +55,6 @@ final class MacDatePicker: NSDatePicker {
       let value = PickerValue.display(
         dateValue, isTime: datePickerElements == .hourMinute, zone: timeZone ?? .current)
     else { return }
-    postMacControlValue(
-      host: host, nodeId: nodeId, value: value, emitInput: true, emitChange: true)
+    postMacControlValue(host: host, nodeId: nodeId, value: value)
   }
 }

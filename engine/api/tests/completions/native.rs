@@ -72,16 +72,16 @@ fn input(target: Target, kind: NativeEvent) -> Event {
 }
 
 fn request(target: Target, kind: NativeEvent, request: u64) -> Event {
-    let Target {
-        revision,
-        node,
-        generation,
-    } = target;
+    let value = if kind == NativeEvent::Navigate {
+        "/"
+    } else {
+        ""
+    };
     Event::Native {
-        target: Target::new(revision, node, generation),
+        target,
         kind,
         request,
-        value: "/".into(),
+        value: value.into(),
     }
 }
 #[test]
@@ -111,6 +111,7 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::Load
             | NativeEvent::ImageError
             | NativeEvent::Message
+            | NativeEvent::Toggle
             | NativeEvent::IntrinsicSize
             | NativeEvent::Submit
             | NativeEvent::PointerDown
@@ -123,7 +124,8 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::LocalEnter
             | NativeEvent::LocalOver
             | NativeEvent::LocalLeave
-            | NativeEvent::Refresh => continue,
+            | NativeEvent::Refresh
+            | NativeEvent::ScrollDragStart => continue,
             NativeEvent::Activate | NativeEvent::Navigate => ("action", "start"),
             NativeEvent::Close | NativeEvent::RequestClose => ("dialog", "start"),
             NativeEvent::Focus => ("field", "focused"),

@@ -4,17 +4,8 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use exact_core_plan::lists::WindowTarget;
 use exact_plan::EventKind::{Reachend, Reachstart, Scroll, Scrollend};
-
-enum WindowTarget {
-    Prepare(Option<f64>),
-    /// The end, measured before publication without consuming an edge report.
-    #[cfg_attr(not(exact_native), allow(dead_code))]
-    PrepareEnd,
-    Anchor,
-    End,
-    NativeClip,
-}
 
 #[derive(Clone, Copy)]
 struct ScrollOutcome {
@@ -43,10 +34,15 @@ where
             return Ok(());
         }
         for id in session.virtualized_list_slots() {
-            let preparation = self.session.as_ref().and_then(|s| s.window_preparation(id));
-            if let Some((offset, top)) = preparation {
-                self.scroll_window(id, WindowTarget::Prepare(top), offset, &mut Vec::new())?;
-            }
+            self.prepare_list_viewport(id)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_list_viewport(&mut self, id: exact_core::SlotId) -> Result<(), Verdict> {
+        let preparation = self.session.as_ref().and_then(|s| s.window_preparation(id));
+        if let Some((offset, top)) = preparation {
+            self.scroll_window(id, WindowTarget::Prepare(top), offset, &mut Vec::new())?;
         }
         Ok(())
     }
@@ -69,29 +65,32 @@ where
         }
     }
 
-    /// Settle each list the planner holds at its end, then run every planner
-    /// before publication (LLP 1172.002.001). Returns whether a request moved
-    /// since the last projection, which then projects every node again.
+    /// Measure each viewport at its intended position before running the planner
+    /// (LLP 1172.002.001). A changed request needs a full projection.
     #[cfg(exact_native)]
-    pub(crate) fn place_lists(&mut self) -> bool {
+    pub(crate) fn place_lists(&mut self) -> Result<bool, Verdict> {
         if const { !exact_core_plan::PLACES || SELECT & exact_core_plan::WINDOWS == 0 } {
-            return false;
+            return Ok(false);
         }
         let (Some(session), Some(pixel)) = (self.session.as_ref(), self.view.places_lists) else {
-            return false;
+            // UIKit can leave the offset at zero even when no placement consumer is linked.
+            #[cfg(target_os = "ios")]
+            self.prepare_list_viewports()?;
+            return Ok(false);
         };
+        let mut moved = false;
         for id in session.virtualized_list_slots() {
             if let Some(end) = self.session.as_ref().and_then(|s| s.list_end_pending(id)) {
                 // A refusal is recorded; the planner then waits for a measured end.
                 let _ = self.scroll_window(id, WindowTarget::PrepareEnd, end, &mut Vec::new());
+            } else {
+                self.prepare_list_viewport(id)?;
             }
             if let Some(session) = self.session.as_mut() {
-                session.place_list(id, pixel);
+                moved |= session.publish_list(id, pixel);
             }
         }
-        self.session
-            .as_mut()
-            .is_some_and(|session| session.take_moved_placements())
+        Ok(moved)
     }
 
     /// Apply placement requests to the session's windowed lists: the host consumes
@@ -136,12 +135,7 @@ where
             return Verdict::Dropped;
         }
         let mut fields = text.split(' ');
-        let mut next = || {
-            fields
-                .next()
-                .and_then(|f| f.parse::<f64>().ok())
-                .filter(|f| f.is_finite())
-        };
+        let mut next = || fields.next()?.parse::<f64>().ok().filter(|n| n.is_finite());
         let (Some(sequence), Some(epoch), Some(run), Some(applied), Some(offset), Some(cancelled)) =
             (next(), next(), next(), next(), next(), next())
         else {
@@ -336,13 +330,12 @@ where
                 // the landing cannot request another page.
                 let target = match native_range {
                     Some((limit, completed)) if cfg!(exact_host_appkit) => {
-                        if completed
-                            && limit > 0.
+                        if limit > 0.
                             && at == limit
                             && session.handler(id, Reachend).is_none()
                             && session.handler(id, Reachstart).is_none()
                         {
-                            WindowTarget::End
+                            WindowTarget::NativeEnd { completed }
                         } else {
                             WindowTarget::NativeClip
                         }
@@ -552,10 +545,9 @@ where
         let first_write = writes.len();
         let mut initial = None;
         for _ in 0..10_000 {
-            let report = !matches!(target, WindowTarget::Prepare(_) | WindowTarget::PrepareEnd);
             let session = self.session.as_mut().unwrap();
             let frame = session
-                .measure_window(id, offset, report)
+                .measure_window(id, offset, target)
                 .map_err(|error| {
                     use exact_core::{CoreFault, CoreVerdict, RefusalCause};
                     use exact_core_plan::ActionError;
@@ -631,9 +623,13 @@ where
                 return Ok(None);
             };
             let next = match target {
-                WindowTarget::End | WindowTarget::PrepareEnd => maximum,
+                WindowTarget::End
+                | WindowTarget::PrepareEnd
+                | WindowTarget::NativeEnd { completed: true } => maximum,
                 // Once measured, accept the anchor's subpixel end adjustment.
-                WindowTarget::NativeClip if !frame.measured => offset.min(maximum),
+                WindowTarget::NativeClip | WindowTarget::NativeEnd { .. } if !frame.measured => {
+                    offset.min(maximum)
+                }
                 // Re-clamp the absolute request until the measured end covers it
                 // within the list's own follow tolerance.
                 WindowTarget::Prepare(Some(top)) => {

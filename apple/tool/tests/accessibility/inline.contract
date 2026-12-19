@@ -35,4 +35,6 @@ component App:
       button press=increment testId="standalone":
         text "Advance"
       text `Count: ${count}` testId="counter"
+      column role="img" aria-label="Chart":
+        text "Example"
       text "Decoration" aria-hidden=true

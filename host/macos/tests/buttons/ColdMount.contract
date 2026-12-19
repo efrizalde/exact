@@ -1,0 +1,66 @@
+component ColdMount:
+  state wrapped = false
+  state palette = false
+  state query = ""
+  state modalQuery = ""
+
+  action toggleWrap:
+    wrapped = !wrapped
+  action openPalette:
+    palette = true
+  action setQuery(v: string):
+    query = v
+  action setModalQuery(v: string):
+    modalQuery = v
+
+  view:
+    column width="100%" height="100%" padding=12 gap=8 background-color="light-dark(#f8f9fb, #16181d)":
+      row gap=8 align-items="center":
+        button testId="btn-ascii" press=toggleWrap title="Toggle wrapper":
+          text "Apply" font-size=13 font-weight=500
+        button testId="btn-tall" press=openPalette:
+          text "Launch" font-size=22 font-weight=600
+        button testId="btn-unicode" press=openPalette:
+          text "⌘K" font-size=13 font-weight=500
+        button testId="btn-custom" press=openPalette width=84 height=26 border-radius=6 background-color="light-dark(#2563eb, #3b82f6)" border-width=1 border-color="light-dark(#1d4ed8, #60a5fa)" border-style="solid":
+          text "Custom" font-size=12 font-weight=600 color="#ffffff"
+
+      column gap=4:
+        row gap=8 align-items="center" padding=8 border-radius=8 background-color="light-dark(#ffffff, #20242c)" border-width=1 border-color="light-dark(#d1d5db, #374151)" border-style="solid" box-shadow="0 2px 6px rgba(0, 0, 0, 0.14)" testId="card-uniform":
+          svg width=16 height=16 viewBox="0 0 24 24" fill="none" stroke="currentColor" color="light-dark(#2563eb, #93c5fd)" stroke-width=2 stroke-linecap="round" aria-label="Status icon" testId="vec-tinted":
+            circle cx=12 cy=12 r=8
+            path d="M12 8v4l3 2"
+          svg width=16 height=16 viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width=2 aria-label="System icon" testId="vec-system":
+            path d="M4 12h16M12 4v16"
+          text "Headline" font-size=16 font-weight=700 color="light-dark(#111827, #f9fafb)" testId="txt-head"
+          text "Subtitle" font-size=13 font-weight=500 color="light-dark(#4b5563, #9ca3af)"
+          text "Mono 01:23" font-size=12 font-family="monospace" font-variant-numeric="tabular-nums" color="light-dark(#1f2937, #e5e7eb)"
+          text "Italic note" font-size=11 font-style="italic" color="light-dark(#6b7280, #9ca3af)"
+          text "Serif" font-size=14 font-family="serif" color="light-dark(#374151, #d1d5db)"
+          text "Rounded" font-size=14 font-family="ui-rounded" font-weight=600 color="light-dark(#374151, #d1d5db)"
+          text "Light 10" font-size=10 font-weight=300 color="light-dark(#6b7280, #9ca3af)"
+          text "Heavy 15" font-size=15 font-weight=800 color="light-dark(#111827, #f3f4f6)"
+          text "Semibold 12" font-size=12 font-weight=600 color="light-dark(#1f2937, #e5e7eb)"
+
+      row gap=8 align-items="center" padding=8 background-color="light-dark(#ffffff, #1e2128)" border-bottom-width=2 border-bottom-color="light-dark(#2563eb, #60a5fa)" border-bottom-style="solid" border-left-width=3 border-left-color="light-dark(#16a34a, #4ade80)" border-left-style="solid" opacity=0.9 testId="card-edges":
+        box background-color=(wrapped ? "light-dark(#eff6ff, #1e3a5f)" : "transparent"):
+          input value=query input=setQuery placeholder="Search..." aria-label="Main input" width=180 height=26 font-size=13 testId="main-input"
+        box width=48 height=22 border-radius=4 overflow="hidden" background-color="light-dark(#e5e7eb, #374151)" cursor="pointer" testId="clip-box":
+          text "Clipped text" font-size=11 color="light-dark(#111827, #f9fafb)"
+
+      scroll width=480 height=120 testId="list-scroll":
+        column width=480 gap=4 padding=4:
+          for i in range(8) key=i:
+            row width=464 height=24 padding-left=8 gap=6 align-items="center" border-radius=4 background-color="light-dark(#ffffff, #222630)":
+              svg width=14 height=14 viewBox="0 0 24 24" fill="none" stroke="currentColor" color="light-dark(#4b5563, #9ca3af)" stroke-width=2:
+                path d="M5 12h14"
+              text `Row item ${i}` font-size=12 color="light-dark(#111827, #f3f4f6)"
+
+      if palette:
+        column position="absolute" left=120 top=40 width=360 height=200 padding=10 gap=8 border-radius=10 background-color="light-dark(#ffffff, #222630)" border-width=1 border-color="light-dark(#cbd5e1, #3b4252)" border-style="solid" box-shadow="0 6px 20px rgba(0, 0, 0, 0.25)" testId="modal-root":
+          input value=modalQuery input=setModalQuery placeholder="Command..." aria-label="Modal search" width=340 height=28 font-size=13 autofocus=true testId="modal-input"
+          for j in range(4) key=j:
+            row width=340 height=26 padding-left=8 gap=6 align-items="center" border-radius=4 background-color="light-dark(#f3f4f6, #2d323e)":
+              svg width=14 height=14 viewBox="0 0 24 24" fill="none" stroke="currentColor" color="light-dark(#2563eb, #93c5fd)" stroke-width=2:
+                path d="M5 12h14M12 5l7 7-7 7"
+              text `Command ${j}` font-size=12 font-weight=500 color="light-dark(#111827, #f9fafb)"

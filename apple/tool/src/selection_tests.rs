@@ -1171,6 +1171,10 @@ fn text_styles_link_for_authored_text_styles_and_headings() {
     for (body, expected) in [
         ("text \"Hello\"", false),
         ("h1 \"Title\"", false),
+        (
+            "dialog id=\"sheet\"\n      header\n        text \"Title\" role=\"heading\"",
+            true,
+        ),
         ("h1 \"Title\" font-weight=600", true),
         ("text \"Medium\" font-weight=500", true),
         ("text \"Centered\" text-align=\"center\"", true),
@@ -1464,6 +1468,8 @@ fn check_prompt_fields(select: impl Fn(&exact_plan::Plan) -> bool) {
 
 #[path = "image_hit_selection_tests.rs"]
 mod image_hit;
+#[path = "outline_selection_tests.rs"]
+mod outline;
 #[path = "registry_selection_tests.rs"]
 mod registry;
 #[path = "suspension_selection_tests.rs"]

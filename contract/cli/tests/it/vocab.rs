@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 mod entries;
 
-fn vocab(args: &[&str]) -> Output {
+pub(super) fn vocab(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_contract"))
         .arg("vocab")
         .args(args)
@@ -14,7 +14,7 @@ fn vocab(args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn stdout(output: &Output) -> String {
+pub(super) fn stdout(output: &Output) -> String {
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stdout.clone()).unwrap()
 }
@@ -1135,6 +1135,7 @@ fn every_concepts_code_compiles_and_its_names_are_its_own() {
         "action",
         "stepper",
         "menu",
+        "search",
         "menubar",
         "::placeholder",
         "glass",

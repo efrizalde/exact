@@ -48,8 +48,14 @@ test "they stack on a phone"
 
 ## Paging columns
 
-A masonry has no collection edges: `reachstart` and `reachend` are
-refused. Put one `intersect=` marker after the columns, inside their scroller:
+For paging on iOS, group cards into rows and put `reachend=` on a
+`list virtualized=true` with one direct keyed `for`. See the
+[long list recipe](long-lists.md). A plain scroller has no collection edges.
+Use `scroll=` on it to read offsets.
+
+Only the web delivers `intersect`. Put one marker after the columns, inside
+their scroller. The bottom margin below starts the next page when the marker
+comes within 800 pixels of the visible area.
 
 ```contract
 component Feed
@@ -71,7 +77,7 @@ component Feed
             height=1 testId="load-more"
 ```
 
-Ignore leave notifications; remount the keyed marker after appending to fill a
-short page. Remove it at the end. A server feed also skips while a request is
-pending and rekeys only after appending its answer.
-[Delivery rules](../reference.md#intersection-visibility).
+The web reports the marker's initial visibility and each entry and exit.
+Ignore exits. Remount the keyed marker after appending to fill a short page.
+Remove it at the end. A server feed also skips while a request is pending
+and rekeys only after appending its answer.

@@ -58,6 +58,50 @@ component App
     }
 
     #[test]
+    fn svg_name_changes_reach_the_same_image_without_new_paint_rows() {
+        let source = r#"component App:
+  state label = "Food"
+  action change:
+    label = (label == "Food" ? "Lunch" : "")
+  view:
+    column:
+      svg width=30 height=30 aria-label=label:
+        circle cx=15 cy=15 r=10
+      button "Change" press=change
+"#;
+        let plan = contract::compile(source).unwrap();
+        let mut session = Session::boot(
+            &plan.encode(),
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let mut scene = super::wire::Mirror::default();
+        let first = session.take_and_acknowledge_delta().unwrap();
+        scene.apply(&first);
+        let svg = extract_exvc(&first).unwrap().upserts[0].node;
+        let (button, generation) = find_button(&session, "Change");
+        let image = exact_android::wire_role(exact_scene::Role::Image);
+        assert_eq!(scene.nodes[&svg].role, image);
+        assert_eq!(scene.nodes[&svg].label, "Food");
+        for (time, name, role) in [
+            (16, "Lunch", image),
+            (32, "", exact_android::wire_role(exact_scene::Role::None)),
+        ] {
+            assert!(session.press(scene.revision, button, generation, time));
+            let delta = session
+                .take_and_acknowledge_delta()
+                .expect("SVG name change");
+            assert!(extract_exvc(&delta).is_none());
+            scene.apply(&delta);
+            assert_eq!(scene.nodes[&svg].role, role);
+            assert_eq!(scene.nodes[&svg].label, name);
+        }
+    }
+
+    #[test]
     fn inline_svg_emits_exvc_tail_updates_dynamic_color_and_retires_cleanly() {
         let plan_bytes = contract::compile(SVG_APP)
             .expect("compile svg contract")
@@ -67,7 +111,7 @@ component App
             exact_core_link::plan_uses_vectors(&decoded),
             "plan with inline <svg> must report plan_uses_vectors == true"
         );
-        let baked = exact_vector::bake(&decoded).expect("bake vectors.bin");
+        let baked = exact_vector::bake_android(&decoded).expect("bake vectors.bin");
         assert!(
             baked.len() >= 12,
             "baked vectors.bin must hold header + record bytes"

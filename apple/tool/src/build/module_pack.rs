@@ -142,11 +142,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
         .ok_or("missing staging directory")?
         .join("swift");
     let cache = app.join(".exact/ios-cache").join(request.sdk.as_str());
-    let sdk_name = if simulator {
-        "iphonesimulator"
-    } else {
-        "iphoneos"
-    };
+    let (_, sdk_name, _) = catalogue::names(simulator);
     let sdk = run_in(
         app,
         "xcrun",
@@ -159,7 +155,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
         sdk: &sdk,
         sdk_name,
         triple: &triple,
-        clipboard: exact_apple_stamp::clipboard_writer(plan, &manifest.json)?,
+        has_exact_modules: exact_apple_stamp::clipboard_writer(plan, &manifest.json)?,
     };
     let mut args = strings(&[
         "--sdk", sdk_name, "swiftc", "-sdk", &sdk, "-target", &triple,
@@ -199,18 +195,16 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     run_in(app, "xcrun", &args)?;
     entitlements.remove()?;
     if !simulator {
-        compile_icon(manifest, app, bundle, &work, sdk_name, plist)?;
+        compile_icon(manifest, app, &ctx, plist)?;
     }
     fs::remove_dir_all(&work).map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn compile_icon(
+pub(super) fn compile_icon(
     manifest: &contract::Manifest,
     app: &Path,
-    bundle: &Path,
-    work: &Path,
-    sdk: &str,
+    build: &native_views::local::Build<'_>,
     plist: &mut exact_apple_stamp::plist::PlistOptions,
 ) -> Result<()> {
     // Only an explicitly declared full-size PNG is an input to the asset
@@ -226,41 +220,49 @@ fn compile_icon(
         return Ok(());
     };
     let source = join_confined(app, Path::new(src)).map_err(|e| e.to_string())?;
-    let catalog = work.join("Assets.xcassets");
+    let staging = tempfile::tempdir_in(build.out).map_err(|e| e.to_string())?;
+    let catalog = staging.path().join("Assets.xcassets");
     let icons = catalog.join("AppIcon.appiconset");
     fs::create_dir_all(&icons).map_err(|e| e.to_string())?;
-    fs::write(
-        icons.join("Icon.png"),
-        read_no_follow(&source).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let png = read_no_follow(&source).map_err(|e| e.to_string())?;
+    fs::write(icons.join("Icon.png"), png).map_err(|e| e.to_string())?;
     let metadata = serde_json::json!({
         "images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],
         "info":{"author":"xcode","version":1}
     });
     fs::write(icons.join("Contents.json"), metadata.to_string()).map_err(|e| e.to_string())?;
-    let mut args = icon_args(sdk, &plist.minimum_os, &plist.device_family);
+    let compiled = staging.path().join("compiled");
+    fs::create_dir(&compiled).map_err(|e| e.to_string())?;
+    let mut args = icon_args(build.sdk_name, &plist.minimum_os, &plist.device_family);
     args.extend(strings(&[
         &catalog.display().to_string(),
         "--compile",
-        &bundle.display().to_string(),
+        &compiled.display().to_string(),
         "--output-partial-info-plist",
-        &work.join("icons.plist").display().to_string(),
+        &staging.path().join("icons.plist").display().to_string(),
     ]));
     run_in(app, "xcrun", &args)?;
-    if !bundle.join("Assets.car").is_file() {
+    if !compiled.join("Assets.car").is_file() {
         return Err("asset compiler did not produce an app icon catalogue".into());
+    }
+    for file in fs::read_dir(compiled).map_err(|e| e.to_string())? {
+        let file = file.map_err(|e| e.to_string())?;
+        let dest = build.resources.join(file.file_name());
+        if dest.exists() {
+            return Err(format!("app icon would replace {}", dest.display()).into());
+        }
+        fs::rename(file.path(), dest).map_err(|e| e.to_string())?;
     }
     plist.asset_icon = Some("AppIcon".into());
     Ok(())
 }
 
-fn icon_args(sdk: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
+fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
     let mut args = strings(&[
         "actool",
         "--compress-pngs",
         "--platform",
-        sdk,
+        sdk_name,
         "--minimum-deployment-target",
         minimum_os,
         "--app-icon",

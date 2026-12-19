@@ -200,8 +200,8 @@ fn routed() -> String {
             "    nav = push(nav, path(\"note\", id))\n    k = k + 1 / (formatId(id) == \"1\" ? 0 : 1)\n",
         )
         .replace(
-            "testId=\"list\"\n",
-            "testId=\"list\"\n            text `${k}` testId=\"k\"\n",
+            "      outlet\n",
+            "      text `${k}` testId=\"k\"\n      outlet\n",
         )
 }
 
@@ -256,7 +256,7 @@ fn settled(source: &str, of: &str) -> String {
     source
         .replace(
             "  action bump",
-            &format!("{state}  derive settled = (pending({of}) or divisor != 0) ? 0 : 1 / 0\n{lock}  action unlock\n    divisor = 1\n  action bump"),
+            &format!("{state}  derive settled = (pending({of}) || divisor != 0) ? 0 : 1 / 0\n{lock}  action unlock\n    divisor = 1\n  action bump"),
         )
         .replace(
             "      button press=bump testId=\"bump\"",
@@ -803,7 +803,7 @@ pub fn payloads(cases: &[Case]) -> Vec<Json> {
                 }
             }
             let mut chunks = BTreeMap::new();
-            if case.family == "split" {
+            if matches!(case.family, "routed" | "split") {
                 assert!(release.contains("<script type=\"importmap\">"));
                 let directory = temp.path().join(format!("{}-false/regions", case.name));
                 for file in std::fs::read_dir(directory).unwrap() {

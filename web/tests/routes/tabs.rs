@@ -373,46 +373,7 @@ fn routes_tabs_script_cost() {
         vec!["script"],
         "a shipped byte over the ceiling is refused"
     );
-    let source: usize = [
-        "routes.rs",
-        "routes_tests.rs",
-        "route-session.js",
-        "route-ancestor.js",
-        "route-path.js",
-        "route-valid.js",
-        "region-capture.js",
-        "route-recorded-paths.js",
-        "route-commit.js",
-        "route-focus.js",
-        "route-receipt.js",
-        "route_codec.rs",
-        "route-url-input.js",
-        "route-url-encode.js",
-        "route-instances.js",
-        "route-kept.js",
-        "route_kept.rs",
-        "route_moves.rs",
-        "route_fragments.rs",
-        "route-dev.js",
-        "route-links.js",
-        "route-href.js",
-        "route_scroll.rs",
-        "route-retained-scroll.js",
-        "visit_writes.rs",
-        "address_check.rs",
-        "address_payloads.rs",
-        "expr_alternatives.rs",
-    ]
-    .iter()
-    .map(|p| {
-        std::fs::read_to_string(generate::root().join("web/src").join(p))
-            .unwrap()
-            .lines()
-            .count()
-    })
-    .sum();
-    println!("routes source: {source} lines");
-    assert!(source <= limits["routes_source"]["lines"].as_integer().unwrap() as usize);
+    recorded::assert_route_source(&limits);
 }
 #[test]
 fn routes_tabs_static_roots_ship_no_script() {

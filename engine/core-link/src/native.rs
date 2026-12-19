@@ -1,5 +1,5 @@
 use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
-use exact_plan::{BindingsId, Plan};
+use exact_plan::{BindingsId, EventKind::Scrolldragstart, Plan};
 use std::{collections::BTreeSet, fmt::Write};
 
 /// Emit product-scoped links for a target native archive whose `exact_native` /
@@ -224,17 +224,6 @@ fn capped_bodies(
     Ok(())
 }
 
-#[test]
-fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
-    let mut code = exact_plan::asm::Asm::new();
-    let start = code.label();
-    code.place(start).jump(start);
-    let wire = code.finish();
-    let bodies = BTreeSet::from([exact_plan::CodeSlice::borrowed(&wire)]);
-    let err = capped_bodies(&mut String::new(), bodies).unwrap_err();
-    assert!(err.contains("backward jump"), "{err}");
-}
-
 pub(super) fn clipboard_admission_link(plan: &Plan) -> &'static str {
     if plan
         .modules
@@ -282,14 +271,15 @@ pub fn app_clipboard_writer(plan: &Plan, manifest: &std::path::Path) -> Result<b
     if !exact_core_plan::clipboard_writer_required(plan) {
         return Ok(false);
     }
-    let data = match std::fs::read(manifest) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", manifest.display()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
-        Err(e) => return Err(format!("{}: {e}", manifest.display())),
-    };
-    clipboard_writer(plan, &data)
+    clipboard_writer(plan, &app_manifest(manifest)?)
+}
+
+pub(super) fn app_manifest(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Value::Null),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// Inspect and require support under iOS literal-colour admission (`StyleColumn::Ios`,
@@ -337,6 +327,21 @@ pub(super) fn emit_for(
         development,
         &mut Vec::new(),
     )
+}
+
+pub(super) fn supports_open_paint(
+    host: AdmissionHost,
+    id: exact_kernel_style::StyleId,
+    field: Option<exact_core_plan::paint::PaintField>,
+) -> bool {
+    use exact_core_plan::paint::PaintField as F;
+    field.is_some_and(F::supports_open_scalar)
+        || host == AdmissionHost::AppKit
+            && (id == exact_kernel_style::StyleId::PlaceholderColor
+                || matches!(
+                    field,
+                    Some(F::Fill | F::Stroke | F::CaretColor | F::ColorScheme)
+                ))
 }
 
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
@@ -426,64 +431,34 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
     })
 }
 
-#[test]
-fn android_links_refuse_missing_canvas_effects() {
-    let canvas = Some(NativeTarget {
-        host: AdmissionHost::AndroidCanvas,
-        scene_admission: None,
-    });
-    for (style, reason) in [
-        (r#"transition="translate -exact-spring()""#, "translate"),
-        (r#"transition="all 1s, translate 0s""#, "opacity"),
-        (r#"transition=(on ? "opacity 2s" : "none")"#, "opacity"),
-        ("transition=timing", "literal"),
-        (r#"border-right-style="dashed""#, "solid"),
-    ] {
-        let plan = contract::compile(&format!(
-            r#"component App:
-  state on = false
-  state timing = "none"
-  action update(value: string):
-    timing = value
-  view:
-    view {style}
-"#
-        ))
-        .unwrap();
-        let message = require_presenters(&plan, canvas).expect_err(style);
-        assert!(message.contains(reason), "{style} received {message}");
-    }
-}
-
 /// Check that the selected native target can present every admitted style and control.
-pub(super) fn require_presenters(
-    p: &Plan,
-    native_target: Option<NativeTarget>,
-) -> Result<(), String> {
-    let scene = native_target.and_then(|target| target.scene_admission);
+pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Result<(), String> {
+    use exact_core_plan::presentation::rotates;
+
+    let scene = target.and_then(|t| t.scene_admission);
+    if scene.is_none() && p.handlers.iter().any(|h| h.event == Scrolldragstart) {
+        return Err("scrolldragstart requires the native UIKit scroll delegate".into());
+    }
     if scene.is_none() && exact_core_plan::uses_text_selection(p) {
         return Err("selectable paragraphs require a native Apple text presenter".into());
     }
-    if scene.is_none() && super::plan_uses_gradient(p) {
+    let host = target.map(|t| t.host.presenter());
+    let android = host == Some(AdmissionHost::AndroidCanvas);
+    let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
+    // The Apple metric column alone does not select a scene presenter.
+    let presents_gradients_and_rotation = android || (apple && scene.is_some());
+    if !presents_gradients_and_rotation && super::plan_uses_gradient(p) {
         return Err("linear backgrounds require a native LinearGradient presenter".into());
     }
-    let host = native_target.map(|t| t.host);
-    if host == Some(AdmissionHost::AndroidCanvas) {
+    if android {
         if let Some(issue) = android_style_refusals(p).next() {
             return Err(format!("{} {}", issue.message, issue.repair));
         }
+        if exact_core_plan::any_command(p, |name, argc| name == "scrollIntoView" && argc != 7) {
+            return Err("Android supports only keyed scrollIntoView on a virtualized list".into());
+        }
     }
-    // The metric column alone cannot supply a transform presenter.
-    let presents_rotation = match host {
-        Some(AdmissionHost::UIKit | AdmissionHost::AppKit) => scene.is_some(),
-        Some(AdmissionHost::AndroidCanvas) => true,
-        _ => false,
-    };
-    if !presents_rotation
-        && p.bindings
-            .iter()
-            .any(|b| exact_core_plan::presentation::rotates(&b))
-    {
+    if !presents_gradients_and_rotation && p.bindings.iter().any(|b| rotates(&b)) {
         return Err("Select the native UIKit transform presenter, use a literal z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
     }
     if scene.is_none() && host != Some(AdmissionHost::UIKit) {
@@ -528,3 +503,7 @@ pub(super) fn provider_mask(host: AdmissionHost, plan: &Plan) -> u32 {
     }
     mask
 }
+
+#[cfg(test)]
+#[path = "native_tests.rs"]
+mod tests;

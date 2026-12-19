@@ -1,4 +1,5 @@
 use super::*;
+use exact_plan::BindingKind;
 use std::fs;
 
 fn compile_ios_plan(source: &str) -> (tempfile::TempDir, exact_plan::Plan) {
@@ -509,6 +510,18 @@ fn checked_buttons_use_accessibility_without_linking_the_native_switch() {
         refused[0].key.as_deref(),
         Some("host.ios.unpresented-role.article")
     );
+}
+
+#[test]
+fn labelled_artwork_uses_accessibility_without_image_assets() {
+    for role in ["img", "image", "unknown IMG heading"] {
+        let (dir, plan) = compile_ios_plan(&format!(
+            "component App:\n  view:\n    column role=\"{role}\" aria-label=\"Chart\":\n      text \"Example\"\n"
+        ));
+        check_ios_plan(&plan, dir.path(), false, false).unwrap();
+        assert!(crate::selection::accessibility(&plan));
+        assert!(!crate::selection::native(&plan, "Image"));
+    }
 }
 
 #[test]

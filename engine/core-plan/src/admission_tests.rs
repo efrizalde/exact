@@ -296,7 +296,7 @@ fn a_product_checks_each_nonempty_range_once_and_counts_every_reference() {
 }
 
 #[test]
-fn apple_dialog_sheets_admit_closed_heights_and_grabbers() {
+fn native_dialog_sheets_admit_closed_heights_and_grabbers() {
     let compile = |node: &str, attrs: &str| {
         contract::compile(&format!(
             "component App\n  view\n    column\n      {node} {attrs}\n        text \"Contents\"\n"
@@ -305,7 +305,11 @@ fn apple_dialog_sheets_admit_closed_heights_and_grabbers() {
     };
     let inspect = |plan: &Plan, host| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap().missing;
     let dialog = r#"dialog id="sheet""#;
-    let apple = [AdmissionHost::UIKit, AdmissionHost::AppKit];
+    let sheet_hosts = [
+        AdmissionHost::UIKit,
+        AdmissionHost::AppKit,
+        AdmissionHost::AndroidCanvas,
+    ];
     let mask = |attrs| native_tables::selection_for_native(&compile(dialog, attrs), false);
     let reader = mask(r#"closedby="none""#);
     assert_ne!(mask(""), reader);
@@ -313,34 +317,43 @@ fn apple_dialog_sheets_admit_closed_heights_and_grabbers() {
     assert_eq!(mask(r#"navigationDetent="large""#), reader);
     for heights in [
         "",
+        "medium",
+        "large",
         "medium large",
         "  medium   large  ",
         "fit-content",
         "fit-content large",
+        "45% large",
         "20% medium 100%",
         "128.5 300 large",
     ] {
-        let plan = compile(
-            dialog,
-            &format!(r#"navigationDetent="{heights}" navigationGrabber="auto""#),
-        );
-        for host in apple {
-            let gaps = inspect(&plan, host);
-            assert!(gaps.is_empty(), "{heights}: {gaps:?}");
+        for grabber in ["auto", "visible", "hidden"] {
+            let plan = compile(
+                dialog,
+                &format!(r#"navigationDetent="{heights}" navigationGrabber="{grabber}""#),
+            );
+            for host in sheet_hosts {
+                let gaps = inspect(&plan, host);
+                assert!(gaps.is_empty(), "{heights}/{grabber}: {gaps:?}");
+            }
         }
     }
     let attrs = r#"navigationDetent="medium large" navigationGrabber="hidden""#;
-    for (node, host) in [
-        ("column", AdmissionHost::UIKit),
-        (r#"column navigationKey="route""#, AdmissionHost::UIKit),
-        ("column", AdmissionHost::AppKit),
-        (r#"column navigationKey="route""#, AdmissionHost::AppKit),
-        (r#"dialog id="menu" popover="auto""#, AdmissionHost::AppKit),
-        (dialog, AdmissionHost::AndroidCanvas),
-    ] {
-        let gaps = inspect(&compile(node, attrs), host);
+    let refused = |plan: &Plan, host| {
+        let gaps = inspect(plan, host);
         for key in ["prop.navigationDetent", "prop.navigationGrabber"] {
-            assert_eq!(gaps.get(key), Some(&1), "{node}: {gaps:?}");
+            assert_eq!(gaps.get(key), Some(&1), "{key}: {gaps:?}");
+        }
+    };
+    refused(&compile(dialog, attrs), AdmissionHost::Portable);
+    for node in [
+        "column",
+        r#"column navigationKey="route""#,
+        r#"dialog id="sheet" popover="auto""#,
+    ] {
+        let plan = compile(node, attrs);
+        for host in sheet_hosts {
+            refused(&plan, host);
         }
     }
     let alert = contract::compile(&format!(
@@ -353,9 +366,20 @@ fn apple_dialog_sheets_admit_closed_heights_and_grabbers() {
 "#
     ))
     .unwrap();
-    let gaps = inspect(&alert, AdmissionHost::AppKit);
-    for key in ["prop.navigationDetent", "prop.navigationGrabber"] {
-        assert_eq!(gaps.get(key), Some(&1), "{gaps:?}");
+    let titled_alert = contract::compile(&format!(
+        r#"component App
+  view
+    column
+      dialog id="sheet" role="alertdialog" {attrs}
+        text "Title"
+        text "Contents"
+        button "OK" commandfor="sheet" command="close"
+"#
+    ))
+    .unwrap();
+    for host in sheet_hosts {
+        refused(&alert, host);
+        refused(&titled_alert, host);
     }
     let mut branch = contract::compile(
         r#"component App
@@ -372,7 +396,7 @@ fn apple_dialog_sheets_admit_closed_heights_and_grabbers() {
     .unwrap();
     let index = branch.strings.iter().position(|s| s == "240").unwrap();
     branch.strings.set(index, "-1");
-    for host in apple {
+    for host in sheet_hosts {
         assert_eq!(
             inspect(&branch, host).get("value.prop.navigationDetent"),
             Some(&1)
@@ -384,7 +408,7 @@ fn apple_dialog_sheets_admit_closed_heights_and_grabbers() {
         let mut seeded = plan.clone();
         let index = plan.strings.iter().position(|s| s == word).unwrap();
         seeded.strings.set(index, bad);
-        for host in apple {
+        for host in sheet_hosts {
             let gaps = inspect(&seeded, host);
             assert_eq!(gaps.get(key), Some(&1), "{bad}: {gaps:?}");
         }
@@ -401,6 +425,37 @@ fn apple_dialog_sheets_admit_closed_heights_and_grabbers() {
         reject("medium large", bad, "value.prop.navigationDetent");
     }
     reject("hidden", "shown", "value.prop.navigationGrabber");
+}
+
+#[test]
+fn android_open_url_needs_the_command_drain() {
+    let compile = |args: &str| {
+        contract::compile(&format!(
+            "component App:\n  action go:\n    openURL({args})\n  view:\n    button id=\"status\" press=go:\n      text \"Open\"\n"
+        )).unwrap()
+    };
+    let open = compile("\"app-settings:\"");
+    let reply = compile("\"https://example.com\", \"status\"");
+    assert!(open_url_required(&open) && !open_url_required(&reply));
+    for host in [AdmissionHost::AndroidCanvas, AdmissionHost::Portable] {
+        for drain in [false, true] {
+            let mut links = DYNAMIC;
+            links.property_mask |= TEXT_ROOT | IMAGE_ERRORS | ORIENTATIONLOCK;
+            if drain {
+                links.property_mask |= HOST_COMMANDS;
+            }
+            let missing =
+                |plan: &exact_plan::Plan| links.admit_on(host, plan, |_, _| {}).unwrap().missing;
+            let bridge = host == AdmissionHost::AndroidCanvas && support::URL_ROWS;
+            assert_eq!(
+                missing(&open).contains_key("command.openURL"),
+                !(bridge && drain)
+            );
+            let refused = missing(&reply);
+            assert_eq!(refused.contains_key("command.openURL.reply"), bridge);
+            assert_eq!(refused.contains_key("command.openURL"), !bridge);
+        }
+    }
 }
 
 #[test]

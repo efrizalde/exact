@@ -71,12 +71,17 @@ fn from_plan(
     viewport: Viewport,
 ) -> Result<CoreEngine, String> {
     // Product links handle admission. The dynamic reader also needs the projections compiled into this host.
+    #[cfg(all(not(exact_core_product), not(exact_android_open_url)))]
+    if exact_core_plan::open_url_required(plan) {
+        return Err("Android openURL requires --cfg exact_android_open_url".into());
+    }
     #[cfg(all(not(exact_core_product), not(exact_canvas_images)))]
     if exact_core_link::plan_uses_images(plan) {
-        return Err(
-            "plan uses node.Image, which requires --cfg exact_canvas_images on android/hybrid"
-                .into(),
-        );
+        return Err("node.Image requires --cfg exact_canvas_images on Android".into());
+    }
+    #[cfg(all(not(exact_core_product), exact_canvas_images, not(exact_native)))]
+    if exact_core_link::plan_uses_image_events(plan) {
+        return Err("Android image handlers require --cfg exact_native".into());
     }
     #[cfg(all(not(exact_core_product), not(exact_video)))]
     if exact_core_link::plan_uses_video(plan) {
@@ -87,6 +92,14 @@ fn from_plan(
     #[cfg(all(not(exact_core_product), not(all(exact_native, exact_date_input))))]
     if exact_core_plan::needs_date_picker(plan) {
         return Err("date inputs require --cfg exact_native --cfg exact_date_input".into());
+    }
+    #[cfg(not(exact_core_product))]
+    if exact_core_plan::any_command(plan, |name, n| {
+        name == "scrollIntoView" && (n != 7 || !cfg!(exact_list_reveals))
+    }) {
+        return Err(
+            "Android supports only keyed scrollIntoView with --cfg exact_list_reveals".into(),
+        );
     }
     #[cfg(all(not(exact_core_product), not(exact_dialogs)))]
     if exact_core_link::plan_uses_dialogs(plan) {
@@ -107,9 +120,22 @@ fn from_plan(
     if exact_core_link::plan_uses_android_transforms(plan) {
         return Err("Android transforms require --cfg exact_native --cfg exact_transforms".into());
     }
+    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_gradients))))]
+    if exact_core_link::plan_uses_gradient(plan) {
+        return Err(
+            "Android linear backgrounds require --cfg exact_native --cfg exact_gradients".into(),
+        );
+    }
     #[cfg(all(not(exact_core_product), not(all(exact_native, exact_hrefs))))]
     if exact_core_link::plan_uses_hrefs(plan) {
         return Err("Android external links require --cfg exact_native --cfg exact_hrefs".into());
+    }
+    #[cfg(all(not(exact_core_product), not(all(exact_native, exact_field_sizing))))]
+    if exact_core_link::plan_uses_growing_textarea(plan) {
+        return Err(
+            "Android field-sizing=\"content\" requires --cfg exact_native --cfg exact_field_sizing"
+                .into(),
+        );
     }
     #[cfg(not(exact_core_product))]
     check_colour_boot_admission(
@@ -148,6 +174,8 @@ fn from_plan(
             links.property_mask & !exact_core_plan::TABS | exact_core_plan::tabs(plan);
         CoreEngine::selected(plan.clone(), session_id, host, links)?
     };
+    #[cfg(all(exact_native, exact_android_placement))]
+    engine.set_list_placement(true, 0.);
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
     engine.set_drawn_bars(true);

@@ -112,3 +112,82 @@ fn a_placeholder_colour_survives_with_or_without_authored_preferences() {
     assert_eq!(both.input_mode.as_deref(), Some("email"));
     assert_eq!(both.max_length, Some(12));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_window_reads_each_repeated_declaration_once() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    list(virtualized=true, estimated-item-height=48, width=320, height=144):
+      for i in range(200) key=i:
+        button(height=48, testId=`accept-${i}`):
+          text(`Accept ${i}`)
+"#,
+    )
+    .unwrap();
+    let mut engine: CoreEngine = CoreEngine::open_terminal(
+        plan,
+        1,
+        Box::new(Cell),
+        Viewport {
+            width: 320.,
+            height: 144.,
+            font: 16.,
+        },
+        exact_core_link::terminal(),
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let (rev, first) = engine.take_revision_with_display(None).unwrap().unwrap();
+    assert_eq!(engine.view.sites.repeated_reads.get(), 2);
+    let list = engine
+        .view
+        .last
+        .as_ref()
+        .unwrap()
+        .tables
+        .items
+        .iter()
+        .find(|item| item.node.flags & exact_scene::flag::SCROLLS != 0)
+        .unwrap()
+        .node
+        .node;
+    let h = rev.header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        engine.post(Event::Scroll {
+            node: list,
+            motion: exact_engine_api::ScrollMotion::Offset(4800.),
+            position: None
+        }),
+        Verdict::Queued
+    );
+    let _ = engine.run();
+    let (_, next) = engine
+        .take_revision_with_display(Some(&first))
+        .unwrap()
+        .unwrap();
+    let has = |c: &TerminalCompanion, id: &str| {
+        c.nodes.values().any(|m| m.test_id.as_deref() == Some(id))
+    };
+    assert!(has(&first, "accept-0") && !has(&next, "accept-0"));
+    assert!(has(&next, "accept-100") && !has(&first, "accept-100"));
+    #[cfg(debug_assertions)]
+    {
+        let core = engine.session.as_ref().unwrap().core();
+        let before = core.counters().reader_row_reads;
+        let replay = engine.extract_terminal_companion::<true>(next.revision);
+        let reads = core.counters().reader_row_reads - before;
+        assert_eq!(replay, next);
+        let items = engine.view.last.as_ref().unwrap().tables.items.len();
+        assert!(
+            (next.nodes.len()..=items).contains(&(reads as usize)),
+            "{reads} reads for {items} items"
+        );
+    }
+    assert_eq!(engine.view.sites.repeated_reads.get(), 2);
+}

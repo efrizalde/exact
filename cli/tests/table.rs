@@ -35,6 +35,21 @@ fn run(line: &str, files: &[(&str, &[u8])]) -> (Envelope, Scratch) {
 }
 
 #[test]
+fn android_check_accepts_image_error_handlers() {
+    let source = br#"component App:
+  state status = "pending"
+  action failed(message: string):
+    status = message
+  view:
+    column:
+      image "https://example.com/photo.png" width=48 height=48 aria-label="Photo" error=failed
+      text status
+"#;
+    let (out, _) = run("exact check android", &[("app.contract", source)]);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+}
+
+#[test]
 fn migration_checklist_inspects_the_named_project_without_writing() {
     let old = b"shape Entry\n  id: string\n\ncomponent App\n  view\n    text \"Hello\"\n";
     let copy = b"type Entry = { id: string }\ncomponent App:\n  state entry = Entry(id=\"a\")\n  derive next = Entry(entry, id=\"b\")\n  view:\n    text next.id\n";
@@ -397,6 +412,42 @@ fn the_reopen_schema_admits_scoped_text_verification() {
             &mut errors,
         );
         assert!(errors.is_empty(), "{errors:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_test_operation_describes_a_mixed_suite() {
+    let app = b"component App:\n  view:\n    text \"Hello\" testId=\"greeting\"\n";
+    let suite = br#"test "present"
+  expect text "greeting" == "Hello"
+test "mismatch"
+  expect text "greeting" == "Goodbye"
+test "on device" on ios
+  expect text "greeting" == "Hello"
+"#;
+    let (out, _) = run(
+        "exact test --json",
+        &[("app.contract", app), ("app.test.contract", suite)],
+    );
+    assert_eq!(out.exit_code, 1, "{:?}", out.findings);
+    let tests = out.result["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 3);
+    assert!(tests[0]["checkpoint"].is_string());
+    assert_eq!(tests[0]["failures"], serde_json::json!([]));
+    assert!(tests[1]["failures"][0].is_string());
+    assert_eq!(tests[2]["unknown"], "requires a host from ios");
+    assert_eq!(tests[2]["inputs"], serde_json::json!([]));
+    assert!(tests[2]["checkpoint"].is_null());
+
+    let (ops, _) = run("exact ops test --json", &[]);
+    let op = &ops.result["operations"][0];
+    let errors = validate(&op["output_schema"], &serde_json::to_value(&out).unwrap());
+    assert!(errors.is_empty(), "{errors:?}");
+    let refusals = op["refusals"].as_array().unwrap();
+    for id in ["verify.false", "verify.incomplete"] {
+        assert!(out.findings.iter().any(|f| f.id == id), "missing {id}");
+        assert!(refusals.iter().any(|r| r == id), "undeclared {id}");
     }
 }
 

@@ -18,6 +18,7 @@ pub struct SourceLinks {
     pub(crate) accounts: bool,
     pub(crate) members: bool,
     pub(crate) paginated: bool,
+    pub(crate) failures: bool,
     pub(crate) lower: exact_core_data::DataLink,
     pub(crate) sends: bool,
     pub(crate) calls: bool,
@@ -92,26 +93,32 @@ impl SourceLinks {
         }
     }
 
-    /// Select member reconciliation only for a product that declares a family.
-    pub const fn with_members(&self) -> Self {
-        Self {
-            members: true,
-            lower: match (self.sends, self.calls) {
-                _ if self.paginated => exact_core_data::paginated(self.sends, self.calls, true),
-                (false, _) => exact_core_data::MEMBER_READS,
-                (true, true) => exact_core_data::MEMBER_SOURCES,
-                (true, false) => exact_core_data::MEMBER_HTTP_SENDS,
-            },
-            ..*self
-        }
+    const fn select(mut self) -> Self {
+        use exact_core_data::{paginated, sends_link, MEMBER_READS, READS};
+        self.lower = match (self.failures, self.paginated) {
+            (true, true) => sends_link::<true, 1>(self.calls, self.members),
+            (true, false) => sends_link::<false, 1>(self.calls, self.members),
+            (false, true) => paginated(self.sends, self.calls, self.members),
+            _ if self.sends => sends_link::<false, 0>(self.calls, self.members),
+            _ if self.members => MEMBER_READS,
+            _ => READS,
+        };
+        self
     }
-    /// Link cursor requests only when the plan selects the pagination table.
-    pub const fn with_pages(&self) -> Self {
-        Self {
-            paginated: true,
-            lower: exact_core_data::paginated(self.sends, self.calls, self.members),
-            ..*self
-        }
+
+    pub const fn with_members(mut self) -> Self {
+        self.members = true;
+        self.select()
+    }
+
+    pub const fn with_pages(mut self) -> Self {
+        self.paginated = true;
+        self.select()
+    }
+
+    pub const fn with_failures(mut self) -> Self {
+        self.failures = true;
+        self.select()
     }
 
     pub const fn has_schedule(&self) -> bool {
@@ -128,6 +135,7 @@ pub const READS: &SourceLinks = &SourceLinks {
     accounts: false,
     members: false,
     paginated: false,
+    failures: false,
     lower: exact_core_data::READS,
     sends: false,
     calls: false,
@@ -147,6 +155,13 @@ pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
 pub const SOURCES: &SourceLinks = &SourceLinks {
     schedule: true,
     ..*CALL_SENDS
+};
+pub const DYNAMIC_SOURCES: &SourceLinks = &SourceLinks {
+    members: true,
+    paginated: true,
+    failures: true,
+    lower: exact_core_data::DYNAMIC,
+    ..*SOURCES
 };
 pub const SCHEDULED_HTTP_SENDS: &SourceLinks = &SourceLinks {
     schedule: true,
@@ -444,7 +459,7 @@ pub const CONTROLS: u32 = 1 << 21;
 pub const HOST_COMMANDS: u32 = 1 << 22;
 /// A session that can override the host's root font size.
 pub const ROOT_FONT: u32 = 1 << 30;
-/// Send a changed native scroll position to an authored action.
+/// Publish listeners for scroll position, completion and drag start.
 pub const SCROLL_ACTIONS: u32 = 1 << 31;
 /// Admission-only bit in `Links::property_mask` for a literal-colour target (LLP 1252 D2.2).
 /// The product's selection obtains this position from its column link.

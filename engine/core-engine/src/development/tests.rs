@@ -293,3 +293,57 @@ fn change_only_switch_press_does_not_toggle_back_under_exact_native() {
     assert_eq!(engine.state(&["shared".into()]).unwrap(), ["true"]);
     assert_eq!(engine.detail(direct_turn).unwrap().handler, None);
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn native_toggle_records_the_popover_handler() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    std::fs::write(
+        &entry,
+        r#"component App:
+  state visible = false
+  action changed(e: ToggleEvent):
+    visible = e.newState == "open"
+  view:
+    column:
+      column id="options" popover="auto" toggle=changed testId="options":
+        text "Options"
+      text (visible ? "Open" : "Closed")
+"#,
+    )
+    .unwrap();
+    let mut engine = CoreEngine::from_app(&entry, 1).unwrap();
+    engine.open("/").unwrap();
+    let revision = engine.take_revision().unwrap().unwrap();
+    let h = revision.header;
+    let mut scene = exact_scene::Snapshot::default();
+    scene.apply(&revision).unwrap();
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+        test_id: "options".into(),
+    }) else {
+        panic!("missing popover");
+    };
+    let generation = scene.item(node).unwrap().node.generation;
+    let turn = engine.next_turn_index();
+    let identity = engine.shown_identity();
+    let event = Event::Native {
+        target: Target::new(h.revision, node, generation),
+        kind: exact_scene::NativeEvent::Toggle,
+        value: "closed,open".into(),
+        request: 0,
+    };
+    assert_eq!(
+        engine.post_shown(identity, h.revision, generation, event),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let detail = engine.detail(turn).unwrap();
+    assert_eq!(detail.target.as_deref(), Some("options"));
+    assert_eq!(detail.handler.as_deref(), Some("changed"));
+    assert_eq!(engine.state(&["visible".into()]).unwrap(), ["true"]);
+}

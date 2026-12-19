@@ -265,7 +265,7 @@ pub fn check_all(checked: &Checked<'_>) -> Result<Analysis, Vec<AnalyzeError>> {
         // The root's actions with every call expanded: a caller's sends and
         // writes and its callees' are one commit (LLP 1088 D8, LLP 1089 D3,
         // D5, D6).
-        errors.extend(check_mutation_then(scoped));
+        errors.extend(check_mutation_continuations(scoped));
         errors.extend(sends::check(scoped));
         if ci == 0 {
             errors.extend(gates::check(scoped, &file.fns));
@@ -287,60 +287,65 @@ pub fn check_all(checked: &Checked<'_>) -> Result<Analysis, Vec<AnalyzeError>> {
     }
 }
 
-/// `mutation m as shape T then action` names an action that takes nothing:
-/// it reads the answer from `m`, as the view does (LLP 1016.001).
-fn check_mutation_then(c: &Component) -> Vec<AnalyzeError> {
+/// A synchronous request error can arm another turn at the same clock.
+fn check_mutation_continuations(c: &Component) -> Vec<AnalyzeError> {
     let mut errors = Vec::new();
     for m in &c.mutations {
-        let result = (|| -> Result<(), AnalyzeError> {
-            let Some((name, span)) = &m.then else {
-                return Ok(());
-            };
+        for (name, span) in m.continuations() {
+            let failed = m.failed.as_ref().is_some_and(|(n, _)| n == name);
             let Some(a) = c.actions.iter().find(|a| &a.name == name) else {
-                return err(
-                    "analyze-unknown-action",
-                    format!("`{name}` is not an action"),
-                    *span,
-                );
+                errors.push(AnalyzeError {
+                    id: "analyze-unknown-action",
+                    message: format!("`{name}` is not an action"),
+                    span: *span,
+                    related: Vec::new(),
+                });
+                continue;
             };
-            if !a.params.is_empty() {
-                return err(
-                    "analyze-handler-arity",
-                    format!(
+            if !failed && !a.params.is_empty() {
+                errors.push(AnalyzeError {
+                    id: "analyze-handler-arity",
+                    message: format!(
                         "`{}` takes {} parameter(s); an answer passes none (read it from `{}`)",
                         a.name,
                         a.params.len(),
                         m.name
                     ),
-                    *span,
-                );
+                    span: *span,
+                    related: Vec::new(),
+                });
+                continue;
             }
-            if let Some(send) = a
+            let Some(send) = a
                 .effects()
                 .into_iter()
                 .find(|e| e.send && e.target == m.name)
-            {
-                // Through a call, the call is named (LLP 1089 D5).
-                let through = match send.call {
-                    Some((callee, call)) => format!(
-                        " (it calls `{}` at line {}, which sends it)",
-                        contract_syntax::inline::calls::shown(callee),
-                        call.line
-                    ),
-                    None => String::new(),
-                };
-                return err(
-                "analyze-then-self-send",
+            else {
+                continue;
+            };
+            let through = match send.call {
+                Some((callee, call)) => format!(
+                    " (it calls `{}` at line {}, which sends it)",
+                    contract_syntax::inline::calls::shown(callee),
+                    call.line
+                ),
+                None => String::new(),
+            };
+            let message = if failed {
+                format!("The failure handler for `{}` cannot send it again{through}. Retry from a separate action after user input", m.name)
+            } else {
                 format!(
                     "`{}` cannot send `{}`{through}: it runs when that mutation answers. To repeat while a condition holds, declare a root task: `task NAME when COND`, with `every(ms, action)` on the next indented line",
                     a.name, m.name
-                ),
-                send.span,
-            );
-            }
-            Ok(())
-        })();
-        errors.extend(result.err());
+                )
+            };
+            errors.push(AnalyzeError {
+                id: "analyze-then-self-send",
+                message,
+                span: send.span,
+                related: Vec::new(),
+            });
+        }
     }
     errors
 }

@@ -273,7 +273,7 @@ fn has_target_selector(words: &[String]) -> bool {
 }
 
 impl Plan {
-    fn cargo(root: &Path, target: Option<&Path>) -> Command {
+    fn cargo(root: &Path, target: Option<&Path>, env: &Env) -> Command {
         let mut command = if let Some(target) = target {
             let mut command = Command::new("sh");
             let script = format!(
@@ -287,7 +287,11 @@ impl Plan {
         } else {
             Command::new("cargo")
         };
-        command.current_dir(root);
+        // Cargo gives encoded flags precedence over a unit's explicit RUSTFLAGS.
+        if env.contains_key("RUSTFLAGS") {
+            command.env_remove("CARGO_ENCODED_RUSTFLAGS");
+        }
+        command.current_dir(root).envs(env);
         command
     }
 
@@ -325,11 +329,8 @@ impl Plan {
         {
             return Err("artifact-workspace: use a tracked manifest in another workspace".into());
         }
-        let mut command = Self::cargo(root, target);
-        command
-            .arg(if cargo.run { "build" } else { &cargo.words[1] })
-            .args(&cargo.words[2..])
-            .envs(&cargo.env);
+        let mut command = Self::cargo(root, target, &cargo.env);
+        command.arg(if cargo.run { "build" } else { &cargo.words[1] }).args(&cargo.words[2..]);
         if cargo.words[1] == "test" && !cargo.build_only {
             command.arg("--no-run");
         }
@@ -404,8 +405,8 @@ impl Plan {
             })
         });
         if !cargo.run && !cargo.build_only && !has_target_selector(&cargo.words) && has_doctests {
-            let mut docs = Self::cargo(root, target);
-            docs.envs(&cargo.env).args(&cargo.words[1..]).arg("--doc");
+            let mut docs = Self::cargo(root, target, &cargo.env);
+            docs.args(&cargo.words[1..]).arg("--doc");
             if !cargo.args.is_empty() {
                 docs.arg("--").args(&cargo.args);
             }

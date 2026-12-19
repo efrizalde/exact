@@ -185,7 +185,7 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
             (
                 "direct",
                 "viewport-loses-scroll-origin",
-                "restored scroll starts at its origin under the bar",
+                "stage 4 large title row edges",
             ),
             ("direct", "control", ""),
             ("uncover", "release", ""),
@@ -213,9 +213,9 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                 }
                 // Each of six stages also holds the two outlet comparisons, plus two Detail bar readout checks.
                 let counts = if reset == "direct" {
-                    (74, 11)
+                    (74, 16)
                 } else {
-                    (75, 12)
+                    (75, 17)
                 };
                 if !f.is_empty()
                     || row["comparisons"] != counts.0
@@ -917,6 +917,9 @@ fn scroll_action_reaches_adjusted_end() -> Result<()> {
     let source = include_str!("navigation/window_padding.contract")
         .replace("  action previous:", r#"  state reading = "-"
   state across = "across:none"
+  state grabs = 0
+  action grab:
+    grabs = grabs + 1
   action slid(x: number, y: number, e: ScrollEvent):
     across = `across:${x}:${y}:${e.scrollWidth - e.clientWidth}`
   action moved(x: number, y: number, e: ScrollEvent):
@@ -924,10 +927,10 @@ fn scroll_action_reaches_adjusted_end() -> Result<()> {
   action previous:"#)
         .replace(r#"padding-top="max(140px, env(safe-area-inset-top))" padding-bottom="max(90px, env(safe-area-inset-bottom))""#, "scroll=moved")
         .replace(r#"text "Back to map""#, r#"text reading
-              scroll width=240 height=40 flex-shrink=0 overflow-x="auto" overflow-y="hidden" scroll=slid:
+              scroll width=240 height=40 flex-shrink=0 overflow-x="auto" overflow-y="hidden" scroll=slid scrolldragstart=grab:
                 -exact-scroll-content-inset="0px 84px 0px 16px"
                 row width=220 height=40 flex-shrink=0:
-                  text across"#);
+                  text `${across}:${grabs}`"#);
     check_scroll_clearance("scroll-range", &source, "--scroll-range", |row| {
         let end = &row["geometry"][0];
         let native = end["native"].as_f64().unwrap();
