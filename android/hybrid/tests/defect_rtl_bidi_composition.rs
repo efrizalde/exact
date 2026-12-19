@@ -159,35 +159,31 @@ class BidiProbeInstrumentation : Instrumentation() {
             // Journey 3: Mid-string selection across RTL/LTR boundary stays preserved across
             // authoritative engine update (draft = "مرحبا Exact 99 שלום").
             val expectedUpdated = "\u0645\u0631\u062d\u0628\u0627 Exact 99 \u05e9\u05dc\u05d5\u05dd"
+            fun expectSelection(start: Int, end: Int, reason: String) = runOnMainSync {
+                if (edit.selectionStart != start || edit.selectionEnd != end) {
+                    errors.add("$reason: expected ($start,$end) got (${edit.selectionStart},${edit.selectionEnd})")
+                }
+            }
             runOnMainSync {
-                conn.setSelection(6, 11)
+                edit.restoreSelection(9, 6)
+                val shorter = ExactFieldHost.ExactEditText(activity)
+                shorter.setText("a\uD83D\uDE03")
+                shorter.restoreSelection(9, 2)
+                check(shorter.selectionStart == 3 && shorter.selectionEnd == 1)
             }
-            var preSelS = -1
-            var preSelE = -1
-            runOnMainSync {
-                preSelS = edit.selectionStart
-                preSelE = edit.selectionEnd
-            }
-            if (preSelS != 6 || preSelE != 11) {
-                errors.add("pre-update BiDi selection failed: ($preSelS,$preSelE)")
-            }
+            expectSelection(9, 6, "restoring a backward selection collapsed it")
+
+            runOnMainSync { conn.setSelection(6, 11) }
+            expectSelection(6, 11, "pre-update BiDi selection failed")
             val clicked = clickVirtualButton(canvas, "${targetContext.packageName}:id/btn-update")
             if (!clicked) {
                 errors.add("failed to click btn-update via CanvasAccessibility")
             }
             val updatedLive = waitForEditTextValue(edit, 5_000L, expectedUpdated)
-            var postSelS = -1
-            var postSelE = -1
-            runOnMainSync {
-                postSelS = edit.selectionStart
-                postSelE = edit.selectionEnd
-            }
             if (updatedLive != expectedUpdated) {
                 errors.add("authoritative BiDi update did not sync to EditText: $updatedLive")
             }
-            if (postSelS != 6 || postSelE != 11) {
-                errors.add("authoritative BiDi update clobbered mid-string selection: expected (6,11) got ($postSelS,$postSelE)")
-            }
+            expectSelection(6, 11, "authoritative BiDi update clobbered mid-string selection")
 
             // Journey 4: Replace mid-string selection via composing span + finishComposingText.
             val expectedReplaced = "\u0645\u0631\u062d\u0628\u0627 App 99 \u05e9\u05dc\u05d5\u05dd"
@@ -910,7 +906,9 @@ fn verify_outside_process_shipping_bidi(serial: &str, shipping_apk: &Path) {
         }
         thread::sleep(Duration::from_millis(250));
     }
-    panic!("outside-process uiautomator dump did not observe expected BiDi state {expected_state:?}; last xml={last_xml:?}");
+    panic!(
+        "outside-process uiautomator dump did not observe expected BiDi state {expected_state:?}; last xml={last_xml:?}"
+    );
 }
 
 #[test]
