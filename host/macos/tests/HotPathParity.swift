@@ -535,7 +535,9 @@ enum MacImageResults {
 
 enum MacParagraph {
   static func reader(_ view: SceneTextView) -> NSView? { view.subviews.first }
-  static func configure(_ t: SceneTextView, _ s: Snapshot, _ id: UInt32, _ e: Bool, _ p: Bool) {}
+  static func configure(
+    _ host: SessionView, _ t: SceneTextView, _ s: Snapshot, _ id: UInt32, _ e: Bool, _ p: Bool
+  ) {}
 }
 
 struct MacEditorIdle { mutating func activity() {} }
