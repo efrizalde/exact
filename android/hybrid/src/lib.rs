@@ -42,6 +42,8 @@ mod material;
 mod measure;
 #[cfg(all(exact_native, exact_native_views))]
 pub mod native_views;
+#[cfg(all(exact_native, exact_android_placement))]
+mod placement;
 #[cfg(exact_canvas_images)]
 pub mod symbols;
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]

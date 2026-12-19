@@ -146,6 +146,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/DatePickerTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GradientCanvasTest.kt"));
@@ -346,6 +347,9 @@ object PlainStubParityTest {
     );
     fs::remove_file(stub_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
     fs::remove_file(stub_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
+    for class in ["PlacementStubKt", "PlacementStub", "PlacementNative"] {
+        fs::remove_file(stub_classes.join(format!("exact/android/{class}.class"))).unwrap();
+    }
     let android = stub_classes.join("exact/android");
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
@@ -509,6 +513,13 @@ object PlainStubParityTest {
     assert!(
         stdout.contains("AndroidHybridRegressionTest passed"),
         "unexpected JVM output: {stdout}"
+    );
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.ListPlacementTest"),
+        "java ListPlacementTest",
     );
     let video_stdout = run_checked(
         jdk.command("java")

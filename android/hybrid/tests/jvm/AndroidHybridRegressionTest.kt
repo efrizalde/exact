@@ -687,8 +687,8 @@ object AndroidHybridRegressionTest {
         requireHybridTrue(scene.axTopologyChanged) { "angle-only changes refresh accessibility geometry" }
         val target = hit(23f, 17f)
         check(target == 2 && hit(7f) == 0)
-        check(ExactCanvasView.shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 23f, 17f, 2f))
-        check(!ExactCanvasView.shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 30f, 17f, 2f))
+        check(shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 23f, 17f, 2f))
+        check(!shouldFirePressOnUp(false, target, child.generation, scene, 23f, 17f, 30f, 17f, 2f))
         check(!child.canCull(scene, scene.transforms.visual(child.id, sample)))
         requireThrows("truncated translation") { translate(0f, 0f, count = 2) }
         requireThrows("truncated rotation") { translate(0f, 0f, -90f, count = 2) }

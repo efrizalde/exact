@@ -442,7 +442,7 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
     if scene.is_none() && exact_core_plan::uses_text_selection(p) {
         return Err("selectable paragraphs require a native Apple text presenter".into());
     }
-    let host = target.map(|t| t.host);
+    let host = target.map(|t| t.host.presenter());
     let android = host == Some(AdmissionHost::AndroidCanvas);
     let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
     // The Apple metric column alone does not select a scene presenter.

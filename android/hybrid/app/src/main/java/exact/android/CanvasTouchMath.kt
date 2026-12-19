@@ -333,6 +333,24 @@ internal fun SceneNode.moveScroll(x: Float, y: Float): Boolean {
     return reportOffset != before
 }
 
+internal fun shouldFirePressOnUp(
+    dragging: Boolean,
+    downTargetId: Int,
+    downTargetGen: Int,
+    scene: SceneState,
+    downX: Float,
+    downY: Float,
+    upX: Float,
+    upY: Float,
+    touchSlopPx: Float,
+): Boolean {
+    if (dragging || downTargetId == 0) return false
+    // The down point passed the transformed hit test. Motion within slop stays a tap.
+    if (ExactCanvasView.exceededTouchSlop(abs(upX - downX), abs(upY - downY), touchSlopPx)) return false
+    val live = scene.nodes[downTargetId] ?: return false
+    return !live.inert && !live.isDisabled && !live.isPointerNone && live.isPressable && live.generation == downTargetGen
+}
+
 internal fun OverScroller.releaseScroll(
     scene: SceneState, node: SceneNode, across: Boolean, velocity: Float, minVelocity: Int, density: Float,
 ): Boolean {
