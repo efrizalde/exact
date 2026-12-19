@@ -56,6 +56,9 @@ pub(super) struct Selected {
     ibex_carrier: bool,
     worker_haptics: bool,
     pub(super) clipboard_writer: bool,
+    /// The manifest declares `background_tasks`: the app links `ExactBackgroundAdapter` and
+    /// `apple/background/BackgroundHost.swift` (`LLP 1266.003`).
+    pub(super) background_tasks: bool,
     /// The plan binds `wakelock`: the archive compiles its holders (`exact_wakelock`) and
     /// the app links `Wakelock.swift`.
     pub(super) wakelock: bool,
@@ -238,6 +241,16 @@ impl Selected {
             return Err("Local Swift providers require a standalone UIKit app".into());
         }
         self.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
+        self.background_tasks = manifest
+            .get("background_tasks")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|entries| !entries.is_empty());
+        if self.background_tasks && !per_app {
+            return Err(
+                "background_tasks require a per-app standalone UIKit product with ExactBackgroundAdapter linked"
+                    .into(),
+            );
+        }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_wakelock(plan) {
             if !standalone {
                 return Err(message.into());

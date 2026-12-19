@@ -89,14 +89,9 @@ fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
             let mut flags = Vec::new();
             catalogue_flags(&mut flags, catalogue, false);
             if catalogue == "rust" && package == "session" {
-                flags.extend([
-                    "--cfg",
-                    "exact_core_product",
-                    "--cfg",
-                    "exact_core_no_std",
-                    "--cfg",
-                    "exact_text_root",
-                ]);
+                for cfg in ["exact_core_product", "exact_core_no_std", "exact_text_root"] {
+                    flags.extend(["--cfg", cfg]);
+                }
             }
             push_rustflags(&mut args, &flags);
             recipes.push(args);

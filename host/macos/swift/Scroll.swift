@@ -300,6 +300,7 @@ final class SceneScrollView: NSScrollView {
     autohidesScrollers = true
     scrollerStyle = .overlay
     automaticallyAdjustsContentInsets = false
+    flippedDoc.translatesAutoresizingMaskIntoConstraints = false
     flippedDoc.wantsLayer = true
     flippedDoc.scrollOwner = self
     documentView = flippedDoc
@@ -326,7 +327,9 @@ final class SceneScrollView: NSScrollView {
       axLabel = label
       setAccessibilityLabel(label.isEmpty ? nil : label)
     }
-    setAccessibilityIdentifier(identifier)
+    if !identifier.isEmpty || !accessibilityIdentifier().isEmpty {
+      setAccessibilityIdentifier(identifier)
+    }
   }
 
   // An ignored scroll area can still expose its document and native scrollers.

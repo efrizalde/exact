@@ -60,28 +60,30 @@ impl Mounts {
     }
     pub(super) fn exchange(
         &mut self,
-        mounted: &[Mounted],
+        mounted: &mut [Mounted],
+        mut inserted: Vec<SlotId>,
         retired: &[SlotId],
         walk: &mut Walk,
         turn: &Turn<'_>,
     ) {
-        for m in mounted.iter().filter(|m| matches!(m.child, Child::Row(_))) {
-            let id = m.slot.unwrap();
-            if !self.live.contains_key(&id) {
-                for node in walk.subtree(turn, id).skip(1) {
-                    self.take(node);
-                }
-                self.take(id);
+        // Inserts follow the final order of children without a slot. Keep
+        // the spacers in the receipt until the rows have their generations.
+        let mut vacant = mounted.iter_mut().filter(|m| m.slot.is_none());
+        inserted.retain(|&id| {
+            let m = vacant.next().expect("inserted wrapper");
+            m.slot = Some(id);
+            if matches!(m.child, Child::Space(..)) {
+                return true;
             }
-        }
-        for m in mounted
-            .iter()
-            .filter(|m| matches!(m.child, Child::Space(..)))
-        {
-            let id = m.slot.unwrap();
-            if !self.live.contains_key(&id) {
-                self.take(id)
+            for node in walk.subtree(turn, id).skip(1) {
+                self.take(node);
             }
+            self.take(id);
+            false
+        });
+        debug_assert!(vacant.next().is_none());
+        for id in inserted {
+            self.take(id);
         }
         self.retire(retired);
     }
@@ -90,6 +92,45 @@ impl Mounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refreshing_retained_rows_keeps_their_slots_without_reading_the_order_again() {
+        let plan = contract::compile(r##"component App:
+  state rows: number[] = []
+  state tint = false
+  action load(data: number[]):
+    rows = data
+  action change:
+    tint = !tint
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=24 height=360 width=120 testId="list":
+      for i in rows key=i:
+        view height=24 background-color=(tint ? "#ffffff" : "#000000")
+"##).unwrap();
+        let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 360 * 64)).unwrap();
+        let id = s.target("list").unwrap();
+        let data = Value::list((0..200).map(|i| Value::Number(i as f64)).collect());
+        s.action(exact_plan::ActionsId(0), &[data]).unwrap();
+        for offset in [1200., 1440., 1200.] {
+            for _ in 0..5 {
+                if s.report_window(id, offset).unwrap().measured {
+                    break;
+                }
+            }
+            let held = s.list(id).unwrap().mounts.live.clone();
+            assert!(held.len() > 64);
+            let before = s.core().order_counters(id).tree_steps;
+            s.action(exact_plan::ActionsId(1), &[]).unwrap();
+            assert_eq!(s.core().order_counters(id).tree_steps, before);
+            let list = s.list(id).unwrap();
+            assert_eq!(list.mounts.live, held);
+            let order = s.reader().child_order(id);
+            assert_eq!(order.len() as usize, list.mounted.len());
+            for (at, m) in list.mounted.iter().enumerate() {
+                assert_eq!(m.slot, order.get(at as u32));
+            }
+        }
+    }
 
     /// The generation after the last is 1, as the current engine's slot wraps
     /// (`kernel/src/arena.rs`, `alloc`), and the turn that mounts it is not refused.

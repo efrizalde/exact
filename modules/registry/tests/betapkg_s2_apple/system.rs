@@ -35,7 +35,7 @@ pub const PROBES: &[Probe] = &[
         swift: "background.swift",
         support: &[],
         rust_core: None,
-        checks: 22,
+        checks: 19,
     },
     Probe {
         name: "photos",
@@ -190,8 +190,8 @@ pub const SEEDS: &[Seed] = &[
         dir: "background",
         file: "ExactBackground.swift",
         edits: &[(
-            "guard live(), (try? store.load(taskId: taskId)) == registration else",
-            "guard live() else",
+            "      guard live(),\n        (try? store.loadAccountEpoch(accountId: accountId)) == accountPartitionEpoch,\n        let persisted = try? store.load(taskId: taskId),\n        persisted.token == registrationToken,\n        persisted.request.accountId == accountId,\n        persisted.accountPartitionEpoch == accountPartitionEpoch",
+            "      guard true",
         )],
         message: "a wake drained after sign-out",
     },
@@ -201,44 +201,47 @@ pub const SEEDS: &[Seed] = &[
         probe: "background",
         dir: "background",
         file: "ExactBackground.swift",
-        edits: &[("        if let prior {\n", "        if let prior, prior.token.isEmpty {\n")],
+        edits: &[(
+            "        if let prior {\n          if (try? store.save(prior)) != nil { restored = true }\n",
+            "        if let prior, prior.token.isEmpty {\n          if (try? store.save(prior)) != nil { restored = true }\n",
+        )],
         message: "a failed replacement took the task from its first owner",
     },
-    // Teardown deletes a registration another session has since taken.
+    // Scene teardown cancels app-owned schedules instead of releasing only the scene lease.
     Seed {
-        tag: "background-other-session",
+        tag: "background-destroy-wipes",
         probe: "background",
         dir: "background",
         file: "ExactBackground.swift",
         edits: &[(
-            "guard persisted?.token == token else {",
-            "guard persisted != nil || token.isEmpty else {",
+            "  public func destroy() {\n    lock.withLock { destroyed = true }\n  }",
+            "  public func destroy() {\n    lock.withLock { destroyed = true }\n    _ = try? coordinator.unregisterSync(taskId: \"t\")\n  }",
         )],
-        message: "teardown deleted another session's registration",
+        message: "scene teardown deleted an app-owned registration",
     },
-    // Unregister gives up ownership before its delete succeeds.
+    // Unregister cancels the OS request before its delete succeeds.
     Seed {
-        tag: "background-early-drop",
+        tag: "background-early-cancel",
         probe: "background",
         dir: "background",
         file: "ExactBackground.swift",
         edits: &[(
-            "      let existed = try store.load(taskId: taskId) != nil\n",
-            "      lock.withLock { _ = ownedTokens.removeValue(forKey: taskId) }\n      let existed = try store.load(taskId: taskId) != nil\n",
+            "      let existing = try store.load(taskId: taskId)\n      try store.remove(taskId: taskId)\n",
+            "      let existing = try store.load(taskId: taskId)\n      scheduler.cancel(taskRequestWithIdentifier: taskId)\n      try store.remove(taskId: taskId)\n",
         )],
-        message: "a failed unregister dropped ownership",
+        message: "a failed unregister canceled the schedule",
     },
-    // Teardown cancels the OS request only once the delete succeeds.
+    // Session accepts calls carrying another session's CallContext.
     Seed {
-        tag: "background-late-cancel",
+        tag: "background-stale-context",
         probe: "background",
         dir: "background",
         file: "ExactBackground.swift",
         edits: &[(
-            "        scheduler.cancel(taskRequestWithIdentifier: id)\n        if (try? store.remove(taskId: id)) != nil {\n          settled.append(id)\n",
-            "        if (try? store.remove(taskId: id)) != nil {\n          scheduler.cancel(taskRequestWithIdentifier: id)\n          settled.append(id)\n",
+            "    guard context.sessionId == sessionId, context.generation == generation else {\n      throw ModuleCallError.staleLease(leaseId: context.requestId)\n    }\n",
+            "",
         )],
-        message: "teardown did not cancel the OS request",
+        message: "a call from another session's context was accepted",
     },
     Seed {
         tag: "photos-busy",

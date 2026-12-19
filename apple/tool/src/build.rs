@@ -1205,6 +1205,7 @@ fn build_at(
             auth: auth.as_deref().map(auth::hooks),
             ..Default::default()
         };
+        hooks.prepare_background(&identifier, &manifest, &plan, app_bytecode.as_deref())?;
         hooks.configure_window_hosts(
             &plan,
             navigation,
