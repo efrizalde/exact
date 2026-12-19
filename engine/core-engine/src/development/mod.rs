@@ -691,6 +691,7 @@ where
                     exact_scene::NativeEvent::IntrinsicSize => return None,
                     exact_scene::NativeEvent::Submit => EventKind::Submit,
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
+                    exact_scene::NativeEvent::ScrollDragStart => EventKind::Scrolldragstart,
                 },
             ),
             Event::KeyboardHeight { points }
@@ -1310,7 +1311,7 @@ fn subject_reads(
         (BTreeSet::new(), BTreeSet::new(), vec![(code, frames.len())]);
     while let Some((code, depth)) = todo.pop() {
         let Ok(code) =
-            exact_plan::bytecode::instructions(plan.code(code)).collect::<Result<Vec<_>, _>>()
+            exact_plan::bytecode::instructions(&plan.code_at(code)).collect::<Result<Vec<_>, _>>()
         else {
             continue;
         };

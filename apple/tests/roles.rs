@@ -171,6 +171,28 @@ fn core_engine_carries_authored_accessibility_state_directly() {
 }
 
 #[test]
+fn labelled_artwork_has_one_authored_image_role_without_an_image_node() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column role="img" aria-label="Chart":
+      text "Example"
+"#,
+    )
+    .unwrap();
+    let mut s =
+        Session::boot::<true>(&plan.encode(), 1, 390., 800., 17., Box::new(Measured)).unwrap();
+    let mut held = Snapshot::default();
+    presented(&mut s, &mut held);
+    let chart = named(&held, "Chart");
+    assert_eq!(held.role(chart).unwrap().name(), "image");
+    let item = held.item(chart).unwrap();
+    assert_eq!(item.node.kind, exact_scene::Kind::Box as u32);
+    assert_eq!(item.children.len(), 1);
+    assert_eq!(held.name(item.children[0]).as_deref(), Some("Example"));
+}
+
+#[test]
 fn checked_buttons_present_on_uikit_and_toggle_in_place() {
     for (name, role) in [("switch", Role::Switch), ("checkbox", Role::Checkbox)] {
         check_toggle(name, role);

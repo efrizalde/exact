@@ -343,7 +343,7 @@ pub(crate) fn dynamic_control_field(
     b: &exact_plan::BindingsRow,
 ) -> Option<exact_core::scene_delta::Field> {
     crate::code::Scan::default()
-        .literal(p.code(b.expr))
+        .literal(&p.code_at(b.expr))
         .is_err()
         .then_some(exact_core::scene_delta::Field::Column(
             crate::vocab::PropId::Type as u16,
@@ -357,7 +357,7 @@ pub(crate) fn dynamic_text_input_type(p: &Plan, b: &exact_plan::BindingsRow) -> 
     b.kind == exact_plan::BindingKind::Prop
         && b.id == crate::vocab::PropId::Type as u16
         && crate::code::Scan::default()
-            .literal(p.code(b.expr))
+            .literal(&p.code_at(b.expr))
             .is_err()
         && p.nodes.iter().any(|n| {
             n.node_type == crate::vocab::NodeType::TextInput as u8

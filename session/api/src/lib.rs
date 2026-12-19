@@ -256,6 +256,8 @@ pub enum Until {
         names: Vec<String>,
         read: exact_session_host::StateRead,
     },
+    /// Release startup replies and wait for all app calls without advancing time.
+    TestData,
     /// Compare a committed leaf in an authored hostless test.
     TestState { path: String, expected: TestValue },
     /// The last produced revision at admission, or a named revision.

@@ -2,8 +2,8 @@
 //! `View` its `semanticTag` names, a cell's `colspan`, `rowspan` and `scope`
 //! are props, and the compiler holds them to HTML's content model.
 
-use crate::exact_runner::{DataError, DataSource, Runner, Value};
 use crate::exact_runner::Kernel;
+use crate::exact_runner::{DataError, DataSource, Runner, Value};
 use exact_kernel_style::{PropId, PropValue};
 use std::process::Command;
 
@@ -268,19 +268,18 @@ fn a_dl_may_wrap_each_group_in_a_div() {
 }
 
 /// A row's cells may come from a `for`, as HTML's do from any template:
-/// the kernel places them, and the written cells below share their columns.
+/// the published cells share columns with the written cells below.
 #[test]
 fn a_rows_cells_may_come_from_a_for() {
-    let mut r = boot(
+    let plan = contract::compile(
         "component App\n  state names = [\"Name\", \"Power\", \"Accuracy\"]\n  view\n    table\n      thead\n        tr\n          for h in names key=h\n            th testId=h\n              view width=40 height=10\n      tbody\n        tr\n          td testId=\"a\"\n            view width=20 height=10\n          td testId=\"b\"\n            view width=20 height=10\n          td testId=\"c\"\n            view width=20 height=10\n",
-    );
-    let root = r.roots()[0];
-    r.kernel_mut()
-        .compute_layout(root, crate::exact_runner::Offer::definite(400.0, 400.0))
-        .unwrap();
+    ).unwrap();
+    let (snapshot, scene) = crate::exact_runner::first_scene(plan, 400., 400.);
     let x = |id: &str| {
-        let key = r.kernel().find_by_test_id(id)[0];
-        r.kernel().node_by_key(key).unwrap().frame.x
+        scene
+            .window_frame(snapshot.find_by_test_id(id).unwrap())
+            .unwrap()
+            .0
     };
     let heads = ["Name", "Power", "Accuracy"].map(x);
     assert_eq!(heads, [2.0, 46.0, 90.0], "three 42 px columns");

@@ -21,7 +21,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     // document and the reader's position agree with it.
     fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
 
-    private func rememberStripReader(_ position: ViewportScrollInsets.Position) {
+    fileprivate func rememberStripReader(_ position: ViewportScrollInsets.Position) {
       let x = max(0, position.offset.x + position.leading.x)
       stripReader = (contentSize, x, position.right, x)
     }
@@ -101,7 +101,14 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
 
     func stripFrame(_ rect: CGRect) -> CGRect {
-      guard stripInsets != .zero || stripReader != nil else { return rect }
+      if stripInsets == .zero, stripReader == nil {
+        // A newly mounted gallery can fit before it ever gains side bands.
+        guard rect.width < bounds.width, contentSize.width == bounds.width,
+          contentSize.height <= bounds.height, let owner = insetOwner, usesScrollPadding(owner),
+          owner.scrollInsets.routes.count > 1,
+          contentOffset.x == 0, adjustedContentInset.left == 0, adjustedContentInset.right == 0
+        else { return rect }
+      }
       let next = extendedFrame(rect)
       guard next.width != bounds.width else { return next }
       // Widening can hide a swipe behind a clamp. Narrowing can make the
@@ -298,6 +305,17 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
   }
   extension SessionView {
+    func acceptScrollPosition(_ scroll: UIScrollView, id: UInt32, axes: UInt32) {
+      // At an exact fit UIKit can follow either edge when the sidebar
+      // returns. Keep the accepted position even if the offset did not move.
+      if axes & 1 != 0, let strip = scroll as? ViewportScroll, strip.stripReader != nil {
+        strip.rememberStripReader(.init(strip))
+      }
+      if axes & 2 != 0, scrollInsets.inspectorReader?.id == id {
+        scrollInsets.inspectorReader = nil
+      }
+    }
+
     func rememberFloatingSearch(_ field: UITextField) {
       scrollInsets.floatingSearch.removeAll(keepingCapacity: true)
       guard field.returnKeyType == .search,

@@ -642,6 +642,10 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [9, "Refresh mounted pane measurements when the keyboard or viewport fit changes at fixed bounds (LLP 1245.000 S3)."],
+  [15, "Keep the first card when a fitting gallery gains side bands and honor horizontal requests at a clamp (LLP 1245.000 S3)."],
+  [6, "Honor a changed scrollTop when a UIKit inspector fits without moving its offset (LLP 1245.000 S3)."],
+  [42, "Share deferred pops with the visible detail column and apply the bar change on its own navigation controller (LLP 1172.007 E6)."],
   [7, "Distinguish a new bottom anchor from an intentional scroll during UIKit bar selection (LLP 1245.000 S3)."],
   [22, "Share the UIKit push decision with split navigation and settle native insets before resolving scroll positions (LLP 1172.007 and LLP 1245.000 S3)."],
   [3, "Keep the selected list behind the home indicator when fractional UIKit edges round differently (LLP 1245.000 S3)."],
@@ -1391,6 +1395,7 @@ grow = [
   [9, "Select nearby photo reads only for the image session with list reports (LLP 1240.005 D2.3)."],
   [-66, "Share native string lookups and transfer the saved lines to the AppKit Markdown reader (LLP 1186.005 D1)."],
   [288, "Link scene feedback and narrow the window mask in selected UIKit apps (LLP 1172.008.001 D3)."],
+  [-6, "Share selection checks and generated tier rules while refreshing moved UIKit highlights (LLP 1172.023.000)."],
 ]
 
 [[piece]]
@@ -1469,6 +1474,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [9, "Keep measured content in controller coordinates across static ancestors and recheck its origin on attachment and withdrawal (LLP 1245.000 S3)."],
   [76, "Read ordered text commands and drain them independently of collection dialogs (LLP 1231.000 D22)."],
   [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
   [61, "Share mounted focus listeners across native responders, shown fields and companion actions (LLP 1231.000 D27)."],
@@ -3090,6 +3096,7 @@ seeded = "cargo test -p exact-layout-block -p exact-layout-grid --tests -- --exa
 interface = "layout/api/src/lib.rs"
 ceiling = 59000
 grow = [
+  [28, "Translate independent rows once when fixed scroll padding moves between sides without changing the content width (LLP 1186.001 W8D)."],
   [77, "Translate independent scroll rows and recompute the range after vertical padding changes (LLP 1186.001 W8D)."],
   [375, "Add no_std + alloc support and single-pass natural block-row layout (LLP 1190 C8/C9)."],
   [84, "Resume deterministic shaping after a failed reply and keep atomic fragments in a tree."],
@@ -3544,6 +3551,7 @@ seeded = "cargo test -p exact-auth-door seeded_"
 interface = "auth/door/src/lib.rs"
 ceiling = 1750
 grow = [
+  [22, "Check the current refusal, login generation and writer lifetime before retrying an account partition (LLP 1172.026.006 §8)."],
   [36, "Collect all account work after following the login once and include requests released by writer answers (LLP 1172.026.006 §8)."],
   [480, "Park bearer requests answered 401 or expired behind one ticketed refresh step without a scan while their engine admits them, give each one shared second chance that a duplicate answer, a cancel before or after it is handed out again, or a retirement ends, send each again once under a newer token whoever committed it, keep a completion landing under a held lease until the record reads, hand any refusal but invalid_grant a retryable failure for the requests of its turn, and keep an answer the store did not take for the next refresh (LLP 1146 D2, LLP 1172.009 E5, E15)."],
   [9, "Show the door's own identity, drawn at random when it opens, and carry it on each capability the door hands out, so the door admits only its own capabilities and the account app.ts carrier binds each runtime to one door (LLP 1172.026.006 §8)."],
@@ -3737,6 +3745,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [71, "Withhold Linux account controls while a partition is unavailable and offer an explicit retry (LLP 1231.000 D23)."],
   [28, "Keep profile reads and renewal with the Linux account and explain keyring recovery (LLP 1231.000 D24)."],
   [185, "Isolate Linux application calls by login on one window worker (LLP 1231.000 D25)."],
   [102, "Deliver application calls independently of the device collection writer (LLP 1231.000 D25)."],
@@ -4040,6 +4049,8 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [3, "Translate the AppKit document on both axes for uniform safe area changes (LLP 1253.000 D1)."],
+  [2, "Honor a changed scrollTop when the AppKit inspector has no vertical travel (LLP 1252 D3)."],
   [38, "Preserve the inspector reader when AppKit moves clearance between edges before placing the pane (LLP 1252 D3)."],
   [9, "Keep the AppKit scrollbar drag on the held axis across safe-area and listener changes (LLP 1252 D3)."],
   [17, "Accept the final native scrollbar movement at mouse-up while rejecting jumps during release (LLP 1252 D3)."],

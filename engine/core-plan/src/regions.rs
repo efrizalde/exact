@@ -99,7 +99,7 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
     if const { ROWS & crate::HIDDEN_TEXT != 0 } && crate::visibility::declaration(b) {
         return Ok(None);
     }
-    let scalar = crate::code::Scan::scalar(p.code(b.expr)).is_some();
+    let scalar = crate::code::Scan::scalar(&p.code_at(b.expr)).is_some();
     if unread::<ROWS>(b) {
         return scalar
             .then_some(None)

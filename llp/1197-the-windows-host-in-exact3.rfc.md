@@ -45,6 +45,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   - **No borrow across outbound dispatching calls:** Carrier code never holds a mutable borrow of window or session state across any outbound Win32, COM, UIA, TSF, or OLE call that can synchronously dispatch inbound messages or callbacks (`SetWindowPos`, `ShowWindow`, `SetFocus`, `DefWindowProcW`, TSF sink notifications, UIA event raises, `DoDragDrop`).
   - **Synchronous inbound queries vs. deferrable notifications:** Inbound calls that require an immediate return value or synchronous state (`WM_NCCALCSIZE`, `WM_NCHITTEST`, `WM_GETOBJECT` and UIA getters, `ITextStoreACP` getters and `SetText` under lock, `IDropTarget::DragOver`) read published immutable scene state or the window-thread live editing store without waiting on the engine. Deferrable notifications (focus/display changes, timers, post-lock sink updates) enqueue for deterministic drain after the active turn returns.
   - **FFI boundary law:** Release builds compile with `panic = "abort"` (`Cargo.toml`), so Rust unwinding never crosses an `extern "system"` Win32/COM boundary in shipped binaries. Debug and test builds catch panics at `extern "system"` entry points, logging the violation and returning a safe Win32/COM error code (`E_FAIL` / default proc) so fault-injection tests fail cleanly without tearing down the harness.
+  - When the [engine worker](../host/windows/src/win32.rs) catches a panic,
+    it posts the stop message before the window thread joins it. Keep
+    `RefUnwindSafe` on the shared page cache so the compiler can check
+    this boundary even when the plan uses paged bytecode. [Read a shared
+    plan](../plan/tests/format/paged.rs) inside `catch_unwind` and check
+    that the pool stays paged.
 - **What the carrier owns directly:**
   1. Top-level windows, owned top-level popups that extend outside parent bounds, non-activating/borderless/topmost/click-through utility overlays (`LLP 1185.003` D5), multi-window sessions (`LLP 1172.017`), and acrylic tray flyouts from one windowing primitive.
   2. **Session-end and Restart Manager protocol:** `WM_QUERYENDSESSION` answers synchronously without waiting on an arbitrary engine turn—evaluating any close-veto predicate (`exact2` wires `beforeunload`; `exact3` declares whether a host close-veto hook carries forward) and never blocking `ENDSESSION_CRITICAL`. Whenever `WM_QUERYENDSESSION` vetoes shutdown (`return 0`), the carrier registers a localized reason with `ShutdownBlockReasonCreate` and clears it via `ShutdownBlockReasonDestroy` when the veto resolves or shutdown cancels. `WM_ENDSESSION` with `wparam == FALSE` cancels shutdown cleanly and restores normal state. `WM_ENDSESSION` with `wparam != 0` releases any window borrow before touching window state, runs the bounded durable flush and orderly teardown **to completion before `WM_ENDSESSION` returns** on standard logoff/shutdown (keeping the window with a block reason while flushing so Windows does not terminate a windowless process early), and exits the message loop cleanly on `ENDSESSION_CLOSEAPP` for Restart Manager.
@@ -1515,12 +1521,61 @@ the median time from the final insertion through flush fell from
 Both builds rewrapped both paragraphs after the width change.
 
 Skip unmeasured paragraphs that qualify for the worker outside the clip.
-Exclude line endings from the count. Keep matching layouts across edits
-for scrolling. Even one visible pixel requires the full paragraph.
+Exclude line endings from the count. For scrolling, keep a measured
+neighbor only when both the text and every decoration match. Skip
+the style lookup for a hidden paragraph with no matching text.
+Even one visible pixel requires the full paragraph.
 When a key or a drag needs missing geometry, keep the selection
 intact until the host measures the row and retries. A drag can
 require synchronous layout. Clamping it to the last measured row
 loses the movement.
+
+An edit can turn a following paragraph into code without changing
+its text. [Edit a fence](../host/windows/form/tests/desktop/device.rs)
+above a measured paragraph of mixed Latin, Hebrew and Arabic text.
+With the field one row high, paint the edit without waiting for
+the hidden paragraph. Increase the height by one pixel. Withhold
+the caret until the worker returns the new layout. Reveal the whole
+second row and check that its pixels changed. Type a language name
+after the opening fence and repeat the reveal. The paragraph stays
+in code, so both paints must reuse its layout. Compare the caret,
+selection bounds, visible ranges and pixels with a fresh layout at
+96, 120, 144 and 192 DPI.
+
+[Keep the field fixed](../host/windows/form/tests/desktop/device.rs)
+and shrink the page until only the first row shows. For ordinary
+paint, a long paragraph below the page can wait if the document
+starts at the top of the field or the remaining hard lines must
+fill the field. Otherwise measure it. A short last paragraph can
+bring earlier rows back into view. Keep the full field height for
+navigation and the wrap width for layout.
+
+Repeat the fence edit and one-pixel reveal with the page clip at
+all four scales. Compare the visible text rectangles as well as the
+pixels. Start a scrolled field on its second paragraph. Give its
+last paragraph enough width to fit on one line. With room for two
+rows, defer the last paragraph until Down needs it. With room for
+another half row, measure it before paint and show the bottom half
+of the preceding row. Match a full layout for both caret positions
+and the selection after Down.
+
+[Clip the top of the field](../host/windows/form/tests/desktop/device.rs)
+and edit the second paragraph before the first paint. A preceding
+paragraph can wait if it ends above the visible area and the preceding
+hard lines, at one row each, fill the space above the edit. Otherwise
+measure it. When the first paragraph fits on one line, a field two
+and a half rows high must move the second row up by half a row.
+
+At all four scales, show only the last row of a two-row field. Check
+the edit without waiting, then reveal one pixel or press Up. Both
+need the preceding layout. Check the selection after Up. Compare
+pixels, the caret, selection bounds, visible ranges and text rectangles
+with a full layout on software and in the hardware field trial.
+For a scroll or explicit reveal, keep the first row of the full
+field available to anchor the reading position across a rewrap.
+Reveal the last line with the selection at the start of the
+document. Check that the hidden first line is measured and that
+the selection stays put.
 
 At a hard break, Right from the measured row enters the next paragraph
 at its first visual position. Down from column zero does the same. Left
@@ -2740,15 +2795,18 @@ dismissal against the picker window itself.
     above the 16 ms target even before display refresh.
 
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
-    after each blank line outside fenced code. As in the
-    [block parser](../markdown/src/block.rs), a line containing only
-    Unicode whitespace is blank. Check the same rule when an edit
-    adds or removes a break inside a group. Record the parser's fence
-    lines and the code lines between them, including blank lines.
+    after a closing fence or a blank line outside fenced code.
+    The [block parser](../markdown/src/block.rs) treats a line of
+    Unicode whitespace as blank. Use the same test when an edit adds
+    or removes a break inside a group. Reparse a changed closing fence
+    from the preceding restart, even when the replacement is blank.
+    The opening fence can now put all following lines in code.
+    Record both fences and every code line between them, including
+    blank lines.
     Each fence ends a group. Each code line has a single style and
     needs no inline parse. On a replacement entirely inside
-    code, check the resulting lines for three consecutive backticks
-    or tildes. If neither occurs, adjust the index for any split or
+    code, check the resulting lines for a possible closing fence.
+    If none can close the block, adjust the index for any split or
     join and keep the surrounding styles. Otherwise recheck from the
     preceding restart. A deletion alone can create a closing fence.
   - For more than 64 lines between restarts, check for explicit
@@ -2764,6 +2822,12 @@ dismissal against the picker window itself.
     emphasis, strikethrough or inline code within its group. If that
     fails, split only at explicit markers. A pipe or possible fence
     prevents both splits because a table or code can hide a marker.
+    A possible fence starts with at least three backticks or tildes
+    after any leading spaces. Leave the indentation limit, delimiter
+    length and closing rules to the block parser. In a heading, a run
+    of backticks can mark inline code. Keep the heading weight under
+    the inline color. Compare both with the full parse after replacing
+    the heading with a fence indented by three spaces and back again.
     A code delimiter can include a padding space.
     Count only the backticks in that case. Two spaces could otherwise
     hide two unmatched markers and change the style of a later line.
@@ -2780,7 +2844,7 @@ dismissal against the picker window itself.
     Neither starts a heading.
   - Recheck a single edited group and shift the remaining breaks if its
     boundaries still hold and it has at most 64 lines. Otherwise start at
-    the preceding blank line and continue until the new breaks
+    the preceding restart and continue until the new breaks
     agree with the old suffix or the file ends. An unmatched marker can
     require parsing a whole block. A fence can affect the rest of the file.
   - [Compare local emphasis](../host/windows/editor/tests/markdown.rs)
@@ -2819,6 +2883,26 @@ dismissal against the picker window itself.
     nonbreaking space or em space separates an opener from a closer.
     Replacing that whitespace with U+200B or an emoji joins the text.
     Inside fenced code the blank line keeps the code style.
+  - [Repeat the outline edit](../host/windows/form/tests/desktop/device.rs)
+    with three backticks around two words in every heading. Keep eight
+    lines of context and rebuild one layout. On Windows 11 x64 at 96 DPI,
+    compare four pairs of optimized builds. Reverse order in the middle
+    two pairs and measure 20 edits after four warmups in each process.
+    From selecting the previous letter through replacement and GDI
+    flush, the 76th of 80 sorted times fell from 27.09 to 0.72 ms.
+    Editing between indented blank lines with the same method gave
+    16.97 and 0.71 ms before and after recognizing whitespace. These
+    measurements exclude input delivery and display refresh.
+  - In 1 MiB with 4,064 fenced examples followed by a 128-line outline,
+    edit a word between examples. Each example has one introductory
+    line, an opening fence, one code line and a closing fence. Require
+    two lines of context at the edit, eight in the middle of the outline
+    and one rebuilt layout. Use the same paired timing and pixel checks.
+    Compare styles to a full parse after deleting, shortening, replacing
+    and restoring a closing fence. While a long paragraph is still
+    waiting for layout, finish the closing fence above it. Compare the
+    first paint, caret, selection and visible ranges with a fresh layout
+    after the edit, Undo and Redo at 96, 120, 144 and 192 DPI.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.

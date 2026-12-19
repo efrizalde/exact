@@ -131,10 +131,18 @@
       "aliases": [
         "img"
       ],
-      "uikit": "image",
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "image"
+        ],
+        "implicit": true,
+        "source": "https://developer.apple.com/documentation/uikit/uiaccessibilitytraits/image"
+      },
+      "appkit": "implicit",
       "name_from": "author",
-      "control": false,
-      "feature": "images"
+      "control": false
     },
     {
       "name": "alert",
@@ -1875,6 +1883,10 @@
       "name": "PaintOrder",
       "rows": "stacking",
       "presented": true,
+      "raises_unless": {
+        "rank": 1,
+        "isolated": 0
+      },
       "key": [
         "node"
       ],
@@ -3639,6 +3651,14 @@
     {
       "name": "ScrollExtent",
       "rows": "scroll_extents",
+      "native_fields": [
+        [
+          "drag_start",
+          "u32",
+          [0, 1],
+          "Report the start of a user drag on this scroller (LLP 1172.002 E7)."
+        ]
+      ],
       "presented": true,
       "key": [
         "node"
@@ -4218,6 +4238,9 @@
       "rows": "text_selections",
       "feature": "native",
       "presented": true,
+      "raises_unless": {
+        "enabled": 0
+      },
       "key": [
         "node"
       ],
@@ -5363,8 +5386,8 @@
       ]
     }
   ],
-  "core_version": 220,
-  "typography_version": 222,
+  "core_version": 241,
+  "typography_version": 242,
   "uikit_decoration": {
     "none": [],
     "underline": [
@@ -5378,8 +5401,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 237,
-  "admission_version": 238,
+  "native_version": 245,
+  "admission_version": 246,
   "field_traits": {
     "content": [
       [
@@ -5834,6 +5857,10 @@
     [
       "intrinsic-size",
       39
+    ],
+    [
+      "scroll-drag-start",
+      40
     ]
   ],
   "native_field_events": [],
@@ -6007,8 +6034,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 239,
-  "admission_vector_version": 240,
+  "native_vector_version": 247,
+  "admission_vector_version": 248,
   "vector_kinds": [
     {
       "name": "Svg",

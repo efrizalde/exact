@@ -17,6 +17,7 @@ mod saves_product;
 mod support;
 
 use exact_plan_analysis::viewport::Viewport;
+use recorded::assert_script_free;
 #[path = "support/core_engine.rs"]
 mod core_engine;
 use std::{
@@ -662,23 +663,6 @@ fn check_bytes(name: &str, bytes: &[u8], ratchets: &toml::Value) -> Vec<u8> {
     compressed
 }
 
-fn assert_script_free(bytes: &[u8]) {
-    let html = String::from_utf8(bytes.to_vec())
-        .unwrap()
-        .to_ascii_lowercase();
-    assert!(!html.contains("<script"), "static document contains script");
-    assert!(
-        !html.contains("modulepreload"),
-        "static document preloads script"
-    );
-    // Test the emitted attribute tokens, including names other than known handlers.
-    for tag in html.split('<').skip(1).filter_map(|s| s.split('>').next()) {
-        for attr in tag.split_ascii_whitespace().skip(1) {
-            assert!(!attr.split('=').next().unwrap().starts_with("on"), "{tag}");
-        }
-    }
-}
-
 fn seed_refused(f: impl FnOnce(), message: &str) {
     let panic =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("mutant passed");
@@ -806,51 +790,6 @@ fn counter_engine_steps() {
     let mut engine = support::core_engine::from_path(&app.join("app.contract"), 2).unwrap();
     let report = exact_engine_slice::run(&mut engine, &app).unwrap();
     assert!(report.failures().is_empty(), "{:?}", report.failures());
-}
-
-#[test]
-fn counter_closure_ratchet() {
-    let temp = tempfile::tempdir().unwrap();
-    let site = support::counter_site(temp.path());
-    let bytes = std::fs::read(site.join("counter/index.html")).unwrap();
-    let ratchets: toml::Value = recorded::ratchets();
-    let mut compressed = Vec::new();
-    brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
-        .write_all(&bytes)
-        .unwrap();
-    println!(
-        "counter document: {} raw, {} Brotli",
-        bytes.len(),
-        compressed.len()
-    );
-    for (key, value) in [("raw", bytes.len()), ("brotli", compressed.len())] {
-        assert!(
-            value <= ratchets["counter"][key].as_integer().unwrap() as usize,
-            "counter.{key} = {value}"
-        );
-    }
-    assert!(compressed.len() < 3072);
-    let closure_brotli = compressed.len();
-    let html = String::from_utf8(bytes).unwrap();
-    assert_eq!(html.matches("<script>").count(), 2);
-    let script = recorded::inline_scripts(&html);
-    let mut compressed = Vec::new();
-    brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
-        .write_all(script.as_bytes())
-        .unwrap();
-    assert!(script.len() <= ratchets["counter"]["script"].as_integer().unwrap() as usize);
-    assert!(
-        compressed.len() <= ratchets["counter"]["script_brotli"].as_integer().unwrap() as usize
-    );
-    assert!(compressed.len() < 1024);
-    println!(
-        "counter: document {} raw, {} Brotli; script {} raw, {} Brotli",
-        html.len(),
-        closure_brotli,
-        script.len(),
-        compressed.len()
-    );
-    assert_script_free(&std::fs::read(site.join("index.html")).unwrap());
 }
 
 #[test]

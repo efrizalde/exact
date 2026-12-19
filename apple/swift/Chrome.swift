@@ -685,7 +685,7 @@ extension SessionView {
           continue
         }
         applyBar(nav, colGroup, s, column: true) {
-          col == 0 && deferPendingNavigationBarHidden(self, outlet: outlet, hidden: $0)
+          deferPendingNavigationBarHidden(self, outlet: outlet, column: col, hidden: $0)
         }
       }
     }
@@ -730,8 +730,9 @@ private func scheduleModalBoundsSyncHook<T: UIView>(_: T) {}
 @inline(__always)
 private func inspectorChrome<T: UIView>(_: T) -> (UINavigationController, ExactSceneEntry)? { nil }
 @inline(__always)
-private func deferPendingNavigationBarHidden<T: UIView>(_: T, outlet: UInt32, hidden: Bool) -> Bool
-{ false }
+private func deferPendingNavigationBarHidden<T: UIView>(
+  _: T, outlet: UInt32, column: UInt32, hidden: Bool
+) -> Bool { false }
 @inline(__always)
 private func deferPendingModalBarHidden<T: UIView>(_: T, group: UInt32, hidden: Bool) -> Bool {
   false

@@ -1,21 +1,7 @@
-struct ExactSceneScrollPosition {
-  var node, axes: UInt32
-  var left, top: Float
-}
-
 enum SceneTable { case scrollposition }
-enum SceneKind: UInt32 { case scroll }
-struct Node { let node, kind, generation: UInt32 }
 struct Revision {
   let scroll_positions: [ExactSceneScrollPosition]
   var nodes = [Node]()
-}
-final class Snapshot {
-  var position: ExactSceneScrollPosition?
-  func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneScrollPosition? { position }
-  func node(_ id: UInt32) -> Node? {
-    Node(node: id, kind: SceneKind.scroll.rawValue, generation: 1)
-  }
 }
 
 func checkPositionChanges() {
@@ -40,6 +26,10 @@ func checkPositionChanges() {
   precondition(pending.writes.map(\.axes) == [3])
 }
 
+final class SessionView {
+  var views: [UInt32: UIView] = [:]
+}
+
 @main
 struct ScrollPositionProbe {
   @MainActor static func main() {
@@ -47,13 +37,15 @@ struct ScrollPositionProbe {
     let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
     scroll.contentSize = CGSize(width: 500, height: 500)
     scroll.contentInset = UIEdgeInsets(top: 10, left: 5, bottom: 20, right: 15)
+    let host = SessionView()
+    host.views[1] = scroll
     let snapshot = Snapshot()
     func publish(_ left: Float, _ top: Float, replacing: Bool = false) {
       let row = ExactSceneScrollPosition(node: 1, axes: 3, left: left, top: top)
       let writes = ScrollPositionWrites(
         Revision(scroll_positions: [row]), snapshot, replacing: replacing ? [1] : [])
       snapshot.position = row
-      writes.apply(to: [1: scroll])
+      writes.apply(to: host)
     }
 
     publish(30, 50)

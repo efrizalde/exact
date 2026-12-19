@@ -1,6 +1,25 @@
 use super::{host, received, sample, Acknowledgement, Engine, Snapshot, Text, Verdict, VIEWPORT};
 use exact_plan::Plan;
 
+#[test]
+fn passive_box_selection_exclusion_keeps_the_bare_scene() {
+    let render = |style: &str| {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    column {style}:\n      text \"Caption\"\n"
+        ))
+        .unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        received(&mut engine, &mut scene);
+        let root = scene.tables().roots[0];
+        let label = scene.item(root).unwrap().children[0];
+        assert_eq!(scene.row::<Text>(label).unwrap().1, "Caption");
+        scene.tables()
+    };
+    assert_eq!(render(r#"user-select="none""#), render(""));
+}
+
 #[cfg(exact_typography)]
 #[test]
 fn shown_hyphens_match_the_paragraph_without_changing_source_offsets() {

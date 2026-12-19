@@ -143,6 +143,11 @@ function compareSlots(record, mode, phase, expected, found) {
 }
 try {
   await send('Page.enable');
+  if (input.locale) {
+    await send('Emulation.setLocaleOverride', {locale: input.locale});
+    const locale = await evaluate('Intl.NumberFormat().resolvedOptions().locale');
+    if (locale !== input.locale) throw new Error(`Expected ${input.locale}, got ${locale}`);
+  }
   await send('Debugger.enable');
   await send('Debugger.setPauseOnExceptions', {state:'all'});
   await send('Page.addScriptToEvaluateOnNewDocument', {source: "window.pageErrors=[];window.valueChecks={concat:0,list:0,join:0,replacement:0};addEventListener('error',e=>pageErrors.push(e.message));"});

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { test } from 'bun:test';
 import { startEarly } from '../build.mjs';
-import { readHead } from '../head.mjs';
+import { placeStart, readHead } from '../head.mjs';
 import { patternPlace } from './start.mjs';
 
 const C = '<!doctype html><html lang="en"><meta charset="utf-8">', REST = '<title>t</title><canvas></canvas>';
@@ -30,8 +30,10 @@ const CASES = {
   'a script that holds a comment and a script': [`${C}<script><!-- <script></script> --></script>${REST}`, /a script whose text holds/],
 };
 /** The cases a placement gets wrong: where it puts the start, or that it puts one where none is certain. */
-const misread = place => Object.entries(CASES).filter(([, [html, want]]) => {
-  const said = [], built = startEarly(html, reason => said.push(reason), place);
+const misread = (place = placeStart) => Object.entries(CASES).filter(([, [html, want]]) => {
+  const position = place(html);
+  if (position.missingCharset) return true;
+  const said = [], built = startEarly(html, reason => said.push(reason), () => position);
   if (want instanceof RegExp) return built !== html || said.length !== 1 || !want.test(said[0]);
   const at = html.indexOf(want) + want.length, start = readHead(built).tags.find(tag => tag.name === 'script' && 'data-worker' in tag.attributes);
   // The start is placed where wanted, as an element of the head's own, not inside another element's text.
@@ -39,7 +41,7 @@ const misread = place => Object.entries(CASES).filter(([, [html, want]]) => {
 }).map(([name]) => name);
 
 test('the head is read as HTML reads it, and a head it cannot read gets no early start', () => {
-  assert.deepEqual(misread(undefined), []);
+  assert.deepEqual(misread(), []);
   // The seed: a pattern over the head's text, which misreads every input that is not plain tags.
   assert.deepEqual(misread(patternPlace), [ 'foreign SVG text', 'foreign MathML text', 'a policy with spaces around =', 'a base in an author\'s string', 'a base in a comment', 'a base in a template', 'a base and a body in a quoted value', 'a base in a style\'s text',
     'a comment that does not end', 'a script that does not end', 'a template that does not end', 'a head whose end is not found', 'a script that holds a comment and a script']);
@@ -53,4 +55,33 @@ for (const [name, from, to, failures] of [
   assert(source.includes(from));
   const placeStart = new Function(source.replace(from, to).replaceAll('export function', 'function') + '\nreturn placeStart;')();
   assert.deepEqual(misread(placeStart), failures);
+});
+
+test('the head’s UTF-8 declaration survives HTML formatting', () => {
+  for (const tag of ['<meta charset="utf-8" />', '<meta charset="UTF-8">', "<META CHARSET = 'utf-8'>", '<meta charset=utf-8>', '<meta charset="\tUTF-8\r\n">']) {
+    const prefix = `<!doctype html><head>${tag}`;
+    assert(startEarly(prefix + REST).startsWith(prefix + '<link rel="modulepreload"'), tag);
+    const governed = prefix + POLICY + '<base href="./">';
+    assert(startEarly(governed + REST).startsWith(governed + '<link rel="modulepreload"'), tag);
+    const open = prefix + '<!-- unfinished', reasons = [];
+    assert.equal(startEarly(open, reason => reasons.push(reason)), open);
+    assert.deepEqual(reasons, ['a comment that does not end']);
+  }
+});
+
+test('only a declaration in the head counts, even when the exact text occurs elsewhere', () => {
+  const tag = '<meta charset="utf-8">';
+  for (const html of [`<!-- ${tag} -->`, `<script>const text = '${tag}'</script>`, `<template>${tag}</template>`, `<body>${tag}`, '<meta charset="iso-8859-1">']) {
+    assert.throws(() => startEarly(html + REST), /no <meta charset="utf-8">/, html);
+  }
+});
+
+test('the first encoding declaration must identify UTF-8 unambiguously', () => {
+  for (const head of [
+    '<meta charset="\u00a0utf-8">',
+    '<meta charset="utf-8\v">',
+    '<meta charset="UTF-8" charset="iso-8859-1">',
+    '<meta charset="iso-8859-1"><meta charset="UTF-8" />',
+    '<meta http-equiv="Content-Type" content="text/html; charset=windows-1252"><meta charset="UTF-8" />',
+  ]) assert.throws(() => startEarly(head + REST), /no <meta charset="utf-8">/, head);
 });

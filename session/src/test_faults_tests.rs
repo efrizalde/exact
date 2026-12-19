@@ -57,7 +57,7 @@ fn check_law(lines: usize, calls: bool, seed: bool) -> Result<(), String> {
     } else {
         Release::Fetch(&request)
     };
-    assert!(table.deliver(release, |_| Ok(work(name))));
+    assert!(table.deliver(release, |_| Ok(Some(work(name)))));
     assert!(!table.deliver(release, |_| panic!("the counted failure ran out")));
     let Counts { armed, lookups, .. } = table.counts;
     let reading = format!(
@@ -108,7 +108,7 @@ fn a_refused_delivery_leaves_the_count_and_the_longest_live_prefix_wins() {
     for kind in [long, short] {
         assert!(table.deliver(Release::Fetch(&work(name)), |reply| {
             assert_eq!(reply, kind.reply(name));
-            Ok(work(name))
+            Ok(Some(work(name)))
         }));
     }
     assert!(table.unmet().is_empty());
@@ -138,7 +138,7 @@ fn passing_a_fetch_clears_each_method_at_that_prefix() {
         request.method = method.into();
         assert!(table.deliver(Release::Fetch(&request), |reply| {
             assert!(matches!(reply, Reply::Response {status, ..} if status == expected));
-            Ok(request.clone())
+            Ok(Some(request.clone()))
         }));
     };
     served(&mut table, "POST", 422);

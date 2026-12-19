@@ -1,8 +1,10 @@
 import UIKit
 
 enum ProbeTable { case viewmargins }
-enum SceneTable: UInt32 { case controllermargins }
+enum SceneTable: UInt32 { case controllermargins, scrollposition }
 struct Revision {
+  var scroll_positions: [ExactSceneScrollPosition] = []
+  var nodes = [Node]()
   var controller_margins: [ExactSceneControllerMargins] = []
   var removals: [ExactSceneRemoval] = []
 }

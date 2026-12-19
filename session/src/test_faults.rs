@@ -161,6 +161,7 @@ pub(crate) struct Table {
     calls: HashMap<String, Armed>,
     pub hits: Vec<Hit>,
     pub watch_failures: bool,
+    pub before_data: bool,
     pub carrier_asks: usize,
     pub errors: Vec<String>,
     #[cfg(test)]
@@ -291,11 +292,11 @@ impl Table {
         self.fetch.release(work);
     }
 
-    /// Deliver once through the supplied door. A refusal at admission leaves the fault armed.
+    /// A held response records its hit on delivery. A refused fault stays armed.
     pub fn deliver(
         &mut self,
         release: Release<'_>,
-        door: impl FnOnce(Reply) -> Result<Work<CapabilityInfo>, String>,
+        door: impl FnOnce(Reply) -> Result<Option<Work<CapabilityInfo>>, String>,
     ) -> bool {
         #[cfg(test)]
         if self.counts.seed {
@@ -306,7 +307,8 @@ impl Table {
         };
         let reply = armed.reply.clone().unwrap_or_else(|kind| kind.reply(name));
         match door(reply.clone()) {
-            Ok(work) => {
+            Ok(None) => {}
+            Ok(Some(work)) => {
                 armed.left = armed.left.map(|n| n - 1);
                 armed.met = true;
                 self.hits.push(Hit { work, reply });

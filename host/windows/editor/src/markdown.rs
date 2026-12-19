@@ -1,5 +1,5 @@
-//! Markdown source stays editable at every UTF-16 offset. Blank lines
-//! separate independent parses unless they lie inside a fenced block.
+//! Markdown source stays editable at every UTF-16 offset. Parsing can
+//! restart after a closing fence or a blank line outside a fence.
 use crate::{Decoration, Document};
 use exact_markdown as md;
 use ropey::{Rope, RopeSlice};
@@ -17,8 +17,8 @@ fn style(source: &str) -> md::Styled {
 }
 
 // Each rope has one character per hard line. Newlines in blocks mark
-// blank lines outside fences. Keep the parser's fence and code lines
-// here so a group can end at each one without losing its context.
+// safe restarts. Opening fences and code lines end a layout group but
+// still need the surrounding block to detect a change in fence state.
 const FENCE: char = 'f';
 const BODY: char = 'c';
 // A marker on the next line ends the current block.
@@ -115,6 +115,9 @@ impl Index {
         if group != block {
             let retained = match self.blocks.char(group.end - 1) {
                 FENCE => false,
+                // A closing fence has its own group. Removing it can put every
+                // following line in code even when the new line is blank.
+                '\n' if group.len() == 1 => false,
                 BODY => self.retain_code(text, first..last + 1),
                 end => {
                     let begins = group.start > 0 && self.blocks.char(group.start - 1) == MARKED;
@@ -249,7 +252,10 @@ fn groups(text: RopeSlice<'_>, source: &str, breaks: &str) -> (String, String) {
 }
 
 fn possible_fence(source: &str) -> bool {
-    source.contains("```") || source.contains("~~~")
+    source.lines().any(|line| {
+        let start = line.trim_start_matches(' ');
+        start.starts_with("```") || start.starts_with("~~~")
+    })
 }
 
 fn restarts(source: &str, count: usize) -> String {
@@ -265,15 +271,14 @@ fn restarts(source: &str, count: usize) -> String {
     let mut cuts = String::with_capacity(count);
     // A terminal newline leaves one empty line in the document.
     for line in source.split_inclusive('\n').chain([""]).take(count) {
-        cuts.push(if fences.next_if_eq(&start).is_some() {
-            inside = !inside;
-            FENCE
-        } else if inside {
-            BODY
-        } else if line.trim().is_empty() {
-            '\n'
-        } else {
-            ' '
+        let fence = fences.next_if_eq(&start).is_some();
+        inside ^= fence;
+        cuts.push(match (fence, inside) {
+            (true, true) => FENCE,
+            (true, false) => '\n',
+            (false, true) => BODY,
+            _ if line.trim().is_empty() => '\n',
+            _ => ' ',
         });
         if fences.peek().is_some() {
             start += line.encode_utf16().count();

@@ -37,7 +37,7 @@ fn reads(plan: &Plan, body: exact_plan::Code) -> bool {
 
 pub(crate) fn action_clock(plan: &Plan) -> bool {
     *plan.facts.action_clock.get_or_init(|| {
-        if !exact_plan::bytecode::instructions(&plan.code)
+        if !exact_plan::bytecode::instructions(&plan.code_bytes())
             .flatten()
             .any(|op| op.op == Opcode::Call && op.args[0] == Stdlib::PerformanceNow as u64)
         {

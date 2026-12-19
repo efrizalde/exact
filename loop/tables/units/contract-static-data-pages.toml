@@ -33,6 +33,7 @@ paths = [
   "data/storage.d.ts",
   "forma/tests/fmt/bluesky-clone.forma",
   "forma/tests/import/shadcn-neutral.css",
+  "host/trials/watchos/Counter.contract",
   "kernel/tables/schema.json",
   "modules/registry/declarations",
   "plan/tables/format.json",

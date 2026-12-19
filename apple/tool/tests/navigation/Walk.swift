@@ -5,9 +5,12 @@ import UIKit
     private static let key = unsafeBitCast(FieldWriteProbe.self, to: UnsafeRawPointer.self)
     private var observation: NSKeyValueObservation?
     var writes = 0
+    lazy var change = UIAction { [weak self] _ in self?.writes += 1 }
 
     init(_ field: UITextField) {
       observation = field.observe(\.text) { [weak self] _, _ in self?.writes += 1 }
+      // Live replacements send editingChanged without calling the text setter.
+      field.addAction(change, for: .editingChanged)
       objc_setAssociatedObject(field, Self.key, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 
@@ -1019,26 +1022,27 @@ extension FrameObserver {
         _ = FieldWriteProbe(field)
       }
       if let edit = editField(h, named: step["editor"] ?? "Edit") {
-        if step["secure-editor-trait"] != nil {
+        let probe = FieldWriteProbe.attached(to: edit)
+        func undeliveredEdit(_ inject: () -> Void) {
           let action = #selector(SessionView.edit(_:))
           edit.removeTarget(h, action: action, for: .editingChanged)
-          edit.isSecureTextEntry = true
+          if let probe { edit.removeAction(probe.change, for: .editingChanged) }
+          inject()
+          if let probe { edit.addAction(probe.change, for: .editingChanged) }
           edit.addTarget(h, action: action, for: .editingChanged)
         }
-        if let text = step["append-text"], let probe = FieldWriteProbe.attached(to: edit) {
+        if step["secure-editor-trait"] != nil {
+          undeliveredEdit { edit.isSecureTextEntry = true }
+        }
+        if let text = step["append-text"], let probe {
           guard edit.isFirstResponder || edit.becomeFirstResponder() else {
             throw NSError(domain: "echo walk needs a focused editor", code: 1)
           }
-          let action = #selector(SessionView.edit(_:))
-          edit.removeTarget(h, action: action, for: .editingChanged)
-          edit.insertText(text)
-          edit.addTarget(h, action: action, for: .editingChanged)
+          undeliveredEdit { edit.insertText(text) }
           edit.sendActions(for: .editingChanged)
           if let held = step["type-before-answer"] {
             let checkpoint = walk.count - 1
-            edit.removeTarget(h, action: action, for: .editingChanged)
-            edit.insertText(held)
-            edit.addTarget(h, action: action, for: .editingChanged)
+            undeliveredEdit { edit.insertText(held) }
             if step["deliver-held"] != nil { edit.sendActions(for: .editingChanged) }
             if step["refocus-before-answer"] != nil {
               guard edit.resignFirstResponder(), edit.becomeFirstResponder() else {
@@ -1114,12 +1118,12 @@ extension FrameObserver {
           }
         }
         if let value = step["candidate"] {
-          let action = #selector(SessionView.edit(_:))
-          edit.removeTarget(h, action: action, for: .editingChanged)
-          edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
-          edit.unmarkText()
-          edit.selectedTextRange = edit.textRange(from: edit.endOfDocument, to: edit.endOfDocument)
-          edit.addTarget(h, action: action, for: .editingChanged)
+          undeliveredEdit {
+            edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
+            edit.unmarkText()
+            edit.selectedTextRange = edit.textRange(
+              from: edit.endOfDocument, to: edit.endOfDocument)
+          }
           edit.sendActions(for: .editingChanged)
         }
         if let value = step["edit"] {
@@ -1186,18 +1190,14 @@ extension FrameObserver {
                 replacementString: value) == true
             else { throw NSError(domain: "UIKit must permit the marked readonly edit", code: 1) }
           }
-          let action = #selector(SessionView.edit(_:))
-          if step["compose-undelivered"] != nil {
-            edit.removeTarget(h, action: action, for: .editingChanged)
+          func compose() {
+            if step["replace-composition"] != nil {
+              edit.selectedTextRange = edit.textRange(
+                from: edit.beginningOfDocument, to: edit.endOfDocument)
+            }
+            edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
           }
-          if step["replace-composition"] != nil {
-            edit.selectedTextRange = edit.textRange(
-              from: edit.beginningOfDocument, to: edit.endOfDocument)
-          }
-          edit.setMarkedText(value, selectedRange: NSRange(location: 1, length: 0))
-          if step["compose-undelivered"] != nil {
-            edit.addTarget(h, action: action, for: .editingChanged)
-          }
+          if step["compose-undelivered"] != nil { undeliveredEdit(compose) } else { compose() }
         }
         if step["deliver-marked"] != nil { edit.sendActions(for: .editingChanged) }
         if step["drop-composition-capture"] != nil {
@@ -1209,10 +1209,7 @@ extension FrameObserver {
         }
         if step["unmark"] != nil || step["commit-marked"] != nil {
           // Ending composition need not deliver another edit.
-          let action = #selector(SessionView.edit(_:))
-          edit.removeTarget(h, action: action, for: .editingChanged)
-          edit.unmarkText()
-          edit.addTarget(h, action: action, for: .editingChanged)
+          undeliveredEdit { edit.unmarkText() }
           if step["reconcile-selection"] != nil {
             edit.delegate?.textFieldDidChangeSelection?(edit)
           }

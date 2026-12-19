@@ -196,8 +196,8 @@ pub(super) fn startup(
 
 /// The account-origin archive, which carries the session's entries, the account door, the
 /// Keychain store and the sign-in unit, built with the device recipe like every opt-in unit.
-pub(super) fn archive(target: &str) -> Result<PathBuf> {
-    delivery::build_archive(&root(), target, "account-origin")
+pub(super) fn archive(target: &str, paged_code: bool) -> Result<PathBuf> {
+    delivery::build_archive(target, "account-origin", Some(paged_code))
 }
 
 /// Appends the sign-in archive of an app that signs in, unless the app is an account

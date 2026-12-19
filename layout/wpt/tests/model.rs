@@ -21,6 +21,7 @@ use std::{
 
 mod baseline;
 mod controls;
+mod fieldset;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
@@ -189,7 +190,8 @@ fn compute(
                 parent.map_or(WritingMode::HorizontalTb, |style| style.writing.mode)
             });
         let writing = Writing { mode, direction };
-        let rules = cascade.physical(writing);
+        let mut rules = cascade.physical(writing);
+        fieldset::defaults(name, writing, &mut rules)?;
         let control = crate::document::form_control(name);
         if control {
             controls::declarations(&rules)?;
@@ -985,6 +987,7 @@ pub fn convert_with_overrides(
             &mut tree.calc,
         )?;
     }
+    fieldset::prepare(doc, &styles, &mut computed)?;
     controls::validate(
         doc,
         &styles,
@@ -1270,6 +1273,9 @@ impl Build<'_, '_, '_> {
                 }
                 Child::Text(_) => (),
             }
+        }
+        if node.name == "fieldset" {
+            self.fieldset(index, &mut children, key)?;
         }
         if let Some(text) = self.break_text(index, &mut children, key)? {
             children = vec![Child::Text(text)];

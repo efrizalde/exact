@@ -210,7 +210,8 @@ fn lower_style(node: &StyleNodeRef<'_>, env: &Env, calc: &mut el::CalcTable) -> 
     {
         size = [LengthValue::Px(300.0), LengthValue::Px(150.0)];
     }
-    let dir = match node.computed_row(StyleId::Direction, |r| r.direction) {
+    let direction = node.computed_row(StyleId::Direction, |r| r.direction);
+    let dir = match direction {
         Direction::Ltr => el::Direction::Ltr,
         Direction::Rtl => el::Direction::Rtl,
     };
@@ -242,12 +243,10 @@ fn lower_style(node: &StyleNodeRef<'_>, env: &Env, calc: &mut el::CalcTable) -> 
     BoxStyle {
         display,
         position,
-        inset: [
-            lower_dim(&s.top, env, calc, LengthValue::Auto),
-            lower_dim(&s.right, env, calc, LengthValue::Auto),
-            lower_dim(&s.bottom, env, calc, LengthValue::Auto),
-            lower_dim(&s.left, env, calc, LengthValue::Auto),
-        ],
+        order: s.order,
+        inset: s
+            .inset_rows(|| direction)
+            .map(|(_, d)| lower_dim(d, env, calc, LengthValue::Auto)),
         size,
         min_size: [
             lower_dim(&s.min_width, env, calc, LengthValue::Auto),
@@ -382,8 +381,7 @@ fn make_leaf(tree: &StyleTree, node: &StyleNodeRef<'_>) -> Rc<dyn MeasureLeaf> {
         NodeType::Text => {
             let mut text = String::new();
             collect_text_runs(tree, node.id, &mut text);
-            let mut resolved = node.style.clone();
-            resolved.font_size = em;
+            let resolved = node.computed_style(exact_kernel_style::StyleMask::INHERITED);
             let paragraph = Paragraph::from_style(&resolved);
             let mut reserved = [LayoutUnit::ZERO; 2];
             if let Some(samples) = node.props.str(PropId::TextReservation) {

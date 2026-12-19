@@ -67,6 +67,7 @@ pub(super) struct Selected {
     pub(super) bound_path: bool,
     pub(super) date_picker: bool,
     select_control: bool,
+    switch_control: bool,
     wall_clock: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
@@ -221,6 +222,7 @@ impl Selected {
             bound_path: false,
             date_picker: false,
             select_control: false,
+            switch_control: false,
             wall_clock: false,
             button_metrics: false,
             root_settings: false,
@@ -390,6 +392,12 @@ impl Selected {
         self.module_host || self.is_dynamic_core()
     }
 
+    pub(super) fn select_plan_updates(&mut self, updates: bool) {
+        if let (true, Some(links)) = (updates, &mut self.links) {
+            exact_core_link::enable_plan_updates(links);
+        }
+    }
+
     pub(super) fn select_haptic_commands(
         &mut self,
         plan: &exact_plan::Plan,
@@ -425,6 +433,7 @@ impl Selected {
         header: &mut String,
         registry: &mut String,
     ) -> Result<()> {
+        self.switch_control = exact_core_plan::needs_switch(plan);
         if !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
@@ -585,6 +594,7 @@ impl Selected {
             bound_path: self.bound_path,
             date_picker: self.date_picker,
             select_control: self.select_control,
+            switch_control: self.switch_control,
             wall_clock: self.wall_clock,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
@@ -843,10 +853,17 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     if plan.tier2 {
         flags.extend(["--cfg", TIER2_TEXT]);
     }
+    if plan.switch_control {
+        flags.extend(["--cfg", "exact_switch_control"]);
+    }
+    // AppKit module packs can reuse an archive across plans. Its settings
+    // callbacks must still match Links.swift when there is no links file.
+    if plan.root_settings {
+        flags.extend(["--cfg", "exact_root_settings"]);
+    }
     if let Some(links) = links {
         flags.extend(["--cfg", SELECTS]);
         for (enabled, flag) in [
-            (plan.root_settings, "exact_root_settings"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.wall_clock, "exact_wall_clock"),
             (plan.select_control, "exact_select_control"),
@@ -904,6 +921,7 @@ fn dynamic_recipe(
             flags.extend(["--cfg", "exact_bound_path"]);
         }
         flags.extend(["--cfg", "exact_file_input"]);
+        flags.extend(["--cfg", "exact_switch_control"]);
         flags.extend(["--cfg", "exact_select_control", "--cfg", "exact_wall_clock"]);
     }
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
@@ -1011,6 +1029,7 @@ pub struct CoreArchivePlan {
     pub bound_path: bool,
     pub date_picker: bool,
     pub select_control: bool,
+    pub switch_control: bool,
     pub wall_clock: bool,
     pub button_metrics: bool,
     pub root_settings: bool,

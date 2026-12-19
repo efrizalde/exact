@@ -530,6 +530,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       host.checkColumnPush(home, check)
       let settled = await waitUntil { host.secondary?.transitionCoordinator == nil }
       check(settled && host.posts == 0, "split push did not settle cleanly")
+      host.checkColumnPop(check)
+      let returned = await waitUntil { host.secondary?.transitionCoordinator == nil }
+      check(returned && host.posts == 0 && host.refused == nil, "split pop posted another Back")
       writeReport(failures: failures)
       return
     }

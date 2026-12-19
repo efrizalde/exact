@@ -80,6 +80,8 @@ test('build help spellings print usage without building', async () => {
     ]);
     assert.equal(code, 0, err);
     assert.match(out, /^usage: bun game\/web\/build\.mjs /);
+    assert(out.includes(`--toolchain ${NIGHTLY}`));
+    assert.match(out, /--toolchain nightly .*rolling/);
     assert.doesNotMatch(out, /"build":"plain exports"/);
   }
 });
@@ -166,6 +168,21 @@ describe('delivery byte table', () => {
     check('HUD');
     assert.throws(() => check('Use a power', ['Cast']), /against the list.*namesHeld/);
     assert.throws(() => check('Cast Pose', ['Pose', 'Cast']), /against the list.*sorted/);
+  });
+
+  test('a qualified path suggests checking look registration and reports every changed name', () => {
+    const names = { 0: 'Scene', 1: 'Layer', 2: 'Scene', 3: 'Pose' };
+    const wasm = Buffer.from('game::Layergame::map::Scenea simulation\0Pose');
+    const check = held => assertNoNames(wasm, names, held, NIGHTLY);
+    assert.throws(() => check(['Value', 'Pose', 'Moved']), error => {
+      assert(error.message.includes(NIGHTLY));
+      assert.match(error.message, /Added \["Layer","Scene"\], removed \["Moved","Value"\]/);
+      assert.match(error.message, /"Layer" at byte 6.*game::Layergame::map::Scene.*Rust path.*Registrar::named_look.*data::shown/);
+      assert.doesNotMatch(error.message, /reword|"Scene" at byte/);
+      return true;
+    });
+    check(['Layer', 'Pose', 'Scene']);
+    assert.throws(() => check(['Layer', 'Pose', 'Pose', 'Scene']), /duplicate/);
   });
 
   test('refuses post capability, shared post code and shader seeds in an effect-free page', () => {
@@ -510,11 +527,11 @@ test("each piece of each of the store's fallback refusals, in a buffer of its ow
 });
 
 describe('the delivery toolchain', () => {
-  test('the flag wins over the environment, stable is the pin, anything else is refused with both forms', () => {
+  test('the flag overrides the environment and the default is the pinned nightly', () => {
     assert.deepEqual(selectToolchain([], {}), { name: NIGHTLY, nightly: true, kind: 'nightly' });
     assert.deepEqual(selectToolchain([], { EXACT_GAME_WEB_TOOLCHAIN: 'stable' }), { name: 'stable', nightly: false, kind: 'stable' });
     assert.deepEqual(selectToolchain(['--toolchain', 'nightly-2027-01-02'], { EXACT_GAME_WEB_TOOLCHAIN: 'stable' }), { name: 'nightly-2027-01-02', nightly: true, kind: 'nightly' });
-    assert.equal(selectToolchain(['--toolchain', 'nightly'], {}).kind, 'nightly', 'every nightly is held to the nightly row');
+    assert.deepEqual(selectToolchain(['--toolchain', 'nightly'], {}), { name: 'nightly', nightly: true, kind: 'nightly' });
     assert.deepEqual(selectToolchain(['--toolchain', 'stable'], { EXACT_GAME_WEB_TOOLCHAIN: NIGHTLY }).name, 'stable');
     for (const name of ['beta', '1.97.0', 'nightly-26-08-21']) {
       assert.throws(() => selectToolchain(['--toolchain', name], {}), /--toolchain stable or --toolchain nightly-YYYY-MM-DD, or set EXACT_GAME_WEB_TOOLCHAIN/);
@@ -812,6 +829,7 @@ describe('stable delivery name checking through the build path', () => {
     assert.equal(clean.code, 0, `clean stable drift build failed:\n${clean.err}`);
     const seeded = await runBuild(['--game', 'drift', '--toolchain', 'stable', '--check', '--seed-name', 'Glow']);
     assert.notEqual(seeded.code, 0, 'stable drift build must refuse a seeded sidecar name');
+    assert.match(seeded.err, /Checked stable Wasm .*Added \["Glow"\]/);
     assert.match(seeded.err, /delivery wasm holds names the sidecar owns:.*Glow/);
   }, 120_000);
 });

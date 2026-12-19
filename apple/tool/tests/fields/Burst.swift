@@ -104,6 +104,23 @@ final class Observe: XCTestCase {
         }
       }
       print("UIKIT FIELD BURST \(flavor) \(exact)/50")
+      app.buttons["uppercase"].tap()
+      for trial in 1...5 {
+        if trial > 1 { clear.tap() }
+        field.tap()
+        for (keys, expected) in [
+          ("abcdefghijklmnopq", "ABCDEFGHIJKLMNOPQ"), ("7", "ABCDEFGHIJKLMNOPQ7"),
+        ] {
+          field.typeText(keys)
+          if !model.wait(for: \.label, toEqual: "Model: \(expected)", timeout: 1)
+            || field.value as? String != expected
+          {
+            findings.append(
+              "\(flavor) uppercase \(trial): expected \(expected), got \(String(describing: field.value)), \(model.label)"
+            )
+          }
+        }
+      }
       app.terminate()
     }
     XCTAssertEqual(findings, [])

@@ -1,5 +1,6 @@
 //! Pure iOS target admission check shared with `exact check ios` (`LLP 1258.003` D4.2/D4.3).
 
+use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
 use exact_plan::{BindingKind, NodesId, NodesRow, Plan};
@@ -34,6 +35,8 @@ impl IosAdmissionRefusal {
 
 const ROTATION_HINT: &str = "On macOS, use a literal rotation around z. On iOS, use one rotate declaration with a literal angle or a Boolean choice between literal angles. If the guard reads a component prop, rotate a wrapper in the caller. Give the dataset literal keys and vary only their values. On a gesture node, rotate around the z axis. Move nonzero rotations off the transformDragFor handle and its ancestors.";
 
+const TRANSITION_HINT: &str = "Use a literal transition list or `none`. On iOS, you can choose among literal lists with the same properties and delay per property. Vary only duration and supported easing, such as `linear` or `ease-out`.";
+
 const SCALE_ORIGIN_HINT: &str = "Remove `transform-origin` from this node. For a scale pivot on iOS or macOS, put `scale` and a literal `transform-origin` on a wrapper. Keep rotation, translation, gestures and layout transitions on the child.";
 
 pub const CONTROL_SIZE_HINT: &str = "Choose small, regular or large for a plain, bordered or bordered-prominent button. With host.ios.minimumOS of 26.0 or later, you can also use glass, prominent-glass, clear-glass or prominent-clear-glass.";
@@ -41,6 +44,7 @@ pub const CONTROL_SIZE_HINT: &str = "Choose small, regular or large for a plain,
 /// Maps well-known refused admission keys to concrete author guidance (`LLP 1258.003` D4.3).
 pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
     for (key, hint) in [
+        ("value.style.transition", TRANSITION_HINT),
         ("value.style.rotate_axis", ROTATION_HINT),
         ("value.style.rotate", ROTATION_HINT),
         ("value.style.transform_origin", SCALE_ORIGIN_HINT),
@@ -49,7 +53,9 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
         ("style.backdrop_filter", "use `backgroundMaterial=\"thin\"` (or `\"regular\"` / `\"thick\"` / `\"ultra-thin\"`) for a system material or its translucent fallback"),
         ("list.window-insets", "put padding and gap on the row wrapper inside the virtualized `<list>` rather than `padding`/`gap` directly on `<list>`"),
+        ("handlers.event.intersect", "For paging, put `reachend=` on a `list virtualized=true` with one direct keyed `for`. The action receives no visibility record. To read offsets, put `scroll=` on the scroller."),
         ("handlers.event.transformgeometry", r#"If you only need the release, remove `transformDragFor` and `transformgeometry`. Put `gesture="photo-transform()"` and `transformrelease=` on the moving element."#),
+        ("handlers.scrolldragstart-target", "attach `scrolldragstart=` to a `scroll` or `list`"),
         ("handlers.refresh-target", "attach `refresh=` only on `<scroll>` or `<list>` nodes"),
         ("value.prop.navigationDetent", "use ascending space-separated sheet heights such as `medium large`, `45% large`, `300 large` or `fit-content large` in every branch"),
         ("value.prop.navigationGrabber", "choose `visible`, `hidden` or `auto` in every branch"),
@@ -312,18 +318,27 @@ pub fn check_ios_plan(
         );
     }
     for (site, name) in crate::selection::style_refusals_for_product(plan, tier2, canvas) {
+        let action = touch_action_refusal(plan, site, name);
+        let touch_binding = action.as_ref().map(|&(id, _)| id);
         refusals.push(IosAdmissionRefusal {
-            nodes: Vec::new(),
-            binding: None,
+            nodes: touch_binding.map(|_| NodesId(site)).into_iter().collect(),
+            binding: touch_binding,
             key: Some(format!("host.ios.node.{site}.style.{name}")),
-            message: format!("UIKit cannot present {name} on plan node {site}"),
-            guidance: Some(if name.ends_with("DragFor") {
+            message: match action {
+                Some((_, message)) => message,
+                None => format!("UIKit cannot present {name} on plan node {site}"),
+            },
+            guidance: Some(if touch_binding.is_some() {
+                TOUCH_ACTION_HINT.into()
+            } else if name.ends_with("DragFor") {
                 format!("Give {name} one literal ancestor id and bind its release action on the handle. A photo also needs transformgeometry and a clipping parent.")
             } else if canvas && matches!(name, "rotate" | "rotate_axis" | "layout_transition") {
                 let attr = if name == "layout_transition" { "-exact-layout-transition" } else { "rotate" };
                 format!("Remove {attr} from this node or use a product without a Canvas drawer.")
             } else if matches!(name, "rotate" | "rotate_axis") {
                 ROTATION_HINT.into()
+            } else if name == "transition" {
+                TRANSITION_HINT.into()
             } else if name == "transform_origin" {
                 SCALE_ORIGIN_HINT.into()
             } else {
@@ -467,6 +482,7 @@ fn check_uikit_nodes(
     // A control already identified by the scene catalogue has more specific guidance.
     let catalogued: BTreeSet<_> = refusals
         .iter()
+        .filter(|r| r.binding.is_none())
         .flat_map(|r| r.nodes.iter().copied())
         .collect();
     let menu_nodes = check_popovers(plan, refusals);

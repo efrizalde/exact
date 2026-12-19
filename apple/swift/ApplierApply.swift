@@ -117,8 +117,8 @@ extension SessionView {
       let oldKids = snapshot.children(n.node)
       #if SCROLL || NOTES
         // A moving inset can translate direct rows without changing their content.
-        if !whole, !shape, let old, old.y != n.y,
-          (old.x, old.width, old.height) == (n.x, n.width, n.height),
+        if !whole, !shape, let old, old.x != n.x || old.y != n.y,
+          old.width == n.width, old.height == n.height,
           n.children_count == 0, oldKids.isEmpty,
           let view = views[n.node], view.superview is UIScrollView,
           (n.kind == SceneKind.text.rawValue && isScrollLabel(type(of: view)))
@@ -774,7 +774,7 @@ extension SessionView {
         for scroll in shortened { revealResizedEditor(scroll, in: self) }
       #endif
     #endif
-    writes.apply(to: views)
+    writes.apply(to: self)
     #if VIEWPORT
       applyViewportFit(cover: cover, revision: revision)
     #endif
@@ -806,7 +806,8 @@ extension SessionView {
     #endif
     announceModal()
     #if ALERTS
-      dialogues.refresh(replaced: Set(generations), animated: prevAnim && !whole)
+      dialogues.refresh(
+        replaced: Set(generations), reframed: frameSet, animated: prevAnim && !whole)
     #endif
     #if STATUS_ANNOUNCEMENTS
       postStatus(inertNodes)
@@ -856,8 +857,7 @@ extension SessionView {
       #if ALERTS
         adoptedPromptFields.remove(id)
       #endif
-      if let field = views[id] as? UITextField { retireField(id, field) }
-      if let view = views[id] { retireTextArea(self, id, view) }
+      if let input = views[id] as? TextInputView { retireField(id, input) }
     #endif
     #if ACCESSIBILITY
       if let element = accessObjects.removeValue(forKey: id)?.1 {
@@ -968,8 +968,7 @@ extension SessionView {
     #else
       let tier = n.tier
     #endif
-    let shownTier = textSelectionTier(self, id, tier)
-    switch shownTier {
+    switch tier {
     case .nothing:
       remove(id)
     case .layer:
@@ -1315,7 +1314,6 @@ private func prepareRowRasterApply<T: UIView>(
 // Opt-in multiline textarea hooks (`LLP 1245.000` S2, `P9`); concrete `Links.swift`
 // overloads outrank these only when the plan contains a `textarea`.
 @inline(__always) private func installEditor<T: UIView>(_: T, _: UIView) {}
-@inline(__always) private func retireTextArea<T: UIView>(_: T, _: UInt32, _: UIView) {}
 @inline(__always)
 func applyTextAreaGate<T: UIView>(_: T, _: UIView, enabled: Bool, node: ExactSceneNode) {}
 @inline(__always)
@@ -1425,9 +1423,6 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
   -> UIView.Type
 { type }
 @inline(__always) private func applyForegroundBlur<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func textSelectionTier<T: UIView, U>(_: T, _: UInt32, _ tier: U) -> U {
-  tier
-}
 @inline(__always) private func applyTextSelection<T: UIView>(_: T, _: UInt32, _: UIView, _: Bool) {}
 @inline(__always) private func retireTextSelection<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func refreshTextSelection<T: UIView>(_: T) {}

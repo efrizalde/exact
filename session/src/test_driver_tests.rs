@@ -240,9 +240,12 @@ fn shared_fetch_responses_reach_each_fresh_session() {
 answer fetch "https://fixture.example/item" method POST with 404
 answer fetch "https://fixture.example/item" method GET with 200 {"title":"Saved meal"}
 test "shared":
+  before data
+  expect text "status" == "Loading"
+  expect fetch "https://fixture.example/" times == 1
+  expect request GET "https://fixture.example/item"
   clock data
   expect state item.title == "Saved meal"
-  expect request GET "https://fixture.example/item"
   expect no requests
   expect text "status" == "Saved meal"
 test "override":

@@ -537,7 +537,7 @@ fn publish_from<V: Clone>(
             Ok(())
         };
         if run.len() > 1 {
-            turn.with_style_run(id, peer, apply)?;
+            turn.with_style_run(id, peer, run.len(), apply)?;
         } else {
             apply(turn)?;
             if style(run[0].0) {

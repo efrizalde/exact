@@ -7,7 +7,7 @@
 import { assertBunVersion } from '../web/bun-pin.mjs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { checkerBinary, resident } from './checker.mjs';
 import { ending, Session } from './session.mjs';
 
@@ -44,19 +44,17 @@ export function tune(session, { token, origin, stream = () => null, receipt = ()
   };
 }
 
-const TYPES = { '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' };
 const OWN = { '/tune/panel': 'panel.html', '/tune/panel.mjs': 'panel.mjs', '/tune/page.mjs': 'page.mjs' };
 
 /** A file of the built page, as the development build serves it, or of the panel; the game's page loads the subscriber. */
 async function served(dist, pathname) {
-  const { servedFile } = await import('../web/build.mjs');
+  const { pageHeaders, servedFile } = await import('../web/build.mjs');
   const file = OWN[pathname] ? join(import.meta.dir, OWN[pathname]) : servedFile(dist, pathname);
   if (!file) return new Response('Forbidden', { status: 403 });
   const body = Bun.file(file);
   if (!(await body.exists())) return new Response('Not found', { status: 404 });
-  const headers = { 'Content-Type': TYPES[extname(file)] ?? (OWN[pathname] ? 'text/html' : 'application/octet-stream') };
   const page = file === join(dist, 'index.html') && `${await body.text()}\n<script type="module" src="/tune/page.mjs"></script>\n`;
-  return new Response(page || body, { headers });
+  return new Response(page || body, { headers: pageHeaders(body) });
 }
 
 /** Serves `dist` and `session` on the loopback address; `address` is the panel's, with its token. */

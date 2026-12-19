@@ -148,6 +148,7 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+typealias SceneControlBase = UIControl
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
@@ -919,6 +920,10 @@ final class ScrollReports {
   func cancel() { cancelled = true }
 }
 final class FieldComposition {}
+typealias TextInputView = UITextField
+extension UITextField {
+  func textInputRetireDelegate() { delegate = nil }
+}
 func exact_session_free(_ p: UnsafeMutableRawPointer?) {}
 func exact_session_error(_ p: UnsafeMutableRawPointer?, _ n: UnsafeMutablePointer<Int>?) -> UnsafePointer<UInt8>? { n?.pointee = 0; return nil }
 func exact_session_resize(_ p: UnsafeMutableRawPointer?, _ w: Float, _ h: Float, _ f: Float) -> Bool { true }
@@ -933,7 +938,7 @@ func openAppSession(_ v: SessionView, _ s: UnsafeMutableRawPointer, _ location: 
 func pumpAppTransport(_ v: SessionView) {}
 func defersAppSession(_ t: SessionView.Type) -> Bool { true }
 
-extension SessionView: UINavigationControllerDelegate {
+extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
   var viewportOutlet: UInt32? { nil }
   func fieldCompletionAcknowledged(_ accepted: Bool) {}
   func take() {}
@@ -951,11 +956,7 @@ extension SessionView: UINavigationControllerDelegate {
   func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}
   func detachAllGestureBridges() {}
   func disposeSplitHost() {}
-  func retireField(_ id: UInt32, _ field: UITextField) {
-    fieldValues[id] = nil
-    dirtyFields[id] = nil
-    composingFields[id] = nil
-  }
+  func retireField(_ id: UInt32, _ field: UITextField) {}
   func installField(_ field: UITextField, inPrompt: Bool = false) {}
   func fieldFace(_ id: UInt32) {}
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
@@ -986,6 +987,7 @@ struct DisposeMain {
     let nav = UINavigationController()
     nav.delegate = view
     let field = UITextField()
+    field.delegate = view
     let delegateObj = NSObject()
     view.views[1] = field
     view.fieldValues[2] = "orphan"
@@ -1006,6 +1008,7 @@ struct DisposeMain {
 
     check(view.radioGroups.disposed, "dispose must release radio groups")
     check(nav.delegate == nil, "dispose must clear nav.delegate")
+    check(field.delegate == nil, "dispose must clear field.delegate")
     check(view.windowHost == nil, "dispose must clear windowHost")
     check(view.entryByNode.isEmpty, "dispose must clear entryByNode")
     check(view.orderIndex == nil && view.orderKeeps.isEmpty, "dispose must clear orderIndex/orderKeeps")

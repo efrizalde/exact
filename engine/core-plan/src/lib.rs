@@ -95,7 +95,7 @@ pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, needs_date_picker, Site,
+    needs_clips, needs_date_picker, needs_switch, Site,
 };
 pub use sites::{
     button_size, button_size_binding, button_sizes, implicit_control_size, measured_button_style,
@@ -204,8 +204,59 @@ pub struct Bodies {
     pub lower: BodyLink,
 }
 
+/// The immutable plan's decoder and its matching admission check. Keep the
+/// validation entry private so only a PlanView can supply a validated plan.
+#[derive(Clone, Copy)]
+pub struct Decoder {
+    validate: for<'a> fn(
+        exact_plan::input::PlanView<'a>,
+        bool,
+    ) -> Result<&'a Plan, exact_plan::PlanError>,
+    paged: bool,
+}
+
+impl Decoder {
+    const fn tables(properties: u32) -> u128 {
+        let mut mask = exact_plan::table_id::BASE_MASK;
+        if properties & DECODE_COMPONENTS != 0 {
+            mask |= exact_plan::table_id::COMPONENT_MASK | exact_plan::table_id::FRAMES_MASK;
+        }
+        if properties & PAGINATED != 0 {
+            mask |= exact_plan::table_id::PAGINATED_MASK;
+        }
+        mask
+    }
+
+    pub const fn new(properties: u32, paged: bool) -> Self {
+        const BASE: u128 = Decoder::tables(0);
+        const COMPONENT: u128 = Decoder::tables(DECODE_COMPONENTS);
+        const RESOURCES: u128 = Decoder::tables(PAGINATED);
+        const ALL: u128 = Decoder::tables(DECODE_COMPONENTS | PAGINATED);
+        let validate = match Self::tables(properties) {
+            BASE => Self::check::<BASE, BASE>,
+            COMPONENT => Self::check::<COMPONENT, COMPONENT>,
+            RESOURCES => Self::check::<BASE, RESOURCES>,
+            ALL => Self::check::<COMPONENT, ALL>,
+            _ => unreachable!(),
+        };
+        Self { validate, paged }
+    }
+
+    fn check<const ORDINARY: u128, const RESOURCES: u128>(
+        input: exact_plan::input::PlanView<'_>,
+        pages: bool,
+    ) -> Result<&Plan, exact_plan::PlanError> {
+        if pages {
+            input.validated::<RESOURCES>()
+        } else {
+            input.validated::<ORDINARY>()
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Links {
+    pub decoder: Decoder,
     pub product: Option<&'static Product>,
     /// Present when the plan declares a native clipboard operation, including an unused action.
     pub clipboard: Option<fn(&Plan, ClipboardSite<'_>, bool, &mut Option<bool>) -> bool>,
@@ -277,6 +328,15 @@ pub fn sets_root_font(used: &Counts) -> bool {
 }
 
 impl Links {
+    /// Dynamic hosts and products accepting replacement plans can receive larger pools.
+    pub const fn paged_code(&self) -> bool {
+        assert!(
+            !self.decoder.paged || exact_plan::code_pool::PAGING_AVAILABLE,
+            "regenerate the product archive with its current links"
+        );
+        self.decoder.paged
+    }
+
     const fn with_provider(mut self, bit: u32, linked: bool) -> Self {
         if linked {
             self.property_mask |= bit;
@@ -303,14 +363,7 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        let mut mask = exact_plan::table_id::BASE_MASK;
-        if self.property_mask & DECODE_COMPONENTS != 0 {
-            mask |= exact_plan::table_id::COMPONENT_MASK | exact_plan::table_id::FRAMES_MASK;
-        }
-        if self.property_mask & PAGINATED != 0 {
-            mask |= exact_plan::table_id::PAGINATED_MASK;
-        }
-        mask
+        Decoder::tables(self.property_mask)
     }
 
     pub const fn selection(&self) -> u32 {
@@ -323,7 +376,10 @@ impl Links {
                     } else {
                         0
                     })
-                    | (if s.baked.is_some() || s.paint.is_some() {
+                    | (if s.baked.is_some()
+                        || s.paint.is_some()
+                        || matches!(self.native, Some(n) if n.sheet_headers.is_some())
+                    {
                         MOUNTED_STYLE
                     } else {
                         0
@@ -356,10 +412,15 @@ impl Links {
     }
 
     pub const fn inspection_tables<const SELECT: u32>(&self) -> u128 {
-        if self.admits_pages::<SELECT>() {
-            exact_plan::table_id::ALL_MASK
+        let tables = if self.product.is_some() {
+            self.admitted_tables_mask()
         } else {
-            exact_plan::table_id::ALL_MASK & !exact_plan::table_id::PAGINATED_MASK
+            exact_plan::table_id::ALL_MASK
+        };
+        if self.admits_pages::<SELECT>() {
+            tables
+        } else {
+            tables & !exact_plan::table_id::PAGINATED_MASK
         }
     }
 
@@ -432,6 +493,7 @@ impl Links {
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
+                .or_else(|| metadata(uikit && key == "handlers.event.scrolldragstart"))
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
@@ -538,7 +600,7 @@ impl Links {
     pub fn check_code(self, p: &Plan, code: exact_plan::Code) -> Result<(), String> {
         let mut admission = Admission::default();
         let lookup = self.lookup::<{ u32::MAX }>();
-        code::Scan::default().walk(p.code(code), |i| {
+        code::Scan::default().walk(&p.code_at(code), |i| {
             let name = alloc::format!("{:?}", i.op);
             if !(self.opcodes)(&name) {
                 *admission
@@ -576,8 +638,8 @@ pub use style_selection::{
     grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
     measures_typography, needs_offset_bases, needs_paint_order, plain_text_style, selectable_group,
     selectable_text, selection_binding, style_operand, suppress_focus_ring, uikit_inert,
-    unread_rows, unread_style, unsupported_blocks, uses_selection_group, uses_text_selection,
-    OffsetLink, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    unread_rows, unread_style, unsupported_blocks, uses_selectable_paragraph, uses_selection_group,
+    uses_text_selection, OffsetLink, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{linked_declaration, linked_literal, names_text_style};
 mod style_selection;

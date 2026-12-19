@@ -58,6 +58,12 @@ func workerTextFrame(
     }
     swift.push_str(&updates::hooks(delivery, ibex));
     crate::launch::emit(&selected.launch, &mut swift);
+    if selected.archive_plan.root_settings && !selected.origin {
+        header.push_str("void exact_mac_prepare_probe_settings(void);\n");
+        swift.push_str(include_str!("../swift/ProbeSettings.swift"));
+    } else {
+        swift.push_str("@inline(__always) func macProbeSettingsError(_ view: SessionView) -> String? { nil }\n");
+    }
     if selected.origin {
         header.push_str("#include \"Origin.h\"\n");
     }
@@ -484,75 +490,49 @@ fn emit_transport_and_clock_links(
     header: &mut String,
     swift: &mut String,
 ) {
+    if selected.transport && selected.captured.is_some() {
+        let (declarations, aliases) = carrier_bindings(selected.session_prefix());
+        header.push_str(&declarations);
+        swift.push_str(&aliases);
+    }
+    let worker = |call| if selected.worker_engine { call } else { "" };
+    let attach = worker("WorkerSessionHost.attach(to: host, session: session)");
+    let detach = worker("WorkerSessionHost.detach(from: host)");
     if selected.transport {
-        if selected.captured.is_some() {
-            let (declarations, aliases) = carrier_bindings(selected.session_prefix());
-            header.push_str(&declarations);
-            swift.push_str(&aliases);
-        }
-        swift.push_str(
-            "func attachAppTransport(_ host: SessionView, _ session: UnsafeMutableRawPointer) {\n",
-        );
-        if selected.worker_engine {
-            swift.push_str("  WorkerSessionHost.attach(to: host, session: session)\n");
-        }
-        swift.push_str(
-            r#"  let th = MacTransportHost()
+        swift.push_str(&format!(
+            r#"func attachAppTransport(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
+  {attach}
+  let th = MacTransportHost()
   th.attach(session: session, host: host, persistKept: host.isPrimaryWindow)
   host.transportStorage = th
-}
-func openAppSession(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ startURL: String) -> Bool {
-  if let th = host.transportStorage as? MacTransportHost, th.open(location: startURL) {
-    return true
-  }
-  let urlBytes = Array(startURL.utf8)
-  return urlBytes.withUnsafeBufferPointer {
-    exact_session_open(session, $0.baseAddress, $0.count)
-  }
-}
-func pumpAppTransport(_ host: SessionView) {
-  (host.transportStorage as? MacTransportHost)?.pump()
-}
-func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? {
-  (host.transportStorage as? MacTransportHost)?.probeMetrics()
-}
-func closeAppTransport(_ host: SessionView) {
+}}
+func closeAppTransport(_ host: SessionView) {{
   (host.transportStorage as? MacTransportHost)?.close()
   host.transportStorage = nil
-"#,
-        );
-        if selected.worker_engine {
-            swift.push_str("  WorkerSessionHost.detach(from: host)\n");
-        }
-        swift.push_str("}\n");
-    } else if selected.worker_engine {
-        swift.push_str(
-            r#"func attachAppTransport(_ view: SessionView, _ raw: UnsafeMutableRawPointer) {
-  WorkerSessionHost.attach(to: view, session: raw)
-}
-func closeAppTransport(_ view: SessionView) { WorkerSessionHost.detach(from: view) }
-@inline(__always) func pumpAppTransport(_ host: SessionView) {}
-@inline(__always) func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? { nil }
-func openAppSession(_ view: SessionView, _ raw: UnsafeMutableRawPointer, _ url: String) -> Bool {
-  Array(url.utf8).withUnsafeBufferPointer { exact_session_open(raw, $0.baseAddress, $0.count) }
-}
-"#,
-        );
+  {detach}
+}}
+func pumpAppTransport(_ host: SessionView) {{
+  (host.transportStorage as? MacTransportHost)?.pump()
+}}
+func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? {{
+  (host.transportStorage as? MacTransportHost)?.probeMetrics()
+}}
+"#
+        ));
     } else {
-        swift.push_str(
-            r#"@inline(__always) func attachAppTransport(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
-func openAppSession(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ startURL: String) -> Bool {
-  let urlBytes = Array(startURL.utf8)
-  return urlBytes.withUnsafeBufferPointer {
-    exact_session_open(session, $0.baseAddress, $0.count)
-  }
-}
-@inline(__always) func pumpAppTransport(_ host: SessionView) {}
-@inline(__always) func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? { nil }
-@inline(__always) func closeAppTransport(_ host: SessionView) {}
-"#,
-        );
+        swift.push_str(&format!(
+            r#"@inline(__always) func attachAppTransport(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{ {attach} }}
+@inline(__always) func closeAppTransport(_ host: SessionView) {{ {detach} }}
+@inline(__always) func pumpAppTransport(_ host: SessionView) {{}}
+@inline(__always) func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? {{ nil }}
+"#
+        ));
     }
+    swift.push_str("func openAppSession(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ url: String) -> Bool {\n");
+    if selected.transport {
+        swift.push_str("  if (host.transportStorage as? MacTransportHost)?.open(location: url) == true { return true }\n");
+    }
+    swift.push_str("  return Array(url.utf8).withUnsafeBufferPointer { exact_session_open(session, $0.baseAddress, $0.count) }\n}\n");
 
     // Live clock & deadline wake (`P9`: no-ops when the plan declares no timers/debounces).
     if selected.clock {

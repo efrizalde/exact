@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 
 #[path = "expr_day_tests.rs"]
-mod days;
+pub(crate) mod days;
 
 #[test]
 fn an_unclosed_condition_cannot_release_a_refresh() {
@@ -767,6 +767,8 @@ fn every_lowered_row_presents_what_the_runner_presents() {
     let mut failures = vec![];
     let mut instructions = reached(&source);
     instructions.extend(reached(&days::source()));
+    instructions.extend(reached(days::TIMESTAMP_BUTTON));
+    instructions.extend(reached(crate::regressions_tests::DECIMAL_COUNTER));
     let ops: Vec<_> = Opcode::ALL
         .iter()
         .map(|o| O(*o))
@@ -899,7 +901,7 @@ fn seeded_wrong_lowerings_and_an_unused_helper_are_refused() {
     );
 }
 
-fn helper_rows() -> [(&'static str, &'static str); 11] {
+fn helper_rows() -> [(&'static str, &'static str); 12] {
     use super::expr::Helper::*;
     [
         ("equal", Equal),
@@ -907,6 +909,7 @@ fn helper_rows() -> [(&'static str, &'static str); 11] {
         ("$num", Number),
         ("$parsed", Parsed),
         ("$fixed", Fixed),
+        ("$decimal", Decimal),
         ("$range", Range),
         ("$time", Time),
         ("$date", Date),

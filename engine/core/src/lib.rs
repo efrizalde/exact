@@ -526,7 +526,7 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
-        let mut changed = self.orders_changed(epoch)?;
+        let mut changed = false;
         for write in &self.scratch.writes[mark.writes..] {
             let id = match write {
                 Write::Create(id, _)
@@ -629,6 +629,11 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
+        // Every splice has already been validated and staged. Comparing
+        // orders again matters only if no node advanced the head.
+        if !changed {
+            changed = self.orders_changed(epoch)?;
+        }
         self.timers.try_reserve(self.scratch.timers.len())?;
         let additional = self.scratch.effects.len() - mark.effects;
         if self
@@ -660,7 +665,7 @@ pub struct Turn<'a> {
     session: &'a mut CoreSession,
     baked: Option<&'a dyn style_ir::literal::Baked>,
     fault: Option<CoreFault>,
-    style_run: Option<(SlotId, layout_seam::InlineChanges)>,
+    style_run: Option<(SlotId, layout_seam::InlineChanges, u8)>,
 }
 impl Turn<'_> {
     /// Use the mounting plan's parsed constants while publishing this turn's fields.

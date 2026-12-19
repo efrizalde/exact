@@ -53,6 +53,11 @@ pub const PLAN_FLAG_FIELD_SUBMIT: u32 = 1 << 5;
 pub fn plan_flags(plan: &exact_plan::Plan) -> u32 {
     use exact_plan::{BindingKind, EventKind};
     use exact_schema::{NodeType, PropId};
+    let has_prop = |prop: PropId| {
+        plan.bindings
+            .iter()
+            .any(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+    };
     let mut flags = 0u32;
     if exact_core_engine::dialog_commands_required(plan) {
         flags |= PLAN_FLAG_DIALOG_COMMANDS;
@@ -63,18 +68,10 @@ pub fn plan_flags(plan: &exact_plan::Plan) -> u32 {
     if plan_alerts(plan) {
         flags |= PLAN_FLAG_NATIVE_DIALOG_INVOKERS;
     }
-    if plan
-        .bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Inert as u16)
-    {
+    if has_prop(PropId::Inert) {
         flags |= PLAN_FLAG_AUTHORED_INERT;
     }
-    if plan
-        .bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::TestId as u16)
-    {
+    if has_prop(PropId::TestId) {
         flags |= PLAN_FLAG_TEST_IDENTIFIERS;
     }
     if plan.nodes.iter().any(|n| {
@@ -92,54 +89,28 @@ fn plan_alerts(plan: &exact_plan::Plan) -> bool {
     use exact_plan::BindingKind;
     use exact_schema::PropId;
     plan.bindings.iter().any(|b| {
-        if b.kind != BindingKind::Prop {
-            return false;
-        }
-        if b.id == PropId::Commandfor as u16
-            || b.id == PropId::Popovertarget as u16
-            || b.id == PropId::Popover as u16
-        {
-            return true;
-        }
-        if b.id == PropId::SemanticTag as u16 {
-            return code_names_role(plan, b.expr, "dialog");
-        }
-        if b.id == PropId::AccessibilityRole as u16 {
-            return code_names_role(plan, b.expr, "alertdialog");
-        }
-        false
+        b.kind == BindingKind::Prop
+            && (b.id == PropId::Commandfor as u16
+                || b.id == PropId::Popovertarget as u16
+                || b.id == PropId::Popover as u16
+                || (b.id == PropId::SemanticTag as u16 && code_names_role(plan, b.expr, "dialog"))
+                || (b.id == PropId::AccessibilityRole as u16
+                    && code_names_role(plan, b.expr, "alertdialog")))
     })
 }
 
 fn code_names_role(plan: &exact_plan::Plan, code: exact_plan::Code, role: &str) -> bool {
-    use exact_plan::{Opcode, Operand, StrId};
-    let bytes = &plan.code[code.offset as usize..(code.offset + code.len) as usize];
-    let mut at = 0;
-    while at < bytes.len() {
-        let Some(op) = Opcode::from_wire(bytes[at]) else {
-            return true;
-        };
-        at += 1;
-        for operand in op.operands() {
-            let width = match operand {
-                Operand::U8 | Operand::Enum(_) => 1,
-                Operand::U16 => 2,
-                Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-                Operand::F64 => 8,
-            };
-            if let (Operand::Str, Some(word)) = (operand, bytes.get(at..at + 4)) {
-                let text = plan.str(StrId(u32::from_le_bytes(word.try_into().unwrap())));
-                if text
+    use exact_plan::{bytecode::instructions, Operand, StrId};
+    instructions(&plan.code_at(code)).any(|decoded| {
+        let Ok(i) = decoded else { return true };
+        i.op.operands().iter().zip(i.args).any(|(kind, arg)| {
+            matches!(kind, Operand::Str)
+                && plan
+                    .str(StrId(arg as u32))
                     .split_ascii_whitespace()
                     .any(|t| t.eq_ignore_ascii_case(role))
-                {
-                    return true;
-                }
-            }
-            at = at.saturating_add(width);
-        }
-    }
-    false
+        })
+    })
 }
 
 /// # Safety

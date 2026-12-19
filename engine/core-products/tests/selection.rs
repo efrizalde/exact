@@ -166,6 +166,10 @@ fn fractional_percent_meter_beside_conditional_width_loop_works_in_generated_pro
     }
 }
 
+#[cfg(exact_native)]
+#[path = "support/text_selection.rs"]
+mod text_selection;
+
 #[test]
 fn route_text_colour_tracks_the_selected_tab() {
     const WITH: Links = include!(concat!(env!("OUT_DIR"), "/route-colour.with.rs"));

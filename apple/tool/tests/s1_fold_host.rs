@@ -1289,7 +1289,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         .unwrap()
         .0;
     let probe = include_str!("navigation/HeaderSearchOrigin.swift");
-    let strips = include_str!("navigation/InsetStrips.swift");
+    let strips = fold_seeds::STRIPS;
     let reports = include_str!("../../swift/Reports.swift");
     let axis = &reports[reports.find("struct ScrollOrigins").unwrap()
         ..reports

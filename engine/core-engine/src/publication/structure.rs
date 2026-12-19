@@ -146,6 +146,61 @@ impl Splice {
     }
 }
 
+/// A region ends when the changes in length cancel. Only the final region
+/// can resize the projection, and then it includes the shifted tail.
+fn install_splices(
+    items: &mut Vec<Item>,
+    fresh: &mut [Fresh],
+    mut splices: &[Splice],
+) -> (Vec<SlotId>, impl Iterator<Item = usize>) {
+    let mut placed = Vec::with_capacity(fresh.len());
+    let mut regions = Vec::with_capacity(splices.len());
+    while let Some(first) = splices.first() {
+        let start = first.at;
+        let (mut end, mut len, mut count) = (start, 0, 0);
+        for s in splices {
+            len += s.at - end + s.len();
+            end = s.end;
+            count += 1;
+            if len == end - start {
+                break;
+            }
+        }
+        if len != end - start {
+            len += items.len() - end;
+            end = items.len();
+        }
+        let mut run = Vec::with_capacity(len);
+        let mut cursor = start;
+        for s in &splices[..count] {
+            run.extend(items[cursor..s.at].iter_mut().map(core::mem::take));
+            for part in &s.parts {
+                match part {
+                    Part::Held(r) => run.extend(items[r.clone()].iter_mut().map(core::mem::take)),
+                    Part::Fresh(r) => {
+                        for f in &mut fresh[r.clone()] {
+                            placed.push(f.id);
+                            run.push(core::mem::take(&mut f.item));
+                        }
+                    }
+                }
+            }
+            cursor = s.end;
+        }
+        run.extend(items[cursor..end].iter_mut().map(core::mem::take));
+        regions.push((start..end, run));
+        splices = &splices[count..];
+    }
+    // A moved child can come from another region. Take all sources before
+    // writing any destination, then reuse each range to index its new rows.
+    for (range, run) in &mut regions {
+        let end = range.start + run.len();
+        items.splice(range.clone(), core::mem::take(run));
+        range.end = end;
+    }
+    (placed, regions.into_iter().flat_map(|(range, _)| range))
+}
+
 impl Built {
     /// Index every held range by its old place, once the splices are in order.
     fn index_held(&mut self) {
@@ -340,7 +395,7 @@ impl Built {
     /// numbers, the rebuilt and removed rows, each splice, and the place of
     /// every row a splice moved.
     pub(crate) fn install(
-        self,
+        mut self,
         core: &exact_core::CoreSession,
         numbers: &mut NodeNumbers,
         last: &mut Projection,
@@ -386,77 +441,10 @@ impl Built {
         if let Some(rows) = self.fresh_rows {
             crate::carried::merge_sides(&mut tables.sides, *rows);
         }
-        let mut fresh = self.fresh;
-        let mut placed = Vec::with_capacity(fresh.len());
-        // A child moved within its parent can leave one splice for another: every splice
-        // takes its items before any splice moves them.
-        let mut taken = Vec::with_capacity(self.splices.len());
-        for s in &self.splices {
-            let mut run = Vec::with_capacity(s.len());
-            for p in &s.parts {
-                match p {
-                    Part::Held(r) => {
-                        run.extend(r.clone().map(|j| core::mem::take(&mut tables.items[j])))
-                    }
-                    Part::Fresh(r) => {
-                        for f in &mut fresh[r.clone()] {
-                            placed.push(f.id);
-                            run.push(core::mem::take(&mut f.item));
-                        }
-                    }
-                }
-            }
-            taken.push(run);
-        }
-        // Each splice's held range and the length of its new run, in order. The runs from
-        // one that changes the length to the next place where the length is as it was are
-        // one region, installed by one splice, so an item moves once however many runs one
-        // parent's children split into.
-        let mut runs = Vec::with_capacity(self.splices.len());
-        let mut regions = Vec::new();
-        let (mut region, mut start, mut cursor, mut shift) = (Vec::new(), 0, 0, 0isize);
-        for (s, run) in self.splices.iter().zip(taken) {
-            runs.push((s.at, s.end, run.len()));
-            if shift == 0 {
-                (start, cursor) = (s.at, s.at);
-            }
-            region.extend(tables.items[cursor..s.at].iter_mut().map(core::mem::take));
-            shift += run.len() as isize - (s.end - s.at) as isize;
-            cursor = s.end;
-            region.extend(run);
-            if shift == 0 {
-                regions.push((start, cursor, core::mem::take(&mut region)));
-            }
-        }
-        if shift != 0 {
-            let end = tables.items.len();
-            region.extend(tables.items[cursor..].iter_mut().map(core::mem::take));
-            regions.push((start, end, region));
-        }
-        let mut moved = 0;
-        for (a, b, region) in regions.into_iter().rev() {
-            moved += region.len() as u64;
-            tables.items.splice(a..b, region);
-        }
-        // The places to visit: each run, and the held rows after a run while the runs
-        // before them change the length; rows between runs that keep it are not read.
-        let mut visits = Vec::with_capacity(2 * runs.len());
-        let mut shift = 0isize;
-        for (k, &(at, end, len)) in runs.iter().enumerate() {
-            let start = at.wrapping_add_signed(shift);
-            visits.push(start..start + len);
-            shift += len as isize - (end - at) as isize;
-            let next = runs
-                .get(k + 1)
-                .map_or(tables.items.len(), |r| r.0.wrapping_add_signed(shift));
-            if shift != 0 {
-                visits.push(end.wrapping_add_signed(shift)..next);
-            }
-        }
-        // The visits follow the same splice order as the runs we just assembled.
+        let (placed, visits) = install_splices(&mut tables.items, &mut self.fresh, &self.splices);
         let mut placed = placed.into_iter().peekable();
         let (mut shifted, mut visited) = (0, 0);
-        for i in visits.into_iter().flatten() {
+        for i in visits {
             visited += 1;
             let n = tables.items[i].node.node;
             let id = numbers.id(n).ok_or("a published number names no node")?;
@@ -475,8 +463,7 @@ impl Built {
         }
         core.table_work().count(|c| {
             c.positions_shifted += shifted;
-            // The places read, or the items moved where a splice moves more.
-            c.positions_visited += visited.max(moved);
+            c.positions_visited += visited;
         });
         #[cfg(exact_native)]
         {

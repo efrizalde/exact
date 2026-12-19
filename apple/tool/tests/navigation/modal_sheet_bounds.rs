@@ -840,6 +840,13 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
                 .any(|f| f == "missing native push between retained and new controllers"),
             "{missing:?}"
         );
+        let missing = run_probe(&mut device, &pop_seed, &["--only=push"])?;
+        assert!(
+            missing
+                .iter()
+                .any(|f| f == "missing native pop in the detail column"),
+            "the split detail did not detect a disabled pop: {missing:?}"
+        );
         // The drag uses a synthetic presenter. Start the real sheet checks with a fresh root.
         let drag = run_probe(&mut device, &control, &["--only=sheet_drag"])?;
         assert!(drag.is_empty(), "sheet drag failures: {drag:?}");

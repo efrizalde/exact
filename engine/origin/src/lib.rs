@@ -1155,7 +1155,7 @@ fn feed_window(plan: &mut Plan, declaration: &Declaration) -> Result<SlotsId, St
         late: false,
         persist: false,
     });
-    let code = plan.code.to_mut();
+    let code = plan.code_mut();
     let offset = code.len() as u32;
     code.push(Opcode::LoadSlot as u8);
     code.extend(slot.0.to_le_bytes());

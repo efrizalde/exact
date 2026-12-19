@@ -911,11 +911,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     if draining {
                         break;
                     }
-                    match account::wait(&events, host.deadline(), clock()) {
+                    match account::wait(&events, &frames, host, clock()) {
                         Action::End => break,
                         Action::Appearance(current) => system = current,
                         Action::Image(url, serial, image) => cache.finish(url, serial, image),
-                        size @ Action::Size(..) => host.input(size)?,
+                        action @ (Action::Size(..) | Action::Retry(_)) => host.input(action)?,
                         _ => host.settle()?,
                     }
                     continue;

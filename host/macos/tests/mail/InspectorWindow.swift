@@ -272,6 +272,26 @@ extension ExactMacAppDelegate {
       compact()
       until("expected \(restored) after the inspector fit") { abs(distance() - restored) < 1 }
     }
+    // A request for the top still replaces the saved row when no scrolling is possible.
+    move(0)
+    press("jump")
+    until("the sheet did not scroll to 69") { abs(distance() - 69) < 1 }
+    for horizontal in [true, false] {
+      resize(1024, 636)
+      until("expected a fitting column") {
+        attached() && list.contentView.scrollRange.height == 0 && list.bounds.width < 300
+      }
+      press(horizontal ? "shift" : "jump")
+      let expected: CGFloat = horizontal ? 69 : 0
+      until("missing position request") {
+        let row: ExactSceneScrollPosition? = host.snapshot?.row(list.nodeId, .scrollposition)
+        return row?.left == 14 && row?.top == Float(expected)
+      }
+      compact()
+      until("expected \(expected) after the request, got \(distance())") {
+        abs(distance() - expected) < 1
+      }
+    }
     // A reveal can move the clip without starting a live scroll.
     move(69)
     resize(1024, 636)

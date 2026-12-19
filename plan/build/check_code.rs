@@ -11,20 +11,23 @@ pub(super) fn write_check_code(
         r#"
     /// Validate one body, including its operands and final return.
     pub fn check_code(&self, c: Code) -> Result<(), CodeError> {
-        self.check_code_admitted::<{ table_id::ALL_MASK }>(c, &mut Default::default())
+        self.check_code_in(&mut self.code.reader(), c)
     }
-    fn check_code_admitted<const ADMITTED: u128>(&self, c: Code, scratch: &mut JumpChecks) -> Result<(), CodeError> {
+    pub(crate) fn check_code_in(&self, code: &mut crate::code_pool::CodeReader<'_>, c: Code) -> Result<(), CodeError> {
+        self.check_code_admitted_in::<{ table_id::ALL_MASK }>(code, c, &mut Default::default())
+    }
+    fn check_code_admitted_in<const ADMITTED: u128>(&self, code: &mut crate::code_pool::CodeReader<'_>, c: Code, scratch: &mut JumpChecks) -> Result<(), CodeError> {
         // Only page support affects operands. Specializing on the full table
         // mask would duplicate this loop in the loader and the engine.
         if ADMITTED & table_id::PAGINATED_MASK == 0 {
-            self.check_instructions::<false>(c, scratch)
+            self.check_instructions_in::<false>(code, c, scratch)
         } else {
-            self.check_instructions::<true>(c, scratch)
+            self.check_instructions_in::<true>(code, c, scratch)
         }
     }
-    fn check_instructions<const PAGES: bool>(&self, c: Code, scratch: &mut JumpChecks) -> Result<(), CodeError> {
-        let end = c.offset.checked_add(c.len).ok_or(CodeError::Truncated { pc: 0 })?;
-        let bytes = self.code.get(c.offset as usize..end as usize).ok_or(CodeError::Truncated { pc: 0 })?;
+    fn check_instructions_in<const PAGES: bool>(&self, code: &mut crate::code_pool::CodeReader<'_>, c: Code, scratch: &mut JumpChecks) -> Result<(), CodeError> {
+        let bytes = code.get(c).ok_or(CodeError::Truncated { pc: 0 })?;
+        let bytes = bytes.as_slice();
         if bytes.is_empty() { return Err(CodeError::Empty); }
         match *bytes {
             [op, ret]

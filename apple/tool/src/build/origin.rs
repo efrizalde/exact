@@ -1,7 +1,7 @@
 //! Apple build admission for a compiled collection envelope.
 
 use super::{Failure, Result};
-use crate::selection::OriginCollection;
+use crate::selection::OriginArchive;
 use contract::{CompileError, CompiledCollection, PortCompiled, SourceMap};
 use exact_diag::{Applicability, Diagnostic, Fix, Range};
 use exact_plan::{
@@ -20,7 +20,7 @@ pub(super) struct Origin {
     pub(super) envelope: Vec<u8>,
     range: Option<Range>,
     /// The collection entries the product's archive compiles.
-    pub(super) collection: OriginCollection,
+    pub(super) archive: OriginArchive,
     /// The sign-in record of an account product (`account_origin.rs`).
     pub(super) account: Option<String>,
 }
@@ -194,14 +194,14 @@ impl Origin {
             Target::Standalone(app_dir, compile_only) => {
                 let plan = compiled.plan.plan();
                 if !crate::selection::app_drawers_requested(plan, app_dir, compile_only) {
-                    let collection = OriginCollection::for_envelope(&compiled.envelope)
+                    let archive = OriginArchive::for_envelope(&compiled.envelope)
                         .map_err(|reason| refusal(source, range.clone(), reason.to_string()))?;
                     return Ok((
                         (plan.clone(), compiled.map),
                         Self {
                             envelope: compiled.envelope,
                             range,
-                            collection,
+                            archive,
                             account: None,
                         },
                     ));

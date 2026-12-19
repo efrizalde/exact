@@ -382,6 +382,39 @@ component App
 }
 
 #[test]
+fn a_nested_fill_keeps_its_counter_with_the_row_key() {
+    let mut r = boot(&format!(
+        r#"
+component App
+  state names = ["a", "b"]
+  action swap
+    names = ["b", "a"]
+  view
+    column
+      Rows(names=names)
+        Badge()
+      Rows(names=names)
+        text "other"
+
+component Rows(names: string[])
+  slot
+  view
+    column
+      for name in names key=name
+        children
+
+component Badge
+  view
+    Counter(start=0, id="badge")
+{COUNTER}"#
+    ));
+    press(&mut r, "badge").unwrap();
+    assert_eq!(texts(&r, "badge"), ["1", "0"]);
+    r.act("swap", vec![]).unwrap();
+    assert_eq!(texts(&r, "badge"), ["0", "1"]);
+}
+
+#[test]
 fn a_non_finite_prop_refuses_no_action_of_the_child() {
     let src = r#"
 component App
