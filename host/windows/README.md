@@ -88,8 +88,11 @@ Look for a color globe and a heading in French, Greek and Hebrew. Narrow the
 window until the heading wraps. Click the Arabic button below the paragraph.
 Its title should change to **Bonjour** and the greeting below it to Arabic.
 
-This preview uses Segoe UI and Windows font fallback for plain paragraphs
-and single-line button titles. To draw them on a D3D11 adapter, run
+This preview paints plain paragraphs and single-line button titles in the
+plan's declared families when their font files ship in a `fonts` directory
+beside the executable (or in the directory `EXACT_WINDOWS_FONTS` names);
+otherwise it uses Segoe UI, Consolas for monospace, and Windows font
+fallback. To draw them on a D3D11 adapter, run
 
 ```powershell
 cargo run -p exact-windows --features directwrite,quads -- target/labels.plan

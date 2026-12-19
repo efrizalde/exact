@@ -389,7 +389,7 @@ impl Display {
         #[cfg(all(windows, feature = "directwrite"))]
         let labels = program
             .directwrite
-            .then(labels::Labels::new)
+            .then(|| labels::Labels::new(program.app.plan()))
             .transpose()
             .map_err(|e| e.to_string())?;
         #[cfg(all(windows, feature = "directwrite"))]

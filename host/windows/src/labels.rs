@@ -1,4 +1,5 @@
 //! DirectWrite layout for software and device painting (LLP 1197 D3–D4).
+mod fonts;
 #[cfg(feature = "quads")]
 pub mod hardware;
 use display::{
@@ -10,9 +11,10 @@ use exact_scene::{
     text::{AxisOffer, Measurement, StyledPlatform, WhiteSpace},
     Metrics, TextStyle,
 };
+use fonts::Fonts;
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 use windows::{
-    core::{w, Result, HRESULT},
+    core::{w, Result, HRESULT, PCWSTR},
     Win32::{
         Graphics::{
             Direct2D::{Common::*, *},
@@ -28,6 +30,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 #[derive(Clone)]
 pub struct Measurer {
     factory: IDWriteFactory,
+    fonts: Rc<Fonts>,
     failure: Rc<Cell<Option<HRESULT>>>,
 }
 
@@ -38,6 +41,8 @@ pub struct Style {
     pub italic: bool,
     pub rtl: bool,
     pub space: WhiteSpace,
+    /// Plan font stack index (0 = system-ui); see `fonts`.
+    pub family: u16,
 }
 
 fn content(text: &str, space: WhiteSpace) -> Vec<u16> {
@@ -61,11 +66,28 @@ fn content(text: &str, space: WhiteSpace) -> Vec<u16> {
 }
 
 impl Style {
+    /// A format in the Windows face for the style's generic stack,
+    /// for callers without the plan's shipped fonts.
     pub fn format(&self, factory: &IDWriteFactory) -> Result<IDWriteTextFormat> {
+        let name = match self.family {
+            3 => w!("Georgia"),
+            4 => w!("Times New Roman"),
+            5 | 6 => w!("Consolas"),
+            _ => w!("Segoe UI"),
+        };
+        self.format_with(factory, name, None)
+    }
+
+    fn format_with(
+        &self,
+        factory: &IDWriteFactory,
+        name: PCWSTR,
+        collection: Option<&IDWriteFontCollection>,
+    ) -> Result<IDWriteTextFormat> {
         unsafe {
             let format = factory.CreateTextFormat(
-                w!("Segoe UI"),
-                None,
+                name,
+                collection,
                 DWRITE_FONT_WEIGHT(i32::from(self.weight)),
                 if self.italic {
                     DWRITE_FONT_STYLE_ITALIC
@@ -95,8 +117,37 @@ impl Measurer {
     pub fn new() -> Result<Self> {
         Ok(Self {
             factory: unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? },
+            fonts: Rc::new(Fonts::system()),
             failure: Rc::default(),
         })
+    }
+
+    /// Measure in the plan's families, loading shipped font files
+    /// from `EXACT_WINDOWS_FONTS` or a `fonts` directory beside the
+    /// executable.
+    pub fn with_plan(plan: &exact_plan::Plan) -> Result<Self> {
+        let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        Ok(Self {
+            fonts: Rc::new(Fonts::load(&factory, plan)),
+            factory,
+            failure: Rc::default(),
+        })
+    }
+
+    #[cfg(test)]
+    fn with_font_dirs(plan: &exact_plan::Plan, dirs: &[std::path::PathBuf]) -> Result<Self> {
+        let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        Ok(Self {
+            fonts: Rc::new(Fonts::from_dirs(&factory, Some(plan), dirs)),
+            factory,
+            failure: Rc::default(),
+        })
+    }
+
+    fn format(&self, style: &Style) -> Result<IDWriteTextFormat> {
+        let choice = self.fonts.choice(style.family);
+        let collection = choice.custom().then(|| self.fonts.collection()).flatten();
+        style.format_with(&self.factory, choice.pcwstr(), collection)
     }
 
     pub fn check(&self) -> std::result::Result<(), String> {
@@ -114,7 +165,7 @@ impl Measurer {
     ) -> Result<IDWriteTextLayout> {
         let chars = content(text, style.space);
         unsafe {
-            let format = style.format(&self.factory)?;
+            let format = self.format(style)?;
             self.factory
                 .CreateTextLayout(&chars, &format, width.max(1.), height.max(1.))
         }
@@ -138,6 +189,7 @@ impl Measurer {
             italic: face.font_style as u8 != 0,
             rtl: request.paragraph.direction as u8 != 0,
             space: request.paragraph.white_space,
+            family: face.font_family,
         };
         let width = match request.width {
             AxisOffer::MinContent => 1.,
@@ -191,14 +243,14 @@ pub(super) struct Labels {
 }
 
 impl Labels {
-    pub(super) fn new() -> Result<Self> {
+    pub(super) fn new(plan: &exact_plan::Plan) -> Result<Self> {
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
             let apartment = Apartment;
             Ok(Self {
                 grid: Grid::ONE,
                 shown: Grid::ONE,
-                measure: Measurer::new()?,
+                measure: Measurer::with_plan(plan)?,
                 layouts: VecDeque::new(),
                 software: None,
                 pending: Vec::new(),
@@ -231,6 +283,7 @@ impl Labels {
             italic: meta.is_some_and(|m| m.font_slant != 0),
             rtl: paragraph.and_then(|p| p.rtl).unwrap_or(false),
             space: label.white_space,
+            family: paragraph.map(|p| p.family).unwrap_or(0),
         };
         let rect = label.rect;
         let alignment = view

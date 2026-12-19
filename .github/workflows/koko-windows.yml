@@ -45,11 +45,15 @@ jobs:
         run: "cargo test --locked -p exact-windows --lib fetch_paste_tests"
       - name: End list, percentage row insets, decorations
         run: "cargo test --locked -p exact-windows --lib list_decoration_tests"
+      - name: Plan fonts load into a DirectWrite collection
+        env:
+          EXACT_WINDOWS_FONTS: ${{ github.workspace }}\web\tests\fixtures
+        run: "cargo test --locked -p exact-windows --features directwrite --lib labels::fonts"
       - name: Announced topics cross the logic ABI
         run: "cargo test --locked -p exact-logic-abi an_announced_topic"
       - name: Build preview host and forms runner
         run: |
-          cargo build --locked --release -p exact-windows
+          cargo build --locked --release -p exact-windows --features directwrite
           cargo build --locked --release -p exact-windows-form --features apps,exact-windows/directwrite
       - name: Load a real logic dll through the ABI handshake
         shell: bash
