@@ -678,9 +678,14 @@ fn worker_mail_links_have_one_owner_and_no_direct_session_borrows() {
         MacosAppConfig::parse_json(r#"{"host":{"macos":{"workerEngine":"yes"}}}"#, "Mail").is_err()
     );
     let hello = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
-    assert!(!emit_links(&select_for_plan(&hello, &opt, true))
-        .1
-        .contains("exact_worker_"));
+    let (header, links) = emit_links(&select_for_plan(&hello, &opt, true));
+    assert!(!links.contains("exact_worker_"));
+    // Hello links no placement table reader, consumer or entry: only an inlined no-op.
+    assert!(!header.contains("list_rows(") && !header.contains("place_lists("));
+    assert!(!links.contains("appListPlaced") && !links.contains("appListRows"));
+    assert!(links.contains(
+        "@inline(__always) func enableAppListPlacement(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}"
+    ));
 }
 
 #[test]
@@ -715,12 +720,20 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
         assert!(shaped.tier2);
         assert_eq!(shaped.worker_engine, worker);
         let (header, swift) = emit_links(&shaped);
-        for source in [header, swift] {
-            assert!(source.contains("list_placement_v2"));
-            assert_eq!(source.contains("exact_worker_list_placement"), worker);
+        for source in [&header, &swift] {
+            assert!(source.contains("list_rows") && source.contains("place_lists"));
+            assert!(!source.contains("list_placement_v2"));
+            assert_eq!(source.contains("exact_worker_list_rows"), worker);
+            assert_eq!(source.contains("exact_worker_placed"), worker);
             assert_eq!(source.contains("exact_worker_font_ref"), worker);
             assert_eq!(source.contains("exact_session_font_ref"), !worker);
         }
+        // The worker's entry reports whether it queued the request.
+        assert_eq!(
+            header.contains("bool exact_worker_place_lists(void *, double);"),
+            worker
+        );
+        assert!(swift.contains("@MainActor func enableAppListPlacement("));
     }
     for action in ["reachstart", "reachend", "scroll"] {
         let params = if action == "scroll" {
@@ -904,7 +917,11 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
     let ordinary = contract::compile(&source.replace("virtualized=true ", "")).unwrap();
     let ordinary = select_for_plan(&ordinary, &opt, true);
     assert!(!ordinary.worker_engine);
-    assert!(!emit_links(&ordinary).0.contains("list_placement"));
+    let (header, swift) = emit_links(&ordinary);
+    assert!(!header.contains("list_rows(") && !header.contains("place_lists("));
+    assert!(swift.contains(
+        "@inline(__always) func enableAppListPlacement(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}"
+    ));
 }
 
 #[test]
@@ -1098,41 +1115,6 @@ fn fieldbook_workspace_waits_for_engine_and_store_before_discard() {
         let (_, swift) = emit_links(&single);
         assert!(swift.contains("reg.register(win, sessionId:"));
         assert!(swift.contains("MacWorkspace.review(windows:"));
-    }
-}
-
-#[test]
-fn adjusted_scroll_reads_link_only_for_scroll_readers() {
-    let source = r#"
-type Insets = { top: number, right: number, bottom: number, left: number }
-type Adjustment = { adjustedContentInset: Insets }
-type Box = { available: bool, scroll: Adjustment? }
-component App
-  resource box = exactGeometry("port") as shape Box
-  view
-    list id="port" virtualized=true width=200 height=100 estimated-item-height=40
-      for i in [1,2,3] key=`row${i}`
-        row height=40
-          text (box.available ? "ready" : "waiting")
-"#;
-    for reads in [false, true] {
-        let schema = if reads { ", scroll: Adjustment?" } else { "" };
-        let plan = contract::compile(&source.replace(", scroll: Adjustment?", schema)).unwrap();
-        for worker in [false, true] {
-            let mut config = MacosAppConfig::defaults_for("Clip");
-            config.worker_engine = worker;
-            let selected = select_for_plan(&plan, &config, true);
-            assert_eq!(selected.worker_engine, worker);
-            assert_eq!(selected.scroll_geometry, reads);
-            assert!(!selected.scroll_policy);
-            assert!(!selected.viewport);
-            let (header, swift) = emit_links(&selected);
-            assert_eq!(swift.contains("final class MacScrollGeometry"), reads);
-            assert_eq!(
-                header.contains("exact_worker_next_scroll_geometry"),
-                reads && worker
-            );
-        }
     }
 }
 

@@ -1197,7 +1197,7 @@
       ],
       "infrastructure": false,
       "find": "  private func focusSheet(_ phase: String, _ target: UIView?) {\n    UIAccessibility.post(notification: .screenChanged, argument: target)\n",
-      "replace": "  private func focusSheet(_ phase: String, _ target: UIView?) {\n    guard host?.seeded(\"skips-native-sheet-focus\") != true else { return }\n    UIAccessibility.post(notification: .screenChanged, argument: target)\n"
+      "replace": "  private func focusSheet(_ phase: String, _ target: UIView?) {\n    if phase == \"close\", host?.seeded(\"skips-native-sheet-focus\") == true {\n      auditDialogFocus(\"close-skipped\", target?.accessibilityLabel.map { [$0] } ?? [])\n      return\n    }\n    UIAccessibility.post(notification: .screenChanged, argument: target)\n"
     },
     {
       "file": "Dialogs.swift",

@@ -188,14 +188,34 @@ refuse lost matches by name, and the ordinary replay names new matches.
   to border-box sizing, 2 px border spacing and 1 px cell padding.
   One or two whole-pixel lengths set the spacing. The outer spacing
   consumes room inside the content box. Rows and groups span their cells.
-  A cell can contain fixed inline blocks with an unverified line strut
-  only when the checks read table widths in horizontal flow and the line
-  height cannot affect those widths. The reader refuses ratio tables as
+  When only table widths are checked in horizontal flow, cells may
+  contain fixed inline blocks if the unverified line strut cannot
+  affect those widths. The reader refuses ratio tables as
   flex items and ratio transfers across padding or borders for automatic
   widths or content-box ratios. In a horizontal grid, an empty table can
   also use vertical writing. With no columns, transferring a ratio to an
   automatic inline size requires zero border spacing.
   [CSS Tables 3 §§2.2.1, 3.9–3.10](https://drafts.csswg.org/css-tables-3/)
+- **Table row baselines.** A relatively positioned flex row without
+  wrapping or a single auto-placed grid row can align an HTML table with
+  its peers by first or last baseline. Check only direct item offsets on
+  the block axis. Require automatic sizes, a common writing mode, zero
+  table borders, padding and spacing, and a stable document without
+  script edits. Refuse ratios, percentage edges and generated boxes.
+
+  A row or cell can specify `vertical-align: baseline`. Each line of a
+  participating cell or peer contains one fixed, empty inline block at
+  zero line height. Only a `br` may separate lines. Other cells must be
+  empty. An explicit pixel minimum can widen a column. A cell's minimum
+  block size does not increase the row height in the pinned browser.
+
+  Place text-only captions with a fixed block size and nonnegative pixel
+  margins before or after the rows according to `caption-side`. Their
+  text stays in both browser documents. Its advance cannot change the
+  measured offsets. Each edge row supplies its first shared line or,
+  without one, the cell content edge furthest toward block-end.
+  [CSS 2 §17.5.3](https://www.w3.org/TR/CSS22/tables.html#height-layout) ·
+  [CSS Align 3 §9.1](https://www.w3.org/TR/css-align-3/#baseline-rules)
 - **Block margin trimming.** `margin-trim` accepts `none`, `block`, `block-start`,
   `block-end` or both block edges. The block solver follows adjoining margins
   through empty in-flow blocks. The converter refuses trim paths that reach
@@ -414,6 +434,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   the group. Only vertical offsets qualify. Subtracting the common
   ascent shifts the group's baseline and every item's baseline by the
   same amount, so each offset stays the same.
+
+  In either writing mode a nonwrapping flex column may contain an
+  orthogonal HTML table with one row and one baseline-aligned cell.
+  An unstyled block in the cell supplies the words. The item shares its
+  first line with its peers, including the distance from the table edge
+  through the border, padding, spacing and cell edges.
 
   Both browser documents retain the words, line breaks and font families
   and must fit the viewport.

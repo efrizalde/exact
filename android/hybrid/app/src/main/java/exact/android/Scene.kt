@@ -333,6 +333,7 @@ class SceneState : PlacementOwner() {
     var gesturesChanged: Boolean = true
     var gesturesVersion: Int = 0
     var entriesChanged: Boolean = true
+    internal var videoControls: ((Int) -> VideoTouch?)? = null
     var videoTailHook: ((ByteBuffer) -> Unit)? = null
     var videoClearHook: ((Boolean) -> Unit)? = null
     var dialogTailHook: ((ByteBuffer) -> Unit)? = null
@@ -350,9 +351,7 @@ class SceneState : PlacementOwner() {
     internal fun rootUnderlayStackZ(): Map<Int, Float> {
         if (!EXACT_NATIVE_VIEWS_ENABLED) return emptyMap()
         val cur = cachedRootUnderlayZ
-        if (cur != null && cachedRootUnderlayZSeq == nativeViewTopologySeq) {
-            return cur
-        }
+        if (cur != null && cachedRootUnderlayZSeq == nativeViewTopologySeq) return cur
         val computed = computeUnderlayStackZ(this, rootOverride = 0)
         cachedRootUnderlayZ = computed
         cachedRootUnderlayZSeq = nativeViewTopologySeq

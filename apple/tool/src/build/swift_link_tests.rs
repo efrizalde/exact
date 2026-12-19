@@ -542,10 +542,10 @@ fn video_controls_are_admitted_on_both_apple_hosts() {
             AdmissionHost::UIKit,
         ] {
             let admission = links.admit_on(host, &plan, |_, _| {}).unwrap();
-            let apple = matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit);
+            let refuses = matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk);
             assert_eq!(
                 admission.missing.contains_key("value.prop.controls"),
-                controls && !apple,
+                controls && refuses,
                 "{props}: {:?}",
                 admission.missing
             );

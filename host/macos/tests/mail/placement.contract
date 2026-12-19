@@ -1,0 +1,33 @@
+component App
+  state count = 0
+  state lines = 40
+  state step = 0
+  action advance
+    step = step + 1
+  action add(n: number)
+    count = count + n
+  action appendAndReveal
+    count = count + 1
+    scrollIntoView("message31", block="nearest", behavior="instant")
+  action reveal
+    scrollIntoView("message32", block="nearest", behavior="instant")
+  action say
+    lines = lines + 1
+  view
+    column width="100%" height="100%"
+      list virtualized=true listStyle="none" width=320 height=200 flex-shrink=0 estimated-item-height=40 scroll-start="end" testId="history"
+        for i in range(lines) key=i
+          row width="100%" height=40
+            text `Line ${i}`
+      list virtualized=true listStyle="none" width=320 height=200 flex-shrink=0 estimated-item-height=40 scrollFollowEnd=true testId="chat"
+        for i in range(count) key=i
+          row id=`message${i}` width="100%" height=40
+            text `Message ${i}`
+      button "Fill" press=add(14) testId="fill"
+      button "Add" press=add(3) testId="add"
+      button "Say" press=say testId="say"
+      button "Append and reveal" press=appendAndReveal testId="both"
+      button "Reveal" press=reveal testId="reveal"
+      text `${count}:${lines}` testId="counts"
+      button "Advance" press=advance testId="advance"
+      text `Step ${step}` testId="step"

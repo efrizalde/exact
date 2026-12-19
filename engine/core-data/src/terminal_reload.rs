@@ -20,7 +20,7 @@ pub struct SettledResourceArgs {
 
 struct Snapshot<'a> {
     resources: &'a [super::Resource],
-    live: &'a super::HashMap<u64, (super::Capability, super::Target)>,
+    live: &'a super::FastMap<u64, (super::Capability, super::Target)>,
     queued: usize,
 }
 
@@ -57,7 +57,7 @@ pub fn extract_settled_resources(book: &dyn Book) -> Vec<SettledResourceArgs> {
             out.push(SettledResourceArgs {
                 index,
                 source: res.source.clone(),
-                args: args.clone(),
+                args: args.to_vec(),
             });
         }
     }

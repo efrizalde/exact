@@ -1,4 +1,4 @@
-use super::{css_whitespace, flex, grid, inline, parity, Build, Child, Document, Resolved};
+use super::{css_whitespace, flex, grid, inline, parity, Build, Child, Document, Resolved, Units};
 use exact_layout::*;
 use std::collections::BTreeMap;
 
@@ -16,12 +16,39 @@ pub(super) fn validate_positioned(doc: &Document<'_>, styles: &[Resolved]) -> Re
     Ok(())
 }
 
-pub(super) fn validate_display(
+#[derive(Default)]
+pub(super) struct TableStyle {
+    pub(super) spacing: [f32; 2],
+    pub(super) baseline: bool,
+    pub(super) minimum: bool,
+    bottom_caption: bool,
+}
+
+impl TableStyle {
+    pub(super) fn reading(&self, display: Display, rules: &BTreeMap<String, String>) -> String {
+        let mut css = String::new();
+        if display == Display::Table || rules.contains_key("border-spacing") {
+            let [across, down] = self.spacing;
+            css.push_str(&format!("border-spacing:{across}px {down}px;"));
+        }
+        if self.baseline {
+            css.push_str("vertical-align:baseline;");
+        }
+        if let Some(side) = rules.get("caption-side") {
+            css.push_str(&format!("caption-side:{side};"));
+        }
+        css
+    }
+}
+
+pub(super) fn resolve(
     name: &str,
     default: Display,
     display: Display,
     rules: &BTreeMap<String, String>,
-) -> Result<(), String> {
+    units: Units,
+    parent: Option<&Resolved>,
+) -> Result<TableStyle, String> {
     if matches!(
         default,
         Display::Table | Display::TableRow | Display::TableCell
@@ -29,10 +56,55 @@ pub(super) fn validate_display(
     {
         return Err("table display".into());
     }
+    let align = rules.get("vertical-align").map(String::as_str);
+    let baseline = match name {
+        "tr" => align == Some("baseline") && rules.len() == 1,
+        "td" => match align {
+            None => parent.is_some_and(|p| p.table.baseline),
+            Some("baseline") => true,
+            _ => return Err("table cell".into()),
+        },
+        _ => false,
+    };
     if name == "td" && rules.keys().any(|key| !cell_property(key)) {
         return Err("table cell".into());
     }
-    Ok(())
+    let minimum =
+        name == "td" && (rules.contains_key("min-width") || rules.contains_key("min-height"));
+    if name == "caption" {
+        if !parent.is_some_and(|p| p.display == Display::Table)
+            || rules.keys().any(|key| {
+                !key.starts_with("margin-")
+                    && !matches!(
+                        key.as_str(),
+                        "caption-side"
+                            | "width"
+                            | "height"
+                            | "background"
+                            | "background-color"
+                            | "color"
+                    )
+            })
+        {
+            return Err("table caption".into());
+        }
+    } else if rules.contains_key("caption-side") {
+        return Err("caption-side context".into());
+    }
+    let bottom_caption = rules
+        .get("caption-side")
+        .is_some_and(|value| value == "bottom");
+    let spacing = match rules.get("border-spacing") {
+        Some(value) => units.border_spacing(value)?,
+        None if name == "table" => [2.; 2],
+        None => parent.map_or([0.; 2], |p| p.table.spacing),
+    };
+    Ok(TableStyle {
+        spacing,
+        baseline,
+        minimum,
+        bottom_caption,
+    })
 }
 
 fn cell_property(key: &str) -> bool {
@@ -42,6 +114,9 @@ fn cell_property(key: &str) -> bool {
         || matches!(
             key,
             "line-height"
+                | "vertical-align"
+                | "min-width"
+                | "min-height"
                 | "white-space"
                 | "text-align"
                 | "color"
@@ -78,6 +153,13 @@ pub(super) fn independent_widths(doc: &Document<'_>, computed: &[parity::Compute
         })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellLines {
+    Ordinary,
+    Fixed,
+    Atomic,
+}
+
 impl Build<'_, '_, '_> {
     pub(super) fn table(&mut self, index: usize, key: NodeKey) -> Result<(), String> {
         let mut style = self.computed[index].style.clone();
@@ -86,6 +168,17 @@ impl Build<'_, '_, '_> {
             && element.parent.is_some_and(|p| {
                 grid(self.styles[p].display) && !self.styles[p].writing.mode.is_vertical()
             });
+        let lines = if self.atomic_tables.contains(&index) {
+            CellLines::Atomic
+        } else if !self.fixed_lines.is_empty()
+            && self
+                .table_text_block(index)
+                .is_some_and(|block| self.fixed_lines.contains_key(&block))
+        {
+            CellLines::Fixed
+        } else {
+            CellLines::Ordinary
+        };
         if self.leaves[index].is_some() {
             return Err("table layout".into());
         }
@@ -99,7 +192,9 @@ impl Build<'_, '_, '_> {
                 return Err("positioned table".into());
             }
         } else if self.before_boxes[index].is_some()
-            || (style.writing.mode.is_vertical() && !empty_grid_item)
+            || (style.writing.mode.is_vertical()
+                && !empty_grid_item
+                && lines == CellLines::Ordinary)
         {
             return Err("table layout".into());
         }
@@ -129,16 +224,16 @@ impl Build<'_, '_, '_> {
         style.justify_content = JustifyContent::Normal;
         style.gap = [LengthValue::Px(0.); 2];
         let columns = if element.name == "table" {
-            self.native_rows(index, key)?
+            self.native_rows(index, key, lines)?
         } else {
             self.anonymous_cell(index, key, style.writing)?
         };
         if columns > 0 {
             style.grid.columns = vec![GridTrackSize::Auto; columns];
-            style.gap = self.styles[index].border_spacing.map(LengthValue::Px);
+            style.gap = self.styles[index].table.spacing.map(LengthValue::Px);
         } else if style.aspect_ratio.is_some()
             && style.size[0] == LengthValue::Auto
-            && self.styles[index].border_spacing != [0.; 2]
+            && self.styles[index].table.spacing != [0.; 2]
         {
             // The browser discounts outer spacing from a transferred
             // intrinsic width even though there are no columns.
@@ -189,13 +284,14 @@ impl Build<'_, '_, '_> {
         Ok(usize::from(cell.is_some()))
     }
 
-    fn parts(&self, index: usize, tag: &str) -> Result<Vec<usize>, String> {
+    fn parts(&self, index: usize, tags: &[&str]) -> Result<Vec<usize>, String> {
         let mut parts = Vec::new();
         for child in &self.doc.elements[index].children {
             match child {
                 Child::Text(text) if css_whitespace(text) => (),
                 Child::Element(id)
-                    if self.doc.elements[*id].name == tag && self.before_boxes[*id].is_none() =>
+                    if tags.contains(&self.doc.elements[*id].name.as_str())
+                        && self.before_boxes[*id].is_none() =>
                 {
                     parts.push(*id)
                 }
@@ -208,48 +304,135 @@ impl Build<'_, '_, '_> {
         Ok(parts)
     }
 
+    pub(super) fn table_text_block(&self, index: usize) -> Option<usize> {
+        let single = |node, name| {
+            let [child] = self.parts(node, &[name]).ok()?[..] else {
+                return None;
+            };
+            Some(child)
+        };
+        let group = single(index, "tbody")?;
+        let row = single(group, "tr")?;
+        let cell = single(row, "td")?;
+        let block = single(cell, "div")?;
+        (self.styles[cell].table.baseline
+            && self.styles[block].unstyled
+            && self.styles[block].writing == self.styles[index].writing)
+            .then_some(block)
+    }
+
     fn row_box(&mut self, table: NodeKey, id: usize, row: i32, span: usize) -> Result<(), String> {
-        if !self.styles[id].unstyled || span == 0 {
+        if (!self.styles[id].unstyled && !self.styles[id].table.baseline) || span == 0 {
             return Err("table row".into());
         }
         let mut style = self.computed[id].style.clone();
-        style.grid_item.placement = [
-            [GridLine::Line(1), GridLine::Line(-1)],
-            [GridLine::Line(row), GridLine::Span(span as u32)],
-        ];
+        style.grid_item.placement = full_row(row, span);
         self.nodes[id] = self.tree.insert(Some(table), style);
         Ok(())
     }
 
-    fn native_rows(&mut self, index: usize, table: NodeKey) -> Result<usize, String> {
+    fn caption(&mut self, table: NodeKey, id: usize, line: i32) -> Result<(), String> {
+        let mut style = self.computed[id].style.clone();
+        if style.size[0] != LengthValue::Auto
+            || !style.size[1].is_nonneg_finite_px()
+            || !style
+                .margin
+                .into_iter()
+                .all(LengthValue::is_nonneg_finite_px)
+            || self.doc.elements[id]
+                .children
+                .iter()
+                .any(|c| matches!(c, Child::Element(_)))
+        {
+            return Err("table caption".into());
+        }
+        self.node(id, Some(table), true)?;
+        style.grid_item.placement = full_row(line, 1);
+        self.tree.set_style(self.nodes[id], style);
+        Ok(())
+    }
+
+    fn cell_style(&self, cell: usize, lines: CellLines) -> Result<BoxStyle, String> {
+        let mut style = self.computed[cell].style.clone();
+        let attrs = &self.styles[cell].table;
+        if !style
+            .padding
+            .into_iter()
+            .all(LengthValue::is_nonneg_finite_px)
+            || (attrs.minimum && lines != CellLines::Atomic)
+            || (attrs.baseline && lines == CellLines::Ordinary)
+        {
+            return Err("table cell".into());
+        }
+        if lines == CellLines::Atomic {
+            let valid_content = if attrs.baseline {
+                self.baseline_atoms(cell)
+            } else {
+                self.computed[cell].text.white_space == WhiteSpace::Normal
+                    && self.doc.elements[cell]
+                        .children
+                        .iter()
+                        .all(|c| matches!(c, Child::Text(t) if css_whitespace(t)))
+            };
+            if !valid_content
+                || style
+                    .min_size
+                    .iter()
+                    .any(|v| *v != LengthValue::Auto && !v.is_nonneg_finite_px())
+            {
+                return Err("table cell".into());
+            }
+            // A cell's minimum block size does not raise the row height.
+            style.min_size[1] = LengthValue::Auto;
+        }
+        if attrs.baseline {
+            style.align_self = AlignSelf::Baseline;
+        } else {
+            style.align_content = AlignContent::Center;
+        }
+        Ok(style)
+    }
+
+    fn native_rows(
+        &mut self,
+        index: usize,
+        table: NodeKey,
+        lines: CellLines,
+    ) -> Result<usize, String> {
         // Rows and groups cover the same tracks as their cells. Their DOM
         // nodes remain available to selectors and the geometry checker.
+        let mut groups = Vec::new();
+        let mut bottom = Vec::new();
         let mut columns = 0;
         let mut line = 1;
-        for group in self.parts(index, "tbody")? {
-            let rows = self.parts(group, "tr")?;
-            if line as usize - 1 + rows.len() > exact_layout_grid::MAX_GRID_TRACKS {
+        for part in self.parts(index, &["caption", "tbody"])? {
+            if self.doc.elements[part].name == "tbody" {
+                groups.push(part);
+            } else if lines != CellLines::Atomic {
+                return Err("table caption".into());
+            } else if self.styles[part].table.bottom_caption {
+                bottom.push(part);
+            } else {
+                self.caption(table, part, line)?;
+                line += 1;
+            }
+        }
+        for group in groups {
+            let rows = self.parts(group, &["tr"])?;
+            if line as usize - 1 + rows.len() + bottom.len() > exact_layout_grid::MAX_GRID_TRACKS {
                 return Err("table track limit".into());
             }
             self.row_box(table, group, line, rows.len())?;
             for row in rows {
-                let cells = self.parts(row, "td")?;
+                let cells = self.parts(row, &["td"])?;
                 if cells.is_empty() || (columns != 0 && cells.len() != columns) {
                     return Err("table columns".into());
                 }
                 columns = cells.len();
                 self.row_box(table, row, line, 1)?;
                 for (column, cell) in cells.into_iter().enumerate() {
+                    let mut style = self.cell_style(cell, lines)?;
                     self.node(cell, Some(table), false)?;
-                    let mut style = self.computed[cell].style.clone();
-                    if !style
-                        .padding
-                        .iter()
-                        .all(|v| matches!(v, LengthValue::Px(_)))
-                    {
-                        return Err("table cell".into());
-                    }
-                    style.align_content = AlignContent::Center;
                     style.grid_item.placement = [
                         [GridLine::Line(column as i32 + 1), GridLine::Span(1)],
                         [GridLine::Line(line), GridLine::Span(1)],
@@ -259,6 +442,20 @@ impl Build<'_, '_, '_> {
                 line += 1;
             }
         }
+        if columns == 0 && (line > 1 || !bottom.is_empty()) {
+            return Err("table caption".into());
+        }
+        for id in bottom {
+            self.caption(table, id, line)?;
+            line += 1;
+        }
         Ok(columns)
     }
+}
+
+fn full_row(row: i32, span: usize) -> [[GridLine; 2]; 2] {
+    [
+        [GridLine::Line(1), GridLine::Line(-1)],
+        [GridLine::Line(row), GridLine::Span(span as u32)],
+    ]
 }

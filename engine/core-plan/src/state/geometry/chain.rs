@@ -26,6 +26,10 @@ pub struct NativeBand {
     pub available: u32,
     pub frame: [f32; 4],
     pub insets: [f32; 4],
+    /// Only the allocation carries a keyboard. Zero is unreported, then resting,
+    /// docked or floating. The rectangle is in allocation points before clipping.
+    pub keyboard_kind: u32,
+    pub keyboard_frame: [f32; 4],
 }
 
 impl NativeBand {
@@ -45,10 +49,17 @@ impl NativeBand {
                 }
                 seen |= 1 << e.relation;
             }
-            if e.available > 1
+            let frame = e.keyboard_frame;
+            let valid_keyboard = match e.keyboard_kind {
+                0 | 1 => frame == [0.; 4],
+                2 | 3 => frame.iter().all(|n| n.is_finite()) && frame[2] > 0. && frame[3] > 0.,
+                _ => false,
+            };
+            if !valid_keyboard
+                || e.available > 1
                 || e.vertical_bar_edge > 3
                 || e.sidebar_available > 2
-                || ((e.vertical_bar_edge != 0 || e.sidebar_available != 0)
+                || ((e.vertical_bar_edge != 0 || e.sidebar_available != 0 || e.keyboard_kind != 0)
                     && (index != 0 || e.available == 0))
                 || e.kinds >= 1 << KINDS.len()
                 || !e.frame.iter().all(|n| n.is_finite())

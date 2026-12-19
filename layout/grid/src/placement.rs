@@ -158,6 +158,7 @@ impl Occupancy {
 
 pub(crate) struct Placement {
     pub items: Vec<Item>,
+    pub has_table_cells: bool,
     pub measure_intrinsic_rows: bool,
     pub intrinsic_grid_mode: Option<WritingMode>,
     pub out_of_flow: Vec<NodeKey>,
@@ -209,6 +210,7 @@ impl Placement {
         let minor = usize::from(flow.axis == GridFlowAxis::Column);
         Ok(Self {
             items: Vec::with_capacity(capacity),
+            has_table_cells: false,
             measure_intrinsic_rows: false,
             intrinsic_grid_mode: None,
             out_of_flow: Vec::new(),
@@ -296,6 +298,9 @@ impl Placement {
                 if matches!(style.position, Position::Absolute | Position::Fixed) {
                     self.out_of_flow.push(node);
                     return Ok(false);
+                }
+                if style.display == Display::TableCell && !self.has_table_cells {
+                    self.has_table_cells = ctx.tree.style(ctx.node).display == Display::Table;
                 }
                 if self
                     .intrinsic_grid_mode

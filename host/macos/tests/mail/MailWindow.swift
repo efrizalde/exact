@@ -77,7 +77,7 @@ extension ExactMacAppDelegate {
       let created = host.createdViewCount
       let recycled = host.recycledViewCount
       let loops = host.keyLoopRebuildCount
-      let scrollReports = appScrollPostedCount(host)
+      let postsBefore = host.scrollReports.postedCount
       let start = DispatchTime.now().uptimeNanoseconds
       action()
       let dispatched = DispatchTime.now().uptimeNanoseconds
@@ -111,7 +111,8 @@ extension ExactMacAppDelegate {
       layout()
       let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
       if isScroll {
-        labels.append(label + (appScrollPostedCount(host) == scrollReports ? "_quiet" : "_posted"))
+        labels.append(
+          label + (host.scrollReports.postedCount == postsBefore ? "_quiet" : "_posted"))
       } else {
         samples[label + "_dispatch", default: []].append(Double(dispatched - start) / 1e6)
       }
@@ -646,20 +647,20 @@ extension ExactMacAppDelegate {
     func cpuPercent(_ start: clock_t, _ duration: Double) -> Double {
       100 * Double(clock() - start) / (Double(CLOCKS_PER_SEC) * duration)
     }
-    let postedBeforeKeys = appScrollPostedCount(host)
-    let quietBeforeKeys = appScrollQuietHits(host)
+    let postedBeforeKeys = host.scrollReports.postedCount
+    let quietBeforeKeys = host.scrollReports.quietHitCount
     let normalStart = clock()
     let normalSeconds = repeatKeys(40, period: 0.03, label: "repeat_j_30ms")
     let normalCPU = cpuPercent(normalStart, normalSeconds)
     let repeatStart = clock()
     let repeatSeconds = repeatKeys(120, period: 1 / 60, label: "repeat_j_60hz")
     let repeatCPU = cpuPercent(repeatStart, repeatSeconds)
-    let followPosted = appScrollPostedCount(host) - postedBeforeKeys
-    let followQuiet = appScrollQuietHits(host) - quietBeforeKeys
+    let followPosted = host.scrollReports.postedCount - postedBeforeKeys
+    let followQuiet = host.scrollReports.quietHitCount - quietBeforeKeys
     moveList(to: 0)
     settle()
-    let posted = appScrollPostedCount(host)
-    let quiet = appScrollQuietHits(host)
+    let posted = host.scrollReports.postedCount
+    let quiet = host.scrollReports.quietHitCount
     let scrollStart = clock()
     let scrollSeconds = paced(240, hz: 120) { i in
       measure("scroll") { moveList(to: Double((i + 1) * 12)) }
@@ -670,8 +671,8 @@ extension ExactMacAppDelegate {
     if abs(axis.offset - 2880) > 1 || find("thread-80") == nil || find("thread-0") != nil {
       fatalError("scroll offset \(axis.offset), maximum \(axis.maximum)")
     }
-    let scrollQuiet = appScrollQuietHits(host) - quiet
-    let scrollPosted = appScrollPostedCount(host) - posted
+    let scrollQuiet = host.scrollReports.quietHitCount - quiet
+    let scrollPosted = host.scrollReports.postedCount - posted
     moveList(to: 0)
     settle()
     // Full-height, paced travel in both directions. Count coverage before
@@ -1248,7 +1249,7 @@ extension ExactMacAppDelegate {
       moveList(to: end)
       host.enqueueMacScroll(scroll, allowQuiet: false, interactive: false)
       host.flushMacScrollReports()
-      let before = appScrollPostedCount(host)
+      let before = host.scrollReports.postedCount
       func back(_ fraction: Double, within quiet: ClosedRange<Double> = 0...0.35) {
         host.scrollReports.quiet[list] = (
           host.snapshot!.header.revision, scroll.bounds.size,
@@ -1261,14 +1262,14 @@ extension ExactMacAppDelegate {
         back(step, within: 0...0.42)
         host.flushMacScrollReports()
       }
-      precondition(appScrollPostedCount(host) == before, "ordinary travel should stay quiet")
+      precondition(host.scrollReports.postedCount == before, "ordinary travel should stay quiet")
       back(0.34)
       precondition(host.scrollReports.pending[list]?.offset == scroll.mainAxis().offset)
       // A reversal in the same run-loop turn must replace the queued offset.
       back(0.18)
       precondition(host.scrollReports.pending[list]?.offset == scroll.mainAxis().offset)
       host.flushMacScrollReports()
-      precondition(appScrollPostedCount(host) == before + 1)
+      precondition(host.scrollReports.postedCount == before + 1)
 
       // A jump widens the quiet interval. Four small steps should trigger a
       // report before a fifth would look like another jump in either direction.

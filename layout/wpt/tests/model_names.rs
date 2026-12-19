@@ -21,6 +21,7 @@ pub fn display_from(value: &str) -> Display {
 pub fn display_name(name: &str, display: Display) -> &'static str {
     match display {
         Display::None => "none",
+        Display::Block if name == "caption" => "table-caption",
         Display::Block => "block",
         Display::FlowRoot => "flow-root",
         Display::Inline => "inline",

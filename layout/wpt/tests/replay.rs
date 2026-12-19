@@ -191,6 +191,14 @@ mod seeds {
                 )
             },
             Seed {
+                edit: Some(("caption-side:bottom;", "caption-side:top;")),
+                ..same(
+                    "caption-before-first-baseline",
+                    simple("", crate::findings::TABLE_CAPTION),
+                    "reading-differs",
+                )
+            },
+            Seed {
                 edit: Some(("border-spacing:2px 2px;", "border-spacing:0;")),
                 ..same(
                     "missing-outer-cell-spacing",
