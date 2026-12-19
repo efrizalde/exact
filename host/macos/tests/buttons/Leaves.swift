@@ -49,10 +49,19 @@ extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     guard let window, let host = sessionView else { fatalError("missing window") }
+    func control(_ name: String) -> UInt32 {
+      host.testIds.first { $0.value == name }!.key
+    }
+    // The unpainted row flattens into the host. Its field must follow the buttons.
+    let button = host.views[control("show-5")]!
+    let field = host.views[control("search")]!
+    let order = host.subviews.filter { $0 === button || $0 === field }
+    guard order == [button, field] else {
+      fatalError("Expected button then field on cold mount, got \(order)")
+    }
     let base = Set(host.views.keys)
     func show(_ stage: Int) {
-      let id = host.testIds.first { $0.value == "show-\(stage)" }!.key
-      precondition(host.performAccessiblePress(id))
+      precondition(host.performAccessiblePress(control("show-\(stage)")))
       window.layoutIfNeeded()
       host.displayIfNeeded()
       CATransaction.flush()

@@ -371,3 +371,46 @@ fn a_column_written_over_its_kept_list_is_the_one_a_fresh_job_lays_out() {
         freed(fresh.job);
     }
 }
+
+/// Siblings share positioning scratch. Each one's new offsets still belong to its own box.
+#[test]
+fn positioned_siblings_share_storage_across_yields() {
+    use exact_layout_block::positioned::PositionedBox;
+    for (display, solver) in [
+        (Display::Block, Solver::Block),
+        (Display::Flex, Solver::Flex),
+    ] {
+        for units in [1, u32::MAX] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    ..worlds::sized(390., 480.)
+                },
+            );
+            for i in 0..CHILDREN {
+                let mut row = worlds::sized(80., 8.);
+                row.position = Position::Absolute;
+                row.inset[0] = LengthValue::Px((i * 10) as f32);
+                row.inset[3] = LengthValue::Px(i as f32);
+                tree.insert(Some(root), row);
+            }
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers());
+            job.start(root, space(390), solver).unwrap();
+            let (layout, allocations) = super::heap::allocations_of_sizes(
+                [core::mem::size_of::<PositionedBox>(); 2],
+                || super::page::polled(&mut job, units),
+            );
+            let positions = &layout.fragments[layout.root.0 as usize].children;
+            assert_eq!(positions.len(), CHILDREN);
+            for (i, placement) in positions.iter().enumerate() {
+                assert_eq!(placement.offset.x.raw(), i as i32 * 64);
+                assert_eq!(placement.offset.y.raw(), i as i32 * 640);
+            }
+            // Other heap objects may have the same size. A box per child cannot pass.
+            assert!(allocations < CHILDREN, "{display:?} {allocations}");
+            freed(job);
+        }
+    }
+}

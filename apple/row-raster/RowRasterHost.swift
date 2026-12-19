@@ -34,6 +34,7 @@ final class RowRasterHost {
   private let renderCache = RowRasterRenderCache()
   private let queue: DispatchQueue
   var activeTiles: [UInt32: ActiveTile] = [:]
+  private var accessElements: [UInt32: (generation: UInt32, element: UIAccessibilityElement)] = [:]
   private var pendingOffscreenRows: [UInt32: PendingRow] = [:]
   var deferredAssetRepaints: [UInt32: (scrollId: UInt32, nodeGeneration: UInt32)] = [:]
   private var inFlightTokens: [UInt32: RasterCancelToken] = [:]
@@ -125,15 +126,6 @@ final class RowRasterHost {
     guard let host = attached(to: view) else { return }
     host.teardown()
     objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-  }
-
-  static func setScrolling(_ view: SessionView, scrolling: Bool) {
-    guard let host = attached(to: view) else { return }
-    if !scrolling { host.activeScrollers.removeAll() }
-    host.shelf.isScrolling = scrolling
-    if !scrolling {
-      host.shelf.trimRestingTo(targetBytes: host.shelf.maxBytes / 4)
-    }
   }
 
   static func setScrollerActive(_ view: SessionView, scrollId: UInt32, active: Bool) {
@@ -342,6 +334,18 @@ final class RowRasterHost {
     attached(to: view)?.repositionActiveTiles(view: view, snapshot: snapshot)
   }
 
+  // UIKit can query an element after releasing the array that exposed it.
+  @MainActor func accessElement(_ node: ExactSceneNode, _ parent: UIView) -> UIAccessibilityElement
+  {
+    if let held = accessElements[node.node], held.generation == node.generation {
+      held.element.accessibilityContainer = parent
+      return held.element
+    }
+    let element = UIAccessibilityElement(accessibilityContainer: parent)
+    accessElements[node.node] = (node.generation, element)
+    return element
+  }
+
   private func teardown() {
     if let memoryObserver {
       NotificationCenter.default.removeObserver(memoryObserver)
@@ -521,6 +525,11 @@ final class RowRasterHost {
 
     // Retire tiles and pending rows whose row or descendant was removed.
     let removedSet = Set(removed)
+    if !accessElements.isEmpty && snapshot.header.whole != 0 {
+      accessElements = accessElements.filter {
+        snapshot.node($0.key)?.generation == $0.value.generation
+      }
+    }
     for (rowId, tile) in activeTiles {
       if removedSet.contains(rowId) || snapshot.node(rowId) == nil
         || tile.subtree.contains(where: { removedSet.contains($0) })
@@ -550,6 +559,7 @@ final class RowRasterHost {
       scrollerViewPool.removeValue(forKey: sid)
     }
     for rowId in removed {
+      accessElements.removeValue(forKey: rowId)
       inFlightTokens.removeValue(forKey: rowId)?.cancel()
       cancelWarmAssets(rowId, view: view)
       warmDecodedImages.removeValue(forKey: rowId)

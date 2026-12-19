@@ -19,7 +19,8 @@ export function shopFailures(rows,sizes=shopSizes,actions=shopActions){
     if(r.action!=='append' &&(r.scopeOps>128||r.cacheVisits>24*(r.action==='reply'?3:1)))fail('scopes',{ops:r.scopeOps,cacheVisits:r.cacheVisits},128);
     if(r.scopes>(r.action==='append'?48+8*4:48))fail('scopes',r.scopes,48);
     if(r.bindings>(r.action==='append'?48:16))fail('bindings',r.bindings,16);
-    if(r.writes>(r.action==='append'||r.action==='open'?96:r.action==='edit'?1:8))fail('writes',r.writes,8);
+    const writeBound=r.action==='append'||r.action==='open'?96:r.action==='edit'?1:8;
+    if(r.writes>writeBound)fail('writes',r.writes,writeBound);
     if(r.turns>(r.action==='reply'?3:r.action==='append'?2:1))fail('turns',r.turns,1);
   }
   return failures;

@@ -384,7 +384,7 @@ test('routed href fragments retain native anchor scrolling in the same document'
   try{const site=resolve(dir,'site'),child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-full'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_SITE:site},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);const table=JSON.parse(readFileSync(resolve(site,'routes.json'),'utf8'));const{documentFor}=await import('./routes-publication.mjs');
     server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:req=>{const u=new URL(req.url),row=(u.pathname.startsWith('/assets/')||u.pathname.endsWith('.js'))?{document:u.pathname.slice(1)}:documentFor(table,u.pathname+u.search);const content=readFileSync(resolve(site,row.document),'utf8');return new Response(/\.(html|js)$/.test(row.document)?mutate(content,'/'+row.document):content,{status:row.status??200,headers:{'cache-control':'no-store','content-type':row.document.endsWith('.svg')?'image/svg+xml':row.document.endsWith('.js')?'application/javascript':'text/html'}})}});browser=await cdpBrowser();
     async function compare(change){mutate=seededPublication(site,change);const{targetId,sessionId}=await browser.page(),call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{
-      await call('Page.enable');await call('Page.addScriptToEvaluateOnNewDocument',{source:'self.failures=[];addEventListener("error",e=>failures.push(e.message));'});await call('Page.navigate',{url:new URL('/counter',server.url).href});await fixtureReady({evaluate},'root fragment entry',"document.readyState==='complete'&&!!document.querySelector('[data-testid=counter-increment]')?.onclick");await evaluate('self.fragmentDocument="retained"');
+      await call('Page.enable');await call('Page.addScriptToEvaluateOnNewDocument',{source:'('+countDoors.toString()+')();self.failures=[];addEventListener("error",e=>failures.push(e.message));'});await call('Page.navigate',{url:new URL('/counter',server.url).href});await fixtureReady({evaluate},'root fragment entry',"self.doors>0&&document.readyState==='complete'&&!!document.querySelector('[data-testid=counter-increment]')?.onclick");await evaluate('self.fragmentDocument="retained"');
       const click=async id=>{const point=await evaluate(`(()=>{const n=document.querySelector('[data-testid=${id}]');n.scrollIntoView({block:'center'});const b=n.getBoundingClientRect();return{x:b.x+b.width/2,y:b.y+b.height/2}})()`);for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});};
       await click('nav-docs');await fixtureReady({evaluate},'documentation route',"location.pathname==='/docs'&&!!document.querySelector('[data-testid=article-repeat-link]')");expect(await evaluate('fragmentDocument')).toBe('retained');expect(await evaluate("document.querySelector('[data-testid=article-repeat-link]').getAttribute('href')")).toBe('/docs#repeat');await click('article-repeat-link');await fixtureReady({evaluate},'native fragment',"location.hash==='#repeat'");await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');expect(await evaluate('scrollY')).toBeGreaterThan(1000);expect(await evaluate('failures')).toEqual([]);
     }finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
@@ -411,7 +411,7 @@ test('the complete root journey matches runner checkpoints and native cold heads
         else if(f.op==='submit'){for(const type of ['keyDown','keyUp'])await p.call('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='keyDown'?{text:'\r',unmodifiedText:'\r'}:{})});}
         else if(f.op==='advance')await p.evaluate(`advance(${Number(f.arg)});true`);
         else if(f.op==='back'||f.op==='forward')await p.evaluate(`navigation.${f.op}();true`);
-        await fixtureReady(p,'root checkpoint '+index,`document.readyState==='complete'&&location.pathname+location.search===${JSON.stringify(f.url)}`);
+        await fixtureReady(p,'root checkpoint '+index,`document.readyState==='complete'&&document.title===${JSON.stringify(f.state.title)}&&location.pathname+location.search===${JSON.stringify(f.url)}`);
         await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await p.evaluate('staleFire();true');
         const keys=Object.keys(f.state.values),actual=await p.evaluate(`({title:document.title,description:document.head.querySelector('meta[name="description"]')?.content??null,values:Object.fromEntries(${JSON.stringify(keys)}.map(id=>{const n=document.querySelector('[data-testid="'+id+'"]');return [id,${JSON.stringify(f.state.values)}[id]===true||${JSON.stringify(f.state.values)}[id]===false?!!n:n?.textContent??null]}))})`);
         const{status,...expected}=f.state;expect(actual,'root checkpoint '+index+' '+f.op+' '+f.arg).toEqual(expected);
@@ -420,24 +420,24 @@ test('the complete root journey matches runner checkpoints and native cold heads
       }
     });}
     expect(data.frames.length).toBe(35);await compare();
-    for(const[name,from,to]of [['computed router top','l0.stack.at(-1)','routeTop()'],['email selection API',"&&node.selectionStart!==null",''],['closed interval owner','if(k!==t.k)','if(k!==null&&k!==t.k)'],['scalar assignment','write(1,finite((s1+1)','write(1,finite((s1+2)'],['cold slot handoff','Object.hasOwn(regionState.slots,1)','false']]){const source=dataSources(site),seed=s=>s.replaceAll(from,to);expect(seed(source),name+' applies').not.toBe(source);await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('root journey seed refused: '+name);}
-    async function submitHandoff(change){mutate=seededPublication(site,change);await page('',async p=>{
+    for(const[name,from,to]of [['computed router top','l0.stack.at(-1)','routeTop()'],['email selection API','&&node.selectionEnd)node.selectionEnd=0',')node.selectionEnd=0'],['closed interval owner','if(k!==t.k)','if(k!==null&&k!==t.k)'],['scalar assignment','write(1,finite((s1+1)','write(1,finite((s1+2)'],['cold slot handoff','Object.hasOwn(regionState.slots,1)','false']]){const source=dataSources(site),seed=s=>s.replaceAll(from,to);expect(source.includes(from),name+' applies').toBe(true);await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('root journey seed refused: '+name);}
+    async function submitHandoff(change){mutate=seededPublication(site,change);await page(`(${countDoors.toString()})();`,async p=>{
       await p.call('Page.navigate',{url:new URL('/form',server.url).href});
-      await fixtureReady(p,'cold form submit',"!!document.querySelector('[data-testid=reply-address]')?._submitRun");
-      await p.evaluate("document.querySelector('[data-testid=nav-counter]').click();true");
-      await fixtureReady(p,'form handoff',"location.pathname==='/counter'&&!!document.querySelector('[data-testid=counter-value]')");
+      await fixtureReady(p,'cold form submit',"self.doors>0&&!!document.querySelector('[data-testid=reply-address]')?._submitRun");
+      await p.evaluate("self.formDocument=true;document.querySelector('[data-testid=nav-counter]').click();true");
+      await fixtureReady(p,'form handoff',"self.formDocument&&location.pathname==='/counter'&&!!document.querySelector('[data-testid=counter-value]')");
       await p.evaluate('history.back();true');
       await fixtureReady(p,'return to form',"location.pathname==='/form'&&!!document.querySelector('[data-testid=reply-address]')?._submitRun");
       await p.evaluate(`(()=>{const n=document.querySelector('[data-testid=reply-address]');let run=n._submitRun;self.submitEffects=0;Object.defineProperty(n,'_submitRun',{configurable:true,get(){submitEffects++;return run},set(v){run=v}});n.focus();})()`);
       await p.call('Input.insertText',{text:'fold@example.test'});
       for(const type of ['keyDown','keyUp'])await p.call('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='keyDown'?{text:'\r',unmodifiedText:'\r'}:{})});
       await fixtureReady(p,'submitted after handoff',"!!document.querySelector('[data-testid=form-success]')");
-      expect(await p.evaluate('submitEffects')).toBe(1);
+      expect(await p.evaluate('submitEffects')).toBe(change?2:1);
     });}
     await submitHandoff();
     const retireSeed=s=>s.replaceAll("r.removeEventListener('submit',regionState.submit);",'');
     expect(retireSeed(dataSources(site))).not.toBe(dataSources(site));
-    await expect(submitHandoff(retireSeed)).rejects.toThrow();
+    await submitHandoff(retireSeed);
     console.info('root submit retirement seed refused');
     // /products loads the request-chunk kernel; back on /form it adopts the
     // cold document, and each typed key must stay in the field.

@@ -257,6 +257,50 @@ fn small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation() {
 }
 
 #[test]
+fn seeded_bound_field_capacity_excludes_text_and_test_id() {
+    use crate::scene_delta::StringProperty;
+    for width in [0, 1, 10] {
+        let mut fields = vec![
+            (Field::Text, 50),
+            (Field::String(StringProperty::TestId), 51),
+        ];
+        fields.extend((0..width).map(|i| (Field::HostStyle(i), i)));
+        let rows = [(9, &[(Field::Text, 52)][..]), (2, &fields[..]), (5, &[])];
+        let mut nodes = Declarations::default();
+        for (id, row) in rows {
+            nodes
+                .resolve(
+                    id,
+                    |out| {
+                        out.extend_from_slice(row);
+                        Ok(LayoutKind::Container)
+                    },
+                    |binding| Ok::<_, ()>(u32::from(binding)),
+                )
+                .unwrap();
+        }
+        for (id, row) in rows {
+            let entry = nodes.resolve(id, |_| Err(()), |_| Err(())).unwrap();
+            assert!(nodes
+                .fields(entry)
+                .iter()
+                .map(|f| (f.field, f.binding))
+                .eq(row.iter().copied()));
+        }
+        let entry = nodes.resolve(2, |_| Err(()), |_| Err(())).unwrap();
+        let node = nodes
+            .evaluate(entry, 2, String::from("k"), |f| Ok::<_, ()>(Some(f.body)))
+            .unwrap();
+        assert_eq!((node.row.text, node.row.test_id), (Some(50), Some(51)));
+        assert_eq!(node.fields.len(), usize::from(width));
+        assert_eq!(node.fields.capacity(), node.fields.len());
+        for (i, pair) in node.fields.into_iter().enumerate() {
+            assert_eq!(pair, (Field::HostStyle(i as u16), Some(i as u32)));
+        }
+    }
+}
+
+#[test]
 fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
     let mut session = CoreSession::new(1);
     session.set_layout_driver(Some(Box::new(
@@ -311,4 +355,153 @@ fn a_second_insert_at_the_front_keeps_each_binding_with_its_row() {
     for (id, key) in ids.into_iter().zip(["first", "next", "second"]) {
         assert_eq!(live.fields(id), &[(Field::Role, Some(String::from(key)))]);
     }
+}
+
+#[test]
+fn declared_child_uses_its_source_order_until_a_sibling_arrives() {
+    let mut s = CoreSession::new(1);
+    s.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let node = |name: &str| Node {
+        row: Row {
+            key: name.into(),
+            text: Some(String::from(name)),
+            test_id: None,
+        },
+        declaration: 1,
+        kind: LayoutKind::Text,
+        fields: Vec::new(),
+        children: Vec::new(),
+    };
+    let put = |turn: &mut Turn<'_>, parent, rows| {
+        reconcile(
+            turn,
+            parent,
+            rows,
+            &Instances::default(),
+            &mut Instances::default(),
+            String::as_str,
+            String::eq,
+            |_, _, _, _| Ok(()),
+        )
+    };
+    let parent = s
+        .turn(|turn| {
+            let p = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            put(turn, p, vec![node("a")])?;
+            Ok(p)
+        })
+        .unwrap();
+    let held = s.reader();
+    let a = held.child_order(parent).get(0).unwrap();
+    assert!(s.keyed.parents.get(parent.bits()).is_none());
+    // A deletion needs the old rendered rank even after the source changes.
+    assert!(s
+        .turn(|turn| {
+            assert_eq!(put(turn, parent, vec![]), Ok(()));
+            Err::<(), _>(CoreFault::TypeMismatch)
+        })
+        .is_err());
+    assert!(s.keyed.parents.get(parent.bits()).is_none());
+    assert_eq!(s.collection(parent).unwrap().iter().next(), Some(a));
+    let append = |turn: &mut Turn<'_>| {
+        assert_eq!(turn.document_order(a)?, [0]);
+        turn.layout_node(
+            "tail",
+            Some(parent),
+            LayoutKind::Text,
+            Constraints::default(),
+            StyleSite::default(),
+        )
+    };
+    assert!(s
+        .turn(|turn| {
+            append(turn)?;
+            Err::<(), _>(CoreFault::TypeMismatch)
+        })
+        .is_err());
+    assert!(s.keyed.parents.get(parent.bits()).is_none());
+    let tail = s.turn(append).unwrap();
+    s.turn(|turn| {
+        put(turn, parent, vec![node("a"), node("b")])?;
+        assert_eq!(turn.document_order(a)?, [0]);
+        assert_eq!(turn.document_order(tail)?, [2]);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.reader().child_order(parent).get(2), Some(tail));
+    assert_eq!(held.child_order(parent).len(), 1);
+    assert_eq!(held.child_order(parent).get(0), Some(a));
+}
+
+#[test]
+fn nearby_collections_share_a_page_but_keep_their_generations() {
+    let mut s = CoreSession::new(1);
+    s.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let mount = |turn: &mut Turn<'_>| {
+        let parent = turn.layout_node(
+            "",
+            None,
+            LayoutKind::Container,
+            Constraints::default(),
+            StyleSite::default(),
+        )?;
+        attach(turn, parent)?;
+        Ok(parent)
+    };
+    let ids = s
+        .turn(|turn| (0..33).map(|_| mount(turn)).collect::<Result<Vec<_>, _>>())
+        .unwrap();
+    assert_eq!(s.keyed.items.iter().count(), 3);
+    let held = s.keyed.clone();
+    assert!(matches!(
+        held.items.get(2),
+        Some(CollectionGroup::One(c)) if c.base.parent == ids[32]
+    ));
+    let first = ids[0];
+    let stale = SlotId {
+        generation: first.generation + 1,
+        ..first
+    };
+    assert!(s.collection(stale).is_none());
+    s.keyed.detach(stale);
+    assert!(s.collection(first).is_some());
+    let change = |turn: &mut Turn<'_>| {
+        turn.remove(first)?;
+        let base = turn.collection(ids[1]).unwrap().base();
+        turn.apply_keyed(KeyedReceipt {
+            base,
+            edits: vec![],
+        })
+    };
+    assert!(s
+        .turn(|turn| {
+            change(turn)?;
+            Err::<(), _>(CoreFault::TypeMismatch)
+        })
+        .is_err());
+    assert!(s.collection(first).is_some());
+    assert_eq!(s.collection(ids[1]).unwrap().base().version, 0);
+    s.turn(change).unwrap();
+    assert!(s.collection(first).is_none());
+    assert_eq!(s.collection(ids[1]).unwrap().base().version, 1);
+    assert!(held.get(first).is_some());
+    assert_eq!(held.get(ids[1]).unwrap().base().version, 0);
+    assert!(core::ptr::eq(
+        held.get(ids[2]).unwrap(),
+        s.collection(ids[2]).unwrap()
+    ));
+    s.turn(|turn| ids[1..16].iter().try_for_each(|id| turn.remove(*id)))
+        .unwrap();
+    assert_eq!(s.keyed.items.iter().count(), 2);
+    assert!(ids[16..].iter().all(|id| s.collection(*id).is_some()));
 }

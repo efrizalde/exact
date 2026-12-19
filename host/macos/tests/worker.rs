@@ -126,6 +126,19 @@ fn focus_observers_receive_captured_input_without_keyboard_handlers() {
 }
 
 #[test]
+fn editor_accessibility_commits_only_without_a_shared_editor() {
+    let field = include_str!("../swift/Field.swift");
+    assert_eq!(
+        field
+            .matches("setAccessibleText(value, using: super.setAccessibilityValue)")
+            .count(),
+        2
+    );
+    assert!(field.contains("!sameMacFieldValue(text, field.draftText)"));
+    assert!(field.contains("if !editing, let host = field.host"));
+}
+
+#[test]
 fn editor_keys_link_only_for_fields_with_key_handlers() {
     let config = MacosAppConfig::defaults_for("Keys");
     for tag in ["input", "textarea"] {
@@ -402,34 +415,6 @@ fn retain_focus_links_only_for_plans_with_a_policy() {
 }
 
 #[test]
-fn only_authored_mac_focus_rings_select_the_override() {
-    let config = MacosAppConfig::defaults_for("Focus");
-    for (node, expected) in [
-        (r#"text "Hello""#, false),
-        (r#"text "Hello" outline="none""#, false),
-        (r#"input aria-label="Query""#, false),
-        (r#"input aria-label="Query" outline="none""#, true),
-        (
-            r#"button outline-style="none":
-      text "Search""#,
-            true,
-        ),
-    ] {
-        let plan = contract::compile(&format!("component App:\n  view:\n    {node}\n")).unwrap();
-        let selected = select_for_plan(&plan, &config, true);
-        assert_eq!(selected.focus_ring_override, expected, "{node}");
-        let (_, swift) = emit_links(&selected);
-        assert_eq!(
-            swift.contains("SceneFlag.suppressFocusRing"),
-            expected,
-            "{node}"
-        );
-        exact_core_link::emit_appkit(&plan, false, false, selected.native_hints, false)
-            .unwrap_or_else(|error| panic!("{node}: {error}"));
-    }
-}
-
-#[test]
 fn only_marked_grouped_rows_link_appkit_lines() {
     let config = MacosAppConfig::defaults_for("Lines");
     for (src, expected) in [
@@ -446,6 +431,10 @@ fn only_marked_grouped_rows_link_appkit_lines() {
         let selected = select_for_plan(&plan, &config, true);
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("site.grouped_edges"), !expected.is_empty());
+        assert_eq!(
+            swift.contains("!snapshot.hiddenByAuthor(id)"),
+            !expected.is_empty()
+        );
         let policies = exact_core_plan::presentation::resolve(&plan);
         let edges: Vec<_> = policies
             .iter()
@@ -950,6 +939,7 @@ fn routed_lists_post_navigation_and_read_only_the_shown_viewport() {
         assert!(sheet_header.contains("ExactSheetGeometry"));
         assert!(!header.contains("ExactSheetGeometry"));
         assert!(swift.contains("final class AppRoutePane"));
+        assert!(swift.contains("pane(node, source.generation) === current"));
         assert!(swift.contains("final class MacRouteSheet: NSWindow"));
         let pushes = contract::compile(
             &include_str!("mail/navigation.contract")
@@ -1219,6 +1209,7 @@ fn inset_reads_select_appkit_samples_without_changing_window_style() {
             assert!(!selected.opening_cover);
             let (header, swift) = emit_links(&selected);
             assert_eq!(swift.contains("class AppViewport"), reads, "{style}");
+            assert_eq!(swift.contains(r"view.observe(\.safeAreaInsets)"), reads);
             let extra = selected.screen_insets || selected.window_content_insets;
             assert_eq!(header.contains("resize_with_window_insets"), extra);
             assert_eq!(
@@ -1416,6 +1407,9 @@ fn appkit_date_picker_links_with_its_bounds_reader() {
             assert_eq!(selected.archive_plan.date_picker, expected, "{kind}");
             let (_, swift) = emit_links(&selected);
             assert_eq!(swift.contains("NSDatePicker"), expected, "{kind}");
+            if expected {
+                assert!(swift.contains("snapshot.acceptsTarget(nodeId, generation: generation)"));
+            }
         }
     }
 }
@@ -1490,5 +1484,7 @@ component Choice(id: string, choose: action):
     }
 }
 
+#[path = "worker/focus_ring.rs"]
+mod focus_ring;
 #[path = "worker/viewport.rs"]
 mod viewport;

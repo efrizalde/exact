@@ -33,41 +33,37 @@ pub fn register(prefix: &str, header: &mut String, registry: &mut String) {
     *registry += &format!("let takeClipboardWrites = {prefix}take_clipboard\n");
 }
 
-pub fn attach(
+/// Compile and link a Swift 6 adapter static archive (plus `ExactModules` when not already
+/// built by another attached package) into `out`.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::build) fn attach_swift_adapter(
     out: &Path,
     sdk: &str,
     triple: &str,
     swift_cache_root: &Path,
+    has_exact_modules: bool,
+    adapter_module: &str,
+    extra_include: Option<&Path>,
+    adapter_sources: Vec<PathBuf>,
     args: &mut Vec<String>,
     link: Option<&mut Vec<String>>,
 ) -> Result<()> {
-    let package = root().join("modules/packages/clipboard/swift");
-    let include = package.join("include");
-    let generated = out.join("ExactClipboardCore.swift");
-    let schema = exact_module_schema::codegen::generate_swift6(
-        &exact_pkg_clipboard::schema(),
-        "core",
-        "ExactModules",
-    )
-    .map_err(|e| e.to_string())?;
-    fs::write(&generated, schema.content).map_err(|e| format!("{}: {e}", generated.display()))?;
     let flags = if link.is_some() {
         native_views::reuse::cache_flags(swift_cache_root)?
     } else {
         vec![]
     };
-    for (module, sources) in [
-        (
+    let mut modules: Vec<(&str, Vec<PathBuf>)> = Vec::new();
+    if !has_exact_modules {
+        modules.push((
             "ExactModules",
             vec![root().join("modules/apple-runtime/ExactModules.swift")],
-        ),
-        (
-            "ExactClipboardAdapter",
-            vec![generated, package.join("ExactClipboard.swift")],
-        ),
-    ] {
+        ));
+    }
+    modules.push((adapter_module, adapter_sources));
+    for (module, sources) in modules {
         let archive = out.join(format!("lib{module}.a"));
-        let module_dir = if link.is_some() && module == "ExactClipboardAdapter" {
+        let module_dir = if link.is_some() && module == adapter_module {
             native_views::reuse::sdk_directory(out, module, args)?
         } else {
             out.to_path_buf()
@@ -86,8 +82,11 @@ pub fn attach(
             sdk,
             "-target",
             triple,
-            "-I",
-            &include.display().to_string(),
+        ]);
+        if let Some(include) = extra_include {
+            command.extend(strings(&["-I", &include.display().to_string()]));
+        }
+        command.extend(strings(&[
             "-I",
             &out.display().to_string(),
             "-emit-library",
@@ -95,7 +94,7 @@ pub fn attach(
             "-emit-module",
             "-emit-module-path",
             &module_path.display().to_string(),
-        ]);
+        ]));
         command.extend_from_slice(&flags);
         if link.is_some() && module == "ExactModules" {
             command.extend([
@@ -110,12 +109,49 @@ pub fn attach(
         command.extend(["-o".into(), archive.display().to_string()]);
         run_swift(&command, swift_cache_root)?;
     }
-    args.extend(strings(&["-I", &include.display().to_string()]));
-    link.unwrap_or(args).extend(strings(&[
+    if let Some(include) = extra_include {
+        args.extend(strings(&["-I", &include.display().to_string()]));
+    }
+    let linker = link.unwrap_or(args);
+    linker.extend(strings(&[
         "-L",
         &out.display().to_string(),
-        "-lExactClipboardAdapter",
-        "-lExactModules",
+        &format!("-l{adapter_module}"),
     ]));
+    if !has_exact_modules {
+        linker.push("-lExactModules".into());
+    }
     Ok(())
+}
+
+pub fn attach(
+    out: &Path,
+    sdk: &str,
+    triple: &str,
+    swift_cache_root: &Path,
+    args: &mut Vec<String>,
+    link: Option<&mut Vec<String>>,
+) -> Result<()> {
+    let package = root().join("modules/packages/clipboard/swift");
+    let include = package.join("include");
+    let generated = out.join("ExactClipboardCore.swift");
+    let schema = exact_module_schema::codegen::generate_swift6(
+        &exact_pkg_clipboard::schema(),
+        "core",
+        "ExactModules",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(&generated, schema.content).map_err(|e| format!("{}: {e}", generated.display()))?;
+    attach_swift_adapter(
+        out,
+        sdk,
+        triple,
+        swift_cache_root,
+        false,
+        "ExactClipboardAdapter",
+        Some(&include),
+        vec![generated, package.join("ExactClipboard.swift")],
+        args,
+        link,
+    )
 }

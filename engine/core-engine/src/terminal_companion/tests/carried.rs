@@ -176,5 +176,18 @@ fn a_new_window_reads_each_repeated_declaration_once() {
     };
     assert!(has(&first, "accept-0") && !has(&next, "accept-0"));
     assert!(has(&next, "accept-100") && !has(&first, "accept-100"));
+    #[cfg(debug_assertions)]
+    {
+        let core = engine.session.as_ref().unwrap().core();
+        let before = core.counters().reader_row_reads;
+        let replay = engine.extract_terminal_companion::<true>(next.revision);
+        let reads = core.counters().reader_row_reads - before;
+        assert_eq!(replay, next);
+        let items = engine.view.last.as_ref().unwrap().tables.items.len();
+        assert!(
+            (next.nodes.len()..=items).contains(&(reads as usize)),
+            "{reads} reads for {items} items"
+        );
+    }
     assert_eq!(engine.view.sites.repeated_reads.get(), 2);
 }

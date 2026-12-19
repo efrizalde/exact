@@ -21,6 +21,72 @@ use contract_syntax::{Expr, File, Span, Stmt};
 use contract_types::strings::Strings;
 use std::path::Path;
 
+#[derive(Clone)]
+pub(crate) struct FetchGrants {
+    span: Span,
+    lines: Vec<String>,
+}
+
+impl FetchGrants {
+    #[cfg(feature = "ts-imports")]
+    pub(crate) fn read(program: &oxc_ast::ast::Program<'_>, text: &str) -> Option<Box<Self>> {
+        let export = exact_js_admit::app_grant_export(program, &mut Default::default()).ok()??;
+        if export.fetch.is_empty() {
+            return None;
+        }
+        let before = &text[..export.range.start];
+        let line = before.matches('\n').count() as u32 + 1;
+        let col = before.rsplit('\n').next()?.len() as u32 + 1;
+        let end = col + text[export.range].lines().next()?.len() as u32;
+        Some(Box::new(Self {
+            span: Span::at(line, col, end, 0),
+            lines: export.fetch,
+        }))
+    }
+
+    pub(crate) fn warning(
+        &self,
+        file: &File,
+        plan: &exact_plan::Plan,
+        root: &Path,
+    ) -> Option<CompileError> {
+        if !exact_core_plan::has_app_sources(plan) {
+            return None;
+        }
+        let entry = root.join("app.ts");
+        if entry.is_symlink()
+            && !entry
+                .canonicalize()
+                .ok()?
+                .starts_with(root.canonicalize().ok()?)
+        {
+            return None;
+        }
+        let modules = module_uses(file);
+        let grant = self.lines.iter().find(|line| {
+            !modules
+                .iter()
+                .any(|(required, _, _)| required.iter().any(|g| g == "net.fetch" || g == *line))
+                && !plan.fetches.iter().any(|row| {
+                    exact_data_seam::grants::admitting(line, None, plan.str(row.origin)).is_some()
+                })
+        })?;
+        let name = if exact_grants::GrantSet::parse(grant).is_ok() {
+            grant.as_str()
+        } else {
+            "net.fetch"
+        };
+        Some(CompileError {
+            pass: "warning",
+            id: "grant-stateless-fetch".into(),
+            message: format!("`{name}` has no effect on a stateless TypeScript source. It cannot enable `fetch`. For network reads, declare a `source` with a `url` in Contract."),
+            span: self.span,
+            file: Some(entry.into()),
+            related: Box::new([]),
+        })
+    }
+}
+
 /// A device the runner gates, and the Contract that reaches it.
 struct Device {
     /// The row of `runner/src/device.rs`.

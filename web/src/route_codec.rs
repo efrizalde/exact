@@ -1,96 +1,59 @@
-//! Compiled per-app typed URL, static-redirect, and synchronous-guard codec (LLP 1212 D4).
-//!
-//! Replaces the legacy comment-macro `route-url.js` template by emitting one compact JavaScript
-//! codec directly from the validated route IR. Supports `#fragment` (aligned with
-//! `exact_location::url::encode_fragment`), typed path/query parameters (`Text`, `SafeUint`,
-//! `SafeInt`, `Bool`, `Enum`), route-scoped query parameters, single-hop static redirects, and
-//! server/client-agreed synchronous `when` guards, paying zero bytes for unused features (P9).
+//! Compile the plan's typed URL codec and static redirects. Guards run after
+//! slot initialization so the same URL reader works at cold entry (LLP 1212 D4).
 
 use crate::plan::Plan;
 use crate::resource::quote;
 use serde_json::{json, Value as Json};
 
-/// Declared parameter value kind for typed route path/query codecs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub(crate) enum ParamType {
-    Text,
-    SafeUint,
-    SafeInt,
-    Bool,
-    Enum(Vec<String>),
-}
-
-/// One typed parameter declared on a route (either a `:name` path capture or a route-scoped query).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ParamSpec {
-    pub name: String,
-    pub ty: ParamType,
-    pub required: bool,
-    pub identity: bool,
-    pub default_value: String,
-}
-
-/// Pure synchronous guard expression evaluated identically in Rust and emitted JS.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub(crate) enum GuardExpr {
-    ParamEq { name: String, value: String },
-    ParamNe { name: String, value: String },
-    QueryEq { name: String, value: String },
-    QueryNe { name: String, value: String },
-    QueryPresent { name: String },
-    StateSlot { slot: usize },
-    Not(Box<GuardExpr>),
-    And(Vec<GuardExpr>),
-    Or(Vec<GuardExpr>),
-}
-
-/// Synchronous `when` guard on a route redirecting to `redirect_to` when `allow` evaluates false.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SyncGuard {
-    pub route: String,
-    pub allow: GuardExpr,
-    pub redirect_to: String,
-    pub status: u16,
+#[derive(Clone)]
+struct QuerySpec {
+    name: String,
+    required: bool,
+    identity: bool,
+    default_value: String,
 }
 
 /// Single-hop static redirect from a disjoint source pattern to a declared target route.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct StaticRedirect {
-    pub from_pattern: String,
-    pub to_route: String,
-    pub param_map: Vec<(String, String)>,
-    pub status: u16,
+    from_pattern: String,
+    to_route: String,
+    param_map: Vec<(String, String)>,
+    status: u16,
 }
 
 /// One route row in the compiled codec IR.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct RouteSpec {
     pub name: String,
-    pub pattern: String,
-    pub parent: Option<u32>,
-    pub tab: bool,
-    pub notfound: bool,
-    pub presentation: exact_plan::RoutePresentation,
-    pub path_params: Vec<ParamSpec>,
-    pub query_params: Vec<ParamSpec>,
-    pub static_pages: Option<Vec<String>>,
+    pattern: String,
+    parent: Option<u32>,
+    tab: bool,
+    notfound: bool,
+    presentation: exact_plan::RoutePresentation,
+    query_params: Vec<QuerySpec>,
+    types: serde_json::Map<String, Json>,
+    static_pages: Option<Vec<String>>,
 }
 
-/// Full per-app codec specification compiled to JavaScript from the validated route IR.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+impl RouteSpec {
+    pub(crate) fn path_params(&self) -> impl Iterator<Item = &str> {
+        let pattern = if self.notfound { "" } else { &self.pattern };
+        pattern.split('/').filter_map(|part| part.strip_prefix(':'))
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct CodecSpec {
     pub routes: Vec<RouteSpec>,
-    pub shared_queries: Vec<String>,
-    pub numbered_queries: Vec<String>,
-    pub preserve_query_order: bool,
-    pub reserve_literals: bool,
-    pub identity_queries: Vec<String>,
+    shared_queries: Vec<String>,
+    numbered_queries: Vec<String>,
+    preserve_query_order: bool,
+    reserve_literals: bool,
+    identity_queries: Vec<String>,
     pub redirects: Vec<StaticRedirect>,
-    pub guards: Vec<SyncGuard>,
-    pub has_splits: bool,
-    pub has_open_window: bool,
+    has_splits: bool,
+    has_open_window: bool,
 }
 
 #[derive(Clone, Default)]
@@ -110,15 +73,10 @@ pub(crate) fn read_options(plan: &mut Plan, manifest: &Json) -> Result<(), Strin
         return Err("web_routes.client_shell requires a router at /".into());
     }
     plan.facts.route_options.reserve_literals = opts["reserved_literals"] == true;
-    if plan.facts.route_options.reserve_literals
-        && (!plan.route_params.is_empty()
-            || !plan.redirects.is_empty()
-            || plan
-                .routes
-                .iter()
-                .any(|r| r.tab || plan.route_static_pages(r).is_some()))
-    {
-        return Err("web_routes.reserved_literals requires plain routes without typed parameters, tabs, redirects or static pages".into());
+    if plan.facts.route_options.reserve_literals {
+        if let Some(why) = contract::reserved_literals_refusal(plan) {
+            return Err(why.into());
+        }
     }
     if let Some(names) = opts["numbered_queries"].as_array() {
         for name in names {
@@ -145,81 +103,50 @@ impl CodecSpec {
             .iter()
             .map(|q| plan.str(q.name).to_owned())
             .collect();
-        let mut identity_queries = Vec::new();
-        for p in &plan.route_params {
-            if p.is_query && p.identity {
-                let name = plan.str(p.name).to_owned();
-                if !identity_queries.contains(&name) {
-                    identity_queries.push(name);
-                }
-            }
-        }
-        let param_ty = |p: &exact_plan::RouteParamsRow| match p.kind {
-            exact_plan::RouteParamKind::Text => ParamType::Text,
-            exact_plan::RouteParamKind::SafeUint => ParamType::SafeUint,
-            exact_plan::RouteParamKind::SafeInt => ParamType::SafeInt,
-            exact_plan::RouteParamKind::Bool => ParamType::Bool,
-            exact_plan::RouteParamKind::Enum => ParamType::Enum(
-                plan.str(p.enum_values)
-                    .split(',')
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            ),
-        };
-        let routes = plan
+        let mut routes: Vec<_> = plan
             .routes
             .iter()
-            .enumerate()
-            .map(|(route_idx, r)| {
-                let pattern = plan.str(r.pattern);
-                let path_params = if r.notfound {
-                    Vec::new()
-                } else {
-                    pattern
-                        .split('/')
-                        .filter_map(|seg| seg.strip_prefix(':'))
-                        .map(|name| {
-                            let declared = plan.route_params.iter().find(|p| {
-                                p.route.0 as usize == route_idx
-                                    && !p.is_query
-                                    && plan.str(p.name) == name
-                            });
-                            ParamSpec {
-                                name: name.to_owned(),
-                                ty: declared.map_or(ParamType::Text, param_ty),
-                                required: true,
-                                identity: true,
-                                default_value: String::new(),
-                            }
-                        })
-                        .collect()
-                };
-                let query_params: Vec<ParamSpec> = plan
-                    .route_params
-                    .iter()
-                    .filter(|p| p.route.0 as usize == route_idx && p.is_query)
-                    .map(|p| ParamSpec {
-                        name: plan.str(p.name).to_owned(),
-                        ty: param_ty(p),
-                        required: p.required,
-                        identity: p.identity,
-                        default_value: plan.str(p.default_value).to_owned(),
-                    })
-                    .collect();
-                RouteSpec {
-                    name: plan.str(r.name).to_owned(),
-                    pattern: pattern.to_owned(),
-                    parent: r.parent.map(|p| p.0),
-                    tab: r.tab,
-                    notfound: r.notfound,
-                    presentation: r.presentation,
-                    path_params,
-                    query_params,
-                    static_pages: plan.route_static_pages(r),
-                }
+            .map(|r| RouteSpec {
+                name: plan.str(r.name).to_owned(),
+                pattern: plan.str(r.pattern).to_owned(),
+                parent: r.parent.map(|p| p.0),
+                tab: r.tab,
+                notfound: r.notfound,
+                presentation: r.presentation,
+                query_params: Vec::new(),
+                types: serde_json::Map::new(),
+                static_pages: plan.route_static_pages(r),
             })
             .collect();
+        let mut identity_queries = Vec::new();
+        for p in &plan.route_params {
+            use exact_plan::RouteParamKind::*;
+            let row = &mut routes[p.route.0 as usize];
+            let name = plan.str(p.name);
+            if p.is_query {
+                if p.identity && !identity_queries.iter().any(|q| q == name) {
+                    identity_queries.push(name.to_owned());
+                }
+                row.query_params.push(QuerySpec {
+                    name: name.to_owned(),
+                    required: p.required,
+                    identity: p.identity,
+                    default_value: plan.str(p.default_value).to_owned(),
+                });
+            }
+            let descriptor = match p.kind {
+                Text => continue,
+                SafeUint => json!("u"),
+                SafeInt => json!("i"),
+                Bool => json!("b"),
+                Enum => json!(plan
+                    .str(p.enum_values)
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()),
+            };
+            row.types.insert(name.to_owned(), descriptor);
+        }
         let redirects = plan
             .redirects
             .iter()
@@ -240,25 +167,6 @@ impl CodecSpec {
                 })
             })
             .collect();
-        let guards = plan
-            .route_guards
-            .iter()
-            .filter_map(|g| {
-                let route = plan.routes.get(g.route.0 as usize)?;
-                let target = plan.routes.get(g.redirect_to.0 as usize)?;
-                let slot_name = plan.str(g.slot_name);
-                let slot = plan
-                    .slots
-                    .iter()
-                    .position(|s| plan.str(s.name) == slot_name)?;
-                Some(SyncGuard {
-                    route: plan.str(route.name).to_owned(),
-                    allow: GuardExpr::StateSlot { slot },
-                    redirect_to: plan.str(target.pattern).to_owned(),
-                    status: 302,
-                })
-            })
-            .collect();
         Self {
             routes,
             shared_queries,
@@ -267,7 +175,6 @@ impl CodecSpec {
             numbered_queries: plan.facts.route_options.numbered_queries.clone(),
             identity_queries,
             redirects,
-            guards,
             has_splits: !plan.route_splits.is_empty(),
             has_open_window: crate::route_window::enabled(plan),
         }
@@ -291,13 +198,13 @@ impl CodecSpec {
         let mut seen = HashSet::<_, BuildHasherDefault<DefaultHasher>>::default();
         self.routes
             .iter()
-            .flat_map(|r| &r.path_params)
-            .filter(|param| seen.insert(key(&param.name)))
-            .map(|param| param.name.clone())
+            .flat_map(RouteSpec::path_params)
+            .filter(|name| seen.insert(key(name)))
+            .map(str::to_owned)
             .collect()
     }
 
-    pub(crate) fn all_query_names(&self) -> Vec<String> {
+    fn all_query_names(&self) -> Vec<String> {
         let mut names = self.shared_queries.clone();
         for r in &self.routes {
             for q in &r.query_params {
@@ -309,38 +216,19 @@ impl CodecSpec {
         names
     }
 
-    pub(crate) fn has_route_scoped_queries(&self) -> bool {
+    fn has_route_scoped_queries(&self) -> bool {
         self.routes.iter().any(|r| !r.query_params.is_empty())
     }
 
     pub(crate) fn has_typed_params(&self) -> bool {
-        self.routes.iter().any(|r| {
-            r.path_params
-                .iter()
-                .chain(&r.query_params)
-                .any(|p| p.ty != ParamType::Text)
-        })
-    }
-
-    pub(crate) fn needs_encoder(&self) -> bool {
-        !self.all_query_names().is_empty()
-            || !self.identity_queries.is_empty()
-            || !self.redirects.is_empty()
-            || !self.guards.is_empty()
-            || self.has_open_window
-            || self.routes.iter().filter(|r| !r.notfound && r.tab).count() >= 2
-            || self
-                .routes
-                .iter()
-                .any(|r| r.notfound || r.pattern.split('/').any(|p| p.starts_with(':')))
+        self.routes.iter().any(|r| !r.types.is_empty())
     }
 }
 
-pub(crate) fn plan_needs_encoder(plan: &Plan) -> bool {
+pub(crate) fn prelude_encodes(plan: &Plan) -> bool {
     !plan.query_params.is_empty()
-        || plan.route_params.iter().any(|p| p.is_query && p.identity)
+        || plan.route_params.iter().any(|p| p.is_query)
         || !plan.redirects.is_empty()
-        || !plan.route_guards.is_empty()
         || crate::route_window::enabled(plan)
         || plan.routes.iter().filter(|r| !r.notfound && r.tab).count() >= 2
         || plan.routes.iter().any(|route| {
@@ -352,74 +240,11 @@ pub(crate) fn plan_needs_encoder(plan: &Plan) -> bool {
         })
 }
 
-#[cfg(test)]
-impl GuardExpr {
-    fn emit_js(&self) -> String {
-        match self {
-            Self::ParamEq { name, value } => {
-                format!("(p[{}]==={})", quote(name), quote(value))
-            }
-            Self::ParamNe { name, value } => {
-                format!("(p[{}]!=={})", quote(name), quote(value))
-            }
-            Self::QueryEq { name, value } => {
-                format!("(q.get({})==={})", quote(name), quote(value))
-            }
-            Self::QueryNe { name, value } => {
-                format!("(q.get({})!=={})", quote(name), quote(value))
-            }
-            Self::QueryPresent { name } => format!("q.has({})", quote(name)),
-            Self::StateSlot { slot } => {
-                format!("(typeof s{slot}!=='undefined'&&Boolean(s{slot}))")
-            }
-            Self::Not(inner) => format!("(!{})", inner.emit_js()),
-            Self::And(items) => {
-                if items.is_empty() {
-                    "true".into()
-                } else {
-                    format!(
-                        "({})",
-                        items
-                            .iter()
-                            .map(Self::emit_js)
-                            .collect::<Vec<_>>()
-                            .join("&&")
-                    )
-                }
-            }
-            Self::Or(items) => {
-                if items.is_empty() {
-                    "false".into()
-                } else {
-                    format!(
-                        "({})",
-                        items
-                            .iter()
-                            .map(Self::emit_js)
-                            .collect::<Vec<_>>()
-                            .join("||")
-                    )
-                }
-            }
-        }
-    }
-}
-
 pub(crate) fn split_parts(pattern: &str, notfound: bool) -> Vec<&str> {
     if notfound || pattern == "/" {
         Vec::new()
     } else {
         pattern.trim_start_matches('/').split('/').collect()
-    }
-}
-
-fn emit_type_descriptor(ty: &ParamType) -> Json {
-    match ty {
-        ParamType::Text => json!("s"),
-        ParamType::SafeUint => json!("u"),
-        ParamType::SafeInt => json!("i"),
-        ParamType::Bool => json!("b"),
-        ParamType::Enum(variants) => json!(variants),
     }
 }
 
@@ -434,6 +259,7 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
     let mut by_route: std::collections::BTreeMap<&str, Vec<String>> =
         std::collections::BTreeMap::new();
     let mut has_settled = false;
+    let mut forwards_next = false;
     for g in &plan.route_guards {
         let Some(route) = plan.routes.get(g.route.0 as usize) else {
             continue;
@@ -445,11 +271,10 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
         let accepts_next = plan.route_params.iter().any(|rp| {
             rp.route.0 as usize == target_idx && rp.is_query && plan.str(rp.name) == "next"
         }) || plan.query_params.iter().any(|q| plan.str(q.name) == "next");
+        forwards_next |= accepts_next;
         let pred_js = crate::expr::expr(plan, g.predicate)?;
         let res_ids = plan.route_guard_resources(g);
-        if !res_ids.is_empty() {
-            has_settled = true;
-        }
+        has_settled |= !res_ids.is_empty();
         let res_js = res_ids
             .iter()
             .map(u32::to_string)
@@ -483,17 +308,31 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
         js.push_str(&format!("{}:[{}]", quote(rname), rules.join(",")));
     }
     js.push_str("};");
-    let hold_check = if has_settled {
-        "if(g[3].length&&!g[3].every(r=>routeSettled.has(r)))return {...cur,held:true};"
+    let (hold_check, set_hold_true, set_hold_false, hold_replace) = if has_settled {
+        (
+            "if(g[3].length&&!g[3].every(r=>routeSettled.has(r)))return {...cur,held:true};",
+            "routeSetHold(true);",
+            "routeSetHold(false);",
+            "const wasH=routeHolding;routeSetHold(false);const op=wasH&&nav.stack.length>1?'replace':'open';",
+        )
     } else {
-        ""
+        ("", "", "", "const op='open';")
+    };
+    let (original, forward) = if forwards_next {
+        (
+            "const origFull=d.url+(d.fragment?'#'+d.fragment:'');",
+            "const target=routeURL(t,true);\
+if(target.row.name!==cur.row.name&&g[2]&&!t.includes('next='))t+=(t.includes('?')?'&':'?')+'next='+urlEncode(origFull);",
+        )
+    } else {
+        ("", "")
     };
     // The session opens the initial URL before the slots and guard table exist.
     // Hoist only the binding so routeMove's typeof check waits for this assignment.
     // routeGuardEnforce checks the initial stack before the first view.
     js.push_str(&format!(
         "var routeAdmit=d=>{{\
-const origFull=d.url+(d.fragment?'#'+d.fragment:'');\
+{original}\
 let cur=d,hop=0,red=false;\
 while(hop++<routeRows.length){{\
 const gs=routeGuards[cur.row.name];if(!gs)break;\
@@ -503,8 +342,7 @@ for(const g of gs){{\
 let ok=false;try{{ok=g[0]()===true;}}catch{{ok=false;}}\
 if(!ok){{\
 let t=g[1];\
-const target=routeURL(t,true);\
-if(target.row.name!==cur.row.name&&g[2]&&!t.includes('next='))t+=(t.includes('?')?'&':'?')+'next='+urlEncode(origFull);\
+{forward}\
 cur=routeURL(t,true);red=true;moved=true;break;\
 }}\
 }}\
@@ -513,21 +351,6 @@ if(!moved)break;\
 if(red){{cur.redirected=true;cur.status=302;}}\
 return cur;}};"
     ));
-    let set_hold_true = if has_settled {
-        "routeSetHold(true);"
-    } else {
-        ""
-    };
-    let set_hold_false = if has_settled {
-        "routeSetHold(false);"
-    } else {
-        ""
-    };
-    let hold_replace = if has_settled {
-        "const wasH=routeHolding;routeSetHold(false);const op=wasH&&nav.stack.length>1?'replace':'open';"
-    } else {
-        "const op='open';"
-    };
     js.push_str(&format!(
         "function routeGuardEnforce(){{\
 const stack=nav.stack;if(!stack.length)return;\
@@ -588,7 +411,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         .filter(|r| {
             !r.notfound
                 && r.tab
-                && r.path_params.is_empty()
+                && r.path_params().next().is_none()
                 && !r.query_params.iter().any(|q| q.required)
         })
         .map(|r| r.name.as_str())
@@ -596,24 +419,10 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     let destinations = spec.routes.iter().filter(|r| !r.notfound && !r.tab).count();
     let has_tab_contexts = tab_contexts.len() >= 2 && destinations > 0;
     let share_contexts = has_tab_contexts && destinations > 1;
-    let ancestor_tab = |start: usize| -> Option<&str> {
-        let mut current = spec.routes.get(start)?.parent;
-        for _ in 0..spec.routes.len() {
-            let idx = current? as usize;
-            let row = spec.routes.get(idx)?;
-            if row.tab && tab_contexts.contains(&row.name.as_str()) {
-                return Some(row.name.as_str());
-            }
-            current = row.parent;
-        }
-        tab_contexts.first().copied()
-    };
-
     let rows: Vec<Json> = spec
         .routes
         .iter()
-        .enumerate()
-        .map(|(idx, r)| {
+        .map(|r| {
             let parts = split_parts(&r.pattern, r.notfound);
             let spell: Vec<String> = parts
                 .iter()
@@ -646,7 +455,15 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
                 if !share_contexts {
                     row["contexts"] = json!(tab_contexts);
                 }
-                let default = ancestor_tab(idx);
+                let default = super::locations::ancestor_tab(
+                    &tab_contexts,
+                    r.parent,
+                    spec.routes.len(),
+                    |idx| {
+                        let row = spec.routes.get(idx as usize)?;
+                        Some((&row.name, row.parent))
+                    },
+                );
                 if share_contexts || default.is_some() {
                     row["defaultContext"] = json!(default);
                 }
@@ -686,16 +503,8 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
                     row["req"] = json!(req);
                 }
             }
-            if has_typed {
-                let mut types = serde_json::Map::new();
-                for p in r.path_params.iter().chain(&r.query_params) {
-                    if p.ty != ParamType::Text {
-                        types.insert(p.name.clone(), emit_type_descriptor(&p.ty));
-                    }
-                }
-                if !types.is_empty() {
-                    row["types"] = Json::Object(types);
-                }
+            if !r.types.is_empty() {
+                row["types"] = json!(r.types);
             }
             if spec.has_splits {
                 let mut anc = Vec::new();
@@ -737,7 +546,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         keys.push("paramNames");
         data["paramNames"] = json!(param_names);
     }
-    if has_queries || has_scoped_queries {
+    if has_queries {
         keys.push("queryNames");
         data["queryNames"] = json!(query_names);
     }
@@ -747,33 +556,30 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
             .iter()
             .map(|rd| {
                 let parts = split_parts(&rd.from_pattern, false);
-                let map: Vec<[&str; 2]> = rd
-                    .param_map
-                    .iter()
-                    .map(|(d, s)| [d.as_str(), s.as_str()])
-                    .collect();
-                json!([parts, rd.to_route, map, rd.status])
+                json!([parts, rd.to_route, rd.param_map, rd.status])
             })
             .collect();
-        data["routeRedirects"] = json!(redirect_rows);
+        keys.push("routeRedirects");
+        data["routeRedirects"] = Json::Array(redirect_rows);
     }
 
     if has_identity_queries {
+        keys.push("identityQueries");
         data["identityQueries"] = json!(spec.identity_queries);
     }
 
-    let mut js = String::new();
-    if has_redirects {
-        keys.push("routeRedirects");
-    }
-    if has_identity_queries {
-        keys.push("identityQueries");
-    }
-    js.push_str(&format!("const {{{}}}=", keys.join(",")));
+    let mut js = format!("const {{{}}}=", keys.join(","));
     js.push_str(&crate::sanitize::escape_inline_script(&data.to_string()));
     js.push(';');
     js.extend(include_str!("route-url-input.js").lines().map(str::trim));
-    if spec.needs_encoder() {
+    if has_path_params
+        || has_queries
+        || has_fallback
+        || has_redirects
+        || has_identity_queries
+        || spec.has_open_window
+        || tab_contexts.len() >= 2
+    {
         js.push_str(super::ROUTE_ENCODER.trim_end());
     }
 

@@ -1468,6 +1468,8 @@ fn check_prompt_fields(select: impl Fn(&exact_plan::Plan) -> bool) {
 
 #[path = "image_hit_selection_tests.rs"]
 mod image_hit;
+#[path = "outline_selection_tests.rs"]
+mod outline;
 #[path = "registry_selection_tests.rs"]
 mod registry;
 #[path = "suspension_selection_tests.rs"]

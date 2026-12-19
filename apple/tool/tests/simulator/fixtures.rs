@@ -175,8 +175,12 @@ fn programs() -> Vec<Value> {
     let mut pop = app("two-outlets-pop-in-one", vec![two]);
     // The outlets share a frame; the later root paints above, so its Back receives the press.
     pop["pop"] = json!(200);
-    let mut reading = app("layout-only-reading-order", vec![reordered.clone()]);
-    reading["texts"] = json!(["Second", "First"]);
+    let mut mixed = plain.clone();
+    mixed.items[0].children.reverse();
+    mixed.items[3].children = vec![5];
+    mixed.items.push(node(5, Kind::Box, vec![4]));
+    let mut reading = app("layout-only-reading-order", vec![mixed]);
+    reading["labels"] = json!(["Second", "First"]);
     let mut last = base.clone();
     last.roots = vec![u32::MAX];
     last.items[0].node.node = u32::MAX;

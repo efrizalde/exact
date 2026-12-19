@@ -1,7 +1,7 @@
 //! The five facts of a page's structure that select parts of its control writer
 //! (LLP 1172.011.000 §7), and what each selects. The admitted writer, its recorder and the
 //! reference writer read the one rule here.
-use super::{pick, textarea, ColdControls, Hooks};
+use super::{pick, textarea, ColdControls, Hooks, RowHooks};
 use crate::plan::Plan;
 use exact_kernel_style::NodeType;
 use exact_plan::EventKind::{Change, Input};
@@ -57,6 +57,35 @@ impl ColdControls {
 }
 
 impl Hooks {
+    pub(crate) fn select_inputs(&self, plan: &Plan, rows: &mut RowHooks) {
+        use crate::projection::nodes::plan_element;
+        if rows.window_rows
+            && rows.control_dispatch.is_none()
+            && !plan.nodes.iter().any(|node| {
+                plan_element(plan, &node).is_ok_and(|(tag, _)| {
+                    matches!(tag.as_str(), "input" | "select" | "textarea" | "option")
+                })
+            })
+        {
+            rows.attrs.clear();
+        }
+        let filtered = plan.facts.cold_region.is_some() && !self.ordinary;
+        let included = |node: &exact_plan::NodesRow| {
+            !filtered || crate::regions::included(plan, node.parent, node.arm)
+        };
+        rows.row_input = plan.view_nodes().any(|(_, node)| {
+            node.node_type == NodeType::TextInput as u8 && included(&node) && !textarea(plan, &node)
+        });
+        if filtered
+            && !rows.row_input
+            && !plan.view_nodes().any(|(_, node)| {
+                included(&node) && plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "input")
+            })
+        {
+            rows.click = "";
+        }
+    }
+
     /// A removed row retires the managed controls inside it: only where one can leave the page.
     pub(super) fn retires(&self) -> bool {
         self.selected && self.removable

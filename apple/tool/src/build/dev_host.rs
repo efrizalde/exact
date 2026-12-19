@@ -10,23 +10,10 @@ use exact_apple_stamp::{
 };
 
 fn detect_sdk_metadata(simulator: bool) -> Result<SdkMetadata> {
-    let platform_name = if simulator {
-        "iphonesimulator"
-    } else {
-        "iphoneos"
-    };
-    let platform_version = run(
-        "xcrun",
-        &strings(&["--sdk", platform_name, "--show-sdk-version"]),
-    )?
-    .trim()
-    .to_string();
-    let build = run(
-        "xcrun",
-        &strings(&["--sdk", platform_name, "--show-sdk-build-version"]),
-    )?
-    .trim()
-    .to_string();
+    let (_, platform_name, _) = catalogue::names(simulator);
+    let query = |flag: &str| run("xcrun", &strings(&["--sdk", platform_name, flag]));
+    let platform_version = query("--show-sdk-version")?;
+    let build = query("--show-sdk-build-version")?;
     let xcode_out = run("xcodebuild", &strings(&["-version"]))?;
     let mut xcode = "1600".to_string();
     let mut xcode_build = "16A242d".to_string();
@@ -67,7 +54,6 @@ fn validate_commit(commit: &str) -> Result<String> {
 struct PackSpec<'a> {
     id: &'a str,
     engine: &'a str,
-    target: &'a str,
     simulator: bool,
     core_admission_digest: Option<String>,
     bundle_src: &'a Path,
@@ -124,7 +110,7 @@ fn emit_pack(out: &Path, commit: &str, spec: PackSpec<'_>) -> Result<PathBuf> {
     let manifest = HostPackManifest {
         schema_version: HOST_MANIFEST_SCHEMA_VERSION,
         commit: commit.clone(),
-        target: spec.target.into(),
+        target: catalogue::target(spec.simulator).into(),
         plan_format_version: exact_plan::FORMAT_VERSION,
         plan_format_contract: PlanFormatContract::current(),
         kernel_schema_digest: current_kernel_schema_digest(),
@@ -165,7 +151,6 @@ pub fn pack_dev_sim(out: &Path, commit: &str) -> Result<PathBuf> {
         PackSpec {
             id: "dev-sim",
             engine: "interim",
-            target: "aarch64-apple-ios-sim",
             simulator: true,
             core_admission_digest: None,
             bundle_src: &prepared.host.join("Hello.app"),
@@ -189,7 +174,6 @@ pub fn pack_dev_device(out: &Path, commit: &str) -> Result<PathBuf> {
         PackSpec {
             id: "dev-device",
             engine: "core",
-            target: "aarch64-apple-ios",
             simulator: false,
             core_admission_digest: Some(CORE_ADMISSION_DIGEST.into()),
             bundle_src: &product.bundle,

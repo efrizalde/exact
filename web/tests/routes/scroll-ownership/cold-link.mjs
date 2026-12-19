@@ -502,7 +502,7 @@ export function coldEntryTests({test, label, observe, prepare}) {
     assert.deepEqual(await trace(full, null, null, 0), unsplitExpected);
     const reason = 'a same-visit arrival without a scroll record cancels the older wait before load';
     const early = "if(restore==='same'&&!saved){routeScrollWaiting=null;return;}";
-    const resetLoop = 'for(const node of routeScrollers()){node.scrollLeft=0;node.scrollTop=0;}';
+    const resetLoop = 'for(const node of reset)place(node,0,0);';
     const withoutEarly = source => once(once(source, early, ''), resetLoop,
       "if(restore!=='same'||saved)"+resetLoop);
     const {work} = prepare();

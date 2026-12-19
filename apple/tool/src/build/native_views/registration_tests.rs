@@ -129,7 +129,7 @@ fn seeded_relink_adds_and_removes_providers_against_the_same_host_object() {
             sdk: &sdk,
             sdk_name: "macosx",
             triple,
-            clipboard: false,
+            has_exact_modules: false,
         };
         let mut sources = vec![];
         let links = providers.attach_development(&ctx, &mut sources).unwrap();
@@ -193,7 +193,7 @@ fn clipboard_writer_keeps_providers_private_to_registration() {
         sdk: &sdk,
         sdk_name: "macosx",
         triple: "arm64-apple-macos14",
-        clipboard: true,
+        has_exact_modules: true,
     };
     let mut args = vec![];
     let mut link = vec![];
@@ -270,7 +270,7 @@ fn seeded_installed_provider_cannot_import_a_removed_sibling() {
         sdk: &sdk,
         sdk_name: "macosx",
         triple: "arm64-apple-macos14",
-        clipboard: false,
+        has_exact_modules: false,
     };
     let mut template = packages(dir, &["one"], "template");
     template.routes.clear();

@@ -1068,7 +1068,7 @@ pub fn entry_source(
     }
     let export = grant_export(path, text, &mut grants).map_err(|e| e.message)?;
     let mut source = text.to_owned();
-    if let Some(start) = export {
+    if let Some(start) = export.map(|e| e.range.start) {
         source.replace_range(start..start + "export".len(), "      ");
     }
     Ok((source, grants))
@@ -1081,24 +1081,40 @@ pub struct GrantError {
 }
 
 /// Check the same declaration without rewriting the entry or invoking the TypeScript tools.
-pub fn check_app_grants(text: &str) -> Result<(), GrantError> {
-    grant_export("app.ts".as_ref(), text, &mut GrantedCapabilities::default()).map(|_| ())
+pub fn check_app_grants(text: &str) -> Result<Option<GrantExport>, GrantError> {
+    grant_export("app.ts".as_ref(), text, &mut GrantedCapabilities::default())
 }
 
 fn grant_export(
     path: &std::path::Path,
     text: &str,
     grants: &mut GrantedCapabilities,
-) -> Result<Option<usize>, GrantError> {
+) -> Result<Option<GrantExport>, GrantError> {
     use oxc_allocator::Allocator;
-    use oxc_ast::ast::{Declaration, Expression, Statement};
     use oxc_parser::Parser;
     use oxc_span::SourceType;
 
     let arena = Allocator::default();
     let ty = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let parsed = Parser::new(&arena, text, ty).parse();
-    for stmt in &parsed.program.body {
+    app_grant_export(&parsed.program, grants)
+}
+
+#[derive(Debug)]
+pub struct GrantExport {
+    pub range: Range<usize>,
+    /// Only the app plan can say whether another consumer needs these lines.
+    pub fetch: Vec<String>,
+}
+
+/// Read the same grant declaration when the compiler already parsed the entry for imports.
+pub fn app_grant_export(
+    program: &oxc_ast::ast::Program<'_>,
+    grants: &mut GrantedCapabilities,
+) -> Result<Option<GrantExport>, GrantError> {
+    use oxc_ast::ast::{Declaration, Expression, Statement};
+
+    for stmt in &program.body {
         let Statement::ExportDeclaration(export) = stmt else {
             continue;
         };
@@ -1129,11 +1145,15 @@ fn grant_export(
             _ => None,
         }
         .ok_or_else(|| error("declare grants as a standalone export const grants = '…'"))?;
+        let mut fetch = Vec::new();
         for line in literal.lines().map(str::trim) {
             match line {
                 "clock" => grants.clock = true,
                 "timers" => return Err(error(STATELESS_TIMER_ERROR)),
                 "crypto.random" => grants.crypto_random = true,
+                _ if line.split_whitespace().next() == Some("net.fetch") => {
+                    fetch.push(line.to_owned())
+                }
                 _ if line.split_whitespace().next() == Some("sqlite.open") => {
                     return Err(error(
                         "Named TypeScript sources receive only their Contract arguments and have no SQLite provider. Remove `sqlite.open` from `grants`.",
@@ -1142,7 +1162,10 @@ fn grant_export(
                 _ => {}
             }
         }
-        return Ok(Some(export.span.start as usize));
+        return Ok(Some(GrantExport {
+            range: export.span.start as usize..export.span.end as usize,
+            fetch,
+        }));
     }
     Ok(None)
 }

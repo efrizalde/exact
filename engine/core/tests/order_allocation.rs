@@ -1077,3 +1077,110 @@ fn a_run_of_unchanged_choices_needs_no_copy() {
     requests(true);
     assert_eq!(requests(true), requests(false));
 }
+
+#[test]
+fn each_field_run_needs_only_its_directory_entry() {
+    use exact_core::{
+        keyed::{instances::Instances, tree},
+        scene_delta::Field,
+    };
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session.turn(|turn| turn.create_text("row")).unwrap();
+    let mut next = Instances::default();
+    for value in [1, 2] {
+        let before = next.clone();
+        let fields = vec![(Field::Role, Some(value))];
+        let original = fields.as_ptr();
+        session
+            .turn(|turn| {
+                REQUEST.set(Some((0, usize::MAX)));
+                let result = tree::publish_fields(
+                    turn,
+                    id,
+                    fields,
+                    &before,
+                    &mut next,
+                    i32::eq,
+                    |_, _, _, _| Ok(()),
+                );
+                let (_, left) = REQUEST.replace(None).unwrap();
+                assert_eq!(usize::MAX - left, 1);
+                result
+            })
+            .unwrap();
+        assert_eq!(next.fields(id).as_ptr(), original);
+        assert_eq!(next.fields(id)[0].1, Some(value));
+        if value == 2 {
+            assert_eq!(before.fields(id)[0].1, Some(1));
+        }
+    }
+}
+
+#[test]
+fn a_fresh_child_only_copies_its_label_into_the_scene() {
+    use exact_core::{
+        keyed::{instances::Instances, text::Row, tree, Scalar},
+        layout_seam::LayoutKind,
+        CoreSession,
+    };
+
+    for name in [None, Some(""), Some("a/b:β")] {
+        let mut s = CoreSession::new(17);
+        s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+        let label = "長".repeat(337);
+        let node = tree::Node {
+            row: Row {
+                key: "key".into(),
+                text: Some(label.clone()),
+                test_id: name.map(str::to_owned),
+            },
+            declaration: 42,
+            kind: LayoutKind::Text,
+            fields: vec![],
+            children: vec![],
+        };
+        let parent = s
+            .turn(|turn| {
+                let id = turn.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Default::default(),
+                    Default::default(),
+                )?;
+                REQUEST.set(Some((label.len(), usize::MAX)));
+                let result = tree::reconcile(
+                    turn,
+                    id,
+                    vec![node],
+                    &Instances::default(),
+                    &mut Instances::default(),
+                    String::as_str,
+                    String::eq,
+                    |_, _, _, _| Ok(()),
+                );
+                let (_, left) = REQUEST.replace(None).unwrap();
+                result?;
+                assert_eq!(usize::MAX - left, 1);
+                Ok(id)
+            })
+            .unwrap();
+        let rows = s.collection(parent).unwrap();
+        let child = rows.iter().next().unwrap();
+        let row = rows.row(child).unwrap();
+        assert_eq!(rows.base().version, 1);
+        assert_eq!(row.text_role(), Some((true, name)));
+        assert_eq!(
+            row.fields(),
+            &[
+                Scalar::Utf8("key".into()),
+                Scalar::Utf8(label),
+                Scalar::Bool(name.is_some()),
+                Scalar::Utf8(name.unwrap_or_default().into()),
+                Scalar::Bool(true),
+                Scalar::U32(42),
+                Scalar::U32(LayoutKind::Text as u32)
+            ]
+        );
+    }
+}

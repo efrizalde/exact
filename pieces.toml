@@ -507,6 +507,7 @@ grow = [
   [414, "Plan the drawing roles and link the query worker and presenter from the same Rust sources (LLP 1231.000 D30)."],
   [178, "Record a native drawing release and prepare signed content against it without a compiler (LLP 1231.000 D30)."],
   [11, "Link the artwork compositor separately from the button projector (LLP 1231.000 D30)."],
+  [3, "Check Android URL commands against the APK builder’s product and reply rules (LLP 1247.000 D2)."],
 ]
 
 [[piece]]
@@ -633,6 +634,7 @@ grow = [
   [14, "Require a linked UIKit writer for authored margins (LLP 1263.000 D5.2)."],
   [1, "Select the per-app controller margin writer (LLP 1263.000 D5.3)."],
   [226, "Derive PRODUCT_NAME and NFC Unicode XID Swift module names, ICU case-folded APFS checks, XML 1.0 plist validation for linked and stamped bundles, manifest_display_entry, and parameterized UISceneDelegateClassName."],
+  [199, "Validate manifest background_tasks once to derive UIBackgroundModes and deduplicated physical BGTaskSchedulerPermittedIdentifiers slots while leaving plain apps unchanged (LLP 1266.003)."],
 ]
 
 [[piece]]
@@ -1372,6 +1374,7 @@ grow = [
   [16, "Keep the outgoing tab visible during a native crossfade of the shared navigation stack (LLP 1172.007 E7)."],
   [53, "Pin requested scroll identities and prior clip readings to the displayed AppKit worker frame (LLP 1263.000 D5)."],
   [79, "Read the preferred vertical bar edge with its UIKit owner and omit the hierarchy walk for edge-only readers (LLP 1263.000 D5)."],
+  [40, "Read sidebar availability on request and coalesce changes with the mounted UIKit page report (LLP 1263.000 D5)."],
   [131, "Read requested margin regions and guide frames from mounted UIKit views (LLP 1263.000 D5)."],
   [81, "Apply native view margins on demand and restore original inputs on reuse (LLP 1263.000 D5.2)."],
   [9, "Select UIKit view sampling and mounting for local margin and readable styles (LLP 1263.000 D2)."],
@@ -1396,6 +1399,17 @@ grow = [
   [-66, "Share native string lookups and transfer the saved lines to the AppKit Markdown reader (LLP 1186.005 D1)."],
   [288, "Link scene feedback and narrow the window mask in selected UIKit apps (LLP 1172.008.001 D3)."],
   [-6, "Share selection checks and generated tier rules while refreshing moved UIKit highlights (LLP 1172.023.000)."],
+  [61, "Resolve compiler-supplied grouped cards against UIKit inspector material and restore scene colors on release or reuse (LLP 1263.001)."],
+  [3, "Size native view clips from the published allocation before UIKit placement (LLP 1172.001)."],
+  [24, "Keep full-height UIKit strips on the mounted pixel grid and retain the last visible card through rotation (LLP 1245.000 S3)."],
+  [10, "Preserve a compact UIKit gallery position while the fitted span excludes trailing padding (LLP 1245.000 S3)."],
+  [76, "Reveal an inline UIKit caret beside a floating keyboard within existing scroll ranges (LLP 1263.002 D2)."],
+  [8, "Keep the active UIKit caret inside nested clipping views and adjusted scroll bounds (LLP 1263.002 D2)."],
+  [34, "Read the undocked UIKit keyboard guide on empty frame notifications and preserve its position through edits (LLP 1263.002 D2)."],
+  [20, "Keep local keyboard depth independent of the indicator tracks and reveal inline editors inside credited scroll edges (LLP 1263.000 D5.1 and LLP 1263.002 D2)."],
+  [9, "Respect UIKit gestures along the editor’s scroll path before revealing a docked caret (LLP 1263.002 D2)."],
+  [174, "Emit opt-in pre-scene AppDelegate BGTaskScheduler slot registration hooks and physical slot tables in exact-apple-tool while refusing prebuilt hosts (LLP 1266.003)."],
+  [233, "Link ExactBackgroundAdapter and apple/background/BackgroundHost.swift, validate declared handlers and bundled app.ibc exports against compiled Contract app sources, and report refused BGTaskScheduler slot registration (LLP 1266.003)."],
 ]
 
 [[piece]]
@@ -1483,6 +1497,7 @@ grow = [
   [159, "Record shown form edits and recheck the live choice before change in the same turn (LLP 1231.000 D22)."],
   [69, "Deliver captured field actions as recorded turns with a displayed target and a collection verdict (LLP 1231.000 D10)."],
   [22, "Cover two AppKit clip movements before a list can report velocity and bound the extra rows at both edges (LLP 1270.005)."],
+  [13, "Keep the preceding clip available on fast AppKit reversals when two forward steps exceed the leading reserve (LLP 1270.033)."],
   [4, "Publish named scroll clearance with the default fit and reproject the active inspector at its current width (LLP 1245.000 S3, LLP 1263.001 D1)."],
   [5, "Close a collection dialog on hosts without dialog event handlers (LLP 1231.000 D23)."],
   [35, "Deliver ordered file selections through the live form control in Core (LLP 1231.000 D22)."],
@@ -2172,6 +2187,7 @@ grow = [
   [15, "Share the validated pre-mount reading across admission, fixed answers and web publication (LLP 1263.000 D5)."],
   [30, "Project scroll readings with the frame and admit revision-bound updates through the existing worker queue (LLP 1263.000 D5)."],
   [39, "Keep the measured controller edge separate from document preference and physical layout (LLP 1263.000 D5)."],
+  [30, "Keep sidebar availability independent of the bar edge and omit unmeasured chrome fields (LLP 1263.000 D5)."],
   [190, "Share native view measurements across geometry readers and retire stale mounts (LLP 1263.000 D5)."],
   [24, "Publish physical and directional margins together with the two UIKit inheritance settings (LLP 1263.000 D5.2)."],
   [190, "Share mounted view measurements with local style readers and commit changed edges together (LLP 1263.000 D2)."],
@@ -3402,6 +3418,7 @@ seeded = "cargo test -p exact-android"
 interface = "engine/api/src/lib.rs"
 ceiling = 1400
 grow = [
+  [151, "Publish measured list ranges and placement requests and return gesture epochs, scroll reports and answers through JNI (LLP 1172.002.001)."],
   [-3, "Consolidate Android window entry points for app-owned previews and products (LLP 1172.008.003 D4)."],
   [4, "Carry native view measurements through the current layout and motion paths (LLP 1172.008.003 D4)."],
   [750, "Publish Android widgets and deliver native events and single-use replies through the session (LLP 1172.008.003 D4–D5)."],
@@ -3464,6 +3481,9 @@ grow = [
   [294, "Sample committed layout boxes for painting, touch and accessibility in apps that select Android layout motion (LLP 1172.012 E4)."],
   [181, "Deliver committed clipboard writes in order and discard requests from a previous foreground session."],
   [211, "Seed and refresh standalone Android exactTime wall clock, UTC offset, time zone, and locale behind P9 exact_wall_clock (LLP 1027.000.000)."],
+  [15, "Carry the sizing bit in Android field hints and reject growing textareas when the editor is absent (LLP 1245.001 D3)."],
+  [37, "Release URL commands after a successful frame acknowledgement or a command-only turn (LLP 1247.000 D2)."],
+  [92, "Send the active gradient ramp to Android when the gradient or its colour scheme changes (LLP 1066)."],
 ]
 
 [[piece]]
@@ -3481,6 +3501,7 @@ grow = [
   [950, "Select app libraries, compile the public API and verify Android release packages (LLP 1172.008.003 D3)."],
   [13, "Give the release wrapper and staged plan precedence in Cargo."], [42, "Bind the wrapper and handle both Cargo plan settings in 41 lines, with one line from the integrated catalogue check."], [14, "Read the Cargo plan setting from the resolved env table as JSON."], [2, "Take the app and ceiling an APK is built from, and the manifest its library is exported for."], [30, "Sign an APK only when Hello's build script admitted the plan it stages."], [2, "Enable android+relr dynamic relocation packing in android/tool/src/build.rs."], [215, "Link opt-in delivery through exact-android-hello, measure it against its own ledger row, and build it hourly, per LLP 1172.014."], [14, "Link the manifest the app's resolved module slices contribute to, per LLP 1172.008 E10."], [568, "Package the game: ExactSurfaceActivity, libexact_surface.so linked for Android, and each game's baked Vulkan bundle as an asset, signed with a development key kept outside the tree, made owner-only and never the published package, and verified from the signed package's own entries by name, storage, the Activity's class, bundle framing and the host's decode, load alignment, exports and needed libraries, badging with target API 35, and signature, per LLP 1183.014 N11, N12, N13."], [1, "Pass --cfg=exact_baked_shaders when building release libexact_surface.so (LLP 1221.000 D3.1)."], [594, "Add two-stage, race-free, non-circular verify-hybrid command and W1 tests for hybrid and embedded-world APKs (LLP 1224.000 D3)."], [16, "Hold the game's sole Activity in the display's natural orientation and refuse a signed package with missing/rotating orientation or duplicate activity/application elements, read through one manifest-tree attribute reader shared with the native-extraction check (LLP 1183.014 N7)."], [9, "Admit the local-dev origin rewrite asset in a hybrid APK only with --allow-cleartext (LLP 1224.000 D3)."], [413, "Add canonical fail-closed app.json worlds parser, gen-world-table generator, cross-world symbol isolation checks, and W1 tests (LLP 1225.001 D2)."], [85, "LLP 1226.001 D3: Android world_table and hybrid_verify support for opt-in EXASBND1 world assets"], [14, "LLP 1227 D3: wire open_aaudio_stream into generated exact-android-world-table Library::open_audio"], [1, "Name libaaudio.so among the libraries the platform provides to the game package, which links it since AAudio landed (LLP 1183.014 N13)."], [2, "LLP 1232.002 D2: refuse raw @compute and @workgroup_size WGSL markers in Android hybrid release binaries in android/tool/src/hybrid_verify.rs."], [10, "Widen Android hybrid_verify.rs WGSL markers with 10 high-specificity binding and helper tokens (LLP 1233.000 D1.6)."], [50, "Allow hybrid APK verification to fall back from Android platform TARGET_SDK to the highest installed platforms/android-N (N >= TARGET_SDK) while preserving the strict pin for Hello and game builds."], [40, "Allow bundled local image assets under assets/app_assets/ in hybrid APK verification with preserved <=16 non-image entry bound, uncompressed-size empty check, and path traversal/extension validation."], [19, "LLP 1239 D3: support [package.metadata.exact.world] capabilities = true in android/tool/src/world_table.rs."], [7, "LLP 1239 D3: dispatch vector-swarm Vulkan shader bundle verification in android/tool/src/hybrid_verify.rs."], [37, "Add gen-launch-exls CLI and hybrid_verify.rs EXLS v1 allowlist, digest verification, and P9 zero-launch enforcement (LLP 1240.002 D3)."], [7, "LLP 1244 D1: verify P9 zero-world DEX isolation for ExactWorldGlyphs in android/tool/src/hybrid_verify.rs."], [1, "Dispatch chronobounce Vulkan shader bundle verification in android/tool/src/hybrid_verify.rs."], [38, "Allow uncompressed bundled .mp4/.m4v assets under assets/app_assets/ with per-clip and total size caps and seeded tests in android/tool/src/hybrid_verify.rs (LLP 1042)."], [48, "Allow uncompressed bundled .ttf/.otf font assets and JSON-validated assets/font-stacks.json with per-file/total caps and seeded tests in android/tool/src/hybrid_verify.rs (LLP 1019)."], [8, "Require uncompressed storage for assets/app.plan and assets/font-stacks.json in verify-hybrid so JSON and EXLS plan-digest validation always run."], [24, "Unify all 5 built-in worlds in check_surface_world_isolation and switch verify-hybrid check_cleartext to a fail-closed allowlist."], [97, "Bake and verify SVG assets against the compiled plan (LLP 1115.003)."], [92, "Check plan, bytecode and Android native entry points together (LLP 1208)."], [238, "Check palette selection against the Android package and source plan (LLP 1095)."], [13, "Refuse missing project directories and unreadable or non-file app manifests in hybrid verification."],
   [2, "Verify P9 WallClockNative class and JNI export parity against exactTime() plans (LLP 1027.000.000)."],
+  [18, "Stage Android URL grants and verify both sides of the selected JNI bridge (LLP 1247.000 D2)."],
 ]
 
 [[piece]]
@@ -4049,6 +4070,9 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [63, "Restore a horizontal strip after AppKit clamps its reading position during a pane or safe area resize (LLP 1252 D3)."],
+  [2, "Include the focused AppKit segmented control in window Tab traversal (LLP 1252 D3)."],
+  [1, "Keep the focused AppKit view with a moving inspector while identifying shared field editors separately (LLP 1263.001 D1)."],
   [3, "Translate the AppKit document on both axes for uniform safe area changes (LLP 1253.000 D1)."],
   [2, "Honor a changed scrollTop when the AppKit inspector has no vertical travel (LLP 1252 D3)."],
   [38, "Preserve the inspector reader when AppKit moves clearance between edges before placing the pane (LLP 1252 D3)."],

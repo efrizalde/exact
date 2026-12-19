@@ -178,7 +178,8 @@ uint8_t exact_session_next_view_geometry(void *, size_t *cursor, ExactContentOwn
 int32_t exact_session_update_view_geometry(void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *);
 typedef struct {
     uint32_t relation;
-    uint16_t kinds, vertical_bar_edge;
+    uint16_t kinds;
+    uint8_t vertical_bar_edge, sidebar_available;
     uint32_t available;
     ExactSegmentRect frame;
     ExactSafeAreaInsets insets;

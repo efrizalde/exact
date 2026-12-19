@@ -696,6 +696,20 @@ impl KeyedCollection {
         });
     }
 }
+/// A consecutive insertion advances the mixed rank while keeping
+/// the same following box, even across a zero-width site marker.
+pub(crate) enum InsertPoint {
+    Before(SlotId),
+    Next { at: u32, following: Option<SlotId> },
+}
+
+const GROUP: usize = 16;
+#[derive(Clone)]
+enum CollectionGroup {
+    One(KeyedCollection),
+    Many([Option<Rc<KeyedCollection>>; GROUP]),
+}
+
 #[derive(Clone)]
 pub(crate) struct Collections {
     session: u64,
@@ -703,7 +717,7 @@ pub(crate) struct Collections {
     pub(crate) windows: Directory<crate::window::Window>,
     orders: OrderPool,
     parents: Directory<CountedOrderTree>,
-    items: Directory<KeyedCollection>,
+    items: Directory<CollectionGroup>,
     /// The style program every row of a declared tree starts from, compiled once.
     row_site: Option<StyleSite>,
 }
@@ -712,7 +726,12 @@ impl Collections {
         self.parents
             .drop_with_async(async |tree| tree.drop_async().await)
             .await;
-        self.items.drop_async().await;
+        self.items
+            .drop_with_async(async |group| {
+                drop(group);
+                crate::stepped::yield_checkpoint().await;
+            })
+            .await;
         self.windows.drop_async().await;
         self.window_owners.drop_async().await;
     }
@@ -727,11 +746,76 @@ impl Collections {
             row_site: None,
         }
     }
+    fn address(parent: SlotId) -> (u64, usize) {
+        let slot = parent.slot as usize;
+        ((slot / GROUP) as u64, slot % GROUP)
+    }
     pub fn get(&self, parent: SlotId) -> Option<&KeyedCollection> {
-        self.items.get(parent.bits())
+        let (group, index) = Self::address(parent);
+        let item = match self.items.get(group)? {
+            CollectionGroup::One(item) => item,
+            CollectionGroup::Many(items) => items[index].as_deref()?,
+        };
+        (item.base.parent == parent).then_some(item)
     }
     fn edit(&mut self, parent: SlotId) -> &mut KeyedCollection {
-        self.items.get_mut(parent.bits()).expect("validated source")
+        let (group, index) = Self::address(parent);
+        match self.items.get_mut(group) {
+            Some(CollectionGroup::One(item)) if item.base.parent == parent => item,
+            Some(CollectionGroup::Many(items)) => Rc::make_mut(
+                items[index]
+                    .as_mut()
+                    .filter(|c| c.base.parent == parent)
+                    .expect("validated source"),
+            ),
+            _ => unreachable!("validated source"),
+        }
+    }
+    fn attach(&mut self, collection: KeyedCollection) -> Result<(), CoreFault> {
+        let (group, index) = Self::address(collection.base.parent);
+        let Some(page) = self.items.get_mut(group) else {
+            self.items.put(group, CollectionGroup::One(collection));
+            return Ok(());
+        };
+        if let CollectionGroup::One(old) = page {
+            let (_, other) = Self::address(old.base.parent);
+            if other == index {
+                return Err(CoreFault::StaleBase);
+            }
+            let mut items = core::array::from_fn(|_| None);
+            items[index] = Some(Rc::new(collection));
+            let CollectionGroup::One(first) =
+                core::mem::replace(page, CollectionGroup::Many(items))
+            else {
+                unreachable!()
+            };
+            let CollectionGroup::Many(items) = page else {
+                unreachable!()
+            };
+            items[other] = Some(Rc::new(first));
+        } else if let CollectionGroup::Many(items) = page {
+            if items[index].is_some() {
+                return Err(CoreFault::StaleBase);
+            }
+            items[index] = Some(Rc::new(collection));
+        }
+        Ok(())
+    }
+    fn detach(&mut self, parent: SlotId) {
+        if self.get(parent).is_none() {
+            return;
+        }
+        let (group, index) = Self::address(parent);
+        if matches!(self.items.get(group), Some(CollectionGroup::Many(_))) {
+            let Some(CollectionGroup::Many(items)) = self.items.get_mut(group) else {
+                unreachable!()
+            };
+            items[index] = None;
+            if items.iter().any(Option::is_some) {
+                return;
+            }
+        }
+        self.items.remove(group);
     }
 }
 impl CoreSession {
@@ -801,10 +885,13 @@ impl Turn<'_> {
                 s.keyed.orders.clone(),
             )?;
             s.scratch.journal.before_keyed(&s.keyed)?;
-            let order = s.keyed.children(parent);
-            order.insert_in_turn(order.len(), parent, 0)?;
-            s.keyed.items.put(parent.bits(), collection);
-            Ok(())
+            if collection.binding.declared_kind.is_none()
+                || s.keyed.parents.get(parent.bits()).is_some()
+            {
+                let order = s.keyed.children(parent)?;
+                order.insert_in_turn(order.len(), parent, 0)?;
+            }
+            s.keyed.attach(collection)
         })
     }
     pub fn set_local_count(
@@ -863,7 +950,14 @@ impl Turn<'_> {
                 .get(p)
                 .ok_or(CoreFault::StaleBase)?
                 .validate(base, edits)?;
-            s.begin_keyed(base)
+            s.begin_keyed(base)?;
+            // A removal changes the source before it detaches the child.
+            if s.keyed.parents.get(p.bits()).is_none()
+                && edits.iter().any(|e| !matches!(e, KeyedEdit::Update { .. }))
+            {
+                s.keyed.children(p)?;
+            }
+            Ok(())
         })?;
         let result = self.apply_edits(p, edits, inserted);
         if let Err(e) = result {
@@ -892,16 +986,87 @@ impl Turn<'_> {
         self.session.unmount_node(id, handled_parent)
     }
 
+    #[inline(always)]
+    fn mount_row(
+        &mut self,
+        p: SlotId,
+        before: &mut InsertPoint,
+        text: &str,
+        kind: LayoutKind,
+        site: Option<StyleSite>,
+    ) -> Result<SlotId, CoreFault> {
+        let site = match site.or_else(|| self.session.keyed.row_site.clone()) {
+            Some(site) => site,
+            None => {
+                let rule = crate::style_ir::StyleRule::initial_content_box();
+                let site = StyleSite::new(crate::style_ir::StyleIr::compile(&[rule])?);
+                self.session.keyed.row_site = Some(site.clone());
+                site
+            }
+        };
+        self.layout_node_before(
+            text,
+            Some(p),
+            kind,
+            Constraints::default(),
+            site,
+            Some(before),
+        )
+    }
+
+    #[inline(always)]
+    fn install_row(
+        &mut self,
+        p: SlotId,
+        id: SlotId,
+        at: u32,
+        row_fields: RowFields,
+        inserted: Option<&mut Vec<SlotId>>,
+    ) -> Result<(), CoreFault> {
+        let c = self.session.keyed.edit(p);
+        if let RowFields::Generic(ref slice) = row_fields {
+            c.add_key(&slice[c.schema.key_field])?;
+        }
+        c.order.insert_in_turn(at, id, 1)?;
+        c.rows.put(
+            id.bits(),
+            KeyedRow {
+                fields: row_fields,
+                local_count: 0,
+                position: at,
+            },
+        );
+        #[cfg(debug_assertions)]
+        {
+            c.visits += 1;
+        }
+        // A later edit can move this row away from the insertion index.
+        if let Some(slots) = inserted {
+            slots.try_reserve(1)?;
+            slots.push(id);
+        }
+        Ok(())
+    }
+
     fn apply_edits(
         &mut self,
         p: SlotId,
         edits: &mut Vec<KeyedEdit>,
         mut inserted: Option<&mut Vec<SlotId>>,
     ) -> Result<(), CoreFault> {
-        let detached = self.session.detach_leading_rows(p, edits)?;
+        let positioned = self
+            .session
+            .keyed
+            .get(p)
+            .unwrap()
+            .binding
+            .render_with_position
+            .is_some();
+        let detached = self.session.detach_leading_rows(p, edits, positioned)?;
+        let mut next = None;
         for (i, edit) in edits.drain(..).enumerate() {
+            let prior = next.take();
             let c = self.session.keyed.get(p).unwrap();
-            let positioned = c.binding.render_with_position.is_some();
             let n = c.order.len();
             let mut positions = 0..0;
             match edit {
@@ -909,7 +1074,10 @@ impl Turn<'_> {
                     let text = c.label(&fields, at, 0)?;
                     let named = c.binding.named_text;
                     let is_declared = c.binding.declared_kind.is_some();
-                    let anchor = c.order.select_logical(at).ok();
+                    let mut point = match prior {
+                        Some((index, point)) if index == at => point,
+                        _ => InsertPoint::Before(c.order.select_logical(at).unwrap_or(p)),
+                    };
                     let (kind, site) = if let Some(index) = c.binding.declared_kind {
                         let Some(Scalar::U32(tag)) = fields.get(usize::from(index)) else {
                             return Err(CoreFault::TypeMismatch);
@@ -919,50 +1087,13 @@ impl Turn<'_> {
                     } else {
                         (LayoutKind::Text, Some(StyleSite::default()))
                     };
-                    // Every declared row shares one program, where each compiled its own.
-                    let site = match site.or_else(|| self.session.keyed.row_site.clone()) {
-                        Some(site) => site,
-                        None => {
-                            let rule = crate::style_ir::StyleRule::initial_content_box();
-                            let site = StyleSite::new(crate::style_ir::StyleIr::compile(&[rule])?);
-                            self.session.keyed.row_site = Some(site.clone());
-                            site
-                        }
-                    };
-                    let id = self.layout_node_before(
-                        &text,
-                        Some(p),
-                        kind,
-                        Constraints::default(),
-                        site,
-                        Some(anchor.unwrap_or(p)),
-                    )?;
+                    let id = self.mount_row(p, &mut point, &text, kind, site)?;
+                    next = Some((at + 1, point));
                     if named {
                         self.stage_row_name::<true>(id, &fields)?;
                     }
                     let row_fields = RowFields::new(fields, is_declared, self.session, id);
-                    let c = self.session.keyed.edit(p);
-                    if let RowFields::Generic(ref slice) = row_fields {
-                        c.add_key(&slice[c.schema.key_field])?;
-                    }
-                    c.order.insert_in_turn(at, id, 1)?;
-                    c.rows.put(
-                        id.bits(),
-                        KeyedRow {
-                            fields: row_fields,
-                            local_count: 0,
-                            position: at,
-                        },
-                    );
-                    #[cfg(debug_assertions)]
-                    {
-                        c.visits += 1;
-                    }
-                    // A later edit can move this row away from the insertion index.
-                    if let Some(slots) = &mut inserted {
-                        slots.try_reserve(1)?;
-                        slots.push(id);
-                    }
+                    self.install_row(p, id, at, row_fields, inserted.as_deref_mut())?;
                     positions = at + 1..n + 1;
                 }
                 KeyedEdit::Update { id, fields } => {
@@ -1004,9 +1135,10 @@ impl Turn<'_> {
                         )
                     };
                     let c = self.session.keyed.edit(p);
-                    // Each collection entry contributes one row. Only the parent's
-                    // mixed child order can include zero-width markers.
-                    let (at, _) = c.order.remove_in_turn(id)?;
+                    if positioned || i >= detached {
+                        let (at, _) = c.order.remove_in_turn(id)?;
+                        positions = at..n - 1;
+                    }
                     if let Some(key) = &key {
                         c.drop_key(key);
                     }
@@ -1016,7 +1148,6 @@ impl Turn<'_> {
                         c.visits += 1;
                     }
                     self.retire_row(id, (i < detached).then_some(p))?;
-                    positions = at..n - 1;
                 }
                 KeyedEdit::Move { id, .. } | KeyedEdit::MoveBefore { id, .. } => {
                     let old = c.order.rank_logical(id)?;

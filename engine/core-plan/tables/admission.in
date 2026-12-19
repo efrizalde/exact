@@ -232,6 +232,7 @@ admission! {
         ("style.stroke_miterlimit", Metadata),
         ("style.fill_rule", Metadata),
         ("style.clip_rule", Metadata),
+        ("style.transform", Metadata),
         ("style.fill_opacity", Metadata),
         ("style.cx", Metadata),
         ("style.cy", Metadata),
@@ -324,6 +325,7 @@ admission! {
         ("handlers.event.change", Metadata),
         ("handlers.event.submit", Metadata),
         ("handlers.event.close", Metadata),
+        ("handlers.event.toggle", Metadata),
         ("handlers.event.cancel", Metadata),
         ("handlers.event.focus", Metadata),
         ("handlers.event.blur", Metadata),
@@ -356,6 +358,8 @@ admission! {
         ("handlers.event.keyboardgeometrychange", Metadata),
         ("handlers.event.panrelease", Metadata),
         ("command.showModal", Metadata),
+        ("command.showPopover", Metadata),
+        ("command.hidePopover", Metadata),
         ("command.close", Metadata),
         ("command.focus", Metadata),
         ("command.blur", Metadata),
@@ -375,7 +379,8 @@ admission! {
         ContainIntrinsicHeight,
     }
     // Literal none leaves plain labels and the listed UIKit controls unchanged.
-    // A passive box can exclude its contents from a UIKit selection group.
+    // A passive box can suppress its outline or exclude its contents
+    // from a UIKit selection group.
     plain_text_none {
         UserSelect,
         OutlineStyle => uikit(TextInput),
@@ -458,6 +463,9 @@ admission! {
     field_events {
     }
 }
+
+// AppKit selects this window command through the ordered host drain.
+const PAGE_ZOOM_COMMAND: &str = "setPageZoom";
 
 // This command changes layout in the action's own turn.
 const ROOT_FONT_COMMAND: &str = "setRootFontSize";

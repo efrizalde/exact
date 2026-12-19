@@ -203,6 +203,19 @@ internal inline fun plainLineWidth(
     return ceil(advance(buffer, text.length))
 }
 
+internal fun typefaceKey(fontFamily: Int, weight: Int, italic: Boolean): Long {
+    return ((fontFamily.toLong() and 0xFFFFL) shl 16) or
+        ((weight.toLong() and 0x7FFFL) shl 1) or
+        (if (italic) 1L else 0L)
+}
+
+internal inline fun SceneNode.syncFieldTypeface(previous: Long, apply: (Int, Int, Boolean) -> Unit): Long {
+    val weight = if (fontWeight > 0) fontWeight else 400
+    val key = typefaceKey(fontFamily, weight, italic)
+    if (previous != key) apply(fontFamily, weight, italic)
+    return key
+}
+
 /**
  * Synchronous Android text measurer called from the owner thread during layout.
  * Caches Typeface and TextPaint instances per session so repeated measurements avoid allocation.
@@ -223,12 +236,6 @@ open class TextMeasurer(
     private val shortLine = CharArray(64)
     private val drawTypefaces = HashMap<Long, Typeface>(16)
     private val drawPaints = HashMap<Long, TextPaint>(64)
-
-    private fun typefaceKey(fontFamily: Int, weight: Int, italic: Boolean): Long {
-        return ((fontFamily.toLong() and 0xFFFFL) shl 16) or
-            ((weight.toLong() and 0x7FFFL) shl 1) or
-            (if (italic) 1L else 0L)
-    }
 
     private fun typefaceFor(cache: HashMap<Long, Typeface>, fontFamily: Int, weight: Int, italic: Boolean): Typeface {
         val clamped = weight.coerceIn(100, 900)

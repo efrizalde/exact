@@ -61,18 +61,6 @@ function probe(html) {
       keptWidth:()=>[...windowHeights.values()].at(-1).width,
       state:node=>windowLists.get(node),
       restoreInFrame:()=>routeScrollRestore(true),
-      writes(node){
-        const descriptor=Object.getOwnPropertyDescriptor(Element.prototype,'scrollTop'),writes=[];
-        const state=windowLists.get(node);
-        Object.defineProperty(node,'scrollTop',{
-          get(){return descriptor.get.call(this);},
-          set(y){
-            descriptor.set.call(this,y);
-            writes.push({y,accepted:descriptor.get.call(this),current:state.indexed===state.next});
-          },
-        });
-        return writes;
-      },
     };
     function windowRows(node,row){`);
 }
@@ -185,29 +173,37 @@ async function deliveries(page) {
   expect(await waiting(page)).toBe(false);
 }
 
+function recordListWrites() {
+  const writes = window.listWrites = [];
+  const { scrollTo } = Element.prototype;
+  const top = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+  function record(node, y) {
+    if (node.dataset?.testid !== 'list') return;
+    const state = window.listCapture.state(node);
+    writes.push({ y, pixel: node.scrollTop, width: state?.heights?.width, current: state?.indexed === state?.next });
+  }
+  Object.defineProperty(Element.prototype, 'scrollTop', {
+    ...top,
+    set(y) { top.set.call(this, y); record(this, y); },
+  });
+  Element.prototype.scrollTo = function (...args) {
+    const result = scrollTo.apply(this, args);
+    record(this, args[0]?.top ?? args[1]);
+    return result;
+  };
+}
+
 async function resizedAway(page) {
   const before = await place(page, 'element', 20);
   const width = await page.getByTestId('list').evaluate(node => node.clientWidth);
   await go(page, '/detail');
   const keptWidth = await page.evaluate(() => window.listCapture.keptWidth());
   await page.setViewportSize({ width: width - 80, height: 480 });
-  await page.evaluate(() => {
-    const native = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
-    window.widthWrites = [];
-    Object.defineProperty(Element.prototype, 'scrollTop', {
-      ...native,
-      set(y) {
-        if (y && this.dataset?.testid === 'list') window.widthWrites.push({
-          y, width: window.listCapture.state(this)?.heights?.width,
-        });
-        return native.set.call(this, y);
-      },
-    });
-  });
+  await page.evaluate(recordListWrites);
   await back(page);
   await frames(page, 6);
   const after = await read(page, 'element');
-  const writes = await page.evaluate(() => window.widthWrites);
+  const writes = await page.evaluate(() => window.listWrites.filter(write => write.y));
   const newWidth = await page.getByTestId('list').evaluate((node, row) => {
     const heights = window.listCapture.state(node).heights;
     return { actual: node.clientWidth, measured: heights.width,
@@ -263,26 +259,30 @@ async function pendingIndex(page, interleaved) {
   if (interleaved) await click(page, 'shrink');
   await back(page);
   if (interleaved) expect(await waiting(page), 'a short list leaves the position pending').toBe(true);
+  await page.evaluate(recordListWrites);
   await page.getByTestId('list').evaluate((list, interleaved) => {
-    window.captureWrites = window.listCapture.writes(list);
     if (interleaved) {
       list.dispatchEvent(new Event('load'));
       document.querySelector('[data-testid=drop]').click();
     } else {
       window.listCapture.restoreInFrame();
-      requestAnimationFrame(() => { window.directRestoreWaiting = window.listCapture.waiting(); });
+      requestAnimationFrame(() => {
+        const state = window.listCapture.state(list);
+        window.firstPlacement = { y: list.scrollTop, current: state.indexed === state.next, waiting: window.listCapture.waiting() };
+      });
       document.querySelector('[data-testid=prepend]').click();
     }
   }, interleaved);
   await frames(page, 6);
-  const writes = await page.evaluate(() => window.captureWrites);
+  const writes = await page.evaluate(() => window.listWrites);
   const after = await read(page, 'element');
   const pending = await waiting(page);
   console.log(JSON.stringify({ check: 'pending index', interleaved, before, after, writes, pending }));
-  expect(writes.find(write => write.y > 0), 'the first write uses the recorded pixel while the index is behind')
+  // A port already at the saved pixel needs no write.
+  const first = interleaved ? writes.find(write => write.y > 0) : await page.evaluate(() => window.firstPlacement);
+  expect(first, 'the first placement uses the recorded pixel while the index is behind')
     .toMatchObject({ y: before.pixel, current: false });
-  if (!interleaved) expect(await page.evaluate(() => window.directRestoreWaiting),
-    'a frame restore with a stale index arms the wait').toBe(true);
+  if (!interleaved) expect(first.waiting, 'a frame restore with a stale index arms the wait').toBe(true);
   isRow(after, before, 'placement settles on the row left');
   expect(pending, 'the wait ends after placement').toBe(false);
 }
@@ -304,20 +304,10 @@ async function immediateDeparture(page) {
   expect(recorded, 'the departing entry records the last scroll write').toBe(before.pixel);
   expect(sample, 'the band sample predates the last scroll write').toBeLessThan(recorded);
   await click(page, 'change');
-  await page.evaluate(() => {
-    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
-    const writes = window.departureRestoreWrites = [];
-    Object.defineProperty(Element.prototype, 'scrollTop', {
-      ...descriptor,
-      set(y) {
-        descriptor.set.call(this, y);
-        if (this.dataset.testid === 'list') writes.push([y, descriptor.get.call(this)]);
-      },
-    });
-  });
+  await page.evaluate(recordListWrites);
   await back(page);
   const after = await read(page, 'element');
-  const writes = await page.evaluate(() => window.departureRestoreWrites);
+  const writes = await page.evaluate(() => window.listWrites.map(({ y, pixel }) => [y, pixel]));
   console.log(JSON.stringify({ check: 'immediate departure', before, recorded, sample, writes, after }));
   expect(writes.find(([requested]) => requested !== 0),
     'the first restore write places the departing entry’s recorded pixel').toEqual([recorded, recorded]);
@@ -342,7 +332,7 @@ export function registerCaptureCases({ withPage, changeDocument, engine }) {
         'state.leading=offset>0&&rows[start]', 'state.leading=offset>=0&&rows[start]',
         'an untouched port stays at its origin'],
       ['a lookup on a stale index', 'header', page => pendingIndex(page, false),
-        'if(state.indexed!==state.next)return;', '', 'the first write uses the recorded pixel'],
+        'if(state.indexed!==state.next)return;', '', 'the first placement uses the recorded pixel'],
     ];
     test('seed rejects losing the measured width at close', async () => {
       const forgetWidth = html => once(html,

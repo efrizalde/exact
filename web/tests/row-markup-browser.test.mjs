@@ -324,7 +324,7 @@ const hookStrings = [
   'turn.error=error;}return verdict;}',
   'cache.delete(key.slice(2));',
   'rows.flatMap(v=>{',
-  "if(fresh&&row.tag==='input')node.setSelectionRange",
+  "if(fresh&&row.tag==='input'&&node.selectionEnd)node.selectionEnd=0;",
   '$image(',
   "'data-symbol':",
   'else patch(node,row.children);',

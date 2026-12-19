@@ -515,7 +515,10 @@ fn exercise(case: Case) -> Result<Option<(RECT, RECT)>> {
             text.splice(edit.replaced, edit.inserted.encode_utf16());
         }
         assert_eq!(store.selection(), limit..limit);
-        assert_eq!(private.character('x' as u16)?, Some('x'));
+        let mask = exact_windows_password::Password::new(field, 1, "", 1)
+            .unwrap()
+            .display(next.0)?;
+        assert_eq!(private.character('x' as u16, &mask)?, Some('x'));
         assert!(store.take_edits().is_empty());
         drop(private);
         show(hwnd)?;

@@ -3,7 +3,7 @@ use crate::Result;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-fn literal(s: &str) -> Result<String> {
+pub(super) fn literal(s: &str) -> Result<String> {
     serde_json::to_string(s)
         .map(|quoted| quoted.replace('$', "\\$"))
         .map_err(|e| e.to_string())

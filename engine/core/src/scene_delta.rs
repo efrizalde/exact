@@ -607,6 +607,11 @@ impl ReaderProjection {
     }
     /// Resolve a host node number to its live mounted slot, before or after publication.
     pub fn resolve(&self, number: u32) -> Option<SlotId> {
+        self.with_resolved(number, |row| row.id)
+    }
+    /// Borrow the live row for a host number. While reading, keep snapshots alive
+    /// and do not write to the session that owns the borrowed pages.
+    pub fn with_resolved<R>(&self, number: u32, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
         let id = if number <= SLOT_LIMIT {
             SlotId {
                 slot: number.checked_sub(1)?,
@@ -615,7 +620,10 @@ impl ReaderProjection {
         } else {
             *self.numbers.get(number.into())?
         };
-        (self.current(id.slot) == Some(id)).then_some(id)
+        self.nodes.at(id.slot, |h| {
+            let row = self.nodes.read_row(h);
+            (row.id == id).then(|| read(&row))
+        })?
     }
     pub fn node_at(&self, index: u32) -> Option<TextNode> {
         self.nodes.select(index)

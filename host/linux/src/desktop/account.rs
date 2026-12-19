@@ -15,13 +15,16 @@ use exact_auth_door::{
 use exact_auth_oauth::AuthError;
 use exact_engine_api::{Engine, Reply};
 use exact_engine_origin::{Collecting, Origin};
-use exact_origin_state::Draws;
+use exact_origin_state::{
+    time::{launching_with, WallPoll},
+    Draws,
+};
 use exact_secrets::LeasedBackend;
 pub use product::run as run_product;
 #[cfg(feature = "script")]
 pub use product::run_script as run_script_product;
 use std::sync::{mpsc::Receiver, Arc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(super) use super::opening::Screen;
 
@@ -84,7 +87,8 @@ struct Session<'a, B: LeasedBackend + 'static> {
     born: Option<(u64, Arc<()>)>,
     view: origin::Display,
     size: (u32, u32),
-    zero: Instant,
+    wall: WallPoll,
+    timed: bool,
     answers: Receiver<Answer>,
     send: Sender<Answer>,
     input: Sender<Action>,
@@ -229,7 +233,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         if let Some(engine) = self.door.engine() {
             if self.born.is_none() {
                 self.born = Some((generation, Arc::new(())));
-                origin::clock(engine, self.zero)?;
+                self.timed = origin::clock(engine, self.wall.origin)?;
                 engine.resize(viewport(self.size));
             }
             self.view.update(engine)?;
@@ -305,7 +309,9 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
     }
 
     fn settle(&mut self) -> Result<(), String> {
-        origin::timed(self.zero, || self.pump())?
+        let now = self.wall.origin.elapsed().as_secs_f64() * 1000.;
+        wall::refresh_collection(&mut self.wall, now, self.door.engine())?;
+        launching_with(self.wall.launch(), || self.pump())
     }
 
     fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
@@ -318,7 +324,9 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         let Some(engine) = self.door.engine() else {
             return Ok(false);
         };
-        let accepted = origin::timed(self.zero, || self.view.pick_files(engine, target, wire))??;
+        let accepted = launching_with(self.wall.launch(), || {
+            self.view.pick_files(engine, target, wire)
+        })?;
         self.settle()?;
         Ok(accepted && !screen.expired())
     }
@@ -342,9 +350,15 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
     }
 
     fn deadline(&mut self) -> Option<f64> {
-        self.door
+        let due = self
+            .door
             .deadline()
-            .map(|at| at.saturating_duration_since(self.zero).as_secs_f64() * 1000.)
+            .map(|at| at.saturating_duration_since(self.wall.origin).as_secs_f64() * 1000.);
+        if self.timed && self.born.is_some() {
+            self.wall.deadline(due)
+        } else {
+            due
+        }
     }
 
     fn wake(&mut self, _: f64) -> Result<(), String> {
@@ -455,7 +469,8 @@ fn run<B: LeasedBackend + 'static>(
 ) -> Result<(), String> {
     let transport = Transport::for_issuer(&config.auth.issuer)?;
     let endpoint = format!("{}/api/me", config.auth.issuer);
-    let zero = Instant::now();
+    let wall = WallPoll::start(wall::read)?;
+    let zero = wall.origin;
     let row = font.row;
     let opener: exact_auth_door::Opener = Rc::new(move |selection, launch| {
         let links = api::account::links(selection.plan().plan());
@@ -476,7 +491,9 @@ fn run<B: LeasedBackend + 'static>(
     let wake = Arc::new(move || {
         let _ = tx.send(Action::Wake);
     });
-    let door = origin::timed(zero, || AccountDoor::open(config, store, opener, wake))??;
+    let door = launching_with(wall.launch(), || {
+        AccountDoor::open(config, store, opener, wake)
+    })?;
     let (send, answers) = mpsc::channel();
     let mut session = Session {
         #[cfg(feature = "script")]
@@ -485,7 +502,8 @@ fn run<B: LeasedBackend + 'static>(
         born: None,
         view: Default::default(),
         size,
-        zero,
+        wall,
+        timed: false,
         answers,
         send,
         input: channels.input.clone(),

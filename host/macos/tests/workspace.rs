@@ -152,18 +152,30 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     let key_start = links
         .find("typealias MacKeyListeners = MacProjectionIndex<UInt32>")
         .unwrap();
-    let key_end = links[key_start..].find("\n\"#,").unwrap();
+    let key_end = links[key_start..].find("\n\"#").unwrap();
     let key_sync = &links[key_start..key_start + key_end];
+    let wire = exact_scene::shadow::encode_base64_wire(&[exact_scene::shadow::ShadowLayer {
+        inset: false,
+        offset_x: 0.,
+        offset_y: 6.,
+        blur: 20.,
+        spread: 0.,
+        light_rgba: 0x80,
+        dark_rgba: 0x80,
+    }])
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
     fs::write(
         &source,
         [
+            include_str!("../swift/ActualSize.swift"),
             include_str!("../swift/IdentifiedView.swift"),
             include_str!("../swift/Borders.swift"),
             include_str!("../swift/Controls.swift"),
             include_str!("../swift/WorkspaceRules.swift"),
             include_str!("../swift/Scroll.swift"),
+            include_str!("../swift/StripReader.swift"),
             include_str!("../swift/NoInspectorReader.swift"),
             include_str!("../swift/SectionHeaders.swift"),
             include_str!("../swift/GroupedLines.swift"),
@@ -171,6 +183,16 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/Applier.swift"),
             appearance,
             key_sync,
+            include_str!("../swift/Router.swift"),
+            include_str!("../swift/Transform.swift"),
+            include_str!("../swift/BoxShadow.swift"),
+            exact_scene::SHADOW_SWIFT,
+            &format!("let shadowWire = {wire:?}"),
+            &format!(
+                "let macDisplayNoneMask: UInt32 = {}",
+                exact_scene::state::DISPLAYNONE
+            ),
+            include_str!("HiddenViews.swift"),
             include_str!("HotPathParity.swift"),
         ]
         .join("\n"),

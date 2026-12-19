@@ -13,6 +13,12 @@ pub struct HostPublication {
     acknowledged: u64,
 }
 impl HostPublication {
+    /// Replace the presenter, keeping any frozen epoch for the next whole scene.
+    pub fn restart_presentation(&mut self) {
+        self.recovery = self.flight.take().map(|(_, epoch)| epoch).or(self.recovery);
+        self.acknowledged = 0;
+        self.changed(true);
+    }
     pub fn changed(&mut self, route: bool) {
         self.offset_only = false;
         self.dirty = true;

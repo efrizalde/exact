@@ -20,7 +20,9 @@ pub struct NativeBand {
     pub relation: u32,
     pub kinds: u16,
     /// Zero when unmeasured, then unspecified, leading or trailing.
-    pub vertical_bar_edge: u16,
+    pub vertical_bar_edge: u8,
+    /// Zero when unmeasured, one when unavailable, two when available.
+    pub sidebar_available: u8,
     pub available: u32,
     pub frame: [f32; 4],
     pub insets: [f32; 4],
@@ -45,7 +47,9 @@ impl NativeBand {
             }
             if e.available > 1
                 || e.vertical_bar_edge > 3
-                || (e.vertical_bar_edge != 0 && (index != 0 || e.available == 0))
+                || e.sidebar_available > 2
+                || ((e.vertical_bar_edge != 0 || e.sidebar_available != 0)
+                    && (index != 0 || e.available == 0))
                 || e.kinds >= 1 << KINDS.len()
                 || !e.frame.iter().all(|n| n.is_finite())
                 || e.frame[2] < 0.

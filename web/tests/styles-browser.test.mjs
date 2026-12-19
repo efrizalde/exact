@@ -9,7 +9,6 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { decodePng } from '../../tools/browser/png.mjs';
 import { fixtureReady } from './support/browser.mjs';
-import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { publicationStyle, styleDifferences } from './support/publication-style.mjs';
@@ -286,7 +285,9 @@ test('SVG pattern tiles stay aligned through pan, zoom and resize', async () => 
   });
   expect(await fixture.exited).toBe(0);
   for (const mode of ['release', 'development']) {
-    const url = pathToFileURL(resolve(temp, 'pattern-' + mode + '.html')).href;
+    const page = Bun.file(resolve(temp, 'pattern-' + mode + '.html'));
+    using server = Bun.serve({hostname:'127.0.0.1',port:0,fetch:() => new Response(page)});
+    const url = server.url.href;
     const {targetId, sessionId} = await browser.page(url);
     const call = (name, params) => browser.cdp.send(name, params, sessionId);
     const evaluate = async expression => {

@@ -1,7 +1,7 @@
 //! `exact check`: multi-file Contract compiler diagnostics with `exact fix`-compatible
 //! structured edits and P15 editor grammar generation (`LLP 1209.009` D3, `LLP 1223.003` D2).
 
-use exact_core_plan::AdmissionHost;
+use exact_core_plan::{AdmissionHost, AdmissionSite};
 use exact_diag::{ids, Applicability, Diagnostic, FileEdit, Fix, Id, Range, Replacement};
 use exact_op::{Outcome, Request};
 use serde_json::{json, Value};
@@ -104,6 +104,38 @@ pub fn run(request: &Request) -> Outcome {
         request.flag("stdin"),
         request.flag("overlays-stdin").then_some(session),
     )
+}
+
+/// Android and iOS release builds already run the full target check.
+/// Other packagers need a Contract check only for a candidate grant.
+pub(super) fn build_grant_warning(request: &Request) -> Option<Diagnostic> {
+    if matches!(request.host, Some("android" | "windows"))
+        || (request.host == Some("ios") && request.flag("release"))
+        || request.string("store-input").is_some()
+        || request.string("expect").is_some()
+    {
+        return None;
+    }
+    let source = admit::read_entry(&request.cwd).ok()?;
+    let export = exact_js_ts_build::check_app_grants(&source).ok()??;
+    if export.fetch.is_empty() {
+        return None;
+    }
+    let report = contract::check_path(&request.cwd.join("app.contract"));
+    let warning = report
+        .diagnostics
+        .iter()
+        .find(|d| d.error.id == "grant-stateless-fetch")?;
+    let range = Range::in_text("app.ts", &source, export.range.start, export.range.end);
+    Some(compiler_diagnostic(ids::CHECK_WARNING, &warning.error).range(range))
+}
+
+fn compiler_diagnostic(id: Id, err: &contract::CompileError) -> Diagnostic {
+    if id == ids::CHECK_FINDING || id == ids::CHECK_WARNING {
+        Diagnostic::new(id, format!("[{}] {}", err.id, err.message)).actual(format!("[{}]", err.id))
+    } else {
+        Diagnostic::new(id, err.message.clone())
+    }
 }
 
 pub(super) fn check_source(
@@ -232,12 +264,7 @@ pub(super) fn check_source(
         let err = &item.error;
         let id = diag_id_for(err);
         let is_generic = id == ids::CHECK_FINDING || id == ids::CHECK_WARNING;
-        let message = if is_generic {
-            format!("[{}] {}", err.id, err.message)
-        } else {
-            err.message.clone()
-        };
-        let mut diag = Diagnostic::new(id, message);
+        let mut diag = compiler_diagnostic(id, err);
         let file = err.file.as_deref().unwrap_or(Path::new(&report.file));
         let key = file.to_string_lossy();
         let rel_file = rel_display(&request.cwd, &key);
@@ -249,8 +276,6 @@ pub(super) fn check_source(
             h["col"] = json!(err.span.col);
             h["end_col"] = json!(err.span.end_col);
             holes.push(h);
-        } else if is_generic {
-            diag = diag.actual(format!("[{}]", err.id));
         }
         if let Some(src_text) = report.files.get(key.as_ref()) {
             let index = || contract::edits::span_ranges(src_text);
@@ -306,6 +331,9 @@ pub(super) fn check_source(
             cwd: &request.cwd,
             host,
         };
+        let android_url = (host == "android")
+            .then(|| exact_core_link::android_open_url(&plan, app_dir, is_origin))
+            .and_then(Result::err);
         let mut gaps = None;
         if host != "linux" && (preview || !is_origin) {
             let mut admission_sites = admit::Sites::new();
@@ -329,7 +357,7 @@ pub(super) fn check_source(
             let admission_host = match host {
                 "macos" => AdmissionHost::AppKit,
                 "ios" => AdmissionHost::UIKit,
-                "android" => AdmissionHost::AndroidCanvas,
+                "android" => AdmissionHost::AndroidHybrid,
                 _ => AdmissionHost::CURRENT,
             };
             let admission = links.admit_on(admission_host, &plan, |id, key| {
@@ -363,6 +391,9 @@ pub(super) fn check_source(
                 &sites,
                 |k| match (preview, host, k) {
                     (true, _, _) => None,
+                    (_, "android", "command.openURL.reply") => {
+                        android_url.as_ref().map(|(_, message)| message.clone())
+                    }
                     (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
                         Some(CANVAS_ROTATION.into())
                     }
@@ -417,18 +448,30 @@ pub(super) fn check_source(
                     Default::default(),
                 );
             }
-            let paths = admit::bound_path_sites(&plan);
-            if !paths.is_empty() {
-                let fix = "Use literal geometry. You can bind fill, stroke or color to state.";
-                refuse(
-                    format!("Android cannot draw an SVG path with a dynamic d attribute. {fix}"),
-                    Some("host.android.vector".into()),
-                    Some(fix.into()),
-                    paths,
+            if exact_core_link::plan_uses_vectors(&plan) {
+                let (_, issues) = exact_vector::lower::lower_catalogue(
+                    &plan,
+                    None,
+                    exact_vector::Catalogue::Android,
                 );
+                for issue in issues {
+                    let node = exact_plan::NodesId(issue.site);
+                    let site = issue.binding.map_or(AdmissionSite::Node(node), |id| {
+                        AdmissionSite::NodeBinding(node, id)
+                    });
+                    refuse(
+                        format!(
+                            "Android cannot draw this SVG ({}). {}",
+                            issue.what, issue.fix
+                        ),
+                        Some("host.android.vector".into()),
+                        Some(issue.fix),
+                        [site].into(),
+                    );
+                }
             }
             let files: std::collections::BTreeSet<_> = exact_core_plan::file_inputs(&plan)
-                .map(exact_core_plan::AdmissionSite::Node)
+                .map(AdmissionSite::Node)
                 .collect();
             if !files.is_empty() {
                 refuse(
@@ -437,6 +480,11 @@ pub(super) fn check_source(
                     None,
                     files,
                 );
+            }
+            if let Some((key, message)) = android_url {
+                if is_origin || key != "command.openURL.reply" {
+                    refuse(message, Some(key.into()), None, Default::default());
+                }
             }
             if let Err(message) =
                 exact_core_link::app_clipboard_writer(&plan, &app_dir.join("app.json"))

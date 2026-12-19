@@ -84,6 +84,34 @@ mod sides;
 mod snapshot;
 pub mod text;
 pub use exact_schema::DialogAction;
+
+/// A dialog action for the node in the revision the host just applied (LLP 1172.023.000 §9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogCommand {
+    /// The dialog's node, with the same identity as a scene invocation target.
+    pub target: u32,
+    /// The invocation action on this target.
+    pub action: DialogAction,
+    /// Popovers retain the mounts resolved for this command through acknowledgement.
+    pub popover: Option<PopoverTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PopoverTarget {
+    pub generation: u32,
+    /// Explicit source node and mount generation. An absent source uses the window.
+    pub source: Option<(u32, u32)>,
+}
+
+#[cfg(exact_native)]
+impl DialogCommand {
+    /// Scene invocation code, target generation, source node and source generation.
+    pub fn native_arguments(self) -> (u32, u32, u32, u32) {
+        let (source, mount) = self.popover.and_then(|p| p.source).unwrap_or_default();
+        let generation = self.popover.map_or(0, |p| p.generation);
+        (dialog_command(self.action), generation, source, mount)
+    }
+}
 pub use producer::Producer;
 pub use snapshot::{pixel_grid::PixelGrid, Snapshot};
 
@@ -115,32 +143,16 @@ scene_headers!(NATIVE_C_HEADER, NATIVE_SWIFT, "-native");
 scene_headers!(NATIVE_IMAGES_C_HEADER, NATIVE_IMAGES_SWIFT, "-images-native");
 
 #[cfg(feature = "native_headers")]
+pub fn audio_headers(selection: (bool, bool, bool, bool)) -> (&'static str, &'static str) {
+    include!(concat!(env!("OUT_DIR"), "/audio_headers.rs"))
+}
+
+#[cfg(feature = "native_headers")]
 pub const ADMISSION_HEADERS: [(&str, &str); 2] =
     [scene_header_pair!("-admission"), scene_header_pair!("-images-admission")];
 
 #[cfg(feature = "native_headers")]
-pub const VECTORS_HEADERS: [(&str, &str); 4] = [
-    scene_header_pair!("-vectors"),
-    scene_header_pair!("-vectors-typography"),
-    scene_header_pair!("-vectors-native"),
-    scene_header_pair!("-vectors-admission"),
-];
-
-#[cfg(feature = "native_headers")]
-pub const TIER2_VECTORS_HEADERS: [(&str, &str); 4] = [
-    scene_header_pair!("-vectors-tier2"),
-    scene_header_pair!("-vectors-typography-tier2"),
-    scene_header_pair!("-vectors-native-tier2"),
-    scene_header_pair!("-vectors-admission-tier2"),
-];
-
-#[cfg(feature = "native_headers")]
-pub const TIER2_HEADERS: [(&str, &str); 4] = [
-    scene_header_pair!("-tier2"),
-    scene_header_pair!("-typography-tier2"),
-    scene_header_pair!("-native-tier2"),
-    scene_header_pair!("-admission-tier2"),
-];
+scene_catalogues!("");
 
 #[cfg(exact_native)]
 mod presented_stack;

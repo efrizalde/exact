@@ -81,17 +81,22 @@ internal class AppImages<K : Any, B : Any>(private val files: AppFiles, private 
     fun wanted(key: K): Boolean = !held.containsKey(key) && !missed.contains(key)
 
     /** Reads [key]'s file of 1..[limit] bytes and holds its decode; false on a miss. */
-    fun load(key: K, limit: Int, decode: (ByteArray) -> B?): Boolean {
+    fun load(key: K, limit: Int, current: () -> Boolean, decode: (ByteArray) -> B?): Boolean {
         val image = files.read(urlOf(key), limit)?.let(decode)
-        if (image == null) {
-            missed.add(key)
-            return false
+        // A retired worker cannot repopulate the cache after sync has dropped its URL.
+        synchronized(this) {
+            if (!current()) return false
+            if (image == null) {
+                missed.add(key)
+                return false
+            }
+            held[key] = image
+            return true
         }
-        held[key] = image
-        return true
     }
 
     /** Drops the decodes of files that no image in [shown] names, and forgets every miss. */
+    @Synchronized
     fun sync(shown: Set<String>) {
         held.keys.retainAll { urlOf(it) in shown }
         missed.clear()

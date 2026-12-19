@@ -1,4 +1,5 @@
 use super::*;
+use exact_plan::BindingKind;
 use std::fs;
 
 fn compile_ios_plan(source: &str) -> (tempfile::TempDir, exact_plan::Plan) {

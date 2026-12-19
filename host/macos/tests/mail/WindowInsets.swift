@@ -39,6 +39,7 @@ extension ExactMacAppDelegate {
       find(name).flatMap { host.snapshot?.node($0)?.height } ?? -1
     }
     func verify(_ cover: Bool) {
+      let content = window.contentView!
       let deadline = Date().addingTimeInterval(5)
       while true {
         let top = max(
@@ -49,7 +50,9 @@ extension ExactMacAppDelegate {
         let readout = find("readout").flatMap { host.snapshot?.text($0) } ?? ""
         let native = find("native").flatMap { host.snapshot?.text($0) } ?? ""
         let expectedReadout = "\(Int(top.rounded())),\(Int(screen.rounded()))"
-        let nativeExpected = [top, displayTop ?? -1, safe].map { String(Int($0.rounded())) }.joined(
+        let nativeExpected = [top, displayTop ?? -1, safe, content.safeAreaInsets.top].map {
+          String(Int($0.rounded()))
+        }.joined(
           separator: ",")
         if window.styleMask.contains(.fullSizeContentView) == cover,
           cover ? top > 0 : top == 0,
@@ -72,7 +75,7 @@ extension ExactMacAppDelegate {
         }
         if Date() > deadline {
           fatalError(
-            "cover \(cover), native \(native), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
+            "cover \(cover), native \(native) expected \(nativeExpected), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
           )
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -122,5 +125,18 @@ extension ExactMacAppDelegate {
     verify(true)
     toggle()
     verify(false)
+
+    let root = NSView(frame: content.bounds)
+    window.contentView = root
+    host.frame = root.bounds.insetBy(dx: 40, dy: 100)
+    root.addSubview(host)
+    let frame = host.frame
+    let layout = window.contentLayoutRect
+    for top: CGFloat in [0, 28, 70, 130, 37, 0] {
+      root.additionalSafeAreaInsets.top = top
+      verify(false)
+      precondition(window.contentLayoutRect == layout && host.frame == frame)
+      precondition(root.safeAreaInsets.top == top && host.safeAreaInsets.top == max(0, top - 100))
+    }
   }
 }

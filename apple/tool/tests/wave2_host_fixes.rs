@@ -878,7 +878,7 @@ const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
 fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let swift = repo_root().join("apple/swift");
     let navigation = fs::read_to_string(swift.join("Navigation.swift")).unwrap();
-    let start = navigation.find("  func layoutEntries()").unwrap();
+    let start = navigation.find("  func layoutEntries(").unwrap();
     let end = start + navigation[start..].find("\n  }").unwrap() + 4;
     let chrome_src = format!(
         "{}\nextension SessionView {{\n{}\n}}\n",
@@ -1254,6 +1254,24 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
             "content?.isOpaque = false",
         ),
         ("card", "if sidebarCard(host, card)", "if false"),
+        (
+            "inspector",
+            "plate.backgroundColor = .secondarySystemGroupedBackground",
+            "plate.backgroundColor = .white",
+        ),
+        ("detach", "plate.removeFromSuperview()", "_ = plate"),
+        ("recycle", "plate.superview === view", "false"),
+        ("radius", "CGFloat(paint.top_left_x)", "0"),
+        (
+            "resize",
+            "[.flexibleWidth, .flexibleHeight]\n      plate.backgroundColor = .secondary",
+            "[]\n      plate.backgroundColor = .secondary",
+        ),
+        (
+            "replace",
+            "ancestors.contains(lists.inspectorScroll)",
+            "false",
+        ),
     ] {
         let changed = source.replacen(before, after, 1);
         assert_eq!(changed == source, name == "positive", "{name}");

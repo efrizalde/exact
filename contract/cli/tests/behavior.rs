@@ -120,3 +120,28 @@ component App:
     }
     assert_eq!(admitted, [("web", "scheduleLocal")]);
 }
+
+#[test]
+fn the_scene_runner_needs_a_presenter_for_computed_outlines() {
+    let plan = contract::compile(
+        r#"component App:
+  state quiet = true
+  action toggle:
+    quiet = !quiet
+  view:
+    column:
+      input aria-label="Title" testId="title" outline-style=(quiet ? "none" : none)
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    )
+    .unwrap();
+    let viewport = exact_engine_api::Viewport {
+        width: 200.,
+        height: 100.,
+        font: 16.,
+    };
+    let error = exact_runner::from_plan_viewport(plan, 1, viewport)
+        .err()
+        .unwrap();
+    assert!(error.contains("value.style.outline_style"), "{error}");
+}

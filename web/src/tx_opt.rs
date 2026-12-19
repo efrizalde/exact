@@ -1337,16 +1337,12 @@ pub(crate) fn emit_source_tables(
             "{{value:{},pending:false,failed:false,failure:null,active:null,gate:{},{request},decode:v=>{},source:{},origin:{}}},",
             initial,
             crate::mutation::resource_gate(&gates, &initial),
-            crate::admission::auth::seen(
+            crate::resource::decode(
                 plan,
-                row,
-                crate::resource::decode(
-                    plan,
-                    row.ty,
-                    &crate::resource::sources::selected(plan, plan.fetches[source].pointer, "v"),
-                    Some(plan.str(row.name))
-                )?
-            ),
+                row.ty,
+                &crate::resource::sources::selected(plan, plan.fetches[source].pointer, "v"),
+                Some(plan.str(row.name)),
+            )?,
             crate::resource::quote(plan.str(row.source)),
             crate::resource::quote(plan.str(plan.fetches[source].origin))
         ));

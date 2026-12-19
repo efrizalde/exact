@@ -37,4 +37,4 @@ component LinkBeforeReset:
         input testId="before-field" aria-label="Start"
       text "Page extent" height=2400 min-height=2400
       if top(nav).name == "detail":
-        input testId="offscreen" aria-label="Destination"
+        input testId="offscreen" aria-label="Destination" padding=0 border-width=0

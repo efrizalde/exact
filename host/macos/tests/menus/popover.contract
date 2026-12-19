@@ -2,6 +2,8 @@ component App:
   state expanded = false
   action toggle:
     expanded = !expanded
+  action zoom:
+    setPageZoom(1.5)
   view:
     column width="100%" height="100%":
       button -exact-menu="status" commandfor="panel" command="toggle-popover" testId="tray":
@@ -11,5 +13,7 @@ component App:
       column id="panel" popover="auto" width=240 height=(expanded ? 180 : 100) testId="panel":
         button appearance="none" press=toggle testId="resize":
           text (expanded ? "Less" : "More")
+        button appearance="none" press=zoom testId="zoom":
+          text "Zoom in"
         button commandfor="panel" command="hide-popover" testId="close":
           text "Close"

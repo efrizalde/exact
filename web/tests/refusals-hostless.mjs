@@ -29,7 +29,16 @@ class Element {
   insertBefore(n,cursor){n.remove();n.parentElement=this;const i=cursor?this.childNodes.indexOf(cursor):-1;if(i<0)this.childNodes.push(n);else this.childNodes.splice(i,0,n);}
   remove(){if(this.parentElement){const a=this.parentElement.childNodes;a.splice(a.indexOf(this),1);this.parentElement=null;}}
   contains(n){return n===this||this.childNodes.some(c=>c.contains(n));}
-  matches(selector){const m=/^\[([\w-]+)(\^?=)?["']?([^\]"']*)["']?\]$/.exec(selector);if(!m)throw Error(`unsupported selector ${selector}`);const v=this.attrs[m[1]];return v!==undefined&&(!m[2]||(m[2]==='='?v===m[3]:v.startsWith(m[3])));}
+  matches(selector){
+    if(selector==='input:not([type=file]),select,textarea'){
+      return this.tagName==='SELECT'||this.tagName==='TEXTAREA'||
+        (this.tagName==='INPUT'&&this.getAttribute('type')?.toLowerCase()!=='file');
+    }
+    const m=/^\[([\w-]+)(\^?=)?["']?([^\]"']*)["']?\]$/.exec(selector);
+    if(!m)throw Error(`unsupported selector ${selector}`);
+    const v=this.attrs[m[1]];
+    return v!==undefined&&(!m[2]||(m[2]==='='?v===m[3]:v.startsWith(m[3])));
+  }
   querySelectorAll(selector){const out=[];const visit=n=>{for(const c of n.children){if(c.matches(selector))out.push(c);visit(c);}};visit(this);return out;}
   querySelector(selector){return this.querySelectorAll(selector)[0]??null;}
   addEventListener(type,run){(this.listeners??=[]).push([type,run]);}
@@ -122,6 +131,8 @@ export async function run(p,html,door){
   context.self=context;
   context.window=context;
   const rejected=e=>errors.push(String(e?.message??e));process.on('unhandledRejection',rejected);
+  // The module boot catches activation failures and reports them to the console.
+  if(map)context.console={...console,error:rejected};
   const failures=[];let at=0;const given=new Map();
   async function pump(){for(let n=0;n<8;n++){await settle();const due=tasks.splice(0);for(const f of due)if(f)try{f();}catch(e){errors.push(String(e.message));}}}
   try{

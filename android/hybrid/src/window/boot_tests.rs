@@ -114,7 +114,7 @@ fn open_with_kept(store: &Store, plan: &exact_plan::Plan, kept: Option<&[u8]>) -
     .unwrap()
 }
 
-fn press(session: &mut Session, time: u64) {
+fn press(session: &mut Session, time: u64) -> (u32, u32) {
     fn button(snap: &exact_scene::Snapshot, id: u32) -> Option<(u32, u32)> {
         let item = snap.item(id)?;
         if item.node.flags & exact_scene::flag::PRESSABLE != 0 {
@@ -130,6 +130,257 @@ fn press(session: &mut Session, time: u64) {
         .find_map(|&root| button(snapshot, root))
         .unwrap();
     assert!(session.press(snapshot.header.revision, id, generation, time));
+    (id, generation)
+}
+
+#[cfg(all(exact_android_open_url, exact_list_reveals))]
+#[test]
+fn a_row_reveal_keeps_urls_for_acknowledgement_and_command_only_turns() {
+    let plan = contract::compile(
+        r#"component App:
+  state label = "Jump"
+  action go:
+    label = "Again"
+    openURL("app-settings:")
+    scrollIntoView("chapters", "five")
+    openURL("https://example.com")
+  view:
+    column width=320 height="100%":
+      button label press=go
+      list id="chapters" virtualized=true estimated-item-height=250 listStyle="none" height=350:
+        for chapter in ["one", "two", "three", "four", "five", "six"] key=chapter:
+          column height=250:
+            text chapter
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    let (button, generation) = press(&mut session, 1);
+    let urls = ["app-settings:", "https://example.com"];
+    session.take_delta().unwrap();
+    assert!(session.open_urls.1.is_empty());
+    assert!(session.acknowledge_in_flight());
+    assert_eq!(session.open_urls.1, urls);
+    session.open_urls.1.clear();
+
+    let revision = session.snapshot().header.revision;
+    assert!(session.press(revision, button, generation, 2));
+    session
+        .take_delta()
+        .expect("the mounted row still needs a reveal");
+    assert_eq!(session.snapshot().header.revision, revision);
+    assert_eq!(session.open_urls.1, urls);
+    assert!(session.acknowledge_in_flight());
+    assert!(session.take_delta().is_none());
+    assert_eq!(session.open_urls.1, urls);
+}
+
+#[cfg(not(exact_android_open_url))]
+#[test]
+fn android_open_url_needs_the_bridge_at_boot() {
+    let source = "component App\n  action go\n    openURL(\"https://example.com\")\n  view\n    button press=go\n      text \"Open\"\n";
+    let plan = contract::compile(source).unwrap().encode();
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let error = Session::boot(&plan, 1, viewport, Default::default(), crate::FixedMeasure)
+        .err()
+        .expect("opened a URL plan without its host bridge");
+    assert!(error.contains("exact_android_open_url"), "{error}");
+}
+
+#[cfg(exact_android_open_url)]
+#[test]
+fn the_action_that_signs_out_cannot_open_a_url_in_the_next_epoch() {
+    let reset = r#"nav = reset(nav, "/login")"#;
+    let launch = r#"openURL("https://example.com")"#;
+    let guard = "      when signedIn else redirect login\n";
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    for guarded in [true, false] {
+        for action in [
+            format!("{launch}\n    {reset}"),
+            format!("{reset}\n    {launch}"),
+        ] {
+            let mut source = super::tests::ANDROID_MULTI_WINDOW_APP.replace(reset, &action);
+            if !guarded {
+                source = source.replace(guard, "");
+            }
+            let plan = contract::compile(&source).unwrap();
+            assert_eq!(plan.route_guards.is_empty(), !guarded);
+            let bytes = plan.encode();
+            for attached in [true, false] {
+                let mut session = if attached {
+                    open_with_kept(&Store::default(), &plan, None)
+                } else {
+                    Session::boot(&bytes, 1, viewport, Default::default(), crate::FixedMeasure)
+                        .unwrap()
+                };
+                press(&mut session, 1);
+                session.take_and_acknowledge_delta().unwrap();
+                assert_eq!(
+                    session.engine().seen_auth_epoch(),
+                    u64::from(attached && guarded)
+                );
+                if guarded {
+                    assert!(
+                        session.open_urls.1.is_empty(),
+                        "attached={attached}: {action}"
+                    );
+                } else {
+                    assert_eq!(
+                        session.open_urls.1,
+                        ["https://example.com"],
+                        "attached={attached}: {action}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(exact_android_open_url)]
+#[test]
+fn a_sign_out_retires_urls_waiting_for_a_frame() {
+    let source = super::tests::ANDROID_MULTI_WINDOW_APP
+        .replace(
+            "component Home",
+            r#"component Home
+  state label = "Open"
+  action launch
+    label = "Sent"
+    openURL("https://example.com")"#,
+        )
+        .replace(
+            "      text \"Home\"",
+            "      button press=launch testId=\"launch\"\n        text label",
+        );
+    let plan = contract::compile(&source).unwrap();
+    let bytes = plan.encode();
+    let viewport = Viewport {
+        width: 412.,
+        height: 800.,
+        font: 16.,
+    };
+    for (attached, sibling, in_flight) in [
+        (true, true, true),
+        (true, true, false),
+        (true, false, true),
+        (true, false, false),
+        (false, false, true),
+        (false, false, false),
+    ] {
+        let app = attached.then(|| super::AndroidApp::from_bytes(&bytes).unwrap());
+        let open = || match &app {
+            Some(app) => Session::new_in_app(
+                app,
+                1,
+                true,
+                false,
+                "/",
+                None,
+                viewport,
+                Default::default(),
+                crate::FixedMeasure,
+                || {},
+            )
+            .unwrap(),
+            None => {
+                Session::boot(&bytes, 1, viewport, Default::default(), crate::FixedMeasure).unwrap()
+            }
+        };
+        let mut session = open();
+        press(&mut session, 1);
+        if in_flight {
+            session.take_delta().unwrap();
+        }
+        if sibling {
+            app.as_ref()
+                .unwrap()
+                .app
+                .broadcast_fence(2, "/login".into());
+            assert!(session.sync_auth_fence());
+        } else {
+            assert_eq!(
+                session.engine_mut().reset("/login"),
+                exact_engine_api::Verdict::Accepted
+            );
+        }
+        if let Some(app) = &app {
+            assert_eq!(app.auth_epoch(), 1);
+        }
+        if !in_flight {
+            session.take_delta().unwrap();
+        }
+        assert!(session.acknowledge_in_flight());
+        assert!(
+            session.open_urls.1.is_empty(),
+            "old URL escaped, attached={attached}, sibling={sibling}, in_flight={in_flight}"
+        );
+
+        drop(session);
+        let mut fresh = open();
+        press(&mut fresh, 2);
+        fresh.take_and_acknowledge_delta().unwrap();
+        assert_eq!(fresh.open_urls.0, u64::from(attached));
+        assert_eq!(fresh.open_urls.1, ["https://example.com"]);
+    }
+}
+
+#[cfg(exact_android_open_url)]
+#[test]
+fn a_timer_after_a_sign_out_in_the_same_wake_opens_its_url() {
+    let source = super::tests::ANDROID_MULTI_WINDOW_APP.replace(
+        "  provide\n",
+        r#"  action first
+    openURL("https://example.com/old")
+  action launch
+    openURL("https://example.com")
+  task firstLater mount
+    after(50, first)
+  task signOutLater mount
+    after(100, signOut)
+  task launchLater mount
+    after(150, launch)
+  provide
+"#,
+    );
+    let plan = contract::compile(&source).unwrap();
+    for separate in [true, false] {
+        let mut session = open_with_kept(&Store::default(), &plan, None);
+        session.set_test_clock_ms(0.0);
+        let _ = session.take_and_acknowledge_delta();
+        let first = session.next_deadline().unwrap();
+        assert_eq!(first.at_ms, 50.0);
+        if separate {
+            session.set_test_clock_ms(100.0);
+            assert_eq!(
+                session.wake_deadline(first.token, 100),
+                crate::WakeOutcome::Ran
+            );
+            let _ = session.take_and_acknowledge_delta();
+        }
+        // A late wake runs all three timers before the host presents a frame.
+        session.set_test_clock_ms(150.0);
+        let due = session.next_deadline().unwrap();
+        assert_eq!(
+            session.wake_deadline(due.token, 150),
+            crate::WakeOutcome::Ran
+        );
+        let _ = session.take_and_acknowledge_delta();
+        assert_eq!(session.engine().seen_auth_epoch(), 1, "separate={separate}");
+        assert_eq!(session.open_urls.0, 1, "separate={separate}");
+        assert_eq!(
+            session.open_urls.1,
+            ["https://example.com"],
+            "post-reset timer URL dropped, separate={separate}"
+        );
+    }
 }
 
 #[test]

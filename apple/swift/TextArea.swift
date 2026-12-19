@@ -1,7 +1,6 @@
 import UIKit
 
 @inline(__always) private func layoutTextMaterial<T: UIView>(_: T) {}
-@inline(__always) private func revealEditedCaret<T: UIView>(_: T, in _: SessionView) {}
 
 /// Multiline input shares controlled values and composition with UITextField (LLP 1245.000 S2).
 @MainActor
@@ -142,7 +141,7 @@ extension SessionView: UITextViewDelegate {
   func textViewDidChange(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     area.syncPlaceholderVisibility()
-    revealEditedCaret(area as UITextView, in: self)
+    revealInputCaret(area)
     if listensToFieldEdits() { textInputDidEdit(area) }
   }
   func textViewDidChangeSelection(_ textView: UITextView) {

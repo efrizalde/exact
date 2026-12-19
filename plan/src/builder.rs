@@ -852,6 +852,13 @@ impl PlanBuilder {
         self.plan.mutations[mutation.0 as usize].then = Some(action);
     }
 
+    /// Bind the private action that receives this send's failure.
+    pub fn set_mutation_failure(&mut self, mutation: MutationsId, action: ActionsId) {
+        self.plan
+            .mutation_failures
+            .push(MutationFailuresRow { mutation, action });
+    }
+
     /// `mutation … queue` (LLP 1092 D1), whose sends wait their turn, or
     /// `mutation … parallel` (LLP 1161.000 D1), whose sends run together.
     pub fn set_mutation_mode(&mut self, mutation: MutationsId, mode: MutationMode) {

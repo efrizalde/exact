@@ -919,6 +919,18 @@ pub struct Units {
     pub ahem: bool,
 }
 
+pub fn viewport_unit_px(unit: &str) -> Option<f32> {
+    let [width, height] = crate::VIEWPORT;
+    Some(match unit {
+        "px" => 1.,
+        "vw" => width / 100.,
+        "vh" => height / 100.,
+        "vmin" => width.min(height) / 100.,
+        "vmax" => width.max(height) / 100.,
+        _ => return None,
+    })
+}
+
 impl Units {
     pub fn border_spacing(self, value: &str) -> Result<[f32; 2], String> {
         let words = words(value);
@@ -941,17 +953,12 @@ impl Units {
 
     fn scale(self, unit: &str) -> Result<f32, String> {
         Ok(match unit {
-            "px" => 1.,
             "em" => self.em,
             "rem" => self.rem,
             "ch" if self.ahem => self.em,
             "ex" if self.ahem => self.em * 0.8,
             "ch" | "ex" => return Err("font".into()),
-            "vw" => crate::VIEWPORT[0] / 100.,
-            "vh" => crate::VIEWPORT[1] / 100.,
-            "vmin" => crate::VIEWPORT[0].min(crate::VIEWPORT[1]) / 100.,
-            "vmax" => crate::VIEWPORT[0].max(crate::VIEWPORT[1]) / 100.,
-            _ => return Err(format!("unit {unit}")),
+            _ => viewport_unit_px(unit).ok_or_else(|| format!("unit {unit}"))?,
         })
     }
 

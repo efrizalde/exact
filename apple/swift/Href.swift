@@ -39,8 +39,7 @@ extension SessionView {
     control.setNeedsLayout()
   }
 }
-@inline(__always)
-private func clearAttributedForTypography<T: UIView>(_: T, _: UILabel) {}
+private func clearAttributedForTypography(_: some UIView, _: UILabel) {}
 
 extension Snapshot {
   func hrefValue(_ id: UInt32) -> String {
