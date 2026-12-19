@@ -35,6 +35,16 @@ component Child:
 "#;
 
 #[test]
+fn lean_distinguishes_action_props_from_value_captures() {
+    let typed = NESTED.replace("callback: action", "callback: action(number)");
+    for source in [NESTED, &typed] {
+        let emitted = contract::lean::lean_components(source, "nested").unwrap();
+        assert_eq!(emitted.matches("action := true").count(), 2);
+        assert_eq!(emitted.matches("action := false").count(), 2);
+    }
+}
+
+#[test]
 fn only_dispatchable_lifted_actions_need_their_own_bodies() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/nested.contract");
     let (plan, map) = contract::compile_path_source_mapped(&path, NESTED).unwrap();

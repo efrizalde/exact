@@ -1237,6 +1237,17 @@ pub unsafe extern "C" fn exact_worker_shown_identity(raw: *mut c_void) -> *mut S
         .map_or(ptr::null_mut(), |id| Box::into_raw(Box::new(id)))
 }
 
+#[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+fn geometry_observation(input: &Event) -> bool {
+    matches!(
+        input,
+        Event::Native {
+            kind: exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect,
+            ..
+        }
+    )
+}
+
 impl WorkerSession {
     fn shown(&self) -> Option<ShownIdentity> {
         let m = self.meta.0.lock().unwrap();
@@ -1265,6 +1276,8 @@ impl WorkerSession {
         };
         #[cfg(any(exact_host_appkit, test))]
         let editing = matches!(input, Event::Text { .. });
+        #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+        let geometry = geometry_observation(&input);
         let event = Event::Shown {
             revision: target.revision,
             generation: target.generation,
@@ -1272,7 +1285,14 @@ impl WorkerSession {
         };
         let mut identities = self.pending_shown.lock().unwrap();
         identities.push_back(identity);
-        match worker.post_pointer_coalesced(event) {
+        let post = || {
+            #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+            if geometry {
+                return worker.post_before_revision(event).map(|seq| (seq, false));
+            }
+            worker.post_pointer_coalesced(event)
+        };
+        match post() {
             Ok((_sequence, replaced)) => {
                 if replaced {
                     // The replaced move's identity is the one before this.
@@ -1288,6 +1308,12 @@ impl WorkerSession {
                     *q = true
                 }
                 true
+            }
+            // The observer keeps the unposted reading and reports it on a later pass.
+            #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+            Err(Verdict::QueueFull | Verdict::Dropped) if geometry => {
+                identities.pop_back();
+                false
             }
             Err(v) => {
                 identities.pop_back();

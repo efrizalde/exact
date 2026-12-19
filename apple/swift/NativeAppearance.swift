@@ -1,7 +1,6 @@
 import UIKit
 
-@inline(__always)
-private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
+private func outerShadowLayers(_: some UIView, _: UInt32) -> [CALayer] { [] }
 
 private func cssPolicy(_ view: UIView) -> (SessionView, UInt32)? {
   var at: UIView? = view

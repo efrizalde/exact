@@ -148,6 +148,16 @@ Use the [TSF document lock protocol](https://learn.microsoft.com/en-us/windows/w
 A TSF write returns its change directly. Only a host change calls
 [OnTextChange](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacpsink-ontextchange).
 
+For [InsertTextAtSelection](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-inserttextatselection)
+with `TS_IAS_QUERYONLY`, check the proposed text under a read lock.
+Apply the same rules as a write. Reject unpaired surrogates in either
+field and CR or LF in a single-line field. Leave the text, selection
+and Redo untouched. [Replace the second letter of ab](../host/windows/editor/tests/tsf.rs)
+with an emoji, a CRLF in a textarea and an empty string. Compare each
+query with the write and check Undo and Redo. In a TSF edit session
+during conversion, allow an emoji past the limit but refuse CR.
+Check the length again when the composition ends.
+
 For adjacent appends at the end of a multiline field, report one UTF-16
 range and one selection change to TSF per redraw. This reduces the work
 Windows does after a long burst. Keep the individual app edits, live
@@ -729,6 +739,19 @@ layouts. Keep the caret and screen geometry live. Discard saved
 pixels on selection, composition, a palette change or a change of
 drawing target. A failed copy leaves the editor free to paint again.
 
+A scroll within one tall wrapped paragraph can borrow the same two
+slots for color pixels. Keep the layout and horizontal origin fixed.
+When an edit starts, give up other scroll positions in that paragraph.
+An undo view or the starting width of a resize has first claim.
+
+[Scroll two rows and back](../host/windows/form/tests/desktop/device.rs)
+one row at a time in a 406 × 110 field. Use 55 and 450 copies of
+`불🔥떡🍡호랑이🐯콩🌱` at 96, 120, 144 and 192 DPI with both painters.
+Require both returns to restore the pixels, caret, selection, visible
+ranges, first row bounds and hit without measuring or drawing glyphs
+again. After one edit, require one return. After a second edit, require
+a repaint on return and reuse the saved pixels on both Undos.
+
 A shorter paragraph can also cost more to paint than to measure.
 After an edit, allow one locally measured paragraph that wraps past
 the bottom of the field to use the same history slots if its text
@@ -987,6 +1010,23 @@ before returning. Finish the pending draw before any other ink
 and at the end of the paragraph. Compare edited layouts using
 the original runs.
 
+The font box can reach a scroll strip even when no color glyph
+does. When at most two rows of pixels overlap, check the
+[paint clip](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/dwrite_3.h#L3917-L3947)
+for runs eligible for grouping. Require a COLR v1 target and a
+face offering exactly TrueType outlines, COLR and a COLR paint
+tree. Share one reader for one face during the paragraph draw.
+Skip the run only when every glyph has a paint and a nonempty
+clip wholly outside the strip by more than two pixels. Scale
+each clip from ems at the snapped baseline. Draw the run if a query fails.
+Keep the original runs when comparing layouts.
+
+[Check](../host/windows/editor/tests/shaping.rs) both margins, em
+size, an empty box, a missing paint and a different font face.
+[Compare](../host/windows/form/tests/desktop/device.rs) a scrolled
+field with a fresh paint after one and three rows in either direction,
+including a 389 × 115 field with Korean, emoji and combining marks.
+
 [Check the draw boundaries](../host/windows/editor/tests/shaping.rs)
 at a fractional gap, a new line, a size or font change and the
 glyph limit. [Insert and replace text](../host/windows/form/tests/desktop/device.rs)
@@ -1102,6 +1142,44 @@ at the 95th percentile. With plain English and with mixed Latin,
 Hebrew and Arabic the one-row medians pooled across the two
 scales changed by at most 0.04 ms. The three-row hardware median for mixed text
 rose from 1.60 to 1.70 ms. These times exclude display refresh.
+
+To measure scroll returns, repeat that eight-step sequence with the
+two lengths of Korean above and 300 copies of `👩🏽‍🚒👨‍👩‍👧‍👦`. Use both
+painters and scales. In each of four pairs of optimized processes
+discard the first sequence and time four. Run the new build first in
+the middle two pairs. Measure each step through the graphics flush.
+
+On Windows 11 x64, 576 of the 768 backward steps reused pixels. The
+third one-row return fell outside the two saved positions. Across all
+backward steps the median fell from 7.21 to 0.08 ms and the 95th
+percentile from 18.32 to 9.64 ms. New positions still cost a full
+or partial draw. At 96 DPI the hardware 95th percentile for all steps
+was 20.68 ms. Neither plain text control reused pixels. The hardware
+median across scales went from 1.21 to 1.20 ms for English and rose
+from 1.24 to 1.40 ms for mixed Latin, Hebrew and Arabic. These times
+exclude input delivery and display refresh.
+
+To measure new positions, start each sequence at the top of a
+406 × 110 field. Scroll down one row three times, then three rows
+three times. Repeat the scroll return protocol with eight pairs,
+reversing the order for the last four. Use the same three paragraphs,
+400 copies of `👍👍🏾👍🏻❤️🎶🤝` and 47 numbered copies of the
+[Korean note](../host/windows/form/tests/desktop/device.rs).
+Include English and mixed Latin, Hebrew and Arabic as controls.
+
+On one Windows 11 x64 PC the 95th percentile for the 3,840
+steps with emoji fell from 21.27 to 15.00 ms. At 96 DPI the
+median fell from 12.53 to 6.40 ms. At 144 DPI it rose from
+6.41 to 6.71 ms. The family emoji median across scales rose from
+4.60 to 4.87 ms. For the two controls together the median rose
+from 1.09 to 1.12 ms. All 5,376 pairs matched on checksums of
+pixels and visible ranges. These timings end at the graphics
+flush and exclude input delivery and display refresh.
+
+Repeat at 144 DPI alone for four pairs, running the new build
+first in the middle two. Across 960 steps with emoji the median
+went from 6.60 to 6.52 ms and the 95th percentile from 12.97 to
+12.90 ms. The two trials show no consistent gain at this scale.
 
 To time a wrapping edit, append ` a few more words that wrap to the next row`
 and remove it in one edit. Run in the same two fields at 96 and
@@ -2563,6 +2641,13 @@ dismissal against the picker window itself.
     decoder as [WM_CHAR](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-char).
     Ignore invalid scalars. Check the private field's input context
     on each UTF-16 unit.
+    Join a surrogate pair only if the text revision, selection, active end,
+    side of a wrap and composition range still match the first unit.
+    Preserve the revision in the private field's masked view. [Replace two
+    letters and reselect them](../host/windows/form/tests/desktop/actions.rs)
+    between units. The second unit must leave the new selection intact,
+    even when both masks look identical. [Check the same rule](../host/windows/editor/tests/tsf.rs)
+    when a text service reverses the selection or rolls back an edit.
   - Take the repeat count from the low word of the message flags.
     Treat zero as a single press. Apply repeats to the completed character
     in one typing edit, including when navigation has to wait for layout.
@@ -2884,13 +2969,30 @@ dismissal against the picker window itself.
   - Otherwise try breaks every 32 lines. Use them only if every group
     rules out escapes and quotes and the parser pairs every marker for
     emphasis, strikethrough or inline code within its group. If that
-    fails, split only at explicit markers. A pipe or possible fence
-    prevents both splits because a table or code can hide a marker.
-    Use the block parser to recognize a possible fence, including the
-    indentation limit and the restriction on backticks in the info
-    string. When one occurs, index actual fence lines by their byte
-    offsets from the block pass. This skips inline styling and excludes
-    marker text consumed by a table or a longer fence.
+    fails, split only at explicit markers. A possible fence or table
+    alignment line prevents both splits. A pipe in ordinary prose
+    alone does not. Use the block parser to check fence indentation
+    and backticks in the info string. When either kind of block is
+    possible, [classify the lines](../markdown/src/block.rs) before
+    scanning inline markup. A table row can contain an apparent
+    opening fence. A code sample can contain an entire table.
+  - A table header and alignment line stay together. Give each data
+    row its own layout group. [Style the cells](../markdown/src/style.rs)
+    with the same inline parser used for the whole table. Delimiters
+    cannot pair across cells. Keep these groups on a split or join
+    within the data rows if each resulting line still contains a pipe.
+    An escaped pipe counts for this purpose. Recheck the block when
+    a row loses its last pipe, the line after the table gains one or
+    the header or alignment line changes.
+    [Compare with a full parse](../host/windows/editor/tests/markdown.rs)
+    through each edit, including a row that becomes a code fence.
+    In a [1 MiB table](../host/windows/form/tests/desktop/device.rs)
+    of 16,384 lines at 96 DPI, replace one letter of the emphasized
+    first cell on the middle row. Require one line of context, one
+    new layout and identical pixels after restoring the letter.
+    On Windows 11 x64 the 95th percentile through the GDI flush fell
+    from 20.06 ms with 16,385 lines of context to 0.71 ms with one.
+    Use the four paired runs below. These times exclude display refresh.
   - Group prose up to the opening fence using the usual rules for
     headings and independent groups. Inline spans end at the opener,
     so layout can stop there. Keep the preceding prose and

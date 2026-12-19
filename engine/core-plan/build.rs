@@ -87,7 +87,10 @@ macro_rules! admission {
                     emit(&format!("style.{name}"), &format!("Paint({})", id as u16));
                 }
             }
-            $(if (image_nodes || $key != "node.Image")
+            let geometry = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+                || env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some();
+            $(if (geometry || !matches!($key, "handlers.event.resize" | "handlers.event.intersect"))
+                && (image_nodes || $key != "node.Image")
                 && (vectors || $key != "style.transform")
                 && ($key != "style.control_size" || env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
                     || env::var_os("CARGO_CFG_EXACT_BUTTON_METRICS").is_some()) {
@@ -116,6 +119,7 @@ macro_rules! admission {
             $($(writeln!(out, "{} => {},", PropId::$reader as u16, $bit).unwrap();)*)*
             $($(writeln!(out, "{} if metadata => {},", PropId::$scene_reader as u16, $scene_bit).unwrap();)*)*
             out.push_str("_ => 0, } }\n");
+            writeln!(out, "pub const PAGE_ZOOM_COMMAND: &str = {PAGE_ZOOM_COMMAND:?};").unwrap();
             writeln!(out, "pub(crate) const ROOT_FONT_COMMAND: &str = {ROOT_FONT_COMMAND:?};\npub(crate) const ROOT_FONT_KEY: &str = \"command.{ROOT_FONT_COMMAND}\";").unwrap();
             out.push_str("pub(crate) const LIST_SUPPORT: &[(&str, Lower)] = &[\n");
             $(writeln!(out, "({:?}, {}),", $list, stringify!($list_rule)).unwrap();)*
@@ -178,6 +182,7 @@ fn main() {
     let level = rows(&heading["fields"]).find(|f| f[0] == "level").unwrap();
     let bounds = &level[2];
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
+    println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
     println!("cargo:rustc-check-cfg=cfg(exact_native)");

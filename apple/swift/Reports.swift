@@ -431,17 +431,10 @@ extension SessionView: UIScrollViewDelegate {
     #endif
   }
 }
-@inline(__always)
-private func setRowRasterScrollerActive<T: UIView>(_: T, _: UInt32, _: Bool) {}
-@inline(__always)
-private func checkRowRasterPendingScroll<T: UIView>(_: T, _: UIScrollView) {}
-@inline(__always)
-private func startNearbyImagesHook<T: UIView>(_: T, _: UIScrollView, _: Double) {}
-@inline(__always)
-private func rebalanceImagePriorities<T: UIView>(_: T) {}
-@inline(__always)
-private func scrollDragStartHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always)
-private func beginListGestureHook<T: UIView>(_: T, _: UIScrollView) {}
-@inline(__always)
-private func resumeListPlacementsHook<T: UIView>(_: T, _: UIScrollView) {}
+private func setRowRasterScrollerActive(_: some UIView, _: UInt32, _: Bool) {}
+private func checkRowRasterPendingScroll(_: some UIView, _: UIScrollView) {}
+private func startNearbyImagesHook(_: some UIView, _: UIScrollView, _: Double) {}
+private func rebalanceImagePriorities(_: some UIView) {}
+private func scrollDragStartHook(_: some UIView, _: UInt32) {}
+private func beginListGestureHook(_: some UIView, _: UIScrollView) {}
+private func resumeListPlacementsHook(_: some UIView, _: UIScrollView) {}

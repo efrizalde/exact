@@ -1,0 +1,13 @@
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_android_canvas --cfg exact_android_placement' cargo test -p exact-android --lib --test flight_1247 --test session"
+builds = "Compiles the standalone Android canvas with list placement and reads the resulting scene deltas on the host."
+exclusive = ["build-directory"]
+gate = false
+package = "exact-android"
+paths = [
+    "android/hybrid",
+    "engine/core-engine/src/input_scroll.rs",
+    "engine/core-plan/src/lists.rs",
+    "engine/core-plan/src/state/list",
+    "engine/scroll-placement",
+]
+reason = "The default Android tests link the plain host. This selection also checks measured windows, scroll observations and acknowledgements in the windowed product."

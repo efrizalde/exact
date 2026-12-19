@@ -15,7 +15,7 @@ where
             not(exact_core_no_std),
             not(exact_core_product)
         ))]
-        if self.inspect.dev.as_ref().is_some_and(|dev| dev.authored) {
+        if self.authored_test() {
             // The authored surface has no system keyboard to restore on clear.
             let height = _points.unwrap_or(0.);
             let mut sample = self.viewport_sample();

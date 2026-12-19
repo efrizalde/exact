@@ -1,10 +1,10 @@
 //! Bounded mail workload for the production AppKit presenter (LLP 1252).
 pub(super) mod clipboard;
-mod field_input;
 mod load;
 mod network;
 mod retained;
 mod store;
+mod video;
 
 use super::*;
 use exact_engine_api::Reply;
@@ -382,27 +382,6 @@ fn exercise_list_navigation(worker: bool) {
 }
 
 #[test]
-#[ignore = "plays and retires bundled video in a worker list"]
-fn list_video_on_appkit() {
-    exercise_list_video(true);
-}
-
-#[test]
-#[ignore = "plays and retires bundled video with the worker disabled"]
-fn list_video_on_main() {
-    exercise_list_video(false);
-}
-
-fn exercise_list_video(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Video",
-        include_str!("video.contract"),
-        include_str!("VideoWindow.swift"),
-    );
-}
-
-#[test]
 #[ignore = "exercises focus, blur and native field editing on the worker"]
 fn list_fields_on_appkit() {
     exercise_fields(true);
@@ -530,7 +509,8 @@ fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case n
 fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
 fn relationTop(c: Chain, kind: string) -> number = match entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0) { case some(e) => raw(e), case none => -2 }
 fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
-type ScrollReading = { adjustedContentInset: Insets }
+type ScrollReading = { adjustedContentInset: Insets, frameLayoutGuide: Rect, contentLayoutGuide: Rect }
+fn describeRect(r: Rect) -> string = `${round(r.x)},${round(r.y)},${round(r.width)},${round(r.height)}`
 type ScrollBox = { scroll: ScrollReading? }
 fn describe(e: Insets) -> string = `${e.top},${e.right},${e.bottom},${e.left}`
 type Box = { available: bool, generation: number, frame: Rect? }
@@ -565,6 +545,8 @@ component App
       button "Toggle" press=toggle testId="toggle"
       button "Adjust" press=adjust testId="adjust"
       text (match port.scroll { case some(s) => describe(s.adjustedContentInset), case none => "absent" }) testId="adjusted"
+      text (match port.scroll { case some(s) => describeRect(s.frameLayoutGuide), case none => "absent" }) testId="frame-guide"
+      text (match port.scroll { case some(s) => describeRect(s.contentLayoutGuide), case none => "absent" }) testId="content-guide"
       list id="measured" virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40 testId="port"
         -exact-scroll-content-inset=(margins ? "12px 4px 14px 6px" : "unset")
         -exact-scroll-indicator-adjustment=(margins ? "none" : "unset")
@@ -833,7 +815,7 @@ fn exercise_list_fixture(
         )
         .unwrap();
     }
-    if case == "Video" {
+    if case.starts_with("Video") {
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
     }

@@ -23,22 +23,20 @@ fn apple_hosts_admit_a_url_open_that_waits_for_no_reply() {
         let admission = exact_core_link::DYNAMIC.admit_on(host, plan, |_, _| {});
         admission.unwrap().missing
     };
-    assert!(!missing(AdmissionHost::UIKit, &open).contains_key("command.openURL"));
-    // No host carries `opened` or `failed` back to the named element yet.
-    let refused = missing(AdmissionHost::UIKit, &reply);
-    assert!(refused.contains_key("command.openURL.reply"), "{refused:?}");
-    assert!(!refused.contains_key("command.openURL"), "{refused:?}");
+    for host in [
+        AdmissionHost::UIKit,
+        AdmissionHost::AppKit,
+        AdmissionHost::AndroidCanvas,
+    ] {
+        assert!(!missing(host, &open).contains_key("command.openURL"));
+        let refused = missing(host, &reply);
+        assert!(refused.contains_key("command.openURL.reply"), "{refused:?}");
+        assert!(!refused.contains_key("command.openURL"), "{refused:?}");
+    }
     let error = exact_core_link::admit_ios(&reply, false).unwrap_err();
     assert!(error.contains("command.openURL.reply"), "{error}");
-    assert!(!missing(AdmissionHost::AppKit, &open).contains_key("command.openURL"));
-    let refused = missing(AdmissionHost::AppKit, &reply);
-    assert!(refused.contains_key("command.openURL.reply"), "{refused:?}");
-    assert!(!refused.contains_key("command.openURL"), "{refused:?}");
-    for host in [AdmissionHost::AndroidCanvas, AdmissionHost::Portable] {
-        assert!(missing(host, &open).contains_key("command.openURL"));
-        assert!(missing(host, &reply).contains_key("command.openURL"));
-    }
     for plan in [&open, &reply] {
+        assert!(missing(AdmissionHost::Portable, plan).contains_key("command.openURL"));
         let terminal =
             exact_core_link::terminal().admit_on(AdmissionHost::Portable, plan, |_, _| {});
         let gaps = terminal.unwrap().missing;

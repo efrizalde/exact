@@ -120,7 +120,7 @@ test('one input costs its changed dependency closure across retained row counts'
 test('actual runtime mutations refuse repeated work, redundant writes and a stale shown region',async()=>{
   for(const [name,from,to,law] of [
     ['unrelated bindings',"old=bindingCache.get(identity);if(old&&","old=bindingCache.get(identity);if(false&&old&&",'bindings'],
-    ['redundant inert write','if(node.inert!==inert)node.inert=inert;','node.inert=inert;','writes'],
+    ['redundant inert write','if(node.inert!==inert){node.inert=inert','{node.inert=inert','writes'],
     ['hidden region walk','if(!visible){const covered=members?scopeCovered(identity,old,version,members,site,key):old;scopeKeep(identity,covered?.scope);return covered?.value||[];}','','bindings'],
     ['stale on show','const inputs=version(site,key);if(old&&!old.invalid&&','const inputs=version(site,key);if(old||false&&','show'],
   ]){

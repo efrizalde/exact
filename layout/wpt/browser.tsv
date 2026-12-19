@@ -314,6 +314,7 @@ css/css-grid/alignment/grid-column-axis-alignment-positioned-items-011.html	pass
 css/css-grid/alignment/grid-column-axis-alignment-positioned-items-017.html	pass	4	1
 css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-001.html	pass	2	1
 css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-002.html	pass	2	1
+css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-005.html	pass	2	1
 css/css-grid/alignment/grid-content-alignment-second-pass-001.html	pass	8	1
 css/css-grid/alignment/grid-content-alignment-second-pass-002.html	pass	8	1
 css/css-grid/alignment/grid-content-alignment-with-abspos-001.html	pass	1	1
@@ -342,6 +343,7 @@ css/css-grid/alignment/grid-row-axis-alignment-positioned-items-009.html	pass	4	
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-010.html	pass	4	1
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-011.html	pass	4	1
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-017.html	pass	4	1
+css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-005.html	pass	2	1
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-001.html	pass	4	1
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-002.html	pass	4	1
 css/css-grid/alignment/grid-self-alignment-non-static-positioned-items-003.html	pass	4	1
@@ -528,6 +530,10 @@ css/css-sizing/table-percentage-min-width-below-float.html	pass	1	1
 css/css-sizing/table-percentage-min-width-beside-float.html	pass	1	1
 css/css-values/viewport-units-gutter-001.html	pass	1	1
 css/css-values/viewport-units-gutter-002.html	pass	1	1
+css/css-values/viewport-units-gutter-003.html	pass	1	1
+css/css-values/viewport-units-gutter-004.html	pass	1	1
+css/css-values/viewport-units-gutter-005.html	pass	1	1
 css/css-values/viewport-units-gutter-006.html	pass	1	1
 css/css-values/viewport-units-gutter-007.html	pass	1	1
 css/css-values/viewport-units-gutter-008.html	pass	1	1
+css/css-values/viewport-units-scrollbars-mq-001.html	pass	1	1

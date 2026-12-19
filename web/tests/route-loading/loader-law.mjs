@@ -1,3 +1,30 @@
+export const contract = `routes nav
+  home "/" render=build
+  item "/items/:id" render=request
+  about "/about" render=build
+
+component App
+  state count = 0
+  action increment
+    count = count + 1
+  view
+    column
+      if top(nav).name == "home"
+        link href=path("item", "one") testId="open"
+          text "Open item"
+      if top(nav).name == "item"
+        text "Item" testId="item"
+        link href=path("about") testId="about-link"
+          text "About"
+      if top(nav).name == "about"
+        text "About" testId="about"
+        link href=path("item", "one") testId="item-link"
+          text "Item"
+      button press=increment testId="increment"
+        text count.toString() testId="count"
+      text "End" height=1800
+`;
+
 // The loader law's fixture: a contract grown to `count` routes, and the press bookkeeping
 // counter a page installs before it loads. Home links to item and to the last declared route,
 // which links back to item.

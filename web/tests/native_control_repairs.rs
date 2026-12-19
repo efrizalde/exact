@@ -539,8 +539,8 @@ component App:
 "#;
     publish("retire-dynamic", routed);
     let scalar = routed
-        .replace("  action toggle\n", "  state count = 0\n  action bump\n    count = count + 1\n  action toggle\n")
-        .replace("        button press=toggle\n          text \"Toggle model\"", "        button press=bump testId=\"bump\"\n          text \"Count\"\n        text `${count}` testId=\"count\"")
-        .replace("      else\n", "      else\n        button press=toggle\n          text \"Toggle model\"\n");
+        .replace("  action toggle:\n", "  state count = 0\n  action bump:\n    count = count + 1\n  action toggle:\n")
+        .replace("        button press=toggle:\n          text \"Toggle model\"", "        button press=bump testId=\"bump\":\n          text \"Count\"\n        text `${count}` testId=\"count\"")
+        .replace("      else:\n", "      else:\n        button press=toggle:\n          text \"Toggle model\"\n");
     publish("retire-scalar", &scalar);
 }

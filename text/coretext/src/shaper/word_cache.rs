@@ -1,4 +1,4 @@
-//! Bounded, session-local, fail-closed certified word shaping cache
+//! Session cache for exact isolated runs and certified words
 //! (`LLP 1186.003` D3, `P12`).
 //!
 //! Caches intact space-delimited words shaped by Core Text on faces whose
@@ -8,10 +8,14 @@
 //! negative left-sidebearing overhang.
 use super::*;
 
-/// Maximum total certified words retained across all faces in one session.
+/// Maximum total entries retained across all faces in one session.
 pub(super) const MAX_WORD_CACHE_ENTRIES: usize = 8192;
-/// Maximum UTF-8 byte length of a single cached word.
+/// Maximum total cached glyphs retained across all `word_cache` entries.
+pub(super) const MAX_WORD_CACHE_GLYPHS: usize = 24_576;
+/// Maximum UTF-8 byte length of a single cached word for multi-word assembly.
 pub(super) const MAX_CACHED_WORD_BYTES: usize = 64;
+/// Maximum UTF-8 byte length of a cached exact isolated run.
+pub(super) const MAX_ISOLATED_RUN_BYTES: usize = 160;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct WordCacheKey {
@@ -32,7 +36,7 @@ pub(super) struct CachedWord {
     pub(super) safe_interior_clusters: Box<[u16]>,
     /// `true` iff this word is OpenType-certified for multi-word LTR assembly
     /// across ASCII `' '` boundaries; `false` restricts hits strictly to exact
-    /// isolated single-word `shape()` calls (`target == context`).
+    /// isolated `shape()` calls (`target == context`).
     pub(super) concat_safe: bool,
 }
 
@@ -40,6 +44,7 @@ pub(super) struct CachedWord {
 pub(super) struct WordCache {
     buckets: HashMap<WordCacheKey, HashMap<Box<str>, CachedWord>>,
     total_entries: usize,
+    total_glyphs: usize,
 }
 
 impl WordCache {
@@ -61,25 +66,32 @@ impl WordCache {
     pub(super) fn clear(&mut self) {
         self.buckets.clear();
         self.total_entries = 0;
+        self.total_glyphs = 0;
     }
 
     pub(super) fn insert(&mut self, key: WordCacheKey, word: &str, entry: CachedWord) {
-        if word.is_empty() || word.len() > MAX_CACHED_WORD_BYTES {
+        let glyphs = entry.glyphs.len();
+        if word.is_empty() || word.len() > MAX_ISOLATED_RUN_BYTES || glyphs > MAX_WORD_CACHE_GLYPHS
+        {
             return;
         }
         if let Some(existing) = self.buckets.get_mut(&key).and_then(|b| b.get_mut(word)) {
-            if !existing.concat_safe && entry.concat_safe {
+            let total = self.total_glyphs - existing.glyphs.len() + glyphs;
+            if !existing.concat_safe && entry.concat_safe && total <= MAX_WORD_CACHE_GLYPHS {
+                self.total_glyphs = total;
                 *existing = entry;
             }
             return;
         }
-        if self.total_entries >= MAX_WORD_CACHE_ENTRIES {
-            self.buckets.clear();
-            self.total_entries = 0;
+        if self.total_entries >= MAX_WORD_CACHE_ENTRIES
+            || self.total_glyphs + glyphs > MAX_WORD_CACHE_GLYPHS
+        {
+            self.clear();
         }
         let bucket = self.buckets.entry(key).or_default();
         bucket.insert(Box::from(word), entry);
         self.total_entries += 1;
+        self.total_glyphs += glyphs;
     }
 }
 
@@ -131,14 +143,11 @@ pub(super) fn single_word_safety(word: &CachedWord) -> Option<Vec<bool>> {
 }
 
 impl CoreTextShaper {
-    /// Returns an isolated single-word run (`target == context`, no `' '`)
-    /// directly from `word_cache` when previously certified.
-    pub(super) fn try_shape_single_word(&self, req: &ShapeRequest<'_>) -> Option<ShapedRun> {
+    /// Returns an exact isolated run (`target == context`, up to
+    /// `MAX_ISOLATED_RUN_BYTES`) directly from `word_cache` when cached.
+    pub(super) fn try_shape_isolated_run(&self, req: &ShapeRequest<'_>) -> Option<ShapedRun> {
         let slice = &req.paragraph[req.target.clone()];
-        if slice.is_empty()
-            || slice.len() > MAX_CACHED_WORD_BYTES
-            || slice.as_bytes().contains(&b' ')
-        {
+        if slice.is_empty() || slice.len() > MAX_ISOLATED_RUN_BYTES {
             return None;
         }
         let key = WordCacheKey {
@@ -291,7 +300,7 @@ impl CoreTextShaper {
         }
         // Bail out cleanly if inserting unseen words would trigger a cache clear
         // and evict the words we just hit in Pass 1.
-        if !unseen.is_empty() && self.word_cache.len() + unseen.len() >= MAX_WORD_CACHE_ENTRIES {
+        if self.word_cache.len() + unseen.len() > MAX_WORD_CACHE_ENTRIES {
             return None;
         }
 
@@ -356,6 +365,10 @@ impl CoreTextShaper {
                 .get(first_nz)
                 .map_or(0.0, |pos| pos.x);
             let n = self.scratch.glyphs.len();
+            // A scalar can produce more than one glyph. Count the shaped batch.
+            if self.word_cache.total_glyphs + n > MAX_WORD_CACHE_GLYPHS {
+                return None;
+            }
             let mut batch_glyphs = Vec::with_capacity(n);
             for i in 0..n {
                 let advance = self.scratch.advances[i].width;
@@ -638,17 +651,14 @@ impl CoreTextShaper {
         all_certified && g_idx == glyphs.len()
     }
 
-    /// Caches an exact isolated single-word `shape()` result (`target == context`,
-    /// no `' '`) strictly for exact isolated single-word hits (`concat_safe = false`).
-    pub(super) fn insert_isolated_word(&mut self, req: &ShapeRequest<'_>, shaped: &ShapedRun) {
+    /// Caches an exact isolated `shape()` result (`target == context`) strictly
+    /// for exact isolated hits (`concat_safe = false`).
+    pub(super) fn insert_isolated_run(&mut self, req: &ShapeRequest<'_>, shaped: &ShapedRun) {
         if shaped.font != req.font || shaped.glyphs.is_empty() {
             return;
         }
         let slice = &req.paragraph[req.target.clone()];
-        if slice.is_empty()
-            || slice.len() > MAX_CACHED_WORD_BYTES
-            || slice.as_bytes().contains(&b' ')
-        {
+        if slice.is_empty() || slice.len() > MAX_ISOLATED_RUN_BYTES {
             return;
         }
         let key = WordCacheKey {
@@ -1051,3 +1061,7 @@ impl CoreTextShaper {
         Some(out)
     }
 }
+
+#[cfg(test)]
+#[path = "word_cache_tests.rs"]
+mod tests;

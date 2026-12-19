@@ -49,10 +49,19 @@ extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     guard let window, let host = sessionView else { fatalError("missing window") }
+    func control(_ name: String) -> UInt32 {
+      host.testIds.first { $0.value == name }!.key
+    }
+    // The unpainted row flattens into the host. Its field must follow the buttons.
+    let button = host.views[control("show-5")]!
+    let field = host.views[control("search")]!
+    let order = host.subviews.filter { $0 === button || $0 === field }
+    guard order == [button, field] else {
+      fatalError("Expected button then field on cold mount, got \(order)")
+    }
     let base = Set(host.views.keys)
     func show(_ stage: Int) {
-      let id = host.testIds.first { $0.value == "show-\(stage)" }!.key
-      precondition(host.performAccessiblePress(id))
+      precondition(host.performAccessiblePress(control("show-\(stage)")))
       window.layoutIfNeeded()
       host.displayIfNeeded()
       CATransaction.flush()
@@ -142,7 +151,46 @@ extension ExactMacAppDelegate {
       precondition(!pool.isEmpty && label.label == nil && label.layer?.contents == nil)
       precondition(!label.axHidden && label.accessibilityIdentifier().isEmpty)
     }
+    func checkDeferredLabels() {
+      let list = SceneScrollView(nodeId: 0, frame: NSMakeRect(0, 0, 240, 120))
+      host.addSubview(list)
+      defer { list.removeFromSuperview() }
+      list.updateExtent(CGSize(width: 240, height: 1500))
+      let row = NSView(frame: NSMakeRect(0, 1000, 240, 40))
+      let label = SceneTextView(frame: row.bounds)
+      row.addSubview(label)
+      list.flippedDoc.addSubview(row)
+      window.layoutIfNeeded()
+      func check(_ valid: Bool, _ message: String) {
+        if !valid { fatalError(message) }
+      }
+      func configure(_ text: String) {
+        label.configure(
+          text: text, font: .systemFont(ofSize: 14), lightInk: 0, darkInk: 0, hasInk: false,
+          alignment: .left, decoration: 0, spacing: 0, lineHeight: nil, clamp: 1,
+          ellipsis: false, whitespace: 0)
+        label.updateLayer()
+        label.needsDisplay = false
+        check(label.layer?.contents == nil, "painted distant text")
+      }
+      configure("First")
+      list.contentView.scrollToPosition(NSPoint(x: 0, y: 980))
+      label.layer?.displayIfNeeded()
+      check(label.layer?.contents != nil, "scrolled to a blank row")
+      list.contentView.scrollToPosition(.zero)
+      configure("Snapshot")
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("labels.png")
+      _ = try! host.captureSnapshotPNG(to: url)
+      check(label.layer?.contents != nil, "snapshot skipped the deferred label")
+      configure("Second")
+      updateAppScrollExtent(list, list.flippedDoc.frame.size, extentDirty: true)
+      row.setFrameOrigin(.zero)
+      window.layoutIfNeeded()
+      label.layer?.displayIfNeeded()
+      check(label.layer?.contents != nil, "moving the row left its label blank")
+    }
     autoreleasepool {
+      checkDeferredLabels()
       checkAdmission()
       parity()
 

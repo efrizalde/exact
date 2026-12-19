@@ -129,6 +129,13 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [CSS Writing Modes 4 §3.1](https://www.w3.org/TR/css-writing-modes-4/#block-flow) ·
   [CSS Align 3 §6](https://www.w3.org/TR/css-align-3/#self-alignment) ·
   [CSS Cascade 5 §5](https://www.w3.org/TR/css-cascade-5/#filtering)
+- **Viewport queries.** A top-level `@media` rule may compare physical
+  `width` or `height` with `=` and a nonnegative integer length in
+  `px`, `vw`, `vh`, `vmin` or `vmax`. Resolve these units against the full
+  800 by 600 px viewport even with forced scrollbars. Matching rules enter
+  the cascade in source order. Refuse compound queries and nested at-rules.
+  [Media Queries 4 §4](https://www.w3.org/TR/mediaqueries-4/#mf-dimensions) ·
+  [CSS Values 4 §6.1.2](https://www.w3.org/TR/css-values-4/#viewport-relative-lengths)
 - **Properties.** [The declaration and value allowlist](tests/values.rs) covers
   horizontal sizing, box edges, display, positioning, floats, flex and grid,
   overflow, text, and the named paint-only forms. Length conversion accepts px,
@@ -272,7 +279,21 @@ refuse lost matches by name, and the ordinary replay names new matches.
   one final checker call. It may subtract one or two copies of a single
   `offsetWidth - clientWidth` measurement on a visible scrolling block.
   Both reads use the engine's physical width even in vertical writing modes.
-  The original script runs in both browser documents.
+  Refuse attribute selectors because assigning the expectation could change
+  the cascade or the checked elements. Refuse an element with `id="log"`
+  because the harness replaces its contents. The harness may also append
+  a log, so exclude styles that depend on later siblings. The live replay checks
+  [named access on the window](https://html.spec.whatwg.org/multipage/nav-history-apis.html#named-access-on-the-window-object).
+  For example, a bare `screen` reads the browser's screen even when an
+  element has that ID. The resulting `NaN` expectation fails the original
+  checker and excludes the page.
+
+  Text in a block inside the probe can change its height. Leave it unshaped
+  only when the probe and the target are separate horizontal blocks directly
+  under the body. Require a fixed probe width without width limits or
+  a preferred ratio, static positioning throughout and no floats or generated
+  content. Check only the target's border-box sizes. Both browser documents
+  keep the text and run the original measurement and checker call.
 - **Fonts.** Only the pinned regular Ahem face supplies glyph advances.
   Measuring text requires the Ahem sheet and a checker called after
   `document.fonts.ready`. Once ready, `ch` uses the pinned face’s zero advance
@@ -298,14 +319,17 @@ refuse lost matches by name, and the ordinary replay names new matches.
   a block of text can move a sibling and its descendants together. Leave
   the text unshaped only if all expectations measure border-box sizes in
   sibling subtrees or offsets from relatively positioned ancestors inside
-  those subtrees. Client sizes can change with pixel rounding. No check
-  may measure the text block or its ancestors. Under an unstyled root,
-  follow horizontal blocks containing block-level boxes and collapsible
-  whitespace. The body may also have plain `br` separators. Along the path
-  to the text allow margins and an automatic, fixed or percentage width.
-  Floats must stay inside independent formatting contexts below the
-  body. A single fixed-width block after an unstyled text block can also
-  contain floats in the outer context. Allow only empty unstyled blocks
+  those subtrees. No check may measure the text block or its ancestors.
+  Allow `visible`, `auto` or `scroll` overflow and scrollbar properties on
+  the root. When the root has visible overflow on both axes, the body
+  may use these declarations too.
+  A stable gutter on the body still requires `scrollbar-width: none`.
+  Follow horizontal blocks containing block-level boxes and collapsible
+  whitespace. The body may also have zero padding and plain `br` separators.
+  Along the path to the text allow margins and an automatic, fixed or
+  percentage width. Floats must stay inside independent formatting contexts
+  below the body. A single fixed-width block after an unstyled text block
+  can also contain floats in the outer context. Allow only empty unstyled blocks
   before the text, zero block margins on the group's children and no
   scripted edits. Each child must float or establish an independent
   formatting context. Check only border-box sizes inside that group.
@@ -313,6 +337,12 @@ refuse lost matches by name, and the ordinary replay names new matches.
   changes and style changes other than width or height. Recheck the
   containing widths at every layout read.
   Both browser replays retain the text and check viewport overflow.
+
+  An unstyled `pre` directly under the body can separate relatively
+  positioned blocks. Leave its text unshaped only in static documents
+  without floats or out-of-flow boxes. Every checked box must be inside
+  a positioned sibling. Keep the original spacing and monospace font in
+  both browser documents so a long line can fail the viewport check.
 
   An offset inside a sibling can still depend on that sibling's font.
   For a row of fixed-size inline containers in a block directly under the
@@ -547,6 +577,11 @@ parent, the reader uses the browser's canvas origin when it is static and its
 border-box origin when it is positioned.
 [Chromium's body offset handling](https://chromium.googlesource.com/chromium/src/+/9e85c2dcfd5346dc545992315b13e8cac5ce3155/third_party/blink/renderer/core/layout/layout_box_model_object.cc#1054)
 
+The pinned browser rounds each offset size from the border box and each
+client size from the padding box, independently of the box's origin. A
+200.5 px scrolling block with a 3 px right border at x = 0.5 px reports
+`offsetWidth` 204 and `clientWidth` 201. The measured gap is 3 px.
+
 For absolute and fixed boxes, the converter keeps the display before
 blockification for the static position (CSS 2.2 §10.3.7). The browser
 reading uses that display too. A check of `data-expected-display` still
@@ -587,18 +622,18 @@ An inner scroll container clips its contents at the scrollport. Its border
 box and end margins still count toward viewport overflow. A live replay
 checks that downward overflow in an `overflow: auto` box leaves both client
 dimensions unchanged in the pinned browser. The converter refuses automatic
-horizontal scrollbars, negative automatic scroll origins and forced viewport scrollbars.
+horizontal scrollbars and negative automatic scroll origins.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 
 The pinned profile reserves no space for scrollbars. On Linux, the launcher
 passes `--hide-scrollbars` to reproduce the geometry of overlay scrollbars.
-A live replay fixture checks both
-client dimensions of an inner `overflow: scroll` box under a root with
-`scrollbar-gutter: stable both-edges`. Neither reserves space in this profile.
-The engine receives the computed overflow pair and zero gutter insets. The
-reading retains the root gutter policy. Forced viewport scrollbars, thin
-scrollbars and stable inner gutters with visible scrollbars remain unsupported.
+The live replay checks forced scrollbars on the root and the body. Even with
+`scrollbar-gutter: stable both-edges` on the root, `100vw` by `100vh` remains
+800 by 600 px. Thin overlay scrollbars also leave both client dimensions
+unchanged. Inner scroll containers receive the computed overflow pair and
+zero gutter insets. The browser reading retains the gutter policy. Stable
+inner gutters with visible scrollbars remain unsupported.
 
 Visible inline geometry requiring fragment unions and other
 unavailable CSSOM values are refused. The ledger preserves the first difference

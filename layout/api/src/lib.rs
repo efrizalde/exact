@@ -26,6 +26,10 @@ pub mod no_std_collections {
         pub fn new() -> Self {
             Self(0xcbf29ce484222325)
         }
+        #[inline(always)]
+        fn mix(&mut self, v: u64) {
+            self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
     }
 
     impl Default for DefaultHasher {
@@ -34,19 +38,37 @@ pub mod no_std_collections {
         }
     }
 
-    impl core::hash::Hasher for DefaultHasher {
-        fn finish(&self) -> u64 {
-            self.0
-        }
+    macro_rules! mix_int {
+        ($($f:ident : $t:ty => $e:expr),* $(,)?) => {
+            $(#[inline] fn $f(&mut self, i: $t) { self.mix(($e)(i)); })*
+        };
+    }
 
-        fn write(&mut self, bytes: &[u8]) {
-            let mut h = self.0;
-            for &b in bytes {
-                h ^= u64::from(b);
-                h = h.wrapping_mul(0x100000001b3);
-            }
-            self.0 = h;
+    impl core::hash::Hasher for DefaultHasher {
+        #[inline(always)]
+        fn finish(&self) -> u64 {
+            self.0 ^ (self.0 >> 32)
         }
+        #[inline]
+        fn write(&mut self, bytes: &[u8]) {
+            let mut chunks = bytes.chunks_exact(8);
+            for chunk in &mut chunks {
+                self.mix(u64::from_ne_bytes(chunk.try_into().unwrap()));
+            }
+            let rem = chunks.remainder();
+            if !rem.is_empty() {
+                let mut buf = [0u8; 8];
+                buf[..rem.len()].copy_from_slice(rem);
+                self.mix(u64::from_ne_bytes(buf) ^ ((rem.len() as u64) << 56));
+            }
+        }
+        mix_int!(
+            write_u8: u8 => u64::from,
+            write_i32: i32 => |v| u64::from(v as u32),
+            write_u32: u32 => u64::from,
+            write_u64: u64 => |v| v,
+            write_usize: usize => |v| v as u64,
+        );
     }
 }
 mod calculation;

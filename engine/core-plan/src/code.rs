@@ -78,6 +78,7 @@ pub fn native_action_entries(
         .chain(plan.tools.iter().map(|t| t.action))
         .chain(plan.sequences.iter().filter_map(|s| s.ended))
         .chain(plan.mutations.iter().filter_map(|m| m.then))
+        .chain(plan.mutation_failures.iter().map(|m| m.action))
         .filter(move |action| seen.insert(*action))
 }
 

@@ -134,6 +134,10 @@ class ExactActivity : WakeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val appHost = application as? ExactAppHost
+        if (EXACT_OPEN_URL && appHost == null) {
+            check(!ROOT_SETTINGS) { "Persisted state requires a shared Android app session" }
+        }
         if (EXACT_LOCAL_CALLS) localCalls?.restoreRequests(savedInstanceState)
         if (EXACT_WALL_CLOCK) wallClock?.register()
         bootStartMs = SystemClock.uptimeMillis()
@@ -155,7 +159,6 @@ class ExactActivity : WakeActivity() {
         windowInsets = ExactWindowInsets(this, density, ::resizeWindow)
         val initialWindow = windowInsets.current
         val bootDark = darkMode
-        val appHost = application as? ExactAppHost
         val launchSpec = resolveLaunchIntent(intent, savedInstanceState, appHost)
         isPrimaryWindow = launchSpec.isPrimary
         isRootedWindow = launchSpec.isRooted
@@ -164,6 +167,8 @@ class ExactActivity : WakeActivity() {
         if (appHost != null) {
             windowSessionId = appHost.nextSessionId()
             appHost.registerActivity(windowSessionId, this)
+        } else if (EXACT_OPEN_URL) {
+            windowSessionId = 1L
         }
         val primaryArg = isPrimaryWindow
         val rootedArg = isRootedWindow
@@ -220,18 +225,20 @@ class ExactActivity : WakeActivity() {
             val exlsManifest = try { exlsFuture.get() } catch (_: Throwable) { null }
             if (owner.isClosed()) return@post
             preloadCache.enqueueLaunchRequests(plan, initialUrl, exlsManifest, httpTransport)
-            val sharedApp = appHost?.sharedAppHandle(plan) ?: 0L
+            val sharedApp = urlApp(plan, appHost?.sharedAppHandle(plan))
             appHandle = sharedApp
             val keptBytes = if (primaryArg && !rootedArg) keptStore.read() else null
             val h = ExactIbexBoot.createSessionHandle(
                 assets, sharedApp, sidArg, primaryArg, rootedArg, initialUrl, savedNav,
                 plan, keptBytes, initialWindow, measurer, waker,
             )
+            if (EXACT_OPEN_URL) check(h != 0L) { "Could not open the URL app session" }
             if (h != 0L) {
                 if (owner.isClosed()) {
                     Native.destroy(h)
                     return@post
                 }
+                if (LIST_PLACEMENT) PlacementNative.scale(h, windowInsets.density)
                 sized = initialWindow
                 // Before the first revision is taken: a plan without cover is laid out in the safe area.
                 syncViewportFit(h)
@@ -270,6 +277,7 @@ class ExactActivity : WakeActivity() {
         images = ImageStore(this, assets, httpTransport, preloadCache::rewriteOrigin) {
             canvasView.postOnAnimation(flushImagesRunnable)
         }
+        if (IMAGE_EVENTS) images.bindImageEvents(scene, owner, { sessionHandle }, ::nowMs, ::drainOwnerAndNotifyUi)
         val vectors = ExactVectorRenderer(assets).also { it.attach(scene) }
 
         rootLayout = FieldScrollLayout(this)
@@ -290,6 +298,22 @@ class ExactActivity : WakeActivity() {
                 if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.syncNativeViewHost()
             },
         )
+        if (LIST_PLACEMENT) scene.placements.attach({ report ->
+            owner.post {
+                val h = sessionHandle
+                if (h == 0L) return@post
+                if (report.sequence == null) scrollWakeCount += 1
+                report.send(h, nowMs())
+                drainOwner()
+                if (report.live) postOwnerResult { scene.placements.delivered(scene, report) }
+            }
+        }) { node ->
+            val sheet = if (::dialogHost.isInitialized) dialogHost.sheetCanvasFor(node) else null
+            with(sheet ?: canvasView) {
+                scrolledLocally(node)
+                invalidate()
+            }
+        }
         scene.layoutMotion.onFrame {
             canvasView.layoutFrame()
             if (::dialogHost.isInitialized) dialogHost.layoutFrame()
@@ -1023,6 +1047,9 @@ class ExactActivity : WakeActivity() {
             dispatchWindowIntents(this, intents, appHandle, isPrimaryWindow)
         }
         if (ExactClipboardWriter.selected) clipboard?.drain()
+        if (EXACT_OPEN_URL) drainOpenUrls(h, appHandle) {
+            activityResumed && !activityDestroyed && sessionHandle == h
+        }
         worldPostQueue.drainOnOwner(h, worldHost) {
             postOwnerResult {
                 if (activityDestroyed || !::canvasView.isInitialized) {
@@ -1050,9 +1077,9 @@ class ExactActivity : WakeActivity() {
                 canvasView.syncAccessibilityTrackingBeforeDelta()
                 if (::dialogHost.isInitialized) dialogHost.syncAccessibilityTrackingBeforeDelta()
                 val nvHost = if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost else null
-                var applied = try {
+                var applied = true
+                val commands = try {
                     scene.applyDelta(delta)
-                    true
                 } catch (e: Throwable) {
                     android.util.Log.e("Exact", "scene applyDelta failed seq=$flightSeq rev=$rev gen=$gen whole=$whole", e)
                     if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1067,14 +1094,15 @@ class ExactActivity : WakeActivity() {
                         throw e
                     }
                     consecutiveDecodeFailures++
-                    false
+                    applied = false
+                    null
                 }
                 if (applied && nvHost != null) {
                     val err = nvHost.publishNativeViewScene(
                         rev = rev,
                         whole = whole,
                         onCanvasUpdated = { canvasView.syncGesturesFromScene() },
-                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode) },
+                        onSyncDialogs = { if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null) },
                     )
                     if (err != null) {
                         if (::canvasView.isInitialized) canvasView.cancelPredictiveBackImmediate()
@@ -1086,7 +1114,9 @@ class ExactActivity : WakeActivity() {
                     }
                 }
                 if (applied) {
+                    if (LIST_PLACEMENT) scene.placements.commit(scene)
                     consecutiveDecodeFailures = 0
+                    canvasView.applyAuthoredScroll()
                     syncSceneImages()
                     if (::videoHost.isInitialized) {
                         videoHost.sync()
@@ -1095,16 +1125,30 @@ class ExactActivity : WakeActivity() {
                         // Preserve exact plain-app publication order (images -> video -> gestures
                         // -> dialogs -> fields) when native views are compiled out.
                         canvasView.syncGesturesFromScene()
-                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode)
+                        if (::dialogHost.isInitialized) dialogHost.sync(darkMode, if (FIELD_COMMANDS) commands else null)
                     }
                     if (scene.editableChanged || scene.editableIds.isNotEmpty()) {
                         syncNativeFields()
+                    }
+                    if ((LIST_REVEALS || FIELD_COMMANDS) && commands != null) {
+                        // A sheet without a canvas yet drops its reveals rather than move the covered page.
+                        val sheet = ::dialogHost.isInitialized && dialogHost.hasOpenDialog()
+                        val canvas = if (sheet) dialogHost.topCanvas() else canvasView
+                        if (FIELD_COMMANDS) {
+                            commands.applyFieldCommands({ run, last -> canvas?.revealRows(run, last) }) { id ->
+                                val fields = if (sheet) dialogHost.topFields() else fieldHost
+                                fields?.applyFieldCommand(id)
+                            }
+                        } else {
+                            canvas?.revealRows(commands, true)
+                        }
                     }
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true
                         window.setBackgroundDrawable(null)
                     }
                     canvasView.onSceneUpdated()
+                    if (::dialogHost.isInitialized) dialogHost.onSceneUpdated()
                     if (ExactPredictiveBack.ENABLED) {
                         canvasView.onPredictiveBackSceneUpdated(
                             ::dialogHost.isInitialized && dialogHost.hasOpenDialog(),
@@ -1285,6 +1329,11 @@ class ExactActivity : WakeActivity() {
             val h = sessionHandle
             sessionHandle = 0L
             if (h != 0L) Native.destroy(h)
+            if (EXACT_OPEN_URL && application !is ExactAppHost) {
+                val app = appHandle
+                appHandle = 0L
+                if (app != 0L) Native.appDestroy(app)
+            }
         }
         if (::httpTransport.isInitialized) httpTransport.shutdown()
         if (::images.isInitialized) images.shutdown()

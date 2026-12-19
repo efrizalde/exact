@@ -965,6 +965,25 @@ fn an_action_that_grows_past_the_bound_is_refused_before_it_is_built() {
 }
 
 #[test]
+fn a_failure_handler_cannot_send_itself_even_through_a_call() {
+    for send in ["send saved = save()", "commit()"] {
+        let source = format!(
+            r#"component App:
+  mutation saved as shape string on failed(e):
+    {send}
+  action commit:
+    send saved = save()
+  view:
+    button "Save" press=commit
+"#
+        );
+        let error = refused(&source);
+        assert_eq!(error.id, "analyze-then-self-send", "{error}");
+        assert!(error.message.contains("failure handler for `saved`"));
+    }
+}
+
+#[test]
 fn a_mutation_sent_twice_through_calls_names_the_calls() {
     says(
         "component App\n  mutation saved as shape string\n  action commitEdit\n    send saved = save(\"a\")\n  action openSheet(id: string)\n    send saved = save(id)\n  action enter\n    commitEdit()\n    openSheet(\"b\")\n  view\n    button press=enter testId=\"go\"\n      text \"go\"\n",

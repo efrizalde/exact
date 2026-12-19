@@ -18,9 +18,10 @@ pub(crate) struct Reading {
     regions: Option<[[i32; 4]; 5]>,
     minimum: Option<[i32; 4]>,
     keyboard: Option<Keyboard>,
-    adjusted: Option<[f32; 4]>,
+    scroll: Option<ScrollValues>,
     guide: Option<[i32; 4]>,
-    vertical_bar_edge: u16,
+    vertical_bar_edge: u8,
+    sidebar_available: u8,
     generation: u64,
 }
 
@@ -32,7 +33,7 @@ struct Keyboard {
 
 // Only a mounted view knows its own margins and readable layout guide.
 // Keep these observations separate from controller-based layout inputs.
-fn view_fields(plan: &Plan, row: &ResourcesRow) -> u8 {
+fn measurement_fields(plan: &Plan, row: &ResourcesRow, family: &str) -> u8 {
     if plan.str(row.source) != "exactGeometry" {
         return 0;
     }
@@ -41,7 +42,7 @@ fn view_fields(plan: &Plan, row: &ResourcesRow) -> u8 {
         .fields
         .iter()
         .map(|i| plan.field(i))
-        .find(|f| plan.str(f.name) == "observations")
+        .find(|f| plan.str(f.name) == family)
     else {
         return 0;
     };
@@ -49,22 +50,34 @@ fn view_fields(plan: &Plan, row: &ResourcesRow) -> u8 {
         return 0;
     };
     plan.type_(ty).fields.iter().fold(0, |mask, i| {
-        mask | match plan.str(plan.field(i).name) {
+        let field = plan.field(i);
+        mask | match plan.str(field.name) {
             "layoutMargins"
             | "layoutMarginsCorners"
             | "readableContent"
             | "readableContentCorners" => 1,
             "readableContentGuide" => 2,
+            "adjustedContentInset" => 1,
+            "frameLayoutGuide" => plan.type_(field.ty).fields.iter().fold(2, |axes, id| {
+                axes | match plan.str(plan.field(id).name) {
+                    "x" => 8,
+                    "y" => 16,
+                    _ => 0,
+                }
+            }),
+            "contentLayoutGuide" => 4,
             _ => 0,
         }
     })
 }
 
 pub fn geometry_view(plan: &Plan) -> bool {
-    plan.resources.iter().any(|row| view_fields(plan, row) != 0)
+    plan.resources
+        .iter()
+        .any(|row| measurement_fields(plan, row, "observations") != 0)
 }
 
-fn wants_vertical_bar(plan: &Plan, row: &ResourcesRow) -> bool {
+fn wants_chrome(plan: &Plan, row: &ResourcesRow, name: &str) -> bool {
     plan.str(row.source) == "exactGeometry"
         && plan.type_(row.ty).fields.iter().any(|id| {
             let field = plan.field(id);
@@ -73,15 +86,19 @@ fn wants_vertical_bar(plan: &Plan, row: &ResourcesRow) -> bool {
                     plan.type_(ty)
                         .fields
                         .iter()
-                        .any(|i| plan.str(plan.field(i).name) == "verticalBarEdge")
+                        .any(|i| plan.str(plan.field(i).name) == name)
                 })
         })
 }
 
-pub fn geometry_vertical_bar(plan: &Plan) -> bool {
-    plan.resources
-        .iter()
-        .any(|row| wants_vertical_bar(plan, row))
+/// Select edge observation and sidebar availability independently.
+pub fn geometry_chrome(plan: &Plan) -> (bool, bool) {
+    let reads = |name| {
+        plan.resources
+            .iter()
+            .any(|row| wants_chrome(plan, row, name))
+    };
+    (reads("verticalBarEdge"), reads("sidebarAvailable"))
 }
 
 /// A keyboard read can be the only reason to sample a mounted controller.
@@ -237,32 +254,45 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
             })
         }),
         "keyboard" => keyboard(fields, ty, reading.keyboard),
-        // Validate the requested schema even for capabilities without a report.
-        // An absent native adjustment is distinct from a measured zero.
-        "scroll" => fields.optional(ty, reading.adjusted.is_some(), |ty| {
-            record(plan, ty, |field, ty| match field {
-                "adjustedContentInset" => record(plan, ty, |edge, _| {
-                    let index = EDGES.iter().position(|key| *key == edge)?;
-                    Some(Value::Number(f64::from(
-                        reading.adjusted.unwrap_or_default()[index],
-                    )))
-                }),
-                _ => None,
+        "scroll" => fields.optional(ty, reading.scroll.is_some(), |ty| {
+            let [insets, frame, content] = reading.scroll.unwrap_or_default();
+            record(plan, ty, |field, ty| {
+                let axes = ["x", "y", "width", "height"];
+                let (keys, values) = match field {
+                    "adjustedContentInset" => (EDGES, insets),
+                    "frameLayoutGuide" => (axes, frame),
+                    "contentLayoutGuide" => (axes, content),
+                    _ => return None,
+                };
+                record(plan, ty, |key, _| {
+                    let index = keys.iter().position(|name| *name == key)?;
+                    Some(Value::Number(f64::from(values[index])))
+                })
             })
         }),
-        "chrome" => fields.optional(ty, reading.vertical_bar_edge != 0, |ty| {
-            record(plan, ty, |field, ty| match field {
-                "verticalBarEdge" => fields.optional(ty, reading.vertical_bar_edge != 0, |_| {
-                    Some(Value::str(
-                        ["", "unspecified", "leading", "trailing"]
-                            .get(reading.vertical_bar_edge as usize)?,
-                    ))
-                }),
-                "overscan" => fields.optional(ty, false, |_| Some(Value::str(""))),
-                "sidebarAvailable" => fields.optional(ty, false, |_| Some(Value::Bool(false))),
-                _ => None,
-            })
-        }),
+        "chrome" => fields.optional(
+            ty,
+            reading.vertical_bar_edge != 0 || reading.sidebar_available != 0,
+            |ty| {
+                record(plan, ty, |field, ty| match field {
+                    "verticalBarEdge" => {
+                        fields.optional(ty, reading.vertical_bar_edge != 0, |_| {
+                            Some(Value::str(
+                                ["", "unspecified", "leading", "trailing"]
+                                    .get(reading.vertical_bar_edge as usize)?,
+                            ))
+                        })
+                    }
+                    "overscan" => fields.optional(ty, false, |_| Some(Value::str(""))),
+                    "sidebarAvailable" => {
+                        fields.optional(ty, reading.sidebar_available != 0, |_| {
+                            Some(Value::Bool(reading.sidebar_available == 2))
+                        })
+                    }
+                    _ => None,
+                })
+            },
+        ),
         _ => None,
     })
 }
@@ -287,19 +317,47 @@ struct ViewMeasurement {
     guide: Option<[i32; 4]>,
 }
 
-// One sample per literal id, even when several resources read the view.
-struct ViewRequest {
+// One native measurement per literal id across all readers of a family.
+struct Request<T> {
     first: usize,
     fields: u8,
-    measured: Option<ViewMeasurement>,
+    measured: Option<T>,
 }
+
+fn request<'a, T>(
+    plan: &'a Plan,
+    row: &ResourcesRow,
+    index: usize,
+    fields: u8,
+    targets: &mut BTreeMap<&'a str, usize>,
+    requests: &mut Vec<Request<T>>,
+) -> Result<Option<usize>, String> {
+    if fields == 0 {
+        return Ok(None);
+    }
+    let name =
+        exact_core_data::host_facts::literal_target(plan, row).ok_or("missing geometry target")?;
+    let id = *targets.entry(name).or_insert_with(|| {
+        requests.push(Request {
+            first: index,
+            fields: 0,
+            measured: None,
+        });
+        requests.len() - 1
+    });
+    requests[id].fields |= fields;
+    Ok(Some(id))
+}
+
+// The clip adjustment and both guides describe one native layout.
+type ScrollValues = [[f32; 4]; 3];
 
 struct Entry {
     view: Option<usize>,
     target: Option<SlotId>,
-    wants_scroll: bool,
+    scroll: Option<usize>,
     wants_edge: bool,
-    adjustment: Option<(u32, [f32; 4])>,
+    wants_sidebar: bool,
     reading: Reading,
     answer: Value,
 }
@@ -310,7 +368,8 @@ pub(super) struct Samples {
     keyboard: bool,
     chain: bool,
     entries: BTreeMap<usize, Entry>,
-    views: Vec<ViewRequest>,
+    views: Vec<Request<ViewMeasurement>>,
+    scrolls: Vec<Request<(SlotId, u32, ScrollValues)>>,
     view_targets: BTreeMap<SlotId, usize>,
     generation: u64,
 }
@@ -323,12 +382,15 @@ impl Samples {
         let mut entries = BTreeMap::new();
         let mut requests = BTreeMap::new();
         let mut views = Vec::new();
+        let mut ports = BTreeMap::new();
+        let mut scrolls = Vec::new();
         let mut safe = false;
         let mut chain = false;
         for (index, row) in plan.resources.iter().enumerate() {
             if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
-                let wants_edge = wants_vertical_bar(plan, row);
-                chain |= plan.str(row.source) == "exactNativeChain" || wants_edge;
+                let wants_edge = wants_chrome(plan, row, "verticalBarEdge");
+                let wants_sidebar = wants_chrome(plan, row, "sidebarAvailable");
+                chain |= plan.str(row.source) == "exactNativeChain" || wants_edge || wants_sidebar;
                 safe |= plan
                     .type_(row.ty)
                     .fields
@@ -336,36 +398,18 @@ impl Samples {
                     .any(|i| plan.str(plan.field(i).name) == "observations");
                 let answer = project(plan, row, Some(&Reading::default()))
                     .ok_or("invalid geometry shape")?;
-                let fields = view_fields(plan, row);
-                let request = if fields == 0 {
-                    None
-                } else {
-                    let name = exact_core_data::host_facts::literal_target(plan, row)
-                        .ok_or("missing geometry target")?;
-                    let id = *requests.entry(name).or_insert_with(|| {
-                        views.push(ViewRequest {
-                            first: index,
-                            fields: 0,
-                            measured: None,
-                        });
-                        views.len() - 1
-                    });
-                    views[id].fields |= fields;
-                    Some(id)
-                };
+                let fields = measurement_fields(plan, row, "observations");
+                let view = request(plan, row, index, fields, &mut requests, &mut views)?;
+                let fields = measurement_fields(plan, row, "scroll");
+                let scroll = request(plan, row, index, fields, &mut ports, &mut scrolls)?;
                 entries.insert(
                     index,
                     Entry {
                         target: None,
-                        view: request,
+                        view,
                         wants_edge,
-                        wants_scroll: plan.str(row.source) == "exactGeometry"
-                            && plan
-                                .type_(row.ty)
-                                .fields
-                                .iter()
-                                .any(|i| plan.str(plan.field(i).name) == "scroll"),
-                        adjustment: None,
+                        wants_sidebar,
+                        scroll,
                         reading: Reading::default(),
                         answer,
                     },
@@ -377,6 +421,7 @@ impl Samples {
                 project,
                 entries,
                 views,
+                scrolls,
                 view_targets: BTreeMap::new(),
                 safe,
                 keyboard: geometry_keyboard(plan),
@@ -582,31 +627,54 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         true
     }
 
-    /// Walk only requested boxes. A reader may name an unmounted or non-scroll node.
-    pub fn next_scroll_target(&self, cursor: &mut usize) -> Option<(SlotId, Option<[f32; 4]>)> {
+    /// One visit per literal scroll id, even when readers request different fields.
+    pub fn next_scroll_target(
+        &self,
+        cursor: &mut usize,
+    ) -> Option<(SlotId, u8, Option<(u32, ScrollValues)>)> {
         let samples = self.state.as_ref()?.geometry.as_ref()?;
-        let (&index, entry) = samples
-            .entries
-            .range(*cursor..)
-            .find(|(_, entry)| entry.wants_scroll && entry.target.is_some())?;
-        *cursor = index + 1;
-        Some((entry.target?, entry.reading.adjusted))
+        while let Some(request) = samples.scrolls.get(*cursor) {
+            *cursor += 1;
+            if let Some(slot) = samples.entries.get(&request.first)?.target {
+                let prior = request.measured.and_then(|(target, generation, values)| {
+                    (target == slot).then_some((generation, values))
+                });
+                return Some((slot, request.fields, prior));
+            }
+        }
+        None
     }
 
-    pub fn set_scroll_adjustment(
+    pub fn set_scroll_geometry(
         &mut self,
         slot: SlotId,
         generation: u32,
-        edges: Option<[f32; 4]>,
+        values: Option<ScrollValues>,
     ) -> bool {
         let Some(samples) = self.state.as_mut().and_then(|s| s.geometry.as_mut()) else {
             return false;
         };
-        let adjustment = edges.map(|v| (generation, v));
         let mut changed = false;
-        for entry in samples.entries.values_mut() {
-            if entry.wants_scroll && entry.target == Some(slot) && entry.adjustment != adjustment {
-                entry.adjustment = adjustment;
+        for request in &mut samples.scrolls {
+            if samples.entries[&request.first].target != Some(slot) {
+                continue;
+            }
+            let next = values.map(|mut rows| {
+                for (i, row) in rows.iter_mut().enumerate() {
+                    if request.fields & (1 << i) == 0 {
+                        *row = [0.; 4];
+                    }
+                }
+                if request.fields & 8 == 0 {
+                    rows[1][0] = 0.;
+                }
+                if request.fields & 16 == 0 {
+                    rows[1][1] = 0.;
+                }
+                (slot, generation, rows)
+            });
+            if request.measured != next {
+                request.measured = next;
                 changed = true;
             }
         }
@@ -625,9 +693,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         Some(Reading {
             chain: None,
-            adjusted: None,
+            scroll: None,
             guide: None,
             vertical_bar_edge: 0,
+            sidebar_available: 0,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
             minimum: frame.owner.and_then(|owner| {
@@ -699,11 +768,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .and_then(|id| self.read_box(id, document))
                         .unwrap_or_default()
                 };
-                if entry.wants_edge && reading.frame.is_some() {
-                    reading.vertical_bar_edge = target
+                if (entry.wants_edge || entry.wants_sidebar) && reading.frame.is_some() {
+                    if let Some(owner) = target
                         .and_then(|id| self.native_chain(id, bands.as_ref()))
-                        .and_then(|chain| chain.first().map(|e| e.vertical_bar_edge))
-                        .unwrap_or_default();
+                        .and_then(|chain| chain.first().copied())
+                    {
+                        if entry.wants_edge {
+                            reading.vertical_bar_edge = owner.vertical_bar_edge;
+                        }
+                        if entry.wants_sidebar {
+                            reading.sidebar_available = owner.sidebar_available;
+                        }
+                    }
                 }
                 // A recycled row can retain its slot while changing mount generation.
                 let current = |generation: u32| {
@@ -732,10 +808,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         reading.regions = Some(measured);
                     }
                 }
-                let adjustment = entry
-                    .adjustment
-                    .filter(|(generation, _)| current(*generation));
-                reading.adjusted = adjustment.map(|(_, edges)| edges);
+                reading.scroll = entry
+                    .scroll
+                    .and_then(|i| samples.scrolls[i].measured)
+                    .filter(|(slot, generation, _)| Some(*slot) == target && current(*generation))
+                    .map(|(_, _, values)| values);
                 reading.generation = entry.reading.generation;
                 let project = |reading: &Reading| {
                     (samples.project)(&self.plan, row, Some(reading)).expect("admitted geometry")
@@ -751,9 +828,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     Entry {
                         target,
                         view: entry.view,
-                        wants_scroll: entry.wants_scroll,
+                        scroll: entry.scroll,
                         wants_edge: entry.wants_edge,
-                        adjustment,
+                        wants_sidebar: entry.wants_sidebar,
                         answer: project(&reading),
                         reading,
                     },
@@ -790,10 +867,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
             let samples = self.state.as_mut().unwrap().geometry.as_mut().unwrap();
             for (index, prior) in updates {
+                if prior.target == samples.entries[&index].target {
+                    continue;
+                }
+                if let Some(scroll) = prior.scroll {
+                    samples.scrolls[scroll].measured = None;
+                }
                 if let Some(view) = prior.view {
-                    if samples.views[view].first == index
-                        && prior.target != samples.entries[&index].target
-                    {
+                    if samples.views[view].first == index {
                         samples.views[view].measured = None;
                         if let Some(slot) = prior.target {
                             if samples.view_targets.get(&slot) == Some(&view) {

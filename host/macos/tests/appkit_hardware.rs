@@ -1189,6 +1189,7 @@ fn appkit_reports_the_system_scheme_under_window_overrides() {
 
 fn check_viewport(parts: &[&str]) {
     let shared = concat!(
+        include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/Viewport.swift"),
         include_str!("ViewportSession.swift")
     );
@@ -1378,6 +1379,7 @@ fn build_window_fixture(
         (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
         (selected.transport, "TransportHost"),
+        (selected.video_controls, "VideoControls"),
     ] {
         if enabled {
             compile.arg(host.join(format!("{file}.swift")));
@@ -1449,6 +1451,9 @@ fn run_window(home: &tempfile::TempDir, name: &str, argument: Option<&str>) {
     }
 }
 
+#[path = "mail/field_input.rs"]
+mod field_input;
+
 mod mail;
 
 #[path = "reader/mod.rs"]
@@ -1463,3 +1468,5 @@ mod select;
 
 #[path = "buttons/mod.rs"]
 mod buttons;
+
+mod geometry;

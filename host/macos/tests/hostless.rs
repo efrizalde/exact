@@ -422,6 +422,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let sel_f = select_for_plan(&field_plan, &cfg, true);
     assert!(sel_f.field);
     let (_, links_f) = emit_links(&sel_f);
+    assert!(links_f.contains("@MainActor func makeMacFieldView("));
     assert!(links_f.contains("SceneTextField(nodeId:"));
     assert!(links_f.contains("SceneSecureTextField(nodeId:"));
 
@@ -561,8 +562,7 @@ fn macos_video_origin_image_schema_back_and_dialog_regressions_hold() {
     assert!(!links_video.contains("ExactSceneVideo?"));
     assert!(!links_video.contains("snapshot.row(id, .video)"));
 
-    // 2. Origin dev + clock build aliases `exact_origin_view_{live_clock,deadline,wake}`
-    //    and never references unexported `exact_session_fixtures` or `exact_session_url`.
+    // The Origin clock runs on its own session.
     let timed_plan = contract::compile(
         "component App:\n  state n = 0\n  action tick:\n    n = n + 1\n  task t mount:\n    every(1000, tick)\n  view:\n    text `n:${n}`\n",
     )
@@ -576,9 +576,11 @@ fn macos_video_origin_image_schema_back_and_dialog_regressions_hold() {
     assert!(hdr_origin.contains("exact_origin_view_live_clock"));
     assert!(hdr_origin.contains("exact_origin_view_deadline"));
     assert!(hdr_origin.contains("exact_origin_view_wake"));
-    assert!(links_origin.contains("let exact_session_live_clock = exact_origin_view_live_clock"));
-    assert!(links_origin.contains("let exact_session_deadline = exact_origin_view_deadline"));
-    assert!(links_origin.contains("let exact_session_wake = exact_origin_view_wake"));
+    for name in ["resize", "scrolled", "live_clock", "deadline", "wake"] {
+        let alias = format!("let exact_session_{name} = exact_origin_view_{name}");
+        assert!(links_origin.contains(&alias), "missing {alias}");
+    }
+    assert!(!links_origin.contains("exact_origin_view_take_renewed"));
     assert!(!links_origin.contains("exact_session_fixtures"));
     assert!(!links_origin.contains("exact_session_url"));
     assert!(links_origin.contains("func queryAppSessionURL("));
@@ -743,6 +745,7 @@ component Detail:
     // 2. Hit-testing, modality, DragDrop Y-flip, Tab loop, nowrap/whitespace, custom fonts, Dark Mode.
     assert!(glyph.contains("override var acceptsFirstResponder: Bool { false }"));
     assert!(glyph.contains("isInsidePressableControl"));
+    assert!(glyph.contains("if !sameGlyphs {"));
     assert!(
         !controls.contains("alphaValue > 0.001"),
         "SceneBoxView.hitTest must keep opacity: 0 nodes hittable"
@@ -839,18 +842,19 @@ component Detail:
     assert!(scroll.contains("verticalScroller?.hitPart == .knob"));
     assert!(scroll.contains("axis == .horizontal && range.width > 0"));
     assert!(scroll.contains("axis == .vertical && range.height > 0"));
-    assert!(links_full.contains("th.sync(items: [], showBack: false)"));
+    assert!(links_full.contains("th.sync(items: items, showBack: showBack, search: search)"));
     assert!(links_full.contains("win.toolbar === th.toolbar"));
     assert!(!links_full.contains("snapshot.all"));
     assert!(links_full.contains("activeRoutes.contains(action.route)"));
     assert!(transport.contains("Bundle.main.bundleIdentifier"));
     assert!(transport.contains("carrier.openKept(location: location, kept: kept)"));
     assert!(session.contains("openAppSession(self, raw, startURL)"));
-    let select_rs =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/select.rs")).unwrap();
+    let select_rs = include_str!("../src/select.rs");
     assert!(select_rs.contains("video: true,"));
     assert!(build_rs.contains("let candidate_bundle = stage.path().join(&name)"));
-    assert!(build_rs.contains("candidate_bundle.join(\"Contents/Info.plist\")"));
+    assert!(build_rs.contains("let contents = candidate_bundle.join(\"Contents\")"));
+    assert!(build_rs.contains("compiled.stage(&app_dir, &contents,"));
+    assert!(build_rs.contains("fs::write(contents.join(\"Info.plist\"), plist)"));
     assert!(origin.contains("Int(min(ns, UInt64(Int.max)))"));
 }
 
@@ -968,11 +972,8 @@ fn macos_wave4_dogfood_regressions_hold() {
         text "Hello"
 "#;
     let origin_rich_plan = contract::compile(origin_rich_src).expect("compile rich origin");
-    let mut sel_origin_rich = select_for_plan(
-        &origin_rich_plan,
-        &MacosAppConfig::defaults_for("rich"),
-        true,
-    );
+    let rich_config = MacosAppConfig::defaults_for("rich");
+    let mut sel_origin_rich = select_for_plan(&origin_rich_plan, &rich_config, true);
     sel_origin_rich.origin = true;
     sel_origin_rich.captured = None;
     sel_origin_rich.archive_plan.piece = "origin".to_owned();
@@ -1008,18 +1009,17 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
         .split("private func orderedDirectChildren")
         .nth(1)
         .unwrap();
-    assert!(order
-        .split("for id in snapshot.all")
-        .next()
-        .unwrap()
-        .contains("macScrollDocumentNode(parent)"));
+    let direct = order.split("for id in snapshot.all").next().unwrap();
+    assert!(direct.contains("macScrollDocumentNode(parent)"));
+    assert!(direct.contains("revision.children.prefix(Int(revision.header.roots))"));
+    assert!(applier.contains("v.subviews.isEmpty && claimed.insert(ObjectIdentifier(v)).inserted"));
     assert!(!read("swift/Dialogs.swift").contains("snapshot.all"));
     assert!(session.contains("\"last_apply_placements\": lastApplyPlacementCount"));
     assert!(session.contains("\"last_apply_reorder_parents\": lastApplyReorderParentCount"));
 
     // 2. Focus follows scene ancestry. Layout-only listeners participate in document order.
     let keys = read("src/links_optional.rs");
-    let tier_skip = applier.find("if tier == .nothing {").unwrap();
+    let tier_skip = applier.find("if tier == .nothing").unwrap();
     assert!(applier.find("syncMacKeyListeners(").unwrap() < tier_skip);
     assert!(keys.contains("for row in revision.nodes where row.flags & SceneFlag.fieldKey"));
     assert!(keys.contains("host.keyListeners.update("));
@@ -1040,15 +1040,14 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
 
     // 5. Multi-window `MacMainMenuController` & `MacProjectedMenuItem` ownership (`LLP 1253.001` D2).
     let menus = read("swift/Menus.swift");
-    let chrome = read("swift/Chrome.swift");
     let links_opt = read("src/links_optional.rs");
     assert!(menus.contains("struct MacProjectedMenuItem: Equatable"));
     assert!(menus.contains("final class MacMainMenuController"));
     assert!(menus.contains("func setProjectedMenuItems(_ items: [MacProjectedMenuItem])"));
     assert!(input.contains("activateAppWindowMenus(sessionView)"));
-    assert!(chrome.contains("deactivateAppWindowMenus(sv)"));
+    assert!(menus.contains("NSWindow.willCloseNotification"));
     assert!(links_opt.contains("func activateAppWindowMenus(_ host: SessionView)"));
-    assert!(links_opt.contains("func deactivateAppWindowMenus(_ host: SessionView)"));
+    assert!(menus.contains("NSApplication.willResignActiveNotification"));
 
     // 6. WebView package AppKit slice, async policy decider, and isolated WKContentWorld height (`LLP 1253.002`).
     let webview = manifest_dir.join("../../modules/packages/webview/swift");
@@ -1058,8 +1057,10 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(embed.contains("allowsContentJavaScript: Bool = true"));
     assert!(webview_swift.contains("asyncPolicyDecider:"));
     assert!(webview_swift.contains("WKContentWorld.world(name: \"exact.webview.measure\")"));
+}
 
-    // 7. `Table::MenuCommand` selection, projection, and `P9` zero-cost isolation (`LLP 1253.001` D1).
+#[test]
+fn menus_project_only_authored_commands() {
     let menu_src = r#"component App:
   state n = 0
   action add:
@@ -1142,7 +1143,7 @@ fn macos_wave5_dogfood_regressions_hold() {
     //    `exact_origin_begin`, and clears non-Origin `SelectedPlan` features when Origin is active.
     assert!(origin.contains("hostView.presentRefusal("));
     assert!(!origin.contains("createDirectory(atPath: dir, withIntermediateDirectories: true)"));
-    assert!(build_rs.contains("if origin_envelope.is_some() {"));
+    assert!(build_rs.contains("if origin.is_some() {\n        selected.origin = true;"));
 
     // 4. Horizontal scroll-snap (`SnapPort`/`SnapArea`), scroll extent clamp/resync, and
     //    stale hover-leave cleanup before scrolling or RowRecycle view reuse.
@@ -1313,8 +1314,7 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
     let build_rs = fs::read_to_string(manifest_dir.join("src/build.rs")).unwrap();
     let package_rs = fs::read_to_string(manifest_dir.join("src/package.rs")).unwrap();
 
-    // Release builds pass explicit macOS-only `debug_info: release`, run `dsymutil` before
-    // checked `/usr/bin/strip -S -x`, and swap `.app` atomically via `.prev` backup.
+    // Preserve symbols until dsymutil has extracted the release archive.
     let hello = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     let cfg = MacosAppConfig::defaults_for("hello");
     let (sel_rel, args_rel) = preview_recipe_args(&hello, &cfg, true).unwrap();
@@ -1327,14 +1327,14 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
     assert!(!args_dev.iter().any(|a| a.contains("profile.release.debug")));
 
     let dsym_idx = build_rs.find("\"/usr/bin/dsymutil\"").unwrap();
-    let strip_idx = build_rs.find("args([\"-S\", \"-x\"").unwrap();
-    assert!(
-        dsym_idx < strip_idx,
-        "dsymutil must run strictly before strip -S -x"
-    );
-    let select_rs =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/select.rs")).unwrap();
-    assert!(build_rs.contains("if !strip.status.success()"));
+    let strip_idx = build_rs.find("Command::new(\"/usr/bin/strip\")").unwrap();
+    assert!(dsym_idx < strip_idx, "dsymutil must precede strip");
+    assert!(build_rs[..strip_idx]
+        .trim_end()
+        .ends_with("package::checked("));
+    let strip = build_rs[strip_idx..].split_once(';').unwrap().0;
+    assert!(strip.contains("args([\"-S\", \"-x\"]") && strip.ends_with(")?"));
+    let select_rs = include_str!("../src/select.rs");
     assert!(select_rs.contains("dialog_commands: true,"));
     assert!(select_rs.contains("appkit_host: true,"));
     assert!(build_rs.contains("dev_host_cache_key("));
@@ -1425,6 +1425,7 @@ fn llp_1258_000_macos_world_lifecycle_and_snapshot_links_hold() {
 fn llp_1258_003_frame_timer_display_link_selection_and_p9_hold() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let wake_swift = fs::read_to_string(manifest_dir.join("swift/Wake.swift")).unwrap();
+    assert!(wake_swift.contains("guard displayLink === link else { return }"));
     assert!(wake_swift.contains("host.displayLink("));
     assert!(wake_swift.contains("displayLink?.invalidate()"));
     assert!(wake_swift.contains("didChangeOcclusionStateNotification"));

@@ -94,8 +94,9 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "drop-replacement-reproject",
             0,
             0,
-            "var itemRoutes = removedChromeItemRoutes.union(readoutRoutes)",
-            "var itemRoutes = removedChromeItemRoutes",
+            // A role update also marks the ancestor route. Drop the replacement after both paths.
+            "itemRoutes: itemRoutes, gates: gates,",
+            "itemRoutes: itemRoutes.subtracting(readoutRoutes), gates: gates,",
             "in-place readout view replacement did not re-project bar item",
         ),
         (
@@ -158,8 +159,9 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
             "drop-node-removal-route",
             0,
             0,
-            "|| (trackReadouts && r.table == SceneTable.node.rawValue)",
-            "|| false",
+            // Updating the header's child list can also mark this route.
+            "itemRoutes: itemRoutes, gates: gates,",
+            "itemRoutes: itemRoutes.subtracting(removedChromeItemRoutes), gates: gates,",
             "node-only removal left stale readout in navigation bar",
         ),
         (

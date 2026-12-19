@@ -34,7 +34,37 @@ use exact_engine_api::{
 };
 
 use exact_plan::Value::{self, Bool, Number, Record};
+use std::sync::{Arc, LazyLock};
 use storage::Store;
+
+// Windows may share compiled inputs. Each test owns its app's window registry and store.
+static FIELDBOOK: LazyLock<(Arc<exact_plan::Plan>, Vec<u8>)> = LazyLock::new(|| {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
+    let (plan, bytes) = exact_macos::build::compile_app_plan(&path).unwrap();
+    (Arc::new(plan), bytes)
+});
+
+static WRITING: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    exact_js_ibex_compile::compile_module(
+        "writing.ts",
+        include_str!("../../../apps/fieldbook/writing.ts"),
+    )
+    .unwrap()
+    .bytes
+});
+
+fn fieldbook() -> Arc<ExactApp> {
+    ExactApp::new(FIELDBOOK.0.clone())
+}
+
+#[test]
+fn fieldbook_shares_the_plan_and_isolates_window_state() {
+    let first = fieldbook();
+    let second = fieldbook();
+    first.set_app_scheme(1, 2);
+    assert_eq!(second.app_scheme(), 0);
+    assert!(Arc::ptr_eq(first.plan(), second.plan()));
+}
 
 fn send(store: &mut Store, name: &str, args: Vec<Value>) -> Result<Value, String> {
     match store.call(name, &Value::list(args).to_bytes()) {
@@ -120,20 +150,20 @@ fn reopens_utf8_edits_and_rejects_stale_writes_and_deletes_across_windows() {
 #[test]
 fn fieldbook_app_declares_the_workspace_and_receives_storage_calls() {
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-    let (plan, _) = exact_macos::build::compile_app_plan(&app).unwrap();
+    let plan = FIELDBOOK.0.as_ref();
     let names: Vec<_> = plan.sources.iter().map(|s| plan.str(s.name)).collect();
     for name in ["listNotes", "saveNote", "removeNote", "writingStats"] {
         assert!(names.contains(&name), "{name} not requested");
     }
     let config = exact_macos::MacosAppConfig::load(&app).unwrap();
-    let selection = exact_macos::select::select_for_plan(&plan, &config, true);
+    let selection = exact_macos::select::select_for_plan(plan, &config, true);
     assert!(selection.multi_window && selection.form_controls);
     assert!(config.store);
     assert!(config.workspace.is_some());
-    config.validate_workspace(&plan).unwrap();
+    config.validate_workspace(plan).unwrap();
     assert_eq!(config.store_sources.len(), 6);
     assert!(!config.store_sources.iter().any(|s| s == "writingStats"));
-    let admitted = exact_macos::admit_plan(&plan, &app, false);
+    let admitted = exact_macos::admit_plan(plan, &app, false);
     if exact_js_ts_build::Tools::resolve().is_ok() {
         admitted.unwrap();
     } else {
@@ -161,7 +191,7 @@ struct Window {
 }
 
 impl Window {
-    fn open(app: &std::sync::Arc<ExactApp>, dir: &std::path::Path, id: u64) -> Self {
+    fn open(app: &Arc<ExactApp>, dir: &std::path::Path, id: u64) -> Self {
         let inputs = HostInputs {
             viewport: Viewport {
                 width: 1160.,
@@ -174,14 +204,9 @@ impl Window {
         let mut engine = CoreEngine::new(app.plan(), id, inputs).unwrap();
         engine.attach_app(app.clone(), id == 1, || {});
         engine.open("/").unwrap();
-        let module = exact_js_ibex_compile::compile_module(
-            "writing.ts",
-            include_str!("../../../apps/fieldbook/writing.ts"),
-        )
-        .unwrap();
         let ibex = exact_js_ibex::IbexAppCarrier::from_bytes(
-            &app.plan().encode(),
-            module.bytes,
+            &FIELDBOOK.1,
+            WRITING.clone(),
             Default::default(),
         )
         .unwrap();
@@ -272,10 +297,8 @@ impl Window {
 
 #[test]
 fn picking_the_current_timer_duration_keeps_the_countdown_running() {
-    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-    let (plan, _) = exact_macos::build::compile_app_plan(&app).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let mut window = Window::open(&ExactApp::new(plan), dir.path(), 1);
+    let mut window = Window::open(&fieldbook(), dir.path(), 1);
     window.event("timer-toggle", None);
     window.tick();
     assert_eq!(window.label("timer-display"), "24:59");
@@ -296,9 +319,7 @@ fn picking_the_current_timer_duration_keeps_the_countdown_running() {
 
 #[test]
 fn edit_save_recover_a_stale_draft_and_reopen_through_the_real_contract() {
-    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-    let (plan, _) = exact_macos::build::compile_app_plan(&app).unwrap();
-    let app = ExactApp::new(plan);
+    let app = fieldbook();
     let dir = tempfile::tempdir().unwrap();
     let mut first = Window::open(&app, dir.path(), 1);
     first.event("new-note-btn", None);
@@ -418,9 +439,7 @@ fn check_library(pages: u32) {
     };
     assert_eq!(end.len(), 1);
     if pages == 250 {
-        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-        let (plan, _) = exact_macos::build::compile_app_plan(&app).unwrap();
-        let mut win = Window::open(&ExactApp::new(plan), root, 1);
+        let mut win = Window::open(&fieldbook(), root, 1);
         assert!(win.find("note-row-1").is_some());
         win.event("next-page", None);
         assert!(win.find("note-row-1").is_none());
@@ -462,9 +481,7 @@ fn simultaneous_creates_do_not_collide_and_unreadable_notes_are_preserved() {
 
 #[test]
 fn seeded_duplicate_switches_highlight_and_editor_identity_even_for_equal_text() {
-    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-    let (plan, _) = exact_macos::build::compile_app_plan(&app).unwrap();
-    let app = ExactApp::new(plan);
+    let app = fieldbook();
     let dir = tempfile::tempdir().unwrap();
     let mut window = Window::open(&app, dir.path(), 1);
     window.event("new-note-btn", None);
@@ -505,9 +522,7 @@ impl Window {
 
 #[test]
 fn autosave_preserves_edits_made_during_io_and_refreshes_an_idle_sibling() {
-    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-    let (plan, _) = exact_macos::build::compile_app_plan(&app).unwrap();
-    let app = ExactApp::new(plan);
+    let app = fieldbook();
     let dir = tempfile::tempdir().unwrap();
     let mut seed = Store::open(dir.path().to_owned()).unwrap();
     save(&mut seed, draft("Journal")).unwrap();
@@ -591,12 +606,10 @@ fn only_abandoned_drafts_recover_and_never_overwrite_committed_work() {
 
 #[test]
 fn revert_acknowledges_only_the_discarded_edit_and_recovers_later_typing() {
-    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-    let (plan, _) = exact_macos::build::compile_app_plan(&app).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let open = || Store::open(dir.path().to_owned()).unwrap();
     save(&mut open(), draft("Published")).unwrap();
-    let mut window = Window::open(&ExactApp::new(plan), dir.path(), 1);
+    let mut window = Window::open(&fieldbook(), dir.path(), 1);
     window.event("editor-body", Some("Discard me"));
     let node = window.find("revert-note").unwrap();
     assert_eq!(window.engine.post(Event::Press { node }), Verdict::Queued);
@@ -632,13 +645,11 @@ fn revert_acknowledges_only_the_discarded_edit_and_recovers_later_typing() {
 
 #[test]
 fn an_open_delete_alert_cannot_follow_a_siblings_change_of_selection() {
-    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-    let (plan, _) = exact_macos::build::compile_app_plan(&app).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut sibling = Store::open(dir.path().to_owned()).unwrap();
     save(&mut sibling, draft("Keep this one")).unwrap();
     let id = save(&mut sibling, draft("Remove me")).unwrap();
-    let mut window = Window::open(&ExactApp::new(plan), dir.path(), 1);
+    let mut window = Window::open(&fieldbook(), dir.path(), 1);
     assert!(window.selected("note-row-2"));
     window.event("delete-btn", None);
     send(&mut sibling, "removeNote", vec![Number(id), Number(id)]).unwrap();
@@ -649,9 +660,7 @@ fn an_open_delete_alert_cannot_follow_a_siblings_change_of_selection() {
 
 #[test]
 fn embedded_pictures_keep_their_source_out_of_search_summaries_and_writing_counts() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-    let (plan, _) = exact_macos::build::compile_app_plan(&path).unwrap();
-    let app = ExactApp::new(plan);
+    let app = fieldbook();
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().to_owned()).unwrap();
     let Record(entry) = draft("Album") else {
@@ -682,9 +691,7 @@ fn embedded_pictures_keep_their_source_out_of_search_summaries_and_writing_count
 
 #[test]
 fn writing_stats_follow_edits_and_reopen_at_the_reading_time_boundary() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fieldbook");
-    let (plan, _) = exact_macos::build::compile_app_plan(&path).unwrap();
-    let app = ExactApp::new(plan);
+    let app = fieldbook();
     let dir = tempfile::tempdir().unwrap();
     let mut seed = Store::open(dir.path().to_owned()).unwrap();
     save(&mut seed, draft("Writing")).unwrap();

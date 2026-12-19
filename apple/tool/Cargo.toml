@@ -12,7 +12,9 @@ path = "src/main.rs"
 [dependencies]
 exact-static-web = { path = "../../web" }
 exact-js-ts-build = { path = "../../js/ts-build" }
+exact-js-ibex = { path = "../../js/ibex" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
+exact-pkg-background = { path = "../../modules/packages/background" }
 exact-module-schema = { path = "../../modules/schema" }
 exact-apple-stamp = { path = "../stamp" }
 exact-vector = { path = "../../vector" }
@@ -47,7 +49,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 exact-trust = { path = "../../trust" }
-exact-js-ibex = { path = "../../js/ibex" }
+exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 exact-collection-api = { path = "../../store/collection-api" }
 exact-collection-door = { path = "../../engine/api/collections" }
 exact-partition-writer = { path = "../../engine/partition-writer" }

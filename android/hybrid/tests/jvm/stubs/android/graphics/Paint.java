@@ -12,6 +12,7 @@ public class Paint {
     private int color;
     private Style style = Style.FILL;
     private Xfermode xfermode;
+    private Shader shader;
 
     public Paint() {}
 
@@ -40,5 +41,14 @@ public class Paint {
 
     public Xfermode getXfermode() {
         return xfermode;
+    }
+
+    public Shader setShader(Shader shader) {
+        this.shader = shader;
+        return shader;
+    }
+
+    public Shader getShader() {
+        return shader;
     }
 }

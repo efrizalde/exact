@@ -250,7 +250,7 @@ pub fn requires_discharged(comp: &Component, action: &Action) -> bool {
     let bound = Node::walk(&comp.view).any(|x| matches!(x, Node::Element { attrs, .. } if attrs.iter().any(|a| expr_calls(&a.value, n))))
         || comp.tasks.iter().any(|t| &t.timer.1 == n)
         || comp.tools.iter().any(|t| &t.action.0 == n)
-        || comp.mutations.iter().any(|m| m.then.as_ref().is_some_and(|(x, _)| x == n));
+        || comp.mutations.iter().flat_map(|m| m.continuations()).any(|(x, _)| x == n);
     if bound {
         return false;
     }

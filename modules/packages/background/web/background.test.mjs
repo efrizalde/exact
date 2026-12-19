@@ -12,6 +12,8 @@ describe("@exact/background web declared refusal (LLP 1209.003 D1 row 7)", () =>
     const state = queryAvailability();
     expect(state.supported).toBe(false);
     expect(state.status).toBe("declared-refusal");
+    expect(state.lifetime).toBe("none");
+    expect(state.minRecurringIntervalMs).toBeNull();
     expect(state.reason).toBe(DECLARED_REFUSAL_REASON);
   });
 
@@ -19,7 +21,7 @@ describe("@exact/background web declared refusal (LLP 1209.003 D1 row 7)", () =>
     const a = createBackgroundSession({ sessionId: 1 });
     const b = createBackgroundSession({ sessionId: 2 });
 
-    for (const op of ["registerSync", "unregisterSync", "enqueueTransfer"]) {
+    for (const op of ["requestSync", "registerSync", "unregisterSync", "enqueueTransfer"]) {
       let caught = null;
       try {
         a[op]();

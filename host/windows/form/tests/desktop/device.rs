@@ -646,6 +646,13 @@ fn seeded_closed_fences_keep_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_table_edits_stay_in_their_row() -> Result<()> {
+    markdown_edit("Report | Visits")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
@@ -678,6 +685,7 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
+    let table = first_row.contains('|');
     let appendix = first_row == "## Visit report";
     let examples = first_row == "## Code examples";
     let sections = first_row.starts_with("## ");
@@ -690,11 +698,19 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     } else {
         ""
     };
-    let row = format!("{prefix}*Report* on visits to the museum");
+    let row = if table {
+        "*Report* | Visits".to_owned()
+    } else {
+        format!("{prefix}*Report* on visits to the museum")
+    };
     for i in 1..16384 {
         // Leave an outline after the last example to check that parsing
         // can restart there even without a separating blank line.
         let sample = examples && i < 16384 - 128;
+        if table && i == 1 {
+            writeln!(source, "{:<63}", "--- | ---").unwrap();
+            continue;
+        }
         if (fenced && i == 16383)
             || (sample && i % 4 == 3)
             || (appendix && matches!(i, 16376 | 16383))
@@ -723,7 +739,9 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
-    if examples {
+    if table {
+        assert_eq!(view.context(edited), 8192..8193);
+    } else if examples {
         assert_eq!(view.context(16321), 16320..16328);
         assert_eq!(view.context(edited), 8192..8194);
     } else if sections || indented {
@@ -881,8 +899,79 @@ fn seeded_hardware_repaint_matches_a_fresh_field() -> Result<()> {
     let device = FieldDevice::default();
     compare_top_clip(hwnd, || Ok((device.line(hwnd)?, device.line(hwnd)?)))?;
     assert!(device.active());
+    compare_returns(hwnd, &device.line(hwnd)?)?;
+    assert!(device.active());
     compare_edits(hwnd, device.line(hwnd)?, device.line(hwnd)?)?;
     assert!(device.active());
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone on a Windows desktop with TSF"]
+fn seeded_reverse_scroll_reuses_wrapped_color_text() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    compare_returns(hwnd, &Line::interactive(hwnd)?)
+}
+
+fn compare_returns(hwnd: HWND, line: &Line) -> Result<()> {
+    use exact_windows_editor::tsf::Motion;
+
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    for copies in [55, 450] {
+        let text = "불🔥떡🍡호랑이🐯콩🌱".repeat(copies);
+        for dpi in [96, 120, 144, 192] {
+            let store = Store::multiline(hwnd, Document::new(field, 1, &text).unwrap());
+            store.enable_history();
+            let picture = || -> Result<_> {
+                let spans = store.visible_spans()?;
+                let row = store.span_rects(spans[0].clone())?[0];
+                let hit = store.span_at(POINT {
+                    x: row.left + 2,
+                    y: row.top + 2,
+                })?;
+                Ok((spans, row, hit, read_field(hwnd, &store)?))
+            };
+            let scroll = |step| line.draw_cost(&store, AREA, dpi, step);
+            line.paint_for_navigation(&store, AREA, dpi, Motion::Home)?;
+            let first = picture()?;
+            assert_eq!(scroll(1)?, (0, false));
+            let second = picture()?;
+            assert_ne!(second.0, first.0);
+            assert_eq!(scroll(1)?, (0, false));
+            assert_ne!(store.visible_spans()?, second.0);
+            for expected in [&second, &first] {
+                assert_eq!(scroll(-1)?, (0, true), "{copies} copies at {dpi} DPI");
+                assert!(&picture()? == expected);
+            }
+
+            // An undo view takes priority over a scroll position.
+            store.insert("X")?;
+            line.paint_for_navigation(&store, AREA, dpi, Motion::Home)?;
+            let edited = picture()?;
+            assert!(edited != first);
+            assert_eq!(scroll(1)?, (0, false));
+            assert_eq!(scroll(-1)?, (0, true));
+            assert!(picture()? == edited);
+
+            // With two undo groups there is no space left for a scroll.
+            store.insert("Y")?;
+            line.paint_for_navigation(&store, AREA, dpi, Motion::Home)?;
+            assert_eq!(scroll(1)?, (0, false));
+            assert_eq!(scroll(-1)?, (0, false));
+            for expected in [&edited, &first] {
+                assert!(store.undo()?);
+                assert_eq!(scroll(0)?, (0, true));
+                assert!(&picture()? == expected);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -945,6 +1034,16 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     compare_selections(hwnd, &line, &full)?;
     let mixed = "👍👍🏾👍🏻❤️🎶🤝 אבג e\u{301}\u{323} 👩🏾‍🔬 불🔥떡🍡 ".repeat(15);
     compare_scroll(hwnd, &line, &full, AREA, &mixed)?;
+    // A three-row turn can expose ink from both neighbouring rows.
+    let area = RECT {
+        right: 399,
+        bottom: 123,
+        ..AREA
+    };
+    let notes: String = (1..=24)
+        .map(|n| format!("{n} 불🔥떡🍡호랑이🐯콩🌱 👩🏾‍🔬 e\u{301} "))
+        .collect();
+    compare_scroll(hwnd, &line, &full, area, &notes)?;
     let end = [
         "a",
         "a\u{301}\u{302}\u{303}\u{304}",
@@ -1131,7 +1230,7 @@ fn compare_scroll(hwnd: HWND, line: &Line, full: &Line, area: RECT, text: &str) 
         let start = store.visible_spans()?;
         compare(1)?;
         assert_ne!(store.visible_spans()?, start);
-        for turn in [1, -1, -1] {
+        for turn in [1, -1, -1, 3, -3] {
             compare(turn)?;
         }
         assert_eq!(store.visible_spans()?, start);

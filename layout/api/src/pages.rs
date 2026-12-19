@@ -803,13 +803,15 @@ impl PageIndex {
                     let slots = Vec::with_capacity(cap);
                     self.dense.push(DenseChunk { slots, live: 0 });
                 }
-                let chunk = self.dense.last_mut().unwrap();
-                if self.dense_len as u128 == number {
-                    chunk.slots.push(slot);
-                    chunk.live += 1;
+                let n = self.dense_len as u128;
+                let entry = if n == number {
+                    slot
                 } else {
-                    chunk.slots.push(ABSENT);
-                }
+                    self.take_sparse(n)
+                };
+                let chunk = self.dense.last_mut().unwrap();
+                chunk.slots.push(entry);
+                chunk.live += usize::from(entry != ABSENT);
                 self.dense_len += 1;
             }
             return;
@@ -832,6 +834,17 @@ impl PageIndex {
         }
     }
 
+    fn take_sparse(&mut self, number: u128) -> u32 {
+        let Some(sparse) = self.sparse.as_deref_mut() else {
+            return ABSENT;
+        };
+        let slot = sparse.remove(number);
+        if sparse.root == ABSENT {
+            self.sparse = None;
+        }
+        slot
+    }
+
     /// A page number below the first dense chunk is never written there again: the
     /// sparse index takes it. A full chunk left without a page gives up its slots here,
     /// so pages that stay do not hold the chunks after them, and no removal moves a
@@ -839,12 +852,7 @@ impl PageIndex {
     #[inline(never)]
     fn remove(&mut self, number: u128) {
         let Some(i) = self.dense_position(number) else {
-            if let Some(sparse) = self.sparse.as_deref_mut() {
-                sparse.remove(number);
-                if sparse.root == ABSENT {
-                    self.sparse = None;
-                }
-            }
+            self.take_sparse(number);
             return;
         };
         let chunk = &mut self.dense[i / PAGES_PER_CHUNK];
@@ -1119,23 +1127,27 @@ impl SparseIndex {
         }
     }
 
-    fn remove(&mut self, number: u128) {
+    fn remove(&mut self, number: u128) -> u32 {
         let mut cur = self.root;
         if cur == ABSENT {
-            return;
+            return ABSENT;
         }
         let mut parent: Option<(u32, usize)> = None;
         let mut grand: Option<(u32, usize)> = None;
         loop {
             match self.node(cur) {
-                DirNode::Leaf { number: found, .. } => {
+                DirNode::Leaf {
+                    number: found,
+                    slot,
+                    ..
+                } => {
                     if found != number {
-                        return;
+                        return ABSENT;
                     }
                     let Some((p, side)) = parent else {
                         self.root = ABSENT;
                         self.free_node(cur);
-                        return;
+                        return slot;
                     };
                     let DirNode::Branch { children, .. } = self.node(p) else {
                         unreachable!();
@@ -1167,7 +1179,7 @@ impl SparseIndex {
                     // the lower dead index.
                     self.free_node(cur.max(p));
                     self.free_node(cur.min(p));
-                    return;
+                    return slot;
                 }
                 DirNode::Branch { mask, children, .. } => {
                     let side = usize::from(number & mask != 0);

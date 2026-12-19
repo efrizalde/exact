@@ -540,18 +540,13 @@ impl StyleTree {
         choices
     }
 
-    /// The chosen `<option>` of a `<select>` node, matching HTML `<select>` selection rules.
+    /// Choose the first enabled option by default. An unmatched explicit value stays blank.
     pub fn select_chosen(&self, view: u32) -> Option<Choice> {
         let idx = *self.by_id.get(&view)?;
         let n = &self.nodes[idx];
         let choices = self.select_choices(view);
-        if choices.is_empty() {
-            return None;
-        }
-        if let Some(val) = n.props.str(PropId::Value) {
-            if let Some(found) = choices.iter().find(|c| c.value == val) {
-                return Some(found.clone());
-            }
+        if let Some(value) = n.props.str(PropId::Value) {
+            return choices.into_iter().find(|c| c.value == value);
         }
         choices
             .iter()

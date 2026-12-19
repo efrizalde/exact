@@ -1,0 +1,75 @@
+component App:
+  state opens = 0
+  state closes = 0
+  state rounds = 0
+  state rows = range(30)
+  state mounted = true
+  state focusPair = ""
+  action show:
+    showPopover("options", source="source")
+    showPopover("options")
+  action reopen:
+    showPopover("options", source="invoker")
+  action plain:
+    showPopover("options", source="inert")
+    showPopover("options")
+  action hide:
+    hidePopover("options")
+  action layout:
+    showPopover("options", source="anchor")
+  action nested:
+    showModal("sheet")
+    showPopover("options")
+  action showSearch:
+    showPopover("search")
+  action hideSearch:
+    hidePopover("search")
+  action searchChanged(e: ToggleEvent):
+    focusPair = e.oldState + "," + e.newState
+  action cycle:
+    hidePopover("options")
+    showPopover("options", source="invoker")
+    showPopover("options")
+  action remove:
+    mounted = false
+  action changed(e: ToggleEvent):
+    rounds = rounds + (e.oldState == e.newState ? 1 : 0)
+    opens = opens + (e.oldState == "closed" && e.newState == "open" ? 1 : 0)
+    closes = closes + (e.oldState == "open" && e.newState == "closed" ? 1 : 0)
+  view:
+    column width="100%" height="100%":
+      button press=show testId="show" -exact-menu="menu(Actions)":
+        text "Options"
+      button id="source" press=plain testId="plain":
+        text "Plain"
+      button press=reopen testId="reopen":
+        text "Reopen"
+      button press=hide testId="hide":
+        text "Hide"
+      button press=cycle testId="cycle":
+        text "Cycle"
+      button press=remove testId="remove":
+        text "Remove"
+      row id="inert" width=40 height=12 inert=true testId="inert"
+      row id="anchor" testId="layoutBox" width=80 height=38
+      button press=layout testId="layout":
+        text "Anchor to row"
+      button press=nested testId="nested":
+        text "Open over sheet"
+      dialog id="sheet" testId="sheet":
+        text "Sheet"
+      button press=showSearch testId="search":
+        text "Search"
+      column id="search" popover="auto" toggle=searchChanged width=200 height=100:
+        input autofocus=true aria-label="Search" focus=hideSearch
+      text focusPair testId="focusPair"
+      button id="invoker" testId="anchor" popovertarget="options" width=120:
+        text "Toggle"
+      text `${opens}/${closes}/${rounds}` testId="counts"
+      if mounted:
+        column id="options" testId="options" popover="auto" toggle=changed width=200 height=100:
+          text "More options"
+      list virtualized=true listStyle="none" width=320 height=140 estimated-item-height=40:
+        for i in rows key=`r${i}`:
+          row height=40:
+            text `Entry ${i}`

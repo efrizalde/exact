@@ -425,7 +425,7 @@ impl CoreRunner {
             }
             let (kind_str, item_name) = due_label(&self.plan, due);
             let is_change = matches!(due, Due::Timer(i) if self.plan.timers[i].change);
-            let is_then = matches!(due, Due::Then(_));
+            let is_then = matches!(due, Due::Then(_) | Due::Completion(..));
             match self.session.run_due() {
                 Ok(_) => {
                     receipts += 1;
@@ -541,7 +541,7 @@ impl CoreRunner {
             if at > target_ms {
                 break;
             }
-            if !include_timers && !matches!(due, Due::Then(_) | Due::Queue(_)) {
+            if !include_timers && !due.is_mutation() {
                 break;
             }
             if one && receipts > 0 {
@@ -649,6 +649,9 @@ fn due_label(plan: &Plan, due: Due) -> (&'static str, String) {
                 .map(|a| plan.str(plan.action(a).name).to_string())
                 .unwrap_or_default(),
         ),
+        Due::Completion(_, action) => {
+            ("completion", plan.str(plan.action(action).name).to_string())
+        }
         Due::Queue(i) => ("queue", plan.str(plan.mutations[i].name).to_string()),
         Due::Timer(i) => (
             "task",

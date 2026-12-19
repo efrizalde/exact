@@ -191,9 +191,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
   }
 
-  @inline(__always) private func scrollPolicyHook<T: UIView>(_: T, _: UInt32)
-    -> ViewportScrollInsets.Policy?
-  { nil }
+  private func scrollPolicyHook(_: some UIView, _: UInt32) -> ViewportScrollInsets.Policy? { nil }
 
   struct ViewportScrollInsets {
     var cover = false
@@ -244,7 +242,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       var indicators = UIEdgeInsets.zero
       var padding = UIEdgeInsets.zero
       var reorder = ReorderClearance(edges: .zero)
-      var keyboard = false
+      // Indicator adjustment can change without moving the keyboard.
+      var keyboardDepth: Float = 0
+      var keyboard: Bool { keyboardDepth > 0 }
 
       // Keep the obstruction itself available to accessibility, even when
       // the author positions the indicator tracks independently.
@@ -728,7 +728,8 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           remainder(scroll.automaticallyAdjustsScrollIndicatorInsets ? safe : .zero)
         let next = ViewportScrollInsets.Contribution(
           policy: policy, content: content, indicators: indicators, padding: padding,
-          reorder: ReorderClearance(edges: deducted), keyboard: bottom > overlap.bottom)
+          reorder: ReorderClearance(edges: deducted),
+          keyboardDepth: bottom > overlap.bottom ? bottom : 0)
         // Padding can trade places with native clearance without changing
         // the applied contribution. The pin still needs the credited amount.
         defer { setHeaderCredit(scroll, deducted.top) }
@@ -742,7 +743,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         defer {
           if next.keyboard {
             revealEditor(
-              self, scroll, old.keyboard ? old.indicators.bottom : nil, indicators.bottom)
+              self, scroll, old.keyboard ? CGFloat(old.keyboardDepth) : nil, CGFloat(bottom))
           }
         }
         guard next.content != old.content || padding != old.padding else { return }
@@ -996,8 +997,7 @@ extension SessionView {
 
 // Default zero-cost viewport sample hooks when `FoldHost.swift` is not linked (`P9`).
 // Plans that select fold/env/regions emit concrete `SessionView` overrides in `Links.swift`.
-@inline(__always)
-private func prepareFoldHost<T: UIView>(_: T) {}
+private func prepareFoldHost(_: some UIView) {}
 
 @inline(__always)
 private func sendViewportSample<T: UIView>(
@@ -1014,25 +1014,19 @@ private func sendViewportSample<T: UIView>(
 }
 
 @inline(__always) func refreshScrollTerms<T: UIView>(_: T, within: UIView? = nil) {}
-@inline(__always) private func usesScrollTerms<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func scrollTermsHook<T: UIView>(
-  _: T, _: UInt64, _: UInt32
-) -> ExactScrollTerms? { nil }
-@inline(__always) private func revealEditor<T: UIView>(
-  _: T, _: UIScrollView, _: CGFloat?, _: CGFloat
-) {}
-@inline(__always) private func takeSearchOrigin<T: UIView>(
-  _: T, _: UInt32, _: UIScrollView
-) -> CGFloat? { nil }
-@inline(__always) private func setHeaderCredit<T: UIScrollView>(_: T, _: CGFloat) {}
+private func usesScrollTerms(_: some UIView) -> Bool { false }
+private func scrollTermsHook(_: some UIView, _: UInt64, _: UInt32) -> ExactScrollTerms? { nil }
+private func revealEditor(_: some UIView, _: UIScrollView, _: CGFloat?, _: CGFloat) {}
+private func takeSearchOrigin(_: some UIView, _: UInt32, _: UIScrollView) -> CGFloat? { nil }
+private func setHeaderCredit(_: some UIScrollView, _: CGFloat) {}
 @inline(__always) func usesScrollPadding<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func scrollPaddingHook<T: UIView>(
-  _: T, _: UInt64, _: UInt32
-) -> ExactScrollClearance? { nil }
+private func scrollPaddingHook(_: some UIView, _: UInt64, _: UInt32) -> ExactScrollClearance? {
+  nil
+}
 
-@inline(__always) private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
+private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
 
-@inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+private func sampleViewGeometry(_: some UIView) -> Bool { false }
 
 @MainActor
 func isFixedCoverViewport(_ session: SessionView) -> Bool {

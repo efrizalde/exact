@@ -42,6 +42,27 @@ component App
         text "Increment"
 "#;
 
+#[cfg(all(exact_native, exact_android_canvas, exact_android_placement))]
+#[test]
+fn the_first_flight_carries_the_measured_window_and_its_end_request() {
+    let source = include_str!("fixtures/list-placement/app.contract");
+    let mut session = Session::boot(
+        &compile_plan(source),
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = Mirror::default();
+    mirror.apply(session.take_delta().unwrap());
+    let feed = mirror.by_test_id("feed").unwrap();
+    let list = &mirror.nodes[&feed];
+    assert_eq!(list.content_height - list.frame[3], 7800.);
+    assert!(mirror.by_test_id("item-199").is_some());
+    assert_eq!(mirror.placements[&feed], [1, 0, 0, 0, 0]);
+}
+
 #[test]
 fn one_in_flight_coalesces_until_ui_settlement() {
     let plan = compile_plan(COUNTER_APP);
