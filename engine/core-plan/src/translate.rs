@@ -344,11 +344,10 @@ pub(super) fn with_support(
     if crate::visibility::selected(&report.used) {
         return Err("Use CoreEngine for hidden text because it requires scene projection".into());
     }
-    let plan_ref = crate::PlanRef::new(p.clone());
     if links
         .styles
-        .and_then(|s| (s.paint?.prepare)(&plan_ref, s.parse, s.metric, links.style_column))
-        .is_some_and(|rows| rows.has_any_row())
+        .and_then(|s| (s.paint?.prepare)(p, s.parse, s.metric, links.style_column))
+        .is_some_and(|rows| rows.has_any_row(p))
     {
         return Err("host style rows require a Contract session; use boot".into());
     }

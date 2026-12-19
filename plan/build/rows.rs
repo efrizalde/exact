@@ -133,8 +133,7 @@ mod rows {
             })
         }
 
-
-        /// Iterate unique binding rows when dictionary-indexed, else all rows.
+        /// Visit each dictionary entry once, or every row for a flat table.
         #[inline]
         pub fn unique_iter(&self) -> RowsIter<'_, BindingsRow> {
             match &self.storage {

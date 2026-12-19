@@ -582,48 +582,44 @@ impl Op {
 }
 
 const PAGE_SIZE: usize = 256;
-const START_MASK: u32 = (1 << 25) - 1;
+// Nodes can share a binding range. The number of resolved sources is bounded
+// by the 24-bit node count times the number of distinct style ordinals.
+const LENGTH_SHIFT: u32 = 48;
+const START_MASK: u64 = (1 << LENGTH_SHIFT) - 1;
 
-/// Append-only slab yielding stable `&Op` references without eager allocation.
+type OpChunk = OnceCell<Box<[OnceCell<Op>]>>;
+
+/// Readers can hold references while another declaration adds operations.
+/// Chunks double from eight slots and cover every u32 choice index.
+#[derive(Default)]
 struct OpSlab {
-    chunks: [OnceCell<Box<[OnceCell<Op>]>>; 16],
+    chunks: OnceCell<Box<[OpChunk; 30]>>,
     len: Cell<u32>,
 }
 
 impl OpSlab {
-    const fn new() -> Self {
-        Self {
-            chunks: [const { OnceCell::new() }; 16],
-            len: Cell::new(0),
-        }
-    }
-
     #[inline]
     fn loc(index: u32) -> (usize, usize) {
-        let s = index as usize + 64;
-        let chunk = (usize::BITS - 7 - s.leading_zeros()) as usize;
-        (chunk, s - (64 << chunk))
+        let pos = u64::from(index) + 8;
+        let chunk = (pos.ilog2() - 3) as usize;
+        (chunk, (pos - (8 << chunk)) as usize)
     }
 
     fn push(&self, op: Op) -> Option<u32> {
         let index = self.len.get();
         let (chunk, slot) = Self::loc(index);
-        let slots = self
-            .chunks
-            .get(chunk)?
-            .get_or_init(|| (0..64 << chunk).map(|_| OnceCell::new()).collect());
-        let _ = slots[slot].set(op);
+        let chunks = self.chunks.get_or_init(Default::default);
+        let slots =
+            chunks[chunk].get_or_init(|| (0..(8usize << chunk)).map(|_| OnceCell::new()).collect());
+        slots[slot].set(op).ok()?;
         self.len.set(index.checked_add(1)?);
         Some(index)
     }
 
     #[inline]
     fn get(&self, index: u32) -> Option<&Op> {
-        if index >= self.len.get() {
-            return None;
-        }
         let (chunk, slot) = Self::loc(index);
-        self.chunks.get(chunk)?.get()?.get(slot)?.get()
+        self.chunks.get()?[chunk].get()?[slot].get()
     }
 }
 
@@ -636,12 +632,11 @@ enum DynamicKey {
 
 #[derive(Default)]
 struct PaintCache {
-    /// Sparse per-declaration entry: `0` unvisited, `1` empty, else `(len << 25) | start`.
-    pages: Vec<Option<Box<[u32; PAGE_SIZE]>>>,
+    /// Zero marks an unvisited declaration and one marks an empty row.
+    pages: Vec<Option<Box<[u64; PAGE_SIZE]>>>,
     sources: Vec<Source>,
     winners: Vec<(u16, Source)>,
-    fixed: BTreeMap<(u16, bool, u32, u32), Option<u32>>,
-    bound: BTreeMap<(u16, bool, u32, u32), Option<u32>>,
+    resolved: BTreeMap<(u16, bool, u32, u32), Option<Source>>,
     choices: Vec<Choices>,
     keys: Keys,
     dynamic_bindings: BTreeMap<(u32, u16), BindingsRow>,
@@ -649,31 +644,30 @@ struct PaintCache {
 }
 
 impl PaintCache {
-    fn tag(&self, id: u32) -> u32 {
+    fn tag(&self, id: u32) -> u64 {
         self.pages
-            .get((id >> 8) as usize)
+            .get(id as usize / PAGE_SIZE)
             .and_then(Option::as_deref)
-            .map_or(0, |p| p[id as usize & 255])
+            .map_or(0, |p| p[id as usize % PAGE_SIZE])
     }
 
-    fn slice(&self, tag: u32) -> Option<&[Source]> {
+    fn slice(&self, tag: u64) -> Option<&[Source]> {
         (tag >= 2).then(|| {
             let start = (tag & START_MASK) as usize;
-            &self.sources[start..start + (tag >> 25) as usize]
+            &self.sources[start..start + (tag >> LENGTH_SHIFT) as usize]
         })
     }
 
-    fn choice_for(&self, tag: u32, ordinal: u16) -> Option<Choices> {
+    fn choice_for(&self, tag: u64, ordinal: u16) -> Option<&Choices> {
         self.slice(tag)?.iter().find_map(|s| match *s {
-            Source::Choice(field, at) if field == ordinal => self.choices.get(at as usize).copied(),
+            Source::Choice(field, at) if field == ordinal => self.choices.get(at as usize),
             _ => None,
         })
     }
 }
 
 pub struct PaintRows {
-    pub(crate) link_body: Option<fn(&PaintRows, &mut CoreSession, &[NodesId])>,
-    plan: crate::PlanRef,
+    pub(crate) link_body: Option<fn(&PaintRows, &Plan, &mut CoreSession, &[NodesId])>,
     parse: StyleLink,
     metric: Option<(MetricLink, crate::StyleColumn)>,
     scoped: bool,
@@ -683,9 +677,10 @@ pub struct PaintRows {
     ops: OpSlab,
     dynamic_ops: OpSlab,
     cache: RefCell<PaintCache>,
-    prepare_node: fn(&PaintRows, &mut PaintCache, u32) -> u32,
+    prepare_node: fn(&PaintRows, &Plan, &mut PaintCache, u32) -> u64,
     read: for<'a> fn(
         &'a PaintRows,
+        &Plan,
         u32,
         &TextNode,
         [f32; 2],
@@ -735,8 +730,8 @@ impl PaintRows {
         turn: &mut Turn<'_>,
         site: SlotId,
     ) -> Result<(), CoreFault> {
-        self.ensure(declaration);
         if let Some(kind) = translate_kind(field) {
+            self.ensure(plan, declaration);
             if let Some(b) = self
                 .cache
                 .borrow()
@@ -825,10 +820,10 @@ impl PaintRows {
         field: u16,
         value: &Value,
     ) -> Option<u32> {
-        let tag = self.ensure(declaration);
+        let tag = self.ensure(plan, declaration);
         let cache = self.cache.borrow();
         if let Some(choice) = cache.choice_for(tag, field) {
-            return cache.keys.index(&choice, value);
+            return cache.keys.index(choice, value);
         }
         let binding = cache.dynamic_bindings.get(&(declaration, field)).copied()?;
         drop(cache);
@@ -839,12 +834,8 @@ impl PaintRows {
 pub type MetricLink = fn(&Plan, &BindingsRow, &Value, crate::StyleColumn) -> Option<Declaration>;
 
 pub struct PaintUnit {
-    pub prepare: fn(
-        &crate::PlanRef,
-        StyleLink,
-        Option<MetricLink>,
-        Option<crate::StyleColumn>,
-    ) -> Option<PaintRows>,
+    pub prepare:
+        fn(&Plan, StyleLink, Option<MetricLink>, Option<crate::StyleColumn>) -> Option<PaintRows>,
     #[cfg(not(exact_core_no_std))]
     pub(crate) rotation: Option<&'static crate::presentation::RotationChecks>,
     #[cfg(not(exact_core_no_std))]
@@ -913,12 +904,13 @@ fn is_paint_style<const ROWS: u32>(b: BindingsRow) -> bool {
 
 fn read<'a, const BOUND: bool>(
     rows: &'a PaintRows,
+    plan: &Plan,
     declaration: u32,
     row: &TextNode,
     size: [f32; 2],
     core: &CoreSession,
 ) -> Option<PaintInputs<'a>> {
-    let tag = rows.ensure(declaration);
+    let tag = rows.ensure(plan, declaration);
     let cache = rows.cache.borrow();
     let entries = cache.slice(tag)?;
     let (work, basis, props) = (
@@ -933,11 +925,11 @@ fn read<'a, const BOUND: bool>(
         let op = match source {
             Source::Fixed(i) => rows.ops.get(i)?,
             Source::Choice(o, at) if BOUND => {
-                let c = cache.choices[at as usize];
-                let Some(i) = props.style_choice(o).filter(|&i| i < u32::from(c.ops_len)) else {
+                let mut ops = cache.choices[at as usize].ops.clone();
+                let Some(index) = props.style_choice(o).and_then(|i| ops.nth(i as usize)) else {
                     continue;
                 };
-                rows.ops.get(c.ops_start + i)?
+                rows.ops.get(index)?
             }
             Source::Dynamic(o) if BOUND => {
                 let Some(op) = props.style_choice(o).and_then(|i| rows.dynamic_ops.get(i)) else {
@@ -981,8 +973,8 @@ fn read<'a, const BOUND: bool>(
 type Literal<'a> = exact_core::style_ir::literal::Literal<'a>;
 
 impl PaintRows {
-    fn ensure(&self, declaration: u32) -> u32 {
-        if declaration as usize >= self.plan.nodes.len() {
+    fn ensure(&self, plan: &Plan, declaration: u32) -> u64 {
+        if declaration as usize >= plan.nodes.len() {
             return 1;
         }
         let cached = self.cache.borrow().tag(declaration);
@@ -990,59 +982,54 @@ impl PaintRows {
             return cached;
         }
         let mut cache = self.cache.borrow_mut();
-        let tag = (self.prepare_node)(self, &mut cache, declaration);
-        let page = (declaration >> 8) as usize;
+        let tag = (self.prepare_node)(self, plan, &mut cache, declaration);
+        let page = declaration as usize / PAGE_SIZE;
         if cache.pages.len() <= page {
             cache.pages.resize_with(page + 1, || None);
         }
         cache.pages[page].get_or_insert_with(|| Box::new([0; PAGE_SIZE]))
-            [declaration as usize & 255] = tag;
+            [declaration as usize % PAGE_SIZE] = tag;
         tag
     }
 
-    pub(crate) fn warm(&self, order: &[NodesId]) {
+    pub(crate) fn warm(&self, plan: &Plan, order: &[NodesId]) {
         for id in order {
-            self.ensure(id.0);
+            self.ensure(plan, id.0);
         }
     }
 
-    pub(crate) fn has_any_row(&self) -> bool {
-        (0..self.plan.nodes.len() as u32).any(|id| self.ensure(id) >= 2)
+    pub(crate) fn has_any_row(&self, plan: &Plan) -> bool {
+        let mut cache = self.cache.borrow_mut();
+        (0..plan.nodes.len() as u32).any(|id| (self.prepare_node)(self, plan, &mut cache, id) >= 2)
     }
 
-    pub(crate) fn reads_body(&self, id: u32) -> bool {
+    pub(crate) fn reads_body(&self, plan: &Plan, id: u32) -> bool {
         if !self.has_corner {
             return false;
         }
-        let tag = self.ensure(id);
+        let tag = self.ensure(plan, id);
         let cache = self.cache.borrow();
         let reads = |op: &Op| matches!(op, Op::RootScalar(_));
         cache.slice(tag).is_some_and(|sources| {
             sources.iter().any(|source| match *source {
                 Source::Fixed(i) => self.ops.get(i).is_some_and(reads),
-                Source::Choice(_, at) => {
-                    let c = cache.choices[at as usize];
-                    (0..u32::from(c.ops_len))
-                        .any(|k| self.ops.get(c.ops_start + k).is_some_and(reads))
-                }
+                Source::Choice(_, at) => cache.choices[at as usize]
+                    .ops
+                    .clone()
+                    .any(|i| self.ops.get(i).is_some_and(reads)),
                 Source::Dynamic(ordinal) => is_corner_style(ordinal),
                 Source::Translate(..) => false,
             })
         })
     }
 
-    fn link_body_paint(&self, core: &mut CoreSession, order: &[NodesId]) {
-        let len = if self.has_corner {
-            self.plan.nodes.len() as u32
-        } else {
-            0
-        };
-        let declarations: BTreeSet<_> = (0..len)
+    fn link_body_paint(&self, plan: &Plan, core: &mut CoreSession, order: &[NodesId]) {
+        let declarations: BTreeSet<_> = (0..plan.nodes.len() as u32)
             .filter(|&id| {
-                self.plan.node(NodesId(id)).bindings.iter().any(|b| {
-                    let b = self.plan.binding(b);
-                    b.kind == BindingKind::Style && may_read_body(&self.plan, b)
-                }) && self.reads_body(id)
+                plan.node(NodesId(id)).bindings.iter().any(|b| {
+                    let b = plan.binding(b);
+                    b.kind == BindingKind::Style && may_read_body(plan, b)
+                }) && self.reads_body(plan, id)
             })
             .collect();
         if declarations.is_empty() {
@@ -1071,12 +1058,12 @@ impl PaintRows {
         ordinal: u16,
         value: Literal<'_>,
     ) -> Option<u32> {
-        let tag = self.ensure(declaration);
+        let tag = self.ensure(plan, declaration);
         let cache = self.cache.borrow();
         if let Some(c) = cache.choice_for(tag, ordinal) {
             return match value {
-                Literal::Number(n) => cache.keys.number(&c, n),
-                Literal::Str(s) => cache.keys.string(&c, s),
+                Literal::Number(n) => cache.keys.number(c, n),
+                Literal::Str(s) => cache.keys.string(c, s),
                 Literal::Bool(_) => None,
             };
         }
@@ -1181,16 +1168,15 @@ fn bind_dynamic<const ROWS: u32>(
 
 fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
     rows: &PaintRows,
+    p: &Plan,
     cache: &mut PaintCache,
     i: u32,
-) -> u32 {
-    let p = &*rows.plan;
+) -> u64 {
     let node = p.node(NodesId(i));
     if node.bindings.is_empty() {
         return 1;
     }
-    let mut winners = core::mem::take(&mut cache.winners);
-    winners.clear();
+    let winners = &mut cache.winners;
     for b in node
         .bindings
         .iter()
@@ -1198,66 +1184,51 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         .filter(|&b| is_paint_style::<ROWS>(b))
     {
         let key = (b.id, b.written, b.expr.offset, b.expr.len);
-        let source = if let Some(literal) = crate::code::Scan::scalar(&p.code_at(b.expr)) {
-            // A fixed list supersedes earlier choices in the declaration's policy.
-            if b.id == crate::vocab::StyleId::Transition as u16 {
-                winners.retain(|(id, _)| *id != b.id);
-                continue;
+        // A fixed transition list supersedes earlier choices in the declaration's policy.
+        if b.id == crate::vocab::StyleId::Transition as u16
+            && crate::code::Scan::scalar(&p.code_at(b.expr)).is_some()
+        {
+            winners.retain(|(id, _)| *id != b.id);
+            continue;
+        }
+        let source = cache.resolved.entry(key).or_insert_with(|| {
+            if let Some(v) = crate::literal_value(p, &b) {
+                let token = v
+                    .as_str()
+                    .and_then(|s| crate::theme::any_token(p, s))
+                    .map(Value::str);
+                let value = token.as_ref().unwrap_or(&v);
+                let op = rows
+                    .metric
+                    .and_then(|(m, col)| m(p, &b, value, col))
+                    .or_else(|| (rows.parse)(p, &b, value))
+                    .and_then(Op::from)?;
+                return rows.ops.push(op).map(Source::Fixed);
             }
-            cache
-                .fixed
-                .entry(key)
-                .or_insert_with(|| {
-                    let effective = match literal {
-                        crate::code::Value::Number(n) => Value::Number(n),
-                        crate::code::Value::Bool(v) => Value::Bool(v),
-                        crate::code::Value::Str(id) => {
-                            let raw = p.str(id);
-                            Value::str(crate::theme::any_token(p, raw).unwrap_or(raw))
-                        }
-                    };
-                    let op = rows
-                        .metric
-                        .and_then(|(m, col)| m(p, &b, &effective, col))
-                        .or_else(|| (rows.parse)(p, &b, &effective))
-                        .and_then(Op::from)?;
-                    rows.ops.push(op)
-                })
-                .map(Source::Fixed)
-        } else if BOUND {
-            cache
-                .bound
-                .entry(key)
-                .or_insert_with(|| {
-                    let (choices, choice_ops) = cache.keys.add::<ROWS>(
-                        p,
-                        &b,
-                        rows.parse,
-                        rows.mounted,
-                        rows.ops.len.get(),
-                    )?;
-                    for op in choice_ops {
-                        rows.ops.push(op)?;
-                    }
-                    let at = u32::try_from(cache.choices.len()).ok()?;
-                    cache.choices.push(choices);
-                    Some(at)
-                })
-                .map(|at| Source::Choice(b.id, at))
-                .or_else(|| {
-                    if !DYNAMIC || !dynamic_paint::<ROWS>(p, &b) {
-                        return None;
-                    }
-                    cache.dynamic_bindings.insert((i, b.id), b);
-                    Some(
-                        translate_kind(b.id)
-                            .map_or(Source::Dynamic(b.id), |k| Source::Translate(b.id, k)),
-                    )
-                })
-        } else {
-            None
-        };
-        if let Some(source) = source {
+            if !BOUND {
+                return None;
+            }
+            if let Some((choices, ops)) =
+                cache
+                    .keys
+                    .add::<ROWS>(p, &b, rows.parse, rows.mounted, rows.ops.len.get())
+            {
+                for op in ops {
+                    rows.ops.push(op)?;
+                }
+                let at = u32::try_from(cache.choices.len()).ok()?;
+                cache.choices.push(choices);
+                return Some(Source::Choice(b.id, at));
+            }
+            (DYNAMIC && dynamic_paint::<ROWS>(p, &b)).then(|| match translate_kind(b.id) {
+                Some(kind) => Source::Translate(b.id, kind),
+                None => Source::Dynamic(b.id),
+            })
+        });
+        if let Some(source) = *source {
+            if matches!(source, Source::Dynamic(_) | Source::Translate(..)) {
+                cache.dynamic_bindings.insert((i, b.id), b);
+            }
             match winners.binary_search_by_key(&b.id, |e| e.0) {
                 Ok(at) => winners[at].1 = source,
                 Err(at) => winners.insert(at, (b.id, source)),
@@ -1270,23 +1241,20 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
             Source::Fixed(idx) if matches!(rows.ops.get(*idx), Some(Op::Empty | Op::ClearAnims(_)))
         )
     });
-    let tag = if winners.is_empty() {
+    if winners.is_empty() {
         1
     } else {
         let start = cache.sources.len();
         let len = winners.len();
-        debug_assert!(start <= START_MASK as usize && len <= 127);
         cache.sources.extend(winners.drain(..).map(|(_, s)| s));
-        ((len as u32) << 25) | (start as u32)
-    };
-    cache.winners = winners;
-    tag
+        ((len as u64) << LENGTH_SHIFT) | start as u64
+    }
 }
 
 /// Each declaration resolves its winning paint operands lazily on first read and shares
 /// constants and choice tables across repeated mounts.
 fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
-    p: &crate::PlanRef,
+    p: &Plan,
     parse: StyleLink,
     metric: Option<MetricLink>,
     column: Option<crate::StyleColumn>,
@@ -1300,19 +1268,19 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
     {
         has_paint = true;
         scoped |= b.id == StyleId::ColorScheme as u16 || b.id == StyleId::AccentColor as u16;
-        has_corner |= may_read_body(p, b);
+        has_corner = has_corner || may_read_body(p, b);
     }
     has_paint.then(|| PaintRows {
-        link_body: (ROWS & crate::ROOT_FONT != 0).then_some(PaintRows::link_body_paint),
-        plan: p.clone(),
+        link_body: (has_corner && ROWS & crate::ROOT_FONT != 0)
+            .then_some(PaintRows::link_body_paint),
         parse,
         metric: metric.zip(column),
         scoped,
         has_corner,
         mounted: BOUND && !p.regions.is_empty(),
         dynamic: DYNAMIC,
-        ops: OpSlab::new(),
-        dynamic_ops: OpSlab::new(),
+        ops: OpSlab::default(),
+        dynamic_ops: OpSlab::default(),
         cache: Default::default(),
         prepare_node: prepare_node::<BOUND, DYNAMIC, ROWS>,
         read: read::<BOUND>,
@@ -1324,6 +1292,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
 pub struct Reader<'a> {
     pub(crate) windows: Option<crate::state::WindowReader<'a>>,
     pub(crate) core: &'a CoreSession,
+    pub(crate) plan: &'a Plan,
     pub(crate) paint: Option<&'a PaintRows>,
 }
 impl core::ops::Deref for Reader<'_> {
@@ -1354,6 +1323,6 @@ impl<'a> Reader<'a> {
         size: [f32; 2],
     ) -> Option<PaintInputs<'a>> {
         let paint = self.paint?;
-        (paint.read)(paint, declaration, row, size, self.core)
+        (paint.read)(paint, self.plan, declaration, row, size, self.core)
     }
 }

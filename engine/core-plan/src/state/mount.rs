@@ -90,10 +90,10 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
         session.styles = crate::baked::mount_operands(&session.plan, links, stateful_flag);
         if let Some(paint) = session.styles.as_ref().and_then(|s| s.paint()) {
             if !p.theme.is_empty() && links.theme.is_some_and(|t| t.batch.is_some()) {
-                paint.warm(&order);
+                paint.warm(p, &order);
             }
             if let Some(link) = paint.link_body {
-                link(paint, core, &order);
+                link(paint, p, core, &order);
             }
         }
     }

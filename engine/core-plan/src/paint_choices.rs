@@ -2,12 +2,10 @@
 //! Text is stored verbatim, including aliases that are substrings of theme values.
 use super::*;
 
-#[derive(Clone, Copy)]
 pub(super) struct Choices {
     none: u32,
-    pub(super) ops_start: u32,
-    pub(super) ops_len: u16,
-    num_len: u16,
+    pub(super) ops: core::ops::Range<u32>,
+    num_len: u32,
     num_start: u32,
     str_start: u32,
     str_len: u32,
@@ -23,7 +21,7 @@ pub(super) struct Keys {
 impl Keys {
     pub(super) fn number(&self, range: &Choices, n: f64) -> Option<u32> {
         let start = range.num_start as usize;
-        let numbers = &self.numbers[start..start + usize::from(range.num_len)];
+        let numbers = &self.numbers[start..start + range.num_len as usize];
         let at = numbers.binary_search_by_key(&n.to_bits(), |e| e.0).ok()?;
         Some(numbers[at].1)
     }
@@ -89,7 +87,6 @@ impl Keys {
                 }
             }
         }
-        self.numbers[num_start..].sort_unstable_by_key(|e| e.0);
         for (word, i) in words {
             self.text.push_str(word);
             self.strings.push((self.text.len().try_into().ok()?, i));
@@ -101,9 +98,8 @@ impl Keys {
         Some((
             Choices {
                 none,
-                ops_start,
-                ops_len: u16::try_from(ops.len()).ok()?,
-                num_len: u16::try_from(self.numbers.len() - num_start).ok()?,
+                ops: ops_start..ops_start.checked_add(u32::try_from(ops.len()).ok()?)?,
+                num_len: u32::try_from(self.numbers.len() - num_start).ok()?,
                 num_start: u32::try_from(num_start).ok()?,
                 str_start: u32::try_from(str_start).ok()?,
                 str_len: u32::try_from(self.strings.len() - str_start).ok()?,

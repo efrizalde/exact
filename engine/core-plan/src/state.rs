@@ -245,6 +245,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         crate::paint::Reader {
             windows: self.window_reader(),
             core: &self.core,
+            plan: &self.plan,
             paint: self.styles.as_ref().and_then(|s| s.paint()),
         }
     }

@@ -664,7 +664,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         for (slot, id, _) in &mounted_slots {
                             turn.set_body_paint(
                                 *slot,
-                                next_paint.is_some_and(|p| p.reads_body(id.0)),
+                                next_paint.is_some_and(|paint| paint.reads_body(p, id.0)),
                             )?;
                         }
                     }
@@ -704,7 +704,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .map_err(|verdict| format!("replace_design_plan refused: {verdict:?}"))?;
         self.journal.append(&mut journal);
         if let Some((paint, link)) = paint_link {
-            link(paint, &mut self.core, &order);
+            link(paint, p, &mut self.core, &order);
         } else if next_styles.is_some() {
             self.core.clear_body_paint();
         }

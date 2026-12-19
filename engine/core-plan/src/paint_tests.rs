@@ -7,16 +7,13 @@ fn plan(source: &str) -> Plan {
 }
 
 fn rows(p: &Plan) -> Option<paint::PaintRows> {
-    rows_ref(&PlanRef::new(p.clone()))
-}
-
-fn rows_ref(p: &PlanRef) -> Option<paint::PaintRows> {
     let unit = DYNAMIC.styles.unwrap();
     (unit.paint.unwrap().prepare)(p, unit.parse, unit.metric, DYNAMIC.style_column)
 }
 
-fn reader<'a>(paint: &'a paint::PaintRows, core: &'a CoreSession) -> Reader<'a> {
+fn reader<'a>(plan: &'a Plan, paint: &'a paint::PaintRows, core: &'a CoreSession) -> Reader<'a> {
     Reader {
+        plan,
         windows: None,
         paint: Some(paint),
         core,
@@ -42,7 +39,7 @@ fn paint_rows_isolate_choices_and_empty_declarations() {
         })
         .unwrap();
     let [a, b] = sites.map(|site| core.reader().get(site).unwrap());
-    let read = reader(&paint, &core);
+    let read = reader(&p, &paint, &core);
     let first = read.paint(1, &a, [0.; 2]).unwrap();
     assert_eq!((first.scale, first.opacity), (Some(1.5), Some(0.25)));
     assert_eq!(read.paint(66, &a, [0.; 2]).unwrap().opacity, Some(0.5));
@@ -74,7 +71,7 @@ fn paint_rows_resolve_regional_choices_and_root_relative_corners() {
         paint.regional_choice(&p, id, field, Literal::Number(0.5)),
         None
     );
-    assert!(paint.reads_body(id));
+    assert!(paint.reads_body(&p, id));
     let mut core = CoreSession::new(1);
     let site = core
         .turn(|turn| {
@@ -84,7 +81,7 @@ fn paint_rows_resolve_regional_choices_and_root_relative_corners() {
         })
         .unwrap();
     let node = core.reader().get(site).unwrap();
-    let result = reader(&paint, &core).paint(id, &node, [0.; 2]).unwrap();
+    let result = reader(&p, &paint, &core).paint(id, &node, [0.; 2]).unwrap();
     assert_eq!(result.opacity, Some(0.75));
     assert_eq!(result.corners, [[core.body_font().points(); 2]; 4]);
 }
@@ -114,7 +111,7 @@ fn paint_rows_read_dynamic_and_inline_values_from_the_mount() {
         })
         .unwrap();
     let node = core.reader().get(site).unwrap();
-    let result = reader(&paint, &core).paint(0, &node, [0.; 2]).unwrap();
+    let result = reader(&p, &paint, &core).paint(0, &node, [0.; 2]).unwrap();
     assert_eq!(result.opacity, Some(0.375));
     assert_eq!(result.translate, Some([3., 5.]));
 }
@@ -126,11 +123,11 @@ fn paint_rows_keep_the_last_operand_for_each_field() {
         binding.id = StyleId::Opacity as u16;
     }
     let unit = DYNAMIC.styles.unwrap();
-    let paint = (paint::FIXED.prepare)(&PlanRef::new(p.clone()), unit.parse, None, None).unwrap();
+    let paint = (paint::FIXED.prepare)(&p, unit.parse, None, None).unwrap();
     let mut core = CoreSession::new(1);
     let site = core.turn(|turn| turn.create_text("")).unwrap();
     let node = core.reader().get(site).unwrap();
-    let result = reader(&paint, &core).paint(0, &node, [0.; 2]).unwrap();
+    let result = reader(&p, &paint, &core).paint(0, &node, [0.; 2]).unwrap();
     assert_eq!(result.opacity, Some(0.75));
     assert_eq!(result.scale, None);
 }
@@ -195,13 +192,30 @@ fn paint_rows_reuse_the_operation_range_for_repeated_guards() {
 }
 
 #[test]
+fn translation_borrows_the_plan_when_checking_for_paint() {
+    for (style, needs_session) in [("", false), (" opacity=0.5", true)] {
+        let mut p = plan(&format!("component App\n  view\n    view{style}\n"));
+        p.strings.push("x".repeat(128 * 1024));
+        let (_, bytes) = state::work_tests::allocation_work(|| {
+            let result = translate(&p, Constraints::new(640, 640), DYNAMIC);
+            if needs_session {
+                assert!(result.unwrap_err().contains("host style rows"));
+            } else {
+                result.unwrap();
+            }
+        });
+        assert!(bytes < 128 * 1024, "translation allocated {bytes} bytes");
+    }
+}
+
+#[test]
 fn layout_only_rows_do_not_call_the_paint_parser() {
     let p = plan(
         "component App:\n  state wide = true\n  view:\n    view:\n      if wide:\n        view width=(wide ? 24 : 12) height=16\n",
     );
     let unit = DYNAMIC.styles.unwrap();
     let parsed = (unit.paint.unwrap().prepare)(
-        &PlanRef::new(p.clone()),
+        &p,
         |_, _, _| panic!("layout rows reached paint"),
         None,
         DYNAMIC.style_column,
@@ -226,9 +240,9 @@ fn regional_paint_rows_share_choices_across_repeated_declarations() {
         ))
     };
     let allocations = |n| {
-        let p = PlanRef::new(build(n));
+        let p = build(n);
         state::work_tests::allocations(|| {
-            rows_ref(&p).unwrap();
+            rows(&p).unwrap();
         })
     };
     assert_eq!(allocations(1), 0);
@@ -297,7 +311,7 @@ fn regional_paint_keeps_key_ranges_and_exact_spellings() {
     }
     let p = b.finish().unwrap();
     let rows = (paint::BOUND.prepare)(
-        &PlanRef::new(p.clone()),
+        &p,
         |_, _, v| {
             let color = match v.as_str()? {
                 "ink" => 1,
@@ -378,10 +392,10 @@ fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
         let site = core.turn(|turn| turn.create_text("")).unwrap();
         if read_fixed_first {
             let empty = core.reader().get(site).unwrap();
-            let first = reader(&paint, &core).paint(1, &empty, [0.; 2]).unwrap();
+            let first = reader(&p, &paint, &core).paint(1, &empty, [0.; 2]).unwrap();
             assert_eq!(first.scale.map(f32::to_bits), Some(1.5f32.to_bits()));
             assert_eq!(first.background, [0x112233ff; 2]);
-            let third = reader(&paint, &core).paint(3, &empty, [0.; 2]).unwrap();
+            let third = reader(&p, &paint, &core).paint(3, &empty, [0.; 2]).unwrap();
             assert_eq!(third.opacity, None);
         }
         assert_eq!(
@@ -408,7 +422,12 @@ fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
         let [a, b] = sites.map(|s| core.reader().get(s).unwrap());
         assert_eq!(a.properties.style_choice(field), Some(0));
         assert_eq!(b.properties.style_choice(field), Some(1));
-        let read = reader(&paint, &core);
+        // Grow the operation storage while the original choices are still mounted.
+        for i in 1..=256 {
+            let value = Value::Number(f64::from(i) / 257.);
+            assert_eq!(paint.choice_index(&p, 2, field, &value), Some(i + 1));
+        }
+        let read = reader(&p, &paint, &core);
         let r1 = read.paint(1, &a, [0.; 2]).unwrap();
         let r2 = read.paint(2, &a, [0.; 2]).unwrap();
         let r3 = read.paint(3, &b, [0.; 2]).unwrap();
@@ -437,21 +456,21 @@ fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
 
 #[test]
 fn corner_literal_scan_borrows_and_repeated_reads_reuse_scratch() {
-    let p = PlanRef::new(plan(&format!(
+    let p = plan(&format!(
         "component App\n  state dim = false\n  view\n    view\n{}",
         "      view border-radius=\"12px 12px 12px 12px\" opacity=(dim ? 0.25 : 1)\n".repeat(512)
-    )));
+    ));
     assert_eq!(
         state::work_tests::allocations(|| {
-            rows_ref(&p).unwrap();
+            rows(&p).unwrap();
         }),
         0
     );
-    let paint = rows_ref(&p).unwrap();
+    let paint = rows(&p).unwrap();
     let mut core = CoreSession::new(1);
     let site = core.turn(|turn| turn.create_text("")).unwrap();
     let node = core.reader().get(site).unwrap();
-    let read = reader(&paint, &core);
+    let read = reader(&p, &paint, &core);
     let allocs = state::work_tests::allocations(|| {
         for id in 1..=512 {
             let inputs = read.paint(id, &node, [0.; 2]).unwrap();
