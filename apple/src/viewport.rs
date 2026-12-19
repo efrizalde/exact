@@ -293,16 +293,16 @@ macro_rules! scroll_geometry_entries {
             raw: *mut c_void,
             cursor: *mut usize,
             out: *mut $crate::ContentOwnerId,
-        ) -> bool {
+        ) -> u8 {
             let s = &mut *raw.cast::<$session>();
             let Ok(loaded) = s.engine() else {
-                return false;
+                return 0;
             };
-            let Some(id) = loaded.engine.next_scroll_geometry(&mut *cursor) else {
-                return false;
+            let Some((id, fields)) = loaded.engine.next_scroll_geometry(&mut *cursor) else {
+                return 0;
             };
             out.write(id);
-            true
+            fields
         }
 
         /// # Safety
@@ -312,12 +312,12 @@ macro_rules! scroll_geometry_entries {
             raw: *mut c_void,
             revision: u64,
             id: $crate::ContentOwnerId,
-            adjusted: *const SafeAreaInsets,
+            sample: *const $crate::ScrollMeasurement,
         ) -> i32 {
             let s = &mut *raw.cast::<$session>();
             let result = s.engine().map(|e| {
                 e.engine
-                    .update_scroll_geometry(revision, id, adjusted.as_ref().copied())
+                    .update_scroll_geometry(revision, id, sample.as_ref().copied())
             });
             s.record_resize_with_insets(result)
         }

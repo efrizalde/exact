@@ -55,7 +55,7 @@ pub enum WindowEvent {
     #[cfg(any(exact_host_appkit, test))]
     Owner(ContentOwnerId, Option<OwnerSample>),
     #[cfg(any(exact_host_appkit, test))]
-    ScrollGeometry(u64, ContentOwnerId, Option<SafeAreaInsets>),
+    ScrollGeometry(u64, ContentOwnerId, Option<ScrollMeasurement>),
     #[cfg(any(exact_host_appkit, test))]
     Sheet(ContentOwnerId, OwnerSample, Box<SheetGeometry>),
     #[cfg(any(exact_host_appkit, test))]
@@ -728,9 +728,9 @@ where
         &self,
         revision: u64,
         owner: ContentOwnerId,
-        adjusted: Option<SafeAreaInsets>,
+        sample: Option<ScrollMeasurement>,
     ) -> Enqueued {
-        let event = WindowEvent::ScrollGeometry(revision, owner, adjusted);
+        let event = WindowEvent::ScrollGeometry(revision, owner, sample);
         self.window(event, Admission::ReserveOrWake)
     }
 

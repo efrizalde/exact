@@ -1102,6 +1102,24 @@ Window hooks keep their own accounting. With a 91-item selection projected
 to flags, changing two flags skips 89 three-node rows even when the header
 appears or disappears (`selection_reuses_unchanged_items_beside_a_conditional_header`).
 
+A window beside the loop keeps its own charge and subscriptions. In a
+30-item loop, changing two flags skips the other 28 three-node rows.
+A conditional with one container and an empty alternative can keep that
+container’s children separately when its arm owns no local slots. Closing
+the arm discards those subscriptions. A component with one container can
+do the same if its arguments are lazy or it has no arguments or local
+slots. A window that can affect tab selection still supplies its rows’
+panel facts. Check reachable component definitions and slot fills at mount.
+
+A mounted window row can recheck up to 16 bindings and conditions in the
+row’s scope. Reuse requires equal values, the same cell reads and no
+other consumer of the changed inputs in the row. Entering a branch shifts
+the depth of the loop item, so the row can recheck the condition alone.
+An expression that starts reading an enclosing item must track that read
+even if its value stays equal. Moving the hover between two rows in the
+60-item fixture evaluates at most eight nodes
+(`window_row_with_multiple_reactive_checks_skips_unchanged_hover_rows`).
+
 When a stateless row has one wrapper with invariant fields and one
 conditional child, a changed cell can leave the wrapper empty. Recheck
 the guard with the current item and index. Keep the wrapper only if the

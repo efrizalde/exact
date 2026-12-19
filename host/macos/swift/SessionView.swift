@@ -485,8 +485,8 @@ final class SessionView: SessionViewBase {
     }
   }
 
-  private func applyWindowScheme(_ scheme: UInt32) {
-    let next = macSchemeAppearance(scheme)
+  func applyWindowScheme(_ scheme: UInt32) {
+    let next = macSchemeAppearance(scheme) ?? macLaunchAppearance
     window?.appearance = next
     appearance = next
     refreshAllAppearances()
