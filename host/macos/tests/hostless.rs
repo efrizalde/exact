@@ -765,11 +765,7 @@ component Detail:
         applier.contains("macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)")
     );
     assert!(fonts.contains("postScriptName"));
-    let configure = links_full
-        .split_once("func configureMacFieldView(")
-        .unwrap()
-        .1;
-    let (_, themed) = configure
+    let (_, themed) = links_full
         .split_once(
             "let dark = view.superview != nil ? macViewIsDark(view) : host.isDarkAppearance",
         )
