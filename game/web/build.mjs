@@ -207,35 +207,25 @@ const disabledFlag = flag => function value(node) {
   }
 };
 /** Deletes engine-only embed branches before any authored text is inserted. */
-export function withoutEmbed(source) {
-  const edits = [];
-  const value = disabledFlag('EMBED');
-  const walk = node => {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'IfStatement' && value(node.test) === false) { edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']); return; }
-    const folded = value(node);
-    if (folded !== undefined) { edits.push([node.start, node.end, String(folded)]); return; }
-    for (const child of Object.values(node)) if (Array.isArray(child)) child.forEach(walk); else if (child && typeof child === 'object') walk(child);
-  };
-  walk(parseAst(source));
-  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) source = source.slice(0, start) + text + source.slice(end);
-  return source;
-}
+export const withoutEmbed = source => withoutFlag(source, 'EMBED');
 /** Deletes opt-in GPU feature branches and helpers guarded by `flag` and optional `/* TAG * /` blocks. */
 function withoutFlag(source, flag, tag) {
-  source = source.replace(new RegExp(`/\\* ${tag} \\*/[\\s\\S]*?/\\* ${tag}_END \\*/\\s*`, 'g'), '');
+  if (tag) source = source.replace(new RegExp(`/\\* ${tag} \\*/[\\s\\S]*?/\\* ${tag}_END \\*/\\s*`, 'g'), '');
   if (!flag) return source;
   const edits = [];
   const value = disabledFlag(flag);
   const walk = node => {
     if (!node || typeof node !== 'object') return;
-    if (node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) { edits.push([node.start, node.end, `export const ${flag} = false;`]); return; }
-    if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
+    if (tag && node.type === 'ExportNamedDeclaration' && node.declaration?.declarations?.some(d => d.id.name === flag)) { edits.push([node.start, node.end, `export const ${flag} = false;`]); return; }
+    if (node.type === 'IfStatement' || (tag && node.type === 'ConditionalExpression')) {
       const v = value(node.test);
       if (v === false) { edits.push([node.start, node.end, node.alternate ? source.slice(node.alternate.start, node.alternate.end) : '']); return; }
-      if (v === true) { edits.push([node.start, node.end, source.slice(node.consequent.start, node.consequent.end)]); return; }
+      if (tag && v === true) { edits.push([node.start, node.end, source.slice(node.consequent.start, node.consequent.end)]); return; }
     }
-    if (node.type === 'LogicalExpression') {
+    if (!tag) {
+      const folded = value(node);
+      if (folded !== undefined) { edits.push([node.start, node.end, String(folded)]); return; }
+    } else if (node.type === 'LogicalExpression') {
       const a = value(node.left), b = value(node.right);
       if (node.operator === '&&' && (a === false || b === false)) { edits.push([node.start, node.end, 'false']); return; }
       if ((node.operator === '&&' && a === true) || (node.operator === '||' && a === false)) { edits.push([node.start, node.end, source.slice(node.right.start, node.right.end)]); return; }
@@ -442,8 +432,17 @@ export function sourceAttribution(entries, sources) {
     return [file, rows.map(r => ({ ...r, share: Number((r.raw / rawTotal).toFixed(4)) }))];
   }));
 }
-export async function verifyByteTable(root, table) {
-  const files = await Promise.all(table.files.map(async ({ file }) => ({ file, ...sizes(await readFile(resolve(root, file))) })));
+export function pageReader(root, measure = sizes) {
+  const seen = new Map();
+  return async file => {
+    const body = await readFile(resolve(root, file));
+    if (seen.has(file)) assert(body.equals(seen.get(file).body), `${file} changed during byte accounting`);
+    else seen.set(file, { body, sizes: measure(body) });
+    return { file, ...seen.get(file).sizes };
+  };
+}
+export async function verifyByteTable(root, table, read = pageReader(root)) {
+  const files = await Promise.all(table.files.map(({ file }) => read(file)));
   assert.deepEqual(files, table.files, 'byte table files differ from disk');
   assert.deepEqual(summed(files), table.total, 'byte table total differs from the files on disk');
   if (table.assets) {
@@ -799,7 +798,8 @@ async function buildPage(argv, game, place) {
   }
   for (const name of [...files, 'refusals.json']) assert(!(await readFile(`${dist}/${name}`)).includes(Buffer.from(homedir())), `home path in ${name}; fix: remap compiler paths`);
   const onRefusal = { file: 'refusals.json', ...sizes(await readFile(`${dist}/refusals.json`)) };
-  const bytes = await Promise.all(files.map(async file => ({ file, ...sizes(await readFile(`${dist}/${file}`)) }))), total = summed(bytes);
+  const read = pageReader(dist);
+  const bytes = await Promise.all(files.map(read)), total = summed(bytes);
   const accounting = inspectWasm(named), { names, kinds } = functionsOf(accounting);
   const wasmLedger = ledger(named, accounting, names);
   if (!development) assertKindCeilings(kinds, game.allowances?.[toolchain.kind], wasm, wasmLedger.functions);
@@ -815,7 +815,7 @@ async function buildPage(argv, game, place) {
   await writeFile(`${dist}/ledger.json`, JSON.stringify({ ...wasmLedger, delta: ledgerDelta }, null, 2) + '\n');
   const byteTable = { directory: Bun.hash(dist).toString(16), game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, optimizer: development ? null : OPTIMIZER_VERSION, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ...(mixer ? { mixer } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, ledger: { file: 'ledger.json', total: wasmLedger.total, rows: wasmLedger.rows, delta: ledgerDelta }, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor };
   if (assetFiles.length) byteTable.assets = { files: assetFiles, raw: assetFiles.reduce((sum, row) => sum + row.raw, 0) };
-  await verifyByteTable(dist, byteTable);
+  await verifyByteTable(dist, byteTable, read);
   await writeDisk(claim + '.next', JSON.stringify(byteTable, null, 2) + '\n');
   await rename(claim + '.next', claim);
   const limit = tierLimit(game.ceiling, { tierAllowance });
