@@ -4,7 +4,7 @@
 //! measured height first: a row's height can follow either. After a change of body
 //! alone the mounted wrappers are then measured, since they stand at the new body.
 use super::*;
-use crate::lists::{index::Window, scroll_offset};
+use crate::lists::{index::Window, scroll_offset, WindowTarget};
 
 const APPKIT_OPENING_RESERVE: f64 = 0.125;
 // Two 600 point clip movements can arrive before the first reply (LLP 1270.005).
@@ -322,6 +322,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let Some((slot, pos)) = resolve() else {
             return Ok(None);
         };
+        let canvas = cfg!(exact_android_canvas) && !force;
         let target = |session: &Self| {
             let list = session.list(slot)?;
             let index = list.index.borrow();
@@ -337,7 +338,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let target = match block {
                 "center" => (top + end) / 2.,
                 "end" => end,
-                "nearest" if session.hostless_lists() => {
+                "nearest" if canvas || session.hostless_lists() => {
                     list.observed_offset.clamp(top.min(end), top.max(end))
                 }
                 "nearest" if top >= list.offset + index.leading() => end,
@@ -362,12 +363,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         // The clip may have moved within a quiet interval. Let the presenter
         // align an existing row using the actual, possibly unreported position.
-        if !force {
+        if !force && (!canvas || self.unmeasured_window_offset(slot).is_none()) {
             if let Some(row) = mounted(self) {
                 return Ok(Some(row));
             }
         }
-        if self.hostless_lists() {
+        if canvas || self.hostless_lists() {
             self.settle_window(slot, target)?;
         } else {
             self.report_window(slot, target_offset)?;
@@ -385,8 +386,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .is_some_and(|r| r.hostless_lists)
     }
 
-    /// With no presenter, apply the measured offset directly. A newly mounted
-    /// row can replace an estimate, changing both its own target and the range.
+    /// A mounted row can replace an estimate and move the target. On Android
+    /// the canvas aligns the measured wrapper and reports the actual offset.
     fn settle_window(
         &mut self,
         id: SlotId,
@@ -396,7 +397,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let Some(at) = target(self) else {
                 return Ok(());
             };
-            let frame = self.measure_window(id, at, false)?;
+            let frame = self.measure_window(id, at, WindowTarget::Prepare(None))?;
+            if frame.measured && !self.hostless_lists() {
+                return Ok(());
+            }
             if frame.measured && target(self) == Some(frame.offset) {
                 self.observe_native_offset(id, frame.offset);
                 return Ok(());
@@ -663,7 +667,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         id: SlotId,
         offset: f64,
     ) -> Result<WindowFeedback, ActionError> {
-        self.measure_window(id, offset, true)
+        self.measure_window(id, offset, WindowTarget::Anchor)
     }
 
     /// Preparation measures the rows without reporting a position or consuming an edge.
@@ -671,8 +675,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         id: SlotId,
         offset: f64,
-        report: bool,
+        target: WindowTarget,
     ) -> Result<WindowFeedback, ActionError> {
+        let report = !matches!(target, WindowTarget::Prepare(_) | WindowTarget::PrepareEnd);
         let fault = |f| ActionError::Core(CoreVerdict::Refused(exact_core::RefusalCause::Fault(f)));
         let (old, live) = WindowReader::new(self.state.as_ref())
             .and_then(|w| w.get(id))
@@ -818,7 +823,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if !anchor.follows_end && offset <= previous_leading {
                 next.offset = (offset.max(0.0) - leading).min(index.max_offset(height));
             } else {
-                next.apply_anchor(index.restore_anchor(&anchor, height, Some)?);
+                let restored = index.restore_anchor(&anchor, height, Some)?;
+                if matches!(target, WindowTarget::NativeEnd { .. }) {
+                    // Use the restored row to select the next window. Sending its
+                    // displacement to AppKit would override the end on release.
+                    next.offset = restored.0;
+                } else {
+                    next.apply_anchor(restored);
+                }
             }
             if report {
                 next.observed_offset = (next.offset + leading).max(0.);

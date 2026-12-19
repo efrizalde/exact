@@ -33,6 +33,7 @@ extern crate alloc;
 
 use alloc::{borrow::Cow, collections::BTreeMap, string::String, vec, vec::Vec};
 mod components;
+mod mutation_failures;
 
 pub mod asm;
 #[cfg(not(exact_core_no_std))]
@@ -471,6 +472,7 @@ impl Plan {
     pub fn validate_semantics(&self) -> Result<(), PlanError> {
         let mut code = self.code.reader();
         self.validate_base_semantics_in(&mut code)?;
+        self.validate_mutation_failures()?;
         self.validate_resource_pages_in(&mut code)?;
         self.validate_components()
     }

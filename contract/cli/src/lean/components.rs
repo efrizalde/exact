@@ -11,8 +11,8 @@
 
 use super::{list, load, read, string, strings_beside, ty, Emitter};
 use crate::CompileError;
-use contract_syntax::{Component, File, Node, TypeExpr};
-use contract_types::{Checked, ComponentTypes};
+use contract_syntax::{Component, File, Node};
+use contract_types::{Checked, ComponentTypes, Ty};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -55,13 +55,9 @@ fn next(ids: &mut usize) -> usize {
     i
 }
 
-/// Whether a prop is an `action` prop.
-fn is_action(t: &Option<TypeExpr>) -> bool {
-    matches!(t, Some(TypeExpr::Named(n, _)) if n == "action")
-}
-
 impl Emitter<'_> {
     fn components(&self, name: &str) -> Result<String, CompileError> {
+        self.check_mutations()?;
         let checked: &Checked = self.checked;
         let file = checked.file;
         let mut o = String::new();
@@ -103,15 +99,16 @@ impl Emitter<'_> {
             0
         };
         let prop = |p: &contract_syntax::Param| {
-            let t =
+            let resolved =
                 p.ty.as_ref()
                     .and_then(|t| types.shapes.resolve(t).ok())
-                    .map_or(".unknown".into(), |t| ty(&t));
+                    .unwrap_or(Ty::Unknown);
             format!(
-                "{{ name := {}, ty := {t}, declared := {}, action := {} }}",
+                "{{ name := {}, ty := {}, declared := {}, action := {} }}",
                 string(&p.name),
+                ty(&resolved),
                 p.ty.is_some(),
-                is_action(&p.ty)
+                matches!(resolved, Ty::Action(_))
             )
         };
         let props: Vec<String> = c.props.iter().map(prop).collect();

@@ -454,3 +454,30 @@ fn mounted_owner_refresh_includes_each_native_pane() {
         );
     }
 }
+
+#[test]
+fn inline_editor_uses_only_selected_scroll_credit() {
+    for attr in [
+        "",
+        r#" padding-top="env(safe-area-inset-top)""#,
+        r#" -exact-scroll-content-inset="0 0 -12px""#,
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    scroll height=140{attr}\n      input aria-label=\"Notes\"\n"
+        ))
+        .unwrap();
+        for field in [false, true] {
+            let mut out = String::new();
+            crate::build::swift_hooks::SwiftHooks {
+                owner: owner_policy(&plan),
+                field,
+                scroll: true,
+                viewport: true,
+                ..Default::default()
+            }
+            .emit(&mut out);
+            assert_eq!(out.contains("func reorderCredit("), field);
+            assert_eq!(out.contains("?.reorder.edges"), field && !attr.is_empty());
+        }
+    }
+}

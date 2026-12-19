@@ -1,5 +1,5 @@
 check = "cargo test -p exact-pkg-background --lib swift_tests:: -- --ignored --nocapture"
-builds = "Compiles ExactBackground.swift and 10 seeded Swift variants with swiftc."
+builds = "Compiles ExactBackground.swift (with parallel seeded variants) and ExactBackgroundMac.swift with swiftc."
 hourly_seconds = 5.0
 
 gate = false
@@ -9,4 +9,4 @@ package = "exact-pkg-background"
 
 paths = ["modules/packages/background"]
 
-reason = "Run the live macOS Swift probe and its 10 seeded mutations for ExactBackground.swift outside the 600 ms blocking unit."
+reason = "Run the live macOS Swift 6 probes (iOS coordinator + parallel seeded mutations and macOS NSBackgroundActivityScheduler) outside the 600 ms blocking unit."

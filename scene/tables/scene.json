@@ -5890,8 +5890,12 @@
       40
     ],
     [
-      "field-selection",
+      "toggle",
       41
+    ],
+    [
+      "field-selection",
+      42
     ]
   ],
   "native_field_events": [],

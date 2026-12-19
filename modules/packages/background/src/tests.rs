@@ -34,7 +34,6 @@ fn durable_background_sync_and_transfers_survive_crash_relaunch_without_reemissi
         BTreeMap::from([
             ("taskId".into(), json!("nightly-backup")),
             ("minIntervalMs".into(), json!(60_000)),
-            ("unmetered".into(), json!(true)),
         ]),
         1,
         CallOrigin::App,
@@ -246,7 +245,6 @@ fn native_background_trace_parity_bounded_wake_expiration_sign_out_and_web_refus
     let reg_args = BTreeMap::from([
         ("taskId".into(), json!("notes.outbox.drain")),
         ("minIntervalMs".into(), json!(60_000)),
-        ("unmetered".into(), json!(true)),
     ]);
     host_l1
         .call(
@@ -367,17 +365,14 @@ fn native_background_trace_parity_bounded_wake_expiration_sign_out_and_web_refus
     let mk_reg = |id: &str| SyncRegistration {
         task_id: id.into(),
         min_interval_ms: 30_000,
-        constraints: TaskConstraints {
-            unmetered: false,
-            charging: false,
-            discretionary: true,
-        },
+        constraints: TaskConstraints::default(),
     };
     sess_a.register_sync("acct-1", mk_reg("drain-1")).unwrap();
     sess_a.register_sync("acct-2", mk_reg("drain-2")).unwrap();
     sess_b.register_sync("acct-1", mk_reg("drain-b")).unwrap();
 
     // OS expiration stops cleanly and records Unknown (LLP 1192 D4).
+    sess_a.advance_clock_to_due("drain-1");
     assert_eq!(
         sess_a
             .run_headless_wake("drain-1", 5, 500, Some(2))
@@ -389,6 +384,7 @@ fn native_background_trace_parity_bounded_wake_expiration_sign_out_and_web_refus
         }
     );
     // Budget cap stops cleanly before exceeding max_items.
+    sess_a.advance_clock_to_due("drain-1");
     assert_eq!(
         sess_a.run_headless_wake("drain-1", 10, 500, None).unwrap(),
         WakeOutcome::BudgetExhausted {
@@ -407,6 +403,7 @@ fn native_background_trace_parity_bounded_wake_expiration_sign_out_and_web_refus
         sess_a.run_headless_wake("drain-2", 1, 100, None),
         Err(BackgroundError::Destroyed)
     );
+    sess_b.advance_clock_to_due("drain-b");
     assert_eq!(
         sess_b.run_headless_wake("drain-b", 3, 100, None).unwrap(),
         WakeOutcome::Drained { drained_count: 3 }
@@ -439,14 +436,11 @@ fn seeded_swallowing_os_expiration_is_refused() {
         SyncRegistration {
             task_id: "notes-sync".into(),
             min_interval_ms: 30_000,
-            constraints: TaskConstraints {
-                unmetered: false,
-                charging: false,
-                discretionary: false,
-            },
+            constraints: TaskConstraints::default(),
         },
     )
     .unwrap();
+    host.advance_clock_to_due("notes-sync");
     assert_eq!(
         refuses_swallowed_expiration(|items, ms, expired| host
             .run_headless_wake("notes-sync", items, ms, expired)
@@ -486,12 +480,11 @@ fn in_order(hay: &str, needles: &[&str]) -> bool {
     })
 }
 
-/// iOS registrations are written atomically to a file before submit, a cold wake resubmits
-/// only the persisted registration and only under the store lock, its drain is authorized
-/// by that registration's account and token in the section that claims each entry,
-/// unregister and sign-out delete the record before cancelling, and destroy cancels only
-/// while its token is still current. The behaviour is run on macOS by
-/// `ios_background_store_and_wake_run_on_macos`.
+/// iOS registrations are written atomically to a file before submit, cold wakes check
+/// durable `accountPartitionEpoch` and persisted registrations under `store.exclusive`,
+/// `unregisterSync` removes records before reconciling, `cancelSchedules` bumps durable
+/// `accountPartitionEpoch` before removing schedules, and scene `destroy()` releases only
+/// the scene lease without canceling app-owned schedules (`LLP 1266.003`).
 fn ios_registration_is_durable_and_fenced(src: &str) -> Result<(), &'static str> {
     if src.contains("UserDefaults") || !src.contains("try data.write(to: file, options: [.atomic])")
     {
@@ -499,43 +492,51 @@ fn ios_registration_is_durable_and_fenced(src: &str) -> Result<(), &'static str>
     }
     let register = source_region(
         src,
-        "public func registerSync(\n    _ request:",
-        "public func unregisterSync(taskId",
+        "  public func registerSync(_ request: ExactBackgroundSyncRequest) throws {",
+        "  public func requestSync(_ request: ExactBackgroundOneShotRequest) throws {",
     );
     if !in_order(
         register,
         &[
             "store.exclusive {",
             "try store.save(registration)",
-            "scheduler.submit(",
+            "try submitSlotLocked(",
         ],
     ) {
         return Err("register submits before persisting the registration");
     }
     let unregister = source_region(
         src,
-        "public func unregisterSync(taskId",
-        "public func cancelSchedules",
+        "  public func unregisterSync(taskId: String) throws -> Bool {",
+        "  public func cancelSchedules(forAccount accountId: String) throws -> Int {",
     );
     let sign_out = source_region(
         src,
-        "public func cancelSchedules",
-        "public func handleSystemWake",
+        "  public func cancelSchedules(forAccount accountId: String) throws -> Int {",
+        "  public func handleSystemWake(",
     );
     if !in_order(
         unregister,
         &[
             "store.exclusive {",
-            "store.remove(taskId: taskId)",
-            "scheduler.cancel(",
+            "try store.remove(taskId: taskId)",
+            "submitSlotLocked(",
         ],
     ) || !in_order(
         sign_out,
-        &["store.exclusive {", "store.remove(", "scheduler.cancel("],
+        &[
+            "store.exclusive {",
+            "store.bumpAccountEpoch(accountId: accountId)",
+            "store.remove(taskId: reg.request.taskId)",
+        ],
     ) {
         return Err("unregister or sign-out cancels without deleting the persisted record");
     }
-    let wake = source_region(src, "public func handleSystemWake", "public func destroy()");
+    let wake = source_region(
+        src,
+        "  func handleWake(\n    slotIdentifier:",
+        "  private func settleAfterWake",
+    );
     if wake.contains("defaultAccountId") || wake.contains("ExactBackgroundSyncRequest(") {
         return Err("cold wake falls back to a default registration");
     }
@@ -543,79 +544,71 @@ fn ios_registration_is_durable_and_fenced(src: &str) -> Result<(), &'static str>
         wake,
         &[
             "store.exclusive {",
-            "loaded = try store.load(taskId: taskId)",
-            "guard let current = loaded else { return .unregistered }",
-            "scheduler.submit(Self.osRequest(for: current.request))",
-            "return .submitted(current, failure: nil)",
-            "switch resubmission",
-            "case .unregistered:\n      finish(true)",
-            "drainOutbox(",
+            "try? store.loadAll()",
+            "isAccountRegistrationCurrentLocked(reg)",
+            "saveSlotCursor(",
         ],
     ) {
-        return Err(
-            "cold wake resubmits outside the store lock or without a persisted registration",
-        );
+        return Err("cold wake runs without epoch check or persistent round-robin cursor");
     }
     if !in_order(
-        wake,
-        &[
-            "registration: registration,",
-            "store: store,",
-            "guard wake.isCurrent() else {",
-            "storeOwner.drainOutbox(wake: wake)",
-        ],
-    ) || !in_order(
         source_region(src, "public func claim<T>", "public func isCurrent()"),
         &[
             "try store.exclusive {",
-            "guard live(), (try? store.load(taskId: taskId)) == registration else { return nil }",
+            "loadAccountEpoch(accountId: accountId)) == accountPartitionEpoch",
+            "try? store.load(taskId: taskId)",
+            "persisted.token == registrationToken",
             "return try claim()",
         ],
     ) {
         return Err("the wake drains without checking its registration is still current");
     }
-    let destroy = source_region(
-        src,
-        "public func destroy() -> Int {",
-        "private static func osRequest",
-    );
-    if !in_order(
-        destroy,
-        &[
-            "store.exclusive {",
-            "persisted = try store.load(taskId: id)",
-            "guard persisted?.token == token else {",
-            "scheduler.cancel(",
-            "store.remove(taskId: id)",
-        ],
-    ) {
-        return Err("destroy cancels a task another session re-registered");
+    let destroy = source_region(src, "  public func destroy() {", "\n}\n");
+    if destroy.contains("scheduler.cancel(") || destroy.contains("store.remove(") {
+        return Err("scene destroy cancels app-owned background schedules");
     }
     Ok(())
 }
 
-/// Android work carries its owner token as a tag, the durable owner is written before the
-/// enqueue under the shared owners monitor and restored if the enqueue fails, and destroy
-/// clears only records it still holds and cancels by its owner tag. The behaviour is run
-/// under Robolectric by `ExactBackgroundOwnershipTest`.
+/// Android schedules are app-owned, persisted before WorkManager enqueue and restored on failure,
+/// enforce initial delay + idempotent `registerSync`, bump durable `accountPartitionEpoch` on
+/// sign-out, observe WorkManager enqueue results, and never cancel app-owned schedules on scene
+/// `destroy()` (`LLP 1266.003`).
 fn android_destroy_cancels_only_owned_work(src: &str) -> Result<(), &'static str> {
     let register = source_region(
         src,
         "fun registerSync(request: ExactBackgroundSyncRequest)",
         "fun unregisterSync(taskId",
     );
-    if !register.contains(".addTag(ownerToken)") {
-        return Err("work request is not tagged with its owner token");
-    }
     if !in_order(
         register,
         &[
             "synchronized(owners) {",
-            ".putString(ownerKey(request.taskId), ownerToken)",
+            "if (priorAccount == request.accountId && priorSpec == specString)",
+            ".setInitialDelay(periodMs, TimeUnit.MILLISECONDS)",
+            ".putString(accountKey(request.taskId), request.accountId)",
             "enqueueUniquePeriodicWork(",
         ],
     ) {
-        return Err("owner is not recorded before the enqueue");
+        return Err("owner or idempotent initial-delay check is missing before enqueue");
+    }
+    let request_sync = source_region(
+        src,
+        "fun requestSync(request: ExactBackgroundOneShotRequest)",
+        "fun registerSync(request: ExactBackgroundSyncRequest)",
+    );
+    if !in_order(
+        request_sync,
+        &[
+            "try {",
+            "scheduler.enqueueUniqueOneTimeWork(",
+            "} catch (failure: Throwable) {",
+            "putPrior(restoreOneShot, request.taskId, prior)",
+            "if (!restoreOneShot.commit()) {",
+            "throw failure",
+        ],
+    ) {
+        return Err("a failed enqueue leaves the new owner on record");
     }
     if !in_order(
         register,
@@ -623,7 +616,7 @@ fn android_destroy_cancels_only_owned_work(src: &str) -> Result<(), &'static str
             "try {",
             "scheduler.enqueueUniquePeriodicWork(",
             "} catch (failure: Throwable) {",
-            "putPrior(restore, request.taskId, priorOwner, priorAccount)",
+            "putPrior(restore, request.taskId, prior)",
             "if (!restore.commit()) {",
             "throw failure",
         ],
@@ -633,28 +626,39 @@ fn android_destroy_cancels_only_owned_work(src: &str) -> Result<(), &'static str
     if !src.contains("awaitResult(workManager().enqueueUniquePeriodicWork(name, policy, work))") {
         return Err("the enqueue's result is not observed");
     }
-    let destroy = source_region(src, "    fun destroy() {", "companion object");
+    let sign_out = source_region(
+        src,
+        "fun cancelAccountSchedules(accountId: String)",
+        "fun accountPartitionEpoch",
+    );
     if !in_order(
-        destroy,
+        sign_out,
         &[
-            "synchronized(owners) {",
-            "if (mayWriteLocked(taskId, prior?.first, prior?.second)) {",
-            "putPrior(editor, taskId, prior?.first, prior?.second)",
+            "ExactOutboxWakeWorker.epochKey(accountId)",
+            "commitOrThrow(owners.edit().putLong(epochKey, nextEpoch))",
+            "scheduler.cancelAllWorkByTag(ExactBackgroundSession.accountTag(accountId))",
         ],
     ) {
-        return Err("destroy clears owner records another session holds");
+        return Err("sign-out does not bump durable accountPartitionEpoch before cancel");
     }
-    if !destroy.contains("scheduler.cancelAllWorkByTag(ownerToken)")
-        || destroy.contains("cancelUniqueWork")
-    {
-        return Err("destroy cancels work by name instead of by its owner tag");
+    let destroy = source_region(src, "    fun destroy() {", "companion object");
+    if destroy.contains("cancelAllWorkByTag") || destroy.contains("cancelUniqueWork") {
+        return Err("scene destroy cancels app-owned WorkManager schedules");
+    }
+    if src.contains("inflight:") {
+        return Err("Android persisted an in-flight flag to SharedPreferences");
     }
     Ok(())
 }
 
 #[test]
 fn seeded_default_cold_wake_and_cross_session_cancel_are_refused() {
-    let swift = include_str!("../swift/ExactBackground.swift");
+    let swift_combined = format!(
+        "{}\n{}",
+        include_str!("../swift/ExactBackgroundStore.swift"),
+        include_str!("../swift/ExactBackground.swift")
+    );
+    let swift = swift_combined.as_str();
     let kotlin = include_str!("../android/ExactBackground.kt");
     assert_eq!(ios_registration_is_durable_and_fenced(swift), Ok(()));
     assert_eq!(android_destroy_cancels_only_owned_work(kotlin), Ok(()));
@@ -664,98 +668,65 @@ fn seeded_default_cold_wake_and_cross_session_cancel_are_refused() {
         src.replacen(from, to, 1)
     };
 
-    // Seeded: an unregistered cold wake resubmits with anonymous defaults.
-    let fallback = seed(
-        swift,
-        "guard let current = loaded else { return .unregistered }",
-        "let current = loaded ?? ExactBackgroundRegistration(\n        request: ExactBackgroundSyncRequest(\n          taskId: taskId, accountId: defaultAccountId, minIntervalMs: 15_000),\n        token: \"\")",
-    );
-    assert_eq!(
-        ios_registration_is_durable_and_fenced(&fallback),
-        Err("cold wake falls back to a default registration")
-    );
-    // Seeded: the registration is persisted only after the OS request is submitted.
-    let late_save = seed(swift, "      try store.save(registration)\n", "").replacen(
-        "      } catch {\n        if let prior",
-        "        try store.save(registration)\n      } catch {\n        if let prior",
-        1,
-    );
+    // Seeded: iOS register submits before persisting the registration.
+    let late_save = seed(swift, "      try store.save(registration)\n", "");
     assert_eq!(
         ios_registration_is_durable_and_fenced(&late_save),
         Err("register submits before persisting the registration")
     );
-    // Seeded: the wake reads the record under the lock but submits after releasing it.
-    let unfenced = seed(
+    // Seeded: iOS wake drops epoch check.
+    let no_epoch = seed(
         swift,
-        "      do {\n        try scheduler.submit(Self.osRequest(for: current.request))",
-        "      do {\n        _ = current",
-    )
-    .replacen(
-        "    switch resubmission {",
-        "    try? scheduler.submit(Self.osRequest(for: current.request))\n    switch resubmission {",
-        1,
+        "guard try isAccountRegistrationCurrentLocked(reg) else { continue }",
+        "let _ = reg",
     );
     assert_eq!(
-        ios_registration_is_durable_and_fenced(&unfenced),
-        Err("cold wake resubmits outside the store lock or without a persisted registration")
+        ios_registration_is_durable_and_fenced(&no_epoch),
+        Err("cold wake runs without epoch check or persistent round-robin cursor")
     );
-    // Seeded: the wake drains without re-checking its registration.
-    let unauthorized = seed(
-        swift,
-        "    guard wake.isCurrent() else {",
-        "    guard true else {",
-    );
+    // Seeded: iOS claim skips persisted token check.
+    let unauthorized = seed(swift, "persisted.token == registrationToken,", "true,");
     assert_eq!(
         ios_registration_is_durable_and_fenced(&unauthorized),
         Err("the wake drains without checking its registration is still current")
     );
-    // Seeded: a non-atomic write.
+    // Seeded: non-atomic write.
     let non_atomic = seed(swift, "options: [.atomic]", "options: []");
     assert_eq!(
         ios_registration_is_durable_and_fenced(&non_atomic),
         Err("registrations are not written atomically to a file")
     );
-    // Seeded: unregister cancels the OS request but leaves the record for the next wake.
+    // Seeded: unregister skips record removal.
     let kept_record = seed(swift, "      try store.remove(taskId: taskId)\n", "");
     assert_eq!(
         ios_registration_is_durable_and_fenced(&kept_record),
         Err("unregister or sign-out cancels without deleting the persisted record")
     );
-    // Seeded: destroy cancels every task it ever registered, current owner or not.
-    let ios_blind_destroy = seed(
+    // Seeded: scene destroy cancels app-owned schedules.
+    let ios_canceling_destroy = seed(
         swift,
-        "guard persisted?.token == token else {",
-        "guard !token.isEmpty else {",
+        "  public func destroy() {\n    lock.withLock { destroyed = true }\n  }",
+        "  public func destroy() {\n    lock.withLock { destroyed = true }\n    scheduler.cancel(taskRequestWithIdentifier: \"x\")\n  }",
     );
     assert_eq!(
-        ios_registration_is_durable_and_fenced(&ios_blind_destroy),
-        Err("destroy cancels a task another session re-registered")
+        ios_registration_is_durable_and_fenced(&ios_canceling_destroy),
+        Err("scene destroy cancels app-owned background schedules")
     );
 
-    // Seeded: Android destroy cancels every task in its local map.
-    let blind_destroy = seed(
+    // Seeded: Android scene destroy cancels app-owned WorkManager work.
+    let android_canceling_destroy = seed(
         kotlin,
-        "if (mayWriteLocked(taskId, prior?.first, prior?.second)) {",
-        "run {",
+        "    fun destroy() {\n        rwLock.write { destroyed = true }\n    }",
+        "    fun destroy() {\n        rwLock.write { destroyed = true }\n        scheduler.cancelAllWorkByTag(\"x\")\n    }",
     );
     assert_eq!(
-        android_destroy_cancels_only_owned_work(&blind_destroy),
-        Err("destroy clears owner records another session holds")
+        android_destroy_cancels_only_owned_work(&android_canceling_destroy),
+        Err("scene destroy cancels app-owned WorkManager schedules")
     );
-    // Seeded: destroy cancels its tasks' unique work, whoever holds it now.
-    let by_name = seed(
-        kotlin,
-        "scheduler.cancelAllWorkByTag(ownerToken)",
-        "tracked.forEach { scheduler.cancelUniqueWork(uniqueWorkName(it)) }",
-    );
-    assert_eq!(
-        android_destroy_cancels_only_owned_work(&by_name),
-        Err("destroy cancels work by name instead of by its owner tag")
-    );
-    // Seeded: a failed enqueue keeps the new owner on record.
+    // Seeded: a failed enqueue keeps the new state on record.
     let kept_owner = seed(
         kotlin,
-        "                    putPrior(restore, request.taskId, priorOwner, priorAccount)\n",
+        "                putPrior(restore, request.taskId, prior)\n",
         "",
     );
     assert_eq!(
@@ -772,21 +743,25 @@ fn seeded_default_cold_wake_and_cross_session_cancel_are_refused() {
         android_destroy_cancels_only_owned_work(&unobserved),
         Err("the enqueue's result is not observed")
     );
-    // Seeded: work requests carry no owner tag.
-    let untagged = seed(kotlin, "                .addTag(ownerToken)\n", "");
-    assert_eq!(
-        android_destroy_cancels_only_owned_work(&untagged),
-        Err("work request is not tagged with its owner token")
-    );
-    // Seeded: the durable owner is never written.
-    let unrecorded = seed(
+    // Seeded: periodic work drops its initial delay.
+    let no_delay = seed(
         kotlin,
-        "                    .putString(ownerKey(request.taskId), ownerToken)\n",
+        "                .setInitialDelay(periodMs, TimeUnit.MILLISECONDS)\n",
         "",
     );
     assert_eq!(
-        android_destroy_cancels_only_owned_work(&unrecorded),
-        Err("owner is not recorded before the enqueue")
+        android_destroy_cancels_only_owned_work(&no_delay),
+        Err("owner or idempotent initial-delay check is missing before enqueue")
+    );
+    // Seeded: sign-out skips bumping durable accountPartitionEpoch.
+    let no_epoch_bump = seed(
+        kotlin,
+        "        commitOrThrow(owners.edit().putLong(epochKey, nextEpoch))\n",
+        "",
+    );
+    assert_eq!(
+        android_destroy_cancels_only_owned_work(&no_epoch_bump),
+        Err("sign-out does not bump durable accountPartitionEpoch before cancel")
     );
 }
 
@@ -1067,18 +1042,21 @@ fn e7_hostless_digests_codegen_conformance_and_declared_only_honesty_for_backgro
             _ => None,
         })
         .collect();
-    assert!(plist.contains(&("UIBackgroundModes", "fetch")));
-    assert!(plist.contains(&("UIBackgroundModes", "processing")));
-    assert!(plist
-        .iter()
-        .any(|(key, _)| *key == "BGTaskSchedulerPermittedIdentifiers"));
+    // Single source of truth (LLP 1266.003): iOS Info.plist keys derive strictly from
+    // app.json `background_tasks`, not competing static package contributions.
+    assert!(
+        plist.is_empty(),
+        "unexpected static plist contributions: {plist:?}"
+    );
     let table = HostSupportTable::generate(&[&s]).unwrap();
     let swift_stub = generate_swift6(&s, "sync", "ExactModules").unwrap();
     let kotlin_stub = generate_kotlin(&s, "sync").unwrap();
     let web_dts = generate_typescript_dts(&s);
 
+    let swift_store_src = include_str!("../swift/ExactBackgroundStore.swift");
     let swift_src = include_str!("../swift/ExactBackground.swift");
     let kotlin_src = include_str!("../android/ExactBackground.kt");
+    let kotlin_worker_src = include_str!("../android/ExactBackgroundWorker.kt");
     let web_src = include_str!("../web/background.mjs");
     assert!(swift_stub.content.contains("ExactBackgroundSyncSlice"));
     assert!(swift_src.contains("ExactBackgroundSyncSlice"));
@@ -1095,12 +1073,11 @@ fn e7_hostless_digests_codegen_conformance_and_declared_only_honesty_for_backgro
         ("src/native.rs".into(), include_bytes!("native.rs").to_vec()),
     ]);
 
-    let make_inputs = |adapter_path: &str,
-                       adapter_bytes: &[u8],
+    let make_inputs = |impl_files: BTreeMap<String, Vec<u8>>,
                        gen_path: &str,
                        gen_bytes: &[u8],
                        tuple: &str| TargetImplInputs {
-        impl_files: BTreeMap::from([(adapter_path.into(), adapter_bytes.to_vec())]),
+        impl_files,
         rust_core_files: rust_core.clone(),
         generated_bindings: BTreeMap::from([(gen_path.into(), gen_bytes.to_vec())]),
         vendor_lockfiles: BTreeMap::from([("Cargo.lock".into(), cargo_lock.to_vec())]),
@@ -1108,22 +1085,37 @@ fn e7_hostless_digests_codegen_conformance_and_declared_only_honesty_for_backgro
     };
 
     let ios_inputs = make_inputs(
-        "swift/ExactBackground.swift",
-        swift_src.as_bytes(),
+        BTreeMap::from([
+            (
+                "swift/ExactBackgroundStore.swift".into(),
+                swift_store_src.as_bytes().to_vec(),
+            ),
+            (
+                "swift/ExactBackground.swift".into(),
+                swift_src.as_bytes().to_vec(),
+            ),
+        ]),
         &swift_stub.relative_path,
         swift_stub.content.as_bytes(),
         "swift-6-ios17",
     );
     let android_inputs = make_inputs(
-        "android/ExactBackground.kt",
-        kotlin_src.as_bytes(),
+        BTreeMap::from([
+            (
+                "android/ExactBackground.kt".into(),
+                kotlin_src.as_bytes().to_vec(),
+            ),
+            (
+                "android/ExactBackgroundWorker.kt".into(),
+                kotlin_worker_src.as_bytes().to_vec(),
+            ),
+        ]),
         &kotlin_stub.relative_path,
         kotlin_stub.content.as_bytes(),
         "kotlin-2-api34",
     );
     let web_inputs = make_inputs(
-        "web/background.mjs",
-        web_src.as_bytes(),
+        BTreeMap::from([("web/background.mjs".into(), web_src.as_bytes().to_vec())]),
         &web_dts.relative_path,
         web_dts.content.as_bytes(),
         "web-esm",
@@ -1220,13 +1212,16 @@ fn e7_hostless_digests_codegen_conformance_and_declared_only_honesty_for_backgro
     #[cfg(target_os = "macos")]
     typecheck_swift6_against_generated_stub(
         &swift_stub.content,
-        "swift/ExactBackground.swift",
+        &[
+            "swift/ExactBackgroundStore.swift",
+            "swift/ExactBackground.swift",
+        ],
         "background-sync",
     );
 }
 
 #[cfg(target_os = "macos")]
-fn typecheck_swift6_against_generated_stub(stub_src: &str, adapter_rel: &str, tag: &str) {
+fn typecheck_swift6_against_generated_stub(stub_src: &str, adapter_rels: &[&str], tag: &str) {
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -1245,7 +1240,10 @@ fn typecheck_swift6_against_generated_stub(stub_src: &str, adapter_rel: &str, ta
         .join("../../apple-runtime/ExactModules.swift")
         .canonicalize()
         .unwrap();
-    let adapter_swift = manifest_dir.join(adapter_rel).canonicalize().unwrap();
+    let adapter_swifts: Vec<PathBuf> = adapter_rels
+        .iter()
+        .map(|rel| manifest_dir.join(rel).canonicalize().unwrap())
+        .collect();
 
     let tmp = std::env::temp_dir().join(format!("exact-swift6-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1280,28 +1278,29 @@ fn typecheck_swift6_against_generated_stub(stub_src: &str, adapter_rel: &str, ta
 
     let stub_path = tmp.join("GeneratedSlice.swift");
     std::fs::write(&stub_path, stub_src).unwrap();
-    let check = Command::new("swiftc")
-        .args([
-            "-typecheck",
-            "-swift-version",
-            "6",
-            "-warnings-as-errors",
-            "-parse-as-library",
-            "-sdk",
-            &sdk,
-            "-target",
-            "arm64-apple-ios17.0-simulator",
-            "-I",
-            tmp.to_str().unwrap(),
-            stub_path.to_str().unwrap(),
-            adapter_swift.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
+    let mut check_cmd = Command::new("swiftc");
+    check_cmd.args([
+        "-typecheck",
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+        "-parse-as-library",
+        "-sdk",
+        &sdk,
+        "-target",
+        "arm64-apple-ios17.0-simulator",
+        "-I",
+        tmp.to_str().unwrap(),
+        stub_path.to_str().unwrap(),
+    ]);
+    for adapter_swift in &adapter_swifts {
+        check_cmd.arg(adapter_swift);
+    }
+    let check = check_cmd.output().unwrap();
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(
         check.status.success(),
-        "Swift 6 typecheck failed for {adapter_rel}:\n{}",
+        "Swift 6 typecheck failed for {adapter_rels:?}:\n{}",
         String::from_utf8_lossy(&check.stderr)
     );
 }
@@ -1332,11 +1331,7 @@ fn regression_ipv6_redirect_validation_u64_interval_bounds_and_fifo_wake_order()
     let overflow_reg = SyncRegistration {
         task_id: "overflow".into(),
         min_interval_ms: (i64::MAX as u64) + 1,
-        constraints: TaskConstraints {
-            unmetered: false,
-            charging: false,
-            discretionary: false,
-        },
+        constraints: TaskConstraints::default(),
     };
     assert!(matches!(
         validate_sync_registration(&overflow_reg),

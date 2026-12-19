@@ -60,7 +60,8 @@ fn format7_table_masks_partition_tables_and_optional_edits_preserve_core_digest(
         table_id::BASE_MASK
             | table_id::COMPONENT_MASK
             | table_id::FRAMES_MASK
-            | table_id::PAGINATED_MASK,
+            | table_id::PAGINATED_MASK
+            | table_id::FAILURE_MASK,
         table_id::ALL_MASK
     );
     assert_eq!(table_id::CORE_MASK & table_id::OPTIONAL_MASK, 0);

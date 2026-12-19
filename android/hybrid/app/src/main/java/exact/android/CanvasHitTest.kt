@@ -3,6 +3,8 @@ package exact.android
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal typealias ListLanding = () -> Pair<Float, Float>?
+
 internal data class CanvasHitResult(
     var pressableId: Int = 0,
     var pressableGen: Int = 0,
@@ -50,6 +52,12 @@ internal data class CanvasHitResult(
         candidates.add(Candidate(node.id, node.generation, axes))
         scrollables.add(node.id)
         if (scrollId == 0) scrollId = node.id
+    }
+
+    var landing: ListLanding? = null
+    fun trackScroll(node: SceneNode, end: ListLanding) {
+        landing = end
+        candidates.add(Candidate(node.id, node.generation, 3))
     }
 
     fun live(scene: SceneState, id: Int) =

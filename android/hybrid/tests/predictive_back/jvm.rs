@@ -1010,7 +1010,7 @@ full_sources=()
 for f in "$java_dir"/*.kt; do
     base=$(basename "$f")
     case "$base" in
-        ExactSymbolStub.kt|ImageStoreStub.kt|Tier2HostStub.kt|DeadlineWakeStub.kt|ExactVideoHostStub.kt|ExactFontRegistryStub.kt|ExactDialogHostStub.kt|ExactPredictiveBackStub.kt)
+        ExactSymbolStub.kt|ImageStoreStub.kt|ImageEventsStub.kt|Tier2HostStub.kt|DeadlineWakeStub.kt|ExactVideoHostStub.kt|ExactFontRegistryStub.kt|ExactDialogHostStub.kt|ExactPredictiveBackStub.kt)
             continue
             ;;
     esac

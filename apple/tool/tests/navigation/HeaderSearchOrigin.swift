@@ -17,6 +17,7 @@ private final class FindField: UITextField {
 
 extension FoldHostProbeMain {
   static func headerSearchOrigin() {
+    indicatorChanges()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let page = UIViewController()
     let search = HeaderSearch(searchResultsController: nil)
@@ -155,5 +156,51 @@ extension FoldHostProbeMain {
     field.frame.origin = CGPoint(x: 20, y: 1570)
     atEnd()
     check(list.contentOffset.y == 1650, "inline editor detached from the last row")
+  }
+}
+
+// Model the native home indicator independently of the keyboard. A manual
+// reader should move only when the obstruction itself changes.
+@MainActor private final class KeyboardPort: UIScrollView {
+  override var safeAreaInsets: UIEdgeInsets {
+    UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 0)
+  }
+  var reveals = 0
+}
+
+@MainActor func revealEditor(
+  _ owner: SessionView, _ scroll: UIScrollView, _ previous: CGFloat?, _ clearance: CGFloat
+) {
+  if previous != clearance, let port = scroll as? KeyboardPort { port.reveals += 1 }
+}
+
+extension FoldHostProbeMain {
+  static func indicatorChanges() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let list = KeyboardPort(frame: host.bounds)
+    host.addSubview(list)
+    list.contentSize = CGSize(width: 390, height: 1500)
+    host.snapshot?.header.revision = 9
+    host.views[11] = list
+    host.locateScrollInset(11, under: host)
+    host.policy = .init(mode: .never)
+    host.terms.keyboard.bottom = 336
+    host.applyReportedInsets()
+    check(
+      list.reveals == 1 && list.verticalScrollIndicatorInsets.bottom == 302,
+      "the keyboard must clear the home indicator once")
+    list.contentOffset.y = 280
+    host.policy?.automaticIndicators = false
+    host.applyReportedInsets()
+    check(
+      list.reveals == 1 && list.contentOffset.y == 280
+        && list.verticalScrollIndicatorInsets.bottom == 0,
+      "changing the indicator policy reclaimed a manual scroll")
+    host.policy?.automaticIndicators = true
+    host.terms.keyboard.bottom = 370
+    host.applyReportedInsets()
+    check(
+      list.reveals == 2 && list.verticalScrollIndicatorInsets.bottom == 336,
+      "an unchanged indicator contribution hid a keyboard resize")
   }
 }

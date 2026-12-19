@@ -300,6 +300,7 @@ final class TestWindow: UIWindow {
 }
 
 final class SessionView: UIView {
+  weak var caretRequest: UIView?
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
@@ -389,6 +390,9 @@ func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout Exa
   return UInt32(ack.commands.count)
 }
 @MainActor enum KeyboardHost {
+  static func revealInsertionPoint(_ input: UIView & UITextInput, in owner: SessionView) {
+    owner.caretRequest = input
+  }
   static func owns(_ input: UIView, in view: SessionView) -> Bool { input.isDescendant(of: view) }
   static func firstResponder(in view: UIView) -> UIView? {
     if view.isFirstResponder { return view }
@@ -682,7 +686,14 @@ struct TextAreaProbeMain {
     }
 
     // 3. Focus, multiline edit input delivery, and blur events.
+    host.caretRequest = nil
     host.textViewDidBeginEditing(area)
+    #if SCROLL
+      check(host.caretRequest === area, "focus skipped the inline editor")
+      host.caretRequest = nil
+      host.textViewDidChangeSelection(area)
+      check(host.caretRequest === area, "selection waited for a keystroke")
+    #endif
     check(g_posted_focus.count == 3 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
     area.text = "Line 1\nLine 2\nLine 3"
     host.textViewDidChange(area)
@@ -1006,11 +1017,12 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "FIELD_CHANGE",
         "CAPTURED_SHOWN",
         "CANVAS_FIELD_EVENTS",
+        "SCROLL",
     ];
     compile_swift(&[&field_path, &area_path, &harness_path], &defines, &bin);
 
     let core_bin = tmp.path().join("s2_textarea_core");
-    let core = &defines[..defines.len() - 1];
+    let core = &defines[..defines.len() - 2];
     compile_swift(&[&field_path, &area_path, &harness_path], core, &core_bin);
 
     // Omitting the selected event source leaves the unobserved editor's no-op in place.
@@ -1095,7 +1107,13 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     );
     let drifting = harness.replace("effect.frame = editor.bounds", "_ = effect");
     let retired = harness.replace("views[id] === editor, ", "");
-    let mut failures = Vec::new();
+    let selection = field_src.replace("revealInputCaret(field)", "");
+    assert_ne!(selection, field_src);
+    let missed = tmp.path().join("missed_selection");
+    let source = tmp.path().join("MissingSelection.swift");
+    fs::write(&source, selection).unwrap();
+    compile_swift(&[&source, &area_path, &harness_path], &defines, &missed);
+    let mut failures = vec![(missed, "selection waited for a keystroke")];
     for (name, source, reason) in [
         (
             "retired",

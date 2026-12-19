@@ -318,6 +318,10 @@ private func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
   return (readField(), readField(), readField())
 }
 
+@MainActor func hidesNavigationBar(_ host: SessionView, _ entries: [ExactSceneEntry]) -> Bool {
+  entries.last.flatMap { host.chrome($0.node) }.map { $0.bar == 2 } ?? (entries.count <= 1)
+}
+
 extension SessionView {
   func chrome(_ id: UInt32) -> ExactSceneChrome? { snapshot?.row(id, .chrome) }
   private func chromeSideText(_ table: SceneTable, _ id: UInt32) -> String {
@@ -362,8 +366,7 @@ extension SessionView {
     #endif
   }
   private func syncChromeBackBindings(for entries: [ExactSceneEntry]) -> Bool {
-    let hidden =
-      entries.last.flatMap { chrome($0.node) }.map { $0.bar == 2 } ?? (entries.count <= 1)
+    let hidden = hidesNavigationBar(self, entries)
     #if TEST_IDENTIFIERS || BACK_GUARDS
       let cache = ChromeBarCache.ensure(on: self)
       var active = Set<UInt32>()

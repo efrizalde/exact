@@ -1059,30 +1059,25 @@ where
         let mut scopes = BTreeMap::new();
         let mut sheets = Vec::new();
         let plain = TerminalNodeMeta::plain();
-        for item in self.view.last.iter().flat_map(|p| p.tables.items.iter()) {
+        let mut append = |item: &exact_scene::Item, row: &TextNode| {
             let node_num = item.node.node;
             let box_size = [item.node.width, item.node.height];
-            let Some(slot_id) = self.view.numbers.resolve(&raw_reader, node_num) else {
-                continue;
-            };
-            let Some(row) = raw_reader.get(slot_id) else {
-                continue;
-            };
+            let slot_id = row.id;
             let site_info = self.view.sites.site(session.core(), slot_id);
             let mut meta = TerminalNodeMeta::plain();
-            meta.id = string(&row, StringProperty::Id);
-            meta.test_id = string(&row, StringProperty::TestId).or_else(|| {
+            meta.id = string(row, StringProperty::Id);
+            meta.test_id = string(row, StringProperty::TestId).or_else(|| {
                 session
                     .role(slot_id)
                     .and_then(|(_, name)| name.map(str::to_owned))
             });
-            meta.href = href(&row);
-            let carried = carried_metadata(&row, &mut meta);
-            meta.placeholder = string(&row, StringProperty::Placeholder);
-            meta.value = string(&row, StringProperty::Value);
-            meta.image_source = string(&row, StringProperty::ImageSource);
-            meta.semantic_tag = string(&row, StringProperty::SemanticTag);
-            let role_tokens = string(&row, StringProperty::RoleTokens);
+            meta.href = href(row);
+            let carried = carried_metadata(row, &mut meta);
+            meta.placeholder = string(row, StringProperty::Placeholder);
+            meta.value = string(row, StringProperty::Value);
+            meta.image_source = string(row, StringProperty::ImageSource);
+            meta.semantic_tag = string(row, StringProperty::SemanticTag);
+            let role_tokens = string(row, StringProperty::RoleTokens);
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
                 || role_tokens
                     .as_deref()
@@ -1093,12 +1088,12 @@ where
                 if site.declaration != exact_core_plan::lists::VIEW {
                     let decl = exact_plan::NodesId(site.declaration);
                     let declaration = self.plan.node(decl);
-                    let target = carried_str(&row, PropId::Popovertarget);
-                    if target.is_some() || carried_str(&row, PropId::Popover).is_some() {
+                    let target = carried_str(row, PropId::Popovertarget);
+                    if target.is_some() || carried_str(row, PropId::Popover).is_some() {
                         meta.popover = Some(Box::new(terminal_menus::Popover {
                             site: site.declaration,
                             target,
-                            hide: carried_str(&row, PropId::Popovertargetaction).as_deref()
+                            hide: carried_str(row, PropId::Popovertargetaction).as_deref()
                                 == Some("hide"),
                             right: declaration.bindings.iter().any(|id| {
                                 let b = self.plan.binding(id);
@@ -1124,14 +1119,14 @@ where
             if let Some(style) = reader.computed_style(slot_id) {
                 meta.border_style = style.border_style;
                 meta.opacity = style.opacity();
-                presentation::<SPARSE>(session.core(), &row, &style, &mut meta);
+                presentation::<SPARSE>(session.core(), row, &style, &mut meta);
             }
             let paint =
-                site_info.and_then(|(_, site)| reader.paint(site.declaration, &row, box_size));
+                site_info.and_then(|(_, site)| reader.paint(site.declaration, row, box_size));
             if let Some(scope) = paint.as_ref().and_then(|p| p.colour_scope()) {
                 scopes.insert(node_num, scope);
             }
-            meta.navigation = navigation(&row);
+            meta.navigation = navigation(row);
             if meta.has_gesture {
                 meta.scale = paint.as_ref().and_then(|p| p.scale);
                 let pixel_translation = paint.as_ref().is_none_or(|p| {
@@ -1145,10 +1140,10 @@ where
             }
             meta.object_fit = paint.as_ref().map_or(0, |p| p.object_fit);
             meta.glass_tint = paint.as_ref().and_then(|p| p.glass_tint);
-            meta.tint = paint.as_ref().and_then(|p| tint(&row, p));
+            meta.tint = paint.as_ref().and_then(|p| tint(row, p));
             let colour = paint.as_ref().and_then(|p| p.placeholder);
             if carried || colour.is_some() {
-                meta.preferences = preferences(&row, colour);
+                meta.preferences = preferences(row, colour);
             }
             if let Some(opacity) = paint.and_then(|p| p.opacity) {
                 meta.opacity = opacity;
@@ -1158,14 +1153,6 @@ where
                     meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);
                 }
             }
-            if meta.height_drag {
-                if let Some(owner) = session
-                    .height_owner(slot_id)
-                    .and_then(|s| self.view.numbers.held(s))
-                {
-                    sheets.push(owner);
-                }
-            }
             use exact_scene::{flag, Kind};
             let active = flag::EDITABLE | flag::FOCUSABLE | flag::PRESSABLE | flag::SCROLLS;
             if SPARSE
@@ -1173,9 +1160,22 @@ where
                 && item.node.flags & active == 0
                 && meta == plain
             {
-                continue;
+                return None;
             }
+            let handle = meta.height_drag.then_some(slot_id);
             nodes.insert(node_num, meta);
+            handle
+        };
+        for item in self.view.last.iter().flat_map(|p| p.tables.items.iter()) {
+            // Finding a height owner opens its own reader after the row borrow ends.
+            if let Some(owner) = raw_reader
+                .with_resolved(item.node.node, |row| append(item, row))
+                .flatten()
+                .and_then(|slot| session.height_owner(slot))
+                .and_then(|s| self.view.numbers.held(s))
+            {
+                sheets.push(owner);
+            }
         }
         for owner in sheets {
             if let Some(meta) = nodes.get_mut(&owner) {

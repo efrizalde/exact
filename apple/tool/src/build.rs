@@ -31,6 +31,7 @@ pub fn prebuild(simulator: bool) -> Result<()> {
 
 pub(crate) use catalogue::prepare as prepare_catalogue;
 pub use catalogue::{prepare_host as prebuild_host, HostInputs};
+pub use exact_apple_stamp::plist::xml_escape;
 pub use session_archive::prebuild_ibex_carrier;
 #[cfg(test)]
 mod tier2_plan_check;
@@ -181,9 +182,11 @@ fn build_at(
     let qualify_origin =
         qualify_origin || matches!(action, BuildAction::OriginLinkSeed { origin: true, .. });
     let unpublished = compile_only || options.reference;
-    let app_dir = source
-        .parent()
-        .ok_or("app source needs a parent directory")?;
+    let app_dir = match source.parent() {
+        Some(dir) if dir.as_os_str().is_empty() => Path::new("."),
+        Some(dir) => dir,
+        None => return Err("app source needs a parent directory".into()),
+    };
     let manifest = contract::Manifest::read(app_dir).map_err(Failure::check)?;
     let manifest_id = publication::manifest_id(&action, &manifest)?;
     let launch_link = launch_link(&manifest.json)?;
@@ -195,7 +198,7 @@ fn build_at(
         development,
         reference,
     } = options;
-    let platform = if simulator { "simulator" } else { "device" };
+    let (platform, sdk_name, _) = catalogue::names(simulator);
     let flavor = if development {
         "development"
     } else {
@@ -369,11 +372,6 @@ fn build_at(
     let shared_host = resident.is_some() || reference || own.is_shared_host();
     let (names, bundle, executable) =
         publication::ProductNames::prepare(&out, &manifest, shared_host)?;
-    let sdk_name = if simulator {
-        "iphonesimulator"
-    } else {
-        "iphoneos"
-    };
     let app_target = (resident.is_none() && !reference).then_some(&manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
@@ -1199,6 +1197,7 @@ fn build_at(
             auth: auth.as_deref().map(auth::hooks),
             ..Default::default()
         };
+        hooks.prepare_background(&identifier, &manifest, &plan, app_bytecode.as_deref())?;
         hooks.configure_window_hosts(
             &plan,
             navigation,
@@ -1365,6 +1364,7 @@ fn build_at(
     let counted = probe.is_some_and(|p| p.name == "counted");
     swift_link::compile_and_link(
         &swift_link::SwiftLinkInputs {
+            shared_host,
             manifest: &manifest,
             app,
             app_dir,

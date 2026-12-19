@@ -77,10 +77,11 @@ fn from_plan(
     }
     #[cfg(all(not(exact_core_product), not(exact_canvas_images)))]
     if exact_core_link::plan_uses_images(plan) {
-        return Err(
-            "plan uses node.Image, which requires --cfg exact_canvas_images on android/hybrid"
-                .into(),
-        );
+        return Err("node.Image requires --cfg exact_canvas_images on Android".into());
+    }
+    #[cfg(all(not(exact_core_product), exact_canvas_images, not(exact_native)))]
+    if exact_core_link::plan_uses_image_events(plan) {
+        return Err("Android image handlers require --cfg exact_native".into());
     }
     #[cfg(all(not(exact_core_product), not(exact_video)))]
     if exact_core_link::plan_uses_video(plan) {
@@ -91,6 +92,14 @@ fn from_plan(
     #[cfg(all(not(exact_core_product), not(all(exact_native, exact_date_input))))]
     if exact_core_plan::needs_date_picker(plan) {
         return Err("date inputs require --cfg exact_native --cfg exact_date_input".into());
+    }
+    #[cfg(not(exact_core_product))]
+    if exact_core_plan::any_command(plan, |name, n| {
+        name == "scrollIntoView" && (n != 7 || !cfg!(exact_list_reveals))
+    }) {
+        return Err(
+            "Android supports only keyed scrollIntoView with --cfg exact_list_reveals".into(),
+        );
     }
     #[cfg(all(not(exact_core_product), not(exact_dialogs)))]
     if exact_core_link::plan_uses_dialogs(plan) {

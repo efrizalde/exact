@@ -347,3 +347,71 @@ pub(super) unsafe fn check_release(window: &Window, events: &Receiver<Event>) ->
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_split_character_stays_at_its_original_selection() -> Result<()> {
+    reflow::run_plan(FormPlan::profile().unwrap(), Trial::Split)
+}
+
+pub(super) unsafe fn check_split(window: &Window, events: &Receiver<Event>) -> Result<()> {
+    let next_edit = || {
+        events.try_iter().find_map(|event| match event {
+            Event::Edit(edit) => Some(edit),
+            _ => None,
+        })
+    };
+    let [high, low] = [0xd83e, 0xdd8a];
+    for (index, field) in window.children().fields.iter().enumerate() {
+        window.activate(index);
+        let hwnd = field.hwnd;
+        assert_eq!(GetFocus(), hwnd);
+        let send = |unit: u16| field.handle(window, WM_CHAR, WPARAM(unit.into()), LPARAM(1));
+        let select = || reflow::press_key(window, field, VK_A, true, false, 1);
+        let paste = |value: &str| field.transfer_with(window, WM_PASTE, |_| Ok(Some(value.into())));
+        paste("ab")?;
+        let first = next_edit().unwrap();
+
+        send(high)?;
+        select()?;
+        assert_eq!(field.store().selection(), 0..2);
+        send(low)?;
+        assert!(
+            next_edit().is_none(),
+            "character replaced a new selection in field {index}"
+        );
+        assert_eq!(field.store().selection(), 0..2);
+
+        // Replace both letters and return to the same selection.
+        send(high)?;
+        paste("cd")?;
+        let next = next_edit().unwrap();
+        assert_eq!(next.revision, first.revision + 1);
+        select()?;
+        send(low)?;
+        assert!(
+            next_edit().is_none(),
+            "character crossed a revision in field {index}"
+        );
+
+        send(high)?;
+        assert_eq!(
+            field
+                .handle(
+                    window,
+                    WM_UNICHAR,
+                    WPARAM(UNICODE_NOCHAR as usize),
+                    LPARAM(0)
+                )?
+                .0,
+            1
+        );
+        send(low)?;
+        let last = next_edit().unwrap();
+        assert_eq!(last.replaced, 0..2);
+        assert!(last.inserted == "🦊");
+        assert_eq!(last.revision, next.revision + 1);
+        assert!(next_edit().is_none());
+    }
+    Ok(())
+}

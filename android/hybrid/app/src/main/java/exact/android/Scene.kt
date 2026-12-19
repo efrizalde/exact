@@ -361,7 +361,8 @@ class SceneState : ScrollSnapHost() {
     private val dirtyVisual = ArrayList<Int>(64)
     private val dirtyPos = ArrayList<Int>(64)
     private val nodePool = ArrayList<SceneNode>(256)
-    private var applyStamp: Int = 0
+    internal var applyStamp: Int = 0
+        private set
     private val utf8Decoder = StandardCharsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
         .onUnmappableCharacter(CodingErrorAction.REPORT)
@@ -435,7 +436,7 @@ class SceneState : ScrollSnapHost() {
         if (hardReset) layoutMotion.clear()
     }
 
-    fun applyDelta(bytes: ByteArray) {
+    fun applyDelta(bytes: ByteArray): ByteBuffer? {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         revision = buf.long
         val incomingGeneration = buf.int
@@ -562,27 +563,24 @@ class SceneState : ScrollSnapHost() {
         var ovChildTouched: ArrayList<Int>? = null
         var ovParentTouched: ArrayList<Int>? = null
         if (EXACT_NATIVE_VIEWS_ENABLED) sceneOverflowBeginDelta(this)
-        var stamp = 0
-        if (nodeCount > 1) {
-            if (applyStamp == Int.MAX_VALUE) {
-                for (existingNode in nodes.values) existingNode.lastApplyStamp = 0
-                applyStamp = 0
-            }
-            stamp = ++applyStamp
+        // A command-only delta may reuse the preceding revision.
+        if (applyStamp == Int.MAX_VALUE) {
+            for (node in nodes.values) node.lastApplyStamp = 0
+            scrollRequests?.values?.forEach { it.stamp = 0 }
+            applyStamp = 0
         }
+        val stamp = ++applyStamp
         for (i in 0 until nodeCount) {
             val id = buf.int
             val mask = buf.get().toInt() and 0xFF
             val existing = nodes[id]
             val isNew = existing == null
-            if (stamp != 0 && existing != null) {
-                check(existing.lastApplyStamp != stamp) { "duplicate node record $id in delta" }
-            }
+            check(existing?.lastApplyStamp != stamp) { "duplicate node record $id in delta" }
             check(!isNew || (mask and MASK_GEOM) != 0) {
                 "unknown partial node $id arrived without MASK_GEOM (mask=$mask)"
             }
             val node = existing ?: obtainNode(id).also { nodes[id] = it }
-            if (stamp != 0) node.lastApplyStamp = stamp
+            node.lastApplyStamp = stamp
 
             var request: ScrollRequest? = null
             val oldGen = node.generation
@@ -1229,6 +1227,7 @@ class SceneState : ScrollSnapHost() {
             if (trackAx) axTopologyChanged = true
         }
         dialogTailHook?.invoke(buf)
+        val reveals = if (LIST_REVEALS) readListReveals(buf) else null
         if (EXACT_NATIVE_VIEWS_ENABLED) {
             nativeViewTailHook?.invoke(buf, whole)
             if (trackNativeViews) {
@@ -1247,6 +1246,7 @@ class SceneState : ScrollSnapHost() {
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()
+        return reveals
     }
 
     internal fun isOverflowAncestor(id: Int): Boolean =

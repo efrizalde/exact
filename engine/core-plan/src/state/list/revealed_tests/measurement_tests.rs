@@ -77,12 +77,13 @@ fn a_small_step_can_cross_a_reach_margin_without_changing_rows() {
     let id = s.target("window").unwrap();
     settle(&mut s, id, 22.25);
     let held = mounted_rows(&s, id);
+    let prepare = crate::lists::WindowTarget::Prepare(None);
     assert!(s.report_window(id, 21.75).unwrap().reached_start);
     assert!(!s.report_window(id, 21.75).unwrap().reached_start);
-    assert!(!s.measure_window(id, 21.75, false).unwrap().reached_start);
+    assert!(!s.measure_window(id, 21.75, prepare).unwrap().reached_start);
     assert!(!s.report_window(id, 21.75).unwrap().reached_start);
-    assert!(!s.measure_window(id, 22.25, false).unwrap().reached_start);
-    assert!(!s.measure_window(id, 21.75, false).unwrap().reached_start);
+    assert!(!s.measure_window(id, 22.25, prepare).unwrap().reached_start);
+    assert!(!s.measure_window(id, 21.75, prepare).unwrap().reached_start);
     assert!(s.report_window(id, 21.75).unwrap().reached_start);
     assert_eq!(mounted_rows(&s, id), held);
     assert!(s.take_revision().is_none());

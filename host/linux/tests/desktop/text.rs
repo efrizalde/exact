@@ -198,3 +198,44 @@ fn seeded_label_measurements_require_a_virtual_list() {
         assert_eq!(hit.get(), reuse, "{container}");
     }
 }
+
+#[test]
+fn seeded_text_projection_sizes_the_leaf_and_keeps_run_order() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column testId="group":
+      text "Résumé   中文  au départ" testId="one"
+      text "  terminus  " testId="two" white-space="pre"
+"#,
+    )
+    .unwrap();
+    let mut host: crate::Host = crate::Host::boot(plan, "/", (), (), (400, 180)).unwrap();
+    host.frame().unwrap();
+    let view = host.view();
+    let read = |id| {
+        let mut title = String::new();
+        let styles = runs(
+            view.snapshot,
+            view.companion,
+            Default::default(),
+            host.find(id).unwrap(),
+            &mut title,
+        );
+        (title, styles)
+    };
+    let (title, first) = read("one");
+    assert_eq!(title, "Résumé 中文 au départ");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].end as usize, title.len());
+    assert_eq!(first.capacity(), 1);
+    assert!(title.capacity() <= "Résumé   中文  au départ".len());
+
+    let (suffix, second) = read("two");
+    assert_eq!(suffix, "  terminus  ");
+    let (both, together) = read("group");
+    assert_eq!(both, "Résumé 中文 au départ  terminus");
+    let mut last = second[0];
+    last.end += first[0].end;
+    assert!(together == [first[0], last]);
+}

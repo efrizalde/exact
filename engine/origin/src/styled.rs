@@ -63,7 +63,11 @@ impl Collecting {
             };
             CoreEngine::new_origin(plan, session, host, opened.needs_account_classification())
         };
-        Self::opened_selected(selection, session, viewport, origin, inner)
+        #[allow(unused_mut)]
+        let mut collection = Self::opened_selected(selection, session, viewport, origin, inner)?;
+        #[cfg(exact_native)]
+        collection.engine.select_dialog_commands()?;
+        Ok(collection)
     }
 }
 

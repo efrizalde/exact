@@ -179,6 +179,7 @@ selection_flags! {
         retain_focus: true,
         dialogs: true,
         dialog_commands: true,
+        toggle_events: true,
         shortcuts: true,
         opening_keys: false,
         ordered_keys: false,
@@ -437,6 +438,7 @@ pub(crate) fn select_with_modules(
     use exact_plan::EventKind::*;
     let handles =
         |events: &[exact_plan::EventKind]| plan.handlers.iter().any(|h| events.contains(&h.event));
+    let toggle_events = handles(&[Toggle]);
     let context_menus = context_popover || handles(&[Contextmenu]);
     let tooltips = has_prop(PropId::Title);
     let tab_indices = has_prop(PropId::TabIndex);
@@ -445,7 +447,7 @@ pub(crate) fn select_with_modules(
     let shortcuts = has_prop(PropId::AccessibilityKeyShortcuts);
     let menu_props = [PropId::MenuPlacement, PropId::MenuRemove, PropId::MenuKeys];
     let menus = shortcuts || selection::native_property(plan, &menu_props);
-    let dialogs = selection::alerts(plan) || dialog_commands || context_popover;
+    let dialogs = selection::alerts(plan) || dialog_commands || toggle_events || context_popover;
     let form_controls = plan_uses_form_controls(plan);
     let nav_chrome = selection::navigation_chrome(plan);
     let hrefs = selection::hrefs(plan);
@@ -744,6 +746,7 @@ pub(crate) fn select_with_modules(
         retain_focus,
         dialogs,
         dialog_commands,
+        toggle_events,
         shortcuts,
         opening_keys: worker_engine && (keyboard || can_focus),
         ordered_keys,

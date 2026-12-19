@@ -279,7 +279,8 @@ fn declared_ios_url_schemes_open_the_app_after_its_own() {
             false,
             Vec::new(),
             &manifest,
-        );
+        )
+        .unwrap();
         exact_apple_stamp::plist::render_info_plist(&opts)
     };
     // An app that declares no scheme of its own keeps exactly the Info.plist it had.
