@@ -207,8 +207,20 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
         root.layout(0, 0, px(420), px(420))
     }
     fields.sync(false)
+    val covered = content.getChildAt(1) as EditText
+    check(covered.requestFocus())
+    covered.setSelection(6, 3)
+    port.flags = FLAG_SCROLLS or FLAG_COVERED
+    fields.sync(false)
+    check(covered.parent == null)
+    port.flags = FLAG_SCROLLS
+    fields.sync(false)
     layout()
     val edit = content.getChildAt(1) as EditText
+    check(edit !== covered && edit.isFocused)
+    check(edit.selectionStart == 6 && edit.selectionEnd == 3) {
+        "Remount collapsed the backward selection"
+    }
     check(edit.requestFocus())
     fun drag(
         distance: Int,
@@ -276,16 +288,4 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     }
     drag(32)
     check(abs(port.scrollY - 56f) < 1f) { "Focus overrode a later drag" }
-
-    edit.setSelection(6, 3)
-    port.flags = FLAG_SCROLLS or FLAG_COVERED
-    fields.sync(false)
-    check(edit.parent == null)
-    port.flags = FLAG_SCROLLS
-    fields.sync(false)
-    val restored = content.getChildAt(1) as EditText
-    check(restored !== edit && restored.isFocused)
-    check(restored.selectionStart == 6 && restored.selectionEnd == 3) {
-        "Remount collapsed the backward selection"
-    }
 }
